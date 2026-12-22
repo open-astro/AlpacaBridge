@@ -14,6 +14,7 @@
 
 #include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 
 #include <chrono>
 #include <cstdint>
@@ -52,6 +53,9 @@ struct FilterWheelStatus {
     int position = 0;          // current slot, 1-based (1-8)
     std::string letters;       // on-device single-letter slot names (best effort)
     int device_id = 0;         // on-device ID (0-10, best effort)
+    // The frame began after the last move command. The wheel sends nothing while it moves, so until then `position` is
+    // the slot the wheel left, not where it is (issue #3912).
+    bool since_move = true;
 };
 
 /**
@@ -113,7 +117,8 @@ const std::vector<std::string>& wanderer_filterwheel_usb_tokens();
  *     INDI reference driver)
  * A background reader thread keeps the most recent status frame so property
  * reads never block on the serial port; move completion is detected by the
- * caller polling get_status() until position matches the target.
+ * caller polling get_status() until a frame begun after the command reports
+ * the target.
  */
 class WandererFilterWheelProtocolWrapper {
 public:
@@ -213,6 +218,9 @@ public:
     /// link checks and the cache, with no lock held, so a test can latch a loss in that window. Set it before
     /// connect(); null clears it.
     void set_byte_hook_for_testing(std::function<void(char)> hook);
+
+    /// Test seam: the thread the reader runs on. Set it before connect().
+    void set_reader_spawn_for_testing(util::TestSpawn::Spawn spawn);
 
 private:
     class Impl;

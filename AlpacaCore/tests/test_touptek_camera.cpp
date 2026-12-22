@@ -465,6 +465,37 @@ TEST_CASE("ToupTek Camera Driver - a thermal value never read is refused during 
     driver->set_connected(false);
 }
 
+// The seam runs once the Disconnect has begun and before it joins the exposure. The reading is too old to serve then,
+// and the camera is not read.
+TEST_CASE("ToupTek Camera Driver - a thermal read during a Disconnect answers NotConnected (#3924)",
+          "[touptek][camera][unit][taskclock][issue3924]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto fake = make_fake_camera();
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+    REQUIRE(alpacacore::test::connect_and_park(*driver, clock, 5s));
+    fake.hold_wait_image(true);
+    driver->start_exposure(600.0, true);
+    REQUIRE(wait_until([&] { return fake.call_count("trigger") >= 1; }));
+    clock.advance(11s);
+    const int calls = alpacacore::test::thermal_calls(fake);
+    int temperature = 0;
+    int power = 0;
+    bool link_kept = false;
+    auto& gap = alpacacore::vendor::touptek::seams_for_testing(*driver).disconnect_gap;
+    gap.set([&] {
+        temperature = alpacacore::test::error_code_of([&] { (void)driver->get_ccd_temperature(); });
+        power = alpacacore::test::error_code_of([&] { (void)driver->get_cooler_power(); });
+        link_kept = driver->get_connected();  // neither refusal reads as a lost camera
+        fake.release_wait_image();
+    });
+    driver->set_connected(false);
+    gap.set({});
+    CHECK(temperature == alpacacore::AlpacaError::NotConnected);
+    CHECK(power == alpacacore::AlpacaError::NotConnected);
+    CHECK(link_kept);
+    CHECK(alpacacore::test::thermal_calls(fake) == calls);
+}
+
 // ascom-contract.instructions.md: "An SDK failure reading `CoolerPower` is the driver's normal error, never `0.0`."
 // Falsified by: get_cooler_power catching the TEC read's exception and answering 0.0 (issue #3377).
 TEST_CASE("ToupTek Camera Driver - CoolerPower raises the SDK error when the TEC voltage read throws",

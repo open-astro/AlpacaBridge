@@ -875,6 +875,60 @@ TEST_CASE("Celestron Focuser Driver - Halt and Move resynchronize a timed-out li
     CHECK(rig.fake().count(0x02) == 1);
 }
 
+// A poll exchange that times out while a command waits for the link leaves the stream desynchronized under it: the
+// command resynchronizes in the same hold of the link and goes out (#3922).
+TEST_CASE("Celestron Focuser Driver - a stop or a Move behind a poll that times out still reaches the motor",
+          "[celestron][focuser][unit][fake]") {
+    CelestronRig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    std::function<void()> command;
+    std::uint8_t expected = 0;
+    SECTION("Halt") {
+        rig.driver().move(5000);
+        command = [&] { rig.driver().halt(); };
+        expected = 0x24;
+    }
+    SECTION("Halt during a calibration") {
+        rig.driver().action("Calibrate", "");
+        command = [&] { rig.driver().halt(); };
+        expected = 0x2a;
+    }
+    SECTION("AbortCalibration") {
+        rig.driver().action("Calibrate", "");
+        command = [&] { rig.driver().action("AbortCalibration", ""); };
+        expected = 0x2a;
+    }
+    SECTION("Move") {
+        command = [&] { rig.driver().move(5000); };
+        expected = 0x02;
+    }
+    const int sent_before = rig.fake().count(expected);
+
+    // The poll logs its timeout with the link still held and still marked healthy: the command starts there.
+    std::promise<int> outcome;
+    std::thread caller;
+    std::atomic<bool> started{false};
+    {
+        alpacacore::test::CaseLogSink sink(
+            alpacacore::logging::LogLevel::Error, [&](alpacacore::logging::LogLevel, std::string_view message) {
+                if (message.find("AUX transaction failed") == std::string_view::npos || started.exchange(true)) return;
+                rig.fake().release_gate();  // the motor answers again
+                caller = std::thread([&] { outcome.set_value(alpacacore::test::worker_code_of(command)); });
+                // Real time: lets the command reach the held link. A slower thread only makes the case easier to pass.
+                std::this_thread::sleep_for(100ms);
+            });
+        rig.fake().gate_next(0x13);  // the next poll's first exchange gets no reply in time
+        rig.clock().advance(kTick);
+        REQUIRE(rig.fake().wait_gate_reached(kBound));
+        REQUIRE(alpacacore::test::wait_until([&] { return started.load(); }));
+        CHECK(outcome.get_future().get() == 0);
+        caller.join();
+    }
+    CHECK(rig.fake().count(expected) == sent_before + 1);
+    REQUIRE(rig.clock().wait_for_waiters(1, kBound));
+}
+
 TEST_CASE("Celestron Focuser Driver - a silent motor faults the link and a reply restores it",
           "[celestron][focuser][unit][fake]") {
     CelestronRig rig;

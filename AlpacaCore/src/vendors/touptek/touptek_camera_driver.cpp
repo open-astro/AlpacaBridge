@@ -634,7 +634,9 @@ public:
     double get_ccd_temperature() const override {
         ensure_connected();
         auto& sdk = sdk_;
-        return with_handle([&](HToupcam h) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        refuse_thermal_read_while_closing_locked();
+        return with_handle_locked([&](HToupcam h) {
             if (!cache_serves_locked(temperature_cache_valid_, temperature_cache_time_, "CCDTemperature")) {
                 read_temperature_locked(h, sdk);
             }
@@ -662,14 +664,18 @@ public:
         // once per connection. A failed live read propagates (issue #3377).
         int v = 0;
         int vmax = 0;
-        with_handle([&](HToupcam h) {
-            if (cooler_on_.value == false) return;  // ICameraV4: zero while CoolerOn is false
-            if (!cache_serves_locked(tec_cache_valid_, tec_cache_time_, "CoolerPower")) {
-                read_tec_voltage_locked(h, sdk);
-            }
-            v = tec_voltage_deciV_;
-            vmax = tec_voltage_max_deciV_;
-        });
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            refuse_thermal_read_while_closing_locked();
+            with_handle_locked([&](HToupcam h) {
+                if (cooler_on_.value == false) return;  // ICameraV4: zero while CoolerOn is false
+                if (!cache_serves_locked(tec_cache_valid_, tec_cache_time_, "CoolerPower")) {
+                    read_tec_voltage_locked(h, sdk);
+                }
+                v = tec_voltage_deciV_;
+                vmax = tec_voltage_max_deciV_;
+            });
+        }
         if (vmax <= 0) return 0.0;
         double pct = (static_cast<double>(v) / static_cast<double>(vmax)) * 100.0;
         if (pct < 0.0) pct = 0.0;
@@ -1127,6 +1133,12 @@ public:
 
     // --- Background thermal poller ---------------------------------------
     // All cache fields are guarded by mutex_ (callers hold it via with_handle).
+
+    // The session counts a Disconnect as an exposure body until its join ends, so cache_serves_locked() would name an
+    // exposure that may not exist. Outside with_handle_locked(), which takes a NotConnected for a lost link.
+    void refuse_thermal_read_while_closing_locked() const {
+        if (closing_) link_.throw_not_connected("Camera not connected");
+    }
 
     // True: the getter serves the cached value. False: it reads the camera.
     // No thermal USB control transfer may be issued while a frame is pending

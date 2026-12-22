@@ -241,22 +241,25 @@ TEST_CASE("Remote Alpaca Camera Driver - commands queued before Disconnect canno
         (void)camera.get_image_array();
         CHECK(rig.upstream.calls("imagearray") == 1);
     }
+    // A command from before the Disconnect is refused and never sent (issue #3918).
+    const auto refused = [&](const char* member, const std::function<void()>& call) {
+        int code = 0;
+        during_reconnect([&] { code = alpacacore::test::worker_code_of(call); });
+        CHECK(code == AlpacaError::NotConnected);
+        const auto puts = rig.puts();
+        CHECK(std::count(puts.begin(), puts.end(), member) == 0);
+    };
     SECTION("start exposure") {
-        during_reconnect([&] { camera.start_exposure(1.0, true); });
-        REQUIRE(rig.upstream.calls("startexposure") == 1);
+        refused("startexposure", [&] { camera.start_exposure(1.0, true); });
         CHECK(camera.get_camera_state() == CameraState::Idle);
     }
     SECTION("frame write") {
-        during_reconnect([&] { camera.pulse_guide(2, 500); });
-        REQUIRE(rig.upstream.calls("pulseguide") == 1);
+        refused("pulseguide", [&] { camera.pulse_guide(2, 500); });
         CHECK_FALSE(camera.get_is_pulse_guiding());
     }
     SECTION("setting write") {
-        during_reconnect([&] { camera.set_cooler_on(true); });
-        const auto puts = rig.puts();
-        REQUIRE_FALSE(puts.empty());
-        REQUIRE(puts.back() == "cooleron");
-        CHECK_FALSE(camera.get_cooler_on());
+        refused("gain", [&] { camera.set_gain(7); });
+        CHECK(camera.get_gain() != 7);
     }
 }
 

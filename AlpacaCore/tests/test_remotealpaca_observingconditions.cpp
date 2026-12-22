@@ -763,26 +763,11 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - a write racing a reconnect
     Rig rig;
     rig.connect();
     // Issue #2446: the caller passes its NotConnected check, then holds while a Disconnect and a Connect run; its body
-    // starts behind the Connect's join of the command slot and writes once the Connect is sampling its first frame.
+    // starts behind the Connect's join of the command slot, before the Connect has a frame.
     alpacacore::test::Latch caller;
-    alpacacore::test::Latch body;
-    std::atomic<bool> armed{false};
-    std::atomic<bool> writer_done{false};
+    std::atomic<int> code{0};
     remote::seams_for_testing(*rig.driver).caller.set([&] { caller.block(); });
-    remote::seams_for_testing(*rig.driver).command.set([&] { body.block(); });
-    rig.http.set_responder([&](const alpacacore::test::FakeHttpClient::Request& request) {
-        // Only the sample asks TimeSinceLastUpdate, after the Connect's begin_poll().
-        if (request.url.find("timesincelastupdate") != std::string::npos && armed.exchange(false)) {
-            body.release();
-            const auto deadline = std::chrono::steady_clock::now() + kRendezvous;
-            while (!writer_done.load() && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
-        }
-        return rig.upstream.answer(request);
-    });
-    std::thread writer([&] {
-        rig.driver->set_average_period(0.0);
-        writer_done.store(true);
-    });
+    std::thread writer([&] { code = alpacacore::test::worker_code_of([&] { rig.driver->set_average_period(0.0); }); });
     REQUIRE(caller.wait_entered());
     rig.driver->set_connected(false);
 
@@ -793,16 +778,14 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - a write racing a reconnect
     std::thread connect([&] { rig.driver->set_connected(true); });
     REQUIRE(rig.clock.wait_for_wait_count(waits + 1, kRendezvous));
     caller.release();
-    REQUIRE(body.wait_entered());  // the body sent its PUT and holds before its write-through
-    armed.store(true);
+    writer.join();
+    CHECK(code.load() == AlpacaError::NotConnected);  // refused in its body: nothing sent, nothing written
     rig.upstream.set("connecting", "false");
     rig.clock.advance(std::chrono::milliseconds(100));
     connect.join();
-    writer.join();
     REQUIRE(rig.driver->get_connected());
-    // Decision 0010 rule 8: a connected driver holds the Connect's frame.
+    // Decision 0010 rule 8: a connected driver holds the Connect's frame, sampled once (the probe and one sample only).
     CHECK(rig.driver->get_temperature() == 19.0);
-    // The write must not bump the epoch: a dropped first frame costs a second sample (the probe and one sample only).
     CHECK(rig.upstream.calls("temperature") == temperature_calls + 2);
 }
 

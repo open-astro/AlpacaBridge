@@ -56,6 +56,8 @@ public:
           protocol_(clock) {
         seams_.connection_spawn.bind_sink(
             [this](util::TestSpawn::Spawn spawn) { set_connection_spawn_for_testing(std::move(spawn)); });
+        seams_.reader_spawn.bind_sink(
+            [this](util::TestSpawn::Spawn spawn) { protocol_.set_reader_spawn_for_testing(std::move(spawn)); });
         // The whole Wanderer lineup is 8-slot, so the count is published at
         // construction and never cleared: names and offsets are length-checked
         // even while disconnected (unlike SDK-enumerated wheels, issue #1991).
@@ -210,20 +212,23 @@ public:
     int get_position() const override {
         ensure_connected();
         ensure_link_up();  // -1 would masquerade as "moving" (issue #237)
-        const FilterWheelStatus s = protocol_.get_status();
+        // The status is read under the lock a move command holds, so it is never older than the target it is held to.
         std::lock_guard<std::mutex> lock(state_mutex_);
+        const FilterWheelStatus s = protocol_.get_status();
+        // The wheel is silent while it moves, so a slot from before the command is where it started, never an arrival
+        // (issue #3912).
+        const bool arrived = s.valid && s.since_move && s.position == target_slot_;
         // A move that failed keeps its error until the next move or a reconnect (the ASCOM async rule), never -1.
         if (!move_fault_.empty()) {
             throw AlpacaException(move_fault_, AlpacaError::DriverException);
         }
-        if (moving_ && (!s.valid || s.position != target_slot_) &&
-            clock_.now() - move_started_at_ > kMoveArrivalTimeout) {
+        if (moving_ && !arrived && clock_.now() - move_started_at_ > kMoveArrivalTimeout) {
             fail_move_locked(s);
         }
         // ASCOM: Position is -1 while the wheel is moving. So is a frame the
         // link fault invalidated after ensure_link_up() read the link: report
         // "moving/unknown" per the IFilterWheel contract rather than invent a slot.
-        if (!s.valid || (moving_ && s.position != target_slot_)) {
+        if (!s.valid || (moving_ && !arrived)) {
             return -1;
         }
         if (moving_) {
@@ -246,12 +251,12 @@ public:
         ensure_link_up();
         seams_.move_link_checked();
         const int target = position + 1;  // Alpaca 0-based -> wire 1-based
-        const FilterWheelStatus s = protocol_.get_status();
         // Hold state_mutex_ across the write so the move target and the command
         // can't be separated by a concurrent set_position (lock order is always
         // state_mutex_ -> protocol mutex; the protocol never calls back).
         std::lock_guard<std::mutex> lock(state_mutex_);
-        if (s.valid && !moving_ && s.position == target) {
+        const FilterWheelStatus s = protocol_.get_status();
+        if (s.valid && s.since_move && !moving_ && s.position == target) {
             move_fault_.clear();  // a new move, already done: the last one's failure no longer stands
             return;               // already there — the wheel ignores same-slot moves anyway
         }
@@ -346,8 +351,10 @@ private:
         protocol_.end_pending_move();
         move_fault_ = "Filter wheel move to position " + std::to_string(target_slot_ - 1) + " did not arrive within " +
                       std::to_string(kMoveArrivalTimeout.count()) + " s";
-        if (s.valid) {
+        if (s.valid && s.since_move) {
             move_fault_ += ": the wheel still reports position " + std::to_string(s.position - 1);
+        } else {
+            move_fault_ += ": the wheel has sent no status since the command";
         }
         move_fault_ += " (check the wheel's 12 V power)";
         ALPACA_LOG_WARN("WandererAstro", move_fault_);
@@ -366,7 +373,7 @@ private:
     mutable std::mutex state_mutex_;
     std::string model_;  // status model token captured at connect ("WSFW368"/"WSFW508")
     // Commanded move target (wire slot, 1-based). Position reports -1 until the
-    // streamed position matches, then latches idle. Guarded by state_mutex_;
+    // position in a frame begun after the command matches, then latches idle. Guarded by state_mutex_;
     // moving_ is mutable so the arrival latch can run in const get_position().
     mutable bool moving_ = false;
     int target_slot_ = 0;

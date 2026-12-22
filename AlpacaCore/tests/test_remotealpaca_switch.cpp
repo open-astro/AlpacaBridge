@@ -1184,14 +1184,13 @@ namespace {
 
 struct RaceOutcome {
     bool inside = false;  // the write's body ran inside the Connect
-    std::string name;
     int value_reads = 0;  // GetSwitchValue calls the reconnect made
 };
 
 // A write checked while connected, queued behind another command, whose body runs during the next Connect: after the
 // Connect read the switches' limits (its last CanAsync read) and before its first frame is published. The body wins the
 // client's call lock only between two of the Connect's calls, so `inside` says whether this attempt got there.
-RaceOutcome write_during_a_connect(bool rename) {
+RaceOutcome write_during_a_connect() {
     alpacacore::test::Latch first_held;
     alpacacore::test::Latch waiting;
     std::atomic<bool> a_held{false};
@@ -1201,7 +1200,6 @@ RaceOutcome write_during_a_connect(bool rename) {
     std::atomic<bool> frame_seen{false};
     std::atomic<bool> b_inside{false};
     Rig rig;
-    const char* put = rename ? "/setswitchname" : "/setswitchvalue";
     rig.http.set_responder([&](const alpacacore::test::FakeHttpClient::Request& request) {
         if (armed.load()) {
             const bool get = request.method == "GET";
@@ -1209,7 +1207,7 @@ RaceOutcome write_during_a_connect(bool rename) {
                 request.url.find("Id=2") != std::string::npos) {
                 waiting.release();  // the Connect's last read of the limits: the write queues its body
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
-            } else if (!get && request.url.find(put) != std::string::npos) {
+            } else if (!get && request.url.find("/cancelasync") != std::string::npos) {
                 b_put = true;
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));  // the Connect stores its limits
             } else if (get && request.url.find("/getswitchvalue?") != std::string::npos && b_put.load() &&
@@ -1230,11 +1228,7 @@ RaceOutcome write_during_a_connect(bool rename) {
     REQUIRE(first_held.wait_entered());
     std::thread b([&] {
         try {
-            if (rename) {
-                s.set_switch_name(0, "New");
-            } else {
-                s.set_switch_value(0, 0.5);
-            }
+            s.cancel_async(1);             // a stop: the one command still sent after a Disconnect
         } catch (const std::exception&) {  // the attempt is judged on what the Connect serves
         }
         b_done = true;
@@ -1250,34 +1244,25 @@ RaceOutcome write_during_a_connect(bool rename) {
     armed = false;
     RaceOutcome outcome;
     outcome.inside = b_inside.load();
-    outcome.name = s.get_switch_name(0);
     outcome.value_reads = rig.upstream.calls("getswitchvalue") - reads;
     return outcome;
 }
 
 }  // namespace
 
-// Falsified by: remotealpaca_switch_driver.cpp:340 set_switch_name's `get_connected()` replaced with true (a rename
-// whose caller passed its checks before a Disconnect overwrites the name the next Connect read) and :435
-// write_through's `get_connected()` replaced with true (such a write bumps the snapshot's epoch, drops the Connect's
-// first frame, and the Connect samples again).
+// Falsified by: remotealpaca_switch_driver.cpp:435 write_through's `get_connected()` replaced with true (a CancelAsync
+// whose caller passed its checks before a Disconnect bumps the snapshot's epoch, drops the Connect's first frame, and
+// the Connect samples again).
 TEST_CASE("Remote Alpaca Switch Driver - a write checked before a Disconnect changes nothing of the next Connect",
           "[remotealpaca][switch][unit]") {
-    for (const bool rename : {true, false}) {
-        INFO("write: " << (rename ? "a rename" : "a SetSwitchValue"));
-        bool inside = false;
-        for (int attempt = 0; attempt < 100 && !inside; ++attempt) {
-            const RaceOutcome outcome = write_during_a_connect(rename);
-            if (!outcome.inside) continue;
-            inside = true;
-            if (rename) {
-                CHECK(outcome.name == "Power");  // the name the Connect read
-            } else {
-                CHECK(outcome.value_reads == 3);  // one frame of three switches
-            }
-        }
-        CHECK(inside);
+    bool inside = false;
+    for (int attempt = 0; attempt < 100 && !inside; ++attempt) {
+        const RaceOutcome outcome = write_during_a_connect();
+        if (!outcome.inside) continue;
+        inside = true;
+        CHECK(outcome.value_reads == 3);  // one frame of three switches
     }
+    CHECK(inside);
 }
 
 #ifdef ALPACACORE_ENABLE_WANDERERASTRO

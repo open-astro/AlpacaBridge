@@ -269,8 +269,10 @@ private:
         ble_->start_scan(cancel);
         const auto scan_deadline = std::min(SteadyClock::now() + config_.timing.scan_window, deadline);
         bool heard_without_service_data = false;
-        for (;;) {
-            auto advert = ble_->next_advert(scan_deadline, cancel);
+        // next_advert() hands out an advert that already waits even past its deadline, so the time is checked here too,
+        // after each skipped advert.
+        for (bool time_spent = false;; time_spent = SteadyClock::now() >= scan_deadline) {
+            auto advert = time_spent ? std::nullopt : ble_->next_advert(scan_deadline, cancel);
             if (!advert) {
                 ble_->stop_scan();
                 check_cancel(cancel);

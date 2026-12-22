@@ -17,6 +17,7 @@
 
 #include <array>
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -57,17 +58,22 @@ struct BoxState {
     std::string model;         // identity token of the frame
     int firmware_version = 0;  // YYYYMMDD
 
+    std::uint64_t frame_number = 0;  // frames landed in this session, this one included (util::CommandedValue)
+
+    // A reading is empty when the frame has none: the box sends "nan" for a DHT22 that is not there and -127 for an
+    // unconnected DS18B20 probe.
+
     // Environment sensors (raw units from the frame).
-    std::array<double, 3> probe_temps{};  // DS18B20 probes 1-3, deg C
-    double humidity = 0.0;                // DHT22 relative humidity, %
-    double ambient_temp = 0.0;            // DHT22 temperature, deg C
-    double dew_point = 0.0;               // computed (Magnus formula), deg C
+    std::array<std::optional<double>, 3> probe_temps{};  // DS18B20 probes 1-3, deg C
+    std::optional<double> humidity;                      // DHT22 relative humidity, %
+    std::optional<double> ambient_temp;                  // DHT22 temperature, deg C
+    std::optional<double> dew_point;                     // computed (Magnus formula), deg C
 
     // Power monitor.
-    double total_current = 0.0;  // A
-    double v19_current = 0.0;    // A (DC2 19V rail)
-    double adj_current = 0.0;    // A (DC3-4 adjustable rail)
-    double input_voltage = 0.0;  // V
+    std::optional<double> total_current;  // A
+    std::optional<double> v19_current;    // A (DC2 19V rail)
+    std::optional<double> adj_current;    // A (DC3-4 adjustable rail)
+    std::optional<double> input_voltage;  // V
 
     // Output states.
     bool usb31_1 = false;
@@ -81,7 +87,7 @@ struct BoxState {
     int dc7_pwm = 0;  // 0-255
     bool dc8_9 = false;
     bool dc10_11 = false;
-    double dc3_4_voltage = 0.0;  // setpoint, volts (frame value / 10)
+    std::optional<double> dc3_4_voltage;  // setpoint, volts (frame value / 10)
 };
 
 /**

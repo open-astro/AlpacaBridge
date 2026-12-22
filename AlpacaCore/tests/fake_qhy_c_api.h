@@ -105,6 +105,7 @@ struct Camera {
     std::uint32_t frame_bpp = 0;
     std::uint32_t frame_channels = 0;
     int cancels = 0;
+    std::uint32_t single_frame_timeout_ms = 60'000;  // the SDK's default
 
     std::vector<std::pair<std::uint32_t, std::uint16_t>> guides;  // direction, duration
     std::vector<double> temp_targets;

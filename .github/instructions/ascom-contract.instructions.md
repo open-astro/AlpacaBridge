@@ -525,8 +525,8 @@ neither camera. The rules:
   and keeps throwing until the next move or a reconnect, never `-1` (the async rule); `DeviceState`
   omits `Position`; `Connected` and the link fault are untouched, as every read was answered.
   Size the deadline from the slowest rig move: 30 s for the WandererAstro SFW (19.1 s homing
-  move) and the iOptron iEFW (3.5 s). A wheel the driver keeps no target for (ZWO EFW, Player
-  One, ToupTek AFW) is passed through as above. Known exception: the QHY integrated CFW ends a
+  move), the iOptron iEFW (3.5 s) and the ZWO EFW (4.5 s, #3920). A wheel the driver keeps no
+  target for (Player One, ToupTek AFW) is passed through as above. Known exception: the QHY integrated CFW ends a
   move that rests 2 s on another slot by reporting that slot, with a WARN (issue #777).
 - **Names must be non-empty** — default `"Filter 1..N"`; names and focus offsets are
   settable while disconnected.
