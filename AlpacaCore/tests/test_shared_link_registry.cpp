@@ -99,15 +99,15 @@ TEST_CASE("SharedLinkRegistry - an acquire during the close waits for its end", 
     Registry registry;
     Port port;
     auto link = acquire(registry, port);
-    Latch waits;
-    registry.seams_for_testing().waiting.set([&] { waits.release(); });
+    std::atomic<bool> waits{false};
+    registry.seams_for_testing().waiting.set([&] { waits.store(true); });
     std::future<std::shared_ptr<FakeLink>> next;
     bool ended_early = false;
     registry.seams_for_testing().closing.set([&] {
         registry.seams_for_testing().closing.set({});
         next = std::async(std::launch::async, [&] { return acquire(registry, port); });
         // Until it waits, or, with the wait gone, until it has opened the port under this link.
-        while (!waits.open && !ended_early) {
+        while (!waits.load() && !ended_early) {
             ended_early = next.wait_for(std::chrono::milliseconds(1)) == std::future_status::ready;
         }
     });
