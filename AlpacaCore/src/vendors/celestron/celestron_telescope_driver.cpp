@@ -671,9 +671,9 @@ public:
     void set_tracking(bool tracking) override {
         std::lock_guard<std::mutex> transition(transition_mutex_);
         int mode = 0;
+        std::unique_lock<std::mutex> lock(mutex_);
+        check_connected();
         if (tracking) {
-            std::unique_lock<std::mutex> lock(mutex_);
-            check_connected();
             // ITelescopeV4: tracking on is refused while parked; tracking off stays allowed.
             check_not_fully_parked_locked("Tracking");
             const AlignmentMode alignment = alignment_mode_locked();
@@ -686,25 +686,19 @@ public:
                 }
             }
             mode = tracking_mode_for_alignment_locked(alignment);
-            // #3109: the write goes through the send gate, which tests `owns` under mutex_ in the same step that
-            // commits the write. A Park that already sent its tracking stop (or published AtPark) refuses it, so a
-            // nonzero mode never lands after Park's T 0; a write that goes out first is overridden by that T 0.
-            const auto owns = [this] { return connected_ && !parked_ && !(parking_ && park_stopped_tracking_); };
-            if (!send_motion_locked(lock, owns, [this, mode] { wrapper_.set_tracking_mode(mode); })) {
-                check_connected();
-                throw AlpacaException("Tracking is not allowed while parked", AlpacaError::InvalidWhileParked);
-            }
-            if (connected_) {
-                set_tracking_mode_cached_locked(mode);
-            }
-            return;
         }
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
+        // #3109: the write goes through the send gate, which tests `owns` under mutex_ in the same step that
+        // commits the write. A Park that already sent its tracking stop (or published AtPark) refuses a nonzero mode,
+        // so none lands after Park's T 0; a write that goes out first is overridden by that T 0.
+        // #3921: Tracking off takes the gate too, and the cache follows before mutex_ is next free, so a slew's
+        // tracking restore either went out before this write or finds the mode changed and sends nothing.
+        const auto owns = [this, tracking] {
+            return connected_ && (!tracking || (!parked_ && !(parking_ && park_stopped_tracking_)));
+        };
+        if (!send_motion_locked(lock, owns, [this, mode] { wrapper_.set_tracking_mode(mode); })) {
             check_connected();
+            throw AlpacaException("Tracking is not allowed while parked", AlpacaError::InvalidWhileParked);
         }
-        wrapper_.set_tracking_mode(mode);
-        std::lock_guard<std::mutex> lock(mutex_);
         if (connected_) {
             set_tracking_mode_cached_locked(mode);
         }
@@ -4420,13 +4414,18 @@ private:
     // HC doesn't resume tracking automatically, so subsequent pulse-guide
     // tests run against a stopped RA motor and report spurious east drift.
     // The tracking write goes through the send gate, so a slew that lost the mount before the gate sends no `T`. The
-    // cache follows a committed send: the mount was told, whoever owns the slot by now.
+    // cache follows a committed send: the mount was told, whoever owns the slot by now. A client's Tracking write that
+    // lands while this waits for the gate changes the cached mode and wins: the old mode is not sent after it (#3921).
     void restore_tracking_after_slew(std::unique_lock<std::mutex>& lock, const std::function<bool()>& owns) {
         const int mode = tracking_mode_for_control(lock);
         if (mode == 0) {
             return;
         }
-        if (send_motion_locked(lock, owns, [this, mode] { wrapper_.set_tracking_mode(mode); })) {
+        const auto still_wanted = [this, &owns, mode] {
+            const auto frame = polled_.read();
+            return owns() && frame && frame->value.tracking_mode == mode;
+        };
+        if (send_motion_locked(lock, still_wanted, [this, mode] { wrapper_.set_tracking_mode(mode); })) {
             set_tracking_mode_cached_locked(mode);
         }
     }

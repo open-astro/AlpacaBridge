@@ -321,6 +321,56 @@ TEST_CASE("Celestron MoveAxis - Slewing reads the moving axis while a superseded
     driver->set_connected(false);
 }
 
+// #3921: the landing's tracking restore must not write the old mode after a client's Tracking=false. The handset holds
+// its answer to the client's T 0 while the landing reaches its restore, so the restore meets that write on the wire.
+TEST_CASE("Celestron Tracking - Tracking=false during a slew's landing is not undone by the slew's restore (#3921)",
+          "[celestron][telescope][async]") {
+    alpacacore::test::Latch tracking_off;
+    alpacacore::test::Latch landed;
+    std::atomic<bool> restore_queued{false};
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server([answer = st->responder(), &tracking_off](const std::string& chunk) {
+        if (chunk.size() > 1 && chunk[0] == 'T' && chunk[1] == 0) tracking_off.block();
+        return answer(chunk);
+    });
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock, 6000);  // longer than the hold
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    alpacacore::vendor::celestron::set_status_poll_paused_for_testing(*driver, true);
+
+    auto& seams = alpacacore::vendor::celestron::nexstar_seams_for_testing(*driver);
+    const alpacacore::vendor::celestron::SlewBodyHook hold = [&landed](const auto&) { landed.block(); };
+    seams.slew_body.set([hold](alpacacore::vendor::celestron::SlewBodyStep step) {
+        return step == alpacacore::vendor::celestron::SlewBodyStep::Landed
+                   ? hold
+                   : alpacacore::vendor::celestron::SlewBodyHook{};
+    });
+    seams.send_queued.set([&restore_queued] { restore_queued.store(true); });
+    driver->slew_to_coordinates_async(no_flip_ra_hours(), 20.0);
+    REQUIRE(advance_until(clock, [&] { return landed.wait_entered(0ms); }));
+
+    auto off = std::async(std::launch::async, [&] { driver->set_tracking(false); });
+    REQUIRE(tracking_off.wait_entered(5s));
+    landed.release();
+    // Lets the restore reach the send gate behind the held T 0. A driver that sends T 0 around the gate never queues
+    // the restore there, and the bound gives that restore the time to read the old mode.
+    static_cast<void>(wait_until([&] { return restore_queued.load(); }, 500ms));
+    tracking_off.release();
+    REQUIRE_NOTHROW(off.get());
+    REQUIRE(advance_until(clock, [&] { return !driver->get_slewing(); }));
+
+    std::vector<int> modes;
+    {
+        std::lock_guard<std::mutex> lock(st->command_mutex);
+        for (const auto& command : st->commands) {
+            if (command.size() > 1 && command[0] == 'T') modes.push_back(static_cast<unsigned char>(command[1]));
+        }
+    }
+    CHECK(modes == std::vector<int>{0});
+    driver->set_connected(false);
+}
+
 TEST_CASE("Celestron Unpark - a no-op Unpark clears a stored slew error",
           "[celestron][telescope][async][slewfailure]") {
     auto st = make_handset();
