@@ -972,7 +972,7 @@ TEST_CASE("SynScan snapshot - two SetParks within the retry delay send one site 
     driver->set_connected(false);
 }
 
-TEST_CASE("SynScan snapshot - SetPark during a slew sends no site read behind the slew",
+TEST_CASE("SynScan snapshot - SetPark or Park during a slew sends no site read behind the slew",
           "[synscan][telescope][snapshot]") {
     enum class Action { SetLegacy, SetHourAngle, Park };
     const auto action = GENERATE(Action::SetLegacy, Action::SetHourAngle, Action::Park);
@@ -991,8 +991,8 @@ TEST_CASE("SynScan snapshot - SetPark during a slew sends no site read behind th
         driver->park();  // no SetPark yet, so Park computes its default
     } else {
         const int e_before = st->e_count.load();
-        driver->set_park();
-        CHECK(st->e_count.load() == e_before);  // both hour-angle and legacy SetPark use the polled position
+        require_alpaca_error([&] { driver->set_park(); }, alpacacore::AlpacaError::InvalidOperation);  // #3921
+        CHECK(st->e_count.load() == e_before);
     }
     CHECK(st->w_count.load() == w_before);
     driver->set_connected(false);

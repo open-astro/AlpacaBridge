@@ -2273,7 +2273,15 @@ public:
     void set_park() override {
         StateLock lock(lock_gate_);
         check_connected();
-        
+        // It would store a passing position (#3921). As Slewing, but a meridian flip counts too; a guide pulse, which
+        // the firmware reports as status 2, does not.
+        const MountStatus status = status_for_command_locked();
+        const auto now = clock_.now();
+        if (driver_motion_active_locked() || stop_unverified_locked() || slew_hold_.active(now) ||
+            settle_.active(now) || (reports_motion(status) && !(status.is_slewing && pulse_window_open()))) {
+            throw AlpacaException("SetPark is not allowed while the mount is moving", AlpacaError::InvalidOperation);
+        }
+
         // Get current position and set as park position
         const Wire protocol = wire();
         AltAz altaz = protocol.get_alt_az();

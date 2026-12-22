@@ -1061,7 +1061,17 @@ public:
     }
 
     void set_park() override {
-        check_link_now();
+        // Held to the end: no motion starts between the check and TheSkyX storing its position.
+        std::lock_guard<std::mutex> ilock(initiator_mutex_);
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            check_link_locked();
+            if (motion_owned_locked() || slewing_cached_ ||
+                settle_.active(clock_.now())) {  // it would store a passing position (#3921)
+                throw AlpacaException("SetPark is not allowed while the mount is moving",
+                                      AlpacaError::InvalidOperation);
+            }
+        }
         auto& protocol = BisqueProtocolWrapper::instance();
         protocol.set_park_position();
     }
@@ -1993,20 +2003,20 @@ private:
         }
     }
 
-    bool get_slewing_locked() const {
-        check_motion_error_locked();
+    // Motion of this driver other than a slew, which slewing_cached_ says.
+    bool motion_owned_locked() const {
         if (parking_ || homing_locked()) return true;  // a Park or FindHome body still running (#2809)
+        if (manual_axis_slewing_[0] || manual_axis_slewing_[1]) return true;
         // A stop of AbortSlew or a reconnect is not a stopped mount until its check has verified it (#3348, #3907). A
         // MoveAxis(axis, 0) is not held: clients guide right after it.
-        if (abort_on_wire_ || (abort_verify_owed_ && (abort_verify_owed_->relink || abort_verify_owed_->abort))) {
-            return true;
-        }
+        return abort_on_wire_ || (abort_verify_owed_ && (abort_verify_owed_->relink || abort_verify_owed_->abort));
+    }
+
+    bool get_slewing_locked() const {
+        check_motion_error_locked();
+        if (motion_owned_locked()) return true;
         // Within the slew-force window, report as slewing without querying.
         if (slewing_cached_ && slew_hold_.active(clock_.now())) {
-            return true;
-        }
-        // Check manual axis motion.
-        if (manual_axis_slewing_[0] || manual_axis_slewing_[1]) {
             return true;
         }
         if (!slewing_cached_) {

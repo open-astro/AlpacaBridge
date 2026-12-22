@@ -2165,6 +2165,8 @@ public:
     }
 
     void set_park() override {
+        std::lock_guard<std::mutex> initiator(initiator_mutex_);  // no motion starts before the position is stored
+        refuse_while_moving("SetPark");
         std::unique_lock<std::mutex> lock(mutex_);
         check_connected();
         std::tie(park_ra_hours_, park_dec_degrees_) = measure_equatorial(lock);

@@ -2452,8 +2452,8 @@ TEST_CASE("SynScan Telescope Driver - a Park while a slew body runs and no posit
 }
 
 TEST_CASE(
-    "SynScan Telescope Driver - an Alt-Az SetPark while a slew body runs and no altitude is served reads the "
-    "handset, and a failed read fails the SetPark",
+    "SynScan Telescope Driver - an Alt-Az SetPark with no altitude served reads the handset, and a failed read "
+    "fails the SetPark",
     "[synscan][telescope][unit]") {
     auto drop = std::make_shared<std::atomic<char>>('z');  // the connect's seed finds no alt/az pair
     HandsetRig rig(rig_options([drop](HandsetRigOptions& o) {
@@ -2461,21 +2461,18 @@ TEST_CASE(
         o.unanswered = [drop](const std::string& c) { return !c.empty() && c[0] == drop->load(); };
     }));
     auto& d = *rig.driver;
-    rig.handset.goto_never_ends.store(true);
-    d.slew_to_coordinates_async(2.0, 46.0);
-    REQUIRE(alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 1; }, std::chrono::seconds(5)));
     // Park alone goes to Az 0, Alt 0 and reads nothing (#3204): SetPark is what reads the position.
     SECTION("the read answers") {
         drop->store('\0');
         REQUIRE_NOTHROW(d.set_park());
         REQUIRE_NOTHROW(d.park());
         REQUIRE(
-            alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 2; }, std::chrono::seconds(5)));
+            alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 1; }, std::chrono::seconds(5)));
         CHECK(rig.handset.goto_snapshot().back()[0] == 'b');  // an Alt-Az park GOTO
     }
     SECTION("the read fails") {
         CHECK(alpacacore::test::error_code_of([&] { d.set_park(); }) != 0);
-        CHECK(rig.handset.goto_count.load() == 1);
+        CHECK(rig.handset.goto_count.load() == 0);
         CHECK_FALSE(d.get_at_park());
     }
 }

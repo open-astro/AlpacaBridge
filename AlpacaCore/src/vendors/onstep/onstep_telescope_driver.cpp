@@ -2170,6 +2170,10 @@ public:
         StateLock lock(lock_gate_);
         check_connected();
         refuse_while_faulted_locked("SetPark");
+        // The mount refuses it while it moves, but does not know the settle time, which Slewing counts too (#3921).
+        if (settle_.active(clock_.now())) {
+            throw AlpacaException("SetPark is not allowed while the mount is slewing", AlpacaError::InvalidOperation);
+        }
         // OnStepX refuses :hQ# while parked, during a GOTO or a guide move, or on a
         // motor fault (Park.cpp set()); a refusal used to read as success (#1379).
         // The reply, then :GE# for its code, with no sibling device's exchange between them (#2223).

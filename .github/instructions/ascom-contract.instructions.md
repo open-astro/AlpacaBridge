@@ -155,7 +155,10 @@ Every telescope driver keeps these rules; the motion guards above (`util/motion_
 - **The cap and the jog flag of a MoveAxis go only once its stop is confirmed (#3905).** Confirmed means that the
   mount answered it, or, where the driver sends its stops blind, that the stop went out (iOptron also asks for a link
   with no latched fault). Until then Slewing reads true or raises the kept error, and the 60 s cap still fires. A command that ends pulses
-  only (Sync, SetPark, Unpark) leaves the cap alone. A command that replaces the jog (a slew, Park, FindHome) stops
+  only (Sync, Unpark) leaves the cap alone. SetPark is refused with `InvalidOperation` while a slew, Park, FindHome or
+  MoveAxis runs, and after a stop or a landing for as long as Slewing reads true, the settle time included (ITelescopeV4, #3921), so it never stores a passing
+  position and the jog and its cap run on. A guide pulse does not refuse it. On OnStep the mount refuses it (the driver only during the settle time), CGX has no
+  SetPark, and remotealpaca leaves the decision to the upstream. A command that replaces the jog (a slew, Park, FindHome) stops
   it before its own first exchange, because that command may be refused. A start whose reply is lost counts as a
   start. The `#3905` cases in `AlpacaCore/tests/mount_scenarios.h` hold every mount to this.
 - A Disconnect stops a running MoveAxis (#3904), and so do a device removal and a service shutdown, which reach the driver only through its destructor: nobody is left to end the jog, and the MoveAxis cap goes with the session. The driver sends the stop of each jogging axis before the link closes, never a stop that would end a GOTO: an accepted GOTO runs on (Sky-Watcher direct, whose driver runs the GOTO itself, stops both axes). The stop is best effort with a short bound, so a silent mount does not hold up the Disconnect, and it takes the locks of any other exchange. A stop that could not be sent, was not answered where the protocol answers it, or went to a mount whose poll was failing is owed by the next Connect through the driver's relink stop.

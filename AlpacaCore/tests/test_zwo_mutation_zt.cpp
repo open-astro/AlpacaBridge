@@ -495,6 +495,27 @@ TEST_CASE("ZWO telescope - SetPark and Unpark end a running guide pulse", "[zwo]
     CHECK_FALSE(rig.driver->get_is_pulse_guiding());
 }
 
+TEST_CASE("ZWO telescope - SetPark is accepted at once after an AbortSlew at rest", "[zwo][telescope][unit]") {
+    Rig rig;
+    rig.connect();
+    rig.driver->abort_slew();
+    REQUIRE_FALSE(rig.driver->get_slewing());
+    CHECK_NOTHROW(rig.driver->set_park());
+}
+
+TEST_CASE("ZWO telescope - SetPark is refused while the polled status moves", "[zwo][telescope][unit]") {
+    Rig rig;
+    rig.connect();
+    rig.mount.set_moving(true);  // a slew the driver did not start
+    rig.tick();
+    REQUIRE(rig.driver->get_slewing());
+    CHECK(error_code_of([&] { rig.driver->set_park(); }) == AlpacaError::InvalidOperation);
+    rig.mount.set_moving(false);
+    rig.tick();
+    REQUIRE_FALSE(rig.driver->get_slewing());
+    CHECK_NOTHROW(rig.driver->set_park());
+}
+
 TEST_CASE("ZWO telescope - a sync refused on a faulted link publishes no target", "[zwo][telescope][unit][mutation]") {
     Rig rig;
     rig.connect();

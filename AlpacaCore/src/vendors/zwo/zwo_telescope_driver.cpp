@@ -2242,6 +2242,21 @@ public:
 
     void set_park() override {
         check_connected();
+        // Held to the end: no motion starts between the check and the mount storing its position.
+        std::lock_guard<std::mutex> initiator_lock(initiator_mutex_);
+        {
+            // As Slewing. A guide pulse does not count: stop_axes() ends it.
+            std::lock_guard<std::mutex> lock(mutex_);
+            const auto reading = snapshot_.read();
+            const bool reads_moving = reading && reading->value.status && !reading->value.parked.value_or(false) &&
+                                      !reading->value.status->stop_or_tracking;
+            const auto now = clock_.now();
+            if (own_command_moving_locked() || slew_hold_.active(now) || settle_.active(now) ||
+                (reads_moving && !pulse_guiding_locked(now))) {
+                throw AlpacaException("SetPark is not allowed while the mount is moving",
+                                      AlpacaError::InvalidOperation);
+            }
+        }
         stop_axes(util::MotionOwner::kBothAxes);
         if (!protocol_.set_custom_park_here()) {
             throw AlpacaException("Mount rejected set park request", AlpacaError::InvalidOperation);

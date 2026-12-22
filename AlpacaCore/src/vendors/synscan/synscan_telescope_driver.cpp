@@ -1777,8 +1777,10 @@ public:
     }
 
     void set_park() override {
+        std::lock_guard<std::mutex> ilock(initiator_mutex_);  // no motion starts before the position is stored
         std::unique_lock<std::mutex> lock(mutex_);
         check_connected();
+        refuse_while_moving_locked("SetPark: the park position");
         store_park_position(lock);
     }
 

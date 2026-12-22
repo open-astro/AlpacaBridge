@@ -2630,6 +2630,9 @@ public:
     void set_park() override {
         StateLock lock(lock_gate_);
         check_writable_locked();
+        if (driver_motion_active_locked() || get_slewing_locked()) {  // it would store a passing position (#3921)
+            throw AlpacaException("SetPark is not allowed while the mount is moving", AlpacaError::InvalidOperation);
+        }
         refresh_position_cache_locked(true);
         park_ra_axis_deg_ = cached_ra_axis_deg_;
         park_dec_axis_deg_ = cached_dec_axis_deg_;

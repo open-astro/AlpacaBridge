@@ -2565,8 +2565,9 @@ TEST_CASE("SynScan SetPark - an Alt-Az mount moved since the last poll parks whe
     driver->set_connected(false);
 }
 
-// While a slew body owns the mount SetPark serves the polled position and sends no read behind the body's exchange.
-TEST_CASE("SynScan SetPark - an Alt-Az SetPark during a slew saves the polled position", "[synscan][telescope][park]") {
+// #3921: a SetPark during a slew stored a passing position. Refused, it leaves Park its default (Az 0, Alt 0, #3204).
+TEST_CASE("SynScan SetPark - an Alt-Az SetPark during a slew is refused and stores nothing",
+          "[synscan][telescope][park]") {
     alpacacore::test::FakeTaskClock clock;
     auto st = make_handset(clock);
     st->model_id.store(128);  // AZ GOTO
@@ -2581,7 +2582,7 @@ TEST_CASE("SynScan SetPark - an Alt-Az SetPark during a slew saves the polled po
     REQUIRE(wait_until([&] { return st->goto_seen.load(); }, 5s));
 
     st->set_position("60000000,10000000#");  // the mount has moved on from the frame the poll holds
-    driver->set_park();
+    alpacacore::test::require_alpaca_error([&] { driver->set_park(); }, alpacacore::AlpacaError::InvalidOperation);
     alpacacore::test::call_stepping(clock, [&] { driver->abort_slew(); });
     st->set_position("00000000,00000000#");
     driver->park();
@@ -2589,7 +2590,7 @@ TEST_CASE("SynScan SetPark - an Alt-Az SetPark during a slew saves the polled po
 
     const auto gotos = st->goto_snapshot();
     INFO("Alt-Az Park GOTO: " << gotos.back());
-    CHECK((gotos.back() == "b40000000,20000000" || gotos.back() == "B4000,2000"));
+    CHECK((gotos.back() == "b00000000,00000000" || gotos.back() == "B0000,0000"));
     driver->set_connected(false);
 }
 

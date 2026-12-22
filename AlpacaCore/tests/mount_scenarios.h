@@ -51,6 +51,7 @@ enum class Scenario {
     FailedGoToEndsJog,
     SyncKeepsCap,
     SetParkKeepsCap,
+    SetParkWhileMoving,
     UnparkKeepsCap,
     StopWithoutStatus,
     FailedStopKeepsCap,
@@ -384,6 +385,38 @@ private:
             {Scenario::SetParkKeepsCap, "A SetPark during a MoveAxis leaves the axis bounded (#3905)",
              [](MountSequence& m, const ScenarioTable&) {
                  require_keeps_jog_bounded(m, [&] { m.driver().set_park(); });
+             }},
+            {Scenario::SetParkWhileMoving, "SetPark during a MoveAxis or a GOTO is refused (#3921)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 const auto set_park_code = [&] {
+                     return error_code_of([&] { m.call([&] { m.driver().set_park(); }); });
+                 };
+                 m.connect();
+                 for (int axis : {0, 1}) {
+                     CAPTURE(axis);
+                     m.jog(axis);
+                     REQUIRE(set_park_code() == AlpacaError::InvalidOperation);
+                     REQUIRE(m.state().axis_moving[axis]);
+                     m.call([&] { m.driver().move_axis(axis, 0.0); });
+                     REQUIRE(m.until([&] { return stopped(m); }));
+                 }
+                 m.go_to(m.state());
+                 REQUIRE(set_park_code() == AlpacaError::InvalidOperation);
+                 REQUIRE(MountSequence::slewing(m.state()));
+                 // A stop that went out is not a stopped mount: this one moves on, and Slewing says so.
+                 m.miss_stops(true);
+                 m.call([&] { m.driver().abort_slew(); });
+                 REQUIRE(m.driver().get_slewing());
+                 REQUIRE(set_park_code() == AlpacaError::InvalidOperation);
+                 m.abort(false);
+                 REQUIRE(m.until([&] { return stopped(m); }));
+                 REQUIRE(set_park_code() == 0);
+                 // The settle time is part of the slew: Slewing reads true, and the slew is not complete.
+                 land_go_to(m, std::chrono::seconds(90));
+                 REQUIRE(set_park_code() == AlpacaError::InvalidOperation);
+                 m.call([&] { m.driver().abort_slew(); });
+                 REQUIRE(m.until([&] { return stopped(m); }));
+                 REQUIRE(set_park_code() == 0);
              }},
             {Scenario::UnparkKeepsCap, "An Unpark during a MoveAxis leaves the axis bounded (#3905)",
              [](MountSequence& m, const ScenarioTable&) {
