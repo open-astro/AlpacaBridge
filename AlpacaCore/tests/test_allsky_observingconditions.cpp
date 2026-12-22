@@ -23,6 +23,10 @@
 #include <alpacacore/vendor/allsky/allsky_observingconditions_driver.h>
 #include <alpacacore/version.h>
 
+#ifdef ALPACACORE_ENABLE_CONDITIONS
+#include <alpacacore/vendor/conditions/conditions_safetymonitor_driver.h>
+#endif
+
 #ifdef ALPACACORE_ENABLE_REMOTEALPACA
 #include <alpacacore/vendor/remotealpaca/remotealpaca_observingconditions_driver.h>
 #endif
@@ -64,6 +68,7 @@
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_http_client.h"
+#include "fake_observingconditions_source.h"
 #include "fake_task_clock.h"
 #include "loopback_http_server.h"
 
@@ -1043,6 +1048,67 @@ TEST_CASE("Allsky ObservingConditions Driver - Refresh returns at once and the p
     CHECK(rig.fake.max_in_flight() == 1);
     rig.driver->set_connected(false);
 }
+
+#ifdef ALPACACORE_ENABLE_CONDITIONS
+// #3917: the conditions safety monitor over this driver and a weather station with no CloudCover (WeeWX). A camera
+// that freezes at night is unsafe at the configured age and stays unsafe; one with no frame yet is unsafe too; in
+// daylight the camera measures nothing and that alone is no reason.
+TEST_CASE("Allsky ObservingConditions Driver - the conditions monitor is unsafe when the camera freezes at night",
+          "[allsky][conditions][observingconditions][unit]") {
+    namespace cs = alpacacore::vendor::conditions;
+    const auto monitor = [](Rig& rig, std::chrono::seconds max_cloud_age) {
+        auto weather = std::make_shared<alpacacore::test::FakeObservingConditionsSource>(0);
+        weather->set("rainrate", 0.0);
+        std::shared_ptr<alpacacore::ObservingConditionsDriver> camera(std::shared_ptr<void>{}, rig.driver.get());
+        cs::ConditionsSafetyConfig config;
+        config.cloud_device = 1;
+        config.hold_off = std::chrono::seconds(0);
+        config.max_cloud_age = max_cloud_age;
+        config.poll_interval = std::chrono::hours(24);
+        return cs::create_conditions_safetymonitor(
+            0, config,
+            [weather, camera](int n) -> std::shared_ptr<alpacacore::ObservingConditionsDriver> {
+                if (n == 0) return weather;
+                return camera;
+            },
+            rig.clock);
+    };
+    SECTION("night") {
+        // Within the camera's own 15 minute bound, and past it.
+        const auto max_age = GENERATE(std::chrono::minutes(10), std::chrono::minutes(15), std::chrono::minutes(60));
+        CAPTURE(max_age.count());
+        Rig rig;
+        rig.connect();
+        auto safety = monitor(rig, max_age);
+        safety->set_connected(true);
+        CHECK_FALSE(safety->get_is_safe());  // one frame: no cloud cover yet
+        rig.camera.set(star_field_jpeg(150, 30, 7, false, 6));
+        rig.poll();
+        CHECK(safety->get_is_safe());
+        rig.poll();  // frozen from here on: 304s
+        CHECK(safety->get_is_safe());
+        for (int minutes = 10; minutes <= 90; minutes += 5) {
+            rig.poll();
+            CAPTURE(minutes);
+            if (minutes > 10) CHECK_FALSE(safety->get_is_safe());
+        }
+        rig.camera.set(star_field_jpeg(150, 30, 7, false, 12));
+        rig.poll();
+        CHECK(safety->get_is_safe());
+        safety->set_connected(false);
+    }
+    SECTION("daylight") {
+        Rig rig(kNoon);
+        rig.connect();
+        auto safety = monitor(rig, std::chrono::minutes(15));
+        safety->set_connected(true);
+        CHECK(safety->get_is_safe());
+        for (int i = 0; i < 6; ++i) rig.poll();  // half an hour of the same frame: daytime capture is off
+        CHECK(safety->get_is_safe());
+        safety->set_connected(false);
+    }
+}
+#endif
 
 #ifdef ALPACACORE_ENABLE_REMOTEALPACA
 TEST_CASE("Allsky ObservingConditions Driver - the test seams refuse another vendor's driver",
