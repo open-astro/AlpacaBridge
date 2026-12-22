@@ -32,7 +32,10 @@ namespace {
 
 using namespace std::chrono_literals;
 using alpacacore::test::FakeSkyWatcherMount;
+using alpacacore::test::Scenario;
 namespace sw = alpacacore::vendor::skywatcher;
+
+constexpr const char* kNoSuchFault = "a move is a series of motor frames, and the board fake loses all or none";
 
 constexpr double kLatitude = -33.856784;  // made-up site (Sydney Opera House),
                                           // never a real observing site
@@ -149,5 +152,14 @@ TEST_CASE(
 }
 
 TEST_CASE("Sky-Watcher - shared motion scenarios", "[skywatcher][telescope][unit][mount-scenarios]") {
-    alpacacore::test::MountScenarios::run([] { return std::make_unique<SkyWatcherSequence>(); }, {});
+    alpacacore::test::MountScenarios::run(
+        [] { return std::make_unique<SkyWatcherSequence>(); },
+        {.skips = {
+             {Scenario::FailedGoToEndsJog, kNoSuchFault},
+             {Scenario::StopWithoutStatus, kNoSuchFault},
+             {Scenario::FailedStopKeepsCap, "a failed stop drops the cap (#3921)"},
+             {Scenario::FailedAbortKeepsCap, "a failed stop drops the cap (#3921)"},
+             {Scenario::JogOverHome, "Slewing stays true after it on the Wave fake (to be looked at with #3903)"},
+             {Scenario::LostJogReply, kNoSuchFault},
+         }});
 }

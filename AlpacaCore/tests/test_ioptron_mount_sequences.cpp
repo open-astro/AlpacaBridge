@@ -23,9 +23,12 @@ namespace {
 
 using namespace std::chrono_literals;
 using alpacacore::test::FakeTaskClock;
+using alpacacore::test::Scenario;
 using alpacacore::test::WireMount;
 using alpacacore::test::WireSequence;
 namespace ioptron = alpacacore::vendor::ioptron;
+
+constexpr const char* kBlind = "the driver sends axis moves and stops blind, so it misses no reply";
 
 WireMount make_mount(FakeTaskClock& clock) {
     auto fake = std::make_shared<alpacacore::test::FakeIoptronMount>(
@@ -47,6 +50,7 @@ WireMount make_mount(FakeTaskClock& clock) {
             .poll_reads = {":GEP#"},
             .stops = {":Q#", ":q"},
             .stop_reply = "1",
+            .go_to = ":MS",
             .reply_timeout = 800ms,
             .traits = {.jog_rate = 256 * 15.0 / 3600}};
 }
@@ -60,5 +64,10 @@ TEST_CASE("iOptron - seeded commands keep the reported motion consistent with th
 }
 
 TEST_CASE("iOptron - shared motion scenarios", "[ioptron][telescope][unit][mount-scenarios]") {
-    alpacacore::test::MountScenarios::run([] { return std::make_unique<WireSequence>(make_mount); }, {});
+    alpacacore::test::MountScenarios::run([] { return std::make_unique<WireSequence>(make_mount); },
+                                          {.skips = {
+                                               {Scenario::FailedStopKeepsCap, kBlind},
+                                               {Scenario::FailedAbortKeepsCap, kBlind},
+                                               {Scenario::LostJogReply, kBlind},
+                                           }});
 }

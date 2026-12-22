@@ -764,6 +764,40 @@ TEST_CASE("ZWO telescope clock - a sync refused while the mount settles retries 
     CHECK(rig.mount.count(":SMMC") == 2);
 }
 
+TEST_CASE("ZWO telescope clock - a Sync whose own stop ends a MoveAxis leaves Slewing false (#3905)",
+          "[zwo][telescope][unit][clock][moveaxis]") {
+    Rig rig;
+    rig.mount.set_position(12.0, 45.0);
+    rig.connect();
+    rig.driver->move_axis(0, 1.0);
+    REQUIRE(rig.mount.jogging());
+    rig.mount.override_reply(":SMMC", "e4", 1);  // the mount refuses a Sync while it moves
+    auto& sync = rig.call([&] { rig.driver->sync_to_coordinates(12.0, 46.0); });
+    REQUIRE(rig.mount.wait_for_count(":Q", 1, kReal));
+    rig.wait_for_blocked_caller(2);  // the Sync, besides the poll loop and the jog's cap body
+    for (int n = 0; n < 5 && !ready(sync, 100ms); ++n) rig.advance(200ms);  // until a poll shows the mount at rest
+    REQUIRE(ready(sync, kReal));
+    sync.get();
+    CHECK_FALSE(rig.mount.jogging());
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
+TEST_CASE("ZWO telescope clock - a MoveAxis renewal that fails leaves the jog its cap (#3905)",
+          "[zwo][telescope][unit][clock][moveaxis]") {
+    Rig rig;
+    rig.connect();
+    rig.driver->move_axis(0, 1.0);
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).goto_send.set([](std::string_view name) {
+        if (name == ":Rv") throw AlpacaException("no reply", AlpacaError::DriverException);
+    });
+    REQUIRE_THROWS(rig.driver->move_axis(0, 2.0));
+    REQUIRE(rig.mount.jogging());
+    REQUIRE(rig.driver->get_slewing());
+    REQUIRE(rig.clock.wait_for_waiters(2, kReal));  // the poll loop and the cap body
+    for (int n = 0; n < 62; ++n) rig.advance(1s);
+    CHECK_FALSE(rig.mount.jogging());
+}
+
 TEST_CASE("ZWO telescope clock - a sync refused twice falls back to :CM after a further 300 ms",
           "[zwo][telescope][unit][clock]") {
     Rig rig;
