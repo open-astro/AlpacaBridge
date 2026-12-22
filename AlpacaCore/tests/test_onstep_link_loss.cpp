@@ -65,6 +65,7 @@
 #include "concurrency_stress.h"
 #include "driver_rig.h"
 #include "fake_mount_server.h"
+#include "fake_onstep_scripted.h"
 #include "fake_pty_write.h"
 #include "fake_task_clock.h"
 #include "fake_usb_serial_tree.h"
@@ -1740,55 +1741,28 @@ TEST_CASE("OnStep host clock - a relink the pre-lock link check missed ends the 
 
 namespace {
 
-// A minimal OnStepX on a TCP command channel: the pty fake's replies, every command recorded, the :GU# reply
-// settable. `port` 0 is ephemeral; a later instance can take an earlier one's port (the controller coming back).
-class NetworkOnStep {
-public:
-    explicit NetworkOnStep(std::uint16_t port = 0)
-        : state_(std::make_shared<State>()),
-          server(alpacacore::test::FakeMountServer::hash_terminated(
-                     [state = state_](const std::string& command) { return state->reply(command); }),
-                 INADDR_LOOPBACK, port) {}
+// The scripted OnStepX, at home at 1h +10 and not tracking, on a TCP command channel. `port` 0 is ephemeral; a later
+// instance can take an earlier one's port (the controller coming back).
+struct NetworkRig {
+    std::shared_ptr<alpacacore::test::ScriptedOnStep> mount =
+        std::make_shared<alpacacore::test::ScriptedOnStep>(alpacacore::test::OnStepScenario{.product = "On-Step",
+                                                                                            .version = "10.23a",
+                                                                                            .coordinate_mode = "1",
+                                                                                            .status = "nNpHEo190#",
+                                                                                            .local_time = "10:20:30",
+                                                                                            .local_date = "10/28/26",
+                                                                                            .utc_offset = "+00:00"});
+    alpacacore::test::FakeMountServer server;
+
+    explicit NetworkRig(std::uint16_t port = 0)
+        : server(alpacacore::test::onstep_responder(mount), INADDR_LOOPBACK, port) {
+        mount->set_position(1.0, 10.0);
+    }
 
     int port() const { return server.port(); }
-    void set_status(const std::string& reply) {
-        std::lock_guard<std::mutex> lock(state_->mutex);
-        state_->status = reply;
-    }
-    bool received(const std::string& command) const {
-        std::lock_guard<std::mutex> lock(state_->mutex);
-        return std::find(state_->commands.begin(), state_->commands.end(), command) != state_->commands.end();
-    }
-    bool received_any_stop() const {
-        std::lock_guard<std::mutex> lock(state_->mutex);
-        return std::any_of(state_->commands.begin(), state_->commands.end(),
-                           [](const std::string& c) { return c.rfind(":Q", 0) == 0; });
-    }
-
-private:
-    struct State {
-        std::mutex mutex;
-        std::string status = "nNpHEo190#";
-        std::vector<std::string> commands;
-        std::string reply(const std::string& chunk) {
-            std::lock_guard<std::mutex> lock(mutex);
-            commands.push_back(chunk);
-            if (chunk == ":GVP#") return "On-Step#";
-            if (chunk == ":GVN#") return "10.23a#";
-            if (chunk == ":GU#") return status;
-            if (chunk == ":GRa#") return "01:00:00.0000#";
-            if (chunk == ":GDe#") return "+10*00:00.000#";
-            if (chunk == ":GA#") return "+40*00:00#";
-            if (chunk == ":GZ#") return "000*00:00#";
-            if (chunk.rfind(":Q", 0) == 0 || chunk.rfind(":R", 0) == 0) return "";
-            if (chunk.rfind(":S", 0) == 0 || chunk == ":GXEE#") return "1";
-            return "0#";
-        }
-    };
-    std::shared_ptr<State> state_;
-
-public:
-    alpacacore::test::FakeMountServer server;
+    void set_status(const std::string& reply) { mount->set_status(reply); }
+    bool received(const std::string& command) const { return mount->count(command) > 0; }
+    bool received_any_stop() const { return received(":Q"); }
 };
 
 ConnectionInfo network_info(int port, int response_timeout_ms = 2000) {
@@ -1877,7 +1851,7 @@ alpacacore::catalog::DeviceCatalog onstep_catalog() {
 // node, so it was never lost and Connected stayed true on a closed connection)
 TEST_CASE("OnStep network - Connected drops when the controller hangs up with no client I/O",
           "[onstep][network][connected]") {
-    NetworkOnStep mount;
+    NetworkRig mount;
     REQUIRE(mount.server.ok());
     // The fake clock is never advanced and the poll is paused, so no status tick runs: only link_alive() can see
     // the hangup (decision 0005 rule 2).
@@ -1955,7 +1929,7 @@ TEST_CASE("OnStep network - a refused connect fails at once, naming the host and
 TEST_CASE("OnStep network - the reconnect after a hangup stops motion whatever the outage length, never while parking",
           "[onstep][network][connected]") {
     alpacacore::test::FakeTaskClock clock;
-    auto first = std::make_unique<NetworkOnStep>();
+    auto first = std::make_unique<NetworkRig>();
     REQUIRE(first->server.ok());
     const int port = first->port();
     auto driver = alpacacore::vendor::onstep::create_onstep_telescope(0, network_info(port), clock);
@@ -1971,7 +1945,7 @@ TEST_CASE("OnStep network - the reconnect after a hangup stops motion whatever t
     CHECK(refused.message.find("refused") != std::string::npos);
     REQUIRE_FALSE(driver->get_connected());
 
-    NetworkOnStep back(static_cast<std::uint16_t>(port));  // the controller is back, on the same port
+    NetworkRig back(static_cast<std::uint16_t>(port));  // the controller is back, on the same port
     REQUIRE(back.server.ok());
     clock.advance(std::chrono::seconds(1));  // the outage is now 21 s; 1 s since the refused reconnect
     SECTION("AbortSlew's stops are sent") {
@@ -2000,7 +1974,7 @@ TEST_CASE("OnStep network - the reconnect after a hangup stops motion whatever t
 // response timeout on the first tick)
 TEST_CASE("OnStep network - a reply that overruns the length bound fails at once and counts toward the link fault",
           "[onstep][network][connected]") {
-    NetworkOnStep mount;
+    NetworkRig mount;
     REQUIRE(mount.server.ok());
     auto driver = alpacacore::vendor::onstep::create_onstep_telescope(0, network_info(mount.port(), 3000));
     driver->set_connected(true);
@@ -2033,7 +2007,7 @@ TEST_CASE("OnStep network - a reply that overruns the length bound fails at once
 // onstep_catalog.cpp building a serial ConnectionInfo for it
 TEST_CASE("OnStep network - a network entry from the catalog connects to its host and port",
           "[onstep][network][connected][catalog]") {
-    NetworkOnStep mount;
+    NetworkRig mount;
     REQUIRE(mount.server.ok());
     const auto catalog = onstep_catalog();
     alpacacore::catalog::DeviceConfig config;
@@ -2053,7 +2027,7 @@ TEST_CASE("OnStep network - a network entry from the catalog connects to its hos
 // The catalog factory injects the configured optics and site elevation (#2885): a connected telescope reads them.
 TEST_CASE("OnStep network - a catalog entry's optics and site elevation reach the telescope",
           "[onstep][network][connected][catalog]") {
-    NetworkOnStep mount;
+    NetworkRig mount;
     REQUIRE(mount.server.ok());
     const auto catalog = onstep_catalog();
     alpacacore::catalog::DeviceConfig config;
