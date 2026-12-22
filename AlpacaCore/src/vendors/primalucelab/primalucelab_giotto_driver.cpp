@@ -295,10 +295,12 @@ private:
         const Unanswered command = *unanswered_;
         unanswered_.reset();
         if (s.light == command.light && (!command.light || s.brightness == command.brightness)) return;
-        failure_ = "the panel did not answer " +
-                   (command.light ? "CalibratorOn " + std::to_string(command.brightness) : "CalibratorOff") +
-                   (s.light ? " and is lit at " + std::to_string(s.brightness) : " and is off");
-        ALPACA_LOG_WARN(kLog, "GIOTTO calibrator command failed: " + *failure_);
+        const std::string failure =
+            "the panel did not answer " +
+            (command.light ? "CalibratorOn " + std::to_string(command.brightness) : "CalibratorOff") +
+            (s.light ? " and is lit at " + std::to_string(s.brightness) : " and is off");
+        ALPACA_LOG_WARN(kLog, "GIOTTO calibrator command failed: " + failure);
+        failure_ = failure;
     }
 
     // Caller holds transition_mutex_. The unit is unpublished under command_mutex_, so a command in flight commits
