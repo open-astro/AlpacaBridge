@@ -10,8 +10,9 @@ two ASCOM devices, `primalucelab_focuser_driver.cpp` (`MOT1`) and `primalucelab_
 ONE serial session (`primalucelab_protocol_wrapper.cpp`), the iOptron iFR shape ([iOptron](ioptron.instructions.md),
 "iFR focuser-rotator"). The ARCO has no USB port of its own: it is reached only through the focuser it is plugged
 into. Catalog vendor `primalucelab`, both devices with the same three fields (`connectionType`, `portPath`,
-`primaluceIndex`, 0 to INT_MAX). Each port opens under its own lock (`PrimaLuceLink::acquire()`), so a unit in its
-handshake never holds up a Connect on another port. The session is request/response with no poll, so an idle pull
+`primaluceIndex`, 0 to INT_MAX). `PrimaLuceLink::acquire()` goes through a
+`util::SharedLinkRegistry` (#3922), as the iFR does: a unit in its handshake never holds up a Connect on another port,
+and a Connect that arrives while the last holder is still closing the port waits for that close. The session is request/response with no poll, so an idle pull
 fails no exchange: since #3481 `link_alive()` also asks the link's `note_unplugged()` (the node gone, no I/O), and
 `Connected` reads false at once for both devices with the port released when the I/O lock is free.
 
@@ -42,6 +43,14 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
   refused, packed `a*10000+b*100+c`, with 10901..10998 accepted as prototypes; `LEDBLINKSTATUS` containing
   `calrestart_` is refused ("needs calibration"). The focuser also refuses a `CAL_MAXPOS` of 0. Every refusal names
   what to do in PrimaLuceLab's software. Nothing is written to the unit at connect.
+- **One initiator at a time, and Halt cancels** (#3922, the iFR rotator's shape, #3913): `initiator_mutex_` is held over
+  a whole `move()` of the focuser, and over a whole Sync, a Reverse change and the read and send of every move of the
+  ARCO. Lock order: `transition_mutex_`, `initiator_mutex_`, a status cache, the session's I/O lock, `mutex_`. Halt,
+  the getters and `set_connected()` never take it. A Halt or a Disconnect cancels a move that was not sent yet:
+  `motion_generation_` is read when the move is called (before the 250 ms quiet wait) and checked under the I/O lock
+  right before `GOTO` and right before each `MOVE_ABS`, and the move fails with `InvalidOperation` (`NotConnected`
+  while disconnected); the client must send it again. A move the unit refuses puts back the motion it was to replace,
+  so an earlier move is still watched for a miss.
 - **Focuser**: `MaxStep` and `MaxIncrement` are `CAL_MAXPOS`. Moves are `GOTO` (the vendor driver's command),
   clamped to `0..MaxStep` by the driver (#2028). A unit that refuses `GOTO` gets INDI's `MOVE_ABS {"STEP":n}` once,
   and `MOVE_ABS` for the rest of the session when it takes it (`PrimaLuceLink::focuser_goto()`). Moving is `BUSY == 1 or MST != "stop"`: INDI saw
