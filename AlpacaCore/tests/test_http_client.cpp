@@ -489,6 +489,24 @@ TEST_CASE("HttpClient - a call whose abort is already set throws without connect
     CHECK(client()->get_with(server.url(), kTimeout, options).body == "{}");
 }
 
+// open-astro#3917
+TEST_CASE("HttpClient - an abort with a condition of the caller ends calls while it holds", "[util][http-client]") {
+    LoopbackHttpServer server;
+    server.set_body("{}");
+    std::atomic<bool> ended{true};
+    HttpAbort abort([&ended] { return ended.load(); });
+    HttpGetOptions options;
+    options.abort = &abort;
+    CHECK(aborted_by([&] { (void)client()->get_with(server.url(), kTimeout, options); }));
+    abort.reset();  // clears abort() only
+    CHECK(abort.aborted());
+    CHECK(server.requests() == 0);
+    ended.store(false);
+    CHECK(client()->get_with(server.url(), kTimeout, options).body == "{}");
+    abort.abort();
+    CHECK(abort.aborted());
+}
+
 // open-astro#3761
 TEST_CASE("FakeHttpClient - head and the conditional headers are recorded, and an aborted call throws HttpAborted",
           "[util][http-client]") {

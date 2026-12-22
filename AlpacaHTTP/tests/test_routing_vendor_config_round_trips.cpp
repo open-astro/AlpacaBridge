@@ -275,6 +275,37 @@ void run_vendor_config_round_trips(alpacahttp::Router& router) {
     }
 #endif
 
+#ifdef ALPACACORE_ENABLE_ALLSKY
+    {
+        // case: allsky observingconditions settings survive the config round-trip (issue #3917)
+        const auto cfg = roundtrip_config(router,
+                                          {{"vendor", "allsky"},
+                                           {"deviceType", "observingconditions"},
+                                           {"deviceNumber", 9963},
+                                           {"imageUrl", "https://allsky.test/image.jpg"},
+                                           {"latitude", -23.5},
+                                           {"longitude", 11.25},
+                                           {"clearSkyStars", 150},
+                                           {"roiCenterX", 0.45},
+                                           {"roiCenterY", 0.55},
+                                           {"roiRadius", 0.3},
+                                           {"pollIntervalSeconds", 90},
+                                           {"timeoutSeconds", 120}},
+                                          "ObservingConditions", 9963);
+        EXPECT(cfg.is_object() && !cfg.empty());
+        EXPECT(cfg.value("imageUrl", "") == "https://allsky.test/image.jpg");
+        EXPECT(cfg.value("latitude", 0.0) == -23.5);
+        EXPECT(cfg.value("longitude", 0.0) == 11.25);
+        EXPECT(cfg.value("clearSkyStars", -1) == 150);
+        EXPECT(cfg.value("roiCenterX", -1.0) == 0.45);
+        EXPECT(cfg.value("roiCenterY", -1.0) == 0.55);
+        EXPECT(cfg.value("roiRadius", -1.0) == 0.3);
+        EXPECT(cfg.value("pollIntervalSeconds", -1) == 90);
+        EXPECT(cfg.value("timeoutSeconds", -1) == 120);
+        remove_device(router, "allsky", "observingconditions", 9963);
+    }
+#endif
+
 #ifdef ALPACACORE_ENABLE_CONDITIONS
     {
         // case: conditions safetymonitor sources, limits, ages and hold-off survive the config round-trip (issue #3631)

@@ -18,9 +18,14 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/http_client.h>
 #include <alpacacore/util/link_health.h>
+#include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/allsky/allsky_image_analysis.h>
 #include <alpacacore/vendor/allsky/allsky_observingconditions_driver.h>
 #include <alpacacore/version.h>
+
+#ifdef ALPACACORE_ENABLE_CONDITIONS
+#include <alpacacore/vendor/conditions/conditions_safetymonitor_driver.h>
+#endif
 
 #ifdef ALPACACORE_ENABLE_REMOTEALPACA
 #include <alpacacore/vendor/remotealpaca/remotealpaca_observingconditions_driver.h>
@@ -39,6 +44,7 @@
 #include <mutex>
 #include <random>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <typeinfo>
@@ -62,6 +68,7 @@
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_http_client.h"
+#include "fake_observingconditions_source.h"
 #include "fake_task_clock.h"
 #include "loopback_http_server.h"
 
@@ -232,6 +239,12 @@ struct Rig {
     void poll(std::chrono::nanoseconds by = std::chrono::minutes(5)) {
         clock.advance(by);
         REQUIRE(clock.wait_for_woken_settled(kRendezvous));
+    }
+    // A Refresh, and the fetch it wakes the parked poll for.
+    void refresh() {
+        const auto waits = clock.wait_count();
+        driver->refresh();
+        REQUIRE(clock.wait_for_wait_count(waits + 1, kRendezvous));
     }
     int code(const std::function<void()>& fn, std::string* message = nullptr) { return error_code_of(fn, message); }
     std::vector<FakeHttpClient::Request> gets() const {
@@ -632,7 +645,7 @@ TEST_CASE("Allsky ObservingConditions Driver - at most 32 frames are held, and R
     rig.clock.advance(std::chrono::seconds(10));
     for (int i = 1; i <= 40; ++i) {
         rig.camera.set(allsky_tiny_jpeg_numbered(i));
-        rig.driver->refresh();
+        rig.refresh();
     }
     rig.camera.set(allsky_tiny_jpeg_numbered(41));
     rig.poll(std::chrono::seconds(290));
@@ -727,9 +740,10 @@ TEST_CASE("Allsky ObservingConditions Driver - a 304 downloads and decodes nothi
     });
     rig.driver->set_connected(false);
     rig.connect();
-    std::string message;
-    CHECK(rig.code([&] { rig.driver->refresh(); }, &message) == AlpacaError::DriverException);
-    CHECK(message == "Allsky image request answered 304 to an unconditional request");
+    rig.poll(std::chrono::seconds(60));
+    rig.poll(std::chrono::seconds(60));
+    CHECK(rig.driver->get_link_fault() ==
+          "Allsky image request answered 304 to an unconditional request (3 consecutive failures)");
     rig.driver->set_connected(false);
 }
 
@@ -808,15 +822,14 @@ TEST_CASE("Allsky ObservingConditions Driver - three failed polls latch a fault;
         rig.camera.validators = false;
         rig.camera.get_status = 500;
     }
-    // Rule 1: a failed Refresh reaches its caller; a good one clears the standing fault, as a good poll does.
-    CHECK(rig.code([&] { rig.driver->refresh(); }, &message) == AlpacaError::DriverException);
-    CHECK(message == "Allsky image request answered HTTP 500");
-    CHECK_FALSE(rig.driver->get_link_fault().empty());
+    // Rule 1: a failed Refresh changes nothing; a good one clears the standing fault, as a good poll does.
+    rig.refresh();
+    CHECK(rig.driver->get_link_fault() == "scripted HTTP request failure (3 consecutive failures)");
     {
         std::lock_guard<std::mutex> lock(rig.camera.m);
         rig.camera.get_status = 200;
     }
-    rig.driver->refresh();
+    rig.refresh();
     CHECK(rig.driver->get_link_fault().empty());
     // Whatever a fetch throws counts as a failed poll, an exception outside std::exception too.
     rig.fake.set_responder([](const FakeHttpClient::Request&) -> alpacacore::util::HttpResponse { throw 42; });
@@ -868,54 +881,56 @@ TEST_CASE("Allsky ObservingConditions Driver - unsupported sensors, AveragePerio
     CHECK(d.get_time_since_last_update("") == Approx(0.0));
     d.set_connected(true);  // a Connect while connected changes nothing
     CHECK(rig.fake.requests().size() == 2);
-    d.refresh();  // Refresh fetches on the caller's thread: 304, nothing new
+    rig.refresh();  // 304, nothing new
     CHECK(rig.gets().size() == 2);
     d.set_connected(false);
     CHECK(rig.code([&] { (void)d.get_cloud_cover(); }) == AlpacaError::NotConnected);
     CHECK(rig.code([&] { d.refresh(); }) == AlpacaError::NotConnected);
 }
 
-// A Refresh a Disconnect overtakes ends as NotConnected, not as a failed request: the client disconnected the device.
-TEST_CASE("Allsky ObservingConditions Driver - a Refresh that a Disconnect aborts is NotConnected",
+// Decision 0009 rule 1: only a scheduled poll counts towards the latch, and a Refresh does not move the next one. A
+// failed Refresh shows in the age, which goes on growing.
+TEST_CASE("Allsky ObservingConditions Driver - a failed Refresh counts no failed poll and delays none",
           "[allsky][observingconditions][unit]") {
-    Rig rig;
+    Rig rig(kNight, camera_config(std::chrono::seconds(60)));
     rig.connect();
-    std::atomic<bool> in_fetch{false};
-    rig.fake.set_delay(std::chrono::milliseconds(300));
-    rig.fake.set_responder([&, inner = rig.camera.responder()](const FakeHttpClient::Request& r) {
-        in_fetch.store(true);
-        return inner(r);
-    });
-    std::string message;
-    int code = 0;
-    std::thread refresher([&] { code = error_code_of([&] { rig.driver->refresh(); }, &message); });
-    REQUIRE(alpacacore::test::wait_until([&] { return rig.fake.in_flight() > 0; }));
+    rig.fake.fail_next(1000);
+    rig.clock.advance(std::chrono::seconds(30));
+    for (int i = 0; i < 5; ++i) rig.refresh();
+    CHECK(rig.driver->get_link_fault().empty());
+    CHECK(rig.driver->get_time_since_last_update("CloudCover") == Approx(30.0));
+    const auto before = rig.gets().size();
+    CHECK(before == 6);
+    rig.poll(std::chrono::seconds(30));  // 60 s after the Connect: the first scheduled poll
+    CHECK(rig.gets().size() == before + 1);
+    rig.poll(std::chrono::seconds(60));
+    CHECK(rig.driver->get_link_fault().empty());
+    rig.poll(std::chrono::seconds(60));
+    CHECK(rig.driver->get_link_fault() == "scripted HTTP request failure (3 consecutive failures)");
     rig.driver->set_connected(false);
-    refresher.join();
-    CHECK(code == AlpacaError::NotConnected);
-    CHECK(message == "Allsky camera disconnected during Refresh");
-    CHECK_FALSE(in_fetch.load());  // the fake saw the abort before it answered
 }
 
-// A Disconnect that lands once the Refresh's download has finished, before the frame is kept: the frame is dropped and
-// the Refresh is NotConnected. The Disconnect runs inside the fake's answer, after its last abort check, so the
-// download ends normally. Main's coverage gate depended on a race to reach this path before.
-TEST_CASE("Allsky ObservingConditions Driver - a Refresh whose camera is disconnected after the download keeps nothing",
+// A download that a Disconnect ends is no failure of the camera. A Connect that is held keeps the Disconnect recorded
+// against it waiting, so the poll meets the abort before it is stopped.
+TEST_CASE("Allsky ObservingConditions Driver - a poll that a Disconnect aborts is no failed poll",
           "[allsky][observingconditions][unit]") {
     Rig rig;
     rig.connect();
-    const auto refresher = std::this_thread::get_id();
-    std::atomic<bool> disconnected{false};
-    rig.fake.set_responder([&, inner = rig.camera.responder()](const FakeHttpClient::Request& r) {
-        if (r.method == "GET" && std::this_thread::get_id() == refresher && !disconnected.exchange(true)) {
-            rig.driver->set_connected(false);
-        }
-        return inner(r);
-    });
-    std::string message;
-    CHECK(rig.code([&] { rig.driver->refresh(); }, &message) == AlpacaError::NotConnected);
-    CHECK(disconnected.load());
-    CHECK(message == "Device not connected");
+    alpacacore::test::Latch entry;
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                             [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                                 if (message == "run_connection_task: entry connect=true")
+                                                     entry.block();
+                                             });
+    rig.driver->connect();
+    REQUIRE(entry.wait_entered());
+    rig.driver->disconnect();
+    for (int i = 0; i < 3; ++i) rig.poll();
+    CHECK(rig.gets().size() == 4);  // the Connect's, and three that were aborted
+    CHECK(rig.driver->get_link_fault().empty());
+    CHECK(rig.driver->get_connected());
+    entry.release();
+    CHECK(alpacacore::test::wait_until([&] { return !rig.driver->get_connecting(); }));
     CHECK_FALSE(rig.driver->get_connected());
 }
 
@@ -928,6 +943,172 @@ TEST_CASE("Allsky ObservingConditions Driver - a refused poll thread fails the C
     CHECK_THROWS(rig.driver->set_connected(true));
     CHECK_FALSE(rig.driver->get_connected());
 }
+
+// #3917: the real libcurl client against a server that takes the connection and never answers the HEAD. A Disconnect
+// ends the Connect within about a second (libcurl looks at the abort once a second), not at the 60 s request timeout,
+// whichever way the Connect came: a client's own, or the synchronous one of the conditions safety monitor.
+TEST_CASE("Allsky ObservingConditions Driver - a Disconnect ends a Connect whose HEAD hangs",
+          "[allsky][observingconditions][unit]") {
+    alpacacore::test::LoopbackHttpServer server;
+    server.set_mode(alpacacore::test::LoopbackHttpServer::Mode::Stall);
+    auto config = camera_config();
+    config.image_url = server.url("/image.jpg");
+    config.timeout = std::chrono::seconds(15);
+    FakeTaskClock clock;
+    auto driver = as::create_allsky_observingconditions(
+        0, config, alpacacore::util::make_curl_http_client("AlpacaBridge-Test/1.0"), clock, [] { return kNight; });
+    const auto settles = [&] {
+        const auto t0 = std::chrono::steady_clock::now();
+        driver->disconnect();
+        const bool settled =
+            alpacacore::test::wait_until([&] { return !driver->get_connecting(); }, std::chrono::seconds(30));
+        CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(4));
+        return settled;
+    };
+    SECTION("the client's Connect") {
+        driver->connect();
+        REQUIRE(alpacacore::test::wait_until([&] { return server.requests() == 1; }));
+        CHECK(settles());
+        CHECK(driver->get_last_connect_error() == "Allsky camera connection cancelled by Disconnect");
+    }
+    SECTION("a synchronous Connect of another caller") {
+        std::string message;
+        auto call = std::async(std::launch::async,
+                               [&] { return error_code_of([&] { driver->set_connected(true); }, &message); });
+        REQUIRE(alpacacore::test::wait_until([&] { return server.requests() == 1; }));
+        CHECK(settles());
+        CHECK(call.get() == AlpacaError::NotConnected);
+        CHECK(message == "Allsky camera connection cancelled by Disconnect");
+    }
+    CHECK_FALSE(driver->get_connected());
+    // The Disconnect is over: the next Connect is not cancelled by it.
+    server.set_mode(alpacacore::test::LoopbackHttpServer::Mode::Answer);
+    server.set_body(star_field_jpeg(50));
+    CHECK(error_code_of([&] { driver->set_connected(true); }) == 0);
+    CHECK(driver->get_connected());
+    driver->set_connected(false);
+}
+
+// #3917: the destructor aborts, then waits for the connection task. A Connect that begins only after that abort must
+// still see it: here the task is held at its first log line until the destructor waits for it.
+TEST_CASE("Allsky ObservingConditions Driver - a Connect that starts late does not outlive the destructor's abort",
+          "[allsky][observingconditions][unit]") {
+    Rig rig;
+    std::atomic<int> answered{0};
+    rig.fake.set_delay(std::chrono::milliseconds(300));  // the abort is looked at before and after it
+    rig.fake.set_responder([&, inner = rig.camera.responder()](const FakeHttpClient::Request& r) {
+        answered.fetch_add(1);
+        return inner(r);
+    });
+    alpacacore::test::Latch entry;
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                             [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                                 if (message == "run_connection_task: entry connect=true")
+                                                     entry.block();
+                                             });
+    rig.driver->connect();
+    REQUIRE(entry.wait_entered());
+    std::thread destroyer([&] { rig.driver.reset(); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));  // into the destructor's join, which nothing shows
+    entry.release();
+    destroyer.join();
+    CHECK(answered.load() == 0);  // no HEAD was answered: the abort was still set
+}
+
+// #3917: Refresh wakes the poll and returns, however long the download takes. One that lands during a download is
+// fetched after it, so the answer is never older than the Refresh. Until then the held reading keeps its own age.
+TEST_CASE("Allsky ObservingConditions Driver - Refresh returns at once and the poll fetches after it",
+          "[allsky][observingconditions][unit]") {
+    Rig rig;
+    rig.connect();
+    rig.clock.advance(std::chrono::seconds(60));
+    alpacacore::test::Latch download;
+    std::atomic<bool> hold{true};
+    rig.fake.set_responder([&, inner = rig.camera.responder()](const FakeHttpClient::Request& r) {
+        auto reply = inner(r);  // the frame as it is when the download starts
+        if (r.method == "GET" && hold.exchange(false)) download.block();
+        return reply;
+    });
+    rig.camera.set(star_field_jpeg(150, 30, 7, false, 6));
+    const auto waits = rig.clock.wait_count();
+    const auto t0 = std::chrono::steady_clock::now();
+    rig.driver->refresh();
+    REQUIRE(download.wait_entered());
+    rig.camera.set(star_field_jpeg(150, 30, 7, false, 12));
+    rig.driver->refresh();
+    rig.driver->refresh();
+    CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5));
+    CHECK(rig.driver->get_time_since_last_update("CloudCover") == Approx(60.0));  // not the refreshed one yet
+    download.release();
+    REQUIRE(rig.clock.wait_for_wait_count(waits + 1, kRendezvous));
+    CHECK(rig.driver->get_time_since_last_update("CloudCover") == Approx(0.0));
+    const auto gets = rig.gets();
+    REQUIRE(gets.size() == 3);  // the Connect's, the held one and one for the two Refreshes during it
+    CHECK(gets[2].if_none_match == "\"2\"");
+    CHECK(rig.fake.max_in_flight() == 1);
+    rig.driver->set_connected(false);
+}
+
+#ifdef ALPACACORE_ENABLE_CONDITIONS
+// #3917: the conditions safety monitor over this driver and a weather station with no CloudCover (WeeWX). A camera
+// that freezes at night is unsafe at the configured age and stays unsafe; one with no frame yet is unsafe too; in
+// daylight the camera measures nothing and that alone is no reason.
+TEST_CASE("Allsky ObservingConditions Driver - the conditions monitor is unsafe when the camera freezes at night",
+          "[allsky][conditions][observingconditions][unit]") {
+    namespace cs = alpacacore::vendor::conditions;
+    const auto monitor = [](Rig& rig, std::chrono::seconds max_cloud_age) {
+        auto weather = std::make_shared<alpacacore::test::FakeObservingConditionsSource>(0);
+        weather->set("rainrate", 0.0);
+        std::shared_ptr<alpacacore::ObservingConditionsDriver> camera(std::shared_ptr<void>{}, rig.driver.get());
+        cs::ConditionsSafetyConfig config;
+        config.cloud_device = 1;
+        config.hold_off = std::chrono::seconds(0);
+        config.max_cloud_age = max_cloud_age;
+        config.poll_interval = std::chrono::hours(24);
+        return cs::create_conditions_safetymonitor(
+            0, config,
+            [weather, camera](int n) -> std::shared_ptr<alpacacore::ObservingConditionsDriver> {
+                if (n == 0) return weather;
+                return camera;
+            },
+            rig.clock);
+    };
+    SECTION("night") {
+        // Within the camera's own 15 minute bound, and past it.
+        const auto max_age = GENERATE(std::chrono::minutes(10), std::chrono::minutes(15), std::chrono::minutes(60));
+        CAPTURE(max_age.count());
+        Rig rig;
+        rig.connect();
+        auto safety = monitor(rig, max_age);
+        safety->set_connected(true);
+        CHECK_FALSE(safety->get_is_safe());  // one frame: no cloud cover yet
+        rig.camera.set(star_field_jpeg(150, 30, 7, false, 6));
+        rig.poll();
+        CHECK(safety->get_is_safe());
+        rig.poll();  // frozen from here on: 304s
+        CHECK(safety->get_is_safe());
+        for (int minutes = 10; minutes <= 90; minutes += 5) {
+            rig.poll();
+            CAPTURE(minutes);
+            if (minutes > 10) CHECK_FALSE(safety->get_is_safe());
+        }
+        rig.camera.set(star_field_jpeg(150, 30, 7, false, 12));
+        rig.poll();
+        CHECK(safety->get_is_safe());
+        safety->set_connected(false);
+    }
+    SECTION("daylight") {
+        Rig rig(kNoon);
+        rig.connect();
+        auto safety = monitor(rig, std::chrono::minutes(15));
+        safety->set_connected(true);
+        CHECK(safety->get_is_safe());
+        for (int i = 0; i < 6; ++i) rig.poll();  // half an hour of the same frame: daytime capture is off
+        CHECK(safety->get_is_safe());
+        safety->set_connected(false);
+    }
+}
+#endif
 
 #ifdef ALPACACORE_ENABLE_REMOTEALPACA
 TEST_CASE("Allsky ObservingConditions Driver - the test seams refuse another vendor's driver",
