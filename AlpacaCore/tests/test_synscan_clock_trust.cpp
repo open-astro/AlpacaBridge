@@ -46,6 +46,7 @@
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_mount_server.h"
+#include "fake_synscan_handset.h"
 #include "fake_task_clock.h"
 
 namespace {
@@ -119,105 +120,6 @@ private:
     std::optional<std::thread::id> waiter_;
 };
 
-// The handset: records every command, answers the connect's queries, and reports the mount clock 2020-01-02
-// 03:04:05 UTC (zone 0, no DST) to `h`. A 'w' (site read) can be held until released, and so can the next 'p' (pier
-// side read) once armed. `L` answers goto_in_progress (a GOTO started from the keypad, which the driver never sent).
-struct FakeHandset {
-    std::mutex mutex;
-    std::condition_variable cv;
-    std::vector<std::string> commands;
-    std::atomic<bool> goto_in_progress{false};
-    std::atomic<char> alignment_reply{'0'};  // the `J` byte: '0' not aligned, '\x01' aligned, anything else garbled
-    bool hold_site_read = false;
-    bool site_read_entered = false;
-    bool hold_next_pier_read = false;
-    bool pier_read_held = false;
-
-    int count(char prefix) {
-        std::lock_guard<std::mutex> lock(mutex);
-        return static_cast<int>(std::count_if(commands.begin(), commands.end(),
-                                              [prefix](const std::string& c) { return !c.empty() && c[0] == prefix; }));
-    }
-    void release_site_read() {
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            hold_site_read = false;
-        }
-        cv.notify_all();
-    }
-    bool wait_site_read_entered(milliseconds bound) {
-        std::unique_lock<std::mutex> lock(mutex);
-        return cv.wait_for(lock, bound, [this] { return site_read_entered; });
-    }
-    void hold_next_pier_side_read() {
-        std::lock_guard<std::mutex> lock(mutex);
-        hold_next_pier_read = true;
-    }
-    bool wait_pier_read_held(milliseconds bound) {
-        std::unique_lock<std::mutex> lock(mutex);
-        return cv.wait_for(lock, bound, [this] { return pier_read_held; });
-    }
-    void release_pier_read() {
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            pier_read_held = false;
-        }
-        cv.notify_all();
-    }
-
-    alpacacore::test::FakeMountServer::Responder responder() {
-        return [this](const std::string& chunk) -> std::string {
-            if (chunk.empty()) return "0#";
-            {
-                std::unique_lock<std::mutex> lock(mutex);
-                commands.push_back(chunk);
-                if (chunk[0] == 'w') {
-                    site_read_entered = true;
-                    cv.notify_all();
-                    cv.wait(lock, [this] { return !hold_site_read; });
-                }
-                if (chunk[0] == 'p' && hold_next_pier_read) {
-                    hold_next_pier_read = false;
-                    pier_read_held = true;
-                    cv.notify_all();
-                    cv.wait(lock, [this] { return !pier_read_held; });
-                }
-            }
-            switch (chunk[0]) {
-                case 'K':
-                    return std::string(1, chunk.size() > 1 ? chunk[1] : 'K') + "#";
-                case 'e':
-                case 'z':
-                    return "12AB0500,20000500#";
-                case 'E':  // the V3 (16-bit) position reads
-                case 'Z':
-                    return "1234,4000#";
-                case 'L':
-                    return goto_in_progress.load() ? "1#" : "0#";
-                case 'J':
-                    return std::string(1, alignment_reply.load()) + "#";
-                case 'h':
-                    return std::string{3, 4, 5, 1, 2, 20, 0, 0} + "#";
-                case 'w':
-                    return std::string(8, '\0') + "#";
-                case 'm':
-                    return std::string(1, static_cast<char>(50)) + "#";
-                case 't':
-                    return std::string(1, '\x02') + "#";
-                case 'H':
-                case 'R':  // the V3 GOTO
-                case 'W':
-                case 'P':
-                case 'M':
-                case 'T':
-                    return "#";
-                default:
-                    return "0#";
-            }
-        };
-    }
-};
-
 // Each re-sync body's end, with whether it wrote the mount clock.
 class ResyncDone {
 public:
@@ -244,8 +146,24 @@ private:
     std::vector<bool> results_;
 };
 
-const auto kMountClock = std::chrono::sys_days{std::chrono::year{2020} / 1 / 2} + std::chrono::hours(3) +
-                         std::chrono::minutes(4) + std::chrono::seconds(5);
+constexpr std::chrono::sys_seconds kMountClock = std::chrono::sys_days{std::chrono::year{2020} / 1 / 2} +
+                                                 std::chrono::hours(3) + std::chrono::minutes(4) +
+                                                 std::chrono::seconds(5);
+
+// The shared handset as these cases need it: not star aligned, its clock at kMountClock, tracking, and a GOTO that `L`
+// never reports. The members are the names the cases' assertions use.
+struct ClockHandset : alpacacore::test::FakeSynScanHandset {
+    explicit ClockHandset(alpacacore::util::TaskClock& clock)
+        : FakeSynScanHandset(clock, alpacacore::test::SynScanGotoLanding::Stays, "12AB0500,20000500#") {
+        clock_time = kMountClock;
+        aligned = false;
+        tracking_mode = 2;
+        no_motion = true;
+    }
+    int count(char prefix) { return received(prefix).load(); }
+    bool wait_site_read_entered(milliseconds bound) { return w_latch.wait_entered(bound); }
+    bool wait_pier_read_held(milliseconds bound) { return p_latch.wait_entered(bound); }
+};
 
 bool near_host_now(std::chrono::system_clock::time_point utc) {
     const auto diff = utc - std::chrono::system_clock::now();
@@ -255,13 +173,14 @@ bool near_host_now(std::chrono::system_clock::time_point utc) {
 // A fake clock, the handset and the driver, built in that order and destroyed in reverse (the driver first).
 struct Rig {
     alpacacore::test::FakeTaskClock clock;
-    FakeHandset handset;
+    ClockHandset handset{clock};
     alpacacore::test::FakeMountServer server{handset.responder()};
     ResyncDone done;
     std::unique_ptr<alpacacore::TelescopeDriver> driver;
 
     explicit Rig(bool sync_time_on_connect, sc::SynScanVersion version = sc::SynScanVersion::V4) {
         REQUIRE(server.ok());
+        if (version == sc::SynScanVersion::V3) handset.set_position("1234,4000#");  // the 16-bit reads
         sc::ConnectionInfo conn;
         conn.type = sc::ConnectionType::Network;
         conn.host = "127.0.0.1";
@@ -272,8 +191,8 @@ struct Rig {
         sc::seams_for_testing(*driver).clock_resync_done.set([this](bool wrote) { done.record(wrote); });
     }
     ~Rig() {
-        handset.release_site_read();
-        handset.release_pier_read();
+        handset.w_latch.release();
+        handset.p_latch.release();
         driver->set_connected(false);
         driver.reset();
     }
@@ -351,7 +270,7 @@ TEST_CASE("SynScan host clock - a UTCDate write sends the host zone and DST flag
     rig.connect();
 
     const auto h_command = [&] {
-        std::lock_guard<std::mutex> lock(rig.handset.mutex);
+        std::lock_guard<std::mutex> lock(rig.handset.command_mutex);
         const auto it = std::find_if(rig.handset.commands.rbegin(), rig.handset.commands.rend(),
                                      [](const std::string& c) { return !c.empty() && c[0] == 'H'; });
         REQUIRE(it != rig.handset.commands.rend());
@@ -393,7 +312,7 @@ TEST_CASE("SynScan host clock - a UTCDate write sends the client's date and time
                              std::chrono::minutes(34) + std::chrono::seconds(56));
     std::string h;
     {
-        std::lock_guard<std::mutex> lock(rig.handset.mutex);
+        std::lock_guard<std::mutex> lock(rig.handset.command_mutex);
         const auto it = std::find_if(rig.handset.commands.rbegin(), rig.handset.commands.rend(),
                                      [](const std::string& c) { return !c.empty() && c[0] == 'H'; });
         REQUIRE(it != rig.handset.commands.rend());
@@ -427,7 +346,7 @@ TEST_CASE("SynScan host clock - a UTCDate write in winter sends the DST flag off
                              std::chrono::minutes(34) + std::chrono::seconds(56));
     std::string h;
     {
-        std::lock_guard<std::mutex> lock(rig.handset.mutex);
+        std::lock_guard<std::mutex> lock(rig.handset.command_mutex);
         const auto it = std::find_if(rig.handset.commands.rbegin(), rig.handset.commands.rend(),
                                      [](const std::string& c) { return !c.empty() && c[0] == 'H'; });
         REQUIRE(it != rig.handset.commands.rend());
@@ -477,6 +396,7 @@ TEST_CASE("SynScan host clock - a host clock step while connected re-syncs the m
     Rig rig(true);
     rig.connect();
     REQUIRE(rig.handset.count('H') == 1);
+    rig.handset.j_ascii = true;  // some firmware answers '0', not chr(0)
 
     rig.driver->on_host_clock_changed(HostClockEvent{HostClockEvent::Kind::Stepped, milliseconds(5000)});
     REQUIRE(rig.done.wait(1, kBound) == std::optional<bool>(true));
@@ -492,7 +412,7 @@ TEST_CASE("SynScan host clock - a trusted connect to an aligned handset still wr
           "[synscan][clock]") {
     alpacacore::test::HostClockTrustGuard trust(true);
     Rig rig(true);
-    rig.handset.alignment_reply.store('\x01');
+    rig.handset.aligned.store(true);
     rig.connect();
 
     CHECK(rig.handset.count('H') == 1);
@@ -505,7 +425,7 @@ TEST_CASE("SynScan host clock - a re-sync leaves an aligned handset's clock alon
     Rig rig(true);
     rig.connect();
     REQUIRE(rig.handset.count('H') == 1);
-    rig.handset.alignment_reply.store('\x01');
+    rig.handset.aligned.store(true);
 
     rig.driver->on_host_clock_changed(HostClockEvent{HostClockEvent::Kind::Stepped, milliseconds(5000)});
     REQUIRE(rig.done.wait(1, kBound) == std::optional<bool>(false));
@@ -528,7 +448,7 @@ TEST_CASE("SynScan host clock - a re-sync whose alignment query fails writes not
     Rig rig(true);
     rig.connect();
     REQUIRE(rig.handset.count('H') == 1);
-    rig.handset.alignment_reply.store('X');  // neither aligned nor not aligned: no answer
+    rig.handset.j_garbled.store(true);  // neither aligned nor not aligned: no answer
 
     rig.driver->on_host_clock_changed(HostClockEvent{HostClockEvent::Kind::BecameTrusted, milliseconds(0)});
     REQUIRE(rig.done.wait(1, kBound) == std::optional<bool>(false));
@@ -662,7 +582,7 @@ TEST_CASE("SynScan PulseGuide - a keypad slew detected at the preceding wire tur
             clock_turn.block();
         } else {
             // The pulse already read L=0. The preceding clock check now sees L=1.
-            rig.handset.goto_in_progress = true;
+            rig.handset.report_slewing = true;
             clock_turn.release();
         }
     });
@@ -700,7 +620,7 @@ TEST_CASE("SynScan host clock - a re-sync queued behind a PulseGuide's wire turn
         }
         queued_cv.notify_all();
     });
-    rig.handset.hold_next_pier_side_read();
+    rig.handset.p_hold = true;
     std::exception_ptr pulse_error;
     std::thread pulse([&] {
         try {
@@ -710,10 +630,10 @@ TEST_CASE("SynScan host clock - a re-sync queued behind a PulseGuide's wire turn
         }
     });
     struct JoinPulse {
-        FakeHandset& handset;
+        ClockHandset& handset;
         std::thread& thread;
         ~JoinPulse() {
-            handset.release_pier_read();
+            handset.p_latch.release();
             if (thread.joinable()) thread.join();
         }
     } join_pulse{rig.handset, pulse};
@@ -730,7 +650,7 @@ TEST_CASE("SynScan host clock - a re-sync queued behind a PulseGuide's wire turn
         REQUIRE(queued_cv.wait_for(lock, kBound, [&] { return queued > queued_by_pulse; }));
     }
     sc::seams_for_testing(*rig.driver).wire_turn_wait.set(nullptr);
-    rig.handset.release_pier_read();
+    rig.handset.p_latch.release();
     pulse.join();
     REQUIRE_FALSE(pulse_error);
 
@@ -886,10 +806,7 @@ TEST_CASE("SynScan host clock - a host clock change during a connect is acted on
           "[synscan][clock]") {
     TrustGuard trust(false);
     Rig rig(true);
-    {
-        std::lock_guard<std::mutex> lock(rig.handset.mutex);
-        rig.handset.hold_site_read = true;  // the `w` comes after the connect's trust check
-    }
+    rig.handset.w_hold = true;  // the `w` comes after the connect's trust check
     std::thread connecting([&] { rig.driver->set_connected(true); });
     REQUIRE(rig.handset.wait_site_read_entered(kBound));
     CHECK(rig.handset.count('H') == 0);
@@ -902,7 +819,7 @@ TEST_CASE("SynScan host clock - a host clock change during a connect is acted on
     REQUIRE(hook.wait_for(kBound) == std::future_status::ready);
     CHECK(sc::clock_resync_starts_for_testing(*rig.driver) == 0);
 
-    rig.handset.release_site_read();
+    rig.handset.w_latch.release();
     connecting.join();
     REQUIRE(rig.driver->get_connected());
     REQUIRE(rig.done.wait(1, kBound) == std::optional<bool>(true));
@@ -927,7 +844,7 @@ TEST_CASE("SynScan host clock - a handset GOTO that starts before the re-sync's 
         ~ClearTurnHook() { sc::seams_for_testing(driver).wire_turn_wait.set(nullptr); }
     } clear_turn_hook{*rig.driver};
     sc::seams_for_testing(*rig.driver).wire_turn_wait.set([&] {
-        if (armed.exchange(false)) rig.handset.goto_in_progress.store(true);
+        if (armed.exchange(false)) rig.handset.report_slewing.store(true);
     });
     const int slew_reads = rig.handset.count('L');
 
@@ -941,7 +858,7 @@ TEST_CASE("SynScan host clock - a handset GOTO that starts before the re-sync's 
     CHECK(rig.done.size() == 0);
 
     sc::seams_for_testing(*rig.driver).wire_turn_wait.set(nullptr);
-    rig.handset.goto_in_progress.store(false);  // the keypad GOTO lands
+    rig.handset.report_slewing.store(false);  // the keypad GOTO lands
     rig.clock.advance(std::chrono::seconds(1));
     REQUIRE(rig.done.wait(1, kBound) == std::optional<bool>(true));
     CHECK(rig.handset.count('H') == 2);

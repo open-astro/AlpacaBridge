@@ -45,14 +45,17 @@
 // - Fixed-rate moves (P chr(2) ... 36/37) and Dec variable-rate moves are acknowledged and move nothing; an RA
 //   variable-rate move replaces tracking (mode 0) but does not end a GOTO in flight, which only M does.
 // - The pointing state (p) is a knob (pointing_state), not derived from the position and the meridian.
-// - The clock (h) always answers 12:00:00 on 1 Jan 2026, UTC, and an H write does not change it.
+// - The clock (h) stands still at clock_time, and an H write does not change it.
 // - The site (w) always answers 0/0; a W write does not change it.
-// - J (alignment), the motor-controller version passthrough (P ... 254) and the slow-GOTO / set-position passthroughs
-//   (P chr(4) ... 23 / 4) are not modelled: they get no reply. The driver under test does not send them.
+// - The alignment (J) is a knob (aligned), not derived from a star alignment or a Sync.
+// - The motor-controller version passthrough (P ... 254) and the slow-GOTO / set-position passthroughs
+//   (P chr(4) ... 23 / 4) are acknowledged with a bare "#" like every other passthrough. The driver under test does not
+//   send them.
 
 #include <alpacacore/util/task_clock.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -67,16 +70,21 @@
 #include <utility>
 #include <vector>
 
+#include "connect_hold_gate.h"
 #include "fake_mount_motion_model.h"
 #include "fake_mount_server.h"
 #include "nexstar_hc_wire.h"
 
 namespace alpacacore::test {
 
-// The handset clock and site as a connect reads them, eight binary bytes and "#" each: 12:00:00 on 1 Jan 2026 (UTC, no
-// DST) and 0/0. A fake that answers `h` or `w` with anything shorter makes the read wait out the whole response
-// timeout, which is most of a slow test binary's time (#3274).
-inline std::string synscan_time_reply() { return std::string("\x0c\x00\x00\x01\x01\x1a\x00\x00", 8) + "#"; }
+// The handset clock and site as a connect reads them, eight binary bytes and "#" each: by default 12:00:00 on 1 Jan
+// 2026 (UTC, no DST) and 0/0. A fake that answers `h` or `w` with anything shorter makes the read wait out the whole
+// response timeout, which is most of a slow test binary's time (#3274).
+inline constexpr std::chrono::sys_seconds kSynScanClock =
+    std::chrono::sys_days{std::chrono::year{2026} / 1 / 1} + std::chrono::hours{12};
+inline std::string synscan_time_reply(std::chrono::sys_seconds at = kSynScanClock) {
+    return hc_wire::time_bytes(at) + "#";
+}
 inline std::string synscan_site_reply() { return std::string(8, '\0') + "#"; }
 
 /// Whether a GOTO moves the position the handset reports. No default: each test file states the scenario it runs.
@@ -143,6 +151,12 @@ public:
     std::atomic<unsigned char> model_id{50};
     /// The `p` reply ('E' or 'W', protocol v3.3 "Get Mount Pointing State"); 'E' is a northern mount, not flipped.
     std::atomic<char> pointing_state{'E'};
+    /// The `h` reply. ConformU mode answers from the model's clock instead.
+    std::atomic<std::chrono::sys_seconds> clock_time{kSynScanClock};
+    /// The `J` reply: the handset holds a star alignment, so a host clock re-sync leaves its clock alone.
+    std::atomic<bool> aligned{true};
+    /// J answers ASCII '1' / '0', not chr(1) / chr(0).
+    std::atomic<bool> j_ascii{false};
     /// A GOTO moves the reported position (SynScanGotoLanding::OnTarget). A case may change it mid-run.
     std::atomic<bool> land_on_goto{false};
 
@@ -210,6 +224,14 @@ public:
     std::atomic<Clock::rep> gate_h_entered{0};
     /// The w site read goes unanswered, so the driver has no site unless config or a client supplies one.
     std::atomic<bool> no_location{false};
+    /// While set, a w site read blocks on w_latch before it is answered.
+    std::atomic<bool> w_hold{false};
+    Latch w_latch;
+    /// The next p read blocks on p_latch before it is answered.
+    std::atomic<bool> p_hold{false};
+    Latch p_latch;
+    /// J answers a byte that is neither aligned nor not aligned.
+    std::atomic<bool> j_garbled{false};
     /// The command log records the status poll's reads (e, t) as well as every other logged prefix. A case that
     /// counts the whole log across a status poll turns it off.
     std::atomic<bool> log_status_reads{true};
@@ -218,6 +240,8 @@ public:
 
     /// Every command received, answered or not.
     std::atomic<int> requests{0};
+    /// The commands received that start with @p first_byte, answered or not, logged or not.
+    std::atomic<int>& received(char first_byte) { return received_[static_cast<unsigned char>(first_byte)]; }
     /// GOTOs accepted (answered).
     std::atomic<int> goto_count{0};
     /// True from an accepted GOTO until the next M.
@@ -333,6 +357,7 @@ private:
 
     std::string answer(const std::string& chunk) {
         requests.fetch_add(1);
+        received(chunk[0]).fetch_add(1);
         {
             std::function<void(const std::string&)> hook;
             {
@@ -353,7 +378,10 @@ private:
                 return "042A00#";
             case 'm':  // model: chr(model) & "#"
                 return std::string(1, static_cast<char>(model_id.load())) + "#";
+            case 'J':  // alignment complete: chr(1) or chr(0) & "#"
+                return j_garbled.load() ? "?#" : hc_wire::alignment_reply(aligned.load(), j_ascii.load());
             case 'p':  // pointing state: "E" or "W" & "#"
+                if (p_hold.exchange(false)) p_latch.block();
                 return std::string(1, pointing_state.load()) + "#";
             case 'e':
             case 'E':
@@ -462,12 +490,13 @@ private:
             case 'S':
                 hold_for(gate_s_ms, &gate_s_entered, nullptr);
                 return "#";
-            case 'h':  // time: eight binary bytes & "#": 12:00:00 on 1 Jan 2026, UTC, no DST
-                return synscan_time_reply();
+            case 'h':  // time: eight binary bytes & "#", UTC, no DST
+                return synscan_time_reply(clock_time.load());
             case 'H':  // set time: "#"
                 hold_for(gate_h_ms, &gate_h_entered, nullptr);
                 return "#";
             case 'w':  // site: eight binary bytes & "#" (0/0)
+                if (w_hold.load()) w_latch.block();
                 if (no_location.load()) return "";
                 return synscan_site_reply();
             case 'W':  // set site: "#"
@@ -582,6 +611,7 @@ private:
     std::atomic<std::int64_t> clock_offset_s_{0};   // handset clock less the model's, set by H
     std::atomic<bool> ra_variable_move_{false};     // ConformU mode: the RA motor runs a variable-rate move
     std::atomic<Clock::rep> goto_started_{0};
+    std::array<std::atomic<int>, 256> received_{};
     std::mutex mutex_;  // position_, gotos_
     std::string position_;
     std::vector<std::string> gotos_;
