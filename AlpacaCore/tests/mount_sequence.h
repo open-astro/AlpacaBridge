@@ -138,6 +138,11 @@ public:
                         const auto code = error_code_of([&] { driver().pulse_guide(direction, 500); });
                         REQUIRE(code == AlpacaError::InvalidOperation);
                     } else {
+                        if (!driver().get_tracking()) {
+                            const auto code = error_code_of([&] { driver().pulse_guide(direction, 500); });
+                            REQUIRE(code == AlpacaError::InvalidOperation);
+                            call([this] { driver().set_tracking(true); });
+                        }
                         pulse_guide(direction);
                     }
                     break;
@@ -507,7 +512,8 @@ protected:
 
     void pulse_guide(int direction) override {
         call([&] { driver().pulse_guide(direction, 500); });
-        REQUIRE(wait_until([this] { return state().pulse_active; }, kBound));
+        // The body can still wait on the clock for the check of the stop before it (#3701).
+        REQUIRE(until([this] { return state().pulse_active; }));
     }
 
     void start_park() override {

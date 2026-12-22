@@ -47,7 +47,8 @@ WireMount make_mount(FakeTaskClock& clock) {
             .go_to = "SlewToRaDec",
             .jog_start = "DoCommand(9,",
             .unpark = "Tele.Unpark()",
-            .reply_timeout = 800ms};
+            .reply_timeout = 800ms,
+            .traits = {.jog_rate = 256 * 15.0411 / 3600}};
 }
 
 }  // namespace

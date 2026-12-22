@@ -69,6 +69,11 @@ enum class Scenario {
     AbortHoldsSlewing,
     StoppedParkRaises,
     ParkDuringUnpark,
+    SettleHoldsSlewing,
+    SettleEnds,
+    SettleOfSyncSlewEnds,
+    PulseNeedsTracking,
+    AxisRatesAreMoveAxisRates,
 };
 
 /// A scenario a mount does not run, and why.
@@ -205,6 +210,17 @@ private:
         m.miss_stops(false);
         m.call([&] { m.driver().abort_slew(); });
         REQUIRE(m.until([&] { return stopped(m); }));
+    }
+
+    /// A GOTO with SlewSettleTime `settle` has ended at the mount, and the driver waits out the settle time.
+    static void land_go_to(MountSequence& m, std::chrono::seconds settle) {
+        if (!m.driver().get_tracking()) m.call([&] { m.driver().set_tracking(true); });
+        m.call([&] { m.driver().set_slew_settle_time(static_cast<int>(settle.count())); });
+        m.go_to(m.state());
+        REQUIRE(m.until([&] { return !m.state().slewing; }, std::chrono::minutes(3)));
+        // Longer than a driver's landing check and landing refinement, which hold Slewing with no settle time too.
+        REQUIRE_FALSE(m.until([&] { return !m.driver().get_slewing(); }, std::chrono::seconds(60)));
+        REQUIRE_FALSE(MountSequence::moving(m.state()));
     }
 
     /// A Connect of `m` while another entry's mount is connected, with the answer the vendor gives.
@@ -579,6 +595,109 @@ private:
                  REQUIRE_NOTHROW(unpark.get());
                  REQUIRE(m.until([&] { return m.driver().get_at_park() && stopped(m); }, std::chrono::minutes(3)));
                  REQUIRE(m.state().parked);
+             }},
+            {Scenario::SettleHoldsSlewing, "Slewing stays true for SlewSettleTime after a GOTO lands (#3909)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 m.connect();
+                 land_go_to(m, std::chrono::seconds(90));
+                 REQUIRE(m.until([&] { return stopped(m); }, std::chrono::seconds(90)));
+             }},
+            {Scenario::SettleEnds, "AbortSlew, a MoveAxis and a reconnect end the settle time (#3909)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 constexpr std::chrono::seconds kSettle{300};
+                 m.connect();
+                 land_go_to(m, kSettle);
+                 m.call([&] { m.driver().abort_slew(); });
+                 REQUIRE(m.until([&] { return stopped(m); }));
+                 land_go_to(m, kSettle);
+                 m.jog(1);
+                 m.call([&] { m.driver().move_axis(1, 0.0); });
+                 REQUIRE(m.until([&] { return stopped(m); }));
+                 land_go_to(m, kSettle);
+                 m.call([&] { m.driver().set_connected(false); });
+                 m.connect();
+                 REQUIRE(m.until([&] { return stopped(m); }));
+             }},
+            {Scenario::SettleOfSyncSlewEnds, "AbortSlew ends the settle time of a SlewToCoordinates (#3909)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 m.connect();
+                 land_go_to(m, std::chrono::seconds(90));
+                 REQUIRE(m.until([&] { return stopped(m); }, std::chrono::seconds(90)));
+                 const double ra = m.driver().get_right_ascension();
+                 const double dec = m.state().dec_degrees < -60 ? -50 : -75;
+                 m.call([&] { m.driver().set_slew_settle_time(300); });
+                 auto slew = std::async(std::launch::async, [&] {
+                     return error_code_of([&] { m.driver().slew_to_coordinates(ra, dec); });
+                 });
+                 const auto returned = [&] {
+                     return slew.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+                 };
+                 REQUIRE(m.until([&] { return m.state().slewing; }));
+                 REQUIRE(m.until([&] { return !m.state().slewing; }, std::chrono::minutes(3)));
+                 REQUIRE_FALSE(m.until(returned, std::chrono::seconds(60)));
+                 REQUIRE(m.driver().get_slewing());
+                 m.call([&] { m.driver().abort_slew(); });
+                 REQUIRE(m.until([&] { return stopped(m); }));
+                 REQUIRE(m.until(returned, std::chrono::seconds(300)));
+             }},
+            {Scenario::PulseNeedsTracking, "PulseGuide with Tracking off is refused (#3909)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 const auto pulse_ends = [&] {
+                     return m.until([&] { return !m.state().pulse_active && !m.driver().get_is_pulse_guiding(); });
+                 };
+                 m.connect();
+                 if (m.driver().get_tracking()) m.call([&] { m.driver().set_tracking(false); });
+                 for (int polls = 0; polls < 2; ++polls) {
+                     for (int direction : {0, 1, 2, 3}) {
+                         CAPTURE(polls, direction);
+                         require_alpaca_error([&] { m.driver().pulse_guide(direction, 500); },
+                                              AlpacaError::InvalidOperation);
+                     }
+                     REQUIRE_FALSE(MountSequence::moving(m.state()));
+                     m.poll();
+                 }
+                 // Tracking the driver has just been told, or that a motion has just left on, is on.
+                 m.call([&] { m.driver().set_tracking(true); });
+                 m.pulse_guide(2);
+                 REQUIRE(pulse_ends());
+                 m.go_to(m.state());
+                 REQUIRE(m.until([&] { return stopped(m); }, std::chrono::minutes(3)));
+                 m.pulse_guide(0);
+                 REQUIRE(pulse_ends());
+                 for (int axis : {0, 1}) {
+                     CAPTURE(axis);
+                     m.jog(axis);
+                     m.poll();
+                     m.call([&] { m.driver().move_axis(axis, 0.0); });
+                     REQUIRE(m.until([&] { return stopped(m); }));
+                     m.pulse_guide(axis == 0 ? 3 : 1);
+                     REQUIRE(pulse_ends());
+                 }
+             }},
+            {Scenario::AxisRatesAreMoveAxisRates, "MoveAxis takes the AxisRates rates and no other (#3909)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 m.connect();
+                 for (int axis : {0, 1}) {
+                     const auto rates = m.driver().get_axis_rate_ranges(axis);
+                     REQUIRE_FALSE(rates.empty());
+                     double below = 0.0;  // the top of the range before
+                     for (const auto& [low, high] : rates) {
+                         CAPTURE(axis, low, high);
+                         REQUIRE(low >= below);
+                         if (low - below > 1e-3) {
+                             for (double sign : {1.0, -1.0}) {
+                                 require_alpaca_error([&] { m.driver().move_axis(axis, sign * (low + below) / 2.0); },
+                                                      AlpacaError::InvalidValue);
+                             }
+                         }
+                         m.call([&] { m.driver().move_axis(axis, high); });
+                         m.call([&] { m.driver().move_axis(axis, 0.0); });
+                         REQUIRE(m.until([&] { return stopped(m); }));
+                         below = high;
+                     }
+                     require_alpaca_error([&] { m.driver().move_axis(axis, below * 1.5); }, AlpacaError::InvalidValue);
+                     REQUIRE_FALSE(MountSequence::moving(m.state()));
+                 }
              }},
         };
     }
