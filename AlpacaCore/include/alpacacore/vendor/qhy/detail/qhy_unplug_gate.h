@@ -212,8 +212,8 @@ struct LibusbCalls {
     }
 
     [[nodiscard]] UsbAddress address_of(libusb_device* device) const {
-        // Only for a complete() table: the callback that calls this is registered with nothing less.
-        return {get_bus_number(device), get_device_address(device)};  // NOLINT(clang-analyzer-core.CallAndMessage)
+        // NOLINTNEXTLINE(clang-analyzer-core.CallAndMessage): callers have a complete() table
+        return {get_bus_number(device), get_device_address(device)};
     }
 };
 
