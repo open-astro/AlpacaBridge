@@ -19,7 +19,9 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/motion_policy.h>
+#include <alpacacore/util/serial_io.h>
 #include <alpacacore/vendor/zwo/zwo_telescope_driver.h>
+#include <sys/socket.h>
 
 #include <algorithm>
 #include <atomic>
@@ -796,6 +798,71 @@ TEST_CASE("ZWO telescope clock - a MoveAxis renewal that fails leaves the jog it
     REQUIRE(rig.clock.wait_for_waiters(2, kReal));  // the poll loop and the cap body
     for (int n = 0; n < 62; ++n) rig.advance(1s);
     CHECK_FALSE(rig.mount.jogging());
+}
+
+// No thread for the new cap: the jog that still runs would have no bound, so it is stopped. The client gets the error
+// of its own command.
+TEST_CASE("ZWO telescope clock - a failed MoveAxis renewal whose cap cannot start stops the jog (#3905)",
+          "[zwo][telescope][unit][clock][moveaxis]") {
+    Rig rig;
+    rig.connect();
+    rig.driver->move_axis(0, 1.0);
+    REQUIRE(rig.mount.jogging());
+    auto& seams = alpacacore::vendor::zwo::seams_for_testing(*rig.driver);
+    seams.goto_send.set([](std::string_view name) {
+        if (name == ":Rv") throw AlpacaException("no reply", AlpacaError::DriverException);
+    });
+    seams.move_axis_cap_spawn.set([](const std::function<void()>&) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { rig.driver->move_axis(0, 2.0); }, &message) ==
+          AlpacaError::DriverException);
+    CHECK(message == "no reply");
+    CHECK(rig.mount.wait_for_count(":Qe", 1, kReal));
+    CHECK_FALSE(rig.mount.jogging());
+}
+
+// The stop of the jog cannot be sent, so no GOTO goes out over it. The jog keeps Slewing and its cap, and the status
+// poll runs on.
+TEST_CASE("ZWO telescope clock - a slew that cannot stop the running MoveAxis sends no GOTO (#3905)",
+          "[zwo][telescope][unit][clock][moveaxis]") {
+    Rig rig;
+    rig.connect();
+    rig.driver->move_axis(0, 1.0);
+    REQUIRE(rig.mount.jogging());
+    {
+        const alpacacore::test::FailedZwoSend fail(":Qe#");
+        CHECK(alpacacore::test::error_code_of([&] { rig.driver->slew_to_coordinates_async(6.0, 30.0); }) != 0);
+    }
+    rig.await_poll_resumed();
+    CHECK(rig.mount.count(":MS") == 0);
+    CHECK(rig.mount.jogging());
+    CHECK(rig.driver->get_slewing());
+    REQUIRE(rig.clock.wait_for_waiters(2, kReal));  // the poll loop and the cap body
+    for (int n = 0; n < 62 && rig.mount.jogging(); ++n) rig.advance(1s);
+    CHECK_FALSE(rig.mount.jogging());
+}
+
+// The ":Q" of the Sync is blind. With every status read failing, nothing says that the axis stopped.
+TEST_CASE("ZWO telescope clock - a Sync that cannot read the stop of a MoveAxis keeps Slewing (#3905)",
+          "[zwo][telescope][unit][clock][moveaxis]") {
+    Rig rig;
+    rig.mount.set_position(12.0, 45.0);
+    rig.connect();
+    rig.driver->move_axis(0, 1.0);
+    rig.mount.override_reply(":SMMC", "e4", 1);  // the mount refuses a Sync while it moves
+    rig.mount.override_reply(":GU", "e1");       // and answers every status read with an error
+    auto& sync = rig.call([&] { rig.driver->sync_to_coordinates(12.0, 46.0); });
+    REQUIRE(rig.mount.wait_for_count(":Q", 1, kReal));
+    rig.advance_until([&] { return ready(sync, 0ms); }, 200ms, 5s);
+    REQUIRE(ready(sync, kReal));
+    sync.get();
+    CHECK(rig.mount.count(":SMMC") == 2);
+    rig.mount.override_reply(":GU", "", 0);  // the reads work again
+    rig.await_poll_resumed();
+    rig.advance(250ms);
+    CHECK(rig.driver->get_slewing());
 }
 
 TEST_CASE("ZWO telescope clock - a sync refused twice falls back to :CM after a further 300 ms",
@@ -2815,4 +2882,46 @@ TEST_CASE("ZWO telescope clock - AbortSlew while a GOTO waits for a client's tar
     CHECK(rig.mount.count(":Sd") == 1);  // the client's
     CHECK(rig.mount.count(":Sr") == 0);
     CHECK(rig.mount.count(":MS") == 0);
+}
+
+namespace {
+
+// Sends the ":Q#" of a stop, then cuts the TCP link behind it, so the read that follows meets the end of the link.
+class LinkCutBehindStop {
+public:
+    LinkCutBehindStop() : previous_(alpacacore::util::send_syscall_for_testing().exchange(send)) {}
+    ~LinkCutBehindStop() { alpacacore::util::send_syscall_for_testing().store(previous_); }
+    LinkCutBehindStop(const LinkCutBehindStop&) = delete;
+    LinkCutBehindStop& operator=(const LinkCutBehindStop&) = delete;
+
+private:
+    static ssize_t send(int fd, const void* data, std::size_t size, int flags) {
+        const ssize_t sent = ::send(fd, data, size, flags);
+        if (std::string_view(static_cast<const char*>(data), size) == ":Q#") ::shutdown(fd, SHUT_RDWR);
+        return sent;
+    }
+    alpacacore::util::SendFn previous_;
+};
+
+}  // namespace
+
+// The stops are blind. When the link ends right behind the last one, nothing says that the mount got it.
+TEST_CASE(
+    "ZWO telescope clock - a link that dies behind the Disconnect's MoveAxis stop owes it to the next Connect "
+    "(#3904)",
+    "[zwo][telescope][unit][clock][moveaxis][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    rig.driver->set_tracking(false);  // no ":Te" follows, so ":Q" is the last stop
+    rig.driver->move_axis(0, 1.0);
+    {
+        const LinkCutBehindStop cut;
+        REQUIRE_NOTHROW(rig.driver->set_connected(false));
+    }
+    REQUIRE_FALSE(rig.driver->get_connected());
+    const auto before = rig.mount.commands().size();
+    rig.connect();
+    const auto sent = rig.mount.commands();
+    const auto first = sent.begin() + static_cast<std::ptrdiff_t>(before);
+    CHECK(std::find(first, sent.end(), ":Q") != sent.end());
 }

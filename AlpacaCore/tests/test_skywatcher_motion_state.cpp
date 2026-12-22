@@ -210,6 +210,105 @@ TEST_CASE("SkyWatcher state - an AutoHome that a jog interrupted sends no furthe
     rig.driver->set_connected(false);
 }
 
+// The board reports RA running past the stop's 5 s, so the restore of tracking waits in its own stop when a new jog
+// takes RA. The jog owns Tracking from there: the restore's failure is not the client's, and the jog's end restores.
+TEST_CASE("SkyWatcher state - a jog that overtakes the tracking restore keeps Tracking on (#3903)",
+          "[skywatcher][async][moveaxis]") {
+    Rig rig;
+    rig.call([&] { rig.driver->set_tracking(true); });
+    rig.call([&] { rig.driver->move_axis(0, 1.0); });
+    rig.mount.hold_running(1, true);
+    rig.driver->move_axis(0, 0.0);
+    const int stops = rig.mount.stop_count(1);
+    REQUIRE(rig.until([&] { return rig.mount.stop_count(1) > stops; }, 10s));  // the restore's own stop
+    auto jog = async_on_clock(rig.clock, [&] { rig.driver->move_axis(0, 1.0); });
+    REQUIRE(rig.until([&] { return rig.mount.stop_count(1) > stops + 1; }, 2s));
+    rig.run_for(500ms);  // the restore's wait finds RA taken
+    rig.mount.hold_running(1, false);
+    REQUIRE(rig.until([&] { return jog.wait_for(0s) == std::future_status::ready; }, 10s));
+    REQUIRE_NOTHROW(jog.get());
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.slewing_error().empty());
+    CHECK(rig.mount.axis_running(1));
+    rig.call([&] { rig.driver->move_axis(0, 0.0); });
+    REQUIRE(rig.until([&] { return rig.idle() && rig.ra_tracks(); }, 10s));
+    CHECK(rig.driver->get_tracking());
+    rig.driver->set_connected(false);
+}
+
+// A short goto lands ahead of the sky and is held at rest until the sky is there. A Disconnect does not wait for that,
+// and no goto and no tracking restart follow it.
+TEST_CASE("SkyWatcher state - a Disconnect ends the hold after a landing at once (#3903)",
+          "[skywatcher][async][goto-safety]") {
+    Rig rig{FakeMountProfile::eqm35_pro()};
+    rig.mount.jump_axis_degrees(2, 20.0);
+    rig.call([&] { rig.driver->set_tracking(true); });
+    rig.driver->slew_to_coordinates_async(rig.driver->get_right_ascension(), rig.driver->get_declination() - 1.0);
+    REQUIRE(rig.until([&] { return rig.mount.axis_in_goto(2); }));
+    REQUIRE(rig.until([&] { return !rig.mount.axis_in_goto(1) && !rig.mount.axis_in_goto(2); }));
+    const int targets = rig.mount.frames_seen('S');
+    const int ra_starts = rig.mount.start_count(1);
+    rig.run_for(500ms);  // past the landing settle
+    REQUIRE(rig.driver->get_slewing());
+    REQUIRE(rig.mount.start_count(1) == ra_starts);  // in the hold: tracking not restarted yet
+    auto disconnect = async_on_clock(rig.clock, [&] { rig.driver->set_connected(false); });
+    CHECK(disconnect.wait_for(0s) == std::future_status::ready);  // the clock stood still
+    REQUIRE(rig.until([&] { return disconnect.wait_for(0s) == std::future_status::ready; }));
+    disconnect.get();
+    rig.clock.advance(10s);
+    CHECK_FALSE(rig.driver->get_connected());
+    CHECK(rig.mount.frames_seen('S') == targets);
+    CHECK(rig.mount.start_count(1) == ra_starts);
+}
+
+// The first goto waits for RA to stop when a second one replaces it. Its dispatch then fails, and that failure is not
+// the second goto's: Slewing stays true and the second goto runs to its target.
+TEST_CASE("SkyWatcher state - a goto replaced before its dispatch leaves Slewing to the new goto (#3903)",
+          "[skywatcher][async][goto-safety]") {
+    Rig rig;
+    rig.mount.jump_axis_degrees(2, 20.0);
+    rig.call([&] { rig.driver->set_tracking(true); });
+    const int targets = rig.mount.frames_seen('S');
+    const int stops = rig.mount.stop_count(1);
+    rig.mount.hold_running(1, true);
+    rig.target_ra = std::fmod(rig.driver->get_sidereal_time() - 2.0 + 24.0, 24.0);
+    rig.driver->slew_to_coordinates_async(rig.target_ra, 30.0);
+    REQUIRE(rig.until([&] { return rig.mount.stop_count(1) > stops; }, 2s));
+    rig.run_for(200ms);  // the dispatch waits for RA
+    REQUIRE(rig.mount.frames_seen('S') == targets);
+    rig.driver->slew_to_coordinates_async(rig.target_ra, Rig::kTargetDec);
+    rig.run_for(500ms);  // the first body finds its axes taken
+    CHECK(rig.driver->get_slewing());
+    rig.mount.hold_running(1, false);
+    REQUIRE(rig.until([&] { return rig.mount.axis_in_goto(1) && rig.mount.axis_in_goto(2); }));
+    CHECK(rig.driver->get_slewing());
+    REQUIRE(rig.until([&] { return rig.idle(); }));
+    CHECK(rig.on_target());
+    CHECK(rig.driver->get_tracking());
+    rig.driver->set_connected(false);
+}
+
+// The home search waits for the end of the jog that took its axis. A Disconnect ends that wait too.
+TEST_CASE("SkyWatcher state - a Disconnect ends an AutoHome that waits for a jog (#3903)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    Rig rig;
+    rig.mount.jump_axis_degrees(2, 20.0);
+    rig.mount.set_stop_ramp_ms(0);
+    rig.driver->find_home();
+    REQUIRE(rig.until([&] { return rig.mount.axis_in_goto(1) && rig.mount.axis_in_goto(2); }));
+    rig.call([&] { rig.driver->move_axis(0, 1.0); });
+    rig.run_for(2s);
+    REQUIRE(rig.mount.axis_running(1));
+    const int targets = rig.mount.frames_seen('S');
+    auto disconnect = async_on_clock(rig.clock, [&] { rig.driver->set_connected(false); });
+    CHECK(disconnect.wait_for(0s) == std::future_status::ready);  // the clock stood still
+    REQUIRE(rig.until([&] { return disconnect.wait_for(0s) == std::future_status::ready; }));
+    disconnect.get();
+    rig.clock.advance(10s);
+    CHECK_FALSE(rig.driver->get_connected());
+    CHECK(rig.mount.frames_seen('S') == targets);
+}
+
 // Tracking belongs to the goto's end while the goto drives RA: the write is kept for the landing, and the goto reaches
 // its target either way.
 TEST_CASE("SkyWatcher state - Tracking written during a goto holds after the landing (#3903)",
@@ -369,9 +468,9 @@ TEST_CASE("SkyWatcher state - the end of an RA jog leaves a Dec jog alone with a
     rig.run_for(1s);
     CHECK(rig.mount.step_period(2) == jog_period);
     rig.call([&] { rig.driver->move_axis(1, 0.0); });
-    REQUIRE(rig.until([&] { return rig.idle(); }, 5s));
-    CHECK(rig.mount.axis_running(2));  // the offset is back
-    CHECK(rig.mount.step_period(2) != jog_period);
+    // Slewing reads false once the jog has stopped. The offset starts again after that.
+    CHECK(rig.until([&] { return rig.mount.axis_running(2) && rig.mount.step_period(2) != jog_period; }, 5s));
+    CHECK(rig.idle());
     rig.driver->set_connected(false);
 }
 

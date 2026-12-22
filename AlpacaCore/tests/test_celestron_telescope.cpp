@@ -4752,6 +4752,55 @@ TEST_CASE("Celestron NexStar telescope - rates, pier side and Alt/Az members it 
     require_alpaca_error([&] { d.sync_to_alt_az(45.0, 90.0); }, alpacacore::AlpacaError::MethodNotImplemented);
 }
 
+namespace {
+
+// Fails every motor frame ('P') at send() with an errno that keeps the link up.
+class FailedMotorSend {
+public:
+    FailedMotorSend() : previous_(alpacacore::util::send_syscall_for_testing().exchange(send)) {}
+    ~FailedMotorSend() { alpacacore::util::send_syscall_for_testing().store(previous_); }
+    FailedMotorSend(const FailedMotorSend&) = delete;
+    FailedMotorSend& operator=(const FailedMotorSend&) = delete;
+
+private:
+    static ssize_t send(int fd, const void* data, std::size_t size, int flags) {
+        if (size > 0 && *static_cast<const char*>(data) == 'P') {
+            errno = ENOBUFS;
+            return -1;
+        }
+        return ::send(fd, data, size, flags);
+    }
+    alpacacore::util::SendFn previous_;
+};
+
+}  // namespace
+
+// The link is up and the stop did not go out, so the axis still turns when the Disconnect closes the link.
+TEST_CASE(
+    "Celestron NexStar telescope - a Disconnect that cannot send the MoveAxis stop owes it to the next Connect "
+    "(#3904)",
+    "[celestron][telescope][unit][fake][goto-safety]") {
+    HandsetRig rig;
+    rig.connect();
+    REQUIRE_NOTHROW(rig.driver->move_axis(0, 1.0));
+    {
+        const FailedMotorSend fail;
+        REQUIRE_NOTHROW(rig.driver->set_connected(false));
+    }
+    REQUIRE_FALSE(rig.driver->get_connected());
+    const auto sent = [&] {
+        std::lock_guard<std::mutex> lock(rig.st->command_mutex);
+        return rig.st->commands;
+    };
+    const auto before = sent().size();
+    alpacacore::test::call_stepping(rig.clock, [&] { rig.driver->set_connected(true); });
+    REQUIRE(rig.driver->get_connected());
+    std::string received;
+    const auto all = sent();
+    for (auto it = all.begin() + static_cast<std::ptrdiff_t>(before); it != all.end(); ++it) received += *it;
+    CHECK(relink_stops_lead(received, 0x10));
+}
+
 TEST_CASE("Celestron NexStar telescope - optics, settle time, MoveAxis capability and axis rates",
           "[celestron][telescope][unit][fake]") {
     HandsetRig rig;
