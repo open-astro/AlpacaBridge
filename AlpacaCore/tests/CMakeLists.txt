@@ -62,6 +62,7 @@ set(TEST_SOURCES
     test_filterwheel_slots.cpp
     test_utc_offset.cpp
     test_hold_window.cpp
+    test_shared_link_registry.cpp
     test_rate_offset_model.cpp
     test_pointing_math.cpp
     test_fake_mount_motion_model.cpp

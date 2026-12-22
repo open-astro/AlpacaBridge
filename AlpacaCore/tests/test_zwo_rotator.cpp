@@ -22,10 +22,13 @@
 #include <cmath>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <memory>
 #include <optional>
 #include <stdexcept>
 #include <thread>
+#include <typeinfo>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -33,6 +36,7 @@
 #include "driver_rig.h"
 #include "fake_task_clock.h"
 #include "fake_zwo_caa_sdk.h"
+#include "foreign_driver_stubs.h"
 #include "getter_stall_probe.h"
 #include "rotator_sync_offset_test_dir.h"
 
@@ -42,7 +46,7 @@ using alpacacore::test::require_alpaca_error;
 
 using FakeCAASDK = alpacacore::test::FakeZWOCAASDK;
 
-} // namespace
+}  // namespace
 
 TEST_CASE("ZWO CAA Rotator Driver - Defaults", "[zwo][rotator][unit]") {
     auto driver = alpacacore::vendor::zwo::create_zwo_caa_rotator_by_index(0, 0);
@@ -88,9 +92,11 @@ TEST_CASE("ZWO CAA Rotator Driver - Disconnected Behavior", "[zwo][rotator][unit
     require_alpaca_error([&]() { driver->sync(10.0); }, alpacacore::AlpacaError::NotConnected);
 
     require_alpaca_error([&]() { driver->action("noop", ""); }, alpacacore::AlpacaError::ActionNotImplemented);
-    require_alpaca_error([&]() { driver->command_blind("noop", false); }, alpacacore::AlpacaError::MethodNotImplemented);
+    require_alpaca_error([&]() { driver->command_blind("noop", false); },
+                         alpacacore::AlpacaError::MethodNotImplemented);
     require_alpaca_error([&]() { driver->command_bool("noop", false); }, alpacacore::AlpacaError::MethodNotImplemented);
-    require_alpaca_error([&]() { driver->command_string("noop", false); }, alpacacore::AlpacaError::MethodNotImplemented);
+    require_alpaca_error([&]() { driver->command_string("noop", false); },
+                         alpacacore::AlpacaError::MethodNotImplemented);
 }
 
 TEST_CASE("ZWO CAA Rotator Driver - Device metadata", "[zwo][rotator][unit]") {
@@ -942,4 +948,135 @@ TEST_CASE("ZWO CAA Rotator Driver - Firmware answers while a status read is in f
     CHECK(timed([&] { CHECK(driver->get_device_firmware().has_value()); }) < kGetterBudget);
     reader.join();
     driver->set_connected(false);
+}
+
+// Issue #3922: MechanicalPosition paired an angle read before a Reverse change with the new direction.
+// Falsified by: zwo_rotator_driver.cpp get_mechanical_position() reading reverse_ instead of the frame's own direction
+// (260 for an angle read as 100 with Reverse off).
+TEST_CASE("ZWO CAA Rotator Driver - an angle keeps the direction it was read in", "[zwo][rotator][unit][fake-sdk]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    FakeCAASDK sdk;
+    sdk.degree = 100.0;
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::vendor::zwo::create_zwo_caa_rotator(0, sdk.id, sdk, clock);
+    driver->set_connected(true);
+    CHECK(driver->get_mechanical_position() == 100.0);  // the frame the getter below is served
+    double during = -1.0;
+    alpacacore::vendor::zwo::seams_for_testing(*driver).reverse_before_invalidate.set(
+        [&] { during = driver->get_mechanical_position(); });
+    driver->set_reverse(true);
+    CHECK(during == 100.0);
+    CHECK(driver->get_mechanical_position() == 260.0);  // a fresh frame, read in the new direction
+}
+
+// Issue #3922: a Halt could stop the CAA ahead of a move that was still waiting, and the rotator then turned.
+// Falsified by: zwo_rotator_driver.cpp send_move_absolute() or move_mechanical() dropping refuse_cancelled_move(),
+// initiate_move() reading the generation after initiator_mutex_, or halt() or set_connected() not counting it up.
+TEST_CASE("ZWO CAA Rotator Driver - a Halt or a Disconnect cancels a move that was not sent yet",
+          "[zwo][rotator][unit][fake-sdk][halt-race]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    FakeCAASDK sdk;
+    sdk.degree = 10.0;
+    auto driver = alpacacore::vendor::zwo::create_zwo_caa_rotator(0, sdk.id, sdk);
+    driver->set_connected(true);
+    auto& seams = alpacacore::vendor::zwo::seams_for_testing(*driver);
+    const std::vector<std::function<void()>> moves{[&] { driver->move(20.0); }, [&] { driver->move_absolute(90.0); },
+                                                   [&] { driver->move_mechanical(90.0); }};
+    const std::size_t which = GENERATE(0U, 1U, 2U);
+    CAPTURE(which);
+    SECTION("Halt while the move waits for a Sync or another move") {
+        seams.move_before_lock.set([&] { driver->halt(); });
+        require_alpaca_error(moves[which], alpacacore::AlpacaError::InvalidOperation);
+    }
+    SECTION("Halt after the angle was worked out") {
+        seams.move_before_send.set([&] { driver->halt(); });
+        require_alpaca_error(moves[which], alpacacore::AlpacaError::InvalidOperation);
+    }
+    SECTION("Disconnect") {
+        seams.move_before_send.set([&] { driver->set_connected(false); });
+        require_alpaca_error(moves[which], alpacacore::AlpacaError::NotConnected);
+    }
+    SECTION("Disconnect and Connect") {
+        seams.move_before_send.set([&] {
+            driver->set_connected(false);
+            driver->set_connected(true);
+        });
+        require_alpaca_error(moves[which], alpacacore::AlpacaError::InvalidOperation);
+    }
+    CHECK(sdk.move_calls == 0);
+
+    seams.move_before_lock.set({});
+    seams.move_before_send.set({});
+    if (!driver->get_connected()) driver->set_connected(true);
+    CHECK(driver->get_target_position() == 0.0);
+    moves[which]();  // the next move is not affected
+    CHECK(sdk.move_calls == 1);
+}
+
+// Issue #3922: Sync and the relative move read the angle and applied the offset in separate steps.
+// Falsified by: zwo_rotator_driver.cpp set_reverse(), sync() or initiate_move() not taking initiator_mutex_ (the other
+// call returns inside the hook).
+TEST_CASE("ZWO CAA Rotator Driver - a Sync, a Reverse change and a move run one at a time",
+          "[zwo][rotator][unit][fake-sdk][frame-lock]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    FakeCAASDK sdk;
+    sdk.degree = 10.0;
+    auto driver = alpacacore::vendor::zwo::create_zwo_caa_rotator(0, sdk.id, sdk);
+    driver->set_connected(true);
+    auto& seams = alpacacore::vendor::zwo::seams_for_testing(*driver);
+    std::future<void> other;
+    bool early = false;
+    const auto during = [&](std::function<void()> call) {
+        return [&, call = std::move(call)] {
+            other = std::async(std::launch::async, call);
+            early = other.wait_for(std::chrono::milliseconds(150)) == std::future_status::ready;
+        };
+    };
+    double degree = 10.0;
+    double position = 50.0;
+    SECTION("Reverse during a Sync") {
+        seams.sync_before_apply.set(during([&] { driver->set_reverse(true); }));
+        driver->sync(50.0);
+    }
+    SECTION("a move during a Sync") {
+        seams.sync_before_apply.set(during([&] { driver->move_absolute(60.0); }));
+        driver->sync(50.0);  // offset 40
+        degree = 20.0;
+        position = 60.0;
+    }
+    SECTION("a Sync during a relative move") {
+        seams.move_before_send.set(during([&] { driver->sync(100.0); }));
+        driver->move(5.0);
+        degree = 15.0;
+        position = 100.0;
+    }
+    REQUIRE(other.valid());
+    other.get();
+    CHECK_FALSE(early);
+    CHECK(sdk.degree == degree);
+    CHECK(driver->get_position() == position);
+}
+
+// Falsified by: zwo_rotator_driver.cpp halt() taking initiator_mutex_ (it returns only once the Sync has ended).
+TEST_CASE("ZWO CAA Rotator Driver - Halt does not wait for a Sync", "[zwo][rotator][unit][fake-sdk][frame-lock]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    FakeCAASDK sdk;
+    auto driver = alpacacore::vendor::zwo::create_zwo_caa_rotator(0, sdk.id, sdk);
+    driver->set_connected(true);
+    std::future<void> halt;
+    bool returned = false;
+    alpacacore::vendor::zwo::seams_for_testing(*driver).sync_before_apply.set([&] {
+        halt = std::async(std::launch::async, [&] { driver->halt(); });
+        returned = halt.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+    });
+    driver->sync(50.0);
+    halt.get();
+    CHECK(returned);
+    CHECK(driver->get_position() == 50.0);
+}
+
+// Falsified by: zwo_rotator_driver.cpp seams_for_testing() casting without a check.
+TEST_CASE("ZWO CAA Rotator Driver - the test seams refuse another vendor's rotator", "[zwo][rotator][unit]") {
+    alpacacore::test::ForeignRotator other;
+    CHECK_THROWS_AS(alpacacore::vendor::zwo::seams_for_testing(other), std::bad_cast);
 }

@@ -401,7 +401,7 @@ TEST_CASE("iOptron iFR Rotator Driver - a refused Reverse or move or Sync is a D
     d->set_connected(false);
 }
 
-TEST_CASE("iOptron iFR Rotator Driver - a reversed Sync refused its direction change fails and one not restored warns",
+TEST_CASE("iOptron iFR Rotator Driver - a reversed Sync refused its direction change or its restore fails",
           "[ioptron][ifr][rotator][unit]") {
     FakeIoptronIfr fake;
     FakeTaskClock clock;
@@ -426,12 +426,71 @@ TEST_CASE("iOptron iFR Rotator Driver - a reversed Sync refused its direction ch
     CHECK(errors.empty());
     CHECK(fake.count(":RR0#") == 1);
 
-    fake.override_reply(":RR0#", "0");  // the restore is refused: the Sync stands, the error is logged
-    REQUIRE_NOTHROW(d->sync(20.0));
+    // Issue #3922: the restore is refused, so every later angle would be the mirrored one. The Sync fails, and Reverse
+    // reads as the unit is.
+    fake.override_reply(":RR0#", "0");
+    CHECK(alpacacore::test::error_code_of([&] { d->sync(20.0); }, &message) ==
+          static_cast<int>(AlpacaError::DriverException));
+    CHECK(message == "The iFR rotator did not go back to Reverse after the Sync; set Reverse again");
     CHECK(fake.count(":RY") == 2);
     CHECK(fake.count(":RR0#") == 2);
-    CHECK(errors == std::vector<std::string>{"iFR rotator: Reverse could not be restored after Sync; check it"});
+    CHECK_FALSE(d->get_reverse());
+    CHECK(errors.empty());
     d->set_connected(false);
+}
+
+// Issue #3922. Falsified by: ioptron_ifr_rotator_driver.cpp restore_reverse() taking a missing ack for a restore that
+// failed (the first section throws) or for one that worked (the second does not).
+TEST_CASE("iOptron iFR Rotator Driver - an unanswered Reverse restore is judged by the unit's own direction",
+          "[ioptron][ifr][rotator][unit]") {
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    fake.set_rotator_reversed(true);
+    auto d = connected_rotator(fake, clock);
+    SECTION("only the ack was lost") {
+        fake.lose_reply_to(":RR0#");
+        REQUIRE_NOTHROW(d->sync(20.0));
+        CHECK(d->get_reverse());
+        CHECK(d->get_position() == Catch::Approx(20.0));
+    }
+    SECTION("the command was lost") {
+        fake.override_reply(":RR0#", "");
+        require_alpaca_error([&] { d->sync(20.0); }, AlpacaError::DriverException);
+        CHECK_FALSE(d->get_reverse());
+    }
+}
+
+// Issue #3922: a frame read while a reversed Sync has the unit in the normal direction reached the client as Reverse
+// false and the mirrored Position. Mechanical 35 with an offset of 45 reads 280 in the reversed frame.
+// Falsified by: ioptron_ifr_protocol_wrapper.cpp rotator_status() not mirroring the position, the offset or the
+// direction while serve_reversed_ is set, or ioptron_ifr_rotator_driver.cpp sync() without its ServeReversed.
+TEST_CASE("iOptron iFR Rotator Driver - the getters keep the reversed frame during a reversed Sync",
+          "[ioptron][ifr][rotator][unit][frame-lock]") {
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    auto d = connected_rotator(fake, clock);
+    d->sync(80.0);
+    d->set_reverse(true);
+    REQUIRE(d->get_position() == Catch::Approx(280.0));
+    bool reversed = false;
+    double position = 0.0;
+    double mechanical = 0.0;
+    ifr::seams_for_testing(*d).sync_between_steps.set([&] {
+        next_poll(clock);
+        const int frames = fake.count(":RI#");
+        reversed = d->get_reverse();
+        position = d->get_position();
+        mechanical = d->get_mechanical_position();
+        CHECK(fake.count(":RI#") > frames);  // a live frame, not a cached one
+    });
+    d->sync(100.0);
+    CHECK(reversed);
+    CHECK(position == Catch::Approx(280.0));
+    CHECK(mechanical == Catch::Approx(35.0));
+
+    d->set_reverse(false);  // the unit's own frame again once the Sync has ended
+    CHECK_FALSE(d->get_reverse());
+    CHECK(d->get_position() == Catch::Approx(260.0));
 }
 
 // Issue #3913: a reversed Sync puts the unit in the normal frame for two exchanges, and a move sent between them turned

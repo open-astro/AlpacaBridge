@@ -20,6 +20,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -312,10 +313,12 @@ public:
         return {std::move(first), std::move(second)};
     }
 
-    PrimaLuceAck command(std::string_view verb, std::string_view node, const std::string& inner) {
+    PrimaLuceAck command(std::string_view verb, std::string_view node, const std::string& inner,
+                         const std::function<void()>& before_send) {
         std::lock_guard<std::mutex> lock(io_mutex_);
         ensure_open_locked();
         const std::string req = request(verb, node, inner);
+        if (before_send) before_send();
         std::optional<std::string> reply;
         try {
             reply = exchange_locked(req, kReplyTimeoutMs);
@@ -561,8 +564,9 @@ std::pair<json::Value, json::Value> Transport::get_pair(std::string_view node, s
     return io_->get_pair(node, a, b);
 }
 
-PrimaLuceAck Transport::command(std::string_view verb, std::string_view node, const std::string& inner) {
-    return io_->command(verb, node, inner);
+PrimaLuceAck Transport::command(std::string_view verb, std::string_view node, const std::string& inner,
+                                const std::function<void()>& before_send) {
+    return io_->command(verb, node, inner, before_send);
 }
 
 std::string Transport::exchange(const std::string& req, int timeout_ms) { return io_->exchange(req, timeout_ms); }

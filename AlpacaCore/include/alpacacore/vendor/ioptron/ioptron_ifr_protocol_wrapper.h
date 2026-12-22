@@ -13,6 +13,7 @@
 #pragma once
 
 #include <alpacacore/catalog/attached_devices.h>
+#include <alpacacore/util/shared_link_registry.h>
 
 #include <cstdint>
 #include <functional>
@@ -143,8 +144,9 @@ public:
     bool lose_link_if(const std::function<bool()>& stale, const std::string& reason);
 
     IfrFocuserStatus focuser_status();
-    /// :FM%07u#. The caller range-checks; Refused means the firmware would not move that way.
-    IfrAck focuser_move(std::int32_t position);
+    /// :FM%07u#. The caller range-checks; Refused means the firmware would not move that way. @p before_send as in
+    /// rotator_move().
+    IfrAck focuser_move(std::int32_t position, const std::function<void()>& before_send = {});
     /// :FQ#, on the next wire turn: a stop goes ahead of every other exchange that waits.
     IfrAck focuser_halt();
 
@@ -162,6 +164,9 @@ public:
     IfrAck rotator_sync(double position_deg);
     /// :RR0# reversed / :RR1# normal. Mirrors the reported Position.
     IfrAck rotator_set_reverse(bool reversed);
+    /// While on, rotator_status() gives a frame read in the normal direction as the reversed one the client left: a
+    /// reversed Sync puts the unit in the normal frame for two exchanges, and no getter may see that. Never waits.
+    void rotator_serve_reversed(bool on) noexcept;
 
     struct OpenTag {};
     IfrLink(OpenTag, const IfrConnectionConfig& config);  // opens and handshakes; use acquire()
@@ -175,5 +180,8 @@ private:
 
 /// Test seam: forget every registered session (each holder keeps its own pointer). For test isolation only.
 void reset_ifr_link_registry_for_testing();
+
+/// Test seams of the session registry; set only while no iFR connects or disconnects.
+util::SharedLinkSeams& ifr_link_registry_seams_for_testing();
 
 }  // namespace alpacacore::vendor::ioptron
