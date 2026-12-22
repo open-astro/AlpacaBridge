@@ -1426,7 +1426,11 @@ int ZWOMountProtocolWrapper::get_tracking_rate() {
         return 0;
     }
 
-    // TODO: Verify whether firmware reports 1=lunar/2=solar or 1=solar/2=lunar.
+    // TODO: Verify whether firmware reports 1=lunar/2=solar or 1=solar/2=lunar. The Chinese and the English text of
+    // the vendor's protocol document disagree. The reading that settles it, on a connected AM mount: ":TL#" then
+    // ":GT#", ":TS#" then ":GT#", ":TQ#" then ":GT#". "1#" after ":TL#" with "2#" after ":TS#" confirms this mapping;
+    // "2#" after ":TL#" with "1#" after ":TS#" means the two are swapped; "3#", or a sidereal answer other than "0#",
+    // means the document's 1-to-3 numbering.
     if (raw_rate == 3) {
         return 2;
     }
