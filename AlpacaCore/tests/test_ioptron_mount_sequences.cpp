@@ -51,6 +51,7 @@ WireMount make_mount(FakeTaskClock& clock) {
             .stops = {":Q#", ":q"},
             .stop_reply = "1",
             .go_to = ":MS",
+            .unpark = ":MP0#",
             .reply_timeout = 800ms,
             .traits = {.jog_rate = 256 * 15.0 / 3600}};
 }

@@ -24,9 +24,12 @@ namespace {
 
 using namespace std::chrono_literals;
 using alpacacore::test::FakeTaskClock;
+using alpacacore::test::Scenario;
 using alpacacore::test::WireMount;
 using alpacacore::test::WireSequence;
 namespace celestron = alpacacore::vendor::celestron;
+
+constexpr const char* kNoUnpark = "the hand controller has no park command, so an Unpark sends none";
 
 WireMount make_mount(FakeTaskClock& clock) {
     using Fake = alpacacore::test::FakeCelestronHandset;
@@ -73,6 +76,7 @@ TEST_CASE(
 }
 
 TEST_CASE("Celestron NexStar - shared motion scenarios", "[celestron][telescope][unit][mount-scenarios]") {
-    alpacacore::test::MountScenarios::run([] { return std::make_unique<WireSequence>(make_mount); },
-                                          {.one_mount_per_bridge = true});
+    alpacacore::test::MountScenarios::run(
+        [] { return std::make_unique<WireSequence>(make_mount); },
+        {.skips = {{Scenario::ParkDuringUnpark, kNoUnpark}}, .one_mount_per_bridge = true});
 }
