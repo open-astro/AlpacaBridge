@@ -42,7 +42,9 @@ proxied type that has `Connect` is the driver's (`UpstreamProxy::Setup::platform
   `Accept: application/imagebytes` through `util::HttpClient::get_with()` (its own body cap and timeout) and decodes
   ImageBytes (Byte, Int16, UInt16, Int32, and UInt32 up to the Int32 range; rank 2, or rank 3 with three planes) from
   the wire's x-major order into the row-major `ImageArray`. A JSON reply is read for its `ErrorNumber` only: a JSON
-  image is a transport error (a full frame as JSON text is far too large to parse here).
+  image is a transport error (a full frame as JSON text is far too large to parse here). Its optional `util::HttpAbort`
+  ends the call from another thread within about a second (`RemoteCallAborted`, issue #3924); that is not a
+  `RemoteTransportError`, so no driver takes it as a failed call or a lost link.
 
 #### The ObservingConditions proxied device (issue #1753 slice 3)
 
@@ -354,14 +356,23 @@ bound. The upstream runs the exposure: no exposure body runs here, so there is n
   `kDefaultMaxPulseGuideMs`, #2292) writes `IsPulseGuiding` true through, as the Telescope's does; the next poll
   serves the upstream's answer.
 - **AbortExposure and StopExposure** are forwarded even while the link is faulted (refused only for a lost link) and
-  read `CameraState` back. They reach the upstream after an earlier command (the caller order).
+  read `CameraState` back. They reach the upstream after an earlier command (the caller order), and they end an image
+  download that runs (next bullet), also when the upstream then refuses the command.
 - **ImageArray** is fetched in the command path, never polled: refused while faulted, then the client's
   `get_image_array()` with the bounds the Connect computed (`image_fetch_bounds()`): a body cap of the full sensor at
   four bytes an element plus 64 KiB (three planes for a Color sensor or one that did not say), at most 512 MiB and at
   least 1 MiB, and a timeout of 5 s plus the cap at 1 MiB/s, at most 300 s. The image is held until the next
   StartExposure, a Disconnect or a frame that reads `ImageReady` false; until then a read answers it again without a
-  call. `ImageArrayVariant` is `NotImplemented` (COM only). The download is a command, so a command sent during it
-  waits for it, and a Disconnect joins it (its timeout bounds both).
+  call. `ImageArrayVariant` is `NotImplemented` (COM only). The download is a command, so another command sent during
+  it waits for it.
+- **What ends a download** (`DownloadGate`, issue #3924): a stalled one would hold the command slot for its whole
+  timeout. AbortExposure, StopExposure, Disconnect, a Connect that relinks, a lost link and
+  `CameraDriver::set_image_downloads_allowed(false)` end it within about a second, and so does a reader that gets the
+  slot while a stop still waits for it. The reader gets `NotConnected` when the link went, else `InvalidOperation` (not
+  "asked too early": there was an image). An ended download is never a link fault, and the next exposure downloads as
+  usual. Nothing else ends one: a slow download that still moves keeps its whole timeout, with no low-speed limit.
+  AlpacaHTTP calls `set_image_downloads_allowed(false)` when a camera is removed (the request inside `ImageArray` holds
+  the last reference to the driver) and before `Server::stop()` joins its workers; a server start allows downloads again.
 - A refused connection on any command or on the image download is a lost link at once; another call with no reply is
   `DriverException`. Actions and `Command*` are not forwarded.
 

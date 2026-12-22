@@ -34,6 +34,7 @@
 #include <alpacacore/version.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -206,6 +207,65 @@ bool answered_not_implemented(const Answer<T>& answer) {
 
 std::string bool_text(bool value) { return value ? "True" : "False"; }
 
+// Ends an image download from another thread (issue #3924): the download can wait minutes for a stalled upstream, and
+// AbortExposure, StopExposure, Disconnect and Connect all wait for the command slot it holds. A reader takes a Ticket
+// when it enters; ended() then says whether anything since asks its download to end. Atomics only: ended() runs in the
+// HTTP client's progress callback, on the command's thread, and takes no lock.
+class DownloadGate {
+public:
+    struct Ticket {
+        std::uint64_t stops;
+        std::uint64_t links;
+    };
+
+    // An AbortExposure or StopExposure: ends the downloads whose reader entered before it, and every download that
+    // gets the command slot before the stop does. release() once the stop has the slot.
+    class Stop {
+    public:
+        explicit Stop(DownloadGate& gate) : gate_(gate) {
+            ++gate_.stops_;
+            ++gate_.stops_waiting_;
+        }
+        ~Stop() { release(); }
+        Stop(const Stop&) = delete;
+        Stop& operator=(const Stop&) = delete;
+
+        void release() {
+            if (!std::exchange(released_, true)) --gate_.stops_waiting_;
+        }
+
+    private:
+        DownloadGate& gate_;
+        bool released_ = false;
+    };
+
+    Ticket enter() const { return {stops_.load(), links_.load()}; }
+
+    // A Disconnect: no download runs until the next connecting().
+    void disconnecting() {
+        disconnecting_.store(true);
+        ++links_;
+    }
+    // A Connect that relinks: a reader from before it downloads nothing over the new link.
+    void connecting() {
+        ++links_;
+        disconnecting_.store(false);
+    }
+    void set_allowed(bool allowed) { allowed_.store(allowed); }
+
+    bool link_changed(const Ticket& ticket) const { return disconnecting_.load() || links_.load() != ticket.links; }
+    bool ended(const Ticket& ticket) const {
+        return !allowed_.load() || stops_waiting_.load() > 0 || stops_.load() != ticket.stops || link_changed(ticket);
+    }
+
+private:
+    std::atomic<std::uint64_t> stops_{0};
+    std::atomic<std::uint64_t> links_{0};
+    std::atomic<int> stops_waiting_{0};
+    std::atomic<bool> disconnecting_{false};
+    std::atomic<bool> allowed_{true};
+};
+
 class RemoteAlpacaCameraDriver final : public CameraDriver, protected alpacacore::AsyncConnectable {
 public:
     // Issue #358: hand the connect-failure reason to the router.
@@ -269,8 +329,10 @@ public:
             if (get_connected()) {
                 return;  // idempotent: connected, and the poll is running
             }
+            downloads_.connecting();
             proxy_.connect([this] { return read_at_connect(); });
         } else {
+            downloads_.disconnecting();  // first: the Disconnect joins the command slot a download may hold
             proxy_.disconnect();
             // The held image belongs to the connection that fetched it.
             proxy_.with_state([this](Proxy::State&) { image_.reset(); });
@@ -368,7 +430,11 @@ public:
     // never carries it. A downloaded image is held until the next StartExposure, a Disconnect, or a frame that reads
     // ImageReady false; until then a read answers it again without a call. Refused while the link is faulted. The
     // upstream's InvalidOperation (no image yet) is the ICameraV4 "asked too early" answer (issue #1167).
+    // AbortExposure, StopExposure, Disconnect, a relink, a lost link and set_image_downloads_allowed(false) end a
+    // download within about a second (issue #3924): NotConnected when the link went, InvalidOperation otherwise. A
+    // download that is only slow has the whole timeout.
     ImageArray get_image_array() const override {
+        const DownloadGate::Ticket ticket = downloads_.enter();  // before the connection check
         proxy_.require_connected();
         std::uint64_t serial = 0;
         auto held = proxy_.with_connected([this, &serial](const Proxy::State& state) {
@@ -378,10 +444,11 @@ public:
         });
         if (held) return *held;
         std::shared_ptr<const ImageArray> fetched;
+        bool ended = false;
         try {
             // ImageArray is const in the interface; the download is a command that changes only the held image.
             auto& self = const_cast<RemoteAlpacaCameraDriver&>(*this);
-            self.run([&self, serial, &fetched](util::OperationContext& ctx) {
+            self.run([&self, serial, &fetched, &ticket, &ended](util::OperationContext& ctx) {
                 self.seams_.command();
                 // A reader queued behind another's download of the same exposure takes the image it held.
                 const ImageFetchBounds bounds = self.proxy_.with_state([&self, serial, &fetched](Proxy::State& state) {
@@ -390,8 +457,20 @@ public:
                     return self.held_.bounds;
                 });
                 if (fetched) return;
-                fetched = std::make_shared<const ImageArray>(
-                    self.proxy_.client().get_image_array(bounds.max_body_bytes, bounds.timeout));
+                const util::HttpAbort abort(
+                    [&self, &ticket] { return self.downloads_.ended(ticket) || !self.proxy_.connected(); });
+                try {
+                    fetched = std::make_shared<const ImageArray>(
+                        self.proxy_.client().get_image_array(bounds.max_body_bytes, bounds.timeout, &abort));
+                } catch (const RemoteCallAborted&) {
+                    ended = true;
+                    self.proxy_.require_connected();  // a lost link says why
+                    if (self.downloads_.link_changed(ticket)) {
+                        throw AlpacaException("Device not connected", AlpacaError::NotConnected);
+                    }
+                    throw AlpacaException("The image download was ended before the image arrived",
+                                          AlpacaError::InvalidOperation);
+                }
                 self.proxy_.with_state([&self, &ctx, serial, &fetched](Proxy::State&) {
                     // A StartExposure since, a newer command or a Disconnect: this image is not the one to hold.
                     if (ctx.stop_reason() == util::StopReason::Superseded || !self.get_connected() ||
@@ -402,11 +481,14 @@ public:
                 });
             });
         } catch (const AlpacaException& e) {
-            if (refused_too_early(e)) throw AlpacaException::asked_too_early(e.what());
+            // An ended download is not "asked too early": there was an image.
+            if (!ended && refused_too_early(e)) throw AlpacaException::asked_too_early(e.what());
             throw;
         }
         return *fetched;
     }
+
+    void set_image_downloads_allowed(bool allowed) override { downloads_.set_allowed(allowed); }
 
     // COM only: the HTTP route refuses ImageArrayVariant without asking the driver.
     std::string get_image_array_variant() const override {
@@ -451,7 +533,8 @@ public:
     }
 
     // Forwarded even while the link is faulted: refused only for a lost link (NotConnected). The upstream's
-    // CameraState is read back after the PUT; a read with no usable reply leaves it to the next poll.
+    // CameraState is read back after the PUT; a read with no usable reply leaves it to the next poll. An image download
+    // that runs ends first, so a stalled one does not hold the stop.
     void abort_exposure() override { stop_or_abort("abortexposure"); }
     void stop_exposure() override { stop_or_abort("stopexposure"); }
 
@@ -640,7 +723,9 @@ private:
 
     void stop_or_abort(const char* member) {
         proxy_.require_connected();
-        run([this, member](util::OperationContext& ctx) {
+        DownloadGate::Stop stop(downloads_);
+        run([this, member, &stop](util::OperationContext& ctx) {
+            stop.release();  // this command has the slot: a reader queued behind it may download
             seams_.command();
             RemoteAlpacaClient& client = proxy_.client();
             client.put(member);
@@ -910,6 +995,7 @@ private:
     Held held_;
     std::shared_ptr<const ImageArray> image_;
     std::uint64_t exposure_serial_ = 0;
+    DownloadGate downloads_;  // atomics only; no lock
     // The Connect's reads before the store, under transition_mutex_ (only the connect path touches it).
     Held read_;
 
