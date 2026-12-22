@@ -1460,15 +1460,18 @@ void CelestronCgxTelescopeDriver::set_guide_rate_declination(double value) {
 bool CelestronCgxTelescopeDriver::get_is_pulse_guiding() const {
     require_connected();
     require_healthy_transport();
-    if (const auto failure = pulse_failure()) {
-        throw AlpacaException("Celestron CGX pulse guide failed: " + *failure, AlpacaError::DriverException);
-    }
     // Driver state, not the wire: the guide body runs until the mount reports the packet inactive (the firmware times
     // it), and disconnect joins it; a pulse a slew, Park or FindHome superseded ends its body at once, and that
     // command's wait on the mount stands in for it (guide_end_pending_, #2263). A guide outlives both only when
     // another AUX client started it, which this backend does not support (decision 0011 Consequences). Either axis's
-    // pulse counts.
-    return pulse_running() || guide_end_pending_.load();
+    // pulse counts. The running state is read before the failure: a body keeps its failure as it stops running, so a
+    // pulse that fails between the two reads raises here and never reads false (#3921).
+    const bool guiding = pulse_running() || guide_end_pending_.load();
+    seams_.pulse_guiding_read();
+    if (const auto failure = pulse_failure()) {
+        throw AlpacaException("Celestron CGX pulse guide failed: " + *failure, AlpacaError::DriverException);
+    }
+    return guiding;
 }
 double CelestronCgxTelescopeDriver::get_right_ascension() const {
     std::lock_guard<std::mutex> lock(mutex_);
