@@ -189,7 +189,8 @@ int frames_with(Rig& r, const std::string& prefix) {
 // Starts a pulse and waits until its body has dispatched and parked on the clock for the hold.
 MotionWorker pulse_and_park(Rig& r, int direction, int duration_ms) {
     MotionWorker pulse;
-    sw::set_pulse_spawn_for_testing(*r.driver, direction < 2 ? 2 : 1, pulse.spawn());
+    auto& seams = sw::seams_for_testing(*r.driver);
+    (direction < 2 ? seams.pulse_dec_spawn : seams.pulse_ra_spawn).set(pulse.spawn());
     r.driver->pulse_guide(direction, duration_ms);
     REQUIRE(r.driver->get_is_pulse_guiding());
     REQUIRE(pulse.parked(r.clock));
@@ -351,11 +352,11 @@ TEST_CASE("Sky-Watcher telescope - a Park or FindHome whose body thread is refus
     r.mount.jump_axis_degrees(1, 5.0);
     r.connect();
     start_tracking(r);
-    sw::set_slew_spawn_for_testing(*r.driver, [](std::function<void()>) -> std::thread {
+    sw::seams_for_testing(*r.driver).slew_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
     CHECK_THROWS(park ? r.driver->park() : r.driver->find_home());
-    sw::set_slew_spawn_for_testing(*r.driver, nullptr);
+    sw::seams_for_testing(*r.driver).slew_spawn.set(nullptr);
     CHECK_FALSE(r.driver->get_slewing());
     CHECK(r.driver->get_tracking());
     CHECK(r.mount.axis_running(1));
@@ -383,7 +384,7 @@ TEST_CASE("Sky-Watcher telescope - a connect whose axis read fails leaves no lin
 TEST_CASE("Sky-Watcher telescope - a connect whose status poll is refused leaves no link fault",
           "[skywatcher][telescope][mutation]") {
     Rig r;
-    sw::set_status_poll_spawn_for_testing(*r.driver, [](std::function<void()>) -> std::thread {
+    sw::seams_for_testing(*r.driver).status_poll_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
     CHECK_THROWS(r.driver->set_connected(true));
@@ -563,11 +564,11 @@ TEST_CASE("Sky-Watcher telescope - a RightAscensionRate write right after a puls
     start_tracking(r);
     const uint32_t sidereal = r.mount.step_period(1);
     if (refused) {
-        sw::set_pulse_spawn_for_testing(*r.driver, 1, [](std::function<void()>) -> std::thread {
+        sw::seams_for_testing(*r.driver).pulse_ra_spawn.set([](std::function<void()>) -> std::thread {
             throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
         });
         CHECK_THROWS(r.driver->pulse_guide(2, 500));
-        sw::set_pulse_spawn_for_testing(*r.driver, 1, nullptr);
+        sw::seams_for_testing(*r.driver).pulse_ra_spawn.set(nullptr);
     } else {
         // Waits for the pulse's restore write, not on IsPulseGuiding: that getter's backstop also ends the axis's
         // pulse state once the hold has been cleared.
@@ -583,13 +584,13 @@ TEST_CASE("Sky-Watcher telescope - a RightAscensionRate write right after a puls
 TEST_CASE("Sky-Watcher telescope - a connect whose poll and stop are both refused owes no stop to the next one",
           "[skywatcher][telescope][mutation]") {
     Rig r;
-    sw::set_status_poll_spawn_for_testing(*r.driver, [](std::function<void()>) -> std::thread {
+    sw::seams_for_testing(*r.driver).status_poll_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
     r.mount.reject_ramped_stops(1, 1);
     CHECK_THROWS(r.driver->set_connected(true));
-    sw::set_status_poll_spawn_for_testing(*r.driver,
-                                          [](std::function<void()> body) { return std::thread(std::move(body)); });
+    sw::seams_for_testing(*r.driver).status_poll_spawn.set(
+        [](std::function<void()> body) { return std::thread(std::move(body)); });
     // Someone else's tracking drive on RA, which a first connect with nothing owed preserves (#521).
     r.mount.set_axis_running(1, true, true);
     const int stops = r.mount.stop_count(1);

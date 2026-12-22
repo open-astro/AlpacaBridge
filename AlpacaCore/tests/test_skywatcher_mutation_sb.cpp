@@ -135,7 +135,7 @@ TEST_CASE("Sky-Watcher telescope - each spawn seam runs the bodies its slot star
     SECTION("slew") {
         Rig rig;
         WatchedBody body;
-        sw::set_slew_spawn_for_testing(*rig.driver, body.spawn());
+        sw::seams_for_testing(*rig.driver).slew_spawn.set(body.spawn());
         rig.driver->park();
         CHECK(body.started->load() == 1);
     }
@@ -143,8 +143,8 @@ TEST_CASE("Sky-Watcher telescope - each spawn seam runs the bodies its slot star
         Rig rig;
         WatchedBody ra;
         WatchedBody dec;
-        sw::set_pulse_spawn_for_testing(*rig.driver, 1, ra.spawn());
-        sw::set_pulse_spawn_for_testing(*rig.driver, 2, dec.spawn());
+        sw::seams_for_testing(*rig.driver).pulse_ra_spawn.set(ra.spawn());
+        sw::seams_for_testing(*rig.driver).pulse_dec_spawn.set(dec.spawn());
         rig.driver->pulse_guide(kEast, 5000);
         rig.driver->pulse_guide(kNorth, 5000);
         CHECK(ra.started->load() == 1);
@@ -153,7 +153,7 @@ TEST_CASE("Sky-Watcher telescope - each spawn seam runs the bodies its slot star
     SECTION("MoveAxis stop on each axis") {
         Rig rig;
         WatchedBody stops;
-        sw::set_move_axis_stop_spawn_for_testing(*rig.driver, stops.spawn());
+        sw::seams_for_testing(*rig.driver).move_axis_stop_spawn.set(stops.spawn());
         call_stepping(rig.clock, [&] { rig.driver->move_axis(0, 1.0); });
         rig.mount.hold_running(1, true);
         call_stepping(rig.clock, [&] { rig.driver->move_axis(0, 0.0); });
@@ -168,7 +168,7 @@ TEST_CASE("Sky-Watcher telescope - each spawn seam runs the bodies its slot star
     SECTION("AbortSlew stop check") {
         Rig rig;
         WatchedBody verify;
-        sw::set_abort_verify_spawn_for_testing(*rig.driver, verify.spawn());
+        sw::seams_for_testing(*rig.driver).abort_verify_spawn.set(verify.spawn());
         rig.driver->abort_slew();
         CHECK(verify.started->load() == 1);
     }
@@ -177,7 +177,7 @@ TEST_CASE("Sky-Watcher telescope - each spawn seam runs the bodies its slot star
         limits.min_altitude_deg = -80.0;
         Rig rig(limits);
         WatchedBody guard;
-        sw::set_limit_guard_spawn_for_testing(*rig.driver, guard.spawn());
+        sw::seams_for_testing(*rig.driver).limit_guard_spawn.set(guard.spawn());
         call_stepping(rig.clock, [&] { rig.driver->set_tracking(true); });
         CHECK(guard.started->load() == 1);
     }
@@ -185,7 +185,7 @@ TEST_CASE("Sky-Watcher telescope - each spawn seam runs the bodies its slot star
         Rig rig;
         call_stepping(rig.clock, [&] { rig.driver->set_tracking(true); });
         WatchedBody verify;
-        sw::set_rate_verify_spawn_for_testing(*rig.driver, verify.spawn());
+        sw::seams_for_testing(*rig.driver).rate_verify_spawn.set(verify.spawn());
         call_stepping(rig.clock, [&] {
             rig.driver->set_tracking_rate(1);
         });  // lunar: same direction, continuous, so the rate changes in place
@@ -195,8 +195,8 @@ TEST_CASE("Sky-Watcher telescope - each spawn seam runs the bodies its slot star
         Rig rig({}, false);
         WatchedBody poll;
         WatchedBody connection;
-        sw::set_status_poll_spawn_for_testing(*rig.driver, poll.spawn());
-        sw::set_connection_spawn_for_testing(*rig.driver, connection.spawn());
+        sw::seams_for_testing(*rig.driver).status_poll_spawn.set(poll.spawn());
+        sw::seams_for_testing(*rig.driver).connection_spawn.set(connection.spawn());
         rig.driver->connect();
         // Connected is published before the status poll starts. Wait for the connect body to finish.
         REQUIRE(wait_until([&] { return connection.returned->load(); }, 10s));
@@ -212,56 +212,56 @@ TEST_CASE("Sky-Watcher telescope - each hook seam runs at its point", "[skywatch
         auto sampled = std::make_shared<std::atomic<int>>(0);
         auto before_close = std::make_shared<std::atomic<int>>(0);
         auto slots_cancelled = std::make_shared<std::atomic<int>>(0);
-        sw::set_status_poll_after_sample_hook_for_testing(*rig.driver, counting(sampled));
-        sw::set_disconnect_before_close_hook_for_testing(*rig.driver, counting(before_close));
-        sw::set_slots_cancelled_hook_for_testing(*rig.driver, counting(slots_cancelled));
+        sw::seams_for_testing(*rig.driver).status_poll_after_sample.set(counting(sampled));
+        sw::seams_for_testing(*rig.driver).disconnect_before_close.set(counting(before_close));
+        sw::seams_for_testing(*rig.driver).slots_cancelled.set(counting(slots_cancelled));
         rig.driver->set_connected(true);
         CHECK(wait_until([&] { return sampled->load() > 0; }, 5s));
         rig.driver->set_connected(false);
         CHECK(before_close->load() == 1);
         CHECK(slots_cancelled->load() >= 1);
-        sw::set_status_poll_after_sample_hook_for_testing(*rig.driver, nullptr);
-        sw::set_disconnect_before_close_hook_for_testing(*rig.driver, nullptr);
-        sw::set_slots_cancelled_hook_for_testing(*rig.driver, nullptr);
+        sw::seams_for_testing(*rig.driver).status_poll_after_sample.set(nullptr);
+        sw::seams_for_testing(*rig.driver).disconnect_before_close.set(nullptr);
+        sw::seams_for_testing(*rig.driver).slots_cancelled.set(nullptr);
     }
     SECTION("MoveAxis cap before start") {
         Rig rig;
         auto before_start = std::make_shared<std::atomic<int>>(0);
-        sw::set_move_axis_cap_before_start_hook_for_testing(*rig.driver, counting(before_start));
+        sw::seams_for_testing(*rig.driver).move_axis_cap_before_start.set(counting(before_start));
         call_stepping(rig.clock, [&] { rig.driver->move_axis(1, 1.0); });
         CHECK(before_start->load() >= 1);
         rig.driver->abort_slew();
-        sw::set_move_axis_cap_before_start_hook_for_testing(*rig.driver, nullptr);
+        sw::seams_for_testing(*rig.driver).move_axis_cap_before_start.set(nullptr);
     }
     SECTION("rate-applied check before start") {
         Rig rig;
         call_stepping(rig.clock, [&] { rig.driver->set_tracking(true); });
         auto before_start = std::make_shared<std::atomic<int>>(0);
-        sw::set_rate_verify_before_start_hook_for_testing(*rig.driver, counting(before_start));
+        sw::seams_for_testing(*rig.driver).rate_verify_before_start.set(counting(before_start));
         call_stepping(rig.clock, [&] { rig.driver->set_tracking_rate(1); });
         CHECK(before_start->load() == 1);
-        sw::set_rate_verify_before_start_hook_for_testing(*rig.driver, nullptr);
+        sw::seams_for_testing(*rig.driver).rate_verify_before_start.set(nullptr);
     }
     SECTION("stopped body wake") {
         Rig rig;
         auto woke = std::make_shared<std::atomic<int>>(0);
-        sw::set_stopped_body_wake_hook_for_testing(*rig.driver, counting(woke));
+        sw::seams_for_testing(*rig.driver).stopped_body_wake.set(counting(woke));
         park_away(rig);
         rig.driver->abort_slew();
         CHECK(wait_until([&] { return woke->load() > 0; }, 5s));
-        sw::set_stopped_body_wake_hook_for_testing(*rig.driver, nullptr);
+        sw::seams_for_testing(*rig.driver).stopped_body_wake.set(nullptr);
     }
     SECTION("duty worker exit") {
         Rig rig;
         call_stepping(rig.clock, [&] { rig.driver->set_tracking(true); });
         auto exiting = std::make_shared<std::atomic<int>>(0);
-        sw::set_duty_before_exit_stop_hook_for_testing(*rig.driver, counting(exiting));
+        sw::seams_for_testing(*rig.driver).duty_before_exit_stop.set(counting(exiting));
         call_stepping(rig.clock, [&] {
             rig.driver->set_declination_rate(0.05);
         });  // arcsec/s, under the slow-mode floor: duty-cycled
         call_stepping(rig.clock, [&] { rig.driver->set_declination_rate(0.0); });
         CHECK(alpacacore::test::advance_verify_until(rig.clock, [&] { return exiting->load() > 0; }, 5s));
-        sw::set_duty_before_exit_stop_hook_for_testing(*rig.driver, nullptr);
+        sw::seams_for_testing(*rig.driver).duty_before_exit_stop.set(nullptr);
     }
 }
 
@@ -280,35 +280,35 @@ TEST_CASE("Sky-Watcher telescope - a disconnect cancels every slot body before i
     INFO(slot);
     auto duty_exited = std::make_shared<std::atomic<bool>>(false);
     if (slot == "slew") {
-        sw::set_slew_spawn_for_testing(*rig.driver, body.spawn(1s));
+        sw::seams_for_testing(*rig.driver).slew_spawn.set(body.spawn(1s));
         park_away(rig);
     } else if (slot == "ra pulse") {
-        sw::set_pulse_spawn_for_testing(*rig.driver, 1, body.spawn(1s));
+        sw::seams_for_testing(*rig.driver).pulse_ra_spawn.set(body.spawn(1s));
         rig.driver->pulse_guide(kEast, 60000);
     } else if (slot == "dec pulse") {
-        sw::set_pulse_spawn_for_testing(*rig.driver, 2, body.spawn(1s));
+        sw::seams_for_testing(*rig.driver).pulse_dec_spawn.set(body.spawn(1s));
         rig.driver->pulse_guide(kNorth, 60000);
     } else if (slot == "ra stop" || slot == "dec stop") {
         const int axis = slot == "ra stop" ? 0 : 1;
-        sw::set_move_axis_stop_spawn_for_testing(*rig.driver, body.spawn(1s));
+        sw::seams_for_testing(*rig.driver).move_axis_stop_spawn.set(body.spawn(1s));
         call_stepping(rig.clock, [&] { rig.driver->move_axis(axis, 1.0); });
         rig.mount.hold_running(axis + 1, true);  // the stop body keeps polling an axis that reads running
         call_stepping(rig.clock, [&] { rig.driver->move_axis(axis, 0.0); });
     } else if (slot == "cap") {
-        sw::set_move_axis_cap_spawn_for_testing(*rig.driver, body.spawn(1s));
+        sw::seams_for_testing(*rig.driver).move_axis_cap_spawn.set(body.spawn(1s));
         call_stepping(rig.clock, [&] { rig.driver->move_axis(1, 1.0); });
     } else if (slot == "rate check") {
         call_stepping(rig.clock, [&] { rig.driver->set_tracking(true); });
-        sw::set_rate_verify_spawn_for_testing(*rig.driver, body.spawn(1s));
+        sw::seams_for_testing(*rig.driver).rate_verify_spawn.set(body.spawn(1s));
         call_stepping(rig.clock, [&] { rig.driver->set_tracking_rate(1); });
     } else if (slot == "abort check") {
-        sw::set_abort_verify_spawn_for_testing(*rig.driver, body.spawn(1s));
+        sw::seams_for_testing(*rig.driver).abort_verify_spawn.set(body.spawn(1s));
         call_stepping(rig.clock, [&] { rig.driver->move_axis(1, 1.0); });
         rig.mount.hold_running(2, true);  // the stop check keeps polling an axis that reads running
         rig.driver->abort_slew();
     } else {
         call_stepping(rig.clock, [&] { rig.driver->set_tracking(true); });
-        sw::set_duty_before_exit_stop_hook_for_testing(*rig.driver, [duty_exited] { duty_exited->store(true); });
+        sw::seams_for_testing(*rig.driver).duty_before_exit_stop.set([duty_exited] { duty_exited->store(true); });
         call_stepping(rig.clock, [&] {
             rig.driver->set_declination_rate(0.05);
         });  // sub-floor: the duty worker runs, waiting on the clock
@@ -321,14 +321,14 @@ TEST_CASE("Sky-Watcher telescope - a disconnect cancels every slot body before i
     }
     auto ended_before_join = std::make_shared<std::atomic<bool>>(false);
     auto hook_ran = std::make_shared<std::atomic<bool>>(false);
-    sw::set_slots_cancelled_hook_for_testing(*rig.driver, [&, ended_before_join, hook_ran] {
+    sw::seams_for_testing(*rig.driver).slots_cancelled.set([&, ended_before_join, hook_ran] {
         hook_ran->store(true);
         ended_before_join->store(
             wait_until([&] { return slot == "duty" ? duty_exited->load() : body.returned->load(); }, 2s));
     });
     rig.driver->set_connected(false);
-    sw::set_slots_cancelled_hook_for_testing(*rig.driver, nullptr);
-    sw::set_duty_before_exit_stop_hook_for_testing(*rig.driver, nullptr);
+    sw::seams_for_testing(*rig.driver).slots_cancelled.set(nullptr);
+    sw::seams_for_testing(*rig.driver).duty_before_exit_stop.set(nullptr);
     rig.mount.hold_running(1, false);
     rig.mount.hold_running(2, false);
     CHECK(hook_ran->load());
@@ -349,7 +349,7 @@ TEST_CASE("Sky-Watcher telescope - AbortSlew cancels both pulse bodies before it
     auto dec_was_done = std::make_shared<std::atomic<bool>>(false);
     // The RA body, once it returns, waits (bounded) for the Dec body: with both cancelled first, Dec returns on its
     // own; with Dec cancelled only after RA is joined, it does not.
-    sw::set_pulse_spawn_for_testing(*rig.driver, 1, [=, dec_returned = dec.returned](std::function<void()> body) {
+    sw::seams_for_testing(*rig.driver).pulse_ra_spawn.set([=, dec_returned = dec.returned](std::function<void()> body) {
         return std::thread([=, body = std::move(body)] {
             body();
             ra_returned->store(true);
@@ -359,7 +359,7 @@ TEST_CASE("Sky-Watcher telescope - AbortSlew cancels both pulse bodies before it
             ra_exited->store(true);
         });
     });
-    sw::set_pulse_spawn_for_testing(*rig.driver, 2, dec.spawn(1s));
+    sw::seams_for_testing(*rig.driver).pulse_dec_spawn.set(dec.spawn(1s));
     rig.driver->pulse_guide(kEast, 60000);
     rig.driver->pulse_guide(kNorth, 60000);
     REQUIRE_FALSE(ra_returned->load());
@@ -412,7 +412,7 @@ TEST_CASE("Sky-Watcher telescope - a refused Park start stops the axes when it r
     rig.driver->pulse_guide(kEast, 60000);
     REQUIRE(rig.driver->get_is_pulse_guiding());
     const int instant_stops = rig.mount.frames_seen('L');
-    sw::set_slew_spawn_for_testing(*rig.driver, refusing_spawn());
+    sw::seams_for_testing(*rig.driver).slew_spawn.set(refusing_spawn());
     alpacacore::test::require_alpaca_error([&] { rig.driver->park(); }, alpacacore::AlpacaError::DriverException);
     // The displaced pulse made the refused start stop both axes and Tracking, as a refused start after a goto does.
     CHECK(rig.mount.frames_seen('L') >= instant_stops + 2);
@@ -424,7 +424,7 @@ TEST_CASE("Sky-Watcher telescope - a Park that takes the axes from a jog ends th
           "[skywatcher][mutation]") {
     Rig rig;
     WatchedBody cap;
-    sw::set_move_axis_cap_spawn_for_testing(*rig.driver, cap.spawn());
+    sw::seams_for_testing(*rig.driver).move_axis_cap_spawn.set(cap.spawn());
     call_stepping(rig.clock, [&] { rig.driver->move_axis(1, 1.0); });
     REQUIRE(cap.started->load() == 1);
     REQUIRE_FALSE(cap.returned->load());
@@ -441,7 +441,7 @@ TEST_CASE("Sky-Watcher telescope - a jog ends the MoveAxis stop body still polli
           "[skywatcher][mutation]") {
     Rig rig;
     WatchedBody stop;
-    sw::set_move_axis_stop_spawn_for_testing(*rig.driver, stop.spawn());
+    sw::seams_for_testing(*rig.driver).move_axis_stop_spawn.set(stop.spawn());
     call_stepping(rig.clock, [&] { rig.driver->move_axis(1, 1.0); });
     rig.mount.hold_running(2, true);  // the stop body keeps polling an axis that reads running
     call_stepping(rig.clock, [&] { rig.driver->move_axis(1, 0.0); });
@@ -477,7 +477,7 @@ TEST_CASE("Sky-Watcher telescope - a refused goto start leaves no slew that refu
           "[skywatcher][mutation]") {
     Rig rig;
     call_stepping(rig.clock, [&] { rig.driver->set_tracking(true); });
-    sw::set_slew_spawn_for_testing(*rig.driver, refusing_spawn());
+    sw::seams_for_testing(*rig.driver).slew_spawn.set(refusing_spawn());
     alpacacore::test::require_alpaca_error(
         [&] {
             rig.driver->slew_to_coordinates_async(std::fmod(rig.driver->get_sidereal_time() - 1.0 + 24.0, 24.0), 35.0);
@@ -494,7 +494,7 @@ TEST_CASE("Sky-Watcher telescope - a PulseGuide in a goto's start window is refu
     // The goto body is held at its spawn until the case releases it: only the start window's hold says a goto is
     // on its way.
     auto release = std::make_shared<std::atomic<bool>>(false);
-    sw::set_slew_spawn_for_testing(*rig.driver, [release](std::function<void()> body) {
+    sw::seams_for_testing(*rig.driver).slew_spawn.set([release](std::function<void()> body) {
         return std::thread([release, body = std::move(body)] {
             static_cast<void>(wait_until([&] { return release->load(); }, 20s));
             body();
@@ -522,7 +522,7 @@ TEST_CASE("Sky-Watcher telescope - Tracking off ends a rate-applied check that i
     Rig rig;
     call_stepping(rig.clock, [&] { rig.driver->set_tracking(true); });
     WatchedBody check;
-    sw::set_rate_verify_spawn_for_testing(*rig.driver, check.spawn());
+    sw::seams_for_testing(*rig.driver).rate_verify_spawn.set(check.spawn());
     call_stepping(rig.clock, [&] { rig.driver->set_tracking_rate(1); });
     REQUIRE(check.started->load() == 1);
     REQUIRE_FALSE(check.returned->load());
@@ -595,7 +595,7 @@ TEST_CASE("Sky-Watcher telescope - an async goto publishes its target before its
     Rig rig;
     call_stepping(rig.clock, [&] { rig.driver->set_tracking(true); });
     auto release = std::make_shared<std::atomic<bool>>(false);
-    sw::set_slew_spawn_for_testing(*rig.driver, [release](std::function<void()> body) {
+    sw::seams_for_testing(*rig.driver).slew_spawn.set([release](std::function<void()> body) {
         return std::thread([release, body = std::move(body)] {
             static_cast<void>(wait_until([&] { return release->load(); }, 20s));
             body();
@@ -838,7 +838,7 @@ TEST_CASE("Sky-Watcher telescope - a new guard keeps an in-limit RA jog running 
     limits.min_altitude_deg = -80.0;
     Rig rig(limits);
     alpacacore::test::MotionWorker guard;
-    sw::set_limit_guard_spawn_for_testing(*rig.driver, guard.spawn());
+    sw::seams_for_testing(*rig.driver).limit_guard_spawn.set(guard.spawn());
     rig.driver->move_axis(0, 1.0);
     REQUIRE(guard.parked(rig.clock));
     CHECK(rig.mount.axis_running(1));

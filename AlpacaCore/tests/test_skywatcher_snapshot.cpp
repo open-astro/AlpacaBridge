@@ -289,7 +289,7 @@ TEST_CASE("SkyWatcher snapshot - a poll that sampled before a Sync cannot put th
     std::promise<void> release;
     auto released = release.get_future().share();
     std::atomic<bool> first{true};
-    sw::set_status_poll_after_sample_hook_for_testing(*driver, [&] {
+    sw::seams_for_testing(*driver).status_poll_after_sample.set([&] {
         if (first.exchange(false)) {
             in_hook.set_value();
             released.wait();
@@ -316,7 +316,7 @@ TEST_CASE("SkyWatcher snapshot - a poll that sampled before a Sync cannot put th
     // the synced position, not on the pre-sync one.
     release.set_value();
     REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(10)));
-    sw::set_status_poll_after_sample_hook_for_testing(*driver, nullptr);
+    sw::seams_for_testing(*driver).status_poll_after_sample.set(nullptr);
     CHECK(std::abs(driver->get_declination() - target_dec) < 1.0);
     driver->set_connected(false);
 }
@@ -354,7 +354,8 @@ TEST_CASE("SkyWatcher snapshot - asynchronous initiators make no position read",
     // No poll runs after the connect's first one: the clock never moves.
     REQUIRE(clock.wait_for_waiters(1, kRendezvous));
     // The slew bodies never run, so only each initiator's own traffic counts.
-    sw::set_slew_spawn_for_testing(*driver, [&clock](std::function<void()>) { return clock.spawn_without_body(); });
+    sw::seams_for_testing(*driver).slew_spawn.set(
+        [&clock](std::function<void()>) { return clock.spawn_without_body(); });
 
     const auto position_reads = [&](const std::function<void()>& initiator) {
         const int before = mount.frames_seen('j');

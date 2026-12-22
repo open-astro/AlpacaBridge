@@ -302,7 +302,7 @@ TEST_CASE("SkyWatcher getters - a getter during a clean disconnect's close reads
     bool connected_in_close = true;
     int ra_error = 0;
     int slewing_error = 0;
-    sw::set_disconnect_before_close_hook_for_testing(*driver, [&] {
+    sw::seams_for_testing(*driver).disconnect_before_close.set([&] {
         hook_ran = true;
         std::thread reader([&] {
             try {
@@ -316,7 +316,7 @@ TEST_CASE("SkyWatcher getters - a getter during a clean disconnect's close reads
         reader.join();
     });
     driver->set_connected(false);
-    sw::set_disconnect_before_close_hook_for_testing(*driver, nullptr);
+    sw::seams_for_testing(*driver).disconnect_before_close.set(nullptr);
 
     REQUIRE(hook_ran);
     CHECK_FALSE(connected_in_close);
@@ -399,7 +399,7 @@ TEST_CASE("SkyWatcher getters - a reconnect does not race the rate-applied check
     for (int i = 0; i < 15; ++i) {
         driver->set_tracking(true);
         std::atomic<bool> disconnected{false};
-        sw::set_rate_verify_before_start_hook_for_testing(*driver, [&] {
+        sw::seams_for_testing(*driver).rate_verify_before_start.set([&] {
             reconnects.emplace_back([&] {
                 driver->set_connected(false);
                 disconnected = true;
@@ -414,7 +414,7 @@ TEST_CASE("SkyWatcher getters - a reconnect does not race the rate-applied check
         } catch (const alpacacore::AlpacaException&) {  // NOLINT(bugprone-empty-catch): refused mid-transition
             // A rate change refused mid-transition is not the subject here.
         }
-        sw::set_rate_verify_before_start_hook_for_testing(*driver, nullptr);
+        sw::seams_for_testing(*driver).rate_verify_before_start.set(nullptr);
         for (auto& t : reconnects) {
             t.join();
         }
