@@ -383,15 +383,15 @@ public:
 
     void set_switch_value(int id, double value) override {
         validate_switch_id(id);
+        // InvalidValue precedes the connection check; the range itself is known only while connected. std::lround on
+        // NaN/Inf is undefined behaviour.
+        if (!std::isfinite(value)) {
+            throw AlpacaException("Switch value must be a finite number", AlpacaError::InvalidValue);
+        }
         ensure_connected();
         const auto element = element_copy(id);
         if (!element.writable) {
             throw AlpacaException(element.name + " is read-only", AlpacaError::InvalidOperation);
-        }
-        // std::lround on NaN/Inf is undefined behaviour; reject non-finite
-        // values from the HTTP API as InvalidValue first.
-        if (!std::isfinite(value)) {
-            throw AlpacaException(element.name + " value must be a finite number", AlpacaError::InvalidValue);
         }
         long value_long = std::lround(value);
         if (value_long < element.min_value || value_long > element.max_value) {
