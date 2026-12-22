@@ -622,37 +622,29 @@ TEST_CASE("SkyWatcher pointing - tracking holds the physical hour angle in both 
     }
 }
 
-TEST_CASE("SkyWatcher pointing - an East guide pulse with Tracking off runs the southern way",
+TEST_CASE("SkyWatcher pointing - an East guide pulse with no live drive rate runs the southern way",
           "[skywatcher][telescope][pointing][eqm35][hemisphere]") {
-    // Round-2 review finding: pulse_guide()'s not-tracking RA branch is the
-    // SECOND call site of ra_axis_sign_locked() and had no case of its own.
-    // Every other pulse test connects at latitude +39.7392, where the sign is
-    // +1 and the factor is a no-op, and the southern East-pulse case below
-    // enables tracking, so it takes the ra_rate_adjust branch instead. Delete
-    // `ra_axis_sign_locked() *` from that line and the whole suite stayed
-    // green while an autoguider pulsing a parked-rate mount below the equator
-    // pushed the star the wrong way.
+    // A RightAscensionRate near 1 leaves the RA drive below the slow-mode floor, so the drive runs in bursts and the
+    // pulse nudges the axis at the guide rate. That is the second use of ra_axis_sign_locked() in pulse_guide().
     //
-    // Sky sense, south: guide East = RA increasing. dec = -(90 - |a2|) and
-    // HA = -(a1/15) + 6 on this branch, so RA = LST - HA rises when a1 rises:
-    // the axis must run in the INCREASING-count direction, the opposite of
-    // the same pulse in the north.
-    // The board and the driver share a fake clock (#3274): the pulse runs in
-    // virtual time.
+    // Sky sense, south: guide East = RA increasing. dec = -(90 - |a2|) and HA = -(a1/15) + 6 on this branch, so RA =
+    // LST - HA rises when a1 rises: the axis runs in the increasing-count direction, the opposite of the north.
     alpacacore::test::FakeTaskClock clock;
     FakeSkyWatcherSerialBoard mount(alpacacore::test::FakeMountProfile::eqm35_pro(), clock);
     auto driver = clocked(endpoint(mount), -35.0, 150.0, 80.0, clock);
     mount.jump_axis_degrees(2, 45.0);
-    REQUIRE_FALSE(driver->get_tracking());
+    driver->set_tracking(true);
+    driver->set_right_ascension_rate(0.995);  // below this board's slow-mode floor
 
     const double a1_before = mount.physical_degrees(1);
-    driver->pulse_guide(2, 1500);  // East, 1.5 s, no tracking to fold it into
+    driver->pulse_guide(2, 1500);  // East, 1.5 s
     REQUIRE(driver->get_is_pulse_guiding());
     REQUIRE(step_until(clock, [&] { return !driver->get_is_pulse_guiding(); }, {.limit = std::chrono::seconds(8)}));
     const double moved = mount.physical_degrees(1) - a1_before;
 
-    INFO("south, Tracking off, East pulse: axis 1 moved " << moved << " deg");
-    CHECK(moved > 0.0);
+    INFO("south, bursting drive, East pulse: axis 1 moved " << moved << " deg");
+    const double expected = 1.5 * 0.5 * 360.0 / 86164.0905;  // the guide rate, 0.5x sidereal
+    CHECK(std::abs(moved - expected) < 0.3 * expected);
 
     driver->set_connected(false);
 }

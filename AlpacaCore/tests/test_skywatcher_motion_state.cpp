@@ -513,6 +513,7 @@ TEST_CASE("SkyWatcher state - AtHome ends when tracking or a pulse moves the mou
         CHECK_FALSE(rig.driver->get_tracking());
     }
     SECTION("a Dec pulse") {
+        rig.call([&] { rig.driver->set_tracking(true); });  // a pulse needs it (#3909)
         rig.driver->pulse_guide(0, 1000);
         REQUIRE(rig.until([&] { return !rig.driver->get_is_pulse_guiding(); }));
         CHECK_FALSE(rig.driver->get_at_home());

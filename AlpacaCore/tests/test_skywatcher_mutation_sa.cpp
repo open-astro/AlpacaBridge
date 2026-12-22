@@ -205,12 +205,14 @@ void start_tracking(Rig& r) {
 
 }  // namespace
 
-TEST_CASE("Sky-Watcher telescope - a North pulse with Tracking off leaves the stored DeclinationRate unapplied",
+TEST_CASE("Sky-Watcher telescope - a North pulse that Tracking off ends leaves the stored DeclinationRate unapplied",
           "[skywatcher][telescope][mutation]") {
     Rig r;
     r.connect();
     r.driver->set_declination_rate(30.0);
+    start_tracking(r);
     pulse_and_park(r, 0, 300);
+    r.driver->set_tracking(false);
     REQUIRE(r.settle([&] { return !r.driver->get_is_pulse_guiding(); }, 10s));
     alpacacore::test::advance_polling(r.clock, 1s);
     CHECK_FALSE(r.mount.axis_running(2));
@@ -222,6 +224,7 @@ TEST_CASE("Sky-Watcher telescope - North and South pulses move Dec opposite ways
     Rig r;
     r.mount.jump_axis_degrees(2, a2);
     r.connect();
+    start_tracking(r);
     auto moved = [&](int direction) {
         const double before = r.mount.axis_degrees(2);
         pulse_and_park(r, direction, 500);
@@ -236,21 +239,20 @@ TEST_CASE("Sky-Watcher telescope - North and South pulses move Dec opposite ways
     CHECK(std::abs(north) > 0.001);
 }
 
-TEST_CASE("Sky-Watcher telescope - East and West pulses with Tracking off nudge RA by the guide rate and stop",
+TEST_CASE("Sky-Watcher telescope - East and West pulses with no live drive rate nudge RA by the guide rate",
           "[skywatcher][telescope][mutation]") {
     const int direction = GENERATE(2, 3);
     Rig r;
     r.connect();
+    start_tracking(r);
+    r.driver->set_right_ascension_rate(0.99);  // below the slow-mode floor: the drive runs in bursts
     const double before = r.mount.axis_degrees(1);
     pulse_and_park(r, direction, 1000);
     REQUIRE(r.settle([&] { return !r.driver->get_is_pulse_guiding(); }, 10s));
-    alpacacore::test::advance_polling(r.clock, 1s);
     const double moved = r.mount.axis_degrees(1) - before;
     // North: East is RA increasing, the axis running down; 0.5x sidereal for 1 s.
     const double expected = (direction == 2 ? -1.0 : 1.0) * 0.5 * 360.0 / 86164.0905;
     CHECK(std::abs(moved - expected) < 0.3 * std::abs(expected));
-    CHECK_FALSE(r.mount.axis_running(1));
-    CHECK_FALSE(r.driver->get_tracking());
 }
 
 namespace {
@@ -558,11 +560,12 @@ TEST_CASE("Sky-Watcher telescope - a pulse whose stops all fail leaves its axis 
           "[skywatcher][telescope][mutation]") {
     Rig r;
     r.connect();
-    pulse_and_park(r, 2, 300);  // Tracking off: a speed-mode nudge the end must stop
-    r.mount.reject_ramped_stops(1, 3);
+    start_tracking(r);
+    pulse_and_park(r, 0, 300);  // Dec: a speed-mode nudge the end must stop
+    r.mount.reject_ramped_stops(2, 3);
     REQUIRE(r.settle([&] { return !r.driver->get_is_pulse_guiding(); }, 10s));
     CHECK(r.driver->get_slewing());
-    require_alpaca_error([&] { r.driver->pulse_guide(3, 300); }, AlpacaError::InvalidOperation);
+    require_alpaca_error([&] { r.driver->pulse_guide(1, 300); }, AlpacaError::InvalidOperation);
 }
 
 TEST_CASE("Sky-Watcher telescope - a RightAscensionRate write right after a pulse or a refused one applies",
