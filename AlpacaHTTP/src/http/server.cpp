@@ -534,6 +534,15 @@ constexpr int kSocketTimeoutSeconds = 30;
 // Window for the one log line about connections refused by the per-IP cap.
 constexpr int kPerIpRefusalLogSeconds = 60;
 
+// accept() failures that last until something is freed. The waiting client
+// stays in the backlog, so select() reports the listener ready again at once:
+// the accept loop waits this long between two tries, and logs one line per
+// kAcceptFailureLogSeconds.
+constexpr auto kAcceptShortageWait = std::chrono::milliseconds(100);
+constexpr int kAcceptFailureLogSeconds = 60;
+
+bool is_resource_shortage(int err) { return err == EMFILE || err == ENFILE || err == ENOBUFS || err == ENOMEM; }
+
 // Open connections one IPv6 /64 network may hold, as a multiple of
 // Config::max_connections_per_ip: 128 of the 512 by default. Larger than the
 // cap of one address because every IPv6 client of a home network usually
@@ -790,6 +799,7 @@ void Server::run_server() {
     const std::size_t max_per_ip = config_.max_connections_per_ip();
     std::chrono::steady_clock::time_point last_refusal_log{};
     std::size_t refused_since_log = 0;
+    auto last_shortage_log = calls_.now() - std::chrono::seconds(kAcceptFailureLogSeconds);
 
     // Accept connections using select() to allow checking running_ flag periodically
     while (running_) {
@@ -859,6 +869,15 @@ void Server::run_server() {
                     if (!rebind_listener()) {
                         break;
                     }
+                    continue;
+                } else if (is_resource_shortage(err)) {
+                    const auto now = calls_.now();
+                    if (now - last_shortage_log >= std::chrono::seconds(kAcceptFailureLogSeconds)) {
+                        util::log_error("Failed to accept connection: " + util::socket_error_message(err) +
+                                        "; new clients wait until descriptors or memory are free");
+                        last_shortage_log = now;
+                    }
+                    calls_.sleep_for(kAcceptShortageWait);
                     continue;
                 } else {
                     if (running_) {

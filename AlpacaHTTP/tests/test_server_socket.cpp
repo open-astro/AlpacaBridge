@@ -3729,6 +3729,37 @@ int main() {
     }
 
     {
+        // case: an accept that finds no free descriptor is waited out and logged once
+        Watchdog watchdog(std::chrono::seconds(20), "accept without free descriptors");
+        LogWaiter logs;
+        SleepLog sleeps;
+        std::atomic<int> shortages{0};
+        alpacahttp::Server::SystemCalls calls;
+        calls.sleep_for = [&sleeps](std::chrono::milliseconds duration) { sleeps.record(duration); };
+        calls.accept = [&](int fd, sockaddr* address, socklen_t* length) {
+            const int left = shortages.load();
+            if (left > 0) {
+                shortages = left - 1;
+                constexpr int kErrors[] = {EMFILE, ENFILE, ENOBUFS, ENOMEM};
+                errno = kErrors[left % 4];
+                return -1;
+            }
+            return ::accept(fd, address, length);
+        };
+        alpacahttp::Server short_server(lifecycle_config("TestServerAcceptShortage"), calls);
+        short_server.start_async();
+        const std::uint16_t short_port = logs.wait_listening_port(1);
+        EXPECT(short_port != 0);
+        if (short_port != 0) {
+            shortages = 20;
+            EXPECT(is_ok(request_once(short_port, kApiVersionsRequest)));
+            EXPECT(sleeps.count(std::chrono::milliseconds(100)) == 20);
+            EXPECT(logs.count("new clients wait until descriptors or memory are free") == 1);
+            EXPECT(logs.count("Failed to accept connection: ") == 1);
+        }
+    }
+
+    {
         // case: a connection whose socket timeouts cannot be set is dropped unanswered
         Watchdog watchdog(std::chrono::seconds(20), "socket timeouts not set");
         LogWaiter logs;
