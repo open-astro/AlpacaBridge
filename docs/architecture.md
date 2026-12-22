@@ -166,7 +166,7 @@ The web UI (`web/index.html`, `web/format.js`, `web/app.js`, `web/style.css`) pr
 - Vendor-specific configuration (connection type, port path, camera index, etc.)
 - Server info and shutdown/restart controls
 
-Served as static files from the `web/` directory at `http://localhost:6800/management/`.
+Served as static files from the `web/` directory at `http://localhost:6800/`.
 
 ### WiFi manager and privileged operations
 
