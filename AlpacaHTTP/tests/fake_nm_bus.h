@@ -37,9 +37,10 @@
 //   be closed (-EINVAL).
 // - Never blocks: the netlink socket the manager gets is non-blocking, so a
 //   withheld answer fails recv() at once with EAGAIN instead of hanging.
-// - Single-threaded: one thread uses the fake at a time. The scan case runs the
-//   manager on one worker and reads the fake only after the worker is parked on
-//   the fake clock (a mutex hand-off) or joined.
+// - Single-threaded: one thread uses the fake at a time. The scan cases run the
+//   manager on worker threads, whose calls its mutex serializes, and use the
+//   fake only while those are parked on the fake clock (a mutex hand-off) or
+//   done.
 //
 // KNOWN PARITY GAPS (prefer closing one to listing it):
 // - Activation does not progress: no state walk to 100, no secret agent, no

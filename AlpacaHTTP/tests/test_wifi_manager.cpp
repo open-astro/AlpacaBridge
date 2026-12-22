@@ -29,6 +29,8 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <future>
 #include <iostream>
 #include <map>
 #include <optional>
@@ -1508,6 +1510,57 @@ int main() {
         EXPECT((result == nlohmann::json::array({bss("Home", 5180, 80, "WPA2"), bss("Mixed", 5220, 70, "WPA2/WPA3"),
                                                  bss("Sae", 5200, 50, "WPA3"), bss("Old", 2412, 30, "WPA"),
                                                  bss("Cafe", 2412, 20, "Open")})));
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: WifiManager runs one scan at a time and answers every other request at once
+        auto& nm = fresh_nm();
+        const std::string wlan0 = nm.add_device("wlan0").path;
+        nm.add_access_point(wlan0, "Cafe", 2412, 20);
+        alpacacore::test::FakeTaskClock clock;
+        const auto ssids = [](const nlohmann::json& list) {
+            std::vector<std::string> names;
+            for (const auto& entry : list) names.push_back(entry["Ssid"]);
+            return names;
+        };
+        using Names = std::vector<std::string>;
+        {
+            WifiManager manager("unused", clock);
+            const auto scan = [&] { return std::async(std::launch::async, [&] { return ssids(manager.scan()); }); };
+            // Scans `others` times while one scan waits; the answers of the others, then of the one.
+            const auto storm = [&](std::size_t others, const std::function<void()>& while_waiting) {
+                auto running = scan();
+                EXPECT(clock.wait_for_waiters(1, std::chrono::milliseconds(2000)));
+                while_waiting();
+                std::vector<std::future<Names>> rest;
+                for (std::size_t i = 0; i < others; ++i) rest.push_back(scan());
+                rest.push_back(std::async(std::launch::async, [&] { return Names{manager.status()["Device"]}; }));
+                bool at_once = true;
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                for (auto& other : rest) {
+                    at_once = other.wait_until(deadline) == std::future_status::ready && at_once;
+                }
+                EXPECT(at_once);  // no answer needed the clock to move
+                const Names status = rest.back().get();
+                rest.pop_back();
+                EXPECT(status == Names{"wlan0"});
+                std::vector<Names> answers;
+                for (auto& other : rest) answers.push_back(other.get());
+                clock.advance(std::chrono::milliseconds(1500));
+                answers.push_back(running.get());
+                return answers;
+            };
+            // Before any scan has ended the others get what NetworkManager lists, read once for all of them.
+            const auto first = storm(31, [] {});
+            EXPECT(first == std::vector<Names>(32, Names{"Cafe"}));
+            EXPECT(nm.count("RequestScan") == 1);
+            EXPECT(nm.count("GetAllAccessPoints") == 3);  // the others, the status and the scan
+            // Later they get the last scan's list, and the scan itself a new one.
+            const auto second = storm(3, [&] { nm.add_access_point(wlan0, "New", 2437, 90); });
+            EXPECT(second == std::vector<Names>({{"Cafe"}, {"Cafe"}, {"Cafe"}, {"New", "Cafe"}}));
+            EXPECT(nm.count("RequestScan") == 2);
+        }
         EXPECT(quiet(nm));
     }
 
