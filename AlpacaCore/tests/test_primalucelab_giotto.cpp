@@ -274,6 +274,127 @@ TEST_CASE("PrimaLuceLab GIOTTO CoverCalibrator Driver - An unanswered LIGHT set 
     CHECK(rig.driver->get_calibrator_state() == CalibratorState::Off);
 }
 
+// #3922: Falsified by: primalucelab_giotto_driver.cpp check_unanswered() not keeping a failure when the panel does not
+// show the unanswered command, which then ends Off, or Ready at the old level, with no error.
+TEST_CASE("PrimaLuceLab GIOTTO CoverCalibrator Driver - A CalibratorOn that never reached the panel ends in Error",
+          "[primalucelab][covercalibrator][fake]") {
+    const bool light_lost = GENERATE(true, false);  // the LIGHT set is lost, or the BRIGHTNESS set
+    CAPTURE(light_lost);
+    Rig rig;
+    if (!light_lost) rig.giotto.set_panel(true, 30);
+    REQUIRE(rig.connect());
+    rig.giotto.ignore(light_lost ? "\"LIGHT\":1" : "\"BRIGHTNESS\":90", 1);
+    rig.driver->calibrator_on(90);
+    CHECK(rig.driver->get_calibrator_state() == CalibratorState::NotReady);
+    rig.tick();
+    CHECK(rig.driver->get_calibrator_state() == CalibratorState::Error);
+    CHECK(alpacacore::test::alpaca_error_message([&] { (void)rig.driver->get_calibrator_changing(); },
+                                                 AlpacaError::DriverException) ==
+          std::string("PrimaLuceLab GIOTTO calibrator command failed: the panel did not answer CalibratorOn 90 and ") +
+              (light_lost ? "is off" : "is lit at 30"));
+    CHECK(rig.driver->get_brightness() == (light_lost ? 0 : 30));  // what the panel holds
+    rig.tick(3);
+    CHECK(rig.driver->get_calibrator_state() == CalibratorState::Error);  // kept
+
+    rig.driver->calibrator_on(90);  // a new command clears it
+    CHECK(rig.driver->get_calibrator_state() == CalibratorState::NotReady);
+    CHECK(rig.driver->get_calibrator_changing());
+    rig.tick(3);
+    CHECK(rig.driver->get_calibrator_state() == CalibratorState::Ready);
+    CHECK(rig.driver->get_brightness() == 90);
+}
+
+// #3922: Falsified by: primalucelab_giotto_driver.cpp calibrator_off() not noting an unanswered LIGHT 0, so a panel
+// still lit reads Ready with no error; or teardown_locked() keeping the failure for the next connection.
+TEST_CASE("PrimaLuceLab GIOTTO CoverCalibrator Driver - A CalibratorOff that never reached the panel ends in Error",
+          "[primalucelab][covercalibrator][fake]") {
+    const bool reconnect = GENERATE(false, true);  // what clears the failure
+    Rig rig;
+    rig.giotto.set_panel(true, 60);
+    REQUIRE(rig.connect());
+    rig.giotto.ignore("\"LIGHT\":0", 1);
+    rig.driver->calibrator_off();
+    rig.tick();
+    CHECK(rig.driver->get_calibrator_state() == CalibratorState::Error);
+    CHECK(alpacacore::test::alpaca_error_message([&] { (void)rig.driver->get_calibrator_changing(); },
+                                                 AlpacaError::DriverException) ==
+          "PrimaLuceLab GIOTTO calibrator command failed: the panel did not answer CalibratorOff and is lit at 60");
+    CHECK(rig.driver->get_brightness() == 60);
+    if (reconnect) {
+        rig.driver->set_connected(false);
+        REQUIRE(rig.connect());
+        CHECK(rig.driver->get_calibrator_state() == CalibratorState::Ready);
+    } else {
+        rig.driver->calibrator_off();
+        rig.tick();
+        CHECK(rig.driver->get_calibrator_state() == CalibratorState::Off);
+    }
+    CHECK_FALSE(rig.driver->get_calibrator_changing());
+}
+
+// #3922: Falsified by: primalucelab_giotto_driver.cpp check_unanswered() keeping the unanswered command once a poll has
+// seen it on the panel, so a later outside change reads Error.
+TEST_CASE("PrimaLuceLab GIOTTO CoverCalibrator Driver - An outside change after an unanswered command is no Error",
+          "[primalucelab][covercalibrator][fake]") {
+    Rig rig;
+    rig.giotto.set_light_replies(false);
+    REQUIRE(rig.connect());
+    rig.driver->calibrator_on(90);
+    rig.tick(2);
+    REQUIRE(rig.driver->get_calibrator_state() == CalibratorState::Ready);
+    rig.giotto.set_panel(true, 33);  // the Wi-Fi Virtual HandPad
+    rig.tick();
+    CHECK(rig.driver->get_calibrator_state() == CalibratorState::Ready);
+    CHECK(rig.driver->get_brightness() == 33);
+}
+
+// #3922: Falsified by: primalucelab_giotto_driver.cpp calibrator_on() serving an unanswered command as Ready before a
+// poll has seen it, on a unit that reports no fade.
+TEST_CASE("PrimaLuceLab GIOTTO CoverCalibrator Driver - An unanswered CalibratorOn is not Ready before a poll sees it",
+          "[primalucelab][covercalibrator][fake]") {
+    Rig rig;
+    rig.giotto.refuse("\"LIGHT_STATUS\"", "unknown key");
+    rig.giotto.set_light_replies(false);
+    REQUIRE(rig.connect());
+    rig.driver->calibrator_on(90);
+    CHECK(rig.driver->get_calibrator_state() == CalibratorState::NotReady);
+    CHECK(rig.driver->get_calibrator_changing());
+    rig.tick();
+    CHECK(rig.driver->get_calibrator_state() == CalibratorState::Ready);
+    CHECK_FALSE(rig.driver->get_calibrator_changing());
+}
+
+// The poll reads the panel, then the client's command goes out unanswered, then the poll ends: its reading is older
+// than the command and says nothing about it.
+// #3922: Falsified by: primalucelab_giotto_driver.cpp check_unanswered() judging a command by a poll asked before it.
+TEST_CASE("PrimaLuceLab GIOTTO CoverCalibrator Driver - A poll older than an unanswered command does not fail it",
+          "[primalucelab][covercalibrator][fake]") {
+    alpacacore::test::Latch poll_held;
+    std::atomic<int> before{0};
+    Rig rig;
+    const alpacacore::test::ReleaseLatchOnExit release_poll{poll_held};
+    rig.giotto.set_light_replies(false);
+    REQUIRE(rig.connect());
+    before.store(rig.giotto.count("\"LIGHT_STATUS\""));
+    rig.giotto.set_panel(true, 30, true);  // an outside fade: the poll reads the clock once it is off the wire
+    const auto test_thread = std::this_thread::get_id();
+    rig.clock.set_before_now([&] {
+        if (std::this_thread::get_id() != test_thread && rig.giotto.count("\"LIGHT_STATUS\"") > before.load()) {
+            poll_held.block();
+        }
+    });
+    rig.clock.advance(kPeriod);
+    REQUIRE(poll_held.wait_entered());
+    rig.clock.advance(std::chrono::milliseconds(1));
+    rig.driver->calibrator_on(90);  // the panel takes it and does not answer
+    REQUIRE(rig.giotto.brightness() == 90);
+    poll_held.release();
+    rig.tick(3);
+    CHECK(rig.driver->get_calibrator_state() == CalibratorState::Ready);
+    CHECK(rig.driver->get_brightness() == 90);
+    rig.clock.set_before_now(nullptr);
+}
+
 // Falsified by: primalucelab_giotto_driver.cpp serving a commanded state instead of the polled frame.
 TEST_CASE("PrimaLuceLab GIOTTO CoverCalibrator Driver - A change made outside the driver shows at the next poll",
           "[primalucelab][covercalibrator][fake]") {
@@ -474,9 +595,10 @@ TEST_CASE("PrimaLuceLab GIOTTO CoverCalibrator Driver - A Disconnect leaves the 
 
 // The command passed its connection check before the Disconnect and takes the command lock after it. The held poll
 // keeps the port open meanwhile, so the panel still answers the command.
-// Falsified by: primalucelab_giotto_driver.cpp calibrator_on() or calibrator_off() without the unit_.published()
-// check after its wire sets (the command reports the light of a unit its client has disconnected).
-TEST_CASE("PrimaLuceLab GIOTTO CoverCalibrator Driver - A command a Disconnect overtakes reports no light change",
+// #3922: Falsified by: primalucelab_giotto_driver.cpp calibrator_on() or calibrator_off() without the connection check
+// under command_mutex_ (the command changes the light of a unit its client has disconnected, and its exchange keeps the
+// port from an immediate Connect).
+TEST_CASE("PrimaLuceLab GIOTTO CoverCalibrator Driver - A command a Disconnect overtakes is refused",
           "[primalucelab][covercalibrator][fake]") {
     const bool on = GENERATE(true, false);
     CAPTURE(on);
@@ -510,8 +632,8 @@ TEST_CASE("PrimaLuceLab GIOTTO CoverCalibrator Driver - A command a Disconnect o
     REQUIRE(alpacacore::test::wait_until([&] { return !rig.driver->get_connected(); }, kBound));
 
     command_held.release();
-    CHECK_NOTHROW(command.get());
-    CHECK(rig.giotto.light() == on);  // the panel took the command
+    CHECK(alpacacore::test::error_code_of([&] { command.get(); }) == AlpacaError::NotConnected);
+    CHECK(rig.giotto.light() != on);  // nothing went to the panel
     poll_held.release();
     disconnect.get();
     CHECK(log.count("GIOTTO light") == 0);
