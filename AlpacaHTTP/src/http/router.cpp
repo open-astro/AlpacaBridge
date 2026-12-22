@@ -2440,7 +2440,7 @@ Response Router::dispatch_device_method(std::shared_ptr<alpacacore::AlpacaDriver
     // A PUT on a camera can start, end or drop a frame: no imagearray GET shares a build across it.
     std::optional<ImageBuildEpoch> image_epoch;
     if (request.method() != HttpMethod::GET && device->get_device_type() == alpacacore::DeviceType::Camera) {
-        image_epoch.emplace();
+        image_epoch.emplace(device.get());
     }
 
     return call.run("device method", [&]() -> Response {

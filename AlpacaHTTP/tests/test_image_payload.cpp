@@ -20,15 +20,21 @@
 #include <alpacacore/camera_driver.h>
 #include <alpacahttp/request.h>
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <future>
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "../src/http/device_call.h"
 #include "../src/http/image_payload.h"
+#include "route_table_stubs.h"
 #include "test_assert.h"
 
 namespace {
@@ -247,6 +253,86 @@ int main() {
             EXPECT(overflow.code == alpacacore::AlpacaError::DriverException);
             EXPECT(overflow.message.find("JSON payload size overflows addressable memory") != std::string::npos);
         }
+    }
+    const route_table_stubs::CameraStub camera_a(1);
+    const route_table_stubs::CameraStub camera_b(2);
+    const auto request = make_request();
+    const DeviceCall call(*request, kServerTx);
+    {
+        // case: a later GET shares the frame an unsent response holds until the frame can have changed
+        int fetches = 0;
+        const auto get = [&](const std::string& frame_id, const char* accept = kBytes) {
+            return alpacahttp::build_shared(
+                &camera_a, frame_id,
+                [&fetches] {
+                    ++fetches;
+                    return ImageArray{{1, 2, 3, 4}, 2, 2, 2};
+                },
+                accept, call);
+        };
+        std::optional<ImagePayload> unsent = get("frame 1");
+        EXPECT(fetches == 1);
+        EXPECT(get("frame 1").tail == unsent->tail);
+        EXPECT(fetches == 1);
+        EXPECT(get("frame 1", kJson).tail != unsent->tail);  // another encoding
+        EXPECT(fetches == 2);
+        EXPECT(get("frame 2").tail != unsent->tail);
+        EXPECT(fetches == 3);
+        unsent = get("");
+        EXPECT(get("").tail != unsent->tail);  // a camera that cannot name its frame
+        EXPECT(fetches == 5);
+        unsent = get("frame 3");
+        { const alpacahttp::ImageBuildEpoch other_camera(&camera_b); }
+        { const alpacahttp::ImageBuildEpoch this_camera(&camera_a); }
+        EXPECT(get("frame 3").tail != unsent->tail);
+        EXPECT(fetches == 7);
+        // Nothing is kept once the last response is gone.
+        const std::weak_ptr<const std::string> freed = unsent->tail;
+        unsent.reset();
+        EXPECT(freed.expired());
+    }
+    {
+        // case: an image is not built while unsent images fill the limit
+        const auto get = [&](const route_table_stubs::CameraStub& camera) {
+            return alpacahttp::build_shared(
+                &camera, "", [] { return ImageArray{{1, 2, 3, 4}, 2, 2, 2}; }, kBytes, call);
+        };
+        alpacahttp::set_unsent_image_limits_for_test(40, std::chrono::milliseconds(200));
+        std::optional<ImagePayload> unsent = get(camera_a);  // 48 bytes: the limit is reached
+        const auto started = std::chrono::steady_clock::now();
+        const Refusal refused = refusal_of([&] { get(camera_b); });
+        EXPECT(refused.code == alpacacore::AlpacaError::DriverException);
+        EXPECT(refused.message.find("still sending earlier images") != std::string::npos);
+        EXPECT(std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(200));
+
+        // One that waits is built as soon as the earlier response is gone.
+        alpacahttp::set_unsent_image_limits_for_test(40, std::chrono::minutes(5));
+        auto waiting = std::async(std::launch::async, [&] { return get(camera_b).body.size(); });
+        EXPECT(waiting.wait_for(std::chrono::milliseconds(200)) == std::future_status::timeout);
+        unsent.reset();
+        EXPECT(waiting.wait_for(std::chrono::seconds(60)) == std::future_status::ready);
+        EXPECT(waiting.get() == 44);
+        alpacahttp::set_unsent_image_limits_for_test(0, {});
+    }
+    {
+        // case: images of two cameras are built one at a time
+        std::atomic<int> building{0};
+        std::atomic<bool> overlapped{false};
+        const auto get = [&](const route_table_stubs::CameraStub& camera) {
+            return alpacahttp::build_shared(
+                &camera, "",
+                [&] {
+                    overlapped = overlapped || ++building > 1;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                    --building;
+                    return ImageArray{{1, 2, 3, 4}, 2, 2, 2};
+                },
+                kBytes, call);
+        };
+        auto other = std::async(std::launch::async, [&] { return get(camera_a).body.size(); });
+        EXPECT(get(camera_b).body.size() == 44);
+        EXPECT(other.get() == 44);
+        EXPECT(!overlapped);
     }
     std::cout << "test_image_payload: all checks passed\n";
     return 0;

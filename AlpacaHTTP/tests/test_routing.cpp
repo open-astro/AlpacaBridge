@@ -1520,10 +1520,9 @@ int main() {
         camera->image_array_delay = std::chrono::milliseconds(0);
         for (int i = 0; i < kThreads; ++i) {
             const auto alone = get_image("application/json", 100 + i, 200 + i);
-            EXPECT(alone.body_tail().empty());  // a lone GET owns its body
             EXPECT(json_responses[i].status_code() == 200);
-            EXPECT(wire_body(json_responses[i]) == alone.body());
-            EXPECT(json_responses[i].get_header("Content-Length") == std::to_string(alone.body().size()));
+            EXPECT(wire_body(json_responses[i]) == wire_body(alone));
+            EXPECT(json_responses[i].get_header("Content-Length") == std::to_string(alone.body_size()));
             EXPECT(json_responses[i].get_header("Content-Type") == "application/json");
             EXPECT(json_responses[i].to_string() == alone.to_string());
         }
@@ -1542,8 +1541,8 @@ int main() {
             const auto alone = get_image("application/imagebytes", 100 + i, 200 + i);
             EXPECT(bytes_responses[i].get_header("Content-Type") == "application/imagebytes");
             EXPECT(bytes_responses[i].body().size() == 44);  // the metadata header is the head
-            EXPECT(wire_body(bytes_responses[i]) == alone.body());
-            EXPECT(bytes_responses[i].get_header("Content-Length") == std::to_string(alone.body().size()));
+            EXPECT(wire_body(bytes_responses[i]) == wire_body(alone));
+            EXPECT(bytes_responses[i].get_header("Content-Length") == std::to_string(alone.body_size()));
         }
 
         // A new exposure is a new frame, also when requests overlap a StartExposure.
@@ -1585,6 +1584,45 @@ int main() {
     }
 
     {
+        // case: imagearray GETs reuse the frame an unsent response holds, and only that frame
+        constexpr int kCameraNumber = 8978;
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        auto camera = std::make_shared<route_table_stubs::CameraStub>(kCameraNumber);
+        camera->set_connected(true);
+        EXPECT(registry.register_device(camera));
+        const std::string base = "/api/v1/camera/" + std::to_string(kCameraNumber) + "/";
+        const auto get_image = [&] { return route_request(router, "GET", base + "imagearray", ""); };
+        const auto exposed_at = std::chrono::system_clock::time_point(std::chrono::seconds(1000));
+        camera->set_image_array({{1, 2, 3, 4}, 2, 2, 2});
+
+        // No exposure to name the frame by: every GET fetches.
+        const auto unnamed = get_image();
+        EXPECT(get_image().status_code() == 200);
+        EXPECT(camera->image_array_calls == 2);
+
+        camera->set_last_exposure(1.0, exposed_at);
+        camera->image_ready = true;
+        camera->image_array_calls = 0;
+        std::optional<alpacahttp::Response> unsent = get_image();
+        const auto again = get_image();
+        EXPECT(camera->image_array_calls == 1);
+        EXPECT(!again.body_tail().empty() && again.body_tail().data() == unsent->body_tail().data());
+
+        // Each of these is a frame of its own, or none.
+        camera->image_ready = false;
+        EXPECT(get_image().status_code() == 200);
+        EXPECT(camera->image_array_calls == 2);
+        camera->image_ready = true;
+        camera->set_last_exposure(1.0, exposed_at + std::chrono::seconds(1));
+        unsent = get_image();
+        EXPECT(camera->image_array_calls == 3);
+        EXPECT(route_request(router, "PUT", base + "startexposure", "Duration=1&Light=true").status_code() == 200);
+        EXPECT(get_image().status_code() == 200);
+        EXPECT(camera->image_array_calls == 4);
+        registry.unregister_device(alpacacore::DeviceType::Camera, kCameraNumber);
+    }
+
+    {
         // case: ImageBytes preserves metadata, ordering, and element bytes
         constexpr int kCameraNumber = 8980;
         auto& registry = alpacacore::management::DeviceRegistry::instance();
@@ -1606,7 +1644,7 @@ int main() {
                                     std::uint32_t width, std::uint32_t height, const std::string& pixels) {
             camera->set_image_array(image);
             const auto response = request_image("application/imagebytes");
-            const auto& body = response.body();
+            const auto body = response.body() + std::string(response.body_tail());
             EXPECT(response.get_header("Content-Type") == "application/imagebytes");
             EXPECT(response.get_header("Content-Length") == std::to_string(body.size()));
             EXPECT(body.size() == 44 + pixels.size());
@@ -1689,7 +1727,7 @@ int main() {
         camera->set_image_array({{0, 1, 2, 3, 4, 5}, 3, 2, 2});
         const auto json_response = request_image("");
         EXPECT(json_response.get_header("Content-Type") == "application/json");
-        const auto json = nlohmann::json::parse(json_response.body());
+        const auto json = nlohmann::json::parse(json_response.body() + std::string(json_response.body_tail()));
         EXPECT(json["Value"] == nlohmann::json::array({nlohmann::json::array({0, 3}), nlohmann::json::array({1, 4}),
                                                        nlohmann::json::array({2, 5})}));
 

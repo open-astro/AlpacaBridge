@@ -160,6 +160,16 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
   The registry clock is
   injectable (the ledger takes it at construction; a router test passes it as
   `Router`'s third constructor argument); the 10 minute window is unchanged.
+- **An imagearray body is shared and counted** (`build_shared()`,
+  `src/http/image_payload.h`, issue #1716). One image is built at a time; GETs
+  of one frame share one encoded body, during the build and for as long as a
+  response still holds it. A camera names its frame by its LastExposure pair
+  while ImageReady is true, and any non-GET on that camera ends the sharing
+  (`ImageBuildEpoch`). No image is built while unsent bodies fill
+  a quarter of the memory of the host (256 MiB to 1 GiB): the GET waits up to 30 s,
+  then gets `DriverException`. Do not hand out an encoded image as a plain
+  `std::string` body: it would not be counted. Tests: `test_image_payload.cpp`
+  and the imagearray cases in `test_routing.cpp`.
 - **Connections are persistent (HTTP keep-alive) — never emit
   `Connection: close` on a normal response** (2026-09-07). `Response::to_string()`
   defaulted to `Connection: close`, and `Server::handle_connection` served one
