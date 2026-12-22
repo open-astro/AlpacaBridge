@@ -875,6 +875,89 @@ int main() {
     }
 
     {
+        // case: an edit that names the device it replaces keeps that device when the new config is refused
+        static const catalog::Field<bool> kFail{.key = "fail", .default_value = false};
+        static const std::vector<catalog::FieldRef> fields{kCount.ref(), kFail.ref()};
+        auto peers = std::make_shared<std::vector<int>>();
+        const auto extend = [peers](catalog::DeviceCatalog& c) {
+            for (const DeviceType type : {DeviceType::Focuser, DeviceType::Rotator}) {
+                catalog::Schema schema = uuu_schema(type);
+                schema.fields = fields;
+                c.add(std::move(schema));
+                catalog::Factory factory;
+                factory.key = {"uuu", type};
+                factory.bind = [peers, type](const catalog::DeviceConfig& config, int n,
+                                             const catalog::BindContext& context) {
+                    peers->clear();
+                    for (const auto& peer : context.peers) peers->push_back(peer.device_number);
+                    if (config.get(kFail)) throw std::runtime_error("factory refused");
+                    catalog::BindResult result;
+                    result.driver = std::make_unique<ProbeDriver>(type, n);
+                    return result;
+                };
+                c.add(std::move(factory));
+            }
+        };
+        const ScratchCwd cwd("replaces");
+        const CaseSink sink;
+        alpacahttp::Router router(extend);
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        const auto configure = [&router](const std::string& fields_text) {
+            return route(router, "POST", "/management/v1/configuredevice", R"({"vendor":"uuu",)" + fields_text + "}");
+        };
+        const auto stored = [] {
+            nlohmann::json devices = nlohmann::json::parse(read_text("config/registered_devices.json"));
+            return devices.is_object() ? devices["devices"] : devices;
+        };
+        EXPECT(error_number(configure(R"("deviceType":"focuser","deviceNumber":9740,"count":1)")) == 0);
+        EXPECT(error_number(configure(R"("deviceType":"focuser","deviceNumber":9741,"count":2)")) == 0);
+        const auto original = registry.get_device(DeviceType::Focuser, 9740);
+        const nlohmann::json before = stored();
+        const std::string unique_id = original->get_unique_id();
+        const std::string replaces =
+            R"("replaces":{"deviceType":"focuser","deviceNumber":9740},"uniqueId":")" + unique_id + '"';
+
+        // Refused by the factory, and because another device holds the number.
+        EXPECT(error_number(configure(R"("deviceType":"rotator","deviceNumber":9742,"fail":true,)" + replaces)) != 0);
+        EXPECT(error_number(configure(R"("deviceType":"focuser","deviceNumber":9741,)" + replaces)) != 0);
+        EXPECT(registry.get_device(DeviceType::Focuser, 9740) == original);
+        EXPECT(registry.get_device(DeviceType::Rotator, 9742) == nullptr);
+        EXPECT(stored() == before);
+
+        // Accepted at the same place, with the ID kept and the old entry no peer.
+        EXPECT(error_number(configure(R"("deviceType":"focuser","deviceNumber":9740,"count":7,)" + replaces)) == 0);
+        const auto edited = registry.get_device(DeviceType::Focuser, 9740);
+        EXPECT(edited != nullptr && edited != original);
+        EXPECT(edited->get_unique_id() == unique_id);
+        EXPECT(*peers == std::vector<int>{9741});
+        EXPECT(stored().size() == 2);
+        EXPECT(stored()[0]["count"] == 7);
+        EXPECT(!stored()[0].contains("replaces"));
+
+        // Accepted with another type and number: the old entry goes.
+        EXPECT(error_number(configure(R"("deviceType":"rotator","deviceNumber":9742,"count":8,)" + replaces)) == 0);
+        EXPECT(registry.get_device(DeviceType::Focuser, 9740) == nullptr);
+        EXPECT(registry.get_device(DeviceType::Rotator, 9742)->get_unique_id() == unique_id);
+        EXPECT(stored().size() == 2);
+        EXPECT(stored()[1]["deviceType"] == "rotator");
+
+        // A device that is gone is no error: the edit adds it.
+        EXPECT(error_number(configure(R"("deviceType":"focuser","deviceNumber":9743,)" + replaces)) == 0);
+
+        for (const char* bad : {R"("replaces":3)", R"("replaces":{"deviceType":"focuser"})",
+                                R"("replaces":{"deviceType":"focuser","deviceNumber":-1})"}) {
+            EXPECT(error_message(configure(R"("deviceType":"focuser","deviceNumber":9744,)" + std::string(bad))) ==
+                   "Field 'replaces' must be an object with a deviceType and a deviceNumber");
+        }
+        EXPECT(error_message(configure(R"("deviceType":"focuser","deviceNumber":9744,)"
+                                       R"("replaces":{"deviceType":"toaster","deviceNumber":0})")) ==
+               "Invalid device type: toaster");
+        unregister(DeviceType::Focuser, 9741);
+        unregister(DeviceType::Focuser, 9743);
+        unregister(DeviceType::Rotator, 9742);
+    }
+
+    {
         // case: a Secret field is kept in config/secrets.json (0600) and never returned
         // Issue #3195, decision 0004 rule 5: no management or config response, no log line and registered_devices.json
         // holds it; an edit that sends it empty keeps it, a new value replaces it, a device moved to another number has

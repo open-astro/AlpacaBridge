@@ -104,6 +104,12 @@ vendor that ignores either ships a silently broken form:
   `sanitize_device_config` and no registration arm to edit any more (the last, iOptron, moved
   in #1228).
 
+- **An edit is one `configuredevice` request with `replaces`** (`{"deviceType", "deviceNumber"}` of the saved
+  device, which the new config may move to another type or number). The server takes the old device out while the
+  new one registers and puts it back when the config is refused (`Router::DeviceBeingReplaced`). Never remove a
+  device first and add it after: a refused config, a closed browser or a server that stops then loses it. Tests:
+  the `replaces` case in `test_router_management.cpp` and the edit case in `sky_watcher_vendor.test.js`.
+
 ## Logging, Threading, and Errors
 
 - Use AlpacaCore logging sink flow; do not use ad-hoc stdout/stderr logging in runtime paths.

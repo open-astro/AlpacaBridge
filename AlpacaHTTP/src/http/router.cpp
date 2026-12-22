@@ -3445,6 +3445,53 @@ std::vector<std::string> drop_unreadable_selectors(nlohmann::json& config,
 
 }  // namespace
 
+// The device a configuredevice call replaces, out of the registry while the new
+// one registers. Unless replaced() ran, it goes back as it was, connection
+// included, so a refused edit changes nothing. Its stored entry is left alone
+// until the new one is stored.
+class Router::DeviceBeingReplaced {
+public:
+    DeviceBeingReplaced(Router& router, const PersistedKey& key) : router_(router), key_(key) {
+        for (const auto& entry : router_.persisted_store_->snapshot()) {
+            if (PersistedConfigStore::matches(entry, key_.device_type, key_.device_number)) entry_ = entry;
+        }
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        const auto type = router_.string_to_device_type(key_.device_type);
+        driver_ = registry.get_device(type, key_.device_number);
+        if (!driver_) return;
+        // Under the op mutex, as a removal is, so no connection op is in progress
+        // on the driver when it leaves.
+        const auto op_mutex =
+            router_.client_ledger_->op_mutex(driver_.get(), [this] { return device_is_current(driver_); });
+        std::lock_guard<std::mutex> op_lock(*op_mutex);
+        registry.unregister_device(type, key_.device_number);
+    }
+    ~DeviceBeingReplaced() {
+        if (driver_) alpacacore::management::DeviceRegistry::instance().register_device(driver_);
+    }
+    DeviceBeingReplaced(const DeviceBeingReplaced&) = delete;
+    DeviceBeingReplaced& operator=(const DeviceBeingReplaced&) = delete;
+
+    const nlohmann::json* entry() const { return entry_ ? &*entry_ : nullptr; }
+
+    // The new device, with the config `now`, is registered: forgets the old one. The caller
+    // stores the new entry and saves.
+    void replaced(const nlohmann::json& now) {
+        if (!PersistedConfigStore::matches(now, key_.device_type, key_.device_number)) {
+            router_.persisted_store_->remove(key_.device_type, key_.device_number);
+            router_.set_registration_warning(router_.string_to_device_type(key_.device_type), key_.device_number, {});
+        }
+        if (driver_) router_.client_ledger_->purge(driver_.get());
+        driver_.reset();
+    }
+
+private:
+    Router& router_;
+    const PersistedKey key_;
+    std::optional<nlohmann::json> entry_;
+    std::shared_ptr<alpacacore::AlpacaDriver> driver_;
+};
+
 Response Router::handle_configure_device(const Request& request, std::uint32_t server_tx_id) {
     const ManagementCall call(request, server_tx_id);
 
@@ -3475,9 +3522,26 @@ Response Router::handle_configure_device(const Request& request, std::uint32_t s
                                   config["learnSiteFromClient"].type_name() + ")");
         }
 
+        // An edit names the device it replaces, which may have another type or
+        // number. That device stays when the new config is refused.
+        std::optional<PersistedKey> replaces;
+        if (catalog_json::has_value(config, "replaces")) {
+            replaces = persisted_key(config["replaces"]);
+            if (!replaces || replaces->device_number < 0) {
+                return call.error(util::ErrorCode::INVALID_VALUE,
+                                  "Field 'replaces' must be an object with a deviceType and a deviceNumber");
+            }
+            try {
+                (void)string_to_device_type(replaces->device_type);
+            } catch (const std::exception&) {
+                return call.error(util::ErrorCode::INVALID_VALUE, "Invalid device type: " + replaces->device_type);
+            }
+        }
+        config.erase("replaces");
+
         // Decision 0018 and open-astro#2292: the uniqueId this call keeps or mints,
         // and its slot under the entry cap, held until this call returns.
-        const auto reservation = persisted_store_->reserve_unique_id(config);
+        const auto reservation = persisted_store_->reserve_unique_id(config, replaces);
         if (!reservation) {
             return call.error(util::ErrorCode::INVALID_OPERATION,
                               "The server holds " + std::to_string(PersistedConfigStore::kMaxEntries) +
@@ -3487,10 +3551,14 @@ Response Router::handle_configure_device(const Request& request, std::uint32_t s
         // Issue #3195: a Secret field the form leaves empty keeps the stored value (the web UI never shows it).
         fill_stored_secrets(config);
 
+        std::optional<DeviceBeingReplaced> old_device;
+        if (replaces) old_device.emplace(*this, *replaces);
+
         std::string error_message;
         nlohmann::json learned_config = nlohmann::json::object();
         std::string warning;
-        if (!register_device_from_config(config, error_message, ConfigSource::Api, &learned_config, &warning)) {
+        if (!register_device_from_config(config, error_message, ConfigSource::Api, &learned_config, &warning,
+                                         old_device ? old_device->entry() : nullptr)) {
             if (error_message.empty()) {
                 error_message = "Failed to register device. Please verify the configuration.";
             }
@@ -3508,6 +3576,7 @@ Response Router::handle_configure_device(const Request& request, std::uint32_t s
 
         nlohmann::json stored_config = config;
         stored_config.update(learned_config);
+        if (old_device) old_device->replaced(stored_config);
         if (!store_secrets(stored_config)) {
             const std::string not_saved = "its secret settings are in use for this session but could NOT be saved";
             warning = warning.empty() ? not_saved : warning + "; " + not_saved;
@@ -3544,8 +3613,8 @@ Response Router::handle_remove_device(const Request& request, std::uint32_t serv
         std::string device_type_str = catalog_json::get_string(config, "deviceType");
         int device_number = catalog_json::get_int(config, "deviceNumber", -1);
 
-        // Issue #3195: the web UI's edit removes a device and adds it again, and sends keepSecrets so the device's
-        // Secret fields are kept for the add; any other removal deletes them. A non-boolean is named, as
+        // Issue #3195: a client that edits a device by removing it and adding it again sends keepSecrets, so the
+        // device's Secret fields are kept for the add; any other removal deletes them. A non-boolean is named, as
         // learnSiteFromClient is on configuredevice.
         if (catalog_json::has_value(config, "keepSecrets") && !config["keepSecrets"].is_boolean()) {
             return call.error(
@@ -4362,7 +4431,8 @@ nlohmann::json with_folded_connection_type(const nlohmann::json& config) {
 }  // namespace
 
 bool Router::register_device_from_config(const nlohmann::json& raw_config, std::string& error_message,
-                                         ConfigSource source, nlohmann::json* learned_config, std::string* warning) {
+                                         ConfigSource source, nlohmann::json* learned_config, std::string* warning,
+                                         const nlohmann::json* replaces) {
     const nlohmann::json config = with_folded_connection_type(raw_config);
     std::string device_type_str = catalog_json::get_string(config, "deviceType");
     std::string vendor = catalog_json::get_string(config, "vendor");
@@ -4467,6 +4537,7 @@ bool Router::register_device_from_config(const nlohmann::json& raw_config, std::
             if (catalog_.has_bind(key)) {
                 const std::string wanted_type = to_lower_copy(device_type_str);
                 for (const auto& other : persisted_store_->snapshot()) {
+                    if (replaces != nullptr && other == *replaces) continue;
                     const auto other_key = persisted_key(other);
                     if (!other_key || other_key->vendor != vendor || other_key->device_type != wanted_type) {
                         continue;

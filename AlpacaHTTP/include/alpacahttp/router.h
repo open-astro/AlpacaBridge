@@ -487,6 +487,7 @@ private:
     // web UI's only source of devices -- then cannot show it, leaving no way
     // to edit the entry that is at fault. Persisted configs are registered
     // anyway and left for the driver's connect-time guard to refuse.
+    class DeviceBeingReplaced;  // router.cpp
     enum class ConfigSource : std::uint8_t { Api, Persisted };
 
     //
@@ -496,9 +497,11 @@ private:
     // with the entry: this function never writes the persisted list itself,
     // because the API path has not added the entry to it yet. \p warning, when
     // given, receives the bind hook's warnings for a device that registered (#1969).
+    // \p replaces, when given, is the stored entry an edit moves here: it is no
+    // peer of the new device.
     bool register_device_from_config(const nlohmann::json& config, std::string& error_message,
                                      ConfigSource source = ConfigSource::Api, nlohmann::json* learned_config = nullptr,
-                                     std::string* warning = nullptr);
+                                     std::string* warning = nullptr, const nlohmann::json* replaces = nullptr);
 
     nlohmann::json sanitize_device_config(const nlohmann::json& config) const;
     // Loads persisted_store_ once, then registers its entries, prunes the
