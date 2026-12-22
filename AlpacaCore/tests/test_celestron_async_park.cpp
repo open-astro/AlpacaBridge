@@ -1088,7 +1088,7 @@ TEST_CASE("Celestron initiator supersede - AbortSlew during a held Park GOTO lea
 
 // ---- The Park body's dispatch writes state around two reads (decision 0006, rule 6) ----
 //
-// do_slew_to_coordinates() reads J and the pier side with mutex_ free, then publishes Slewing, clears the stored
+// The Park body reads J and the pier side with mutex_ free, then publishes Slewing, clears the stored
 // errors and sends the GOTO. The dispatch hook sits after both reads and the publish, just before the GOTO. An
 // initiator that takes the Park over while the body is there owns the state: after the release the body sends no GOTO
 // and leaves Slewing, AtPark and the stored error as the claimer left them.
@@ -1209,10 +1209,10 @@ TEST_CASE("Celestron initiator supersede - a failed AbortSlew during a Park ends
 
 // ---- The Park body inside its J read (decision 0006, rule 6) ----
 //
-// The J read is the first thing do_slew_to_coordinates() does, before it publishes Slewing and clears the stored
-// errors. A claim that lands there must leave all of that alone: after the J answer the body checks it still owns the
-// park and returns without a write or a GOTO. The hold is on the wire (the fake answers the second J read late), so
-// the takeover waits out the one exchange in flight and nothing else.
+// The J read is the first thing the Park body does, before do_slew_to_coordinates() publishes Slewing and clears the
+// stored errors. A claim that lands there must leave all of that alone: after the J answer the body checks it still
+// owns the park and returns without a write or a GOTO. The hold is on the wire (the fake answers the second J read
+// late), so the takeover waits out the one exchange in flight and nothing else.
 namespace {
 
 struct JHeldOutcome {

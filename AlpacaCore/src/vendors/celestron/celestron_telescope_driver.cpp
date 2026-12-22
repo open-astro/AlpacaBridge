@@ -1462,6 +1462,12 @@ public:
                     }
                 };
                 const auto dispatch = [&] {
+                    // Park has returned since its own check, so the alignment is asked again. A park taken over during
+                    // that read writes nothing: the dispatch publishes Slewing and clears the stored errors.
+                    check_slew_safety(lock, "Park");
+                    if (!still_mine(ctx)) {
+                        return;
+                    }
                     do_slew_to_coordinates(lock, park_ra, park_dec, &ctx, [&] { return still_mine(ctx); });
                 };
                 hooks.poll_slewing = [&] { return poll_hardware_slewing(lock, park_claim); };
@@ -3327,8 +3333,8 @@ private:
     // Their bodies are woken, never joined (decision 0006 rule 3); each checks its claim under mutex_ before a chunk.
     // The pulse windows close in this same locked step, not before the initiator's own checks: a command those checks
     // refuse changes nothing, as a refused start() does (decision 0006 rule 2), so its pulse keeps running and
-    // IsPulseGuiding stays true. A check after the claim (the blocking slew's compute_flip(), the Park body's pier
-    // read) still ends the pulse when it throws, as it did before #2263.
+    // IsPulseGuiding stays true. A check after the claim (the Park body's alignment and pier reads) still ends the
+    // pulse when it throws, as it did before #2263.
     bool claim_slew_locked() {
         const bool displaced = claim_slew_slot_locked();
         slew_claim_ = motion_owner_.claim_slew_keep_jogs();
@@ -4509,18 +4515,13 @@ private:
     // body runs on the slot thread without it; that is safe because every initiator that replaces motion claims the
     // slot first (claim_slew_slot_locked()), so a park body that was taken over finds `still_mine` false after each
     // exchange and writes nothing, and its goto passes the send gate only while it still owns the mount.
-    // `still_mine` is tested under mutex_ in code order: after the J read, after the pier read, at the gate, and after
-    // the goto. A superseded body returns without writing further. The publish
-    // block sits between the two reads, so the first test is what keeps a claim that landed during the J read from
-    // having its Slewing overwritten; a pier read that throws puts the stored errors back.
+    // Each caller has already asked the alignment (check_slew_safety()). The blocking slew asks before its claim: a
+    // refusal after it would leave the motion it took over with no stop and no bound (#3921).
+    // `still_mine` is tested under mutex_ in code order: after the park body's pier read, at the gate, and after the
+    // goto. A superseded body returns without writing further. A pier read that throws puts the stored errors back.
     void do_slew_to_coordinates(std::unique_lock<std::mutex>& lock, double ra, double dec,
                                 const util::OperationContext* body_ctx, const std::function<bool()>& still_mine) {
         util::validate_ra_dec(ra, dec, "SlewToCoordinates");
-        check_slew_safety(lock, "SlewToCoordinates");
-        if (!still_mine()) {
-            return;
-        }
-
         double ra_biased = std::fmod(ra + ra_slew_offset_hours_, 24.0);
         if (ra_biased < 0.0) ra_biased += 24.0;
 

@@ -371,6 +371,39 @@ TEST_CASE("Celestron Tracking - Tracking=false during a slew's landing is not un
     driver->set_connected(false);
 }
 
+// #3921: a blocking slew that a later alignment query could still refuse had already ended the jog's cap by then, with
+// no stop sent. The handset answers the first J of the slew and no later one.
+TEST_CASE("Celestron SlewToCoordinates - no alignment query can fail a blocking slew that took the mount (#3921)",
+          "[celestron][telescope][async][slewfailure]") {
+    std::atomic<bool> slewing{false};
+    std::atomic<int> alignment_queries{0};
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(
+        [answer = st->responder(), &slewing, &alignment_queries](const std::string& chunk) {
+            if (slewing.load() && !chunk.empty() && chunk[0] == 'J' && alignment_queries.fetch_add(1) > 0) {
+                return std::string();
+            }
+            return answer(chunk);
+        });
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock, kUnansweredTimeoutMs);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    alpacacore::vendor::celestron::set_status_poll_paused_for_testing(*driver, true);
+
+    driver->move_axis(0, 0.5);
+    slewing.store(true);
+    const auto refused = thrown_by([&] {
+        run_virtual(
+            clock, [&] { driver->slew_to_coordinates(no_flip_ra_hours(), 20.0); },
+            [&] { return alignment_queries.load() > 0; });
+    });
+    CHECK(refused.value_or("") == "");
+    CHECK(st->goto_count.load() == 1);
+    CHECK(alignment_queries.load() == 1);
+    driver->set_connected(false);
+}
+
 TEST_CASE("Celestron Unpark - a no-op Unpark clears a stored slew error",
           "[celestron][telescope][async][slewfailure]") {
     auto st = make_handset();
