@@ -176,7 +176,7 @@ std::string hangup_message(Command&& command, Clock::duration& took) {
 TEST_CASE("iOptron mount - a hangup while a command waits for its reply reads as a hangup",
           "[ioptron][serial][serial_read][issue1644]") {
     HangupMount mount;
-    auto& wrapper = alpacacore::vendor::ioptron::iOptronProtocolWrapper::instance();
+    alpacacore::vendor::ioptron::iOptronProtocolWrapper wrapper;
     alpacacore::vendor::ioptron::ConnectionInfo info;
     info.type = alpacacore::vendor::ioptron::ConnectionType::Serial;
     info.port_path = mount.slave_path();
@@ -198,7 +198,7 @@ TEST_CASE("iOptron mount - a hangup while a command waits for its reply reads as
 TEST_CASE("Celestron mount - a hangup while a command waits for its reply reads as a hangup",
           "[celestron][serial][serial_read][issue1644]") {
     HangupMount mount;
-    auto& wrapper = alpacacore::vendor::celestron::CelestronProtocolWrapper::instance();
+    alpacacore::vendor::celestron::CelestronProtocolWrapper wrapper;
     alpacacore::vendor::celestron::ConnectionInfo info;
     info.type = alpacacore::vendor::celestron::ConnectionType::Serial;
     info.port_path = mount.slave_path();
@@ -220,7 +220,7 @@ TEST_CASE("Celestron mount - a hangup while a command waits for its reply reads 
 TEST_CASE("SynScan mount - a hangup while a command waits for its reply reads as a hangup",
           "[synscan][serial][serial_read][issue1644]") {
     HangupMount mount;
-    auto& wrapper = alpacacore::vendor::synscan::SynScanProtocolWrapper::instance();
+    alpacacore::vendor::synscan::SynScanProtocolWrapper wrapper;
     alpacacore::vendor::synscan::ConnectionInfo info;
     info.type = alpacacore::vendor::synscan::ConnectionType::Serial;
     info.port_path = mount.slave_path();
@@ -272,7 +272,7 @@ std::string timed_reply(Command&& command, Clock::duration& took) {
 TEST_CASE("iOptron mount - a read that does not require the '#' ends at the '#'",
           "[ioptron][serial][serial_read][issue1644]") {
     HangupMount mount;
-    auto& wrapper = alpacacore::vendor::ioptron::iOptronProtocolWrapper::instance();
+    alpacacore::vendor::ioptron::iOptronProtocolWrapper wrapper;
     alpacacore::vendor::ioptron::ConnectionInfo info;
     info.type = alpacacore::vendor::ioptron::ConnectionType::Serial;
     info.port_path = mount.slave_path();
@@ -291,7 +291,7 @@ TEST_CASE("iOptron mount - a read that does not require the '#' ends at the '#'"
 TEST_CASE("iOptron mount - a blind-command ack drain reads on while acks keep coming",
           "[ioptron][serial][serial_read][issue1644]") {
     HangupMount mount;
-    auto& wrapper = alpacacore::vendor::ioptron::iOptronProtocolWrapper::instance();
+    alpacacore::vendor::ioptron::iOptronProtocolWrapper wrapper;
     alpacacore::vendor::ioptron::ConnectionInfo info;
     info.type = alpacacore::vendor::ioptron::ConnectionType::Serial;
     info.port_path = mount.slave_path();
@@ -316,7 +316,7 @@ TEST_CASE("iOptron mount - a blind-command ack drain reads on while acks keep co
 TEST_CASE("Celestron mount - a read that does not require the '#' ends at the '#'",
           "[celestron][serial][serial_read][issue1644]") {
     HangupMount mount;
-    auto& wrapper = alpacacore::vendor::celestron::CelestronProtocolWrapper::instance();
+    alpacacore::vendor::celestron::CelestronProtocolWrapper wrapper;
     alpacacore::vendor::celestron::ConnectionInfo info;
     info.type = alpacacore::vendor::celestron::ConnectionType::Serial;
     info.port_path = mount.slave_path();
@@ -337,7 +337,7 @@ TEST_CASE("Celestron mount - a read that does not require the '#' ends at the '#
 TEST_CASE("SynScan mount - a read that does not require the '#' ends at the '#'",
           "[synscan][serial][serial_read][issue1644]") {
     HangupMount mount;
-    auto& wrapper = alpacacore::vendor::synscan::SynScanProtocolWrapper::instance();
+    alpacacore::vendor::synscan::SynScanProtocolWrapper wrapper;
     alpacacore::vendor::synscan::ConnectionInfo info;
     info.type = alpacacore::vendor::synscan::ConnectionType::Serial;
     info.port_path = mount.slave_path();
@@ -420,7 +420,7 @@ TEST_CASE("iOptron mount - a '#' that arrives within one read slice after the ti
           "[ioptron][network][serial_read][issue1644]") {
     alpacacore::test::FakeMountServer server(late_hash_reply);
     REQUIRE(server.ok());
-    auto& wrapper = alpacacore::vendor::ioptron::iOptronProtocolWrapper::instance();
+    alpacacore::vendor::ioptron::iOptronProtocolWrapper wrapper;
     alpacacore::vendor::ioptron::ConnectionInfo info;
     info.type = alpacacore::vendor::ioptron::ConnectionType::Network;
     info.host = "127.0.0.1";
@@ -440,7 +440,7 @@ TEST_CASE("iOptron mount - a reply that starts after the timeout is still a time
           "[ioptron][network][serial_read][issue1644]") {
     alpacacore::test::FakeMountServer server(late_hash_reply);
     REQUIRE(server.ok());
-    auto& wrapper = alpacacore::vendor::ioptron::iOptronProtocolWrapper::instance();
+    alpacacore::vendor::ioptron::iOptronProtocolWrapper wrapper;
     alpacacore::vendor::ioptron::ConnectionInfo info;
     info.type = alpacacore::vendor::ioptron::ConnectionType::Network;
     info.host = "127.0.0.1";
@@ -458,7 +458,7 @@ TEST_CASE("iOptron mount - a TCP flush waits one read slice for each stale byte"
           "[ioptron][network][serial_read][issue1644]") {
     alpacacore::test::FakeMountServer server(late_hash_reply);
     REQUIRE(server.ok());
-    auto& wrapper = alpacacore::vendor::ioptron::iOptronProtocolWrapper::instance();
+    alpacacore::vendor::ioptron::iOptronProtocolWrapper wrapper;
     alpacacore::vendor::ioptron::ConnectionInfo info;
     info.type = alpacacore::vendor::ioptron::ConnectionType::Network;
     info.host = "127.0.0.1";
@@ -492,7 +492,7 @@ TEST_CASE("Celestron mount - a '#' that arrives within one read slice after the 
           "[celestron][network][serial_read][issue1644]") {
     alpacacore::test::FakeMountServer server(late_hash_reply);
     REQUIRE(server.ok());
-    auto& wrapper = alpacacore::vendor::celestron::CelestronProtocolWrapper::instance();
+    alpacacore::vendor::celestron::CelestronProtocolWrapper wrapper;
     alpacacore::vendor::celestron::ConnectionInfo info;
     info.type = alpacacore::vendor::celestron::ConnectionType::Network;
     info.host = "127.0.0.1";
@@ -512,7 +512,7 @@ TEST_CASE("Celestron mount - a reply that starts after the timeout is still a ti
           "[celestron][network][serial_read][issue1644]") {
     alpacacore::test::FakeMountServer server(late_hash_reply);
     REQUIRE(server.ok());
-    auto& wrapper = alpacacore::vendor::celestron::CelestronProtocolWrapper::instance();
+    alpacacore::vendor::celestron::CelestronProtocolWrapper wrapper;
     alpacacore::vendor::celestron::ConnectionInfo info;
     info.type = alpacacore::vendor::celestron::ConnectionType::Network;
     info.host = "127.0.0.1";
@@ -529,7 +529,7 @@ TEST_CASE("Celestron mount - a binary reply that starts after the timeout is rea
           "[celestron][network][serial_read][issue1644]") {
     alpacacore::test::FakeMountServer server(late_hash_reply);
     REQUIRE(server.ok());
-    auto& wrapper = alpacacore::vendor::celestron::CelestronProtocolWrapper::instance();
+    alpacacore::vendor::celestron::CelestronProtocolWrapper wrapper;
     alpacacore::vendor::celestron::ConnectionInfo info;
     info.type = alpacacore::vendor::celestron::ConnectionType::Network;
     info.host = "127.0.0.1";
@@ -564,7 +564,7 @@ TEST_CASE("SynScan mount - a '#' that arrives within one read slice after the ti
           "[synscan][network][serial_read][issue1644]") {
     alpacacore::test::FakeMountServer server(late_hash_reply);
     REQUIRE(server.ok());
-    auto& wrapper = alpacacore::vendor::synscan::SynScanProtocolWrapper::instance();
+    alpacacore::vendor::synscan::SynScanProtocolWrapper wrapper;
     alpacacore::vendor::synscan::ConnectionInfo info;
     info.type = alpacacore::vendor::synscan::ConnectionType::Network;
     info.host = "127.0.0.1";
@@ -584,7 +584,7 @@ TEST_CASE("SynScan mount - a reply that starts after the timeout is still a time
           "[synscan][network][serial_read][issue1644]") {
     alpacacore::test::FakeMountServer server(late_hash_reply);
     REQUIRE(server.ok());
-    auto& wrapper = alpacacore::vendor::synscan::SynScanProtocolWrapper::instance();
+    alpacacore::vendor::synscan::SynScanProtocolWrapper wrapper;
     alpacacore::vendor::synscan::ConnectionInfo info;
     info.type = alpacacore::vendor::synscan::ConnectionType::Network;
     info.host = "127.0.0.1";
@@ -601,7 +601,7 @@ TEST_CASE("SynScan mount - a binary reply that starts after the timeout is read 
           "[synscan][network][serial_read][issue1644]") {
     alpacacore::test::FakeMountServer server(late_hash_reply);
     REQUIRE(server.ok());
-    auto& wrapper = alpacacore::vendor::synscan::SynScanProtocolWrapper::instance();
+    alpacacore::vendor::synscan::SynScanProtocolWrapper wrapper;
     alpacacore::vendor::synscan::ConnectionInfo info;
     info.type = alpacacore::vendor::synscan::ConnectionType::Network;
     info.host = "127.0.0.1";

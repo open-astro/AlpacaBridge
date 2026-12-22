@@ -146,8 +146,7 @@ TEST_CASE("Celestron serial backends - refuse a NexStar open of a CGX AUX port",
     alpacacore::vendor::celestron::CelestronCgxProtocol direct;
     direct.connect_serial(mount.slave_path());
 
-    auto& nexstar = alpacacore::vendor::celestron::CelestronProtocolWrapper::instance();
-    nexstar.disconnect();
+    alpacacore::vendor::celestron::CelestronProtocolWrapper nexstar;
     alpacacore::vendor::celestron::ConnectionInfo info;
     info.type = alpacacore::vendor::celestron::ConnectionType::Serial;
     info.port_path = mount.slave_path();
@@ -429,6 +428,13 @@ TEST_CASE("Celestron Telescope Driver - the two target properties are independen
     require_alpaca_error([&]() { connected.slew_to_target(); }, alpacacore::AlpacaError::ValueNotSet);
     require_alpaca_error([&]() { connected.slew_to_target_async(); }, alpacacore::AlpacaError::ValueNotSet);
     require_alpaca_error([&]() { connected.sync_to_target(); }, alpacacore::AlpacaError::ValueNotSet);
+    // Once Dec is written too, both read back.
+    connected.set_target_declination(-30.25);
+    CHECK(connected.get_target_right_ascension() == 7.25);
+    CHECK(connected.get_target_declination() == -30.25);
+
+    // One NexStar mount per bridge (#3906): the second one connects once the first has let go.
+    connected.set_connected(false);
     // The other half: Dec alone, on a mount whose RA was never written.
     // Falsified by: celestron_telescope_driver.cpp slew_to_target_async() dropping `!target_ra_set_ ||`, (the client's
     // half-set target starts a slew to RA 0).
@@ -439,11 +445,6 @@ TEST_CASE("Celestron Telescope Driver - the two target properties are independen
         require_alpaca_error([&]() { dec_only.driver->slew_to_target_async(); }, alpacacore::AlpacaError::ValueNotSet);
         require_alpaca_error([&]() { dec_only.driver->sync_to_target(); }, alpacacore::AlpacaError::ValueNotSet);
     }
-
-    // Once Dec is written too, both read back.
-    connected.set_target_declination(-30.25);
-    CHECK(connected.get_target_right_ascension() == 7.25);
-    CHECK(connected.get_target_declination() == -30.25);
 }
 
 // ── The client-clock disagreement warning (#409) ─────────────────────────────
@@ -1351,14 +1352,14 @@ TEST_CASE("Celestron lifecycle - only destruction of the connected handset drive
         [&](const std::string& command) { return snapshot_reply(mount, command); });
     REQUIRE(server.ok());
     auto owner = snapshot_driver(server, clock);
-    auto& wrapper = cel::CelestronProtocolWrapper::instance();
-    REQUIRE(wrapper.is_connected());
+    const auto* const link = cel::CelestronProtocolWrapper::link_holder_for_testing();
+    REQUIRE(link != nullptr);
     auto idle = cel::create_celestron_telescope(1, {});
     idle.reset();
-    CHECK(wrapper.is_connected());
+    CHECK(cel::CelestronProtocolWrapper::link_holder_for_testing() == link);
     CHECK(owner->get_connected());
     owner.reset();
-    CHECK_FALSE(wrapper.is_connected());
+    CHECK(cel::CelestronProtocolWrapper::link_holder_for_testing() == nullptr);
 }
 
 TEST_CASE("Celestron snapshot - a tick crossing a disconnect cannot publish into the next connection",
@@ -2832,7 +2833,7 @@ struct SerialLinkRig {
                                                            cel::CelestronAlignmentSetting::Auto, clock);
     }
     ~SerialLinkRig() {
-        if (driver) CHECK_NOTHROW(driver->set_connected(false));  // the wrapper is a process-wide singleton
+        if (driver) CHECK_NOTHROW(driver->set_connected(false));  // one Celestron link per process
     }
     SerialLinkRig(const SerialLinkRig&) = delete;
     SerialLinkRig& operator=(const SerialLinkRig&) = delete;
@@ -2885,7 +2886,7 @@ std::function<bool(const std::string&)> after_goto() {
 // Rule 3: Connected false, operations NotConnected, DeviceState empty, the port released.
 void check_lost(alpacacore::TelescopeDriver& driver) {
     CHECK_FALSE(driver.get_connected());
-    CHECK_FALSE(cel::CelestronProtocolWrapper::instance().is_connected());
+    CHECK(cel::CelestronProtocolWrapper::link_holder_for_testing() == nullptr);
     CHECK(driver.get_device_state().empty());
     CHECK(driver.get_supported_actions().empty());  // the fake answers the GPS module probe, so it was listed
     CHECK_FALSE(driver.can_action("gps_status"));
@@ -3447,7 +3448,7 @@ TEST_CASE("Celestron Link - a cable pulled during the connect fails the Connect 
     rig.mount->unplug_on(on_command('V'));  // the first handshake query; the connect swallows its failure
     require_alpaca_error([&] { driver.set_connected(true); }, err::NotConnected);
     CHECK_FALSE(driver.get_connected());
-    CHECK_FALSE(cel::CelestronProtocolWrapper::instance().is_connected());
+    CHECK(cel::CelestronProtocolWrapper::link_holder_for_testing() == nullptr);
     rig.replug();
     driver.set_connected(true);
     CHECK(driver.get_connected());
@@ -3463,7 +3464,7 @@ TEST_CASE(
     rig.mount->unplug_on(on_command('V'));  // the first handshake query; the time write would meet the released port
     require_alpaca_error([&] { driver.set_connected(true); }, err::NotConnected);
     CHECK_FALSE(driver.get_connected());
-    CHECK_FALSE(cel::CelestronProtocolWrapper::instance().is_connected());
+    CHECK(cel::CelestronProtocolWrapper::link_holder_for_testing() == nullptr);
     rig.replug();
     driver.set_connected(true);
     CHECK(driver.get_connected());
@@ -4339,7 +4340,7 @@ private:
     alpacacore::test::PtyResponder device_;
 };
 
-// The NexStar wrapper (a process singleton) connected to a pty that answers every chunk with the reply set last.
+// A NexStar wrapper connected to a pty that answers every chunk with the reply set last.
 class NexStarWire {
 public:
     explicit NexStarWire(int baud_rate = 9600)
@@ -4366,7 +4367,7 @@ public:
     std::string received() const { return device_.received(); }
     int keepalive_fd() const { return device_.keepalive_fd(); }
 
-    cel::CelestronProtocolWrapper& wrapper = cel::CelestronProtocolWrapper::instance();
+    cel::CelestronProtocolWrapper wrapper;
 
 private:
     std::string answer(const std::string&) {
@@ -4423,8 +4424,7 @@ TEST_CASE("Celestron scan - by-id and raw nodes in order with held ports listed 
     tree.add_linked_port("ttyACM12", found_raw.slave_path(), "067b", "Prolific", "USB-Serial Controller");
     std::filesystem::create_symlink(not_candidate.slave_path(), tree.dev() / "ttyUSB2");
 
-    auto& holder = cel::CelestronProtocolWrapper::instance();
-    holder.disconnect();
+    cel::CelestronProtocolWrapper holder;
     cel::ConnectionInfo info;
     info.type = cel::ConnectionType::Serial;
     info.port_path = sibling.slave_path();
@@ -4513,8 +4513,7 @@ TEST_CASE("Celestron auto factory - Connect scans for the configured NexStar ind
 
 TEST_CASE("Celestron NexStar wrapper - connect refuses an empty port or host and a second connect",
           "[celestron][telescope][protocol][unit]") {
-    auto& wrapper = cel::CelestronProtocolWrapper::instance();
-    wrapper.disconnect();
+    cel::CelestronProtocolWrapper wrapper;
     cel::ConnectionInfo serial;
     serial.type = cel::ConnectionType::Serial;
     CHECK_FALSE(wrapper.connect(serial));
@@ -4673,8 +4672,7 @@ TEST_CASE("Celestron NexStar wrapper - a reply that runs past the length cap fai
     info.host = "127.0.0.1";
     info.tcp_port = server.port();
     info.response_timeout_ms = 5000;
-    auto& wrapper = cel::CelestronProtocolWrapper::instance();
-    wrapper.disconnect();
+    cel::CelestronProtocolWrapper wrapper;
     REQUIRE(wrapper.connect(info));
     CHECK_THROWS_WITH(wrapper.is_goto_in_progress(), "Celestron response too long");
     CHECK(wrapper.is_connected());

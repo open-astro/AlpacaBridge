@@ -74,7 +74,7 @@ int thrown_code(Command&& command) {
     return 0;
 }
 
-// Disconnects a singleton wrapper when the case ends, a failed REQUIRE included, so the next case can connect.
+// Disconnects a wrapper when the case ends, a failed REQUIRE included, so the next case can connect.
 template <typename Wrapper>
 struct DisconnectOnExit {
     Wrapper& wrapper;
@@ -132,7 +132,7 @@ TEST_CASE("iOptron mount - a TCP hangup while a command waits for its reply is N
           "[ioptron][network][link-lost][issue2718]") {
     alpacacore::test::FakeMountServer server;
     REQUIRE(server.ok());
-    auto& wrapper = ioptron::iOptronProtocolWrapper::instance();
+    ioptron::iOptronProtocolWrapper wrapper;
     REQUIRE(wrapper.connect(ioptron_endpoint(server.port())));
     DisconnectOnExit guard{wrapper};
     server.hang_up_on(":Hang");  // takes the command, never answers, resets the connection
@@ -147,7 +147,7 @@ TEST_CASE("iOptron mount - a send on a reset TCP connection is NotConnected",
           "[ioptron][network][link-lost][issue2718]") {
     alpacacore::test::FakeMountServer server;
     REQUIRE(server.ok());
-    auto& wrapper = ioptron::iOptronProtocolWrapper::instance();
+    ioptron::iOptronProtocolWrapper wrapper;
     REQUIRE(wrapper.connect(ioptron_endpoint(server.port())));
     DisconnectOnExit guard{wrapper};
     // One answered exchange first: the fake registers a connection when it serves it, and drops only those.
@@ -168,7 +168,7 @@ TEST_CASE("iOptron mount - a reply timeout over TCP stays a failed exchange", "[
     auto mute = std::make_shared<std::atomic<bool>>(false);
     alpacacore::test::FakeMountServer server(mutable_responder(mute));
     REQUIRE(server.ok());
-    auto& wrapper = ioptron::iOptronProtocolWrapper::instance();
+    ioptron::iOptronProtocolWrapper wrapper;
     REQUIRE(wrapper.connect(ioptron_endpoint(server.port())));
     DisconnectOnExit guard{wrapper};
     mute->store(true);
@@ -251,7 +251,7 @@ TEST_CASE("Celestron mount - a TCP hangup while a command waits for its reply is
           "[celestron][network][link-lost][issue2718]") {
     alpacacore::test::FakeMountServer server;
     REQUIRE(server.ok());
-    auto& wrapper = cel::CelestronProtocolWrapper::instance();
+    cel::CelestronProtocolWrapper wrapper;
     REQUIRE(wrapper.connect(celestron_endpoint(server.port())));
     DisconnectOnExit guard{wrapper};
     server.hang_up_on("Hang");  // takes the command, never answers, resets the connection
@@ -266,7 +266,7 @@ TEST_CASE("Celestron mount - a send on a reset TCP connection is NotConnected",
           "[celestron][network][link-lost][issue2718]") {
     alpacacore::test::FakeMountServer server;
     REQUIRE(server.ok());
-    auto& wrapper = cel::CelestronProtocolWrapper::instance();
+    cel::CelestronProtocolWrapper wrapper;
     REQUIRE(wrapper.connect(celestron_endpoint(server.port())));
     DisconnectOnExit guard{wrapper};
     REQUIRE_NOTHROW((void)wrapper.send_command("V", true, 1000));  // the fake drops only a connection it has served
@@ -285,7 +285,7 @@ TEST_CASE("Celestron mount - a reply timeout over TCP stays a failed exchange", 
     auto mute = std::make_shared<std::atomic<bool>>(false);
     alpacacore::test::FakeMountServer server(mutable_responder(mute));
     REQUIRE(server.ok());
-    auto& wrapper = cel::CelestronProtocolWrapper::instance();
+    cel::CelestronProtocolWrapper wrapper;
     REQUIRE(wrapper.connect(celestron_endpoint(server.port())));
     DisconnectOnExit guard{wrapper};
     mute->store(true);
@@ -349,7 +349,7 @@ TEST_CASE("SynScan mount - a TCP hangup while a command waits for its reply is N
           "[synscan][network][link-lost][issue2718]") {
     alpacacore::test::FakeMountServer server;
     REQUIRE(server.ok());
-    auto& wrapper = syn::SynScanProtocolWrapper::instance();
+    syn::SynScanProtocolWrapper wrapper;
     REQUIRE(wrapper.connect(synscan_endpoint(server.port())));
     DisconnectOnExit guard{wrapper};
     server.hang_up_on("Hang");  // takes the command, never answers, resets the connection
@@ -364,7 +364,7 @@ TEST_CASE("SynScan mount - a send on a reset TCP connection is NotConnected",
           "[synscan][network][link-lost][issue2718]") {
     alpacacore::test::FakeMountServer server;
     REQUIRE(server.ok());
-    auto& wrapper = syn::SynScanProtocolWrapper::instance();
+    syn::SynScanProtocolWrapper wrapper;
     REQUIRE(wrapper.connect(synscan_endpoint(server.port())));
     DisconnectOnExit guard{wrapper};
     REQUIRE_NOTHROW((void)wrapper.send_command("V", true, 1000));  // the fake drops only a connection it has served
@@ -383,7 +383,7 @@ TEST_CASE("SynScan mount - a reply timeout over TCP stays a failed exchange", "[
     auto mute = std::make_shared<std::atomic<bool>>(false);
     alpacacore::test::FakeMountServer server(mutable_responder(mute));
     REQUIRE(server.ok());
-    auto& wrapper = syn::SynScanProtocolWrapper::instance();
+    syn::SynScanProtocolWrapper wrapper;
     REQUIRE(wrapper.connect(synscan_endpoint(server.port())));
     DisconnectOnExit guard{wrapper};
     mute->store(true);

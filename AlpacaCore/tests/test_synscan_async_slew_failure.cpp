@@ -3381,7 +3381,7 @@ TEST_CASE("SynScan MoveAxis - a Tracking write made during an RA jog is what the
     CHECK(rig.st->tracking_mode.load() == 2);  // the cap's rate-0 stop zeroes it, the restore writes the 2 back
 }
 
-// The turn's own check, at the moment the write is due: the shared wrapper stays open for a second driver, so only the
+// The turn's own check, at the moment the write is due: the wrapper stays open, so only the
 // write's connection check keeps it from the other driver's mount.
 TEST_CASE("SynScan - a Tracking or site write is refused when its driver disconnects before the write's turn",
           "[synscan][telescope][goto-safety]") {
@@ -6198,7 +6198,7 @@ TEST_CASE("SynScan disconnect - a status sample abandoned by a closing Disconnec
     observe.arm();
     alpacacore::vendor::synscan::seams_for_testing(*driver).closing.set([&] {
         closing = true;
-        alpacacore::vendor::synscan::SynScanProtocolWrapper::instance().set_interrupt(false);
+        alpacacore::vendor::synscan::SynScanProtocolWrapper::link_holder_for_testing()->set_interrupt(false);
         teardown_held.block();
     });
     std::atomic<bool> stop_sampling{false};
@@ -6286,7 +6286,8 @@ TEST_CASE("SynScan disconnect - the end of GOTO measurement of a closing Disconn
     REQUIRE(clock.wait_for_waiter_thread(body.load(), 10s));
     alpacacore::vendor::synscan::seams_for_testing(*driver).closing.set([&] {
         // The handset first, then `closing`: an `L` counted after `closing` is always answered "over", never "slewing".
-        alpacacore::vendor::synscan::SynScanProtocolWrapper::instance().set_interrupt(false);  // the reads answer
+        alpacacore::vendor::synscan::SynScanProtocolWrapper::link_holder_for_testing()->set_interrupt(
+            false);  // the reads answer
         handset->report_slewing = false;
         handset->no_motion = true;  // the next status read says the GOTO is over
         closing = true;
@@ -6856,7 +6857,8 @@ TEST_CASE("SynScan destructor - a slew body cancelled during its start-grace sta
     });
     std::atomic<bool> closing{false};
     alpacacore::vendor::synscan::seams_for_testing(*driver).closing.set([&] {
-        alpacacore::vendor::synscan::SynScanProtocolWrapper::instance().set_interrupt(false);  // the held read answers
+        alpacacore::vendor::synscan::SynScanProtocolWrapper::link_holder_for_testing()->set_interrupt(
+            false);  // the held read answers
         closing = true;
     });
     observe.arm();

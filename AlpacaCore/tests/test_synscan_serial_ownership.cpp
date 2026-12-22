@@ -102,10 +102,16 @@ struct RecordingHandset {
     }
 };
 
-// Connects the shared wrapper for one case and disconnects it after, pass or fail.
+// The wrapper every case here uses.
+SynScanProtocolWrapper& test_wrapper() {
+    static SynScanProtocolWrapper wrapper;
+    return wrapper;
+}
+
+// Connects it for one case and disconnects it after, pass or fail.
 struct WrapperSession {
-    explicit WrapperSession(const ConnectionInfo& info) { REQUIRE(SynScanProtocolWrapper::instance().connect(info)); }
-    ~WrapperSession() { SynScanProtocolWrapper::instance().disconnect(); }
+    explicit WrapperSession(const ConnectionInfo& info) { REQUIRE(test_wrapper().connect(info)); }
+    ~WrapperSession() { test_wrapper().disconnect(); }
     WrapperSession(const WrapperSession&) = delete;
     WrapperSession& operator=(const WrapperSession&) = delete;
 };
@@ -146,21 +152,20 @@ TEST_CASE("SynScan serial - a connect refuses a port another device holds", "[sy
 
 TEST_CASE("SynScan serial - the link holds its port and releases it on disconnect", "[synscan][serial][issue1202]") {
     alpacacore::test::PtyResponder device(alpacacore::test::answer_handset_echo, "SynScan handset");
-    cases::wrapper_holds_and_releases_port(SynScanProtocolWrapper::instance(), serial_info(device.slave_path()),
-                                           device.slave_path());
+    cases::wrapper_holds_and_releases_port(test_wrapper(), serial_info(device.slave_path()), device.slave_path());
 }
 
 TEST_CASE("SynScan serial - a command on a retuned port times out and the line settings come back",
           "[synscan][serial][issue1202]") {
     alpacacore::test::PtyResponder device(alpacacore::test::answer_handset_echo, "SynScan handset");
-    auto& wrapper = SynScanProtocolWrapper::instance();
+    auto& wrapper = test_wrapper();
     cases::retuned_port_times_out_and_recovers(wrapper, serial_info(device.slave_path()), device,
                                                [&] { (void)wrapper.send_command("V", true, 300); });
 }
 
 TEST_CASE("SynScan wrapper - a connect without a port or host is refused, and a second connect throws",
           "[synscan][wrapper][unit]") {
-    auto& wrapper = SynScanProtocolWrapper::instance();
+    auto& wrapper = test_wrapper();
     ConnectionInfo no_port;
     no_port.type = ConnectionType::Serial;
     CHECK_FALSE(wrapper.connect(no_port));
@@ -182,7 +187,7 @@ TEST_CASE("SynScan wrapper - a connect without a port or host is refused, and a 
 }
 
 TEST_CASE("SynScan wrapper - a refused connect leaves the wrapper free for the next one", "[synscan][wrapper][unit]") {
-    auto& wrapper = SynScanProtocolWrapper::instance();
+    auto& wrapper = test_wrapper();
     REQUIRE_FALSE(wrapper.connect(serial_info("/dev/synscan-no-such-port")));
     CHECK_FALSE(wrapper.is_connected());
 
@@ -193,7 +198,7 @@ TEST_CASE("SynScan wrapper - a refused connect leaves the wrapper free for the n
 
 TEST_CASE("SynScan wrapper - a tracking mode outside 0-3 is clamped and an axis outside 0-1 is refused",
           "[synscan][wrapper][unit]") {
-    auto& wrapper = SynScanProtocolWrapper::instance();
+    auto& wrapper = test_wrapper();
     RecordingHandset handset;
     WrapperSession session(handset.info());
     handset.set_answer([](const std::string&) { return std::string("#"); });
@@ -211,7 +216,7 @@ TEST_CASE("SynScan wrapper - a tracking mode outside 0-3 is clamped and an axis 
 
 TEST_CASE("SynScan wrapper - a fixed-rate move sends its direction and rate, a variable rate is clamped to the wire",
           "[synscan][wrapper][unit]") {
-    auto& wrapper = SynScanProtocolWrapper::instance();
+    auto& wrapper = test_wrapper();
     RecordingHandset handset;
     WrapperSession session(handset.info());
     handset.set_answer([](const std::string&) { return std::string("#"); });
@@ -228,7 +233,7 @@ TEST_CASE("SynScan wrapper - a fixed-rate move sends its direction and rate, a v
 
 TEST_CASE("SynScan wrapper - a west longitude and a zone west of UTC read back negative and write as 256 less",
           "[synscan][wrapper][unit]") {
-    auto& wrapper = SynScanProtocolWrapper::instance();
+    auto& wrapper = test_wrapper();
     RecordingHandset handset;
     WrapperSession session(handset.info());
     handset.set_answer([](const std::string& chunk) {
@@ -260,7 +265,7 @@ TEST_CASE("SynScan wrapper - a west longitude and a zone west of UTC read back n
 
 TEST_CASE("SynScan wrapper - a reply past the read cap throws and a raw command goes out as given",
           "[synscan][wrapper][unit]") {
-    auto& wrapper = SynScanProtocolWrapper::instance();
+    auto& wrapper = test_wrapper();
     RecordingHandset handset;
     WrapperSession session(handset.info());
     handset.set_answer([](const std::string& chunk) {
@@ -282,7 +287,7 @@ TEST_CASE("SynScan wrapper - a reply past the read cap throws and a raw command 
 
 TEST_CASE("SynScan wrapper - a reply of exactly the read cap with no terminator inside it throws",
           "[synscan][wrapper][unit]") {
-    auto& wrapper = SynScanProtocolWrapper::instance();
+    auto& wrapper = test_wrapper();
     RecordingHandset handset;
     WrapperSession session(handset.info());
     handset.set_answer([](const std::string&) { return std::string(65536, '0') + "#"; });  // the '#' is byte 65537
@@ -296,7 +301,7 @@ TEST_CASE("SynScan wrapper - a reply of exactly the read cap with no terminator 
 
 TEST_CASE("SynScan wrapper - an expired echo read retries before taking another queued token",
           "[synscan][wrapper][unit]") {
-    auto& wrapper = SynScanProtocolWrapper::instance();
+    auto& wrapper = test_wrapper();
     RecordingHandset handset;
     auto info = handset.info();
     info.response_timeout_ms = 0;
@@ -319,7 +324,7 @@ TEST_CASE("SynScan wrapper - an expired echo read retries before taking another 
 
 TEST_CASE("SynScan wrapper - a peer closing during a binary reply releases the link and records the hangup",
           "[synscan][wrapper][unit]") {
-    auto& wrapper = SynScanProtocolWrapper::instance();
+    auto& wrapper = test_wrapper();
     RecordingHandset handset;
     WrapperSession session(handset.info());
     handset.server.hang_up_on("h", false);
@@ -330,7 +335,7 @@ TEST_CASE("SynScan wrapper - a peer closing during a binary reply releases the l
 }
 
 TEST_CASE("SynScan wrapper - a binary reply is drained by one byte whatever it is", "[synscan][wrapper][unit]") {
-    auto& wrapper = SynScanProtocolWrapper::instance();
+    auto& wrapper = test_wrapper();
     RecordingHandset handset;
     WrapperSession session(handset.info());
     const std::string payload = bytes({12, 34, 56, 10, 25, 26, 0, 0});
@@ -347,7 +352,7 @@ TEST_CASE("SynScan wrapper - a binary reply is drained by one byte whatever it i
 // A reply byte that starts past the response timeout is still taken for one read slice: 100 ms over serial, 200 ms
 // over TCP. The handset answers 150 ms past the 300 ms timeout.
 TEST_CASE("SynScan wrapper - a late byte is waited for 200 ms over TCP", "[synscan][wrapper][unit]") {
-    auto& wrapper = SynScanProtocolWrapper::instance();
+    auto& wrapper = test_wrapper();
     RecordingHandset handset;
     WrapperSession session(handset.info());
     handset.set_answer([](const std::string&) {
@@ -365,7 +370,7 @@ TEST_CASE("SynScan wrapper - a late byte is waited for 100 ms over serial", "[sy
         },
         "SynScan handset");
     WrapperSession session(serial_info(device.slave_path()));
-    CHECK_THROWS_AS(SynScanProtocolWrapper::instance().send_command("Late", true, 300), alpacacore::AlpacaException);
+    CHECK_THROWS_AS(test_wrapper().send_command("Late", true, 300), alpacacore::AlpacaException);
 }
 
 // A peer that never reads fills the socket buffers; the send then gives up after SO_SNDTIMEO (200 ms) plus the 2 s
@@ -395,9 +400,8 @@ TEST_CASE("SynScan wrapper - a send to a peer that stopped reading gives up in a
         ::close(peer);
     });
     const auto start = std::chrono::steady_clock::now();
-    CHECK_THROWS_AS(
-        SynScanProtocolWrapper::instance().send_command(std::string(std::size_t{32} << 20, 'x'), true, 1000),
-        alpacacore::AlpacaException);
+    CHECK_THROWS_AS(test_wrapper().send_command(std::string(std::size_t{32} << 20, 'x'), true, 1000),
+                    alpacacore::AlpacaException);
     const auto took = std::chrono::steady_clock::now() - start;
     done = true;
     reset.join();
@@ -407,7 +411,7 @@ TEST_CASE("SynScan wrapper - a send to a peer that stopped reading gives up in a
 
 TEST_CASE("SynScan wrapper - a version reply reads as three hex pairs and a short or blank one reads 0.0.0",
           "[synscan][wrapper][unit]") {
-    auto& wrapper = SynScanProtocolWrapper::instance();
+    auto& wrapper = test_wrapper();
     RecordingHandset handset;
     WrapperSession session(handset.info());
     auto version_of = [&](const std::string& reply) {
@@ -421,7 +425,7 @@ TEST_CASE("SynScan wrapper - a version reply reads as three hex pairs and a shor
 
 TEST_CASE("SynScan wrapper - a connect clears an interrupt left raised by the last session",
           "[synscan][wrapper][unit]") {
-    auto& wrapper = SynScanProtocolWrapper::instance();
+    auto& wrapper = test_wrapper();
     RecordingHandset handset;
     REQUIRE(wrapper.connect(handset.info()));
     wrapper.set_interrupt(true);
@@ -450,7 +454,7 @@ TEST_CASE("SynScan wrapper - a network disconnect closes the socket so the peer 
     WrapperSession session(info);
     const int peer = ::accept(listener, nullptr, nullptr);
     REQUIRE(peer >= 0);
-    SynScanProtocolWrapper::instance().disconnect();
+    test_wrapper().disconnect();
     struct pollfd pfd {};
     pfd.fd = peer;
     pfd.events = POLLIN;
@@ -463,7 +467,7 @@ TEST_CASE("SynScan wrapper - a network disconnect closes the socket so the peer 
 
 TEST_CASE("SynScan wrapper - a blind command whose reply drain is interrupted does not throw",
           "[synscan][wrapper][unit]") {
-    auto& wrapper = SynScanProtocolWrapper::instance();
+    auto& wrapper = test_wrapper();
     RecordingHandset handset;
     WrapperSession session(handset.info());
     wrapper.set_interrupt(true);
@@ -476,7 +480,7 @@ TEST_CASE("SynScan wrapper - a blind command whose reply drain is interrupted do
 // from its binary read (the exchange fails with "Timeout waiting for SynScan response").
 TEST_CASE("SynScan wrapper - a fixed-length reply that a disconnect interrupts reports the closing link",
           "[synscan][wrapper][unit]") {
-    auto& wrapper = SynScanProtocolWrapper::instance();
+    auto& wrapper = test_wrapper();
     RecordingHandset handset;
     handset.set_answer([](const std::string&) { return std::string(); });
     WrapperSession session(handset.info());
@@ -490,7 +494,7 @@ TEST_CASE("SynScan wrapper - a fixed-length reply that a disconnect interrupts r
 
 TEST_CASE("SynScan wrapper - a variable rate of exactly 1e-6 goes out as the slowest rate and zero sends both stops",
           "[synscan][wrapper][unit]") {
-    auto& wrapper = SynScanProtocolWrapper::instance();
+    auto& wrapper = test_wrapper();
     RecordingHandset handset;
     WrapperSession session(handset.info());
     wrapper.move_axis_variable_rate(0, 1e-6);
@@ -504,7 +508,7 @@ TEST_CASE("SynScan wrapper - a variable rate of exactly 1e-6 goes out as the slo
 }
 
 TEST_CASE("SynScan wrapper - a malformed position reply is retried once and then refused", "[synscan][wrapper][unit]") {
-    auto& wrapper = SynScanProtocolWrapper::instance();
+    auto& wrapper = test_wrapper();
     RecordingHandset handset;
     WrapperSession session(handset.info());
     const std::vector<std::pair<std::string, std::string>> cases = {{"e", "34AB0500,12CE0500#"},
@@ -533,7 +537,7 @@ TEST_CASE("SynScan wrapper - a malformed position reply is retried once and then
 
 TEST_CASE("SynScan wrapper - a northern site and the largest positive zone byte read back as sent",
           "[synscan][wrapper][unit]") {
-    auto& wrapper = SynScanProtocolWrapper::instance();
+    auto& wrapper = test_wrapper();
     RecordingHandset handset;
     WrapperSession session(handset.info());
     handset.set_answer([](const std::string& chunk) {
@@ -553,12 +557,12 @@ TEST_CASE("SynScan wrapper - a serial connect drops bytes queued on the port bef
     device.push("stale#");
     std::this_thread::sleep_for(std::chrono::milliseconds(50));  // let the line discipline queue it
     WrapperSession session(serial_info(device.slave_path()));
-    CHECK(SynScanProtocolWrapper::instance().get_handset_firmware_version() == "4.42.0");
+    CHECK(test_wrapper().get_handset_firmware_version() == "4.42.0");
 }
 
 TEST_CASE("SynScan wrapper - an echo test stops reading past stale tokens once the response timeout is spent",
           "[synscan][wrapper][unit]") {
-    auto& wrapper = SynScanProtocolWrapper::instance();
+    auto& wrapper = test_wrapper();
     RecordingHandset handset;  // response timeout 300 ms
     WrapperSession session(handset.info());
     auto calls = std::make_shared<std::atomic<int>>(0);
@@ -585,7 +589,7 @@ TEST_CASE("SynScan wrapper - each listed baud rate sets the line, any other fall
     alpacacore::test::PtyResponder device(alpacacore::test::answer_handset_echo, "SynScan handset");
     const std::vector<std::pair<int, speed_t>> rates = {
         {19200, B19200}, {38400, B38400}, {57600, B57600}, {115200, B115200}, {4800, B9600}};
-    auto& wrapper = SynScanProtocolWrapper::instance();
+    auto& wrapper = test_wrapper();
     for (const auto& [rate, speed] : rates) {
         INFO(rate);
         ConnectionInfo info = serial_info(device.slave_path());

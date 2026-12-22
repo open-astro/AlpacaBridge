@@ -101,10 +101,10 @@ std::string variable_rate(int dev, int code, int rate) {
 // Fails every TCP send the hook picks with `err` (the wrapper's #2753 seam), for one case.
 struct SendFault {
     explicit SendFault(std::function<bool(const std::string&)> pick, int err = EHOSTUNREACH) {
-        alpacacore::vendor::synscan::SynScanProtocolWrapper::instance().set_send_fault_for_testing(
+        alpacacore::vendor::synscan::SynScanProtocolWrapper::set_send_fault_for_testing(
             [pick = std::move(pick), err](const std::string& command) { return pick(command) ? err : 0; });
     }
-    ~SendFault() { alpacacore::vendor::synscan::SynScanProtocolWrapper::instance().set_send_fault_for_testing({}); }
+    ~SendFault() { alpacacore::vendor::synscan::SynScanProtocolWrapper::set_send_fault_for_testing({}); }
     SendFault(const SendFault&) = delete;
     SendFault& operator=(const SendFault&) = delete;
 };
@@ -2347,8 +2347,8 @@ TEST_CASE("SynScan Telescope Driver - a destructor whose disconnect throws does 
         REQUIRE_NOTHROW(driver.reset());
         CHECK(calls->load() == 2);
     }
-    // The throw cut the teardown short of the wrapper's close: close it for the next case.
-    alpacacore::vendor::synscan::SynScanProtocolWrapper::instance().disconnect();
+    // The throw cut the teardown short of its close: the driver's wrapper closes the link as it goes.
+    CHECK(alpacacore::vendor::synscan::SynScanProtocolWrapper::link_holder_for_testing() == nullptr);
 }
 
 TEST_CASE(
