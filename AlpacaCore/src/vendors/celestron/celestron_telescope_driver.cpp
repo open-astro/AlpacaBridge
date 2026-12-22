@@ -33,6 +33,7 @@
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/util/polled_state.h>
 #include <alpacacore/util/raw_command_policy.h>
+#include <alpacacore/util/slew_settle.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/util/telescope_command_gate.h>
 #include <alpacacore/util/test_seams.h>
@@ -845,17 +846,21 @@ public:
     }
 
     void set_slew_settle_time(int seconds) override {
-        if (seconds < 0) {
-            throw AlpacaException("Slew settle time must be >= 0 seconds", AlpacaError::InvalidValue);
-        }
+        util::check_slew_settle_time(seconds);
         check_connected();  // an ASCOM member: InvalidValue first, then NotConnected
         slew_settle_time_seconds_.store(seconds);
     }
 
     double get_sidereal_time() const override {
         std::lock_guard<std::mutex> lock(mutex_);
+        check_connected();
         throw_if_link_faulted();
-        return util::local_sidereal_hours(sidereal_instant_locked(), site_longitude_cached_);
+        const auto now = sidereal_instant_locked();
+        if (!site_info_valid_) {  // never longitude 0, nor the last session's (#3909)
+            throw AlpacaException("SiderealTime needs the site, which the mount has not reported and nobody has set",
+                                  AlpacaError::InvalidOperation);
+        }
+        return util::local_sidereal_hours(now, site_longitude_cached_);
     }
 
     double get_site_elevation() const override {
@@ -4061,6 +4066,10 @@ private:
         if (manual_axis_slewing_[0] || manual_axis_slewing_[1]) {
             return true;
         }
+        // An AbortSlew, a motion command, a connect or a disconnect takes the claim and so ends the settle time.
+        if (settling_ && !lost_locked(*settling_)) {
+            return true;
+        }
         // The async body owns its completion polling; a getter serves its
         // published state instead of competing for a second wire read.
         if (slew_.running() || abort_verify_.running()) {  // abort_verify_: Slewing holds until the stop verifies
@@ -4201,9 +4210,21 @@ private:
         }
         void check_not_parked(bool /*stop*/) const { driver.check_not_parked_locked(who); }
         void check_no_fault() const { driver.throw_if_link_faulted(); }
+        // PulseGuide's (#3909): the mode the driver holds, and the mount is not asked. During a motion of this driver
+        // it is no answer; such a pulse is refused, or accepted, for the motion.
+        void check_tracking() const {
+            if (driver.motion_owner_.slew_running() || driver.manual_axis_slewing_[0] ||
+                driver.manual_axis_slewing_[1]) {
+                return;
+            }
+            if (const auto held = driver.polled_.read(); held && held->value.tracking_mode == 0) {
+                throw AlpacaException(std::string(who) + " requires Tracking to be true",
+                                      AlpacaError::InvalidOperation);
+            }
+        }
     };
-    // A slew's checks add Tracking, which may release the held mutex_ `lock` to ask the mount. Only this type has
-    // check_tracking() and it cannot be built without the lock, so a missing lock does not compile (#2415).
+    // A slew's Tracking check may release the held mutex_ `lock` to ask the mount. This type cannot be built without
+    // the lock, so a missing lock does not compile (#2415).
     struct SlewGateChecks : GateChecks {
         std::unique_lock<std::mutex>& lock;
 
@@ -4718,9 +4739,14 @@ private:
         set_slewing_locked(false);
         slew_hold_.clear();
         if (const int settle_seconds = slew_settle_time_seconds_.load(); settle_seconds > 0) {
+            settling_ = mine;  // Slewing stays true for the settle time (decision 0022 rule 6)
             sleep_unlocked(std::chrono::seconds(settle_seconds));
+            if (lost_locked(mine)) {
+                return false;
+            }
+            settling_.reset();
         }
-        return !lost_locked(mine);
+        return true;
     }
 
     int device_number_;
@@ -4864,6 +4890,7 @@ private:
         bool home = false;
     };
     std::optional<LeftoverAxis> leftover_;
+    std::optional<util::MotionClaim> settling_;  // the blocking slew that landed and waits out SlewSettleTime
     // The claim of a blocking SlewToCoordinates from its claim until it returns; mutex_. While it is the newest slew
     // claim, a published Slewing false does not end it for the owner (set_slewing_flag_locked()).
     std::optional<util::MotionClaim> blocking_slew_;

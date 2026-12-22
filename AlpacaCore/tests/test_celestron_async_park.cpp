@@ -1916,6 +1916,10 @@ TEST_CASE(
     driver->set_slew_settle_time(2);
     REQUIRE(driver->get_can_pulse_guide());
     const int t_before = st->t_count.load();
+    std::atomic<bool> landed{false};
+    cel::nexstar_seams_for_testing(*driver).slewing_read.set([&](cel::SlewingReadStep step) {
+        if (step == cel::SlewingReadStep::BlockingLanding) landed.store(true);
+    });
     std::atomic<bool> done{false};
     std::atomic<bool> threw{false};
     std::thread slewer([&] {
@@ -1936,12 +1940,12 @@ TEST_CASE(
         return finished;
     };
     if (leg == 0) {
-        // The GOTO is on the wire and reported moving; then it lands: Slewing reads false while the call is still in
-        // its landing read or its settle.
+        // The GOTO is on the wire and lands: the call waits out its settle time, and Slewing stays true (#3909).
         REQUIRE(wait_until([&] { return st->goto_seen.load(); }, 5s));
-        REQUIRE(advance_until(clock, [&] { return done.load() || driver->get_slewing(); }));
-        REQUIRE(advance_until(clock, [&] { return done.load() || !driver->get_slewing(); }));
+        REQUIRE(advance_until(clock, [&] { return done.load() || landed.load(); }));
+        REQUIRE(clock.wait_for_waiter_thread(slewer.get_id(), 5s));
         REQUIRE_FALSE(done.load());
+        CHECK(driver->get_slewing());
         bool refused = false;
         try {
             driver->pulse_guide(0, 500);
