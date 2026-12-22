@@ -52,13 +52,18 @@ alpacacore::vendor::celestron::ConnectionInfo celestron_endpoint(int port) {
 
 using Clock = std::chrono::steady_clock;
 
-// The shared hand controller, aligned and tracking EQ North, as a slew and a pulse guide need. A GOTO keeps the mount
+// The shared hand controller, aligned and tracking EQ North, as a slew and a pulse guide need, with the model and pier
+// bytes of an Alt-Az HC: the slews go to a fixed RA, and a GEM's 'W' would make the driver refuse them as a forced
+// meridian flip for the half of the day that RA is east of the meridian. A GOTO keeps the mount
 // "slewing" for kGotoDuration of real time after it, so the slew body is still polling when a Disconnect lands; the
 // driver runs on the default (real) task clock here.
 struct Handset : alpacacore::test::FakeCelestronHandset {
     Handset()
         : FakeCelestronHandset(alpacacore::util::default_task_clock(), alpacacore::test::CelestronTracking::EqNorth,
-                               "12AB0500,20000500#") {}
+                               "12AB0500,20000500#") {
+        model_id = '0';
+        pier_side = '0';
+    }
     std::atomic<int>& gotos = goto_count;  // the name the assertions use
 };
 
@@ -174,11 +179,7 @@ TEST_CASE("Celestron telescope - destruction races an in-flight connect", "[cele
     REQUIRE(server.ok());
     const int port = server.port();
     alpacacore::test::run_destruction_during_connect_stress(
-        [port]() { return alpacacore::vendor::celestron::create_celestron_telescope(0, celestron_endpoint(port)); },
-        // 25 iterations, not the default 100: each destruction joins the
-        // in-flight connect, whose handshake and AUX bus probes are many
-        // exchanges with the handset.
-        25);
+        [port]() { return alpacacore::vendor::celestron::create_celestron_telescope(0, celestron_endpoint(port)); });
 }
 
 TEST_CASE("Celestron telescope - destruction mid-operation (slew/pulse threads live)",
