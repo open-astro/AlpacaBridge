@@ -97,7 +97,7 @@ private:
     struct Closer {
         SharedLinkRegistry* registry;
         std::string key;
-        std::uint64_t id;
+        std::uint64_t id = 0;
         void operator()(Link* link) const {
             registry->seams_.closing.run_noexcept();
             delete link;  // NOLINT(cppcoreguidelines-owning-memory): the shared_ptr's deleter
