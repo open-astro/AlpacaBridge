@@ -989,12 +989,21 @@ TEST_CASE("Remote Alpaca camera - concurrent connect/disconnect/operate stress",
                                             alpacacore::AlpacaError::InvalidOperation};
     storm_until(
         *driver, [&guard](AlpacaDriver& d) { operate_camera(guard, d); },
-        [&upstream] { return upstream.calls("startexposure") > 0 && upstream.calls("imagearray") > 0; });
+        [&upstream] { return upstream.calls("startexposure") > 0; });
+    CHECK(upstream.calls("startexposure") > 0);  // the commands ran on a connected driver, not only NotConnected
+
+    // Every stop and lifecycle change of the storm ends the downloads before it (issue #3924), so whether one reached
+    // the upstream is luck. With the storm over, a download must run: no racing stop may leave the gate closed.
+    REQUIRE(alpacacore::test::settle_connected(*driver, true));
+    driver->abort_exposure();
+    driver->start_exposure(1.0, true);
+    driver->stop_exposure();
+    const auto downloads = upstream.calls("imagearray");
+    CHECK_NOTHROW(static_cast<void>(driver->get_image_array()));
+    CHECK(upstream.calls("imagearray") == downloads + 1);
 
     driver->set_connected(false);
     CHECK_FALSE(driver->get_connected());
-    CHECK(upstream.calls("startexposure") > 0);  // the commands ran on a connected driver, not only NotConnected
-    CHECK(upstream.calls("imagearray") > 0);
     CHECK(http.in_flight() == 0);
     INFO(guard.report());
     CHECK(guard.unexpected_count() == 0);
