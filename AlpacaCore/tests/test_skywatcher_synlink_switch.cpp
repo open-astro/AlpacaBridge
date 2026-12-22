@@ -11,6 +11,7 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/logging.h>
 #include <alpacacore/util/power_port_state_store.h>
 #include <alpacacore/vendor/skywatcher/skywatcher_synlink_switch_driver.h>
 #include <alpacacore/version.h>
@@ -26,6 +27,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "catch2_compat.h"
@@ -277,6 +279,112 @@ TEST_CASE("Sky-Watcher SynLink Switch Driver - Unsupported methods", "[skywatche
     require_alpaca_error([&] { rig.driver->set_async_value(0, 50); }, alpacacore::AlpacaError::NotImplemented);
     require_alpaca_error([&] { (void)rig.driver->action("anything", ""); },
                          alpacacore::AlpacaError::ActionNotImplemented);
+}
+
+// Falsified by: alpacadriver.h command_blind() returning an empty string instead of throwing.
+TEST_CASE("Sky-Watcher SynLink Switch Driver - Commands and Actions are refused and write nothing",
+          "[skywatcher][switch][unit]") {
+    const bool connected = GENERATE(false, true);
+    CAPTURE(connected);
+    Rig rig;
+    auto& d = *rig.driver;
+    if (connected) rig.connect();
+    rig.sysfs.clear_writes();
+    CHECK(d.get_supported_actions().empty());
+    CHECK_FALSE(d.can_action("anything"));
+    require_alpaca_error([&] { (void)d.action("anything", ""); }, alpacacore::AlpacaError::ActionNotImplemented);
+    for (const bool raw : {false, true}) {
+        require_alpaca_error([&] { (void)d.command_blind("x", raw); }, alpacacore::AlpacaError::MethodNotImplemented);
+        require_alpaca_error([&] { (void)d.command_bool("x", raw); }, alpacacore::AlpacaError::MethodNotImplemented);
+        require_alpaca_error([&] { (void)d.command_string("x", raw); }, alpacacore::AlpacaError::MethodNotImplemented);
+    }
+    CHECK(rig.sysfs.writes().empty());
+}
+
+// Falsified by: switch_driver.h cancel_async() without its Connected check (CancelAsync while disconnected is not
+// NotConnected).
+TEST_CASE("Sky-Watcher SynLink Switch Driver - the async members check the id, then the connection",
+          "[skywatcher][switch][unit]") {
+    Rig rig;
+    auto& d = *rig.driver;
+    const auto refuse_all = [&](int id, int code) {
+        CAPTURE(id);
+        require_alpaca_error([&] { d.set_async(id, true); }, code);
+        require_alpaca_error([&] { d.set_async_value(id, 1.0); }, code);
+        require_alpaca_error([&] { d.cancel_async(id); }, code);
+    };
+    for (const int id : {-1, 5}) {
+        refuse_all(id, alpacacore::AlpacaError::InvalidValue);
+        require_alpaca_error([&] { (void)d.get_can_async(id); }, alpacacore::AlpacaError::InvalidValue);
+        require_alpaca_error([&] { (void)d.get_state_change_complete(id); }, alpacacore::AlpacaError::InvalidValue);
+    }
+    refuse_all(0, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)d.get_state_change_complete(0); }, alpacacore::AlpacaError::NotConnected);
+
+    rig.connect();
+    rig.sysfs.clear_writes();
+    refuse_all(0, alpacacore::AlpacaError::MethodNotImplemented);  // a heater
+    refuse_all(2, alpacacore::AlpacaError::MethodNotImplemented);  // a sensor
+    CHECK(d.get_state_change_complete(2));
+    CHECK(rig.sysfs.writes().empty());
+}
+
+// Falsified by: power_port_switch_driver.h set_switch_name() storing the name under id 0 (switch 3 keeps its default).
+TEST_CASE("Sky-Watcher SynLink Switch Driver - a SwitchName is kept for its own switch across a reconnect",
+          "[skywatcher][switch][unit]") {
+    Rig rig;
+    auto& d = *rig.driver;
+    for (const int id : {-1, 5}) {
+        require_alpaca_error([&] { d.set_switch_name(id, "x"); }, alpacacore::AlpacaError::InvalidValue);
+        require_alpaca_error([&] { (void)d.get_switch_name(id); }, alpacacore::AlpacaError::InvalidValue);
+    }
+    d.set_switch_name(3, "Dew probe");  // the names need no connection
+    rig.connect();
+    d.set_switch_name(1, "Guide scope");
+    d.set_connected(false);
+    rig.connect();
+    CHECK(d.get_switch_name(0) == "Dew Heater 1");
+    CHECK(d.get_switch_name(1) == "Guide scope");
+    CHECK(d.get_switch_name(3) == "Dew probe");
+}
+
+// Falsified by: async_connectable.h disconnect() starting a connect task (Connected stays true).
+TEST_CASE("Sky-Watcher SynLink Switch Driver - Connect and Disconnect run in the background and Connecting shows it",
+          "[skywatcher][switch][unit]") {
+    alpacacore::test::Latch connecting;
+    alpacacore::test::Latch disconnecting;
+    Rig rig;
+    auto& d = *rig.driver;
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                             [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                                 if (message == "run_connection_task: entry connect=true")
+                                                     connecting.block();
+                                                 if (message == "run_connection_task: entry connect=false")
+                                                     disconnecting.block();
+                                             });
+    const alpacacore::test::ReleaseLatchOnExit release_connect{connecting};
+    const alpacacore::test::ReleaseLatchOnExit release_disconnect{disconnecting};
+    const auto idle = [&] { return !d.get_connecting(); };
+    CHECK_FALSE(d.get_connecting());
+
+    d.connect();
+    REQUIRE(connecting.wait_entered());
+    CHECK(d.get_connecting());
+    CHECK_FALSE(d.get_connected());
+    connecting.release();
+    REQUIRE(alpacacore::test::wait_until(idle, kBound));
+    REQUIRE(d.get_connected());
+    d.set_switch_value(0, 40);
+
+    d.disconnect();
+    REQUIRE(disconnecting.wait_entered());
+    CHECK(d.get_connecting());
+    disconnecting.release();
+    REQUIRE(alpacacore::test::wait_until(idle, kBound));
+    CHECK_FALSE(d.get_connected());
+    CHECK(d.get_last_connect_error().empty());
+    require_alpaca_error([&] { (void)d.get_switch_value(0); }, alpacacore::AlpacaError::NotConnected);
+    CHECK(rig.sysfs.get(kChip0 + "duty_cycle") == "800000000");  // the heater keeps its 40% of the 2 s period
 }
 
 namespace {
