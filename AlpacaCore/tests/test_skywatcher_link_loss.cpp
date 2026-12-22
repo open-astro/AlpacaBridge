@@ -546,7 +546,7 @@ TEST_CASE("SkyWatcher link loss - a rate-applied check in flight does not re-kic
     std::promise<void> parked;
     std::promise<void> release;
     auto released = release.get_future().share();
-    sw::set_rate_verify_before_start_hook_for_testing(*r.driver, [&parked, released] {
+    sw::seams_for_testing(*r.driver).rate_verify_before_start.set([&parked, released] {
         parked.set_value();
         released.wait();
     });
@@ -558,7 +558,7 @@ TEST_CASE("SkyWatcher link loss - a rate-applied check in flight does not re-kic
     release.set_value();
     setter.join();
     r.step(60);  // past the settle and the longest window
-    sw::set_rate_verify_before_start_hook_for_testing(*r.driver, nullptr);
+    sw::seams_for_testing(*r.driver).rate_verify_before_start.set(nullptr);
 
     CHECK(r.frames_since(from, "IJ") == 0);
 }
@@ -569,7 +569,7 @@ TEST_CASE("SkyWatcher link loss - a park started before the board restarted send
     std::promise<void> release;
     auto released = release.get_future().share();
     std::promise<void> finished;
-    sw::set_slew_spawn_for_testing(*r.driver, [released, &finished](std::function<void()> body) {
+    sw::seams_for_testing(*r.driver).slew_spawn.set([released, &finished](std::function<void()> body) {
         return std::thread([released, &finished, body = std::move(body)] {
             released.wait();
             body();
@@ -583,7 +583,7 @@ TEST_CASE("SkyWatcher link loss - a park started before the board restarted send
     release.set_value();
     REQUIRE(finished.get_future().wait_for(std::chrono::seconds(5)) == std::future_status::ready);
 
-    sw::set_slew_spawn_for_testing(*r.driver, nullptr);
+    sw::seams_for_testing(*r.driver).slew_spawn.set(nullptr);
 
     CHECK(r.frames_since(from, "KSGIJ") == 0);
 }

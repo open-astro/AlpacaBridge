@@ -1294,7 +1294,7 @@ TEST_CASE("SkyWatcher limits - a guard body superseded inside its Dec stop leave
     std::promise<void> release_old;
     std::shared_future<void> old_released = release_old.get_future().share();
     std::atomic<bool> first{true};
-    sw::set_move_axis_stop_spawn_for_testing(*driver, [&](std::function<void()> body) {
+    sw::seams_for_testing(*driver).move_axis_stop_spawn.set([&](std::function<void()> body) {
         if (first.exchange(false)) {  // the old body's Dec stop; later stops start at once
             held = true;
             REQUIRE(old_released.wait_for(std::chrono::seconds(30)) == std::future_status::ready);
@@ -1303,7 +1303,7 @@ TEST_CASE("SkyWatcher limits - a guard body superseded inside its Dec stop leave
     });
     std::promise<void> release_new;
     std::shared_future<void> new_released = release_new.get_future().share();
-    sw::set_limit_guard_spawn_for_testing(*driver, [new_released](std::function<void()> body) {
+    sw::seams_for_testing(*driver).limit_guard_spawn.set([new_released](std::function<void()> body) {
         return std::thread([new_released, body = std::move(body)] {
             new_released.wait();
             body();
@@ -1322,8 +1322,8 @@ TEST_CASE("SkyWatcher limits - a guard body superseded inside its Dec stop leave
     release_new.set_value();
     CHECK(pump_until(
         clock, mount, [&] { return !mount.axis_running(1) && !mount.axis_running(2); }, std::chrono::seconds(10)));
-    sw::set_limit_guard_spawn_for_testing(*driver, nullptr);
-    sw::set_move_axis_stop_spawn_for_testing(*driver, nullptr);
+    sw::seams_for_testing(*driver).limit_guard_spawn.set(nullptr);
+    sw::seams_for_testing(*driver).move_axis_stop_spawn.set(nullptr);
     pumped(clock, mount, [&] { driver->set_connected(false); });
 }
 
@@ -1585,7 +1585,7 @@ TEST_CASE("SkyWatcher limits - Tracking on during a duty worker join still start
     } cleanup{release, a_thread, b_thread};
 
     // Holds the duty body just before its safety stop, bounded in real time so a lost release cannot hang.
-    sw::set_duty_before_exit_stop_hook_for_testing(*driver, [&] {
+    sw::seams_for_testing(*driver).duty_before_exit_stop.set([&] {
         in_hook = true;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
         while (!release.load() && std::chrono::steady_clock::now() < deadline) {
@@ -1628,7 +1628,7 @@ TEST_CASE("SkyWatcher limits - Tracking on during a duty worker join still start
     CHECK(driver->get_tracking());
     CHECK(follow_until(
         clock, [&] { return sw::detail::limit_guard_bodies_running() == 1; }, std::chrono::milliseconds(2000)));
-    sw::set_duty_before_exit_stop_hook_for_testing(*driver, nullptr);
+    sw::seams_for_testing(*driver).duty_before_exit_stop.set(nullptr);
     driver->set_connected(false);
 }
 
@@ -1649,11 +1649,11 @@ TEST_CASE("SkyWatcher limits - a guard body superseded in its last stop leaves t
     const alpacacore::test::ReleaseLatchOnExit release_guard{new_guard};
     driver->move_axis(1, -kMaxMoveAxisRate);
     std::atomic<bool> held{false};
-    sw::set_move_axis_stop_spawn_for_testing(*driver, [&](std::function<void()> body) {
+    sw::seams_for_testing(*driver).move_axis_stop_spawn.set([&](std::function<void()> body) {
         if (!held.exchange(true)) dec_stop.block();  // on the guard's own thread, its ":K2" sent
         return std::thread(std::move(body));
     });
-    sw::set_limit_guard_spawn_for_testing(*driver, [&](std::function<void()> body) {
+    sw::seams_for_testing(*driver).limit_guard_spawn.set([&](std::function<void()> body) {
         return std::thread([&, body = std::move(body)] {
             new_guard.block();
             body();
@@ -1667,8 +1667,8 @@ TEST_CASE("SkyWatcher limits - a guard body superseded in its last stop leaves t
         clock, mount, [&] { return sw::detail::limit_guard_bodies_running() == 0; }, std::chrono::seconds(10)));
     new_guard.release();
     CHECK(pump_until(clock, mount, [&] { return !mount.axis_running(1); }, std::chrono::seconds(10)));
-    sw::set_limit_guard_spawn_for_testing(*driver, nullptr);
-    sw::set_move_axis_stop_spawn_for_testing(*driver, nullptr);
+    sw::seams_for_testing(*driver).limit_guard_spawn.set(nullptr);
+    sw::seams_for_testing(*driver).move_axis_stop_spawn.set(nullptr);
     pumped(clock, mount, [&] { driver->set_connected(false); });
 }
 
@@ -1686,7 +1686,7 @@ TEST_CASE("SkyWatcher limits - a guard body that starts after the disconnect clo
     std::promise<void> guard_ended;
     auto driver = clocked_driver(mount, clock, floor_deg(kGuardAltitudeDeg - 1.5));
     const alpacacore::test::ReleaseLatchOnExit release_guard{guard};
-    sw::set_limit_guard_spawn_for_testing(*driver, [&](std::function<void()> body) {
+    sw::seams_for_testing(*driver).limit_guard_spawn.set([&](std::function<void()> body) {
         return std::thread([&, body = std::move(body)] {
             guard.block();
             body();
@@ -1694,12 +1694,12 @@ TEST_CASE("SkyWatcher limits - a guard body that starts after the disconnect clo
         });
     });
     bool jogged = false;
-    sw::set_slots_joined_hook_for_testing(*driver, [&] {
+    sw::seams_for_testing(*driver).slots_joined.set([&] {
         driver->move_axis(1, kMaxMoveAxisRate / 10.0);
         jogged = mount.axis_running(2);
     });
     driver->set_connected(false);
-    sw::set_slots_joined_hook_for_testing(*driver, {});
+    sw::seams_for_testing(*driver).slots_joined.set({});
     REQUIRE(jogged);
     CHECK_FALSE(mount.axis_running(2));
     const int frames = mount.frames_seen();
@@ -1731,10 +1731,10 @@ TEST_CASE("SkyWatcher limits - a guard cancelled during its position read report
     auto driver = clocked_driver(mount, clock, floor_deg(kGuardAltitudeDeg - 1.5));
     const alpacacore::test::ReleaseLatchOnExit release{reply};
     sw::set_status_poll_paused_for_testing(*driver, true);  // the guard then reads the position itself
-    sw::set_limit_guard_spawn_for_testing(*driver, guard.spawn());
+    sw::seams_for_testing(*driver).limit_guard_spawn.set(guard.spawn());
     const auto no_body = [&](std::function<void()>) { return clock.spawn_without_body(); };
-    sw::set_rate_verify_spawn_for_testing(*driver, no_body);  // the guard's replies are the only ones held
-    sw::set_move_axis_cap_spawn_for_testing(*driver, no_body);
+    sw::seams_for_testing(*driver).rate_verify_spawn.set(no_body);  // the guard's replies are the only ones held
+    sw::seams_for_testing(*driver).move_axis_cap_spawn.set(no_body);
     driver->move_axis(1, -0.01);
     REQUIRE(guard.parked(clock));
     mount.jump_axis_degrees(2, kGuardDecAxisDeg + 10.0);  // below the floor
@@ -1784,8 +1784,8 @@ TEST_CASE("SkyWatcher limits - a guard poll between Park and its GOTO stops noth
     auto driver = clocked_driver(mount, clock, floor_deg(kGuardAltitudeDeg - 1.5));
     const alpacacore::test::ReleaseLatchOnExit release{park_body};
     sw::set_status_poll_paused_for_testing(*driver, true);  // the guard then reads the position itself
-    sw::set_limit_guard_spawn_for_testing(*driver, guard.spawn());
-    sw::set_slew_spawn_for_testing(*driver, alpacacore::test::spawn_held_by(park_body));
+    sw::seams_for_testing(*driver).limit_guard_spawn.set(guard.spawn());
+    sw::seams_for_testing(*driver).slew_spawn.set(alpacacore::test::spawn_held_by(park_body));
     step_pumped(clock, mount, [&] { driver->set_tracking(true); });
     REQUIRE(guard.parked(clock));  // its first sample is inside the floor
     driver->park();

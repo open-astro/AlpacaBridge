@@ -15,6 +15,9 @@
 #include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/skywatcher/skywatcher_telescope_driver.h>
 #include <alpacacore/version.h>
+#ifdef ALPACACORE_ENABLE_BISQUE
+#include <alpacacore/vendor/bisque/bisque_telescope_driver.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -28,6 +31,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <typeinfo>
 #include <vector>
 
 #include "catch2_compat.h"
@@ -690,3 +694,11 @@ TEST_CASE("SkyWatcher Telescope Driver - an axis found running at connect is des
     }));
     driver->set_connected(false);
 }
+
+#ifdef ALPACACORE_ENABLE_BISQUE
+TEST_CASE("Sky-Watcher Telescope Driver - the test seams refuse another vendor's driver",
+          "[skywatcher][telescope][unit][test-seams]") {
+    auto other = alpacacore::vendor::bisque::create_bisque_telescope(0, {});
+    CHECK_THROWS_AS(sw::seams_for_testing(*other), std::bad_cast);
+}
+#endif
