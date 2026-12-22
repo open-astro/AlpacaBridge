@@ -32,6 +32,8 @@
 //   - The OnStepX-only reads (:GXEE#, :GX94#, :GXE9#...) are answered whatever `version` says; OnStep 4.x answers "0".
 //   - Only refuse() leaves a refusal's code for :GE#. A refusal scripted another way (`ms_reply`, `sg_reply`, script())
 //     and an unknown command leave 00. An accepted park or unpark leaves 25 on OnStep 4.x too, which has no 25.
+//   - All connections share one :GE# code: the firmware keeps one per command channel.
+//   - A command `mute` swallows does not replace the :GE# code: the mount never saw it.
 
 #include <algorithm>
 #include <atomic>

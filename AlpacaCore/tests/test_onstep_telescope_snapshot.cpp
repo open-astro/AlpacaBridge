@@ -4954,7 +4954,7 @@ TEST_CASE("OnStep goto-safety - an untracked GOTO the firmware tracked is stoppe
         CHECK_FALSE(rig.driver->get_tracking());
     }
     SECTION("an Alt/Az slew whose :ST0# the mount refuses keeps reading tracking, and is not resent") {
-        rig.mount->refuse(":ST0#", "22#");  // mount still in motion
+        rig.mount->refuse(":ST0#", "22#");  // any code: the driver does not read it here
         rig.driver->slew_to_alt_az_async(40.0, 0.0);
         const auto [ra, dec] = sent_target(rig);
         show(rig, "pEW180#");
@@ -5146,7 +5146,7 @@ TEST_CASE("OnStep goto-safety - a refused tracking stop after a GOTO is raised t
     connect_rates(rig);
     show(rig, "nNpEW180#");  // Tracking off
     rig.mount->clear_log();
-    rig.mount->refuse(":ST0#", "22#");  // mount still in motion
+    rig.mount->refuse(":ST0#", "22#");  // any code: the driver does not read it here
     const alpacacore::test::CaseLog log("OnStep");
     const auto slewing = [&] { return thrown_by([&] { (void)rig.driver->get_slewing(); }); };
     // An Alt/Az slew that lands with tracking on.
@@ -6410,7 +6410,7 @@ TEST_CASE("OnStep Alt/Az correction - a refused :ST0# sends no correction",
           "[onstep][telescope][snapshot][altaz-correction]") {
     Rig rig;
     altaz_rig(rig);
-    rig.mount->refuse(":ST0#", "22#");  // mount still in motion
+    rig.mount->refuse(":ST0#", "22#");  // any code: the driver does not read it here
     rig.driver->slew_to_alt_az_async(40.0, 0.0);
     land_first_goto(rig);
     CHECK(rig.mount->count(":ST0#") == 1);

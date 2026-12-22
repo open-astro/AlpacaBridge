@@ -300,6 +300,8 @@ TEST_CASE("FakeOnStepMount - Park is reached after its travel time, tracking goe
     CHECK(rig.ask(":Te#") == "0");  // enabling is refused while parked
     CHECK(rig.last_error() == 9);
     CHECK(rig.ask(":ST60.164275#") == "0");
+    CHECK(rig.has('P'));
+    CHECK(rig.last_error() == 0);    // the :GU# replaced the refusal's 9
     CHECK(rig.ask(":ST0#") == "1");  // disabling a stopped mount is a no-op, as ASCOM requires of Tracking = false
     CHECK(rig.last_error() == 0);
     CHECK(rig.ask(":MS#") == "4");
