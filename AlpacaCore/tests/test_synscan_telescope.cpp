@@ -2355,6 +2355,33 @@ TEST_CASE(
     }));
 }
 
+// A GOTO over an axis that still turns has an unknown end, so none goes out when the stop of the jog cannot be sent.
+TEST_CASE("SynScan Telescope Driver - a slew that cannot stop the running MoveAxis sends no GOTO (#3905)",
+          "[synscan][telescope][unit][goto-safety]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.set_tracking(true);
+    d.move_axis(1, 1.0);
+    std::string message;
+    const auto raised = [&] { return alpacacore::test::error_code_of([&] { (void)d.get_slewing(); }, &message) != 0; };
+    {
+        SendFault fault([](const std::string& c) { return c == "M" || (!c.empty() && c[0] == 'P'); });
+        d.slew_to_coordinates_async(2.0, 46.0);
+        REQUIRE(rig.clock.drain_until(raised, std::chrono::milliseconds(100), std::chrono::seconds(10)));
+    }
+    CHECK(message.find("the running MoveAxis could not be stopped") != std::string::npos);
+    CHECK(rig.handset.goto_count.load() == 0);
+    // The jog runs on, and its cap stops it.
+    const std::string stop = variable_rate(17, 6, 0);
+    const auto stops = [&] {
+        const auto sent = rig.handset.command_snapshot();
+        return std::count(sent.begin(), sent.end(), stop);
+    };
+    REQUIRE(stops() == 0);
+    CHECK(rig.clock.drain_until([&] { return stops() > 0; }, std::chrono::milliseconds(500), std::chrono::seconds(60)));
+    CHECK(rig.handset.goto_count.load() == 0);
+}
+
 TEST_CASE("SynScan Telescope Driver - a destructor whose disconnect throws does not throw",
           "[synscan][telescope][unit]") {
     {

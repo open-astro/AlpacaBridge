@@ -3040,6 +3040,32 @@ TEST_CASE("Bisque MoveAxis - a move not renewed within 60 s is stopped, and Slew
     CHECK(logs.warn_or_worse.load() == 0);
 }
 
+// The start's reply is lost and TheSkyX refuses the stop that follows. The client gets the start's error, and the axis
+// that may turn keeps Slewing and its cap.
+TEST_CASE("Bisque MoveAxis - an unconfirmed start whose stop fails keeps Slewing and the cap (#3905)",
+          "[bisque][telescope][goto-safety][taskclock]") {
+    ClockedBisque rig;
+    BisqueLogCount logs("the stop of an unconfirmed start failed");
+    rig.set_edit([](const std::string& command, const std::string& reply) {
+        return command.find("DoCommand(9,") != std::string::npos ? std::string{} : reply;
+    });
+    rig.mount.fail_move_stop = true;
+    const auto waits = rig.clock.wait_count();
+    std::string message;
+    CHECK(error_code_of([&] { rig.driver->move_axis(0, 0.5); }, &message) != 0);
+    CHECK_FALSE(message.empty());
+    CHECK_FALSE(contains(message, "stop refused"));
+    CHECK(rig.mount.move_starts.load() == 1);
+    CHECK(rig.mount.move_stops.load() == 1);
+    CHECK(logs.warn_or_worse.load() == 1);
+    CHECK(rig.driver->get_slewing());
+    rig.mount.fail_move_stop = false;
+    REQUIRE(rig.clock.wait_for_wait_count(waits + 1, std::chrono::seconds(5)));  // the cap body
+    rig.advance_caps(std::chrono::seconds(61));
+    CHECK(rig.mount.move_stops.load() == 2);
+    CHECK(contains(slewing_failure(*rig.driver), "MoveAxis on axis 0 ran 60 s, the longest allowed"));
+}
+
 // #2642: a configured cap stops a MoveAxis at its own time, not at the 60 s default.
 TEST_CASE("Bisque MoveAxis - a configured 20 s cap stops a move at 20 s, not 60 s",
           "[bisque][telescope][goto-safety][taskclock][motion-limits]") {
