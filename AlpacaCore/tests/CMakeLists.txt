@@ -692,6 +692,16 @@ if(TARGET alpacacore_ioptron)
     catch_discover_tests(alpacacore_iguider_v4l2_tests)
 endif()
 
+# The HTTP client with a resolver that never answers: its own executable, because it replaces getaddrinfo() (#3918).
+if(TARGET alpacacore_http_client)
+    add_executable(alpacacore_http_client_lookup_tests test_http_client_lookup.cpp)
+    target_link_libraries(alpacacore_http_client_lookup_tests PRIVATE alpacacore_http_client ${CATCH2_MAIN_TARGET}
+        ${CMAKE_DL_LIBS})
+    # Exports getaddrinfo(), so libcurl.so binds to it.
+    set_target_properties(alpacacore_http_client_lookup_tests PROPERTIES ENABLE_EXPORTS ON)
+    catch_discover_tests(alpacacore_http_client_lookup_tests)
+endif()
+
 # The PrimaLuceLab driver, link and JSON cases in their own executable. The all-vendors, coverage-instrumented
 # alpacacore_tests is at the +/-128 MiB reach of an arm64 direct call (R_AARCH64_CALL26): with these cases in it,
 # CI's arm64 link failed with "relocation truncated to fit". They need only alpacacore and the vendor library, so
