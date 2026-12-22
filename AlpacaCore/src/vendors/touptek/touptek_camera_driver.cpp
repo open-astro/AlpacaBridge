@@ -479,8 +479,10 @@ public:
                 // this only differs from the raw size on an odd-dimension sensor.
                 num_x_ = camera_info_.max_width & ~1;
                 num_y_ = camera_info_.max_height & ~1;
-                roi_dirty_ = false;
-                format_dirty_ = false;
+                // The first exposure writes both: the camera keeps the last session's binning and ROI while the
+                // thermal switch holds the shared handle open, and what a new open resets is not documented.
+                roi_dirty_ = true;
+                format_dirty_ = true;
                 reset_connection_state_locked();
                 // start_pull_mode above established a reusable stream. A client
                 // may send AbortExposure while no exposure is active (PHD2 does
@@ -993,13 +995,8 @@ public:
         return names;
     }
 
-    std::string get_sensor_name() const override {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (camera_info_valid_ && !camera_info_.model_name.empty()) {
-            return camera_info_.model_name;
-        }
-        return std::string();  // unknown: "" (ICameraV4 SensorName)
-    }
+    // The SDK names the camera model, not the sensor part, and a model is not a sensor name (ICameraV4: "" if unknown).
+    std::string get_sensor_name() const override { return {}; }
     SensorType get_sensor_type() const override {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!camera_info_valid_ || !camera_info_.is_color) return SensorType::Monochrome;
@@ -1215,19 +1212,10 @@ public:
         // write cannot slip in before session_.start() has published Exposing; a second start is refused.
         util::CaptureReservation reservation;
         int active_bin = 0;
-        int active_start_x = 0;
-        int active_start_y = 0;
         int active_num_x = 0;
         int active_num_y = 0;
-        // Frame size the SDK will report for that ROI (see below): the body
-        // treats anything smaller as a malformed frame.
-        int expected_w = 0;
-        int expected_h = 0;
-        // Sensor-coordinate ROI actually programmed into the SDK (see below).
-        unsigned roi_x = 0;
-        unsigned roi_y = 0;
-        unsigned roi_w = 0;
-        unsigned roi_h = 0;
+        AxisRoi axis_x;
+        AxisRoi axis_y;
         bool dirty_format = false;
         bool dirty_roi = false;
         bool active_16bit = true;
@@ -1261,90 +1249,13 @@ public:
             // the geometry so the body's bits/pitch/buffer stay consistent.
             active_16bit = camera_info_.bit_depth_max > 8;
             active_bin = bin_;
-            active_start_x = start_x_;
-            active_start_y = start_y_;
             active_num_x = num_x_;
             active_num_y = num_y_;
             dirty_format = format_dirty_;
             dirty_roi = roi_dirty_;
 
-            // Bound the binned dimensions by the EVEN sensor size, not the raw
-            // size. Toupcam_put_Roi requires an even sensor-coordinate span, so
-            // the largest deliverable binned width is floor(even_max/bin); a
-            // client that requested floor(raw/bin) on an odd-width sensor would
-            // otherwise ask for a span that, once even-rounded, exceeds the
-            // sensor and clamps back to fewer than num columns (a black edge
-            // column). Deriving max from the even size makes that unreachable.
-            const int even_max_w = camera_info_.max_width & ~1;
-            const int even_max_h = camera_info_.max_height & ~1;
-
-            // Toupcam_put_Roi requires an even sensor-coordinate offset, width,
-            // and height, and the ROI must fit the sensor. The binned span is
-            // (num * bin); for odd bin factors that product can be odd (e.g.
-            // 3x3 → 4167), which the SDK rejects — no frame is delivered and
-            // ImageReady never sets. Round the span UP to even and the offset
-            // DOWN to even. If the +1 pad pushes the right/bottom edge past the
-            // sensor, shift the even offset left/up by the overflow (at most
-            // one sensor pixel) instead of shrinking the span. What the SDK
-            // then delivers for the span is worked out below (expected_w/h);
-            // the pixel buffer is sized from that, not from num.
-            int span_w = active_num_x * active_bin;
-            int span_h = active_num_y * active_bin;
-            span_w += (span_w & 1);
-            span_h += (span_h & 1);
-            // Defensive only: with max_w/max_h derived from the even sensor size
-            // above, ceil_even(num*bin) <= even_max, so these clamps never fire.
-            if (span_w > even_max_w) span_w = even_max_w;
-            if (span_h > even_max_h) span_h = even_max_h;
-            int roi_x_i = (active_start_x * active_bin) & ~1;
-            int roi_y_i = (active_start_y * active_bin) & ~1;
-            // Digital binning ALSO rounds the OUTPUT size down to even
-            // (toupcam.h, TOUPCAM_OPTION_BINNING: "640/3 to get 212"), so an odd
-            // NumX/NumY at bin >= 2 comes back one pixel short of num even though
-            // the sensor span above was even (#977, measured on the SC571CC and
-            // SC715C: span 2002 at bin 2 delivers 1000, not 1001). Where the
-            // sensor has the room, grow the span to the next even OUTPUT size
-            // ((num+1)*bin) at the requested origin: the SDK then delivers
-            // num+1 real pixels and the buffer stride crops the last one (see
-            // the NB below). Where it does not fit (num is the odd maximum of
-            // the axis, e.g. 4168/3 = 1389, or an edge-touching sub-frame), keep
-            // the ungrown span: the SDK delivers num-1 and frame_image
-            // fills the one missing edge row/column from its neighbour, since
-            // that pixel does not exist on the sensor. The origin is never
-            // moved by a whole binned pixel to make the grown span fit.
-            if (active_bin >= 2 && (active_num_x & 1)) {
-                const int grown = (active_num_x + 1) * active_bin;
-                if (roi_x_i + grown <= even_max_w) span_w = grown;
-            }
-            if (active_bin >= 2 && (active_num_y & 1)) {
-                const int grown = (active_num_y + 1) * active_bin;
-                if (roi_y_i + grown <= even_max_h) span_h = grown;
-            }
-            // NB: at bin 1 an odd NumX/NumY (the +1 even pad), and at bin >= 2 the
-            // grown span, make the SDK frame one pixel wider/taller than
-            // requested, so got_w/got_h from PullImageV4 can exceed
-            // active_num_x/active_num_y — this is NOT an off-by-one. The body
-            // lays the frame out at that wider stride and frame_image reads
-            // the first active_num_x columns of each row (the SDK rejects a
-            // rowPitch shorter than the delivered row with E_INVALIDARG, measured
-            // on the GPCMOS01200KPF, so the stride can never be the requested
-            // width). Reported NumX/NumY stay = active_num_x/y.
-            // What the SDK will report for this ROI: the even-padded span at bin
-            // 1, floor(span/bin) rounded down to even otherwise. The body
-            // rejects anything smaller as a malformed frame (#913); a value one
-            // below num is the documented edge fill, never a short frame.
-            expected_w = active_bin >= 2 ? (span_w / active_bin) & ~1 : span_w;
-            expected_h = active_bin >= 2 ? (span_h / active_bin) & ~1 : span_h;
-            // Only the +1 even pad of the ungrown span can push the edge past the
-            // sensor here (the grown span is applied only when it fits).
-            if (roi_x_i + span_w > even_max_w) roi_x_i = (even_max_w - span_w) & ~1;
-            if (roi_y_i + span_h > even_max_h) roi_y_i = (even_max_h - span_h) & ~1;
-            if (roi_x_i < 0) roi_x_i = 0;
-            if (roi_y_i < 0) roi_y_i = 0;
-            roi_x = static_cast<unsigned>(roi_x_i);
-            roi_y = static_cast<unsigned>(roi_y_i);
-            roi_w = static_cast<unsigned>(span_w);
-            roi_h = static_cast<unsigned>(span_h);
+            axis_x = axis_roi(start_x_, num_x_, bin_, camera_info_.max_width & ~1);
+            axis_y = axis_roi(start_y_, num_y_, bin_, camera_info_.max_height & ~1);
 
             format_dirty_ = false;
             roi_dirty_ = false;
@@ -1357,8 +1268,8 @@ public:
             generation = abort_generation_.load();
         }
 
-        auto body = [this, generation, exposure_us, active_bin, active_num_x, active_num_y, expected_w, expected_h,
-                     roi_x, roi_y, roi_w, roi_h, dirty_format, dirty_roi, active_16bit](util::CaptureControl& c) {
+        auto body = [this, generation, exposure_us, active_bin, active_num_x, active_num_y, axis_x, axis_y,
+                     dirty_format, dirty_roi, active_16bit](util::CaptureControl& c) {
             auto& sdk_local = sdk_;
             const auto cancelled = [&c] { return c.stop_reason() != util::StopReason::None; };
             // Assumes mutex_ is held. False once an abort, a disconnect or a later
@@ -1422,7 +1333,9 @@ public:
                 }
 
                 if (dirty_roi) {
-                    sdk_local.put_roi(handle, roi_x, roi_y, roi_w, roi_h);
+                    sdk_local.put_roi(handle, static_cast<unsigned>(axis_x.origin),
+                                      static_cast<unsigned>(axis_y.origin), static_cast<unsigned>(axis_x.span),
+                                      static_cast<unsigned>(axis_y.span));
                     roi_applied = true;  // flag cleared at snapshot time
                 }
 
@@ -1442,14 +1355,14 @@ public:
 
                 // Buffer rows are stride_px wide at the sensor's byte depth (RAW8
                 // = 1 byte/pixel, >8-bit = 16-bit little-endian; M14): the frame
-                // the SDK will deliver (expected_w, one wider than num for an odd
-                // NumX) or num_x when the SDK delivers one column fewer (the edge
-                // fill). The row count is the larger of the two the same way,
+                // the SDK will deliver (axis_x.expected, wider than num for an odd
+                // NumX or StartX), or the columns asked for when the SDK delivers one
+                // fewer (the edge fill). The row count is the larger of the two the same way,
                 // plus two rows of crash-insurance: the SDK writes got_h rows
                 // before any check here can run.
                 const std::size_t bytes_per_pixel = active_16bit ? 2 : 1;
-                const int stride_px = std::max(expected_w, active_num_x);
-                const int buffer_rows = std::max(expected_h, active_num_y) + 2;
+                const int stride_px = std::max(axis_x.expected, axis_x.lead + active_num_x);
+                const int buffer_rows = std::max(axis_y.expected, axis_y.lead + active_num_y) + 2;
                 std::vector<std::uint8_t> pixel_buffer(static_cast<std::size_t>(stride_px) * bytes_per_pixel *
                                                        static_cast<std::size_t>(buffer_rows));
 
@@ -1462,8 +1375,8 @@ public:
                 // nRowPitch is the destination row stride in OUR buffer and must
                 // hold a whole delivered row — a pitch shorter than the frame's
                 // row (the requested width against a one-wider frame) is
-                // E_INVALIDARG on hardware. frame_image reads the first
-                // active_num_x columns of each stride_px-wide row.
+                // E_INVALIDARG on hardware. frame_image reads the
+                // active_num_x columns after axis_x.lead of each stride_px-wide row.
                 const bool got = c.wait_for_signal() &&
                                  sdk_local.pull_image(handle, pixel_buffer.data(), active_16bit ? 16 : 8,
                                                       stride_px * static_cast<int>(bytes_per_pixel), got_w, got_h);
@@ -1478,27 +1391,27 @@ public:
                     got_h > static_cast<unsigned>(std::numeric_limits<int>::max())) {
                     alpacacore::util::throw_invalid_camera_image("ToupTek frame dimensions exceed supported limits");
                 }
-                // The ROI math in start_exposure predicts the SDK's frame size
+                // axis_roi() predicts the SDK's frame size
                 // exactly (even-padded span, even-rounded binned output). A
                 // frame below that is malformed (#913) and must not be padded
                 // into a plausible image; a frame at it that is still one row or
                 // column short of num is the sensor-edge fill (#977).
                 if (::alpacacore::logging::get_log_level() <= ::alpacacore::logging::LogLevel::Debug) {
-                    ALPACA_LOG_DEBUG("ToupTek", "Frame " + std::to_string(got_w) + "x" + std::to_string(got_h) +
-                                                    " for ROI " + std::to_string(roi_w) + "x" + std::to_string(roi_h) +
-                                                    " at bin " + std::to_string(active_bin) + " (expected " +
-                                                    std::to_string(expected_w) + "x" + std::to_string(expected_h) +
-                                                    ", requested " + std::to_string(active_num_x) + "x" +
-                                                    std::to_string(active_num_y) + ")");
+                    ALPACA_LOG_DEBUG("ToupTek",
+                                     "Frame " + std::to_string(got_w) + "x" + std::to_string(got_h) + " for ROI " +
+                                         std::to_string(axis_x.span) + "x" + std::to_string(axis_y.span) + " at bin " +
+                                         std::to_string(active_bin) + " (expected " + std::to_string(axis_x.expected) +
+                                         "x" + std::to_string(axis_y.expected) + ", requested " +
+                                         std::to_string(active_num_x) + "x" + std::to_string(active_num_y) + ")");
                 }
-                if (got_w < static_cast<unsigned>(expected_w) || got_h < static_cast<unsigned>(expected_h)) {
+                if (got_w < static_cast<unsigned>(axis_x.expected) || got_h < static_cast<unsigned>(axis_y.expected)) {
                     alpacacore::util::throw_invalid_camera_image(
                         "ToupTek frame is smaller than the frame the ROI predicts");
                 }
 
-                auto image = std::make_shared<const ImageArray>(
-                    frame_image(pixel_buffer, active_16bit, stride_px, active_num_x, active_num_y,
-                                static_cast<int>(got_w), static_cast<int>(got_h)));
+                auto image = std::make_shared<const ImageArray>(frame_image(
+                    pixel_buffer, active_16bit, stride_px, {axis_x.lead, axis_y.lead, active_num_x, active_num_y},
+                    static_cast<int>(got_w), static_cast<int>(got_h)));
                 {
                     // An abort or a disconnect that stopped the stream discards the
                     // frame even when the read succeeded; the session drops it past
@@ -1977,16 +1890,8 @@ private:
         roi_dirty_ = true;
     }
 
-    // NOTE: the ROI origin snaps DOWN to an even sensor-coordinate boundary at
-    // exposure time (Toupcam_put_Roi requires an even offset, and on a colour
-    // sensor even alignment is mandatory to preserve the Bayer phase — an odd
-    // offset would swap the colour filter pattern and corrupt debayering). The
-    // sensor offset is start * bin, so for even bin factors every StartX is
-    // already on the grid; for odd bin factors (notably bin 1) an odd StartX
-    // resolves to the next lower even sensor column, i.e. the origin can land one
-    // pixel before the requested StartX. This snap is intentional and consistent
-    // (a guider's relative centroids are unaffected); callers needing an exact
-    // origin should align StartX/StartY to a 2-pixel boundary at bin 1.
+    // Any StartX and StartY is accepted: Toupcam_put_Roi takes even offsets only, so axis_roi() reads from the even
+    // sensor pixel before an odd one and frame_image() crops the difference.
     void set_start_pos_locked(std::optional<int> sx_opt, std::optional<int> sy_opt) {
         if (sx_opt) util::check_frame_start(*sx_opt, kRequestTexts);
         if (sy_opt) util::check_frame_start(*sy_opt, kRequestTexts);
@@ -2004,22 +1909,49 @@ private:
         roi_dirty_ = true;
     }
 
-    // Buffer holds stride_px-wide rows at 1 (RAW8) or 2 (16-bit, little-endian
-    // native) bytes per pixel — the same stride passed as PullImageV4's
-    // nRowPitch (M14); stride_px >= out_width, and the first out_width columns
-    // of each row are the image.
+    // One axis of the ROI for `num` binned pixels from `start`. The caller has checked that they fit even_max / bin,
+    // even_max being the sensor size rounded down to even (the largest span Toupcam_put_Roi takes).
+    struct AxisRoi {
+        int origin{0};    // put_Roi offset, in sensor pixels
+        int span{0};      // put_Roi size, in sensor pixels
+        int lead{0};      // delivered pixels before `start`, for frame_image() to crop
+        int expected{0};  // delivered pixels, in binned pixels
+    };
+
+    // Toupcam_put_Roi takes even offsets and sizes in sensor pixels; an odd one is refused and no frame comes. An odd
+    // start * bin is odd * odd, so the ROI starts one binned pixel earlier, which is even, and the image drops that
+    // pixel: the origin is exact and the Bayer phase stays the sensor's. An odd size is rounded up to even.
     //
-    // start_exposure() sizes the sensor-space ROI so the SDK delivers at
-    // least num pixels per axis wherever the sensor has them. The one case
-    // it cannot is an odd num at the sensor edge with bin >= 2: digital
-    // binning rounds its output down to even, and the extra row or column
-    // that would fix it is off the sensor (#977). That frame is exactly one
-    // short; the module fills the missing edge from its neighbour rather than
-    // failing every full-frame exposure at that bin. Anything shorter than that
-    // is a malformed frame (#913), and the exposure body has already checked
-    // the frame against the size the ROI math predicted.
-    static ImageArray frame_image(const std::vector<std::uint8_t>& buffer, bool is_16bit, int stride_px, int out_width,
-                                  int out_height, int actual_width, int actual_height) {
+    // Digital binning ALSO rounds the OUTPUT size down to even (toupcam.h, TOUPCAM_OPTION_BINNING: "640/3 to get
+    // 212"), so an odd count at bin >= 2 comes back one pixel short even over an even span (#977, measured on the
+    // SC571CC and SC715C: span 2002 at bin 2 delivers 1000, not 1001). Where the sensor has the room, the span grows
+    // to the next even output size and the extra pixel is cropped. Where it has not (the odd maximum of the axis, e.g.
+    // 4168 / 3 = 1389, or a sub-frame that ends at the edge), the SDK delivers one pixel fewer and frame_image()
+    // fills it from its neighbour. The origin never moves to make the grown span fit.
+    static AxisRoi axis_roi(int start, int num, int bin, int even_max) {
+        AxisRoi roi;
+        roi.lead = (start * bin) & 1;
+        roi.origin = (start - roi.lead) * bin;
+        const int count = roi.lead + num;
+        roi.span = count * bin;
+        roi.span += roi.span & 1;
+        if (bin >= 2 && (count & 1)) {
+            const int grown = (count + 1) * bin;
+            if (roi.origin + grown <= even_max) roi.span = grown;
+        }
+        roi.expected = bin >= 2 ? (roi.span / bin) & ~1 : roi.span;
+        return roi;
+    }
+
+    // Buffer holds stride_px-wide rows at 1 (RAW8) or 2 (16-bit, little-endian native) bytes per pixel, the same
+    // stride passed as PullImageV4's nRowPitch (M14). `window` is the client's frame in it: the pixels before it are
+    // axis_roi()'s lead, those after it its padding.
+    //
+    // At most one row and one column can be missing (axis_roi()); they are filled from their neighbour rather than
+    // failing every full-frame exposure at that bin. Anything shorter is a malformed frame (#913), and the exposure
+    // body has already checked the frame against the size axis_roi() predicted.
+    static ImageArray frame_image(const std::vector<std::uint8_t>& buffer, bool is_16bit, int stride_px,
+                                  const alpacacore::util::FrameWindow& window, int actual_width, int actual_height) {
         // A delivered frame wider than the pitch or taller than the buffer holds only what fits: the columns and rows
         // past that are not image the buffer carries.
         const std::size_t stride = static_cast<std::size_t>(std::max(stride_px, 0));
@@ -2031,7 +1963,6 @@ private:
         const alpacacore::util::FrameLayout layout{
             is_16bit ? alpacacore::util::FrameFormat::Mono16 : alpacacore::util::FrameFormat::Mono8, stride,
             std::min(actual_width, stride_px), std::min(actual_height, rows_held)};
-        const alpacacore::util::FrameWindow window{0, 0, out_width, out_height};
         return alpacacore::util::build_frame_image(buffer, layout, window,
                                                    alpacacore::util::FrameEdgeRule::ReplicateOne, "ToupTek");
     }
