@@ -699,7 +699,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the ObservingCondi
 <details>
 <summary><strong>OpenWeather ObservingConditions Driver Notes</strong></summary>
 
-- **Source**: OpenWeather's Current Weather API (`api.openweathermap.org/data/2.5/weather`) for a configured site: temperature, humidity, ground-level pressure (`main.grnd_level`, not the sea-level value), wind speed, direction and gust, the model's cloud cover and the last hour's rain. DewPoint is computed from temperature and humidity.
+- **Source**: OpenWeather's Current Weather API (`api.openweathermap.org/data/2.5/weather`) for a configured site: temperature, humidity, ground-level pressure (`main.grnd_level`, not the sea-level value), wind speed, direction and gust, the model's cloud cover and the rate of rain and snow. DewPoint is computed from temperature and humidity.
 - **Configuration**: `apiKey` (required; a free key from openweathermap.org), `latitude`, `longitude`, optional `pollIntervalSeconds` (120-3600 s, default 600; the free plan allows 1000 calls a day) and `timeoutMs` (1-60000 ms).
 - **The API key** is kept in `config/secrets.json` (mode 0600), never in `registered_devices.json`, and no response returns it. The web form shows it as set or not set; leave the box empty to keep it. Removing the device deletes the key; moving it to another number needs the key entered again. Any host on the LAN can still replace it, since Alpaca has no login (decision 0007).
 - **Not served**: SkyBrightness, SkyQuality, SkyTemperature and StarFWHM. A value OpenWeather leaves out (a gust on a calm day) reads `ValueNotSet`; a sensor is supported from its first value.
@@ -736,6 +736,8 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the ObservingCondi
 <summary><strong>WeeWX ObservingConditions Driver Notes</strong></summary>
 
 - **Source**: WeeWX HTTP JSON feed (`lcd_datasheet.current`). A sensor the feed has never carried answers `PropertyNotImplemented`, as do CloudCover, RainRate, SkyBrightness, StarFWHM, WindDirection and WindGust, which the driver never maps; one that has reported and then has no value answers `ValueNotSet`.
+- **Units**: each sensor's `units` label in the feed decides the conversion (US, metric and metric-wx). A temperature, wind speed or pressure with no label, or one the driver does not know, answers `DriverException`; the other sensors keep answering (issue #3916).
+- **Pressure**: the feed's station `pressure`. The sea-level `barometer` is not served, so a feed with only that one has no Pressure.
 - **Connection**: HTTP(S) to WeeWX REST/JSON endpoint.
 - **Configuration**: `weewxUrl` (required), optional `pollIntervalSeconds`, `timeoutMs` (1-60000 ms). A response body over 1 MiB fails the fetch.
 - **ConformU**: 4.6.0-rc.1 (build 56430) on the ZWO AirPlus (RK3568) over localhost against a build of `stable/7.0` at `7520ba383` plus the #3483 parser fix, 2026-12-16, reading a public WeeWX station over https: 0 errors, 0 issues, 0 timing issues (interface version 2). That feed carries temperature, humidity, dew point, pressure and wind speed; the other sensors answer not implemented. It has no `dateTime` or `generation_time`, so `TimeSinceLastUpdate` counts from the last fetch.
