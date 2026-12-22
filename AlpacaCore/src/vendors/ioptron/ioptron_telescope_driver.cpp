@@ -1648,18 +1648,18 @@ public:
         const MountStatus status = status_of_locked(frame);
         // A Park or FindHome runs until ingest_status_locked() lands it, whatever the status reads meanwhile: the
         // firmware's old one (decision 0022 rule 3), or a zero search's (#2420). Its bound, AbortSlew and a new command
-        // end it too, but a MoveAxis takes the bound of a Park or :MH# FindHome away (slew_bound_claim_); a zero search
-        // keeps its own. A GOTO under a jog (DriverMotion::Goto) follows the mount's status.
-        if (driver_motion_ != DriverMotion::None && driver_motion_ != DriverMotion::Goto) {
+        // end it too, but a MoveAxis takes the bound of a GOTO, Park or :MH# FindHome away (slew_bound_claim_); a zero
+        // search keeps its own. A GOTO under a jog (DriverMotion::Goto) follows the mount's status, a meridian flip (4)
+        // too. A flip the firmware starts by itself is not Slewing: the client-silence watchdog would stop it half way.
+        if (driver_motion_ != DriverMotion::None && (driver_motion_ != DriverMotion::Goto || reports_motion(status))) {
             return true;
         }
-        if (reports_motion(status)) {
+        if (status.is_slewing) {
             // open-astro#843: the firmware reports system status 2 (slewing) while it runs a pulse.
             // ASCOM keeps Slewing false during PulseGuide (IsPulseGuiding carries it). The mask covers
             // the pulse plus kPulseGuideCompletionDelay, and only with no driver-started GOTO still
-            // dispatching and no Park/FindHome still moving (driver_motion_).
-            return !(pulse_window_open() && (!slew_in_progress_ || goto_seen_stopped_) &&
-                     driver_motion_ == DriverMotion::None);
+            // dispatching (a motion kept in driver_motion_ returned above).
+            return !(pulse_window_open() && (!slew_in_progress_ || goto_seen_stopped_));
         }
         // Issue #2063: the client's pulse takes over from the trim of a GOTO the mount already finished.
         if (pulse_window_open() && goto_seen_stopped_) {
@@ -2108,7 +2108,7 @@ public:
         tracking_state_before_move_.reset();
         clear_slew_hold_locked();
         // The stop took: a frame sampled before it must not keep saying slewing (a read right after sends nothing).
-        write_stopped_locked();
+        polled_.write([](PolledFrame& frame) { frame.status.is_slewing = false; });
         if (parked) {
             throw AlpacaException("AbortSlew is not allowed while parked", AlpacaError::InvalidWhileParked);
         }
@@ -2715,15 +2715,6 @@ private:
         tracking_written_ = tracking;
         tracking_override_until_ = clock_.now() + std::chrono::seconds(2);
         polled_.write([tracking](PolledFrame& frame) { frame.status.is_tracking = tracking; });
-    }
-
-    // A stop took: the frame sampled before it must not keep reporting motion (reports_motion()). A flip's status 4
-    // counts as tracking (#2186), so it becomes 1.
-    void write_stopped_locked() const {
-        polled_.write([](PolledFrame& frame) {
-            frame.status.is_slewing = false;
-            if (frame.status.system_status == 4) frame.status.system_status = 1;
-        });
     }
 
     // Park and Unpark: the mount is on its way, not parked and not at home, whatever the poll sampled before.
@@ -3355,7 +3346,7 @@ private:
             wire().stop_slewing();
             failure += "; the mount was sent a stop";
             // The stop took: the frame sampled before it must not keep saying slewing (as after AbortSlew).
-            write_stopped_locked();
+            polled_.write([](PolledFrame& frame) { frame.status.is_slewing = false; });
         } catch (const std::exception& e) {
             ALPACA_LOG_WARN("iOptron", "Stop after a failed synchronous slew failed: " + std::string(e.what()));
             failure += "; the stop could not be sent, so the mount may still be moving";

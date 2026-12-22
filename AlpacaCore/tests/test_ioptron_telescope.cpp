@@ -6127,10 +6127,10 @@ TEST_CASE("iOptron landing gate - a meridian flip after the first stopped status
     driver->set_connected(false);
 }
 
-// #3898: Slewing is true in a meridian flip with no other motion flag to hold it: under a GOTO whose jog has stopped,
-// and in a flip no driver command started. AbortSlew's stop clears it at once, and the #843 pulse mask covers it.
-TEST_CASE("iOptron Slewing - a meridian flip reads as Slewing until it ends or AbortSlew stops it (#3898)",
-          "[ioptron][telescope][unit][fake][goto-safety][pulseguide]") {
+// #3898: a meridian flip (status 4) is Slewing while it carries the driver's GOTO, one under a stopped jog too. A flip
+// the firmware starts by itself is not: Slewing arms the client-silence watchdog, whose stop would end it half way.
+TEST_CASE("iOptron Slewing - a meridian flip reads as Slewing only under the driver's own GOTO (#3898)",
+          "[ioptron][telescope][unit][fake][goto-safety][watchdog]") {
     FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
     REQUIRE(mount.ok());
     FakeTaskClock clock;
@@ -6150,17 +6150,16 @@ TEST_CASE("iOptron Slewing - a meridian flip reads as Slewing until it ends or A
         driver->abort_slew();
         CHECK_FALSE(driver->get_slewing());  // before the next poll
     }
-    SECTION("no driver motion, and a pulse masks it") {
+    SECTION("a flip the firmware started, with no client") {
+        const auto start = clock.now();
+        driver->note_client_activity(start);
+        const int stops = mount.count(":Q#") + mount.count(":qR#") + mount.count(":qD#");
         mount.set_system_status(4);
         poll_ticks(clock, 1);
-        CHECK(driver->get_slewing());
-        driver->pulse_guide(0, 500);
         CHECK_FALSE(driver->get_slewing());
-        poll_ticks(clock, 5);
-        CHECK(driver->get_slewing());
-        mount.set_system_status(1);
-        poll_ticks(clock, 1);
-        CHECK_FALSE(driver->get_slewing());
+        CHECK(driver->get_tracking());
+        CHECK_FALSE(driver->stop_motion_if_client_silent(start + std::chrono::seconds(31), std::chrono::seconds(30)));
+        CHECK(mount.count(":Q#") + mount.count(":qR#") + mount.count(":qD#") == stops);
     }
     driver->set_connected(false);
 }
