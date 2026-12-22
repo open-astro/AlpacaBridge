@@ -41,6 +41,7 @@
 #include "driver_rig.h"
 #include "fake_task_clock.h"
 #include "fake_touptek_sdk.h"
+#include "toupcam_thermal_checks.h"
 
 namespace {
 
@@ -430,6 +431,35 @@ TEST_CASE("ToupTek Camera Driver - TEC cache ages on the task clock", "[touptek]
     // ... which stamps the TEC cache fresh again.
     (void)driver->get_cooler_power();
     CHECK(fake.call_count("get_tec_voltage_deciV") == before + 1);
+    driver->set_connected(false);
+}
+
+TEST_CASE("ToupTek Camera Driver - a thermal reading over 10 s old is refused through an exposure (#3924)",
+          "[touptek][camera][unit][taskclock][issue3924]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto fake = make_fake_camera();
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+    alpacacore::test::check_thermal_readings_through_an_exposure(*driver, fake, clock);
+}
+
+TEST_CASE("ToupTek Camera Driver - a thermal value never read is refused during an exposure, not read (#3924)",
+          "[touptek][camera][unit][taskclock][issue3924]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto fake = make_fake_camera();
+    fake.fail_from("get_temperature_deciC");  // the poller's tick ends there, so neither value is ever read
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+    REQUIRE(alpacacore::test::connect_and_park(*driver, clock, 5s));
+    fake.hold_wait_image(true);
+    driver->start_exposure(600.0, true);
+    REQUIRE(driver->get_camera_state() == alpacacore::CameraState::Exposing);
+    fake.clear_fail("get_temperature_deciC");
+    const int calls = alpacacore::test::thermal_calls(fake);
+
+    require_alpaca_error([&] { (void)driver->get_ccd_temperature(); }, alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&] { (void)driver->get_cooler_power(); }, alpacacore::AlpacaError::InvalidOperation);
+    CHECK(alpacacore::test::thermal_calls(fake) == calls);
+    driver->abort_exposure();
+    fake.release_wait_image();
     driver->set_connected(false);
 }
 
