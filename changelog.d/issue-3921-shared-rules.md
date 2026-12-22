@@ -1,0 +1,7 @@
+### Breaking changes
+- **Celestron NexStar, SynScan, Sky-Watcher, iOptron, ZWO AM and Bisque/TheSkyX: SetPark is refused while the mount moves** (AlpacaCore, issue #3921): it answers `InvalidOperation` during a slew, Park, FindHome or MoveAxis, and after a stop or a landing until Slewing reads false (the settle time counts), where it used to be accepted. **After upgrading:** stop the mount, or wait until Slewing reads false, before you set the park position.
+- **Telescopes: the site and SiderealTime cannot be read before Connect** (AlpacaCore, issue #3921): `SiteLatitude`, `SiteLongitude`, `SiteElevation` and `SiderealTime` answer `NotConnected` while disconnected. Celestron NexStar, SynScan, Sky-Watcher and Bisque/TheSkyX used to answer some or all of them, and iOptron and OnStep `SiteElevation`. Writing the site before Connect still works where it did. **After upgrading:** connect before you read them.
+
+### Fixed
+- **Telescopes: SetPark during a move no longer stores a passing position** (AlpacaCore, issue #3921): the park position could end up wherever the mount happened to be at that moment. For what a client now sees, see Breaking changes.
+- **Celestron NexStar, SynScan and ZWO AM: an unset site answers InvalidOperation** (AlpacaCore, issue #3921): `SiteLatitude` and `SiteLongitude` answered `ValueNotSet`, as did `Tracking=true` on NexStar and SynScan, and ZWO's `SiderealTime` answered a driver error. All now use the code ASCOM asks for when the site is not known yet.

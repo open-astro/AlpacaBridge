@@ -3154,7 +3154,7 @@ TEST_CASE("ZWO telescope - a teardown the destructor cannot start is logged, not
 }
 
 // #2895: a driver with no configured site whose mount answers no readable site has no SiteLatitude or SiteLongitude.
-TEST_CASE("ZWO telescope - SiteLatitude and SiteLongitude are ValueNotSet when the mount site cannot be read",
+TEST_CASE("ZWO telescope - SiteLatitude and SiteLongitude are InvalidOperation when the mount site cannot be read",
           "[zwo][telescope][async]") {
     Rig rig;
     rig.mount.override_reply(":GMGE", "e2#");
@@ -3171,8 +3171,8 @@ TEST_CASE("ZWO telescope - SiteLatitude and SiteLongitude are ValueNotSet when t
     } catch (const alpacacore::AlpacaException& ex) {
         longitude_code = ex.error_code();
     }
-    CHECK(latitude_code == alpacacore::AlpacaError::ValueNotSet);
-    CHECK(longitude_code == alpacacore::AlpacaError::ValueNotSet);
+    CHECK(latitude_code == alpacacore::AlpacaError::InvalidOperation);
+    CHECK(longitude_code == alpacacore::AlpacaError::InvalidOperation);
 }
 
 TEST_CASE("ZWO GOTO - cancelling before an unknown site is read leaves the mount untouched",

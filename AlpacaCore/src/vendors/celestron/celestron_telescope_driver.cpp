@@ -682,7 +682,7 @@ public:
                 check_connected();  // fetching an uncached site released mutex_
                 if (!have_site) {
                     throw AlpacaException("Set SiteLatitude before enabling equatorial tracking",
-                                          AlpacaError::ValueNotSet);
+                                          AlpacaError::InvalidOperation);
                 }
             }
             mode = tracking_mode_for_alignment_locked(alignment);
@@ -901,7 +901,7 @@ public:
         throw_if_link_faulted();
         if (!site_info_valid_) {
             throw AlpacaException("SiteLatitude not available — location not set on mount",
-                                  AlpacaError::ValueNotSet);
+                                  AlpacaError::InvalidOperation);
         }
         return site_latitude_cached_;
     }
@@ -927,7 +927,7 @@ public:
         throw_if_link_faulted();
         if (!site_info_valid_) {
             throw AlpacaException("SiteLongitude not available — location not set on mount",
-                                  AlpacaError::ValueNotSet);
+                                  AlpacaError::InvalidOperation);
         }
         return site_longitude_cached_;
     }

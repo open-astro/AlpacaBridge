@@ -1314,7 +1314,7 @@ public:
             sidereal_at = sidereal_instant_locked();
         }
         if (!has_longitude) {
-            throw AlpacaException("SiteLongitude is not available for SiderealTime", AlpacaError::DriverException);
+            throw AlpacaException("SiteLongitude is not available for SiderealTime", AlpacaError::InvalidOperation);
         }
         return util::local_sidereal_hours(sidereal_at, longitude);
     }
@@ -1355,7 +1355,7 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         check_connected_locked();
         if (!site_coords_valid_) {
-            throw AlpacaException("Site coordinates not available", AlpacaError::ValueNotSet);
+            throw AlpacaException("Site coordinates not available", AlpacaError::InvalidOperation);
         }
         return site_latitude_deg_;
     }
@@ -1403,7 +1403,7 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         check_connected_locked();
         if (!site_coords_valid_) {
-            throw AlpacaException("Site coordinates not available", AlpacaError::ValueNotSet);
+            throw AlpacaException("Site coordinates not available", AlpacaError::InvalidOperation);
         }
         return site_longitude_deg_;
     }

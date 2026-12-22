@@ -1829,7 +1829,7 @@ TEST_CASE("SynScan Telescope Driver - an unread site is read again when Tracking
     auto& d = *rig.driver;
     d.set_connected(true);                                                          // the connect's `w` goes unanswered
     rig.clock.advance(std::chrono::seconds(3));                                     // past the site retry delay
-    require_alpaca_error([&] { d.set_tracking(true); }, AlpacaError::ValueNotSet);  // the retry is unanswered too
+    require_alpaca_error([&] { d.set_tracking(true); }, AlpacaError::InvalidOperation);  // the retry is unanswered too
     rig.handset.no_location.store(false);
     rig.clock.advance(std::chrono::seconds(3));
     d.set_tracking(true);  // the retry reads the handset's 0/0 site, so equatorial tracking goes on

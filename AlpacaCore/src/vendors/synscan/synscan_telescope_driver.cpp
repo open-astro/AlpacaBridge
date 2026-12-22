@@ -763,7 +763,8 @@ public:
                 ensure_site_info_cached(lock);
             }
             if (alignment != AlignmentMode::AltAz && !site_info_valid_) {
-                throw AlpacaException("Set SiteLatitude before enabling equatorial tracking", AlpacaError::ValueNotSet);
+                throw AlpacaException("Set SiteLatitude before enabling equatorial tracking",
+                                      AlpacaError::InvalidOperation);
             }
             // SynScan "T" modes (protocol v3.3): 1 = Alt/Az, 2 = equatorial in either hemisphere, 3 = PEC. The
             // handset applies its own site; 3 is not "EQ south" as it is on a Celestron.
@@ -4757,7 +4758,7 @@ private:
             throw AlpacaException(
                 "SynScan site is not known yet: the handset has not answered a site read and none is "
                 "configured",
-                AlpacaError::ValueNotSet);
+                AlpacaError::InvalidOperation);
         }
     }
 

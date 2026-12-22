@@ -1256,7 +1256,7 @@ TEST_CASE("ZWO telescope - SiderealTime with no site known is refused", "[zwo][t
     rig.mount.override_reply(":GMGE", "e1");  // the mount gives no site either
     rig.connect();
     std::string message;
-    CHECK(error_code_of([&] { (void)rig.driver->get_sidereal_time(); }, &message) == AlpacaError::DriverException);
+    CHECK(error_code_of([&] { (void)rig.driver->get_sidereal_time(); }, &message) == AlpacaError::InvalidOperation);
     CHECK(message == "SiteLongitude is not available for SiderealTime");
 }
 

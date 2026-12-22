@@ -1484,7 +1484,7 @@ TEST_CASE("Celestron snapshot - a site written during the poll's location read i
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
     cel::set_status_poll_paused_for_testing(*driver, true);
-    require_alpaca_error([&] { (void)driver->get_site_latitude(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&] { (void)driver->get_site_latitude(); }, alpacacore::AlpacaError::InvalidOperation);
 
     st->w_fail = false;
     st->w_delay_ms = 200;
@@ -3436,7 +3436,7 @@ TEST_CASE("Celestron NexStar - a recovered site read provides the hemisphere or 
     rig.st->w_fail = true;
     rig.connect();
     auto& driver = *rig.driver;
-    require_alpaca_error([&] { (void)driver.get_site_latitude(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&] { (void)driver.get_site_latitude(); }, alpacacore::AlpacaError::InvalidOperation);
     const int w_before = rig.st->w_count.load();
     rig.st->w_fail = false;
     rig.advance(std::chrono::seconds(3));
@@ -4946,15 +4946,15 @@ TEST_CASE("Celestron NexStar telescope - with no site from the mount the site me
     rig.connect();
     REQUIRE(site_reads->load() == 1);  // the connect's read
     auto& d = *rig.driver;
-    require_alpaca_error([&] { (void)d.get_site_longitude(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&] { (void)d.get_site_longitude(); }, alpacacore::AlpacaError::InvalidOperation);
     CHECK(d.get_destination_side_of_pier(1.0, 10.0) == -1);
     require_alpaca_error([&] { (void)d.get_sidereal_time(); }, alpacacore::AlpacaError::InvalidOperation);
 
     // Equatorial tracking needs the hemisphere: the first try reads the site again, a second one inside the retry
     // delay does not.
-    require_alpaca_error([&] { d.set_tracking(true); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&] { d.set_tracking(true); }, alpacacore::AlpacaError::InvalidOperation);
     CHECK(site_reads->load() == 2);
-    require_alpaca_error([&] { d.set_tracking(true); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&] { d.set_tracking(true); }, alpacacore::AlpacaError::InvalidOperation);
     CHECK(site_reads->load() == 2);
 }
 

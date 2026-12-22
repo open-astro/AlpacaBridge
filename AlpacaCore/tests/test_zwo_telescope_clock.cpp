@@ -1230,7 +1230,7 @@ TEST_CASE("ZWO telescope - DestinationSideOfPier uses the sampled direction whil
     rig.mount.override_reply(":Gm", direction);
     rig.connect();
     rig.advance(250ms);
-    require_alpaca_error([&] { (void)rig.driver->get_site_longitude(); }, AlpacaError::ValueNotSet);
+    require_alpaca_error([&] { (void)rig.driver->get_site_longitude(); }, AlpacaError::InvalidOperation);
     if (direction == "e1#") {
         require_alpaca_error([&] { (void)rig.driver->get_destination_side_of_pier(6.0, 10.0); },
                              AlpacaError::DriverException);
@@ -1245,7 +1245,7 @@ TEST_CASE("ZWO telescope - GOTO retries the missing mount site and uses only a s
     Rig rig("AM5N", false);
     rig.mount.override_reply(":GMGE", "e1#");
     rig.connect();
-    require_alpaca_error([&] { (void)rig.driver->get_site_latitude(); }, AlpacaError::ValueNotSet);
+    require_alpaca_error([&] { (void)rig.driver->get_site_latitude(); }, AlpacaError::InvalidOperation);
     const bool recovered = GENERATE(false, true);
     if (recovered) rig.mount.override_reply(":GMGE", "+25*30:00&+061*15:00#");
     const int reads = rig.mount.count(":GMGE");
@@ -1258,7 +1258,7 @@ TEST_CASE("ZWO telescope - GOTO retries the missing mount site and uses only a s
         CHECK(rig.driver->get_site_latitude() == 25.5);
         CHECK(rig.driver->get_site_longitude() == -61.25);
     } else {
-        require_alpaca_error([&] { (void)rig.driver->get_site_longitude(); }, AlpacaError::ValueNotSet);
+        require_alpaca_error([&] { (void)rig.driver->get_site_longitude(); }, AlpacaError::InvalidOperation);
     }
 }
 
