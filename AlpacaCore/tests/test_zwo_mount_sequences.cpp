@@ -59,7 +59,7 @@ public:
         info.response_timeout_ms = 800;  // Above the 600 ms late-reply fence, below the delayed reply.
         driver_ = zwo::create_zwo_telescope_with_site(0, info, config_.latitude_degrees, config_.longitude_degrees,
                                                       42.0, false, clock_);
-        zwo::set_goto_spawn_for_testing(*driver_, [this](std::function<void()> body) {
+        zwo::seams_for_testing(*driver_).goto_spawn.set([this](std::function<void()> body) {
             return std::thread([this, body = std::move(body)] {
                 body();
                 goto_returned_.release();

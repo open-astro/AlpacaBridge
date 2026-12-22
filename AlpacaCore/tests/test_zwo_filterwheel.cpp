@@ -13,6 +13,9 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/vendor/zwo/zwo_filterwheel_driver.h>
 #include <alpacacore/version.h>
+#ifdef ALPACACORE_ENABLE_IOPTRON
+#include <alpacacore/vendor/ioptron/ioptron_filterwheel_driver.h>
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -20,6 +23,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <typeinfo>
 #include <variant>
 #include <vector>
 
@@ -251,3 +255,11 @@ TEST_CASE("ZWO EFW - a position equal to the connected wheel slot count never re
     require_alpaca_error([&] { driver->set_position(sdk.slot_count); }, alpacacore::AlpacaError::InvalidValue);
     CHECK(sdk.last_set_position == sdk.slot_count - 1);
 }
+
+#ifdef ALPACACORE_ENABLE_IOPTRON
+TEST_CASE("ZWO EFW Filter Wheel Driver - the test seams refuse another vendor's driver",
+          "[zwo][filterwheel][unit][test-seams]") {
+    auto other = alpacacore::vendor::ioptron::create_iefw_filterwheel_by_index(0);
+    CHECK_THROWS_AS(alpacacore::vendor::zwo::seams_for_testing(*other), std::bad_cast);
+}
+#endif

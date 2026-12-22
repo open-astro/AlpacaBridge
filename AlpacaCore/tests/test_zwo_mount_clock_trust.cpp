@@ -115,7 +115,7 @@ struct Rig {
         info.tcp_port = mount.port();
         info.response_timeout_ms = response_timeout_ms;
         driver = alpacacore::vendor::zwo::create_zwo_telescope_with_site(0, info, 30.0, -100.0, {}, sync_time, clock);
-        alpacacore::vendor::zwo::set_clock_resync_hook_for_testing(*driver, [this](std::string_view stage) {
+        alpacacore::vendor::zwo::seams_for_testing(*driver).clock_resync.set([this](std::string_view stage) {
             if (on_stage) on_stage(stage);
             {
                 std::lock_guard lock(stage_mutex);
@@ -252,7 +252,7 @@ TEST_CASE("ZWO host clock - a periodic time reply cannot overwrite a later clien
     HostClockTrustGuard untrusted(false);
     Rig rig(false);
     std::atomic<bool> wrote{false};
-    alpacacore::vendor::zwo::set_time_sampled_hook_for_testing(*rig.driver, [&] {
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).time_sampled.set([&] {
         rig.driver->set_utc_date(kClientUtc);
         wrote.store(true);
     });
@@ -606,7 +606,7 @@ TEST_CASE("ZWO host clock - a change seen during a disconnect is not inherited b
     rig.connect();
     REQUIRE(rig.time_writes() == 1);
     // The disconnect holds set_connected_mutex_ while it starts its teardown body.
-    alpacacore::vendor::zwo::set_teardown_spawn_for_testing(*rig.driver, [&](std::function<void()> fn) {
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).teardown_spawn.set([&](std::function<void()> fn) {
         gate.block();
         return std::thread(std::move(fn));
     });
@@ -640,7 +640,7 @@ TEST_CASE("ZWO host clock - exceptions while deferring or releasing a transition
             throw std::bad_alloc{};
         }
     };
-    alpacacore::vendor::zwo::set_teardown_spawn_for_testing(*rig.driver, [&](std::function<void()> fn) {
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).teardown_spawn.set([&](std::function<void()> fn) {
         gate.block();
         return std::thread(std::move(fn));
     });
@@ -722,7 +722,7 @@ TEST_CASE("ZWO host clock - a change the hook defers just as a disconnect return
     rig.connect();
     REQUIRE(rig.time_writes() == 1);
     // The disconnect holds set_connected_mutex_ while it starts its teardown body.
-    alpacacore::vendor::zwo::set_teardown_spawn_for_testing(*rig.driver, [&](std::function<void()> fn) {
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).teardown_spawn.set([&](std::function<void()> fn) {
         gate.block();
         return std::thread(std::move(fn));
     });
@@ -759,7 +759,7 @@ TEST_CASE("ZWO host clock - a change left pending behind a newer connect is that
     Rig rig(std::nullopt, 5000);
     rig.connect();
     REQUIRE(rig.time_writes() == 1);
-    alpacacore::vendor::zwo::set_teardown_spawn_for_testing(*rig.driver, [&](std::function<void()> fn) {
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).teardown_spawn.set([&](std::function<void()> fn) {
         gate.block();
         return std::thread(std::move(fn));
     });
@@ -854,7 +854,7 @@ TEST_CASE("ZWO host clock - a refused re-sync worker warns and the next clock ev
     const bool standard = GENERATE(false, true);
     CAPTURE(standard);
     Rig rig;
-    alpacacore::vendor::zwo::set_clock_resync_spawn_for_testing(*rig.driver, [&](std::function<void()> body) {
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).clock_resync_spawn.set([&](std::function<void()> body) {
         if (first) {
             first = false;
             if (standard) throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));

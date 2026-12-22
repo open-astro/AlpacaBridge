@@ -168,7 +168,7 @@ struct Rig {
     // Starts a Disconnect on its own thread and holds it where Connected reads false and the rest is not reset yet,
     // until finish_disconnect(). Needs hold_disconnects() before the connect.
     void hold_disconnects() {
-        alpacacore::vendor::zwo::set_stop_verify_hook_for_testing(*driver, [this](std::string_view where) {
+        alpacacore::vendor::zwo::seams_for_testing(*driver).stop_verify.set([this](std::string_view where) {
             if (where == "disconnecting") disconnecting.block();
         });
     }
@@ -355,7 +355,7 @@ TEST_CASE("ZWO motion owner - MoveAxis does not wait for the other axis's guide 
     alpacacore::test::Latch latch;
     std::atomic<int> sends{0};
     Rig rig;
-    alpacacore::vendor::zwo::set_goto_send_hook_for_testing(*rig.driver, [&](std::string_view name) {
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).goto_send.set([&](std::string_view name) {
         if (name == ":Mg" && sends.fetch_add(1) == 0) latch.block();
     });
     rig.connect();
@@ -484,7 +484,7 @@ TEST_CASE("ZWO motion owner - PulseGuide between a slew's claim and its own stat
     Rig rig("AM5");
     bool ran = false;  // the hook runs on the initiator's own thread
     int code = 0;
-    alpacacore::vendor::zwo::set_initiator_hook_for_testing(*rig.driver, [&](std::string_view name) {
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).initiator.set([&](std::string_view name) {
         if (name != slew || ran) return;
         ran = true;
         try {
@@ -512,7 +512,7 @@ TEST_CASE("ZWO motion owner - a slew that throws after its claim leaves PulseGui
     const std::string slew = GENERATE(as<std::string>{}, "SlewToTargetAsync", "FindHome", "Park");
     CAPTURE(slew);
     Rig rig("AM5");
-    alpacacore::vendor::zwo::set_initiator_hook_for_testing(*rig.driver, [&](std::string_view name) {
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).initiator.set([&](std::string_view name) {
         if (name == slew) throw std::runtime_error("seam");
     });
     rig.connect();
@@ -573,7 +573,7 @@ TEST_CASE("ZWO motion owner - a jog in a GOTO's claim gap leaves PulseGuide refu
     bool ran = false;  // the hook runs on the slew's own thread, after its claim
     bool jogged = false;
     int code = 0;
-    alpacacore::vendor::zwo::set_initiator_hook_for_testing(*rig.driver, [&](std::string_view name) {
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).initiator.set([&](std::string_view name) {
         if (name != "SlewToTargetAsync" || ran) return;
         ran = true;
         rig.driver->move_axis(jog_axis, 1.0);  // initiator_mutex_ is free: the slew takes it after this hook
@@ -824,7 +824,7 @@ TEST_CASE("ZWO a new GOTO during Sync settling keeps its own target across a ret
     alpacacore::test::Latch latch;
     Rig rig;
     std::atomic<int> sites{0};
-    alpacacore::vendor::zwo::set_goto_send_hook_for_testing(*rig.driver, [&](std::string_view label) {
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).goto_send.set([&](std::string_view label) {
         if (label == ":SMGE" && ++sites == 2) latch.block();
     });
     rig.mount.set_position(6.0, -15.0);  // a Sync is bounded to 5 degrees (#2408)
@@ -958,7 +958,7 @@ TEST_CASE("ZWO a Sync whose reset runs before a PulseGuide queues never stops th
     std::promise<void> go;
     auto go_future = go.get_future().share();
     std::atomic<bool> armed{true};
-    alpacacore::vendor::zwo::set_initiator_hook_for_testing(*rig.driver, [&](std::string_view name) {
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).initiator.set([&](std::string_view name) {
         if (name == "PulseGuideQueue" && armed.exchange(false)) {
             entered.set_value();
             (void)go_future.wait_for(kReal);
@@ -1007,7 +1007,7 @@ TEST_CASE("ZWO an older Sync never stops a newer MoveAxis, FindHome, Park or Unp
     CAPTURE(label);
     alpacacore::test::Latch latch;
     Rig rig;
-    alpacacore::vendor::zwo::set_initiator_hook_for_testing(*rig.driver, [&](std::string_view name) {
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).initiator.set([&](std::string_view name) {
         if (name == label + " sent") latch.block();
     });
     rig.mount.set_position(6.0, -15.0);  // a Sync is bounded to 5 degrees (#2408)
@@ -1722,7 +1722,7 @@ TEST_CASE("ZWO hold window - MoveAxis, FindHome and Park read Slewing true while
     CAPTURE(initiator.name);
     Rig rig;
     std::atomic<int> slewing_at_send{-1};
-    alpacacore::vendor::zwo::set_goto_send_hook_for_testing(*rig.driver, [&](std::string_view name) {
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).goto_send.set([&](std::string_view name) {
         if (name == initiator.label) slewing_at_send.store(rig.driver->get_slewing() ? 1 : 0);
     });
     rig.connect();
@@ -1742,7 +1742,7 @@ TEST_CASE("ZWO hold window - a MoveAxis, FindHome or Park whose command fails le
         GENERATE(HoldInitiator{"MoveAxis", ":Rv"}, HoldInitiator{"FindHome", ":hC"}, HoldInitiator{"Park", ":hP"});
     CAPTURE(initiator.name);
     Rig rig;
-    alpacacore::vendor::zwo::set_goto_send_hook_for_testing(*rig.driver, [&](std::string_view name) {
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).goto_send.set([&](std::string_view name) {
         if (name == initiator.label) throw injected_send_failure();
     });
     rig.connect();
@@ -1761,7 +1761,7 @@ TEST_CASE("ZWO hold window - a GOTO fenced by a failed MoveAxis, FindHome or Par
         GENERATE(HoldInitiator{"MoveAxis", ":Rv"}, HoldInitiator{"FindHome", ":hC"}, HoldInitiator{"Park", ":hP"});
     CAPTURE(initiator.name);
     Rig rig;
-    alpacacore::vendor::zwo::set_goto_send_hook_for_testing(*rig.driver, [&](std::string_view name) {
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).goto_send.set([&](std::string_view name) {
         if (name == initiator.label) throw injected_send_failure();
     });
     rig.connect();
@@ -1784,7 +1784,7 @@ TEST_CASE("ZWO hold window - a GOTO fenced by a failed MoveAxis, FindHome or Par
 TEST_CASE("ZWO hold window - a MoveAxis that fails during a FindHome leaves the search to land (#3693)",
           "[zwo][telescope][unit][clock][hold-window]") {
     Rig rig;
-    alpacacore::vendor::zwo::set_goto_send_hook_for_testing(*rig.driver, [&](std::string_view name) {
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).goto_send.set([&](std::string_view name) {
         if (name == ":Rv") throw injected_send_failure();
     });
     rig.connect();
@@ -1828,7 +1828,7 @@ TEST_CASE("ZWO hold window - a rejected GOTO leaves no slew window behind (#1834
 TEST_CASE("ZWO hold window - a failed :Mg ends IsPulseGuiding at once (#1834)",
           "[zwo][telescope][unit][clock][hold-window]") {
     Rig rig;
-    alpacacore::vendor::zwo::set_goto_send_hook_for_testing(*rig.driver, [&](std::string_view name) {
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).goto_send.set([&](std::string_view name) {
         if (name == ":Mg") throw injected_send_failure();
     });
     rig.connect();
@@ -1850,7 +1850,7 @@ TEST_CASE("ZWO hold window - a failed :Mg keeps the window for the pulse queued 
     std::promise<void> first_entered;
     std::promise<void> second_queued;
     auto queued = second_queued.get_future().share();
-    alpacacore::vendor::zwo::set_goto_send_hook_for_testing(*rig.driver, [&, queued](std::string_view name) {
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).goto_send.set([&, queued](std::string_view name) {
         if (name != ":Mg" || pulses_seen.fetch_add(1) != 0) return;
         first_entered.set_value();
         static_cast<void>(queued.wait_for(kReal));  // bounded, so a failed case never wedges the drain
@@ -1886,7 +1886,7 @@ TEST_CASE("ZWO hold window - a failed :Mg keeps the completion hold of the step 
     CAPTURE(queued);
     Rig rig;
     std::atomic<int> pulses_seen{0};
-    alpacacore::vendor::zwo::set_goto_send_hook_for_testing(*rig.driver, [&](std::string_view name) {
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).goto_send.set([&](std::string_view name) {
         if (name == ":Mg" && pulses_seen.fetch_add(1) == 1) throw injected_send_failure();
     });
     rig.connect();
@@ -1938,7 +1938,7 @@ TEST_CASE("ZWO hold window - a MoveAxis stop ends an accepted GOTO's window (#18
 TEST_CASE("ZWO hold window - a refused pulse drain start leaves IsPulseGuiding false (#1834)",
           "[zwo][telescope][unit][clock][hold-window]") {
     Rig rig;
-    alpacacore::vendor::zwo::set_pulse_spawn_for_testing(*rig.driver, refuse_pulse_thread);
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).pulse_spawn.set(refuse_pulse_thread);
     rig.connect();
     CHECK_THROWS(rig.driver->pulse_guide(0, 1000));
     CHECK_FALSE(rig.driver->get_is_pulse_guiding());
@@ -2299,7 +2299,7 @@ TEST_CASE("ZWO telescope - a synchronous slew whose dispatch stays pending obser
           "[zwo][telescope][unit][clock]") {
     alpacacore::test::Latch latch;
     Rig rig;
-    alpacacore::vendor::zwo::set_goto_send_hook_for_testing(*rig.driver, [&](std::string_view name) {
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).goto_send.set([&](std::string_view name) {
         if (name == ":Sr") latch.block();
     });
     rig.connect();
@@ -2454,7 +2454,7 @@ TEST_CASE("ZWO telescope clock - a redundant Connected=true during a poll pass s
     std::promise<void> stopping;
     std::atomic<bool> armed{false};
     Rig rig;
-    alpacacore::vendor::zwo::set_stop_verify_hook_for_testing(*rig.driver, [&](std::string_view where) {
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).stop_verify.set([&](std::string_view where) {
         if (where == "poll_stop" && armed.exchange(false)) stopping.set_value();
     });
     rig.connect();
@@ -2521,7 +2521,9 @@ TEST_CASE("ZWO telescope clock - a guide pulse popped as the link is lost never 
     alpacacore::test::CaseLog log("ZWO");
     Rig rig;
     // The drain's first now() stamps the task it just took.
-    alpacacore::vendor::zwo::set_pulse_spawn_for_testing(*rig.driver, rig.spawn_hooked({}, [&] { rig.lose_link(); }));
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).pulse_spawn.set(rig.spawn_hooked({}, [&] {
+        rig.lose_link();
+    }));
     rig.connect();
     rig.driver->pulse_guide(0, 100);
     REQUIRE(alpacacore::test::wait_until([&] { return !rig.driver->get_connected(); }));
@@ -2617,7 +2619,7 @@ TEST_CASE("ZWO telescope clock - a stop check whose link is lost reads nothing m
     alpacacore::test::CaseLog log("MotionGuards");
     std::atomic<bool> fired{false};
     Rig rig;
-    alpacacore::vendor::zwo::set_stop_verify_hook_for_testing(*rig.driver, [&](std::string_view where) {
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).stop_verify.set([&](std::string_view where) {
         if (where == "read_status" && !fired.exchange(true)) rig.lose_link();
     });
     rig.connect();
@@ -2660,13 +2662,13 @@ TEST_CASE("ZWO telescope clock - a UTCDate write answered as the link is lost se
 TEST_CASE("ZWO telescope clock - a GOTO setup whose link is lost sends no target",
           "[zwo][telescope][unit][clock][interleaving]") {
     Rig rig;
-    alpacacore::vendor::zwo::set_goto_send_hook_for_testing(*rig.driver, [&](std::string_view label) {
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).goto_send.set([&](std::string_view label) {
         if (label == ":Sr") rig.lose_link();
     });
     rig.connect();
     rig.driver->slew_to_coordinates_async(6.0, 20.0);
     REQUIRE(alpacacore::test::wait_until([&] { return !rig.driver->get_connected(); }));
-    alpacacore::vendor::zwo::set_goto_send_hook_for_testing(*rig.driver, nullptr);
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).goto_send.set(nullptr);
     rig.connect();  // joins the GOTO body
     CHECK(rig.mount.count(":Sr") == 0);
     CHECK(rig.mount.count(":MS") == 0);
@@ -2685,7 +2687,7 @@ TEST_CASE("ZWO telescope clock - AbortSlew during a GOTO's setup call ends the s
     Rig rig;
     const alpacacore::test::ReleaseLatchOnExit release{sending};
     rig.mount.set_time_reply("01/02/20&03:04:05&+00:00");
-    alpacacore::vendor::zwo::set_goto_send_hook_for_testing(*rig.driver, [&](std::string_view label) {
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).goto_send.set([&](std::string_view label) {
         if (label == held) sending.block();
     });
     rig.connect();
@@ -2720,8 +2722,8 @@ TEST_CASE("ZWO telescope clock - a GOTO setup sends nothing once Connected reads
     Rig rig;
     const auto disconnect = [&] { rig.start_disconnect(); };
     // The setup's first now() stamps the host time it sent, or reads the client's time it is about to send.
-    alpacacore::vendor::zwo::set_goto_spawn_for_testing(
-        *rig.driver, next == ":SMGE" ? rig.spawn_hooked(disconnect) : rig.spawn_hooked({}, disconnect));
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver)
+        .goto_spawn.set(next == ":SMGE" ? rig.spawn_hooked(disconnect) : rig.spawn_hooked({}, disconnect));
     rig.hold_disconnects();
     rig.connect();
     if (next == ":SMTI") rig.driver->set_utc_date(std::chrono::system_clock::now());
@@ -2747,8 +2749,8 @@ TEST_CASE("ZWO telescope clock - AbortSlew while a GOTO waits for a client's tar
     Rig rig;
     const alpacacore::test::ReleaseLatchOnExit release{synced};
     rig.mount.set_time_reply("01/02/20&03:04:05&+00:00");
-    alpacacore::vendor::zwo::set_goto_spawn_for_testing(*rig.driver, rig.spawn_hooked({}));
-    alpacacore::vendor::zwo::set_initiator_hook_for_testing(*rig.driver, [&](std::string_view name) {
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).goto_spawn.set(rig.spawn_hooked({}));
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).initiator.set([&](std::string_view name) {
         if (name == "AbortSlew") fenced.store(true);  // it has taken the GOTO's claim
     });
     rig.connect();

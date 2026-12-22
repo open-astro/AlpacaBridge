@@ -395,18 +395,23 @@ TEST_CASE("ZWO telescope - each test seam reaches its body or its hook", "[zwo][
         };
     };
     Rig rig(Options{30.0, -100.0, true});
-    zwo::set_goto_spawn_for_testing(*rig.driver, spawn("goto spawn"));
-    zwo::set_teardown_spawn_for_testing(*rig.driver, spawn("teardown spawn"));
-    zwo::set_pulse_spawn_for_testing(*rig.driver, spawn("pulse spawn"));
-    zwo::set_clock_resync_spawn_for_testing(*rig.driver, spawn("resync spawn"));
-    zwo::set_goto_send_hook_for_testing(*rig.driver,
-                                        [&](std::string_view label) { note("send " + std::string(label)); });
-    zwo::set_initiator_hook_for_testing(*rig.driver, [&](std::string_view what) { note("init " + std::string(what)); });
-    zwo::set_clock_resync_hook_for_testing(*rig.driver,
-                                           [&](std::string_view stage) { note("resync " + std::string(stage)); });
-    zwo::set_time_sampled_hook_for_testing(*rig.driver, [&] { note("time sampled"); });
-    zwo::set_stop_verify_hook_for_testing(*rig.driver,
-                                          [&](std::string_view what) { note("stop " + std::string(what)); });
+    zwo::seams_for_testing(*rig.driver).goto_spawn.set(spawn("goto spawn"));
+    zwo::seams_for_testing(*rig.driver).teardown_spawn.set(spawn("teardown spawn"));
+    zwo::seams_for_testing(*rig.driver).pulse_spawn.set(spawn("pulse spawn"));
+    zwo::seams_for_testing(*rig.driver).clock_resync_spawn.set(spawn("resync spawn"));
+    zwo::seams_for_testing(*rig.driver).goto_send.set([&](std::string_view label) {
+        note("send " + std::string(label));
+    });
+    zwo::seams_for_testing(*rig.driver).initiator.set([&](std::string_view what) {
+        note("init " + std::string(what));
+    });
+    zwo::seams_for_testing(*rig.driver).clock_resync.set([&](std::string_view stage) {
+        note("resync " + std::string(stage));
+    });
+    zwo::seams_for_testing(*rig.driver).time_sampled.set([&] { note("time sampled"); });
+    zwo::seams_for_testing(*rig.driver).stop_verify.set([&](std::string_view what) {
+        note("stop " + std::string(what));
+    });
     rig.connect();
 
     rig.driver->on_host_clock_changed(
@@ -582,7 +587,7 @@ TEST_CASE("ZWO telescope - a site read from the mount at one connect is sent bac
 
 TEST_CASE("ZWO telescope - a MoveAxis whose cap cannot start stops the mount", "[zwo][telescope][unit][mutation]") {
     Rig rig;
-    zwo::set_move_axis_cap_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
+    zwo::seams_for_testing(*rig.driver).move_axis_cap_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again), "no thread");
     });
     rig.connect();
@@ -782,7 +787,7 @@ TEST_CASE("ZWO telescope - a guide pulse whose drain cannot start is refused, an
           "[zwo][telescope][unit][mutation]") {
     std::atomic<bool> refuse{true};
     Rig rig;
-    zwo::set_pulse_spawn_for_testing(*rig.driver, [&](std::function<void()> body) {
+    zwo::seams_for_testing(*rig.driver).pulse_spawn.set([&](std::function<void()> body) {
         if (refuse.exchange(false)) throw AlpacaException("no thread for the drain", AlpacaError::DriverException);
         return std::thread(std::move(body));
     });
@@ -907,7 +912,7 @@ TEST_CASE("ZWO telescope - a GOTO whose body cannot start gives back the slew wi
           "[zwo][telescope][unit][mutation]") {
     std::atomic<bool> refuse{false};
     Rig rig;
-    zwo::set_goto_spawn_for_testing(*rig.driver, [&](std::function<void()> body) {
+    zwo::seams_for_testing(*rig.driver).goto_spawn.set([&](std::function<void()> body) {
         if (refuse.load()) throw AlpacaException("no thread for the GOTO", AlpacaError::DriverException);
         return std::thread(std::move(body));
     });
@@ -930,7 +935,7 @@ TEST_CASE("ZWO telescope - a GOTO that comes to rest far from its target fails",
         INFO(off);
         std::promise<void> accepted;
         Rig rig;
-        zwo::set_goto_spawn_for_testing(*rig.driver, [&](std::function<void()> body) {
+        zwo::seams_for_testing(*rig.driver).goto_spawn.set([&](std::function<void()> body) {
             return std::thread([&, body = std::move(body)] {
                 body();
                 accepted.set_value();
@@ -955,7 +960,7 @@ TEST_CASE("ZWO telescope - a superseded GOTO body leaves the newer GOTO alone", 
     alpacacore::test::Latch held;
     std::atomic<int> sr{0};
     Rig rig;
-    zwo::set_goto_send_hook_for_testing(*rig.driver, [&](std::string_view label) {
+    zwo::seams_for_testing(*rig.driver).goto_send.set([&](std::string_view label) {
         if (label == ":Sr" && sr.fetch_add(1) == 0) held.block();
     });
     rig.mount.set_land_short_by(3600.0);  // 1 degree short: a landing check fails the GOTO
@@ -1082,7 +1087,7 @@ TEST_CASE("ZWO telescope - the home deadline leaves a pending AbortSlew to send 
           "[zwo][telescope][unit][mutation]") {
     alpacacore::test::Latch held;
     Rig rig;
-    zwo::set_initiator_hook_for_testing(*rig.driver, [&](std::string_view label) {
+    zwo::seams_for_testing(*rig.driver).initiator.set([&](std::string_view label) {
         if (label == "AbortSlew") held.block();
     });
     rig.connect();
@@ -1256,7 +1261,7 @@ TEST_CASE("ZWO telescope - AbortSlew waits for an RA guide pulse already on its 
           "[zwo][telescope][unit][mutation]") {
     alpacacore::test::Latch held;
     Rig rig;
-    zwo::set_goto_send_hook_for_testing(*rig.driver, [&](std::string_view label) {
+    zwo::seams_for_testing(*rig.driver).goto_send.set([&](std::string_view label) {
         if (label == ":Mg") held.block();
     });
     rig.connect();
@@ -1319,7 +1324,7 @@ TEST_CASE("ZWO telescope - a cap stop on one axis keeps the other jogging axis's
 TEST_CASE("ZWO telescope - a jog whose rate write fails lets the telemetry poll run again",
           "[zwo][telescope][unit][mutation]") {
     Rig rig;
-    zwo::set_goto_send_hook_for_testing(*rig.driver, [](std::string_view label) {
+    zwo::seams_for_testing(*rig.driver).goto_send.set([](std::string_view label) {
         if (label == ":Rv") throw AlpacaException("the rate write failed", AlpacaError::DriverException);
     });
     rig.connect();
@@ -1335,7 +1340,7 @@ TEST_CASE("ZWO telescope - a guide pulse whose drain is refused after the link d
     Rig rig;
     alpacacore::test::CaseWatchdog watchdog(30s);
     std::future<void> loser;  // finds the dropped link while the drain start is in progress
-    zwo::set_pulse_spawn_for_testing(*rig.driver, [&](std::function<void()>) -> std::thread {
+    zwo::seams_for_testing(*rig.driver).pulse_spawn.set([&](std::function<void()>) -> std::thread {
         REQUIRE(rig.mount.drop_link());
         loser = std::async(std::launch::async, [driver = rig.driver.get()] {
             static_cast<void>(error_code_of([&] { (void)driver->command_string(":GU#", false); }));

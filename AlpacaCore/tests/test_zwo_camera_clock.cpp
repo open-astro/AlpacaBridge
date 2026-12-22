@@ -1064,11 +1064,10 @@ TEST_CASE("ZWO ASI camera - a refused ST4 timer start turns off the line already
           "[zwo][camera][clock][unit]") {
     FakeZWOSDK sdk;
     FakeTaskClock clock;
-    alpacacore::vendor::zwo::ZwoCameraTestHooks hooks;
-    hooks.pulse_spawn = [](std::function<void()>) -> std::thread {
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk, clock);
+    alpacacore::vendor::zwo::seams_for_testing(*camera).pulse_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
-    };
-    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk, clock, std::move(hooks));
+    });
     camera->set_connected(true);
     alpacacore::test::require_alpaca_error([&] { camera->pulse_guide(3, 1000); }, AlpacaError::DriverException);
     CHECK(sdk.call_count("pulse_guide_on") == 1);
