@@ -6781,6 +6781,68 @@ TEST_CASE("QHY Camera Driver - a bare pull answers a Gain, Offset or StartExposu
     driver->set_connected(false);
 }
 
+// Issue #3878: the wrapper refuses every call on a camera its unplug callback saw leave, also the reads around a write,
+// which used to answer "not available". An uncooled camera has no worker that would find the loss later.
+// Falsified by: qhy_camera_driver.cpp set_gain(), set_offset() or set_readout_mode() making the named read outside
+// on_link(), or cache_read() or read_range() keeping a lost link as the property's error.
+TEST_CASE("QHY Camera Driver - a read around a Gain, Offset or ReadoutMode write finds the loss (#3878)",
+          "[qhy][camera][unit][link][issue3878]") {
+    const auto [member, refused] = GENERATE(table<std::string, std::string>({
+        {"Gain", "get_param_range"},
+        {"Gain", "get_param"},
+        {"Offset", "get_param_range"},
+        {"Offset", "get_param"},
+        {"ReadoutMode", "get_param_range"},
+        {"ReadoutMode", "get_chip_info"},
+        {"ReadoutMode", "get_param"},
+    }));
+    INFO(member << ", refused in " << refused);
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+    fake.remove_now(refused);
+    const std::string reason = not_connected_text([&, &member = member] {
+        if (member == "Gain") {
+            driver->set_gain(5);
+        } else if (member == "Offset") {
+            driver->set_offset(5);
+        } else {
+            driver->set_readout_mode(1);
+        }
+    });
+    CHECK_FALSE(reason.empty());
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault() == reason);
+    CHECK(fake.ref_count("fake-qhy-0") == 0);
+    fake.remove_now("");
+    driver->set_connected(true);
+    CHECK_NOTHROW(driver->set_gain(5));
+    driver->set_connected(false);
+}
+
+// Falsified by: qhy_camera_driver.cpp cache_read() or read_range() keeping a lost link as the property's error, so a
+// camera unplugged late in the Connect is published as connected.
+TEST_CASE("QHY Camera Driver - a camera lost during the Connect's property reads fails the Connect (#3878)",
+          "[qhy][camera][unit][link][issue3878]") {
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    const std::string refused = GENERATE(as<std::string>{}, "get_param", "get_param_range");
+    INFO("refused in " << refused);
+    // The camera leaves at the first Gain read. The exposure range, read earlier in the Connect, still answers.
+    fake.before_call = [&](const std::string& fn) {
+        if (fn == "get_param") fake.remove_now(refused);
+    };
+    require_alpaca_error([&] { driver->set_connected(true); }, alpacacore::AlpacaError::NotConnected);
+    fake.before_call = nullptr;
+    CHECK_FALSE(driver->get_connected());
+    CHECK(fake.ref_count("fake-qhy-0") == 0);
+    fake.remove_now("");
+    CHECK_NOTHROW(driver->set_connected(true));
+    driver->set_connected(false);
+}
+
 // Issue #3688 (rig, QHY5III585M, 2026-12-20): a camera pulled and plugged back in while idle is listed again, and
 // every call on the old handle answers the generic error, so a listed camera's failure used to keep Connected true
 // for ever. The wrapper's sysfs check finds the USB device renumbered.

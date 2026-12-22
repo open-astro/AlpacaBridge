@@ -12,9 +12,11 @@
 
 #pragma once
 
+#include <alpacacore/alpaca_defs.h>
 #include <alpacacore/util/error_handling.h>
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -26,6 +28,10 @@
 #include <vector>
 
 namespace alpacacore::vendor::qhy {
+
+namespace detail {
+struct LibusbCalls;
+}
 
 using CoolerOffAction = std::function<void()>;
 
@@ -361,6 +367,15 @@ protected:
  * than in the constructor — see Impl's constructor comment in the .cpp for
  * why (constructing this must never crash a USB-less host).
  */
+/// How long the unplug gate waits (#3878).
+struct QHYUnplugLimits {
+    /// An unplug, for our SDK calls in progress: longer than the longest, a guide pulse. After it the SDK goes on as it
+    /// did without the gate, so a call that never returns cannot stop its hotplug thread for good.
+    std::chrono::milliseconds calls = std::chrono::milliseconds(kDefaultMaxPulseGuideMs) + std::chrono::seconds(10);
+    /// A close or a scan, for the SDK's own teardown of a camera that left, which takes milliseconds.
+    std::chrono::milliseconds teardown = std::chrono::seconds(1);
+};
+
 class QHYSDKWrapper final : public QHYSDK {
 public:
     static QHYSDKWrapper& instance();
@@ -371,6 +386,9 @@ public:
     bool camera_left_usb(const std::string& camera_id) override;
     /// Test-only: read the USB snapshots under @p root instead of /sys, for opens from now on (#3878).
     void set_sysfs_root_for_testing(const std::filesystem::path& root);
+    /// Test-only: the libusb calls the unplug gate uses, for opens from now on, and its limits (#3878). Empty calls
+    /// look the library up again.
+    void set_libusb_for_testing(const detail::LibusbCalls& calls, const QHYUnplugLimits& limits = {});
     bool get_camera_model(const std::string& camera_id, std::string& model) override;
 
     void open_camera(const std::string& camera_id) override;
