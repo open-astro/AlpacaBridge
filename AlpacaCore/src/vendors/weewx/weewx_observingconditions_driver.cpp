@@ -285,8 +285,7 @@ double read_sensor(std::string_view current, std::string_view key, std::span<con
     if (!value || !std::isfinite(*value)) {
         return std::numeric_limits<double>::quiet_NaN();
     }
-    // The value came from this member's object, so the object is there.
-    const std::string label = normalize_unit(unit_label(*member_object(current, key)));
+    const std::string label = normalize_unit(unit_label(member_object(current, key).value_or(std::string_view{})));
     const auto unit = std::find_if(units.begin(), units.end(), [&label](const Unit& u) { return u.label == label; });
     if (unit == units.end()) {
         refused[property] = refusal_text(key, label);
