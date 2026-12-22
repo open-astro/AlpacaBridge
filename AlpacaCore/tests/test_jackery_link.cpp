@@ -440,6 +440,30 @@ TEST_CASE("Jackery link - other units' and malformed adverts are skipped", "[jac
     link->detach();
 }
 
+// Adverts that keep arriving do not extend the scan: a spent window or open budget ends it at the next advert that is
+// not this unit's, although this unit's own advert waits behind it.
+TEST_CASE("Jackery link - adverts of other units do not keep a scan running past its window or the open budget",
+          "[jackery][link][unit]") {
+    Rig rig;
+    for (const char* address : {"AA:BB:CC:DD:EE:F1", "AA:BB:CC:DD:EE:F2", "AA:BB:CC:DD:EE:F3"}) {
+        rig.unit->add_advert(FakeJackeryUnit::advert_for("TESTJACKERY0002", address, 8, FakeJackeryUnit::kGuid, 50, 1));
+    }
+    std::string message;
+    SECTION("scan window") {
+        rig.timing.scan_window = 0ms;
+        CHECK(rig.code_of([&] { rig.acquire(); }, &message) == AlpacaError::NotConnected);
+        CHECK(message.starts_with("No Jackery with serial ...0001 answered a 0 s Bluetooth scan"));
+    }
+    SECTION("open budget") {
+        rig.timing.open_budget = 0ms;
+        CHECK(rig.code_of([&] { rig.acquire(); }, &message) == AlpacaError::NotConnected);
+        CHECK(message.starts_with("No Jackery with serial ...0001 answered a 30 s Bluetooth scan"));
+    }
+    CHECK(rig.unit->count("next_advert") == 1);
+    CHECK(rig.unit->count("stop_scan") == 1);
+    CHECK(rig.unit->count("connect") == 0);
+}
+
 TEST_CASE("Jackery link - a unit heard without service data is refused with the wireless-icon text",
           "[jackery][link][unit]") {
     // Rig 2026-12-10: with its wireless asleep the unit sent its serial but no 0xBDEE service data, so no key.

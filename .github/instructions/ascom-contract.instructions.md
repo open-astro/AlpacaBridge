@@ -164,6 +164,15 @@ All map to HTTP 200 with a non-zero `ErrorNumber` — clients read the body, not
 
 A camera's "no image yet" answer (`ImageArray` before any exposure, or while one is still running) is an `InvalidOperation` the contract requires, not a fault: throw it with `AlpacaException::asked_too_early(message)`, so the router logs it at DEBUG instead of ERROR (issue #1167). Never use it for an `InvalidOperation` that reports a failed, stopped or racing exposure. The tier-2 contract sweep checks the first case on every camera fake.
 
+### A cached thermal reading has an age limit (all camera vendors)
+
+A camera that stops its thermal reads while an exposure runs (ToupTek, Altair and QHY: the SDK call can cost the frame)
+serves the last good reading for `util::kThermalReadingLimit` (10 s, `util/thermal_reading.h`), counted on the driver's
+task clock from that reading. After that `CCDTemperature` and `CoolerPower` raise `InvalidOperation` through
+`require_current_thermal_reading()`, so a failed cooler does not read as cold, and DeviceState omits the item (issue
+#3924). It is an `asked_too_early()` answer, because a client polls the temperature through a long exposure. Never add an
+SDK call during the exposure to renew the reading. The first reading after the exposure serves again.
+
 ### Telescope refraction, site elevation and DestinationSideOfPier (all telescope drivers)
 
 - `DoesRefraction` throws `PropertyNotImplemented` on read and write in a driver that neither knows nor computes refraction (ITelescopeV4). Never store the flag and read it back: it would claim a correction the driver does not apply. OnStep reads it from the firmware.
@@ -525,8 +534,8 @@ neither camera. The rules:
   and keeps throwing until the next move or a reconnect, never `-1` (the async rule); `DeviceState`
   omits `Position`; `Connected` and the link fault are untouched, as every read was answered.
   Size the deadline from the slowest rig move: 30 s for the WandererAstro SFW (19.1 s homing
-  move) and the iOptron iEFW (3.5 s). A wheel the driver keeps no target for (ZWO EFW, Player
-  One, ToupTek AFW) is passed through as above. Known exception: the QHY integrated CFW ends a
+  move), the iOptron iEFW (3.5 s) and the ZWO EFW (4.5 s, #3920). A wheel the driver keeps no
+  target for (Player One, ToupTek AFW) is passed through as above. Known exception: the QHY integrated CFW ends a
   move that rests 2 s on another slot by reporting that slot, with a WARN (issue #777).
 - **Names must be non-empty** — default `"Filter 1..N"`; names and focus offsets are
   settable while disconnected.

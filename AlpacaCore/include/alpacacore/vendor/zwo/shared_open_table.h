@@ -15,6 +15,7 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_epoch.h>
 
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -32,7 +33,7 @@ namespace alpacacore::vendor::zwo {
  * @brief Open bookkeeping for a ZWO SDK whose ids several drivers may hold (issue #1500).
  *
  * SDK-free: the wrapper passes the real open, close and serial read as Ops, a test fake passes
- * raw units. One mutex serialises every SDK entry point: per-device calls run in call(),
+ * raw units. One mutex serialises every SDK entry point but the two exceptions below: per-device calls run in call(),
  * enumeration and info in unchecked().
  *
  * Each real open gets a link from a counter (never handed out twice) and records the serial
@@ -58,6 +59,12 @@ namespace alpacacore::vendor::zwo {
  * last in-flight call returns, so a close never lands under a running transfer; a reopen of that
  * id meanwhile is refused (InvalidOperation) until the close happened.
  *
+ * call_exclusive() is for a per-device call that blocks for seconds (ASIStopExposure, #3910). It runs with the mutex
+ * released, so calls on other ids go on, and it is alone on its own id: every other per-device call on that id waits
+ * for it to return. What touches the whole library (an open, a close, the enumeration) waits until no exclusive call
+ * runs. The enumeration check after a failure does not wait: it is skipped, which is no evidence of a pull, and the
+ * next failure asks again. An entry a loss retires meanwhile is closed when the last exclusive call returns.
+ *
  * Residual: a held unit with no serial cannot be proven after a replug. open() shares it;
  * open_candidate() skips it.
  */
@@ -79,13 +86,13 @@ public:
 
     /// Opens @p id, or shares a held open of the same unit; returns the link and the serial read.
     Opened open(int id) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        const auto lock = lock_unchecked();
         return open_locked(id);
     }
 
     /// As open(), but never shares a held open whose unit reported no serial (nullopt then).
     std::optional<Opened> open_candidate(int id) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        const auto lock = lock_unchecked();
         const auto it = entries_.find(id);
         if (it != entries_.end() && it->second.serial_at_open.empty()) {
             return std::nullopt;
@@ -96,7 +103,7 @@ public:
     /// Drops one holder of @p link; the last one really closes (its error propagates). A retired or
     /// unknown link is a no-op.
     void close(int id, std::uint64_t link) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        const auto lock = lock_unchecked();
         const auto it = entries_.find(id);
         if (it == entries_.end() || link == 0 || it->second.link != link) {
             return;
@@ -115,8 +122,8 @@ public:
     /// A per-device SDK call, checked against the caller's link for @p id in the same hold.
     template <class Fn>
     decltype(auto) call(int id, Fn&& fn) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        checked_entry(id);
+        std::unique_lock<std::mutex> lock(mutex_);
+        wait_turn(lock, id);
         return run_locked(id, std::forward<Fn>(fn));
     }
 
@@ -124,8 +131,8 @@ public:
     /// result and the SDK no longer enumerates @p id, the entry is retired and the call throws NotConnected.
     template <class Fn, class Failed>
     auto call(int id, Fn&& fn, Failed&& failed) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        checked_entry(id);
+        std::unique_lock<std::mutex> lock(mutex_);
+        wait_turn(lock, id);
         auto result = run_locked(id, std::forward<Fn>(fn));
         if (std::forward<Failed>(failed)(result) && unlisted_locked(id)) {
             retire(id);
@@ -140,8 +147,8 @@ public:
     decltype(auto) call_unserialised(int id, Fn&& fn) {
         std::uint64_t link = 0;
         {
-            std::lock_guard<std::mutex> lock(mutex_);
-            const auto it = checked_entry(id);
+            std::unique_lock<std::mutex> lock(mutex_);
+            const auto it = wait_turn(lock, id);
             link = it->second.link;
             ++it->second.inflight;
         }
@@ -166,8 +173,37 @@ public:
         }
     }
 
+    /// As call(), but @p fn runs with the mutex released: calls on other ids go on, calls on this id wait for it.
+    template <class Fn>
+    void call_exclusive(int id, Fn&& fn) {
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            wait_turn(lock, id)->second.exclusive = true;
+            ++exclusives_;
+        }
+        std::exception_ptr failure;
+        try {
+            std::forward<Fn>(fn)();
+        } catch (...) {
+            failure = std::current_exception();
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        // The entry is still there: a close and an open wait for this call, and a retire only marks it.
+        entries_.at(id).exclusive = false;
+        --exclusives_;
+        const ExclusiveEnd end(*this);
+        run_locked(id, [&] {
+            if (failure) {
+                std::rethrow_exception(failure);
+            }
+        });
+    }
+
     /// Enumeration and info lookups: serialised, no link needed. Never a per-device call: that goes through call().
-    [[nodiscard]] std::unique_lock<std::mutex> lock_unchecked() { return std::unique_lock<std::mutex>(mutex_); }
+    /// Waits for every call_exclusive() to return.
+    [[nodiscard]] std::unique_lock<std::mutex> lock_unchecked() {
+        return once_idle(std::unique_lock<std::mutex>(mutex_));
+    }
 
     template <class Fn>
     decltype(auto) unchecked(Fn&& fn) {
@@ -194,7 +230,8 @@ private:
         std::uint64_t link{};  // 0 once retired with a call in flight: no caller's link matches
         std::string serial_at_open;
         std::size_t inflight{};  // call_unserialised() calls running
-        bool retired{};          // closed by the last in-flight call
+        bool exclusive{};        // a call_exclusive() runs on this id
+        bool retired{};          // closed by the last in-flight or exclusive call
     };
     struct Expected {
         const SharedOpenTable* table;
@@ -220,10 +257,10 @@ private:
         ~InFlightGuard() {
             std::lock_guard<std::mutex> lock(table_.mutex_);
             const auto it = table_.entries_.find(id_);
-            if (it != table_.entries_.end() && --it->second.inflight == 0 && it->second.retired) {
-                table_.entries_.erase(it);
-                table_.close_best_effort(id_);
+            if (it != table_.entries_.end()) {
+                --it->second.inflight;
             }
+            table_.close_retired_locked();
         }
         InFlightGuard(const InFlightGuard&) = delete;
         InFlightGuard& operator=(const InFlightGuard&) = delete;
@@ -232,6 +269,33 @@ private:
         SharedOpenTable& table_;
         int id_;
     };
+
+    // Ends a call_exclusive(): closes what a loss retired meanwhile and wakes the waiting calls. Built with mutex_
+    // held.
+    class ExclusiveEnd {
+    public:
+        explicit ExclusiveEnd(SharedOpenTable& table) : table_(table) {}
+        ~ExclusiveEnd() {
+            table_.close_retired_locked();
+            table_.turn_cv_.notify_all();
+        }
+        ExclusiveEnd(const ExclusiveEnd&) = delete;
+        ExclusiveEnd& operator=(const ExclusiveEnd&) = delete;
+
+    private:
+        SharedOpenTable& table_;
+    };
+
+    // Caller holds mutex_ through @p lock. Waits while a call_exclusive() runs on @p id, then returns the entry the
+    // caller's link names, or refuses as checked_entry() does (the link can be retired during the wait).
+    std::map<int, Entry>::iterator wait_turn(std::unique_lock<std::mutex>& lock, int id) {
+        auto it = checked_entry(id);
+        while (it->second.exclusive) {
+            turn_cv_.wait(lock);
+            it = checked_entry(id);
+        }
+        return it;
+    }
 
     // Caller holds mutex_. The entry the caller's link names, or the refusal: no link is a DriverException, a
     // retired or replaced one is NotConnected, both before the SDK is touched.
@@ -246,6 +310,12 @@ private:
             throw AlpacaException("stale link for id " + std::to_string(id), AlpacaError::NotConnected);
         }
         return it;
+    }
+
+    // Returns the held lock once no call_exclusive() runs.
+    std::unique_lock<std::mutex> once_idle(std::unique_lock<std::mutex> lock) {
+        turn_cv_.wait(lock, [this] { return exclusives_ == 0; });
+        return lock;
     }
 
     // Caller holds mutex_. Runs a checked call's body; a loss code retires the entry, and a DriverException from the
@@ -271,9 +341,10 @@ private:
     }
 
     // Caller holds mutex_, so the enumeration is serialised with every other SDK call. A check that cannot run is
-    // no evidence of a pull: the id counts as listed.
+    // no evidence of a pull: the id counts as listed. No bus rescan while a call_exclusive() runs with the mutex
+    // released.
     bool unlisted_locked(int id) const {
-        if (!ops_.listed) {
+        if (!ops_.listed || exclusives_ > 0) {
             return false;
         }
         try {
@@ -349,16 +420,33 @@ private:
     }
 
     // Caller holds mutex_, so nothing can have reopened the id: EAFClose(id) closes the dead handle.
-    // An in-flight call_unserialised() defers the close to the last of them (a transfer is never closed under).
+    // An in-flight call_unserialised() defers the close to the last of them (a transfer is never closed under), and so
+    // does any running call_exclusive().
     void retire(int id) {
         const auto it = entries_.find(id);
-        if (it != entries_.end() && it->second.inflight > 0) {
+        if (it != entries_.end() && (it->second.inflight > 0 || exclusives_ > 0)) {
             it->second.link = 0;
             it->second.retired = true;
             return;
         }
         entries_.erase(id);
         close_best_effort(id);
+    }
+
+    // Caller holds mutex_. Closes the retired entries no running call holds back any more.
+    void close_retired_locked() {
+        if (exclusives_ > 0) {
+            return;
+        }
+        for (auto it = entries_.begin(); it != entries_.end();) {
+            if (!it->second.retired || it->second.inflight > 0) {
+                ++it;
+                continue;
+            }
+            const int id = it->first;
+            it = entries_.erase(it);
+            close_best_effort(id);
+        }
     }
 
     [[noreturn]] static void throw_still_closing(int id) {
@@ -376,6 +464,8 @@ private:
 
     Ops ops_;
     mutable std::mutex mutex_;
+    std::condition_variable turn_cv_;  // a call_exclusive() returned
+    std::size_t exclusives_{};         // call_exclusive() calls running, on any id
     std::map<int, Entry> entries_;
     std::uint64_t next_link_{1};
 };

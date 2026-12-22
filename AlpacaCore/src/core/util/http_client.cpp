@@ -214,6 +214,10 @@ private:
         curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "http,https");
         curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
         curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, static_cast<long>(timeout.count()));
+        // The name lookup counts too (#3918): curl runs getaddrinfo() on a thread of its own, and without this it joins
+        // that thread before an expired or aborted call returns, however long the resolver stays silent. The thread
+        // then ends by itself with the resolver's own timeout; it touches nothing of this call.
+        curl_easy_setopt(curl, CURLOPT_QUICK_EXIT, 1L);
         // Refuses a declared Content-Length over the cap before the body arrives. A HEAD reads no body, and its
         // Content-Length is the size a GET would get: it is not held to the cap.
         if (method != Method::Head) {

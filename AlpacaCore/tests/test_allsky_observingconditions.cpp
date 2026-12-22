@@ -888,6 +888,66 @@ TEST_CASE("Allsky ObservingConditions Driver - unsupported sensors, AveragePerio
     CHECK(rig.code([&] { d.refresh(); }) == AlpacaError::NotConnected);
 }
 
+// Falsified by: alpacadriver.h command_string() returning an empty string instead of throwing.
+TEST_CASE("Allsky ObservingConditions Driver - Commands and Actions are refused and ask the camera nothing",
+          "[allsky][observingconditions][unit]") {
+    const bool connected = GENERATE(false, true);
+    CAPTURE(connected);
+    Rig rig;
+    auto& d = *rig.driver;
+    if (connected) rig.connect();
+    const auto asked = rig.fake.requests().size();
+    CHECK(d.get_supported_actions().empty());
+    CHECK_FALSE(d.can_action("anything"));
+    require_alpaca_error([&] { (void)d.action("anything", ""); }, AlpacaError::ActionNotImplemented);
+    for (const bool raw : {false, true}) {
+        require_alpaca_error([&] { (void)d.command_blind("x", raw); }, AlpacaError::MethodNotImplemented);
+        require_alpaca_error([&] { (void)d.command_bool("x", raw); }, AlpacaError::MethodNotImplemented);
+        require_alpaca_error([&] { (void)d.command_string("x", raw); }, AlpacaError::MethodNotImplemented);
+    }
+    CHECK(rig.fake.requests().size() == asked);
+}
+
+// Falsified by: allsky_observingconditions_driver.cpp get_wind_gust() returning 0.0 (a sensor the camera does not have
+// reads as a value).
+TEST_CASE("Allsky ObservingConditions Driver - every sensor but CloudCover is NotConnected, then not implemented",
+          "[allsky][observingconditions][unit]") {
+    using Driver = alpacacore::ObservingConditionsDriver;
+    struct Sensor {
+        const char* name;
+        double (Driver::*read)() const;
+    };
+    const Sensor sensors[] = {
+        {"DewPoint", &Driver::get_dew_point},
+        {"Humidity", &Driver::get_humidity},
+        {"Pressure", &Driver::get_pressure},
+        {"RainRate", &Driver::get_rain_rate},
+        {"SkyBrightness", &Driver::get_sky_brightness},
+        {"SkyQuality", &Driver::get_sky_quality},
+        {"SkyTemperature", &Driver::get_sky_temperature},
+        {"StarFWHM", &Driver::get_star_fwhm},
+        {"Temperature", &Driver::get_temperature},
+        {"WindDirection", &Driver::get_wind_direction},
+        {"WindGust", &Driver::get_wind_gust},
+        {"WindSpeed", &Driver::get_wind_speed},
+    };
+    Rig rig;
+    const Driver& d = *rig.driver;
+    const auto refuse_all = [&](int code) {
+        for (const auto& sensor : sensors) {
+            CAPTURE(sensor.name);
+            CHECK(rig.code([&] { (void)(d.*sensor.read)(); }) == code);
+            CHECK(rig.code([&] { (void)d.get_time_since_last_update(sensor.name); }) == code);
+            CHECK(rig.code([&] { (void)d.get_sensor_description(sensor.name); }) == code);
+        }
+    };
+    refuse_all(AlpacaError::NotConnected);
+    rig.connect();
+    refuse_all(AlpacaError::PropertyNotImplemented);
+    CHECK_NOTHROW(d.get_sensor_description("CloudCover"));
+    CHECK_NOTHROW(d.get_time_since_last_update("CloudCover"));
+}
+
 // Decision 0009 rule 1: only a scheduled poll counts towards the latch, and a Refresh does not move the next one. A
 // failed Refresh shows in the age, which goes on growing.
 TEST_CASE("Allsky ObservingConditions Driver - a failed Refresh counts no failed poll and delays none",

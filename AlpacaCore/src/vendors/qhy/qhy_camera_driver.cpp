@@ -22,6 +22,7 @@
 #include <alpacacore/util/link_epoch.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/thermal_reading.h>
 #include <alpacacore/vendor/qhy/detail/qhy_enumeration.h>
 #include <alpacacore/vendor/qhy/qhy_camera_driver.h>
 #include <alpacacore/vendor/qhy/qhy_sdk_wrapper.h>
@@ -218,8 +219,7 @@ public:
           start_y_(0),
           bits_(16),
           target_temp_(0.0),
-          cooler_on_(true),
-          pulse_guiding_end_{} {
+          cooler_on_(true) {
         // Deliberately NO SDK touch here (the old construction-time
         // try_preload_camera_info is gone): libqhyccd's first entry point
         // spawns its PnP listener thread, which segfaults the whole process
@@ -526,11 +526,13 @@ private:
             // never substitutes a value: the property keeps reporting one.
             bool temp_valid = false;
             double temperature = 0.0;
+            util::TaskClock::clock::time_point temp_time{};
             if (info_valid && info.has_cooler) {
                 try {
                     if (sdk_.is_control_available(id, control::CURTEMP)) {
                         temperature = sdk_.get_param(id, control::CURTEMP);
-                        temp_valid = true;
+                        temp_valid = temperature != kParamReadError;
+                        temp_time = clock_.now();
                     }
                 } catch (const std::exception& e) {
                     ALPACA_LOG_DEBUG("QHY", "Connect-time CURTEMP seed failed: " + std::string(e.what()));
@@ -562,6 +564,7 @@ private:
             session_.open();
             telemetry_ccd_temp_c_ = temperature;
             telemetry_temp_valid_ = temp_valid;
+            telemetry_temp_time_ = temp_time;
             telemetry_temp_unsupported_ = false;
             open_id_ = id;
             link_.publish_open();
@@ -724,8 +727,10 @@ public:
                                   AlpacaError::PropertyNotImplemented);
         }
         // The value comes from the telemetry thread's last good CURTEMP read.
-        // Never substitute the setpoint or a fixed number for a missing reading.
+        // Never substitute the setpoint or a fixed number for a missing reading. The poll pauses during an exposure
+        // and a mode change, so an old reading is refused, not served as current (issue #3924).
         if (telemetry_temp_valid_) {
+            util::require_current_thermal_reading(clock_.now() - telemetry_temp_time_, "CCDTemperature");
             ALPACA_LOG_TRACE("QHY", "get_ccd_temperature exit (telemetry)");
             return telemetry_ccd_temp_c_;
         }
@@ -952,16 +957,10 @@ public:
     // (#3831).
     bool get_is_pulse_guiding() const override {
         ensure_connected();
-        // Expiry check and clear under ONE mutex_ hold: an unlocked
-        // store(false) after the check could overwrite a concurrent
-        // pulse_guide's fresh flag/end-time write and falsely report
-        // "not guiding" mid-pulse (Player One camera, PR #119 round 4).
+        // Only the end of a guide call ends a pulse: one that waits behind a readout has not run yet (#3910).
         std::lock_guard<std::mutex> lock(mutex_);
-        if (pulse_guiding_.load()) {
-            if (clock_.now() < pulse_guiding_end_) {
-                return true;
-            }
-            pulse_guiding_.store(false);
+        if (pulses_pending_ > 0) {
+            return true;
         }
         if (pulse_failure_) {
             throw AlpacaException(pulse_failure_->second, pulse_failure_->first);
@@ -1309,27 +1308,22 @@ public:
         static_assert(kDefaultMaxPulseGuideMs <= 65535, "the QHY SDK takes a 16-bit pulse length");
         const auto dur_ms = static_cast<uint16_t>(duration);
         std::string cam_id = camera_id_value();
-        const auto link_word = link_.load();
 
-        // End timestamp BEFORE the flag, both under one mutex_ hold: a reader
-        // that observes the flag as true must never see a stale (epoch) end
-        // time, or the self-clearing getter would clear the pulse immediately
-        // (same shape as the Player One camera, PR #119).
         // One initiator at a time, so a refused pulse's hand-back below is
         // exact even when two pulses are refused together. No body takes it.
         std::lock_guard<std::mutex> initiator_lock(pulse_initiator_mutex_);
+        util::LostLinkLatch::Word link_word{};
+        uint64_t session = 0;
         uint64_t pulse = 0;
-        std::chrono::steady_clock::time_point previous_end;
-        bool previous_flag = false;
         std::optional<std::pair<int, std::string>> previous_failure;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             ensure_connected();
-            previous_end = pulse_guiding_end_;
-            previous_flag = pulse_guiding_.load();
+            if (disconnecting_) throw AlpacaException("Camera is disconnecting", AlpacaError::NotConnected);
+            link_word = link_.load();
+            session = pulse_session_;
             previous_failure = std::exchange(pulse_failure_, std::nullopt);
-            pulse_guiding_end_ = clock_.now() + std::chrono::milliseconds(duration);
-            pulse_guiding_.store(true);
+            ++pulses_pending_;
             pulse = ++pulse_count_;
         }
 
@@ -1341,12 +1335,18 @@ public:
         // returns immediately; the flag then clears exactly when the physical
         // pulse completes. The destructor joins the body (issue #1736).
         // The body ignores its context on purpose: a superseded pulse is still a
-        // pulse the client asked for, so it guides once the SDK call lock frees.
+        // pulse the client asked for, so it guides once the SDK call lock frees,
+        // unless its connection has ended by then: a Disconnect does not wait for it (#3910).
         try {
-            pulse_slot_.start([this, cam_id, qhy_dir, dur_ms, pulse, link_word](util::OperationContext&) {
+            pulse_slot_.start([this, cam_id, qhy_dir, dur_ms, session, pulse, link_word](util::OperationContext&) {
                 std::optional<std::pair<int, std::string>> failure;
                 try {
-                    on_link(link_word, cam_id, [&] { sdk_.guide(cam_id, qhy_dir, dur_ms); });
+                    on_link(link_word, cam_id, [&] {
+                        if (!sdk_.guide(cam_id, qhy_dir, dur_ms,
+                                        [&] { return !disconnecting_ && link_.load() == link_word; })) {
+                            ALPACA_LOG_DEBUG("QHY", "PulseGuide not sent: its connection has ended");
+                        }
+                    });
                 } catch (const AlpacaException& e) {
                     failure.emplace(e.error_code(), e.what());
                 } catch (const std::exception& e) {
@@ -1357,21 +1357,15 @@ public:
                 if (failure) {
                     ALPACA_LOG_WARN("QHY", "PulseGuide worker failed: " + failure->second);
                 }
-                end_pulse(pulse, std::move(failure));
+                end_pulse(session, pulse, std::move(failure));
             });
         } catch (...) {
-            // Hand the flag and end time back to the newest older pulse, so a
-            // stale-bound refusal (older pulses still run) does not hold the flag
-            // until this pulse's end. A refusal with nothing older guiding (a
-            // refused thread, a drain) puts the flag back down.
+            // Older pulses still count; the kept failure goes back.
             std::lock_guard<std::mutex> lock(mutex_);
-            if (pulse == pulse_count_) {
-                pulse_guiding_end_ = previous_end;
-                pulse_failure_ = std::move(previous_failure);
+            if (session == pulse_session_) {
+                --pulses_pending_;
                 --pulse_count_;
-                if (!previous_flag) {
-                    pulse_guiding_.store(false);
-                }
+                pulse_failure_ = std::move(previous_failure);
             }
             throw;
         }
@@ -1446,6 +1440,7 @@ public:
         request.exposure_us = std::max(duration * 1'000'000.0, minimum_us);
         on_link(link_.load(), request.id, [&] {
             sdk_.set_param(request.id, control::EXPOSURE, request.exposure_us);
+            sdk_.set_single_frame_timeout(request.id, single_frame_timeout_ms(request));
 
             // Close mechanical shutter for dark/bias frames if the camera supports it
             if (!light && sdk_.is_control_available(request.id, control::MECHANICALSHUTTER)) {
@@ -1511,6 +1506,22 @@ private:
         uint32_t bits{16};
         int readout_mode{0};
     };
+
+    // The SDK's own bound on GetQHYCCDSingleFrame (#3910), so a read no cancel wakes ends some day. qhyccd.h does not
+    // say whether it counts from the exposure's start or from the read, so it covers both: never under the SDK's 60 s
+    // default, and never before the session's watchdog has already failed the exposure. A readout mode other than 0 can
+    // read for minutes and its frame size is not known yet, hence the flat allowance. TODO(#3910): not checked on a
+    // rig.
+    std::uint32_t single_frame_timeout_ms(const ExposureRequest& request) const {
+        constexpr double kSdkDefaultMs = 60'000.0;
+        constexpr double kSlowReadoutMs = 15.0 * 60'000.0;
+        const double watchdog_ms =
+            request.exposure_us / 1000.0 + std::chrono::duration<double, std::milli>(watchdog_margin_).count();
+        const double timeout_ms =
+            std::max(kSdkDefaultMs, watchdog_ms + (request.readout_mode != 0 ? kSlowReadoutMs : 0.0));
+        return static_cast<std::uint32_t>(
+            std::min(timeout_ms, static_cast<double>(std::numeric_limits<std::uint32_t>::max())));
+    }
 
     // One downloaded frame and the ROI it was taken with.
     struct QhyFrame {
@@ -1687,14 +1698,26 @@ private:
         // Caught like every other SDK call in the body (#2292): the wrapper throws NotConnected once the handle is
         // closed; the session keeps its text as the failure.
         std::string frame_error;
+        // Asked right before the read starts (#3910): a stop since the last poll cancelled nothing, so the read would
+        // block with no frame coming.
+        bool stopped = false;
+        const auto still_wanted = [&] {
+            stopped = c.stop_reason() != util::StopReason::None || stop_token_ == c.token();
+            return !stopped;
+        };
         try {
-            ok = sdk_.get_single_frame(request.id, buffer.data(), frame.width, frame.height, frame.bpp, frame.channels);
+            ok = sdk_.get_single_frame(request.id, buffer.data(), frame.width, frame.height, frame.bpp, frame.channels,
+                                       still_wanted);
         } catch (const std::exception& e) {
             frame_error = e.what();
             ALPACA_LOG_WARN("QHY", "get_single_frame failed: " + frame_error);
             if (const std::string lost = settled_loss_evidence(c, link_word, request.id, &e); !lost.empty()) {
                 frame_error = lost;
             }
+        }
+        if (stopped) {
+            cancel_sdk_exposure(request.id, "after a stop before the readout");
+            return;
         }
         ALPACA_LOG_DEBUG("QHY", "exposure body: get_single_frame returned ok=" + std::string(ok ? "true" : "false"));
         if (!ok) {
@@ -1867,14 +1890,15 @@ private:
     mutable std::mutex io_mutex_;
     mutable std::mutex mutex_;
     uint64_t connection_generation_{0};  // state lock; rejects obsolete worker-start tails
-    bool disconnecting_{false};
+    std::atomic<bool> disconnecting_{false};  // written under the state lock; a queued pulse reads it without
 
     QHYControlRange exposure_range_{};  // Refreshed outside acquisitions; validation must not queue behind download.
     bool exposure_range_valid_{false};
     std::atomic<bool> mode_change_active_{false};  // Polling pauses only for the transaction, not a failed range.
     // The session token of the exposure an AbortExposure or a disconnect stopped (CaptureSession::begin_stop()), so
-    // its body publishes nothing after the stop. State lock.
-    std::uint64_t stop_token_{0};
+    // its body publishes nothing after the stop. Written under the state lock; the body also reads it inside the SDK
+    // wrapper, right before the frame read starts, where it may take no driver lock.
+    std::atomic<std::uint64_t> stop_token_{0};
     QhyCameraSeams seams_;  // test seams, bound in the constructor; empty in production
 
     // Temperature regulation (temp_slot_ below). temp_active_ (state lock) is
@@ -1906,16 +1930,17 @@ private:
     double telemetry_ccd_temp_c_{0.0};
     double telemetry_cooler_power_{0.0}; // percentage 0.0–100.0
     bool telemetry_temp_valid_{false};
+    util::TaskClock::clock::time_point telemetry_temp_time_{};  // when the last good reading was taken
     // CURTEMP was probed and the SDK says the camera has no such control.
     bool telemetry_temp_unsupported_{false};
     bool telemetry_power_valid_{false};
 
-    // Pulse guide. The body clears the flag only for its own pulse
-    // (pulse_count_, state lock); the getter self-clears from the end time.
-    // pulse_failure_ (state lock) is the newest pulse's failure, raised by IsPulseGuiding.
-    mutable std::atomic<bool> pulse_guiding_{false};  // the const getter self-clears it
-    std::chrono::steady_clock::time_point pulse_guiding_end_;
+    // Pulse guide (state lock). pulses_pending_ counts the pulses of this session whose guide call has not returned,
+    // queued ones included: IsPulseGuiding is true above 0. pulse_count_ numbers them; pulse_failure_ is the newest
+    // one's failure. pulse_session_ moves on with each connection, so a pulse of an old one changes none of them.
+    int pulses_pending_{0};
     uint64_t pulse_count_{0};
+    uint64_t pulse_session_{0};
     std::optional<std::pair<int, std::string>> pulse_failure_;
     std::mutex pulse_initiator_mutex_;  // pulse_guide() callers; before mutex_
 
@@ -2188,14 +2213,12 @@ private:
 
     // The exposure state itself lives in session_; disconnect_and_join() clears it.
     void reset_exposure_state_locked() {
-        // A disconnect racing an in-flight pulse must not leave
-        // IsPulseGuiding=true for a freshly reconnected client.
-        pulse_guiding_.store(false);
-        pulse_guiding_end_ = {};
+        // A disconnect racing an in-flight pulse must not leave IsPulseGuiding=true for a freshly reconnected client.
+        // The Disconnect does not join the pulse slot: a body of the old session still inside its guide call neither
+        // counts here nor leaves its failure (#3591).
+        ++pulse_session_;
+        pulses_pending_ = 0;
         pulse_failure_.reset();
-        // The Disconnect does not join the pulse slot: a body of the old session still inside its guide call is no
-        // longer the newest pulse, so it can neither clear a new pulse's flag nor leave its failure here (#3591).
-        ++pulse_count_;
     }
 
     // Caller holds cooler_off_lifecycle_mutex_; the body never accesses the driver.
@@ -2333,17 +2356,21 @@ private:
         temp_slot_.cancel();
     }
 
-    // The newest pulse owns the flag and the kept failure: when it finishes it clears the flag and keeps its
-    // result, even while older pulses still queue on the SDK call lock.
-    void end_pulse(uint64_t pulse, std::optional<std::pair<int, std::string>> failure) {
+    // A guide call returned. The newest pulse's result is kept, even while older pulses still queue on the SDK call
+    // lock.
+    void end_pulse(uint64_t session, uint64_t pulse, std::optional<std::pair<int, std::string>> failure) {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (session != pulse_session_) {
+            return;
+        }
+        --pulses_pending_;
         if (pulse == pulse_count_) {
-            pulse_guiding_.store(false);
             pulse_failure_ = std::move(failure);
         }
     }
 
     void stop_all_threads() {
+        disconnecting_ = true;  // a queued pulse is not sent any more
         // Stop the SDK exposure before the join, which can interrupt a body in its GetQHYCCDSingleFrame readout
         // (decision 0020 rule 5), then close the session and join the body with no time bound.
         std::string exposure_id;
@@ -2484,8 +2511,8 @@ private:
                         if (sdk_.is_control_available(id, control::CURTEMP)) {
                             list_checks_left = kUnsupportedListChecks;
                             temp_c = sdk_.get_param(id, control::CURTEMP);
-                            have_temp = true;
-                            if (temp_c == kParamReadError) {  // the SDK's failed-read answer: a pull or a bad read
+                            have_temp = temp_c != kParamReadError;
+                            if (!have_temp) {  // the SDK's failed-read answer: a pull or a bad read
                                 (void)loss_evidence(link_word, id, nullptr);
                             }
                         } else {
@@ -2508,6 +2535,7 @@ private:
                     }
                     if (have_temp) {
                         telemetry_ccd_temp_c_ = temp_c;
+                        telemetry_temp_time_ = clock_.now();
                         telemetry_temp_valid_ = true;
                         telemetry_temp_unsupported_ = false;
                     } else {

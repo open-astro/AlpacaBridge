@@ -69,6 +69,16 @@ void configure_line(struct termios& tty) {
     tty.c_cflag &= ~static_cast<tcflag_t>(HUPCL);  // keep DTR high on close — avoids CH340 MCU reset on reopen
 }
 
+// What a DS18B20 probe reads when none is connected.
+constexpr double kNoProbeC = -127.0;
+
+// A number the box measured, or nothing: the firmware streams a literal "nan" for a DHT22 that is not there, and
+// std::stod parses it as NaN. NaN must not reach the Alpaca layer: nlohmann::json writes it as null, which crashes
+// ConformU's DeviceState parser (seen on hardware, firmware 20250410).
+std::optional<double> finite(double value) { return std::isfinite(value) ? std::optional(value) : std::nullopt; }
+
+std::optional<double> probe(double value) { return value == kNoProbeC ? std::nullopt : finite(value); }
+
 // Parse the 22 fields that follow the identity token into a BoxState. Both
 // callers pass exactly kBoxFrameFieldCount fields.
 // Returns std::nullopt on any malformed numeric field.
@@ -76,15 +86,15 @@ std::optional<BoxState> parse_frame_fields(const std::vector<std::string>& f) {
     BoxState s;
     try {
         s.firmware_version = std::stoi(f[0]);
-        s.probe_temps[0] = std::stod(f[1]);
-        s.probe_temps[1] = std::stod(f[2]);
-        s.probe_temps[2] = std::stod(f[3]);
-        s.humidity = std::stod(f[4]);
-        s.ambient_temp = std::stod(f[5]);
-        s.total_current = std::stod(f[6]);
-        s.v19_current = std::stod(f[7]);
-        s.adj_current = std::stod(f[8]);
-        s.input_voltage = std::stod(f[9]);
+        s.probe_temps[0] = probe(std::stod(f[1]));
+        s.probe_temps[1] = probe(std::stod(f[2]));
+        s.probe_temps[2] = probe(std::stod(f[3]));
+        s.humidity = finite(std::stod(f[4]));
+        s.ambient_temp = finite(std::stod(f[5]));
+        s.total_current = finite(std::stod(f[6]));
+        s.v19_current = finite(std::stod(f[7]));
+        s.adj_current = finite(std::stod(f[8]));
+        s.input_voltage = finite(std::stod(f[9]));
         s.usb31_1 = (std::stoi(f[10]) != 0);
         s.usb31_2 = (std::stoi(f[11]) != 0);
         s.usb31_3 = (std::stoi(f[12]) != 0);
@@ -96,30 +106,13 @@ std::optional<BoxState> parse_frame_fields(const std::vector<std::string>& f) {
         s.dc7_pwm = std::stoi(f[18]);
         s.dc8_9 = (std::stoi(f[19]) != 0);
         s.dc10_11 = (std::stoi(f[20]) != 0);
-        s.dc3_4_voltage = std::stod(f[21]) / 10.0;  // frame carries volts x 10
+        s.dc3_4_voltage = finite(std::stod(f[21]) / 10.0);  // frame carries volts x 10
     } catch (const std::exception&) {
         return std::nullopt;
     }
-    // The firmware streams literal "nan" for an absent/unread DHT22 sensor and
-    // std::stod parses it as NaN. NaN cannot survive into the Alpaca layer:
-    // nlohmann::json serializes NaN as JSON null, which crashes ConformU's
-    // DeviceState parser (verified on real hardware, firmware 20250410). Map
-    // non-finite readings to the DS18B20 "unconnected" convention (-127 degC)
-    // for temperatures and to 0 for humidity/power values.
-    for (auto& t : s.probe_temps) {
-        if (!std::isfinite(t)) t = -127.0;
+    if (s.humidity && s.ambient_temp && *s.humidity > 0.0 && *s.ambient_temp > -100.0) {
+        s.dew_point = finite(magnus_dew_point(*s.ambient_temp, *s.humidity));
     }
-    if (!std::isfinite(s.ambient_temp)) s.ambient_temp = -127.0;
-    if (!std::isfinite(s.humidity)) s.humidity = 0.0;
-    if (!std::isfinite(s.total_current)) s.total_current = 0.0;
-    if (!std::isfinite(s.v19_current)) s.v19_current = 0.0;
-    if (!std::isfinite(s.adj_current)) s.adj_current = 0.0;
-    if (!std::isfinite(s.input_voltage)) s.input_voltage = 0.0;
-    if (!std::isfinite(s.dc3_4_voltage)) s.dc3_4_voltage = 0.0;
-    s.dew_point = (s.humidity > 0.0 && s.ambient_temp > -100.0)
-                      ? magnus_dew_point(s.ambient_temp, s.humidity)
-                      : -127.0;  // sensor absent — same unconnected convention
-    if (!std::isfinite(s.dew_point)) s.dew_point = -127.0;
     s.valid = true;
     return s;
 }
@@ -337,6 +330,7 @@ private:
             .terminator = '\n',
             .land =
                 [this] {
+                    pending_.frame_number = state_.frame_number + 1;
                     state_ = pending_;
                     firmware_date_ = format_firmware_date(pending_.firmware_version);
                     return true;

@@ -65,6 +65,7 @@ public:
           proxy_({"filterwheel", "FilterWheel", 3, [this] { return sample(); }}, config, std::move(http),
                  std::move(self), clock) {
         proxy_.set_command_waiting_hook([this] { seams_.command_waiting(); });
+        proxy_.set_disconnect_hook([this] { seams_.disconnect(); });
     }
 
     ~RemoteAlpacaFilterWheelDriver() override {
@@ -153,7 +154,7 @@ public:
         }
         proxy_.run_command([this, position](util::OperationContext& ctx) {
             seams_.command();
-            proxy_.client().put("position", {{"Position", std::to_string(position)}});
+            proxy_.checked_put("position", {{"Position", std::to_string(position)}});
             write_through(ctx, [](Frame& frame) { frame.position = {-1, 0, {}}; });
         });
     }

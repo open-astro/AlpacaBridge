@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <array>
 #include <string_view>
+#include <system_error>
 #include <utility>
 
 namespace alpacacore::vendor::wandererastro::detail {
@@ -144,10 +145,18 @@ void StreamSession::note_product(char ch) {
 }
 
 void StreamSession::publish() {
-    std::lock_guard<std::mutex> lock(io_mutex_);
-    connected_ = true;
+    std::unique_lock<std::mutex> lock(io_mutex_);
     running_.store(true);
-    reader_thread_ = std::thread([this] { reader_loop(); });
+    try {
+        reader_thread_ = reader_spawn_([this] { reader_loop(); });
+    } catch (const std::system_error& error) {
+        // No reader, no session: undo the handshake, or the port stays claimed and every later Connect is refused.
+        lock.unlock();
+        disconnect();
+        throw AlpacaException(device_.name + " could not start its reader thread: " + error.what(),
+                              AlpacaError::DriverException);
+    }
+    connected_ = true;
 }
 
 void StreamSession::disconnect() {

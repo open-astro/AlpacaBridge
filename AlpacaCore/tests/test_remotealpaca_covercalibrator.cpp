@@ -843,12 +843,12 @@ CoverRaceOutcome write_during_a_connect() {
             if (get && request.url.find("/maxbrightness?") != std::string::npos) {
                 waiting.release();  // the Connect's last read of the limits: the write queues its body
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
-            } else if (!get && request.url.find("/calibratoroff") != std::string::npos) {
+            } else if (!get && request.url.find("/haltcover") != std::string::npos) {
                 b_put = true;
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));  // the Connect stores its limits
-            } else if (get && request.url.find("/coverstate?") != std::string::npos && b_put.load() &&
+            } else if (get && request.url.find("/calibratorstate?") != std::string::npos && b_put.load() &&
                        !frame_seen.exchange(true)) {
-                // The first frame's first call: the write ends before the Connect publishes and reads Connected.
+                // In the first frame: the write ends before the Connect publishes and reads Connected.
                 b_inside = alpacacore::test::wait_until([&] { return b_done.load(); }, kRendezvous);
             }
         }
@@ -864,7 +864,7 @@ CoverRaceOutcome write_during_a_connect() {
     REQUIRE(first_held.wait_entered());
     std::thread b([&] {
         try {
-            c.calibrator_off();
+            c.halt_cover();                // a stop: the one command still sent after a Disconnect
         } catch (const std::exception&) {  // the attempt is judged on what the Connect reads
         }
         b_done = true;
