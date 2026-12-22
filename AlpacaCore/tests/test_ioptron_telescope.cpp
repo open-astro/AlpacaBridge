@@ -2951,7 +2951,7 @@ TEST_CASE("iOptron hold window - the GOTO's window runs 2 s from its :MS1#",
     driver->set_connected(false);
 }
 
-TEST_CASE("iOptron hold window - AbortSlew inside the hold clears Slewing at once",
+TEST_CASE("iOptron hold window - AbortSlew inside the hold closes the window",
           "[ioptron][telescope][unit][fake][hold-window]") {
     FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
     REQUIRE(mount.ok());
@@ -2961,10 +2961,10 @@ TEST_CASE("iOptron hold window - AbortSlew inside the hold clears Slewing at onc
     driver->slew_to_coordinates_async(12.0, 20.0);
     REQUIRE(wait_for_goto_dispatch(mount));
     REQUIRE(driver->get_slewing());
+    const auto stopped = clock.now();
     driver->abort_slew();
-    CHECK_FALSE(driver->get_slewing());
-    advance_polling(clock, std::chrono::milliseconds(500));
-    CHECK_FALSE(driver->get_slewing());
+    CHECK(alpacacore::test::slewing_ends_verified(*driver, clock));
+    CHECK(clock.now() - stopped < std::chrono::seconds(2));  // before the window would have ended
     driver->set_connected(false);
 }
 
@@ -3133,8 +3133,8 @@ TEST_CASE("iOptron hold window - a Park on a reset connection leaves Slewing Not
 }
 
 // Hold lengths: FindHome and Park kSlewStartGrace (2 s, #3386), Unpark 2 s, each from its command. The mount reports
-// tracking and never moves: a FindHome and a Park end at the first poll after that, an Unpark, which has no motion to
-// land, as its window closes.
+// tracking and never moves: a FindHome and a Park fail util::kArrivalStatusGrace (3 s) after the first poll past that
+// (#3907), an Unpark, which has no motion to land, ends as its window closes.
 TEST_CASE("iOptron hold window - FindHome, Park and Unpark hold Slewing for 2 s each",
           "[ioptron][telescope][unit][fake][hold-window]") {
     FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
@@ -3150,7 +3150,10 @@ TEST_CASE("iOptron hold window - FindHome, Park and Unpark hold Slewing for 2 s 
     advance_polling(clock, std::chrono::milliseconds(100));
     CHECK(driver->get_slewing());  // closed, but the frame on hand was sampled inside the window
     advance_polling(clock, std::chrono::milliseconds(250));
-    CHECK_FALSE(driver->get_slewing());
+    advance_polling(clock, std::chrono::milliseconds(2750));
+    CHECK(driver->get_slewing());  // #3907: it stopped, and may still report that it is at home
+    advance_polling(clock, std::chrono::milliseconds(250));
+    require_alpaca_error([&] { (void)driver->get_slewing(); }, alpacacore::AlpacaError::DriverException);
 
     driver->park();
     REQUIRE(mount.count(":MP1#") == 1);
@@ -3159,7 +3162,10 @@ TEST_CASE("iOptron hold window - FindHome, Park and Unpark hold Slewing for 2 s 
     advance_polling(clock, std::chrono::milliseconds(100));
     CHECK(driver->get_slewing());
     advance_polling(clock, std::chrono::milliseconds(250));
-    CHECK_FALSE(driver->get_slewing());
+    advance_polling(clock, std::chrono::milliseconds(2750));
+    CHECK(driver->get_slewing());
+    advance_polling(clock, std::chrono::milliseconds(250));
+    require_alpaca_error([&] { (void)driver->get_slewing(); }, alpacacore::AlpacaError::DriverException);
 
     driver->unpark();
     REQUIRE(mount.count(":MP0#") == 1);
@@ -3265,8 +3271,8 @@ TEST_CASE("iOptron fast cache - an AbortSlew right after Connect reads Slewing f
 
     driver->abort_slew();
     REQUIRE(mount.count(":Q#") == 1);
-    CHECK_FALSE(driver->get_slewing());  // the stop was sent: the frame sampled before it no longer says slewing
-    mount.set_system_status(0);          // stopped
+    mount.set_system_status(0);  // stopped
+    CHECK(alpacacore::test::slewing_ends_verified(*driver, clock));
     advance_polling(clock, std::chrono::seconds(1));
     CHECK_FALSE(driver->get_slewing());
     driver->set_connected(false);
@@ -3598,7 +3604,7 @@ TEST_CASE("iOptron zero search - an AbortSlew before the search moved leaves a f
     driver->find_home();
     driver->abort_slew();  // the client gives up before any status 2
     advance_polling(clock, std::chrono::milliseconds(1100));
-    CHECK_FALSE(driver->get_slewing());
+    CHECK(alpacacore::test::slewing_ends_verified(*driver, clock));
     CHECK_FALSE(driver->get_at_home());  // the 7 is the false zero the search never left
     driver->set_connected(false);
 }
@@ -4299,7 +4305,7 @@ TEST_CASE("iOptron hold window - a Connect over a lost link inside the holds lea
     port.replug(second);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
-    CHECK_FALSE(driver->get_slewing());
+    CHECK(alpacacore::test::slewing_ends_verified(*driver, clock));
     CHECK_FALSE(driver->get_is_pulse_guiding());
     CHECK(driver->get_declination() == Catch::Approx(21.0));
     driver->set_connected(false);
@@ -5377,7 +5383,7 @@ TEST_CASE("iOptron motion bound - a MoveAxis left running past its dead-man is s
     CHECK(info_lines.load() == 1);
     CHECK(warn_lines.load() == 0);
     driver->abort_slew();  // clears the stored failure
-    CHECK_FALSE(driver->get_slewing());
+    CHECK(alpacacore::test::slewing_ends_verified(*driver, clock));
     driver->set_connected(false);
 }
 
@@ -5548,7 +5554,7 @@ TEST_CASE("iOptron motion bound - a jog on the other axis does not renew this ax
     CHECK(mount.count(":Q#") == 0);
     CHECK(mount.count(":ST1#") == 1);  // both idle: the tracking state from before the first move comes back
     driver->abort_slew();              // clears the stored failure
-    CHECK_FALSE(driver->get_slewing());
+    CHECK(alpacacore::test::slewing_ends_verified(*driver, clock));
     driver->set_connected(false);
 }
 
@@ -5593,9 +5599,8 @@ TEST_CASE("iOptron MoveAxis - a cap stop the mount ignores is sent 3 times and S
 
         mount.set_system_status(1);
         driver->abort_slew();
-        poll_ticks(clock, 1);
         CHECK(slewing_failure(*driver).empty());
-        CHECK_FALSE(driver->get_slewing());
+        CHECK(alpacacore::test::slewing_ends_verified(*driver, clock));
         driver->set_connected(false);
     }
 }
@@ -6148,7 +6153,8 @@ TEST_CASE("iOptron Slewing - a meridian flip reads as Slewing only under the dri
         CHECK(driver->get_slewing());
         require_alpaca_error([&] { driver->pulse_guide(0, 500); }, alpacacore::AlpacaError::InvalidOperation);
         driver->abort_slew();
-        CHECK_FALSE(driver->get_slewing());  // before the next poll
+        mount.set_system_status(1);  // stopped
+        CHECK(alpacacore::test::slewing_ends_verified(*driver, clock));
     }
     SECTION("a flip the firmware started, with no client") {
         const auto start = clock.now();
@@ -6814,7 +6820,7 @@ TEST_CASE("iOptron replays the relink stop after the RA deadline verifier loses 
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
     CHECK(first_command(replacement) == ":Q#");
-    CHECK_FALSE(driver->get_slewing());
+    CHECK(alpacacore::test::slewing_ends_verified(*driver, clock));
     driver->set_connected(false);
 }
 
@@ -8438,7 +8444,7 @@ TEST_CASE("iOptron MoveAxis - a jog that falls below the :GAL# altitude limit is
     CHECK(mount.dec_degrees() == Catch::Approx(9.0).margin(1e-6));
     CHECK(contains(slewing_failure(*driver), "MoveAxis stopped at the mount's altitude limit 10"));
     driver->abort_slew();
-    CHECK_FALSE(driver->get_slewing());
+    CHECK(alpacacore::test::slewing_ends_verified(*driver, clock));
     driver->set_connected(false);
 }
 
@@ -9238,7 +9244,7 @@ TEST_CASE("iOptron AbortSlew - a GOTO that starts just before the stop check's r
 }
 
 // A GOTO the mount refuses while an AbortSlew already stops its dispatch is the abort's, not a failed slew: Slewing
-// reads false and raises nothing. The refusal is held until the dispatch was told to stop. Falsified by:
+// ends with the stop check and raises nothing. The refusal is held until the dispatch was told to stop. Falsified by:
 // ioptron_telescope_driver.cpp reap_slew_dispatch delete slew_.cancel_all_and_join() (the dispatch is never told to
 // stop). Dropping the stop_reason() check itself changes nothing a client sees: AbortSlew clears the stored failure
 // after it joined the dispatch.
@@ -9262,7 +9268,7 @@ TEST_CASE("iOptron AbortSlew - a refusal that arrives while the dispatch is bein
     refused.release();
     REQUIRE_NOTHROW(abort.get());
     CHECK(slewing_failure(*driver).empty());
-    CHECK_FALSE(driver->get_slewing());
+    CHECK(alpacacore::test::slewing_ends_verified(*driver, clock));
     driver->set_connected(false);
 }
 

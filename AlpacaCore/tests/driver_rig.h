@@ -396,6 +396,13 @@ inline bool step_until(FakeTaskClock& clock, const std::function<bool()>& done, 
     return done();
 }
 
+/// #3907: after a stop, Slewing reads true until the driver's stop check has verified it, then false. Steps the clock
+/// until then; a stop that never verifies throws from Slewing.
+inline bool slewing_ends_verified(alpacacore::TelescopeDriver& driver, FakeTaskClock& clock) {
+    return driver.get_slewing() &&
+           step_until(clock, [&] { return !driver.get_slewing(); }, {.limit = std::chrono::seconds(10)});
+}
+
 // Waits until `caller`, a thread the test started, is parked on `clock` or `returned()` holds. The clock does not know
 // such a thread before its first wait there, so step_until() could otherwise spend its whole limit before a loaded host
 // runs the thread at all. Not for a call that first blocks off the clock: that costs `bound`. False when the caller

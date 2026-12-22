@@ -1652,6 +1652,10 @@ public:
         if (!last_slew_error_.empty()) {
             throw AlpacaException(last_slew_error_);
         }
+        // #3907: a stop that went out is not a stopped mount until the stop check has verified it.
+        if (stop_unverified_locked()) {
+            return true;
+        }
         if (axis_move_active_primary_ || axis_move_active_secondary_) {
             return true;
         }
@@ -1975,6 +1979,7 @@ public:
             // Issue #2420: a mount with a zero sensor search wakes from a power loss at status 7 wherever it points,
             // so status 7 proves nothing there and the search always runs (about 20 s from a true zero too).
             if (!zero_search && status && status->is_at_home) {
+                invalidate_slew_error_locked();
                 return;
             }
 
@@ -1991,6 +1996,7 @@ public:
             });
             claim_slew_locked();
             driver_motion_ = zero_search ? DriverMotion::HomeSearch : DriverMotion::Home;
+            arrival_deadline_.reset();
             if (zero_search) {
                 home_search_deadline_ = clock_.now() + kZeroSearchTimeout;  // the search's own bound (#2432)
                 home_search_seen_moving_ = false;
@@ -2025,6 +2031,7 @@ public:
 
         // A direct read: the already-parked check must not take a frame the last poll sampled before the mount parked.
         if (read_status_direct_locked().is_parked) {
+            invalidate_slew_error_locked();
             return false;
         }
 
@@ -2039,6 +2046,7 @@ public:
         }
         claim_slew_locked();
         driver_motion_ = DriverMotion::Park;
+        arrival_deadline_.reset();
         // #2824: a park still moving at util::park_time_budget() is stopped by the motion bound watchdog, and the stop
         // is verified (run_stop_verify()).
         slew_bound_deadline_ = clock_.now() + util::park_time_budget();
@@ -3513,17 +3521,22 @@ private:
         // status counts once a status showed the mount moving, or from stopped_counts_from_ on: before that it may be
         // the firmware's old one. This is the only place that decides it.
         const bool moving = reports_motion(status);
-        if (moving) stopped_counts_from_ = {};
+        if (moving) {
+            stopped_counts_from_ = {};
+            arrival_deadline_.reset();
+        }
         const bool stopped = !moving && now >= stopped_counts_from_;
         // A driver-started motion ends on the first stopped status that counts; a :MH# FindHome also on any status 7,
         // since find_home() sends nothing to a mount that reads 7 already. A zero search (issue #2420) ends only on a
         // status 7 after a status 2 showed it moving: the false zero it starts from reads 7 too, so a 7 the mount never
-        // left is not a landing. With no driver_motion_, a stopped status that counts closes the window of a GOTO,
-        // whose landing advance_motion_locked() completes. Runs after the finalizer, which may have re-read the status.
+        // left is not a landing. A Park or a :MH# FindHome that stops with no 6 or 7 waits for that status first, and
+        // then fails (arrival_owed_locked(), #3907). With no driver_motion_, a stopped status that counts closes the
+        // window of a GOTO, whose landing advance_motion_locked() completes. Runs after the finalizer, which may have
+        // re-read the status.
         const bool landed = driver_motion_ == DriverMotion::HomeSearch
                                 ? status.is_at_home && home_search_seen_moving_
                                 : stopped || (driver_motion_ == DriverMotion::Home && status.is_at_home);
-        if (landed) {
+        if (landed && !arrival_owed_locked(status, now)) {
             driver_motion_ = DriverMotion::None;
             clear_slew_hold_locked();
         }
@@ -3531,6 +3544,22 @@ private:
         // slew_in_progress_ stays for the poll's advance_motion_locked(), which still runs the settle trim and clears
         // it.
         if (stopped) goto_seen_stopped_ = true;
+    }
+
+    // A Park or a :MH# FindHome that stopped, asked at each such status (#3907). True while the mount may still report
+    // the arrival (6 parked, 7 home): for util::kArrivalStatusGrace from the first stopped status. Past it the motion
+    // stopped short, and Slewing raises that until the next command. A MoveAxis since then has taken an axis from the
+    // motion, so where that motion ends says nothing.
+    bool arrival_owed_locked(const MountStatus& status, std::chrono::steady_clock::time_point now) const {
+        const bool park = driver_motion_ == DriverMotion::Park;
+        if (!park && driver_motion_ != DriverMotion::Home) return false;
+        if ((park ? status.is_parked : status.is_at_home) || !owns_locked(slew_claim_)) return false;
+        if (!arrival_deadline_) arrival_deadline_ = now + util::kArrivalStatusGrace;
+        if (now < *arrival_deadline_) return true;
+        last_slew_error_ = park ? "Park failed: the mount stopped and does not report that it is parked"
+                                : "FindHome failed: the mount stopped and does not report that it is at home";
+        ALPACA_LOG_INFO("iOptron", last_slew_error_);  // a client-visible failure (decision 0007 rule 9)
+        return false;
     }
 
     // Issue #2420: bound a zero sensor search. Past kZeroSearchTimeout with no status 7 the mount is stopped (:Q#,
@@ -5143,6 +5172,8 @@ private:
     // initiator and by AbortSlew.
     mutable bool equatorial_slew_ = false;
     mutable DriverMotion driver_motion_ = DriverMotion::None;
+    // Under mutex_: until when a Park or :MH# FindHome that stopped may still report its arrival. Empty while it moves.
+    mutable std::optional<std::chrono::steady_clock::time_point> arrival_deadline_;
     // Task-clock instant past which a zero search with no status 7 is stopped (issue #2420). Set by find_home() for a
     // zero search only (#2432) and read only while driver_motion_ is HomeSearch (the status refresh and the zero
     // search watchdog), so the sites that end the motion need not reset it.
