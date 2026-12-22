@@ -1646,13 +1646,14 @@ public:
             return true;
         }
         const MountStatus status = status_of_locked(frame);
-        // A Park or FindHome runs until ingest_status_locked() lands it or its bound stops it with a stored error,
-        // whatever the status reads meanwhile: the firmware's old one (decision 0022 rule 3), or a zero search's
-        // (#2420). A GOTO under a jog (DriverMotion::Goto) follows the mount's status.
+        // A Park or FindHome runs until ingest_status_locked() lands it, whatever the status reads meanwhile: the
+        // firmware's old one (decision 0022 rule 3), or a zero search's (#2420). Its bound, AbortSlew and a new command
+        // end it too, but a MoveAxis takes the bound of a Park or :MH# FindHome away (slew_bound_claim_); a zero search
+        // keeps its own. A GOTO under a jog (DriverMotion::Goto) follows the mount's status.
         if (driver_motion_ != DriverMotion::None && driver_motion_ != DriverMotion::Goto) {
             return true;
         }
-        if (status.is_slewing) {
+        if (reports_motion(status)) {
             // open-astro#843: the firmware reports system status 2 (slewing) while it runs a pulse.
             // ASCOM keeps Slewing false during PulseGuide (IsPulseGuiding carries it). The mask covers
             // the pulse plus kPulseGuideCompletionDelay, and only with no driver-started GOTO still
@@ -2107,7 +2108,7 @@ public:
         tracking_state_before_move_.reset();
         clear_slew_hold_locked();
         // The stop took: a frame sampled before it must not keep saying slewing (a read right after sends nothing).
-        polled_.write([](PolledFrame& frame) { frame.status.is_slewing = false; });
+        write_stopped_locked();
         if (parked) {
             throw AlpacaException("AbortSlew is not allowed while parked", AlpacaError::InvalidWhileParked);
         }
@@ -2716,6 +2717,15 @@ private:
         polled_.write([tracking](PolledFrame& frame) { frame.status.is_tracking = tracking; });
     }
 
+    // A stop took: the frame sampled before it must not keep reporting motion (reports_motion()). A flip's status 4
+    // counts as tracking (#2186), so it becomes 1.
+    void write_stopped_locked() const {
+        polled_.write([](PolledFrame& frame) {
+            frame.status.is_slewing = false;
+            if (frame.status.system_status == 4) frame.status.system_status = 1;
+        });
+    }
+
     // Park and Unpark: the mount is on its way, not parked and not at home, whatever the poll sampled before.
     void write_motion_started_locked() const {
         polled_.write([](PolledFrame& frame) {
@@ -3134,17 +3144,17 @@ private:
 
     void clear_slew_hold_locked() const { slew_hold_.clear(); }
 
-    // Also starts the pre-motion guard for the command, for as long. The two then end apart: a status that shows
-    // motion ends the guard, a landing, a stop or a MoveAxis ends the window.
+    // Arms the Slewing window and, for as long, the pre-motion guard (stopped_counts_from_). The two then end apart: a
+    // status that shows motion ends the guard, a landing, a stop or a MoveAxis ends the window.
     void arm_slew_hold_locked(std::chrono::milliseconds hold) const {
         const auto now = clock_.now();
         slew_hold_.arm(now, hold);
         stopped_counts_from_ = now + hold;
     }
 
-    // Decision 0022 rule 2: arms the slew window for `hold` before `send` puts the command on the wire. A send that
-    // throws takes its window and guard back (the ones before are restored), so a command that failed leaves Slewing as
-    // it was.
+    // Decision 0022 rule 2: arms the slew window and the guard for `hold` before `send` puts the command on the wire. A
+    // send that throws takes its window and guard back (the ones before are restored), so a command that failed leaves
+    // Slewing as it was.
     template <typename Send>
     void send_with_slew_hold_locked(std::chrono::milliseconds hold, Send&& send) const {
         const util::HoldWindow before = slew_hold_;
@@ -3345,7 +3355,7 @@ private:
             wire().stop_slewing();
             failure += "; the mount was sent a stop";
             // The stop took: the frame sampled before it must not keep saying slewing (as after AbortSlew).
-            polled_.write([](PolledFrame& frame) { frame.status.is_slewing = false; });
+            write_stopped_locked();
         } catch (const std::exception& e) {
             ALPACA_LOG_WARN("iOptron", "Stop after a failed synchronous slew failed: " + std::string(e.what()));
             failure += "; the stop could not be sent, so the mount may still be moving";
@@ -3484,7 +3494,8 @@ private:
         // A driver-started motion ends on the first stopped status that counts; a :MH# FindHome also on any status 7,
         // since find_home() sends nothing to a mount that reads 7 already. A zero search (issue #2420) ends only on a
         // status 7 after a status 2 showed it moving: the false zero it starts from reads 7 too, so a 7 the mount never
-        // left is not a landing. Runs after the finalizer, which may have re-read the status.
+        // left is not a landing. With no driver_motion_, a stopped status that counts closes the window of a GOTO,
+        // whose landing advance_motion_locked() completes. Runs after the finalizer, which may have re-read the status.
         const bool landed = driver_motion_ == DriverMotion::HomeSearch
                                 ? status.is_at_home && home_search_seen_moving_
                                 : stopped || (driver_motion_ == DriverMotion::Home && status.is_at_home);
@@ -3668,9 +3679,9 @@ private:
 
     // Waits on the task clock for the deadline of the async GOTO, the Park (#2824, util::park_time_budget()) or the
     // :MH# FindHome (#2823, util::kMaxHomeSearchDuration). A motion of the bounded claim is checked at its deadline: a
-    // status that still reads slewing, or one that cannot be read, stops it with :Q# and a stored error that Slewing
-    // raises; a mount that reads stopped is left for the Slewing read (or the poll's status, for a Park or a FindHome)
-    // to end. Ends when no bounded motion runs, on a disconnect or when the slot stops it.
+    // status that still reads slewing or a meridian flip, or one that cannot be read, stops it with :Q# and a stored
+    // error that Slewing raises; a mount that reads stopped is left for the Slewing read (or the poll's status, for a
+    // Park or a FindHome) to end. Ends when no bounded motion runs, on a disconnect or when the slot stops it.
     void run_motion_bound_watchdog(util::OperationContext& ctx) {
         while (true) {
             std::chrono::steady_clock::duration remaining{};
@@ -3870,7 +3881,7 @@ private:
         const auto read_status = [&]() -> std::optional<util::MotionStatusReading> {
             StateLock lock(lock_gate_);
             if (!owns_locked()) return std::nullopt;
-            const bool moving = wire().get_status().is_slewing;
+            const bool moving = reports_motion(wire().get_status());
             return util::MotionStatusReading{moving, clock_.now()};
         };
         const auto read_position = [&]() -> std::optional<util::PositionReading> {
@@ -4034,7 +4045,7 @@ private:
                 // The other axis's jog is not this axis's motion.
                 return util::MotionStatusReading{false, clock_.now()};
             }
-            const bool moving = read_status_direct_locked().is_slewing;
+            const bool moving = reports_motion(read_status_direct_locked());
             return util::MotionStatusReading{moving, clock_.now()};
         };
         const auto read_position = [this, axis]() -> std::optional<util::PositionReading> {
@@ -5195,7 +5206,9 @@ private:
     mutable util::HoldWindow slew_hold_;
     // Decision 0022 rule 3 (#3328, #3898): the pre-motion guard. A stopped status sampled before this may be the
     // firmware's old one (or a trim pulse still running) and lands nothing. Set with each command that arms slew_hold_,
-    // zero once a status showed motion; MoveAxis leaves it. Read only by ingest_status_locked(); under mutex_.
+    // zero once a status showed motion. MoveAxis leaves it on purpose; AbortSlew, connect and disconnect leave it too,
+    // harmless because every command that starts a motion sets it again. Read only by ingest_status_locked(); under
+    // mutex_.
     mutable std::chrono::steady_clock::time_point stopped_counts_from_{};
     // Serializes clock-sync reapers across the join; see stop_clock_sync().
     std::mutex clock_sync_reap_mutex_;

@@ -649,6 +649,39 @@ TEST_CASE("iOptron telescope - an unanswered GOTO is not confirmed by a status 4
     driver->set_connected(false);
 }
 
+// A meridian flip (4) counts as motion on both sides of the :MS1# (#3898): one that starts with the GOTO confirms it,
+// one that already ran confirms nothing and the GOTO is stopped.
+TEST_CASE(
+    "iOptron telescope - a meridian flip confirms an unclear GOTO reply only when it was not already running (#3898)",
+    "[ioptron][telescope][unit][fake][goto][goto-safety][mutation]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(300));  // a hang fails, not stalls
+    for (const bool flipping_before : {false, true}) {
+        CAPTURE(flipping_before);
+        FakeIoptronMount mount("0025", 0.0);
+        REQUIRE(mount.ok());
+        FakeTaskClock clock;
+        auto driver = connected_driver(mount, clock);
+        if (flipping_before) mount.set_system_status(4);
+        mount.set_goto_reply("7", /*moves=*/false);  // an unknown reply
+        mount.set_status_on_command(":MS1#", 4);
+        std::atomic<bool> confirmed{false};
+        std::atomic<bool> failed{false};
+        alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn, [&](auto, std::string_view text) {
+            if (text.find("reply confirmed") != std::string_view::npos) confirmed = true;
+            if (text.find("does not confirm the slew") != std::string_view::npos) failed = true;
+        });
+
+        driver->slew_to_coordinates_async(5.5, 10.0);
+        CHECK(wait_until([&] { return confirmed.load() || failed.load(); }, 20s));
+        CHECK(confirmed.load() == !flipping_before);
+        CHECK(failed.load() == flipping_before);
+        CHECK(mount.count(":Q#") == (flipping_before ? 1 : 0));
+        mount.set_system_status(1);
+        driver->abort_slew();
+        driver->set_connected(false);
+    }
+}
+
 TEST_CASE("iOptron telescope - a synchronous GOTO at latitude 0 takes the route over the north pole into its deadline",
           "[ioptron][telescope][unit][fake][goto][mutation]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(300));  // a hang fails, not stalls
