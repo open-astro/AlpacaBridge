@@ -70,7 +70,7 @@ struct ClockMount : alpacacore::test::FakeCelestronHandset {
     std::atomic<int>& time_writes = received('H');
     std::atomic<int>& time_reads = received('h');
     std::atomic<int>& site_writes = received('W');
-    std::atomic<int>& alignment_queries = j_reads;
+    std::atomic<int>& alignment_queries = received('J');
 };
 
 using alpacacore::test::wait_until;
@@ -1033,9 +1033,8 @@ TEST_CASE("Celestron host clock - a blocking SlewToCoordinates that times out ho
     }
     REQUIRE(wait_until([&] { return done.load(); }));
     slewing.join();
-    // #2699: the timeout's stop is verified on its own slot, and Slewing holds until it is. The mount takes the stop
-    // (L reads no GOTO from here on); let the check finish.
-    rig.st->goto_never_ends = false;
+    // #2699: the timeout's stop is verified on its own slot, and Slewing holds until it is. The stop's
+    // cancel (M) ended the GOTO; let the check finish.
     for (int step = 0; step < 20 && rig.clock.wait_for_waiters(2, std::chrono::milliseconds(200)); ++step) {
         rig.clock.advance(std::chrono::milliseconds(250));
         (void)rig.clock.wait_for_woken_settled(std::chrono::seconds(5));

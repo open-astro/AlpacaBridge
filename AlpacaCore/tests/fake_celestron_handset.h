@@ -191,7 +191,8 @@ public:
     /// >0: the next site read (w) is held this long (real time) before it is answered.
     std::atomic<int> w_hold_ms{0};
     std::atomic<Clock::rep> w_hold_entered{0};
-    /// While set, a site read (w) blocks on w_latch before it is answered.
+    /// While set, a site read (w) blocks on w_latch before it is answered. Once per handset: after w_latch.release() it
+    /// no longer holds.
     std::atomic<bool> w_hold{false};
     Latch w_latch;
     /// >0: the next position read is held this long (real time) before it is answered.
@@ -545,9 +546,9 @@ private:
                 if (motion_) hc_wire::apply_time(*motion_, chunk, clock_offset_s);
                 return "#";
             case 'w':  // site: eight binary bytes '#' (0/0 in the scripted default)
-                if (w_unanswered.load()) return "";
                 if (w_hold.load()) w_latch.block();
                 hold_for(w_hold_ms, &w_hold_entered, nullptr);
+                if (w_unanswered.load()) return "";
                 if (motion_) return hc_wire::site_bytes(*motion_) + "#";
                 return std::string(8, '\0') + "#";
             case 'W':  // set site: '#'

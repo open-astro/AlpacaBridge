@@ -45,7 +45,8 @@ Info endpoint(int port) {
 Info spawn(std::unique_ptr<Fake>& fake) {
     const auto handset = std::make_shared<alpacacore::test::FakeCelestronHandset>(
         alpacacore::util::default_task_clock(), alpacacore::test::CelestronTracking::Off, "12AB0500,20000500#");
-    auto next = std::make_unique<Fake>([handset](const std::string& chunk) { return handset->responder()(chunk); });
+    auto next = std::make_unique<Fake>(
+        [handset, answer = handset->responder()](const std::string& chunk) { return answer(chunk); });
     REQUIRE(next->ok());
     fake = std::move(next);
     return endpoint(fake->port());
