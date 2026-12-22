@@ -213,6 +213,25 @@ TEST_CASE("SkyWatcher state - an AutoHome that a jog interrupted sends no furthe
     rig.driver->set_connected(false);
 }
 
+// Without home sensors FindHome is one goto. The jog leaves the mount away from home: FindHome fails, at INFO.
+TEST_CASE("SkyWatcher state - a FindHome goto that a jog interrupted fails without a warning (#3903)",
+          "[skywatcher][async][moveaxis][homefailure][goto-safety]") {
+    const alpacacore::test::CaseLog log;
+    Rig rig(FakeMountProfile::eqm35_pro());
+    rig.mount.jump_axis_degrees(1, 40.0);
+    rig.driver->find_home();
+    REQUIRE(rig.until([&] { return rig.mount.axis_in_goto(1); }));
+    rig.call([&] { rig.driver->move_axis(0, 1.0); });
+    rig.run_for(2s);
+    rig.call([&] { rig.driver->move_axis(0, 0.0); });
+    REQUIRE(rig.until([&] { return !rig.slewing_error().empty(); }, 60s));
+    CHECK(rig.slewing_error().find("FindHome failed") != std::string::npos);
+    CHECK_FALSE(rig.driver->get_at_home());
+    CHECK(log.count("FindHome failed", alpacacore::logging::LogLevel::Info) == 1);
+    CHECK(log.count("FindHome failed", alpacacore::logging::LogLevel::Warn) == 0);
+    rig.driver->set_connected(false);
+}
+
 // The board reports RA running past the stop's 5 s, so the restore of tracking waits in its own stop when a new jog
 // takes RA. The jog owns Tracking from there: the restore's failure is not the client's, and the jog's end restores.
 TEST_CASE("SkyWatcher state - a jog that overtakes the tracking restore keeps Tracking on (#3903)",
