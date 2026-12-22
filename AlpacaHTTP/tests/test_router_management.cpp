@@ -453,25 +453,25 @@ int main() {
     }
 
     {
-        // case: a moveaxislease past the book's 256 leases is InvalidOperation
+        // case: leases of clients that went stale make room in a full moveaxislease book
         auto telescope = std::make_shared<route_table_stubs::TelescopeStub>(9720);
         telescope->set_connected(true);
         const Registered registered(telescope);
-        auto now = std::chrono::steady_clock::now();
-        alpacahttp::Router router([](catalog::DeviceCatalog&) {}, 0, [&now] { return now; });
+        alpacahttp::Router router;
         const std::string base = "/api/v1/telescope/9720/";
         const auto lease = [&](int client) {
             const std::string id = "&ClientID=" + std::to_string(client);
             EXPECT(error_number(route(router, "PUT", base + "connected", "Connected=true" + id)) == 0);
             return route(router, "PUT", base + "action", "Action=moveaxislease&Parameters=30" + id);
         };
-        for (int client = 0; client < 256; ++client) {
-            EXPECT(error_number(lease(client)) == 0);
+        EXPECT(error_number(lease(1)) == 0);
+        // 255 clients that set a lease and were never heard from again.
+        for (int gone = 0; gone < 255; ++gone) {
+            EXPECT(telescope->move_axis_leases().set_lease("8#10.0.0.9#" + std::to_string(gone), 30));
         }
-        now += std::chrono::minutes(11);  // the registrations go stale; the leases stay in the book
-        const auto refused = lease(1000);
-        EXPECT(error_number(refused) == 0x40B);
-        EXPECT(error_message(refused) == "moveaxislease: 256 clients already hold a MoveAxis lease on this telescope");
+        EXPECT(json_of(lease(1000)).value("Value", "") == "30");
+        const auto held = telescope->move_axis_leases().leased_clients();
+        EXPECT(held == std::vector<std::string>({"0##1", "0##1000"}));
     }
 
     {

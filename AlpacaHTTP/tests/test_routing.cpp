@@ -13304,8 +13304,10 @@ int main() {
         auto now = std::chrono::steady_clock::now();
         alpacahttp::Router router({}, 0, [&now] { return now; });
         const std::string base = "/api/v1/covercalibrator/9293";
-        for (int id = 1; id <= 256; ++id) {
-            put_connected(router, base, std::to_string(id), true);
+        // The no-address client 1 and 255 more, at most 32 to an address.
+        put_connected(router, base, "1", true);
+        for (int id = 2; id <= 256; ++id) {
+            put_connected(router, base, std::to_string(id), true, "10.0.0." + std::to_string(id / 32 + 1));
         }
         const auto refused = route_request(router, "PUT", base + "/connected", "Connected=true&ClientID=257");
         const auto json = nlohmann::json::parse(refused.body(), nullptr, false);

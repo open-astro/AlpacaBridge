@@ -127,7 +127,9 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
   every client observes the failure; a failed connect drops the caller's
   registration; any request from a client refreshes its registration, and
   registrations idle >10 min expire so vanished clients can't pin the
-  device connected; device removal clears the registry entry (the map is
+  device connected; a device holds at most 256 registrations and one address
+  (one /64 for IPv6) at most 48 of them, past which `Connected=true` is
+  `InvalidOperation`; device removal clears the registry entry (the map is
   keyed by driver pointer — a later driver at a recycled address must not
   inherit registrations). A per-device connection-op mutex
   (`ClientConnectionLedger::op_mutex`) serializes the whole decision + driver call

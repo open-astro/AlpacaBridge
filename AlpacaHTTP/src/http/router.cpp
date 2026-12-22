@@ -667,13 +667,15 @@ const char* http_method_name(alpacahttp::HttpMethod method) {
 // the connection's peer address (issue #163) through
 // ClientConnectionLedger::client_key.
 
-// The answer to a Connected=true past kMaxClientsPerDevice. Returned, not
+// The answer to a Connected=true past kMaxClientsPerDevice or
+// kMaxClientsPerAddress. Returned, not
 // thrown: a client can cause it, so it logs at DEBUG (ADR 0007 rule 9), where
 // a thrown InvalidOperation logs at ERROR.
 alpacahttp::Response refuse_full_client_registry(const alpacahttp::DeviceCall& call) {
     const std::string message =
         "Connected refused: " + std::to_string(alpacahttp::ClientConnectionLedger::kMaxClientsPerDevice) +
-        " clients already hold this device; a client that stops polling is dropped after 10 "
+        " clients, or " + std::to_string(alpacahttp::ClientConnectionLedger::kMaxClientsPerAddress) +
+        " from your address, already hold this device; a client that stops polling is dropped after 10 "
         "minutes";
     alpacahttp::util::log_debug(message);
     return call.error(alpacacore::AlpacaError::InvalidOperation, message);
@@ -846,15 +848,17 @@ std::size_t end_move_axis_leases(alpacacore::AlpacaDriver& device, const std::st
 // open-astro#2771: Action("moveaxislease", ...) on a telescope, served here for every telescope driver. The value
 // check comes first (InvalidValue while disconnected too), then the connection. The lease belongs to the caller's
 // registry key (address + ClientID); the web UI's own requests never hold one, and only a key the Connected
-// registry holds (`caller_registered`) sets one, so one host cycling ClientIDs cannot fill the book (#2857).
+// registry holds sets one, so one host cycling ClientIDs cannot fill the book (#2857). `device` is the telescope's
+// key in `ledger`.
 std::string move_axis_lease_action(alpacacore::TelescopeDriver& telescope, const Request& request,
-                                   std::string_view parameters, bool caller_registered) {
+                                   std::string_view parameters, ClientConnectionLedger& ledger, const void* device) {
     const std::optional<int> seconds = parse_move_axis_lease(parameters);
     if (telescope.get_connecting() || !telescope.get_connected()) {
         throw alpacacore::AlpacaException("moveaxislease: the telescope is not connected",
                                           alpacacore::AlpacaError::NotConnected);
     }
     const std::string client = extract_client_key(request).key;
+    const bool caller_registered = ledger.is_registered(device, client);
     auto& book = telescope.move_axis_leases();
     if (!seconds) {
         return std::to_string(book.lease_seconds(client));
@@ -869,11 +873,16 @@ std::string move_axis_lease_action(alpacacore::TelescopeDriver& telescope, const
             "moveaxislease: send Connected=true with this ClientID before setting a lease");
     }
     if (!book.set_lease(client, *seconds)) {
-        // One literal, not a built string: a multi-line message expression leaves
-        // exception-cleanup lines no input reaches (#2897).
-        static_assert(alpacacore::util::MoveAxisLeaseBook::kMaxLeasedClients == 256, "the refusal names the cap");
-        throw alpacacore::AlpacaException("moveaxislease: 256 clients already hold a MoveAxis lease on this telescope",
-                                          alpacacore::AlpacaError::InvalidOperation);
+        // Full: a client that went stale without a disconnect left its lease here. Drop those. The registry then
+        // holds every client left in the book, and the caller, so there is a place.
+        static_assert(alpacacore::util::MoveAxisLeaseBook::kMaxLeasedClients >=
+                      ClientConnectionLedger::kMaxClientsPerDevice);
+        for (const std::string& holder : book.leased_clients()) {
+            if (!ledger.is_active(device, holder)) {
+                book.set_lease(holder, 0);
+            }
+        }
+        book.set_lease(client, *seconds);
     }
     util::log_info("MoveAxis lease on telescope #" + std::to_string(telescope.get_device_number()) + " for client " +
                    util::escape_for_log(client) +
@@ -2705,9 +2714,8 @@ Response Router::dispatch_device_method(std::shared_ptr<alpacacore::AlpacaDriver
                 auto* telescope = dynamic_cast<alpacacore::TelescopeDriver*>(device.get());
                 if (telescope != nullptr &&
                     alpacacore::util::same_action_name(action_name, alpacacore::util::kMoveAxisLeaseAction)) {
-                    return call.ok(move_axis_lease_action(
-                        *telescope, request, action_parameters,
-                        client_ledger_->is_registered(device.get(), extract_client_key(request).key)));
+                    return call.ok(
+                        move_axis_lease_action(*telescope, request, action_parameters, *client_ledger_, device.get()));
                 }
 
                 std::string result = device->action(action_name, action_parameters);
