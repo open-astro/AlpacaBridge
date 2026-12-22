@@ -1418,6 +1418,12 @@ private:
 
     std::string exchange_udp(const std::string& frame, int timeout_ms, int expected_data_len) {
         for (int attempt = 0; attempt < kUdpRetries; ++attempt) {
+            if (socket_fd_ < 0 && !rebuild_udp_socket()) {
+                // An earlier rebuild found no route and left no socket (open-astro#3903): this attempt tries again,
+                // and a stop then goes out as soon as the route is back.
+                link_dirty_ = true;
+                udp_socket_error_locked("UDP send failed: " + util::errno_string(errno), ENETUNREACH);
+            }
             // Drain any stale datagram (a late reply to a timed-out command)
             // before sending, so replies can't get off-by-one.
             drain_udp();
@@ -1445,8 +1451,7 @@ private:
                 // (every send then fails ENETUNREACH even after the link is
                 // back). Rebuild the socket and retry instead of wedging until
                 // the client power-cycles the connection.
-                if ((errno == ENETUNREACH || errno == EADDRNOTAVAIL || errno == EHOSTUNREACH) && rebuild_udp_socket() &&
-                    udp_send(frame) >= 0) {
+                if (stale_socket_errno(errno) && rebuild_udp_socket() && udp_send(frame) >= 0) {
                     ALPACA_LOG_WARN("SkyWatcher",
                                     "UDP socket went stale (interface address changed); rebuilt and resent");
                 } else {
@@ -1518,6 +1523,11 @@ private:
         }
     }
 
+    // The send errnos of a socket whose interface address is gone.
+    static bool stale_socket_errno(int err) {
+        return err == ENETUNREACH || err == EADDRNOTAVAIL || err == EHOSTUNREACH;
+    }
+
     // Recreate the connect()ed datagram socket against the stored peer after
     // the kernel invalidated the old one (interface address change). Returns
     // false if the peer cannot be resolved/connected right now.
@@ -1540,7 +1550,9 @@ private:
             return true;  // no baseline captured; fall back to drains only
         }
         const std::string probe = ":e1\r";
-        if (udp_send(probe) < 0) {
+        // A stale socket is rebuilt here too: every attempt on a dirty link starts with this probe, so the rebuild
+        // after the frame's own send is never reached (open-astro#3903).
+        if (udp_send(probe) < 0 && !(stale_socket_errno(errno) && rebuild_udp_socket() && udp_send(probe) >= 0)) {
             return false;
         }
         auto deadline = udp_now() + std::chrono::milliseconds(400);

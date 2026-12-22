@@ -60,7 +60,12 @@ TEST_CASE("OnStep - seeded commands keep the reported motion consistent with the
 }
 
 TEST_CASE("OnStep - shared motion scenarios", "[onstep][telescope][unit][mount-scenarios]") {
-    alpacacore::test::MountScenarios::run([] { return std::make_unique<WireSequence>(make_mount); }, {});
+    using alpacacore::test::Scenario;
+    constexpr const char* kNoGuideInGoTo =
+        "OnStep takes no guide move while a GOTO runs, so the MoveAxis moves nothing and interrupts nothing";
+    alpacacore::test::MountScenarios::run(
+        [] { return std::make_unique<WireSequence>(make_mount); },
+        {.skips = {{Scenario::JogEndsGoTo, kNoGuideInGoTo}, {Scenario::CappedJogEndsGoTo, kNoGuideInGoTo}}});
 }
 
 // No shared scenario reads a refusal's :GE# code: this one does, on the fake that replaces the code with every command.

@@ -215,6 +215,8 @@ if(TARGET alpacacore_skywatcher)
     # Auto-detect resolves at connect time (issue #659).
     list(APPEND TEST_SOURCES test_skywatcher_telescope_deferred_connect.cpp)
     list(APPEND TEST_SOURCES test_skywatcher_motion_owner.cpp)
+    # Interrupted gotos, Tracking and AtHome that follow the axes, a rebuilt UDP socket (open-astro#3903)
+    list(APPEND TEST_SOURCES test_skywatcher_motion_state.cpp)
     # Mull survivors in the Sky-Watcher telescope (sa, sb), wrapper and catalog (sc) (#3673).
     list(APPEND TEST_SOURCES test_skywatcher_mutation_sa.cpp test_skywatcher_mutation_sb.cpp
         test_skywatcher_mutation_sc.cpp)
