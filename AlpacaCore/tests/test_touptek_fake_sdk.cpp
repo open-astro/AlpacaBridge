@@ -338,8 +338,7 @@ TEST_CASE("ToupTek AFW - connect waits out the wheel's own home and a decelerati
     auto driver = alpacacore::vendor::touptek::create_touptek_filterwheel_by_id(0, "fake-afw-0", fake);
     driver->set_connected(true);
     CHECK(driver->get_connected() == true);
-    // Homed: position readable, wheel reports the settled slot.
-    CHECK(driver->get_position() == 0);
+    CHECK(driver->get_position() == -1);           // homed, and still inside the open settle (#3913)
     CHECK(fake.calls["reset_filter_wheel"] == 0);  // no home at connect: it jingles in place on the AFW-M (#3420)
 
     driver->set_connected(false);
