@@ -223,6 +223,10 @@ private:
     struct Connection {
         util::SocketHandle fd{util::kInvalidSocket};
         std::string remote_address;
+        // The /64 network of an IPv6 peer ("2001:db8::/64"), empty for IPv4.
+        // The limits per client count it too, since one IPv6 host can use any
+        // number of addresses of its network.
+        std::string remote_network;
         // Bytes read past the end of the last request (a pipelining client).
         // A connection with buffered bytes is never parked: the worker keeps
         // serving until it is empty, since the reactor polls the socket and
@@ -256,7 +260,8 @@ private:
     // permits (a wake that finds the queue empty) are harmless; the worker
     // loops and acquires again.
     std::counting_semaphore<> ready_signal_{0};
-    // Requests in progress per peer address, so one address cannot hold every
+    // Requests in progress per peer address and per IPv6 network, so one
+    // address cannot hold every
     // worker, whatever holds them: a slow body, a slow handler or a client
     // that reads its response slowly. A queued connection whose address is at
     // its share stays queued, in order, and is never refused. Entries at zero
@@ -337,7 +342,8 @@ private:
     // the bound the accept loop pauses and new clients wait in the listen
     // backlog.
     std::atomic<std::size_t> live_connections_{0};
-    // Open connections per peer address (Config::max_connections_per_ip).
+    // Open connections per peer address (Config::max_connections_per_ip) and
+    // per IPv6 network (kNetworkConnectionFactor times that).
     // Incremented at accept and decremented in close_connection(), the single
     // close path, so it stays exact like live_connections_. Entries at zero
     // are erased.

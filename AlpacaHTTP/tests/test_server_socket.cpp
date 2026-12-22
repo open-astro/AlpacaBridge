@@ -595,6 +595,41 @@ private:
     bool open_ = false;
 };
 
+// Names every accepted connection as an IPv6 peer with an address of its own:
+// 2001:db8:0:<network>::1, ::2, and so on. A test host has no such addresses.
+class FakeIpv6Peers {
+public:
+    void use_network(std::uint8_t network) { network_ = network; }
+
+    int accept(int fd, sockaddr* address, socklen_t* length) {
+        const int client = ::accept(fd, address, length);
+        if (client >= 0) {
+            sockaddr_in6 peer{};
+            peer.sin6_family = AF_INET6;
+            peer.sin6_addr.s6_addr[0] = 0x20;
+            peer.sin6_addr.s6_addr[1] = 0x01;
+            peer.sin6_addr.s6_addr[2] = 0x0d;
+            peer.sin6_addr.s6_addr[3] = 0xb8;
+            peer.sin6_addr.s6_addr[7] = network_;
+            peer.sin6_addr.s6_addr[15] = static_cast<std::uint8_t>(++accepted_);
+            std::memcpy(address, &peer, sizeof(peer));
+            *length = sizeof(peer);
+        }
+        return client;
+    }
+
+    void wait_accepted(int count) const {
+        for (int i = 0; i < 1000 * kSlowRunnerFactor && accepted_ < count; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        EXPECT(accepted_ >= count);
+    }
+
+private:
+    std::atomic<std::uint8_t> network_{0};
+    std::atomic<int> accepted_{0};
+};
+
 // Bind fails with EADDRINUSE while `fail` is set; otherwise the real bind.
 std::function<int(int, const sockaddr*, socklen_t)> bind_failing_while(const std::atomic<bool>& fail) {
     return [&fail](int fd, const sockaddr* address, socklen_t length) {
@@ -3843,9 +3878,107 @@ int main() {
             EXPECT(is_ok(read_one_response(held, carry)));
             const int refused = connect_v6();
             EXPECT(logs.wait_for_count(
-                "open connections per address (http.max_connections_per_ip), the latest from ::1", 1));
+                "open connections per address (http.max_connections_per_ip) or 4 per IPv6 /64 network, the latest "
+                "from ::1",
+                1));
             ::close(refused);
             ::close(held);
+        }
+    }
+
+    {
+        // case: one IPv6 network cannot pass the connection cap by changing its address
+        Watchdog watchdog(std::chrono::seconds(20), "connection cap per IPv6 network");
+        LogWaiter logs;
+        FakeIpv6Peers peers;
+        alpacahttp::Server::SystemCalls calls;
+        calls.accept = [&peers](int fd, sockaddr* address, socklen_t* length) {
+            return peers.accept(fd, address, length);
+        };
+        alpacahttp::Config v6_config = lifecycle_config("TestServerIpv6Network");
+        v6_config.set_max_connections_per_ip(2);  // so 8 for one /64
+        alpacahttp::Server v6_server(v6_config, calls);
+        v6_server.start_async();
+        const std::uint16_t v6_port = logs.wait_listening_port(1);
+        EXPECT(v6_port != 0);
+        const std::string keep_alive_get = "GET /management/apiversions HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        std::vector<int> held;
+        for (int i = 0; i < 8; ++i) {
+            held.push_back(connect_local(v6_port));
+            std::string carry;
+            send_all(held.back(), keep_alive_get);
+            EXPECT(is_ok(read_one_response(held.back(), carry)));
+        }
+        const int refused = connect_local(v6_port);
+        EXPECT(peer_closed(refused, 2000));
+        ::close(refused);
+        EXPECT(logs.wait_for_count("8 per IPv6 /64 network, the latest from 2001:db8::9", 1));
+        // Another network is served, and closing one frees a place.
+        peers.use_network(1);
+        EXPECT(is_ok(request_once(v6_port, kApiVersionsRequest)));
+        peers.use_network(0);
+        ::close(held.back());
+        held.pop_back();
+        bool served_again = false;
+        for (int i = 0; i < 100 && !served_again; ++i) {
+            const int again = connect_local(v6_port);
+            // A refused connection can reset this send, so it is not checked.
+            (void)::send(again, kApiVersionsRequest, std::strlen(kApiVersionsRequest), MSG_NOSIGNAL);
+            std::string carry;
+            served_again = is_ok(read_one_response(again, carry));
+            ::close(again);
+            if (!served_again) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
+        }
+        EXPECT(served_again);
+        for (const int fd : held) {
+            ::close(fd);
+        }
+    }
+
+    {
+        // case: one IPv6 network cannot hold every worker by changing its address
+        Watchdog watchdog(std::chrono::seconds(20), "worker share per IPv6 network");
+        LogWaiter logs;
+        FakeIpv6Peers peers;
+        alpacahttp::Server::SystemCalls calls;
+        calls.accept = [&peers](int fd, sockaddr* address, socklen_t* length) {
+            return peers.accept(fd, address, length);
+        };
+        alpacahttp::Config v6_config = lifecycle_config("TestServerIpv6Share");
+        v6_config.set_thread_pool_size(4);  // so 3 for one /64
+        alpacahttp::Server v6_server(v6_config, calls);
+        v6_server.start_async();
+        const std::uint16_t v6_port = logs.wait_listening_port(1);
+        EXPECT(v6_port != 0);
+        timeval five_seconds{};
+        five_seconds.tv_sec = 5;
+        std::vector<int> slow;
+        for (int i = 0; i < 5; ++i) {
+            slow.push_back(connect_local(v6_port));
+            EXPECT(setsockopt(slow.back(), SOL_SOCKET, SO_RCVTIMEO, &five_seconds, sizeof(five_seconds)) == 0);
+            send_all(slow.back(),
+                     "PUT /management/apiversions HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{");
+        }
+        EXPECT(logs.wait_for_count("Started 4 worker threads", 1));
+        peers.wait_accepted(5);
+        peers.use_network(1);
+        for (int i = 0; i < 5; ++i) {
+            const int other = connect_local(v6_port);
+            EXPECT(setsockopt(other, SOL_SOCKET, SO_RCVTIMEO, &five_seconds, sizeof(five_seconds)) == 0);
+            send_all(other, kApiVersionsRequest);
+            std::string carry;
+            EXPECT(is_ok(read_one_response(other, carry)));
+            ::close(other);
+        }
+        for (const int fd : slow) {
+            send_all(fd, "}");
+        }
+        for (const int fd : slow) {
+            std::string carry;
+            EXPECT(read_one_response(fd, carry).rfind("HTTP/1.1 400 ", 0) == 0);
+            ::close(fd);
         }
     }
 

@@ -28,7 +28,9 @@
 #include <limits>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <system_error>
+#include <unordered_map>
 #include <utility>
 
 #include "thread_join.h"
@@ -532,6 +534,12 @@ constexpr int kSocketTimeoutSeconds = 30;
 // Window for the one log line about connections refused by the per-IP cap.
 constexpr int kPerIpRefusalLogSeconds = 60;
 
+// Open connections one IPv6 /64 network may hold, as a multiple of
+// Config::max_connections_per_ip: 128 of the 512 by default. Larger than the
+// cap of one address because every IPv6 client of a home network usually
+// shares one /64.
+constexpr std::size_t kNetworkConnectionFactor = 4;
+
 // Resolve the peer address once per connection so the router can
 // discriminate clients that send no ClientID in the per-client Connected
 // registry (issue #163).
@@ -554,6 +562,22 @@ std::string peer_address_string(const struct sockaddr_storage& peer) {
         }
     }
     return addr_buf;
+}
+
+// The /64 network of an IPv6 peer, the block a host picks its own addresses
+// from; empty for an IPv4 peer, v4-mapped included.
+std::string peer_network_string(const struct sockaddr_storage& peer) {
+    if (peer.ss_family != AF_INET6) {
+        return "";
+    }
+    struct in6_addr network = reinterpret_cast<const struct sockaddr_in6*>(&peer)->sin6_addr;
+    if (IN6_IS_ADDR_V4MAPPED(&network)) {
+        return "";
+    }
+    std::memset(&network.s6_addr[8], 0, 8);
+    char buffer[INET6_ADDRSTRLEN] = {0};
+    inet_ntop(AF_INET6, &network, buffer, sizeof(buffer));
+    return std::string(buffer) + "/64";
 }
 
 // Create a bound, listening HTTP socket on `port`. Prefers a dual-stack IPv6
@@ -855,27 +879,37 @@ void Server::run_server() {
             }
 
             std::string remote_address = peer_address_string(client_address);
+            std::string remote_network = peer_network_string(client_address);
             {
                 // Checked before the connection takes a worker or a keep-alive
                 // slot. Refused with no response: the client has sent nothing
                 // yet, and an answer would cost a write per attempt.
                 std::lock_guard<std::mutex> lock(per_ip_mutex_);
-                std::size_t& held = per_ip_connections_[remote_address];
-                if (max_per_ip > 0 && held >= max_per_ip) {
+                const auto held = [this](const std::string& key) {
+                    const auto it = per_ip_connections_.find(key);
+                    return it == per_ip_connections_.end() ? std::size_t{0} : it->second;
+                };
+                const bool network_full =
+                    !remote_network.empty() && held(remote_network) >= max_per_ip * kNetworkConnectionFactor;
+                if (max_per_ip > 0 && (network_full || held(remote_address) >= max_per_ip)) {
                     util::socket_close(client_fd);
                     ++refused_since_log;
                     const auto now = calls_.now();
                     if (now - last_refusal_log >= std::chrono::seconds(kPerIpRefusalLogSeconds)) {
                         util::log_info("Refused " + std::to_string(refused_since_log) +
                                        " connection(s) over the limit of " + std::to_string(max_per_ip) +
-                                       " open connections per address (http.max_connections_per_ip), the latest from " +
-                                       remote_address);
+                                       " open connections per address (http.max_connections_per_ip) or " +
+                                       std::to_string(max_per_ip * kNetworkConnectionFactor) +
+                                       " per IPv6 /64 network, the latest from " + remote_address);
                         last_refusal_log = now;
                         refused_since_log = 0;
                     }
                     continue;
                 }
-                ++held;
+                ++per_ip_connections_[remote_address];
+                if (!remote_network.empty()) {
+                    ++per_ip_connections_[remote_network];
+                }
             }
 
             if (send_buffer_bytes_ > 0) {
@@ -885,6 +919,7 @@ void Server::run_server() {
             auto conn = std::make_unique<Connection>();
             conn->fd = client_fd;
             conn->remote_address = std::move(remote_address);
+            conn->remote_network = std::move(remote_network);
             conn->opened_at = calls_.now();
             // The first request gets the same slowloris bound a worker's recv
             // would have given it, but waited out on the reactor: a client
@@ -945,6 +980,10 @@ constexpr std::size_t worker_share_per_address(std::size_t pool) {
     return std::min(pool, std::max<std::size_t>(pool / 2, 2));
 }
 
+// The same bound for one IPv6 /64 network: three quarters of the pool, so a
+// host that takes a new address for every connection leaves the rest free.
+constexpr std::size_t worker_share_per_network(std::size_t pool) { return pool - pool / 4; }
+
 // Finite whole-response allowance: the greater of 120 s and the serialized
 // header/body bytes at 64 KiB/s, rounded up by util::send_budget. Large images
 // receive more time on slow links; a peer that stops making progress still
@@ -991,6 +1030,15 @@ constexpr std::uint64_t kMaxRequestsPerConnection = 1000;
 // Upper bound on the request line + headers; larger header blocks are
 // rejected before any body is read.
 constexpr std::size_t kMaxHeaderBytes = std::size_t{64} * 1024;
+
+// Take one from a per-client count and erase it at zero. A key that was never
+// counted (the empty network of an IPv4 peer) is ignored.
+void release_count(std::unordered_map<std::string, std::size_t>& counts, const std::string& key) {
+    const auto it = counts.find(key);
+    if (it != counts.end() && --it->second == 0) {
+        counts.erase(it);
+    }
+}
 
 void send_error(util::SocketHandle socket_fd, int status, const char* reason, const char* body) {
     Response error_response;
@@ -1515,8 +1563,13 @@ bool Server::may_serve_locked(const Connection& conn) const {
     if (shutdown_workers_ || conn.close_only) {
         return true;
     }
-    const auto it = serving_.find(conn.remote_address);
-    return it == serving_.end() || it->second < worker_share_per_address(config_.thread_pool_size());
+    const auto below = [this](const std::string& key, std::size_t share) {
+        const auto it = serving_.find(key);
+        return it == serving_.end() || it->second < share;
+    };
+    const std::size_t pool = config_.thread_pool_size();
+    return below(conn.remote_address, worker_share_per_address(pool)) &&
+           (conn.remote_network.empty() || below(conn.remote_network, worker_share_per_network(pool)));
 }
 
 // The oldest queued connection a worker may serve now, or null. The caller
@@ -1535,6 +1588,9 @@ Server::ConnectionPtr Server::take_ready_locked() {
     ready_queue_.erase(it);
     if (!conn->close_only) {
         ++serving_[conn->remote_address];
+        if (!conn->remote_network.empty()) {
+            ++serving_[conn->remote_network];
+        }
     }
     return conn;
 }
@@ -1546,10 +1602,8 @@ void Server::finish_serving(const Connection& conn, std::uint64_t generation) {
     if (worker_generation_ != generation) {
         return;  // counted for a pool that is gone
     }
-    const auto it = serving_.find(conn.remote_address);
-    if (--it->second == 0) {
-        serving_.erase(it);
-    }
+    release_count(serving_, conn.remote_address);
+    release_count(serving_, conn.remote_network);
     if (withheld_permits_ > 0) {
         --withheld_permits_;
         ready_signal_.release();
@@ -1569,10 +1623,8 @@ void Server::close_connection(ConnectionPtr conn, bool graceful) {
     live_connections_.fetch_sub(1, std::memory_order_relaxed);
     {
         std::lock_guard<std::mutex> lock(per_ip_mutex_);
-        const auto it = per_ip_connections_.find(conn->remote_address);
-        if (it != per_ip_connections_.end() && --it->second == 0) {
-            per_ip_connections_.erase(it);
-        }
+        release_count(per_ip_connections_, conn->remote_address);
+        release_count(per_ip_connections_, conn->remote_network);
     }
 }
 

@@ -453,7 +453,9 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
     same name, `ALPACAHTTP_MAX_CONNECTIONS_PER_IP`) caps open connections per
     peer address. It is counted at accept and released in `close_connection`;
     a connection over it is closed at once with no response, logged at INFO
-    at most once a minute. Every response send is bounded by
+    at most once a minute. An IPv6 host picks its own addresses inside its /64,
+    so the network is counted too, with 4 times the cap
+    (`kNetworkConnectionFactor`). Every response send is bounded by
     `kSendDeadlineSeconds` (120 s) or the response's size at
     `kSendMinBytesPerSecond` (64 KiB/s), whichever is longer
     (`util::send_budget`, `socket_send_allv`'s `deadline`), giving large images
@@ -468,13 +470,14 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
     routed through its clamping setter (negative -> 0); tested in
     `test_config.cpp`.
   - **One peer address holds at most half the workers**
-    (`worker_share_per_address()`, 16 of the default 32, at least 2). A queued
+    (`worker_share_per_address()`, 16 of the default 32, at least 2), and one
+    IPv6 /64 at most three quarters (`worker_share_per_network()`). A queued
     connection over the share waits in `ready_queue_`; it is never refused or
     closed, and a stop ignores the share. A slow reader counts like any other
     request, since the count ends after the send. A worker that finds only
     held-back connections records its permit in `withheld_permits_`, and
     `finish_serving()` returns it; drop neither half, or a queued request waits
-    forever. Tests: the two worker-share cases in `test_server_socket.cpp`.
+    forever. Tests: the worker-share cases in `test_server_socket.cpp`.
   - Apart from that share, do not reintroduce a worker-side counter or reserve:
     the previous design counted busy workers as parked and pushed clients to
     close-per-request at exactly the busiest moments (review of #233).
