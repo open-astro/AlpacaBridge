@@ -266,6 +266,12 @@ struct ScriptedOnStep {
         std::lock_guard<std::mutex> lock(mutex);
         scripted.erase(prefix);
     }
+    // The mount answers the command '0', with `code` as the :GE# reason ("22#").
+    void refuse(const std::string& prefix, const std::string& code) {
+        std::lock_guard<std::mutex> lock(mutex);
+        scripted[prefix] = "0";
+        ge_code = code;
+    }
     void set_gt(const std::string& hz) {
         std::lock_guard<std::mutex> lock(mutex);
         gt = hz;
