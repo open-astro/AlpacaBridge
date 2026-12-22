@@ -1888,6 +1888,61 @@ int main() {
                                                                              kStraddleDevice);
     }
 
+    // Issue #3924: a request inside a remote camera's stalled download holds its worker, and stop() joins the workers.
+    {
+        // case: stop() ends a stalled image download and a new start allows downloads again
+        constexpr int kStalledCamera = 9551;
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        auto stalled = std::make_shared<route_table_stubs::StalledCameraStub>(kStalledCamera);
+        // A camera without the override: the interface's default changes nothing.
+        auto plain = std::make_shared<route_table_stubs::CameraStub>(kStalledCamera + 1);
+        EXPECT(registry.register_device(stalled));
+        EXPECT(registry.register_device(plain));
+        {
+            Watchdog watchdog(std::chrono::seconds(30), "stop during a stalled image download");
+            alpacahttp::Config stall_config;
+            stall_config.set_http_port(0);
+            stall_config.set_discovery_enabled(false);
+            stall_config.set_server_name("TestServerStalledImage");
+            alpacahttp::Server stall_server(stall_config);
+            stall_server.start_async();
+            const std::uint16_t stall_port = stall_server.is_running() ? wait_for_bound_port(stall_server, 2000) : 0;
+            EXPECT(stall_port != 0);
+            const int fd = connect_local(stall_port);
+            EXPECT(fd >= 0);
+            struct timeval tv = {};
+            tv.tv_sec = 10;
+            ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            send_all(fd, "GET /api/v1/camera/9551/imagearray HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+            for (int i = 0; i < 500 && stalled->readers.load() == 0; ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            EXPECT(stalled->readers.load() == 1);
+            const auto began = std::chrono::steady_clock::now();
+            stall_server.stop();
+            EXPECT(std::chrono::steady_clock::now() - began < std::chrono::seconds(4));
+            std::string carry;
+            EXPECT(read_one_response(fd, carry).find("\"ended\"") != std::string::npos);
+            ::close(fd);
+            EXPECT(!stalled->downloads_allowed());
+            stall_server.start_async();
+            EXPECT(stalled->downloads_allowed());
+            stall_server.stop();
+            EXPECT(!stalled->downloads_allowed());
+            // start() serves on its caller's thread.
+            std::thread runner([&] { stall_server.start(); });
+            for (int i = 0; i < 500 && !stalled->downloads_allowed(); ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            EXPECT(stalled->downloads_allowed());
+            EXPECT(wait_for_bound_port(stall_server, 2000) != 0);
+            stall_server.stop();
+            runner.join();
+        }
+        registry.unregister_device(alpacacore::DeviceType::Camera, kStalledCamera);
+        registry.unregister_device(alpacacore::DeviceType::Camera, kStalledCamera + 1);
+    }
+
     // The wake permit released at start for a worker that outlives a restart
     // is not reserved for it: while it is still busy, a new worker takes it,
     // finds the queue empty and waits again. When the old worker finishes, the
