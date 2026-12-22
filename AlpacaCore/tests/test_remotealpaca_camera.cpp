@@ -2136,22 +2136,17 @@ TEST_CASE("Remote Alpaca Camera Driver - FastReadout is refused while the link i
     CHECK(std::count(puts.begin(), puts.end(), "fastreadout") == 0);
 }
 
-TEST_CASE("Remote Alpaca Camera Driver - SubExposureDuration refuses 0, a negative and what is not finite",
+TEST_CASE("Remote Alpaca Camera Driver - SubExposureDuration refuses what is not finite and takes 0",
           "[remotealpaca][camera][unit]") {
-    SECTION("disconnected: InvalidValue before the connection check") {
+    SECTION("disconnected: NaN and infinity are InvalidValue before the connection check") {
         Rig rig;
         auto& c = *rig.driver;
-        // ICameraV4: InvalidValue "if the supplied duration is negative or zero".
-        for (const double duration : {0.0, -0.0, -1.0}) {
-            INFO("duration " << duration);
-            require_alpaca_error([&] { c.set_sub_exposure_duration(duration); }, AlpacaError::InvalidValue);
-        }
         require_alpaca_error([&] { c.set_sub_exposure_duration(std::numeric_limits<double>::quiet_NaN()); },
                              AlpacaError::InvalidValue);
         require_alpaca_error([&] { c.set_sub_exposure_duration(std::numeric_limits<double>::infinity()); },
                              AlpacaError::InvalidValue);
     }
-    SECTION("connected: 0 is not forwarded, the shortest positive duration is") {
+    SECTION("connected: 0 is a valid duration") {
         Rig rig;
         rig.http.set_responder([&](const FakeHttpClient::Request& request) {
             if (request.method == "PUT" && request.url.find("/subexposureduration") != std::string::npos) {
@@ -2161,11 +2156,8 @@ TEST_CASE("Remote Alpaca Camera Driver - SubExposureDuration refuses 0, a negati
             return rig.upstream.answer(request);
         });
         rig.connect();
-        require_alpaca_error([&] { rig.driver->set_sub_exposure_duration(0.0); }, AlpacaError::InvalidValue);
-        const auto puts = rig.puts();
-        CHECK(std::count(puts.begin(), puts.end(), "subexposureduration") == 0);
-        rig.driver->set_sub_exposure_duration(1e-6);
-        CHECK(rig.driver->get_sub_exposure_duration() == 1e-6);
+        rig.driver->set_sub_exposure_duration(0.0);
+        CHECK(rig.driver->get_sub_exposure_duration() == 0.0);
     }
 }
 

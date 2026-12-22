@@ -1,6 +1,5 @@
 ### Breaking changes
 - **ToupTek and Altair cameras: a set point at or below -273 °C is refused** (AlpacaCore, issue #3922): `SetCCDTemperature` raises `InvalidValue` for it, and both `SetCCDTemperature` members raise `PropertyNotImplemented` on a camera whose cooler cannot be switched. **After upgrading:** a client that wrote -273 to get the default target of the camera must write the temperature that it wants.
-- **Remote Alpaca camera: a SubExposureDuration of 0 is refused** (AlpacaCore, issue #3922): it raises `InvalidValue`, as the ASCOM standard requires, and is not sent to the other server. **After upgrading:** a client that wrote 0 must write a duration greater than 0.
 
 ### Changed
 - **QHY cameras: the set point can change during an exposure** (AlpacaCore, issue #3922): `SetCCDTemperature` was refused with `InvalidOperation`. The driver now keeps the value and sends it to the camera after the exposure.
