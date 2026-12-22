@@ -1254,8 +1254,9 @@ TEST_CASE("iOptron iGuider Camera Driver - connected sensor readout and subframe
     c.set_connected(true);
     CHECK(c.get_last_connect_error().empty());
     CHECK(c.get_pixel_size_y() == 3.75);
-    CHECK(c.get_electrons_per_adu() == 1.28);
-    CHECK(c.get_full_well_capacity() == 14500.0);
+    // One fixed number is wrong at every other gain (#3911).
+    require_alpaca_error([&] { (void)c.get_electrons_per_adu(); }, AlpacaError::PropertyNotImplemented);
+    require_alpaca_error([&] { (void)c.get_full_well_capacity(); }, AlpacaError::PropertyNotImplemented);
     CHECK(c.get_sensor_name().empty());  // unknown part: ASCOM asks for an empty string
     require_alpaca_error([&] { (void)c.get_bayer_offset_y(); }, AlpacaError::NotImplemented);
     CHECK(c.get_bin_x() == 1);
