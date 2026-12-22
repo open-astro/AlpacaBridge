@@ -107,8 +107,8 @@ TEST_CASE("Sky-Watcher SynLink Switch Driver - Per-port ranges", "[skywatcher][s
     CHECK(d.get_min_switch_value(2) == 0.0);
     CHECK(d.get_max_switch_value(2) == 30.0);
     CHECK(d.get_switch_step(2) == 0.01);
-    CHECK(d.get_min_switch_value(3) == -40.0);
-    CHECK(d.get_max_switch_value(3) == 125.0);
+    CHECK(d.get_min_switch_value(3) == -11.0);
+    CHECK(d.get_max_switch_value(3) == 131.0);
     CHECK(d.get_min_switch_value(4) == -40.0);
     CHECK(d.get_max_switch_value(4) == 125.0);
 }
@@ -195,6 +195,27 @@ TEST_CASE("Sky-Watcher SynLink Switch Driver - no probe in the sensor port is a 
         if (entry.name == "GetSwitchValue3") has_ambient = true;
     }
     CHECK_FALSE(has_ambient);
+}
+
+TEST_CASE("Sky-Watcher SynLink Switch Driver - every probe reading lies in its range, and past it the error says so",
+          "[skywatcher][switch][unit]") {
+    const std::string kNtc = "/sys/bus/iio/devices/iio:device0/in_voltage2_raw";
+    Rig rig;
+    rig.sysfs.set(kNtc, "879");  // the coldest count read as a probe
+    rig.connect();
+    auto& d = *rig.driver;
+    CHECK(d.get_switch_value(3) == Approx(-10.7).margin(0.1));
+    CHECK(d.get_switch_value(3) >= d.get_min_switch_value(3));
+    rig.sysfs.set(kNtc, "31");  // the hottest
+    rig.poll();
+    CHECK(d.get_switch_value(3) == Approx(130.7).margin(0.1));
+    CHECK(d.get_switch_value(3) <= d.get_max_switch_value(3));
+
+    rig.sysfs.set(kNtc, "880");
+    rig.poll();
+    CHECK(alpacacore::test::alpaca_error_message([&] { (void)d.get_switch_value(3); },
+                                                 alpacacore::AlpacaError::DriverException) ==
+          "The SynLink sensor port has no temperature probe, or one colder than about -10 degC");
 }
 
 TEST_CASE("Sky-Watcher SynLink Switch Driver - NTC and input conversions match the stock firmware",
