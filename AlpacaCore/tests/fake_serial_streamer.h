@@ -25,7 +25,9 @@
 // the frame's current angle (<model>A<fw>A<closePos>A<openPos>A<curPos>A...) toward
 // that end at the given rate and stop there, as the cover's motor does; a newer
 // command replaces the target. The cover has no halt command, so nothing else stops
-// a move. Off by default: the frame never changes.
+// a move. Off by default: the angle never changes.
+// A WandererCover frame's brightness field (the seventh) always follows the light commands: 1-255 sets it, 9999
+// clears it, as the panel does. A test that wants another value sets the frame after the command.
 // WandererBox mode (opt-in, box_outputs): each output command the box takes rewrites that output's field of the
 // frame (<model>A<fw>A...: USB groups 11-15, DC3-4 16, PWM DC5-7 17-19, DC8-9 20, DC10-11 21, DC3-4 setpoint x10 22),
 // applied under the lock that records the command, so received() true means the frame has changed. A command the box
@@ -103,6 +105,8 @@ public:
         return frame_;
     }
     void set_muted(bool muted) { muted_.store(muted); }
+    /// While muted, stream @p n more frames, then fall silent again.
+    void allow_frames(int n) { allowed_.fetch_add(n); }
     /// Frames written to the pty so far.
     long long frames_sent() const { return frames_sent_.load(); }
     /// Returns once the worker has finished two passes after this call: a frame it was writing when
@@ -156,6 +160,7 @@ private:
                         if (!pending.empty()) {
                             std::lock_guard<std::mutex> lock(mutex_);
                             commands_.push_back(pending);
+                            apply_light_command(pending);
                             apply_box_command(pending);
                         }
                         note_move_command(pending);
@@ -176,7 +181,7 @@ private:
                 hold_entered_ = true;
                 ConnectHoldGate::note_entered();
             }
-            if (!muted_.load() && !hold_shut && now - started >= std::chrono::milliseconds(first_frame_hold_ms_) &&
+            if ((!muted_.load() || allowed_.load() > 0) && !hold_shut && now - started >= std::chrono::milliseconds(first_frame_hold_ms_) &&
                 now - last_stream >= std::chrono::milliseconds(interval_ms_)) {
                 last_stream = now;
                 std::string frame;
@@ -185,6 +190,7 @@ private:
                     frame = frame_;
                 }
                 pty_write_bounded(pty_.master_fd(), frame, stop_);
+                if (allowed_.load() > 0) allowed_.fetch_sub(1);
                 frames_sent_.fetch_add(1);
             }
             apply_arrived_move(now);
@@ -243,6 +249,16 @@ private:
         set_field(4, text);
     }
 
+    // Worker thread, caller holds mutex_. A light command rewrites a cover frame's brightness field (file header).
+    void apply_light_command(const std::string& command) {
+        if (frame_.rfind("WandererCover", 0) != 0) return;
+        if (command == "9999") {
+            set_field(6, "0");
+        } else if (command.size() <= 3 && command.find_first_not_of("0123456789") == std::string::npos) {
+            set_field(6, command);
+        }
+    }
+
     // Worker thread, caller holds mutex_. A box output command rewrites its frame field (file header).
     void apply_box_command(const std::string& command) {
         if (!box_outputs_ || command.find_first_not_of("0123456789") != std::string::npos) return;
@@ -289,6 +305,7 @@ private:
     std::thread worker_;
     std::atomic<bool> stop_{false};
     std::atomic<bool> muted_{false};
+    std::atomic<int> allowed_{0};  // frames still to send while muted
     std::atomic<long long> frames_sent_{0};
     std::atomic<long long> passes_{0};
     const int sfw_travel_ms_;

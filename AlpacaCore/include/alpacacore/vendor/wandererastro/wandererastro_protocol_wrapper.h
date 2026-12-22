@@ -17,6 +17,8 @@
 
 #include <chrono>
 #include <cstdint>
+#include <cmath>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -53,9 +55,30 @@ struct WandererStatus {
     double current_position = 0.0;  // current cover angle (degrees)
     double voltage = 0.0;           // input voltage (V)
     int brightness = 0;             // flat panel PWM (0-255)
+    bool has_brightness = false;    // the frame carried the brightness field
     int dew_heater = 0;             // dew heater power (0/50/100/150)
     bool asiair_control = false;    // ASIAIR control enabled flag
+
+    // Set by the protocol wrapper as a frame lands, counted from 1 at each connect. A client that waits for the
+    // cover to arrive compares closed_frame or open_frame with the frame its command went out at.
+    std::uint64_t frame = 0;         // this frame's number
+    std::uint64_t closed_frame = 0;  // the last frame that found the cover at its closed angle; 0 for none
+    std::uint64_t open_frame = 0;    // the last frame that found the cover at its open angle; 0 for none
 };
+
+/// How far from a configured end the cover still counts as there. The cover reports no "motion complete" signal; the
+/// INDI driver uses the same tolerance.
+inline constexpr double kCoverEndToleranceDeg = 10.0;
+
+/// True when @p s shows the cover at its closed angle.
+inline bool cover_at_closed_end(const WandererStatus& s) {
+    return std::fabs(s.current_position - s.close_position) <= kCoverEndToleranceDeg;
+}
+
+/// True when @p s shows the cover at its open angle.
+inline bool cover_at_open_end(const WandererStatus& s) {
+    return std::fabs(s.current_position - s.open_position) <= kCoverEndToleranceDeg;
+}
 
 /**
  * @brief Connection configuration for the WandererCover.
