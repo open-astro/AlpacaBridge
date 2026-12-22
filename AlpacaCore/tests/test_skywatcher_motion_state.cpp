@@ -369,9 +369,9 @@ TEST_CASE("SkyWatcher state - the end of an RA jog leaves a Dec jog alone with a
     rig.run_for(1s);
     CHECK(rig.mount.step_period(2) == jog_period);
     rig.call([&] { rig.driver->move_axis(1, 0.0); });
-    REQUIRE(rig.until([&] { return rig.idle(); }, 5s));
-    CHECK(rig.mount.axis_running(2));  // the offset is back
-    CHECK(rig.mount.step_period(2) != jog_period);
+    // Slewing reads false once the jog has stopped. The offset starts again after that.
+    CHECK(rig.until([&] { return rig.mount.axis_running(2) && rig.mount.step_period(2) != jog_period; }, 5s));
+    CHECK(rig.idle());
     rig.driver->set_connected(false);
 }
 
