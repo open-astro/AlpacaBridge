@@ -1580,21 +1580,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 3542,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (hook) hook();",
-    "classification": "equivalent",
-    "reason": "`if (hook)` forced true: with no hook installed an empty std::function is called and throws std::bad_function_call inside the slew body lambda. AsyncOperation::run catches it (async_operation.h:407-412) and keeps it as last_failure_, which the SynScan driver never reads; the body had already finished, so no flag or wire traffic changes. Only effect is a 'stale operation failed' Warn for a replaced body (:431), a by-product, not a feature.",
-    "identity": [
-      1,
-      13,
-      0,
-      17,
-      "((void)(hook), true)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
     "at": 3580,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (axis == 0 && connected_ && tracking_mode_cached_ > 0) {",
@@ -2296,14 +2281,6 @@
     "line": "logged_wait = true;",
     "classification": "equivalent",
     "reason": "'logged_wait = true' becomes '= 0' (main :5181): the 'the mount is moving, the mount clock re-sync waits' line is then logged on every loop pass instead of once. Info-level log only; convention: equivalent."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 5206,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (hook) hook(wrote);",
-    "classification": "equivalent",
-    "reason": "'if (hook) hook(wrote)' becomes 'if (true) hook(wrote)' (main :5205). With a hook set nothing changes; with an empty std::function the call throws bad_function_call, which the 'catch (...)' in the same noexcept function (main :5206-5207) swallows. No observable effect."
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",

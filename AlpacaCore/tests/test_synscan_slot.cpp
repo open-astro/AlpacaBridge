@@ -68,7 +68,7 @@ alpacacore::vendor::synscan::ConnectionInfo endpoint(int port) {
 }
 
 void refuse_slot_threads(alpacacore::TelescopeDriver& driver) {
-    alpacacore::vendor::synscan::set_slew_spawn_for_testing(driver, [](std::function<void()>) -> std::thread {
+    alpacacore::vendor::synscan::seams_for_testing(driver).slew_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
 }
@@ -149,7 +149,7 @@ TEST_CASE("SynScan slot - disconnect during a refused start's verified stop pres
     REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
     refuse_slot_threads(*rig.driver);
     std::atomic<bool> closing{false};
-    alpacacore::vendor::synscan::set_closing_hook_for_testing(*rig.driver, [&] { closing = true; });
+    alpacacore::vendor::synscan::seams_for_testing(*rig.driver).closing.set([&] { closing = true; });
     std::atomic<bool> refusal_done{false};
     std::exception_ptr failure;
     std::jthread refusal([&] {
@@ -171,7 +171,7 @@ TEST_CASE("SynScan slot - disconnect during a refused start's verified stop pres
     const bool completed = rig.clock.drain_until([&] { return refusal_done.load(); }, 100ms, 5s);
     refusal.join();
     disconnect.join();
-    alpacacore::vendor::synscan::set_closing_hook_for_testing(*rig.driver, {});
+    alpacacore::vendor::synscan::seams_for_testing(*rig.driver).closing.set({});
     REQUIRE(in_verifier);
     CHECK(closing_during_stop);
     CHECK(completed);
@@ -236,9 +236,10 @@ TEST_CASE("SynScan slot - a refused pulse timer start stops the axis and clears 
     Rig rig;
     const int passthrough_before = rig.st->command_count('P');
 
-    alpacacore::vendor::synscan::set_pulse_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
-        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
-    });
+    alpacacore::vendor::synscan::seams_for_testing(*rig.driver)
+        .pulse_spawn.set([](std::function<void()>) -> std::thread {
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        });
     require_alpaca_error([&] { rig.driver->pulse_guide(0, 2000); }, alpacacore::AlpacaError::DriverException);
 
     CHECK(rig.st->command_count('P') >= passthrough_before + 2);  // the rate command, then the stop
@@ -270,9 +271,10 @@ TEST_CASE("SynScan slot - a refused RA pulse timer start restores tracking after
     rig.driver->set_tracking(true);
     const int tracking_before = rig.st->command_count('T');
 
-    alpacacore::vendor::synscan::set_pulse_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
-        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
-    });
+    alpacacore::vendor::synscan::seams_for_testing(*rig.driver)
+        .pulse_spawn.set([](std::function<void()>) -> std::thread {
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        });
     CHECK_THROWS_AS(rig.driver->pulse_guide(2, 2000), alpacacore::AlpacaException);
 
     CHECK(rig.st->command_count('T') > tracking_before);
@@ -283,9 +285,10 @@ TEST_CASE("SynScan slot - a refused start whose tracking restore lands clears th
           "[synscan][telescope][async][slot]") {
     Rig rig;
     rig.driver->set_tracking(true);
-    alpacacore::vendor::synscan::set_pulse_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
-        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
-    });
+    alpacacore::vendor::synscan::seams_for_testing(*rig.driver)
+        .pulse_spawn.set([](std::function<void()>) -> std::thread {
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        });
 
     // The RA rate command and its stop replace tracking on the handset, so after this restore fails the handset holds
     // mode 0; the next pulse still restores the mode the client asked for, not that 0.
@@ -305,9 +308,10 @@ TEST_CASE("SynScan slot - a refused RA pulse timer start restores the tracking m
     Rig rig;
     rig.driver->set_tracking(true);
     const auto mode = static_cast<char>(rig.st->tracking_mode.load());
-    alpacacore::vendor::synscan::set_pulse_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
-        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
-    });
+    alpacacore::vendor::synscan::seams_for_testing(*rig.driver)
+        .pulse_spawn.set([](std::function<void()>) -> std::thread {
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        });
     CHECK_THROWS_AS(rig.driver->pulse_guide(2, 2000), alpacacore::AlpacaException);
 
     const auto commands = rig.st->command_snapshot();
@@ -321,9 +325,10 @@ TEST_CASE("SynScan slot - a refused Dec pulse timer start leaves tracking alone"
     Rig rig;
     rig.driver->set_tracking(true);
     const int tracking_before = rig.st->command_count('T');
-    alpacacore::vendor::synscan::set_pulse_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
-        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
-    });
+    alpacacore::vendor::synscan::seams_for_testing(*rig.driver)
+        .pulse_spawn.set([](std::function<void()>) -> std::thread {
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        });
     CHECK_THROWS_AS(rig.driver->pulse_guide(0, 2000), alpacacore::AlpacaException);
 
     CHECK(rig.st->command_count('T') == tracking_before);  // a Dec stop does not touch tracking
@@ -358,7 +363,7 @@ TEST_CASE("SynScan slot - an async goto overtaken before its wire turn sends no 
     alpacacore::test::Latch dispatch;
     std::atomic<bool> goto_queued{false};
     alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*rig.driver, true);
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*rig.driver, [&] {
+    alpacacore::vendor::synscan::seams_for_testing(*rig.driver).wire_turn_wait.set([&] {
         if (!goto_queued.exchange(true)) {
             dispatch.block();
         } else {
@@ -368,7 +373,7 @@ TEST_CASE("SynScan slot - an async goto overtaken before its wire turn sends no 
     rig.driver->slew_to_coordinates_async(5.5, 20.0);
     REQUIRE(dispatch.wait_entered());
     alpacacore::test::call_stepping(rig.clock, [&] { rig.driver->abort_slew(); });
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*rig.driver, {});
+    alpacacore::vendor::synscan::seams_for_testing(*rig.driver).wire_turn_wait.set({});
     rig.driver->set_connected(false);  // join the replaced worker before counting all its writes
     CHECK(rig.st->goto_count.load() == 0);
     CHECK(rig.st->command_count('M') == 1);
@@ -382,7 +387,7 @@ TEST_CASE("SynScan slot - a late Park body cannot release the next Park's motion
     Rig rig;
     auto& driver = *rig.driver;
     // Hold the first Park before it takes a wire turn. Unpark and the second Park can finish their claims.
-    alpacacore::vendor::synscan::set_slew_spawn_for_testing(driver, [&](std::function<void()> body) {
+    alpacacore::vendor::synscan::seams_for_testing(driver).slew_spawn.set([&](std::function<void()> body) {
         if (!std::exchange(first, false)) return std::thread(std::move(body));
         return std::thread([&, body = std::move(body)] {
             dispatch.block();
@@ -407,7 +412,7 @@ TEST_CASE("SynScan slot - Unpark ends a failed Park's stop verification without 
     SendFault fault(EHOSTUNREACH, [](const std::string& command) { return command.starts_with('r'); });
     Rig rig;
     auto& driver = *rig.driver;
-    alpacacore::vendor::synscan::set_slew_body_exit_hook_for_testing(driver, [&] { returned = true; });
+    alpacacore::vendor::synscan::seams_for_testing(driver).slew_body_exit.set([&] { returned = true; });
     REQUIRE(rig.clock.wait_for_waiters(1, 5s));  // status poll
     const auto waiters = rig.clock.waiter_threads();
     fault.arm();
@@ -436,7 +441,7 @@ TEST_CASE("SynScan slot - a refused goto or Park start does not revive a pulse e
     std::promise<std::thread::id> body_thread;
     auto body_id = body_thread.get_future();
     std::atomic<bool> named{false};
-    alpacacore::vendor::synscan::set_pulse_spawn_for_testing(driver, [&](std::function<void()> body) {
+    alpacacore::vendor::synscan::seams_for_testing(driver).pulse_spawn.set([&](std::function<void()> body) {
         std::thread thread(std::move(body));
         if (!named.exchange(true)) body_thread.set_value(thread.get_id());
         return thread;

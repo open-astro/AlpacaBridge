@@ -327,6 +327,14 @@ public:
           clock_(clock) {
         guide_rate_.ra = kDefaultGuideRateDegPerSec;
         guide_rate_.dec = kDefaultGuideRateDegPerSec;
+        seams_.slew_spawn.bind(slew_);
+        // One field for both axes: a case that refuses or holds a pulse thread does it on either axis.
+        seams_.pulse_spawn.bind_sink([this](const util::TestSpawn::Spawn& spawn) {
+            pulse_ops_[0].set_spawn_for_testing(spawn);
+            pulse_ops_[1].set_spawn_for_testing(spawn);
+        });
+        seams_.clock_resync_spawn.bind(clock_resync_);
+        seams_.move_axis_cap_spawn.bind(move_axis_cap_);
     }
 
     ~SynScanTelescopeDriver() override {
@@ -340,7 +348,7 @@ public:
         set_closing(true);
         const bool interrupt = connected_.load();
         if (interrupt) SynScanProtocolWrapper::instance().set_interrupt(true);
-        run_closing_hook_for_testing();
+        seams_.closing.run_noexcept();
         cancel_async_tasks();
         {
             // Under transition_mutex_, as every other reaper and starter of the clock slot (open-astro#2419).
@@ -493,7 +501,7 @@ public:
         }
         // A host clock change seen before this connect is covered by the connect's own trust check: a reconnect never
         // inherits a pending re-sync (open-astro#2419).
-        notify_connect_start_for_testing();
+        seams_.connect_start();
         host_clock_gate_.drop_owed();
         host_clock_gate_.begin_connect();
         auto& protocol = SynScanProtocolWrapper::instance();
@@ -1537,9 +1545,7 @@ public:
 
         // Each axis has its own slot; the supersede above happened before the turn
         // was released, so the old timer cannot stop this replacement pulse.
-        if (pulse_start_hook_) {
-            pulse_start_hook_(axis);  // test seam: the old timer may run here
-        }
+        seams_.pulse_start(axis);  // test seam: the old timer may run here
         try {
             pulse_ops_[axis].start(
                 [this, axis, duration](util::OperationContext& ctx) { run_pulse_stop_body(ctx, axis, duration); });
@@ -2788,7 +2794,7 @@ private:
                 SynScanProtocolWrapper::instance().set_interrupt(true);
                 interrupting_ = true;
             }
-            driver_.run_closing_hook_for_testing();
+            driver_.seams_.closing();
         }
         void end() {
             if (active_) {
@@ -3257,7 +3263,9 @@ private:
             std::unique_lock<std::mutex> turn_lock(driver_.turn_mutex_);
             const uint64_t ticket = driver_.turn_next_++;
             lock.unlock();
-            driver_.notify_wire_turn_wait_for_testing(turn_lock);
+            turn_lock.unlock();  // the test seam may block, and the holder of the turn needs turn_mutex_ to pass it on
+            driver_.seams_.wire_turn_wait();
+            turn_lock.lock();
             driver_.turn_cv_.wait(turn_lock, [&] { return driver_.turn_serving_ == ticket; });
             turn_lock.unlock();
             lock.lock();
@@ -3275,19 +3283,6 @@ private:
     private:
         SynScanTelescopeDriver& driver_;
     };
-
-    void notify_wire_turn_wait_for_testing(std::unique_lock<std::mutex>& turn_lock) {
-        std::function<void()> hook;
-        {
-            std::lock_guard<std::mutex> lock(turn_hook_mutex_);
-            hook = turn_wait_hook_;
-        }
-        if (hook) {
-            turn_lock.unlock();
-            hook();
-            turn_lock.lock();
-        }
-    }
 
     // One command in its turn: takes the ticket, waits, and sends `fn` with mutex_ released only while `owns()`
     // (evaluated at the turn, under mutex_) still holds. Returns whether it sent. `lock` is held on entry and on
@@ -3316,7 +3311,7 @@ private:
         try {
             slew_.start([this, body = std::move(body)](util::OperationContext& ctx) {
                 body(ctx);
-                run_slew_body_exit_hook_for_testing();
+                seams_.slew_body_exit();
             });
         } catch (...) {
             std::unique_lock<std::mutex> lock(mutex_);
@@ -3630,23 +3625,8 @@ public:
     friend void cancel_motion_for_testing(TelescopeDriver& driver);
     friend void cancel_slew_slot_for_testing(TelescopeDriver& driver);
 
-    void set_slew_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        slew_.set_spawn_for_testing(std::move(spawn));
-    }
-
-    void set_move_axis_cap_spawn_for_testing(const std::function<std::thread(std::function<void()>)>& spawn) {
-        move_axis_cap_.set_spawn_for_testing(spawn);
-    }
-
-    // Reaches the pulse slots only: the slew seam above cannot refuse a pulse start.
-    void set_pulse_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        pulse_ops_[0].set_spawn_for_testing(spawn);
-        pulse_ops_[1].set_spawn_for_testing(std::move(spawn));
-    }
-    void set_clock_resync_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        clock_resync_.set_spawn_for_testing(std::move(spawn));
-    }
-    void set_pulse_start_hook_for_testing(std::function<void(int)> hook) { pulse_start_hook_ = std::move(hook); }
+    // The hook and spawn seams, for seams_for_testing().
+    SynScanTelescopeSeams& seams() { return seams_; }
 
     // Forward the module's seams (util::PolledState::pause_for_testing / poll_now_for_testing). A paused poll waits its
     // ticks on the task clock and probes nothing: a case that scripts the handset's replies or advances the clock
@@ -3663,53 +3643,6 @@ public:
             poll_quiet_until_ = util::TaskClock::clock::time_point::min();
         }
         polled_.poll_now_for_testing();
-    }
-
-    // Called between a probe's last exchange and its decode, with no driver lock held and the probe still marked as
-    // sampling: a reply gate on the handset cannot stand in for it, because a gated exchange holds the wrapper's lock
-    // and every other command queues behind it.
-    void set_status_poll_after_sample_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> lock(probe_hook_mutex_);
-        probe_after_sample_hook_ = std::move(hook);
-    }
-
-    // Called by each sender right after it takes its wire-turn ticket and before it waits for its turn, with no
-    // driver lock held (turn_mutex_ is released around the call): a case that holds the wire in one exchange learns
-    // that a second sender is queued behind it without sleeping. An empty function (the default) does nothing.
-    void set_wire_turn_wait_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> lock(turn_hook_mutex_);
-        turn_wait_hook_ = std::move(hook);
-    }
-
-    // Called by a Disconnect and the destructor right after they decide whether to raise the wrapper interrupt, with no
-    // driver lock held: a case can hold the teardown there to check whose exchanges it cuts. An empty function (the
-    // default) does nothing.
-    void set_closing_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> lock(turn_hook_mutex_);
-        closing_hook_ = std::move(hook);
-    }
-    // Called on the slew slot's thread as each slew or Park body returns, before the slot counts it as returned, with
-    // no driver lock held: a case holds a cancelled body there to act while it is still winding down (#2586). An empty
-    // function (the default) does nothing.
-    void set_slew_body_exit_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> lock(turn_hook_mutex_);
-        slew_body_exit_hook_ = std::move(hook);
-    }
-    void run_slew_body_exit_hook_for_testing() {
-        std::function<void()> hook;
-        {
-            std::lock_guard<std::mutex> lock(turn_hook_mutex_);
-            hook = slew_body_exit_hook_;
-        }
-        if (hook) hook();
-    }
-    void run_closing_hook_for_testing() {
-        std::function<void()> hook;
-        {
-            std::lock_guard<std::mutex> lock(turn_hook_mutex_);
-            hook = closing_hook_;
-        }
-        if (hook) hook();
     }
 
     // Replaces the wall time every local-sidereal-time read uses; an empty function restores system_clock.
@@ -4519,22 +4452,11 @@ private:
             }
             throw;
         }
-        run_after_sample_hook();
+        seams_.status_poll_after_sample();
         std::lock_guard<std::mutex> lock(mutex_);  // the RA correction reads the readback tick
         clear_stop_unverified_if_stopped_locked(stop_unverified_epoch, raw, precise);
         const auto previous = polled_.read();
         return decode_sample_locked(raw, precise, previous ? previous->value : PolledFrame{});
-    }
-
-    void run_after_sample_hook() {
-        std::function<void()> hook;
-        {
-            std::lock_guard<std::mutex> lock(probe_hook_mutex_);
-            hook = probe_after_sample_hook_;
-        }
-        if (hook) {
-            hook();
-        }
     }
 
     // A fault the poll has latched (three failed probes): every getter that serves the link throws it. Takes only the
@@ -5439,7 +5361,7 @@ private:
         struct Done {
             SynScanTelescopeDriver& driver;
             const bool& wrote;
-            ~Done() { driver.notify_clock_resync_done_for_testing(wrote); }
+            ~Done() { driver.seams_.clock_resync_done.run_noexcept(wrote); }
         } done{*this, wrote};
         try {
             if (!util::HostClockTrust::trusted()) {
@@ -5494,43 +5416,10 @@ private:
         }
     }
 
-    void notify_clock_resync_done_for_testing(bool wrote) noexcept {
-        try {
-            std::function<void(bool)> hook;
-            {
-                std::lock_guard<std::mutex> lock(clock_resync_hook_mutex_);
-                hook = clock_resync_done_hook_;
-            }
-            if (hook) hook(wrote);
-        } catch (...) {  // NOLINT(bugprone-empty-catch): a test hook must not escape the body
-        }
-    }
-
 public:
-    void set_clock_resync_done_hook_for_testing(std::function<void(bool)> hook) {
-        std::lock_guard<std::mutex> lock(clock_resync_hook_mutex_);
-        clock_resync_done_hook_ = std::move(hook);
-    }
-
     int clock_resync_starts_for_testing() const { return clock_resync_starts_.load(); }
 
-    void set_connect_start_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> lock(clock_resync_hook_mutex_);
-        connect_start_hook_ = std::move(hook);
-    }
-
 private:
-    // Runs the connect-start test hook, under transition_mutex_ and, on a relink, initiator_mutex_ too; never under
-    // mutex_ or a wire turn (see set_connect_start_hook_for_testing()).
-    void notify_connect_start_for_testing() {
-        std::function<void()> hook;
-        {
-            std::lock_guard<std::mutex> lock(clock_resync_hook_mutex_);
-            hook = connect_start_hook_;
-        }
-        if (hook) hook();
-    }
-
     int device_number_;
     ConnectionInfo connection_info_;
     // Set by the auto-detect factory; empty for an explicit port or host.
@@ -5562,8 +5451,6 @@ private:
     bool probe_sampling_ = false;       // a probe is inside its exchanges
     std::atomic<bool> closing_{false};  // a disconnect is under way: probes and the hunt stop at the next exchange
     std::atomic<bool> seeding_{false};  // the next probe is the connect's first and may return an unknown frame
-    mutable std::mutex probe_hook_mutex_;
-    std::function<void()> probe_after_sample_hook_;  // test seam, see set_status_poll_after_sample_hook_for_testing()
     std::atomic<int> probe_tick_{0};  // probe count this session; a multiple of kSlowPollEvery is a full sample
     // open-astro#1030: the handset's once-a-second RA readback tick, anchored after the last GOTO. Valid until the
     // deadline; a tracking-mode or time write and connect/disconnect invalidate it.
@@ -5667,10 +5554,7 @@ private:
     // Bumped by each successful client UTCDate write (under config_write_mutex_ and mutex_); a re-sync decided at an
     // older value writes nothing.
     std::atomic<uint64_t> utc_write_generation_{0};
-    std::atomic<int> clock_resync_starts_{0};           // test seam, see clock_resync_starts_for_testing()
-    std::mutex clock_resync_hook_mutex_;                // a leaf
-    std::function<void(bool)> clock_resync_done_hook_;  // test seam, see set_clock_resync_done_hook_for_testing()
-    std::function<void()> connect_start_hook_;          // test seam, see set_connect_start_hook_for_testing()
+    std::atomic<int> clock_resync_starts_{0};          // test seam, see clock_resync_starts_for_testing()
     const SynScanAlignmentSetting alignment_setting_;  // AZ-EQ geometry from the device config (#860)
     GuideRate guide_rate_{};
     // IsPulseGuiding per axis (0 RA, 1 Dec): the pulse plus the completion delay (decision 0022).
@@ -5703,10 +5587,6 @@ private:
     // The ordered wire turn (see WireTurn). A leaf mutex: held only to move the two counters or to wait on the cv.
     std::mutex turn_mutex_;
     std::condition_variable turn_cv_;
-    std::mutex turn_hook_mutex_;
-    std::function<void()> turn_wait_hook_;  // test seam, see set_wire_turn_wait_hook_for_testing()
-    std::function<void()> closing_hook_;    // test seam, see set_closing_hook_for_testing()
-    std::function<void()> slew_body_exit_hook_;  // test seam, see set_slew_body_exit_hook_for_testing()
     uint64_t turn_next_ = 0;     // next ticket to hand out
     uint64_t turn_serving_ = 0;  // ticket whose sender may send now
     double park_ra_hours_ = 0.0;
@@ -5740,14 +5620,15 @@ private:
     std::function<std::chrono::system_clock::time_point()> sidereal_wall_clock_;
     // Declared last, initialised last; must outlive the driver (decision 0005).
     util::TaskClock& clock_;
+    // Test seams, bound in the constructor; empty in production. Before the slots, so every body that runs a hook is
+    // joined first.
+    SynScanTelescopeSeams seams_;
     // Declared after clock_ (the slots take it) and last, so they are destroyed
     // (and join) before any member their bodies touch. The slew slot carries
     // slew, Park and the refinement passes; each axis has its own pulse slot and
     // generation, so a pulse on one axis never supersedes the other's. A
     // replacement pulse or a moving MoveAxis bumps its own axis's generation,
     // a slew or Park both (supersede_pulse_locked()).
-    // Test seam (set_pulse_start_hook_for_testing): set only while no PulseGuide is in flight, read by pulse_guide().
-    std::function<void(int)> pulse_start_hook_;
     util::OperationGeneration slew_generation_;
     util::AsyncOperation slew_{"SynScan slew", slew_generation_, clock_};
     util::OperationGeneration poll_generation_;
@@ -5802,6 +5683,10 @@ std::unique_ptr<TelescopeDriver> create_synscan_telescope_with_site(
                                                     alignment, util::ConnectionResolver<ConnectionInfo>{}, clock);
 }
 
+SynScanTelescopeSeams& seams_for_testing(TelescopeDriver& driver) {
+    return dynamic_cast<SynScanTelescopeDriver&>(driver).seams();
+}
+
 void cancel_motion_for_testing(TelescopeDriver& driver) {
     auto& mount = dynamic_cast<SynScanTelescopeDriver&>(driver);
     std::lock_guard<std::mutex> lock(mount.mutex_);
@@ -5812,83 +5697,15 @@ void cancel_slew_slot_for_testing(TelescopeDriver& driver) {
     dynamic_cast<SynScanTelescopeDriver&>(driver).slew_.cancel();
 }
 
-void set_slew_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* synscan = dynamic_cast<SynScanTelescopeDriver*>(&driver)) {
-        synscan->set_slew_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_pulse_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* synscan = dynamic_cast<SynScanTelescopeDriver*>(&driver)) {
-        synscan->set_pulse_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_clock_resync_spawn_for_testing(TelescopeDriver& driver,
-                                        std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* synscan = dynamic_cast<SynScanTelescopeDriver*>(&driver)) {
-        synscan->set_clock_resync_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_pulse_start_hook_for_testing(TelescopeDriver& driver, std::function<void(int axis)> hook) {
-    if (auto* synscan = dynamic_cast<SynScanTelescopeDriver*>(&driver)) {
-        synscan->set_pulse_start_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
-                                         std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* synscan = dynamic_cast<SynScanTelescopeDriver*>(&driver)) {
-        synscan->set_move_axis_cap_spawn_for_testing(std::move(spawn));
-    }
-}
-
 void set_status_poll_paused_for_testing(TelescopeDriver& driver, bool paused) {
     if (auto* synscan = dynamic_cast<SynScanTelescopeDriver*>(&driver)) {
         synscan->set_status_poll_paused_for_testing(paused);
     }
 }
 
-void set_status_poll_after_sample_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* synscan = dynamic_cast<SynScanTelescopeDriver*>(&driver)) {
-        synscan->set_status_poll_after_sample_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_wire_turn_wait_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* synscan = dynamic_cast<SynScanTelescopeDriver*>(&driver)) {
-        synscan->set_wire_turn_wait_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_clock_resync_done_hook_for_testing(TelescopeDriver& driver, std::function<void(bool wrote)> hook) {
-    if (auto* synscan = dynamic_cast<SynScanTelescopeDriver*>(&driver)) {
-        synscan->set_clock_resync_done_hook_for_testing(std::move(hook));
-    }
-}
-
 int clock_resync_starts_for_testing(const TelescopeDriver& driver) {
     const auto* synscan = dynamic_cast<const SynScanTelescopeDriver*>(&driver);
     return synscan != nullptr ? synscan->clock_resync_starts_for_testing() : 0;
-}
-
-void set_connect_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* synscan = dynamic_cast<SynScanTelescopeDriver*>(&driver)) {
-        synscan->set_connect_start_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_slew_body_exit_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* synscan = dynamic_cast<SynScanTelescopeDriver*>(&driver)) {
-        synscan->set_slew_body_exit_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_closing_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* synscan = dynamic_cast<SynScanTelescopeDriver*>(&driver)) {
-        synscan->set_closing_hook_for_testing(std::move(hook));
-    }
 }
 
 void poll_status_now_for_testing(TelescopeDriver& driver) {

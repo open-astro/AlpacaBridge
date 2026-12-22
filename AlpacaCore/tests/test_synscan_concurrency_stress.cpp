@@ -245,8 +245,8 @@ TEST_CASE("SynScan telescope - destruction ends an in-flight connect before the 
     auto driver = alpacacore::vendor::synscan::create_synscan_telescope(
         0, synscan_endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4);
     const AlpacaDriver& observed = *driver;
-    alpacacore::vendor::synscan::set_closing_hook_for_testing(*driver,
-                                                              [&observed] { CHECK_FALSE(observed.get_connecting()); });
+    alpacacore::vendor::synscan::seams_for_testing(*driver).closing.set(
+        [&observed] { CHECK_FALSE(observed.get_connecting()); });
     driver->connect();
     REQUIRE(driver->get_connecting());
     driver.reset();

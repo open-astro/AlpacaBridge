@@ -382,12 +382,12 @@ TEST_CASE("SynScan snapshot - a setter's value is read back at once and a stale 
     driver->set_tracking(true);
     rig.pause(true);
     std::atomic<bool> once{false};
-    sc::set_status_poll_after_sample_hook_for_testing(rig.driver(), [&] {
+    sc::seams_for_testing(rig.driver()).status_poll_after_sample.set([&] {
         if (!once.exchange(true)) driver->set_tracking(false);
     });
     rig.poll_now();  // samples tracking on, then the hook writes off
     CHECK_FALSE(driver->get_tracking());
-    sc::set_status_poll_after_sample_hook_for_testing(rig.driver(), nullptr);
+    sc::seams_for_testing(rig.driver()).status_poll_after_sample.set(nullptr);
     rig.poll_now();  // the next poll reads the handset, which holds off
     CHECK_FALSE(driver->get_tracking());
     driver->set_connected(false);
@@ -414,14 +414,14 @@ TEST_CASE("SynScan snapshot - a sync, a slew start and a clock write are read ba
 
     // A poll that sampled before the sync publishes after it: the sync wins.
     std::atomic<bool> once{false};
-    sc::set_status_poll_after_sample_hook_for_testing(rig.driver(), [&] {
+    sc::seams_for_testing(rig.driver()).status_poll_after_sample.set([&] {
         if (!once.exchange(true)) driver->sync_to_coordinates(9.0, -64.0);
     });
     rig.poll_now();
     rig.clock().advance(past_override);
     CHECK(std::abs(driver->get_right_ascension() - 9.0) < 1e-9);
     CHECK(std::abs(driver->get_declination() - (-64.0)) < 1e-9);
-    sc::set_status_poll_after_sample_hook_for_testing(rig.driver(), nullptr);
+    sc::seams_for_testing(rig.driver()).status_poll_after_sample.set(nullptr);
 
     // The next poll reads the handset (Dec only: the precise RA read is corrected against the last known RA).
     rig.poll_now();
@@ -782,7 +782,7 @@ TEST_CASE("SynScan snapshot - a slewing re-read that finds no change does not dr
     // GOTO the position stayed at its pre-slew value.
     rig.clock().advance(seconds(5));
     std::atomic<bool> once{false};
-    sc::set_status_poll_after_sample_hook_for_testing(rig.driver(), [&] {
+    sc::seams_for_testing(rig.driver()).status_poll_after_sample.set([&] {
         if (once.exchange(true)) return;
         try {
             driver->pulse_guide(2, 500);
@@ -790,7 +790,7 @@ TEST_CASE("SynScan snapshot - a slewing re-read that finds no change does not dr
         }
     });
     rig.poll_now();
-    sc::set_status_poll_after_sample_hook_for_testing(rig.driver(), nullptr);
+    sc::seams_for_testing(rig.driver()).status_poll_after_sample.set(nullptr);
     REQUIRE(once.load());
     const auto stamp = parse_timestamp(time_stamp_of(*driver));
     CHECK(std::chrono::duration<double>(std::chrono::system_clock::now() - stamp).count() < 1.0);
@@ -1407,7 +1407,7 @@ TEST_CASE("SynScan snapshot - a never-connected second device's teardown leaves 
     auto never_connected = make_tcp_driver(rig.fake(), rig.clock(), rig.timeout_ms, true, 1);
     // A raised interrupt would last only as long as this teardown, far less than one read slice: hold the teardown
     // where it has decided, so a wrongly raised interrupt is still up while the read below waits.
-    sc::set_closing_hook_for_testing(*never_connected, [] { std::this_thread::sleep_for(milliseconds(300)); });
+    sc::seams_for_testing(*never_connected).closing.set([] { std::this_thread::sleep_for(milliseconds(300)); });
 
     st->latency_ms = 800;  // the exchange below is on the wire for 800 ms
     const int before = st->transactions.load();
@@ -1543,9 +1543,9 @@ TEST_CASE("SynScan Link - a Connect after a Disconnect of a lost link opens a se
     rig.fake().replug();
 
     std::atomic<int> teardowns{0};
-    sc::set_closing_hook_for_testing(driver, [&] { ++teardowns; });
+    sc::seams_for_testing(driver).closing.set([&] { ++teardowns; });
     driver.set_connected(true);
-    sc::set_closing_hook_for_testing(driver, {});
+    sc::seams_for_testing(driver).closing.set({});
     CHECK(driver.get_connected());
     CHECK(teardowns.load() == 0);
 }
@@ -1839,12 +1839,12 @@ TEST_CASE("SynScan Link - a Tracking write waiting its turn when the cable is pu
     Cleanup cleanup{release, released, holder, waiter};
 
     REQUIRE(on_wire.get_future().wait_for(kSettle) == std::future_status::ready);
-    sc::set_wire_turn_wait_hook_for_testing(rig.driver(), [&] {
+    sc::seams_for_testing(rig.driver()).wire_turn_wait.set([&] {
         if (!queued_set.exchange(true)) queued.set_value();
     });
     waiter = std::thread([&] { run(waiter_code); });
     REQUIRE(queued.get_future().wait_for(kSettle) == std::future_status::ready);
-    sc::set_wire_turn_wait_hook_for_testing(rig.driver(), nullptr);
+    sc::seams_for_testing(rig.driver()).wire_turn_wait.set(nullptr);
 
     released = true;
     release.set_value();
@@ -2202,7 +2202,7 @@ TEST_CASE("SynScan snapshot - a lost landing measurement ends the GOTO before wa
     clock.set_sleeps_advance(true);
     int result = 0;
     // Keep a probe inside its sample so a hunt would have to wait for the probe to finish.
-    sc::set_status_poll_after_sample_hook_for_testing(driver, [&] {
+    sc::seams_for_testing(driver).status_poll_after_sample.set([&] {
         rig.fake().handset->unplug_on([st = rig.fake().st, reads = -1](const std::string& command) mutable {
             if (command.starts_with('r')) reads = 0;
             if (reads >= 0 && command == "L") st->slewing = ++reads == 1;
@@ -2212,7 +2212,7 @@ TEST_CASE("SynScan snapshot - a lost landing measurement ends the GOTO before wa
     });
     const auto start = clock.now();
     rig.poll_now();
-    sc::set_status_poll_after_sample_hook_for_testing(driver, nullptr);
+    sc::seams_for_testing(driver).status_poll_after_sample.set(nullptr);
     REQUIRE(rig.fake().handset->unplugged());
     CHECK(result == err::NotConnected);
     CHECK(clock.now() - start == milliseconds(250));  // just the interval between moving and stopped
@@ -2236,7 +2236,7 @@ TEST_CASE("SynScan snapshot - an overtaken GOTO cannot publish its stopped reply
         return alpacacore::test::error_code_of([&] { driver.slew_to_coordinates(5.5, 20.0); });
     });
     REQUIRE(status.wait_entered());
-    sc::set_wire_turn_wait_hook_for_testing(driver, [&] { stop.block(); });
+    sc::seams_for_testing(driver).wire_turn_wait.set([&] { stop.block(); });
     auto newer = std::async(std::launch::async, [&] { driver.move_axis(1, 0.0); });
     const bool queued = stop.wait_entered();
     status.release();
@@ -2246,7 +2246,7 @@ TEST_CASE("SynScan snapshot - an overtaken GOTO cannot publish its stopped reply
     const int code = alpacacore::test::error_code_of([&] { slewing = driver.get_slewing(); });
     stop.release();
     newer.get();
-    sc::set_wire_turn_wait_hook_for_testing(driver, nullptr);
+    sc::seams_for_testing(driver).wire_turn_wait.set(nullptr);
     REQUIRE(queued);
     REQUIRE(ended);
     CHECK(slew.get() == err::InvalidOperation);

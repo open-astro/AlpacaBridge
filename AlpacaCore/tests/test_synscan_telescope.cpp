@@ -18,6 +18,9 @@
 #include <alpacacore/vendor/synscan/synscan_protocol_wrapper.h>
 #include <alpacacore/vendor/synscan/synscan_telescope_driver.h>
 #include <alpacacore/version.h>
+#ifdef ALPACACORE_ENABLE_BISQUE
+#include <alpacacore/vendor/bisque/bisque_telescope_driver.h>
+#endif
 #include <unistd.h>
 
 #include <algorithm>
@@ -38,6 +41,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <typeinfo>
 #include <vector>
 
 #include "catch2_compat.h"
@@ -173,13 +177,13 @@ struct HandsetRig {
     void drop_link_during_goto() {
         handset.goto_never_ends.store(true);
         std::thread::id worker;
-        alpacacore::vendor::synscan::set_slew_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        alpacacore::vendor::synscan::seams_for_testing(*driver).slew_spawn.set([&](std::function<void()> body) {
             std::thread thread(std::move(body));
             worker = thread.get_id();
             return thread;
         });
         driver->slew_to_coordinates_async(2.0, 46.0);
-        alpacacore::vendor::synscan::set_slew_spawn_for_testing(*driver, {});
+        alpacacore::vendor::synscan::seams_for_testing(*driver).slew_spawn.set({});
         // The handset counts a GOTO before sending its acknowledgement. Cut the link only after the driver read
         // that acknowledgement and parked its own worker to monitor the running motion.
         REQUIRE(clock.wait_for_waiter_thread(worker, std::chrono::seconds(5)));
@@ -1861,7 +1865,7 @@ TEST_CASE("SynScan Telescope Driver - a refused pulse timer whose stop fails lea
           "[synscan][telescope][unit]") {
     HandsetRig rig;
     auto& d = *rig.driver;
-    alpacacore::vendor::synscan::set_pulse_spawn_for_testing(d, [](std::function<void()>) -> std::thread {
+    alpacacore::vendor::synscan::seams_for_testing(d).pulse_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again), "no thread");
     });
     SendFault fault([](const std::string& c) { return c == variable_rate(17, 6, 0); });  // the Dec stop
@@ -2043,7 +2047,7 @@ TEST_CASE("SynScan Telescope Driver - a refused slew start whose tracking restor
     rig.handset.goto_never_ends.store(true);
     d.slew_to_coordinates_async(2.0, 46.0);  // a body in flight, which the second slew displaces
     REQUIRE(alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 1; }, std::chrono::seconds(5)));
-    alpacacore::vendor::synscan::set_slew_spawn_for_testing(d, [](std::function<void()>) -> std::thread {
+    alpacacore::vendor::synscan::seams_for_testing(d).slew_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again), "no thread");
     });
     rig.handset.reject_tracking.store(true);  // the restore after the stop times out
@@ -2072,7 +2076,7 @@ TEST_CASE(
     HandsetRig rig;
     auto& d = *rig.driver;
     rig.handset.tracking_mode.store(2);
-    alpacacore::vendor::synscan::set_move_axis_cap_spawn_for_testing(d, [](std::function<void()>) -> std::thread {
+    alpacacore::vendor::synscan::seams_for_testing(d).move_axis_cap_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again), "no thread");
     });
     std::string message;
@@ -2122,7 +2126,8 @@ TEST_CASE("SynScan Telescope Driver - a refused cap start's stop goes out before
     std::thread newer;
     std::atomic<bool> newer_threw{false};
     std::atomic<int> spawns{0};
-    alpacacore::vendor::synscan::set_move_axis_cap_spawn_for_testing(d, [&](std::function<void()> body) -> std::thread {
+    alpacacore::vendor::synscan::seams_for_testing(d).move_axis_cap_spawn.set([&](std::function<void()> body)
+                                                                                  -> std::thread {
         if (spawns.fetch_add(1) > 0) return std::thread(std::move(body));  // the newer MoveAxis's cap
         newer = std::thread([&] {
             try {
@@ -2152,7 +2157,7 @@ TEST_CASE(
     "[synscan][telescope][unit]") {
     HandsetRig rig;
     auto& d = *rig.driver;
-    alpacacore::vendor::synscan::set_move_axis_cap_spawn_for_testing(d, [](std::function<void()>) -> std::thread {
+    alpacacore::vendor::synscan::seams_for_testing(d).move_axis_cap_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again), "no thread");
     });
     SendFault fault([](const std::string& c) { return c.size() == 8 && c[0] == 'P' && c[1] == 3 && c[2] == 17; });
@@ -2336,7 +2341,7 @@ TEST_CASE("SynScan Telescope Driver - a destructor whose disconnect throws does 
         driver->set_connected(true);
         auto calls = std::make_shared<std::atomic<int>>(0);
         // The destructor runs the hook itself, then once more inside its set_connected(false): that one throws.
-        alpacacore::vendor::synscan::set_closing_hook_for_testing(*driver, [calls] {
+        alpacacore::vendor::synscan::seams_for_testing(*driver).closing.set([calls] {
             if (calls->fetch_add(1) == 1) throw std::runtime_error("closing hook");
         });
         REQUIRE_NOTHROW(driver.reset());
@@ -2746,11 +2751,11 @@ void fail_stop_by_send_fault(HandsetRig& rig, const std::string& site) {
             CHECK(alpacacore::test::error_code_of([&] { d.abort_slew(); }) == alpacacore::AlpacaError::DriverException);
         } else if (site == "an AbortSlew whose stop check did not start") {
             // The stops go out (only the verify's spawn is refused), so the fault picks nothing here.
-            ss::set_slew_spawn_for_testing(d, [](std::function<void()>) -> std::thread {
+            ss::seams_for_testing(d).slew_spawn.set([](std::function<void()>) -> std::thread {
                 throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
             });
             CHECK_THROWS(d.abort_slew());
-            ss::set_slew_spawn_for_testing(d, {});
+            ss::seams_for_testing(d).slew_spawn.set({});
         } else if (site == "an unstarted GOTO") {
             rig.handset.no_motion.store(true);
             d.slew_to_coordinates_async(2.0, 46.0);
@@ -2758,13 +2763,13 @@ void fail_stop_by_send_fault(HandsetRig& rig, const std::string& site) {
         } else if (site == "a GOTO past its deadline") {
             step_until(rig, [&] { return log.count("stop after slew timeout failed") > 0; }, std::chrono::seconds(1));
         } else {
-            ss::set_slew_spawn_for_testing(d, [](std::function<void()>) -> std::thread {
+            ss::seams_for_testing(d).slew_spawn.set([](std::function<void()>) -> std::thread {
                 throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
             });
             alpacacore::test::call_stepping(rig.clock, [&] {
                 CHECK(alpacacore::test::error_code_of([&] { d.slew_to_coordinates_async(6.5, 25.0); }) != 0);
             });
-            ss::set_slew_spawn_for_testing(d, {});
+            ss::seams_for_testing(d).slew_spawn.set({});
             CHECK(log.count("stop after refused slew start failed") > 0);
         }
     }
@@ -2883,13 +2888,13 @@ TEST_CASE("SynScan Link - a poll in flight when a stop fails does not count towa
     auto& d = *rig.driver;
     d.set_tracking(true);
     ss::set_status_poll_paused_for_testing(d, true);
-    ss::set_status_poll_after_sample_hook_for_testing(d, [&] {
+    ss::seams_for_testing(d).status_poll_after_sample.set([&] {
         const SendFault fault(is_stop);
         CHECK(alpacacore::test::error_code_of([&] { d.abort_slew(); }) == alpacacore::AlpacaError::DriverException);
     });
     const bool another = GENERATE(false, true);
     INFO((another ? "a second poll after the failure" : "one poll after the failure"));
-    poll_twice(rig, [&] { ss::set_status_poll_after_sample_hook_for_testing(d, {}); });
+    poll_twice(rig, [&] { ss::seams_for_testing(d).status_poll_after_sample.set({}); });
     if (another) {
         rig.clock.advance(std::chrono::seconds(1));
         REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
@@ -2945,3 +2950,11 @@ TEST_CASE("SynScan Link - only a verified stop or a new session clears the stop 
         CHECK(rig.handset.command_count('M') == stops);
     }
 }
+
+#ifdef ALPACACORE_ENABLE_BISQUE
+TEST_CASE("SynScan Telescope Driver - the test seams refuse another vendor's driver",
+          "[synscan][telescope][unit][test-seams]") {
+    auto other = alpacacore::vendor::bisque::create_bisque_telescope(0, {});
+    CHECK_THROWS_AS(alpacacore::vendor::synscan::seams_for_testing(*other), std::bad_cast);
+}
+#endif
