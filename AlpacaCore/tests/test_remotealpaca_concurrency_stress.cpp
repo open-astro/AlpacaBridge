@@ -62,11 +62,14 @@ namespace remote = alpacacore::vendor::remotealpaca;
 
 // One storm is 750 ms of wall clock. Under ASan + UBSan on arm64 a whole storm can pass without one command reaching a
 // connected driver (the nightly runs of 2026-11-24, 2026-11-27 and 2026-11-28), so a case that checks a command landed
-// storms again until `landed()` holds, at most eight times.
+// storms again until `landed()` holds, at most eight times. The driver refuses a command that a Disconnect or a Connect
+// overtakes (issue #3918), so on a loaded host every command of every storm can be refused, by design: after a storm
+// that landed nothing, `operate` runs once more on a settled driver with nothing racing it.
 void storm_until(AlpacaDriver& driver, const std::function<void(AlpacaDriver&)>& operate,
                  const std::function<bool()>& landed) {
     for (int storm = 0; storm < 8 && !landed(); ++storm) {
         alpacacore::test::run_lifecycle_stress(driver, operate);
+        if (!landed() && alpacacore::test::settle_connected(driver, true)) operate(driver);
     }
 }
 
