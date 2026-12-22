@@ -84,7 +84,10 @@ using alpacacore::test::require_alpaca_error;
 using Catch::Approx;
 using SysClock = std::chrono::system_clock;
 
-constexpr std::chrono::milliseconds kRendezvous{30000};  // a bound: a big frame takes seconds without optimization
+// A bound, not a wait: a passing case never reaches it. A big frame takes seconds without optimization, and far longer
+// in the arm64 ASan + UBSan nightly under the full parallel run: there the other allsky cases ran about 20 times
+// slower than on an x86 desktop, and a 1600 x 1600 Connect missed 30 s (nightly 51030945354, #3942).
+constexpr std::chrono::milliseconds kRendezvous{300000};
 
 // 2026-11-24 22:00 UTC: night at the Isartalsternwarte (47.83 N, 11.46 E), the sun far below -6 degrees.
 const SysClock::time_point kNight = SysClock::time_point(std::chrono::seconds(1795557600));
