@@ -181,7 +181,8 @@ private:
                 hold_entered_ = true;
                 ConnectHoldGate::note_entered();
             }
-            if ((!muted_.load() || allowed_.load() > 0) && !hold_shut && now - started >= std::chrono::milliseconds(first_frame_hold_ms_) &&
+            if ((!muted_.load() || allowed_.load() > 0) && !hold_shut &&
+                now - started >= std::chrono::milliseconds(first_frame_hold_ms_) &&
                 now - last_stream >= std::chrono::milliseconds(interval_ms_)) {
                 last_stream = now;
                 std::string frame;

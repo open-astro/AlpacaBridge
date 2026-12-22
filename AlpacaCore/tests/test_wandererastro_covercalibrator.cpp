@@ -1483,8 +1483,7 @@ TEST_CASE("WandererAstro CoverCalibrator Driver - a reconnect serves the panel a
     auto driver = wanderer::create_wandererastro_covercalibrator(0, cover.slave_path(), 19200, clock);
     driver->set_connected(true);
     driver->calibrator_on(commanded);
-    REQUIRE(
-        wait_until([&] { return cover.received(commanded == 0 ? "9999" : "100"); }, std::chrono::seconds(5)));
+    REQUIRE(wait_until([&] { return cover.received(commanded == 0 ? "9999" : "100"); }, std::chrono::seconds(5)));
     driver->set_connected(false);
 
     cover.set_frame(cover_frame("10.0", 0));  // the panel lost its power in between

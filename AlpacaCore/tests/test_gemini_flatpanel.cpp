@@ -1042,7 +1042,8 @@ TEST_CASE("Gemini flat panel wrapper - a late unplug handler leaves the session 
             (void)wrapper.connect(next_config);
             if (!busy) return;
             next.set_reply_delay(">J#", milliseconds(1));  // the gate holds the reply
-            exchange = std::jthread([&] { (void)alpacacore::test::worker_code_of([&] { (void)wrapper.get_brightness(); }); });
+            exchange =
+                std::jthread([&] { (void)alpacacore::test::worker_code_of([&] { (void)wrapper.get_brightness(); }); });
             REQUIRE(gate.wait_entered(std::chrono::seconds(4)));
         }));
     gate.release();

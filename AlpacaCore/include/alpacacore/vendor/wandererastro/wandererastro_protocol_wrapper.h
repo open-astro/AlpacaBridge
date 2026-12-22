@@ -16,7 +16,6 @@
 #include <alpacacore/util/task_clock.h>
 
 #include <chrono>
-#include <cstdint>
 #include <cmath>
 #include <cstdint>
 #include <functional>

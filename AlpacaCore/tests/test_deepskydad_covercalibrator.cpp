@@ -264,8 +264,8 @@ TEST_CASE("Deep Sky Dad CoverCalibrator Driver - A move past its time limit is a
     CHECK(rig.driver->get_cover_state() == CoverState::Error);
 }
 
-// Falsified by: deepskydad_covercalibrator_driver.cpp note_settled() keeping the target once a poll finds the flap still
-// at its end, so a move outside the driver more than 90 s after the command reads Error instead of Moving.
+// Falsified by: deepskydad_covercalibrator_driver.cpp note_settled() keeping the target once a poll finds the flap
+// still at its end, so a move outside the driver more than 90 s after the command reads Error instead of Moving.
 TEST_CASE("Deep Sky Dad CoverCalibrator Driver - A finished move does not claim a later outside move",
           "[deepskydad][covercalibrator][fake]") {
     Rig rig;
