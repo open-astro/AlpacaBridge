@@ -47,6 +47,7 @@ set(TEST_SOURCES
     test_rotator_sync_offset_store.cpp
     test_unique_id.cpp
     test_device_name.cpp
+    test_device_description.cpp
     test_polled_state.cpp
     test_link_epoch.cpp
     # The bounded outbound TCP connect the mount wrappers share (#2711).
