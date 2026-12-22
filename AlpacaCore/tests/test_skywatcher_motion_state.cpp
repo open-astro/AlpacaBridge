@@ -385,8 +385,10 @@ TEST_CASE("SkyWatcher state - a rate write after an interrupted goto landed RA s
     CHECK(rig.mount.axis_in_goto(1));  // stored: the goto still drives RA
     REQUIRE(rig.until([&] { return !rig.mount.axis_running(1); }, 40s));
     rig.run_for(1s);
+    const int modes = rig.mount.frames_seen('G');
     rig.call([&] { rig.driver->set_right_ascension_rate(-0.5); });
     CHECK(rig.ra_tracks());
+    CHECK(rig.mount.frames_seen('G') > modes);  // RA was last in GOTO mode: a bare ":I" + ":J" would keep that
     rig.driver->set_connected(false);
 }
 
