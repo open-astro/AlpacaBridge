@@ -226,8 +226,9 @@ public:
     }
 
     bool get_calibrator_changing() const override {
-        // [SLBR]/[SLON] take effect within their own exchange; the light never warms up.
-        ensure_connected();
+        // [SLBR]/[SLON] take effect within their own exchange; the light never warms up. A faulted link throws, as
+        // CalibratorState is Unknown then.
+        (void)served();
         return false;
     }
 
@@ -289,22 +290,30 @@ public:
         return cover_state_locked(*reading, end);
     }
 
-    bool get_cover_moving() const override { return get_cover_state() == CoverState::Moving; }
+    // True exactly while CoverState is Moving. A failed move and a faulted link throw: false would say the flap is
+    // still (decision 0030).
+    bool get_cover_moving() const override {
+        const auto reading = served();
+        const auto end = cover_end_for(protocol_.model(), reading.value.cover_raw);
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto state = cover_state_locked(reading, end);
+        if (cover_failure_) {
+            throw AlpacaException("Deep Sky Dad flat panel cover move failed: " + *cover_failure_,
+                                  AlpacaError::DriverException);
+        }
+        return state == CoverState::Moving;
+    }
 
     void open_cover() override { start_cover_move(true); }
 
     void close_cover() override { start_cover_move(false); }
 
+    // INDI documents no stop command for the flap, so there is nothing to halt it with: the move goes on and stays
+    // reported (decision 0030).
     void halt_cover() override {
-        (void)served();
-        // TODO(deepskydad): INDI documents no stop command for the flap. Like the Gemini Rev2
-        // and WandererCover drivers, stop reporting the move: CoverState reads the panel's own
-        // end (or Unknown part-way) from now on, while the motor finishes its travel.
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (cover_target_ != CoverTarget::None) {
-            cover_target_ = CoverTarget::None;
-            cover_halted_ = true;
-        }
+        ensure_connected();
+        throw AlpacaException("The Deep Sky Dad flat panel has no command to stop its flap",
+                              AlpacaError::MethodNotImplemented);
     }
 
     // No per-vendor get_device_state(): the CoverCalibratorDriver base builds it from these getters.
@@ -325,7 +334,6 @@ private:
             std::lock_guard<std::mutex> lock(mutex_);
             cover_target_ = open ? CoverTarget::Open : CoverTarget::Closed;
             cover_command_at_ = clock_.now();
-            cover_halted_ = false;
             cover_failure_.reset();  // a new command clears the previous failure
         }
         state_.write([](FlatPanelStatus& s) { s.motor_moving = true; });
@@ -339,11 +347,9 @@ private:
         }
         const auto& s = reading.value;
         if (cover_target_ == CoverTarget::None) {
-            if (s.motor_moving && !cover_halted_) return CoverState::Moving;
+            if (s.motor_moving) return CoverState::Moving;
             if (end == FlatPanelCoverEnd::Closed) return CoverState::Closed;
-            if (end == FlatPanelCoverEnd::Open) return CoverState::Open;
-            // A halted move is no longer reported, even while the motor finishes its travel.
-            return s.motor_moving && !cover_halted_ ? CoverState::Moving : CoverState::Unknown;
+            return end == FlatPanelCoverEnd::Open ? CoverState::Open : CoverState::Unknown;
         }
         const auto now = clock_.now();
         const bool fresh = reading.measured_at > cover_command_at_;  // polled after the command
@@ -369,7 +375,6 @@ private:
 
     void clear_cover_command_locked() {
         cover_target_ = CoverTarget::None;
-        cover_halted_ = false;
         cover_failure_.reset();
     }
 
@@ -447,7 +452,6 @@ private:
     bool calibrator_ready_at_zero_ = false;
     CoverTarget cover_target_ = CoverTarget::None;
     util::TaskClock::clock::time_point cover_command_at_{};
-    bool cover_halted_ = false;
     mutable std::optional<std::string> cover_failure_;  // set by the first read that sees the failure
 
     mutable std::mutex firmware_mutex_;
