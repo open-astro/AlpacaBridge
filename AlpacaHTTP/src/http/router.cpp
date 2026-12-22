@@ -35,6 +35,7 @@
 #include <alpacahttp/util/host_timezone.h>
 #include <alpacahttp/util/log_text.h>
 #include <alpacahttp/util/logging_adapter.h>
+#include <alpacahttp/util/url_password.h>
 #include <alpacahttp/util/yaml_comment.h>
 #include <alpacahttp/version.h>
 #include <arpa/inet.h>
@@ -667,13 +668,15 @@ const char* http_method_name(alpacahttp::HttpMethod method) {
 // the connection's peer address (issue #163) through
 // ClientConnectionLedger::client_key.
 
-// The answer to a Connected=true past kMaxClientsPerDevice. Returned, not
+// The answer to a Connected=true past kMaxClientsPerDevice or
+// kMaxClientsPerAddress. Returned, not
 // thrown: a client can cause it, so it logs at DEBUG (ADR 0007 rule 9), where
 // a thrown InvalidOperation logs at ERROR.
 alpacahttp::Response refuse_full_client_registry(const alpacahttp::DeviceCall& call) {
     const std::string message =
         "Connected refused: " + std::to_string(alpacahttp::ClientConnectionLedger::kMaxClientsPerDevice) +
-        " clients already hold this device; a client that stops polling is dropped after 10 "
+        " clients, or " + std::to_string(alpacahttp::ClientConnectionLedger::kMaxClientsPerAddress) +
+        " from your address, already hold this device; a client that stops polling is dropped after 10 "
         "minutes";
     alpacahttp::util::log_debug(message);
     return call.error(alpacacore::AlpacaError::InvalidOperation, message);
@@ -846,15 +849,17 @@ std::size_t end_move_axis_leases(alpacacore::AlpacaDriver& device, const std::st
 // open-astro#2771: Action("moveaxislease", ...) on a telescope, served here for every telescope driver. The value
 // check comes first (InvalidValue while disconnected too), then the connection. The lease belongs to the caller's
 // registry key (address + ClientID); the web UI's own requests never hold one, and only a key the Connected
-// registry holds (`caller_registered`) sets one, so one host cycling ClientIDs cannot fill the book (#2857).
+// registry holds sets one, so one host cycling ClientIDs cannot fill the book (#2857). `device` is the telescope's
+// key in `ledger`.
 std::string move_axis_lease_action(alpacacore::TelescopeDriver& telescope, const Request& request,
-                                   std::string_view parameters, bool caller_registered) {
+                                   std::string_view parameters, ClientConnectionLedger& ledger, const void* device) {
     const std::optional<int> seconds = parse_move_axis_lease(parameters);
     if (telescope.get_connecting() || !telescope.get_connected()) {
         throw alpacacore::AlpacaException("moveaxislease: the telescope is not connected",
                                           alpacacore::AlpacaError::NotConnected);
     }
     const std::string client = extract_client_key(request).key;
+    const bool caller_registered = ledger.is_registered(device, client);
     auto& book = telescope.move_axis_leases();
     if (!seconds) {
         return std::to_string(book.lease_seconds(client));
@@ -869,11 +874,16 @@ std::string move_axis_lease_action(alpacacore::TelescopeDriver& telescope, const
             "moveaxislease: send Connected=true with this ClientID before setting a lease");
     }
     if (!book.set_lease(client, *seconds)) {
-        // One literal, not a built string: a multi-line message expression leaves
-        // exception-cleanup lines no input reaches (#2897).
-        static_assert(alpacacore::util::MoveAxisLeaseBook::kMaxLeasedClients == 256, "the refusal names the cap");
-        throw alpacacore::AlpacaException("moveaxislease: 256 clients already hold a MoveAxis lease on this telescope",
-                                          alpacacore::AlpacaError::InvalidOperation);
+        // Full: a client that went stale without a disconnect left its lease here. Drop those. The registry then
+        // holds every client left in the book, and the caller, so there is a place.
+        static_assert(alpacacore::util::MoveAxisLeaseBook::kMaxLeasedClients >=
+                      ClientConnectionLedger::kMaxClientsPerDevice);
+        for (const std::string& holder : book.leased_clients()) {
+            if (!ledger.is_active(device, holder)) {
+                book.set_lease(holder, 0);
+            }
+        }
+        book.set_lease(client, *seconds);
     }
     util::log_info("MoveAxis lease on telescope #" + std::to_string(telescope.get_device_number()) + " for client " +
                    util::escape_for_log(client) +
@@ -2125,9 +2135,10 @@ Response Router::handle_configured_devices(const Request& request, std::uint32_t
 
             if (const auto* config = find_config(device["DeviceType"].get<std::string>(), cap.device_number)) {
                 device["Vendor"] = config->value("vendor", "");
-                device["Config"] = *config;  // a persisted entry: it holds no Secret field (decision 0004 rule 5)
+                device["Config"] = with_masked_passwords(
+                    *config);  // a persisted entry: it holds no Secret field (decision 0004 rule 5)
                 // Issue #3195: which Secret fields have a stored value, so the web form can say "set"; never a value.
-                if (const auto keys = secret_field_keys(*config); !keys.empty()) {
+                if (const auto keys = field_keys(*config, alpacacore::catalog::Role::Secret); !keys.empty()) {
                     const nlohmann::json stored =
                         secret_store_->get(stored_unique_id(*config), catalog_json::get_string(*config, "deviceType"),
                                            catalog_json::get_int(*config, "deviceNumber", -1));
@@ -2263,7 +2274,7 @@ Response Router::handle_failed_devices(const Request& request, std::uint32_t ser
                 device["DeviceNumber"] = pnum;
                 device["UniqueID"] = stored_unique_id(entry);  // decision 0018
                 device["Vendor"] = entry.value("vendor", "");
-                device["Config"] = entry;
+                device["Config"] = with_masked_passwords(entry);
                 device["LoadError"] = true;
                 devices.push_back(device);
             }
@@ -2440,7 +2451,7 @@ Response Router::dispatch_device_method(std::shared_ptr<alpacacore::AlpacaDriver
     // A PUT on a camera can start, end or drop a frame: no imagearray GET shares a build across it.
     std::optional<ImageBuildEpoch> image_epoch;
     if (request.method() != HttpMethod::GET && device->get_device_type() == alpacacore::DeviceType::Camera) {
-        image_epoch.emplace();
+        image_epoch.emplace(device.get());
     }
 
     return call.run("device method", [&]() -> Response {
@@ -2705,9 +2716,8 @@ Response Router::dispatch_device_method(std::shared_ptr<alpacacore::AlpacaDriver
                 auto* telescope = dynamic_cast<alpacacore::TelescopeDriver*>(device.get());
                 if (telescope != nullptr &&
                     alpacacore::util::same_action_name(action_name, alpacacore::util::kMoveAxisLeaseAction)) {
-                    return call.ok(move_axis_lease_action(
-                        *telescope, request, action_parameters,
-                        client_ledger_->is_registered(device.get(), extract_client_key(request).key)));
+                    return call.ok(
+                        move_axis_lease_action(*telescope, request, action_parameters, *client_ledger_, device.get()));
                 }
 
                 std::string result = device->action(action_name, action_parameters);
@@ -3437,17 +3447,64 @@ std::vector<std::string> drop_unreadable_selectors(nlohmann::json& config,
 
 }  // namespace
 
+// The device a configuredevice call replaces, out of the registry while the new
+// one registers. Unless replaced() ran, it goes back as it was, connection
+// included, so a refused edit changes nothing. Its stored entry is left alone
+// until the new one is stored.
+class Router::DeviceBeingReplaced {
+public:
+    DeviceBeingReplaced(Router& router, const PersistedKey& key) : router_(router), key_(key) {
+        for (const auto& entry : router_.persisted_store_->snapshot()) {
+            if (PersistedConfigStore::matches(entry, key_.device_type, key_.device_number)) entry_ = entry;
+        }
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        const auto type = router_.string_to_device_type(key_.device_type);
+        driver_ = registry.get_device(type, key_.device_number);
+        if (!driver_) return;
+        // Under the op mutex, as a removal is, so no connection op is in progress
+        // on the driver when it leaves.
+        const auto op_mutex =
+            router_.client_ledger_->op_mutex(driver_.get(), [this] { return device_is_current(driver_); });
+        std::lock_guard<std::mutex> op_lock(*op_mutex);
+        registry.unregister_device(type, key_.device_number);
+    }
+    ~DeviceBeingReplaced() {
+        if (driver_) alpacacore::management::DeviceRegistry::instance().register_device(driver_);
+    }
+    DeviceBeingReplaced(const DeviceBeingReplaced&) = delete;
+    DeviceBeingReplaced& operator=(const DeviceBeingReplaced&) = delete;
+
+    const nlohmann::json* entry() const { return entry_ ? &*entry_ : nullptr; }
+
+    // The new device, with the config `now`, is registered: forgets the old one. The caller
+    // stores the new entry and saves.
+    void replaced(const nlohmann::json& now) {
+        if (!PersistedConfigStore::matches(now, key_.device_type, key_.device_number)) {
+            router_.persisted_store_->remove(key_.device_type, key_.device_number);
+            router_.set_registration_warning(router_.string_to_device_type(key_.device_type), key_.device_number, {});
+        }
+        if (driver_) router_.client_ledger_->purge(driver_.get());
+        driver_.reset();
+    }
+
+private:
+    Router& router_;
+    const PersistedKey key_;
+    std::optional<nlohmann::json> entry_;
+    std::shared_ptr<alpacacore::AlpacaDriver> driver_;
+};
+
 Response Router::handle_configure_device(const Request& request, std::uint32_t server_tx_id) {
     const ManagementCall call(request, server_tx_id);
 
     try {
         // Parse JSON body
-        nlohmann::json config;
-        try {
-            config = nlohmann::json::parse(request.body());
-        } catch (const nlohmann::json::exception& e) {
-            return call.error(util::ErrorCode::INVALID_VALUE, "Invalid JSON: " + std::string(e.what()));
+        std::string parse_error;
+        std::optional<nlohmann::json> parsed = parse_json(request.body(), &parse_error);
+        if (!parsed) {
+            return call.error(util::ErrorCode::INVALID_VALUE, "Invalid JSON: " + parse_error);
         }
+        nlohmann::json& config = *parsed;
 
         std::string vendor = catalog_json::get_string(config, "vendor");
         std::string device_type_str = catalog_json::get_string(config, "deviceType");
@@ -3467,9 +3524,26 @@ Response Router::handle_configure_device(const Request& request, std::uint32_t s
                                   config["learnSiteFromClient"].type_name() + ")");
         }
 
+        // An edit names the device it replaces, which may have another type or
+        // number. That device stays when the new config is refused.
+        std::optional<PersistedKey> replaces;
+        if (catalog_json::has_value(config, "replaces")) {
+            replaces = persisted_key(config["replaces"]);
+            if (!replaces || replaces->device_number < 0) {
+                return call.error(util::ErrorCode::INVALID_VALUE,
+                                  "Field 'replaces' must be an object with a deviceType and a deviceNumber");
+            }
+            try {
+                (void)string_to_device_type(replaces->device_type);
+            } catch (const std::exception&) {
+                return call.error(util::ErrorCode::INVALID_VALUE, "Invalid device type: " + replaces->device_type);
+            }
+        }
+        config.erase("replaces");
+
         // Decision 0018 and open-astro#2292: the uniqueId this call keeps or mints,
         // and its slot under the entry cap, held until this call returns.
-        const auto reservation = persisted_store_->reserve_unique_id(config);
+        const auto reservation = persisted_store_->reserve_unique_id(config, replaces);
         if (!reservation) {
             return call.error(util::ErrorCode::INVALID_OPERATION,
                               "The server holds " + std::to_string(PersistedConfigStore::kMaxEntries) +
@@ -3478,11 +3552,20 @@ Response Router::handle_configure_device(const Request& request, std::uint32_t s
 
         // Issue #3195: a Secret field the form leaves empty keeps the stored value (the web UI never shows it).
         fill_stored_secrets(config);
+        if (const std::string key = fill_stored_url_passwords(config); !key.empty()) {
+            return call.error(util::ErrorCode::INVALID_VALUE,
+                              "Enter the password in " + key +
+                                  " again: the server keeps a password only for the address it was saved with");
+        }
+
+        std::optional<DeviceBeingReplaced> old_device;
+        if (replaces) old_device.emplace(*this, *replaces);
 
         std::string error_message;
         nlohmann::json learned_config = nlohmann::json::object();
         std::string warning;
-        if (!register_device_from_config(config, error_message, ConfigSource::Api, &learned_config, &warning)) {
+        if (!register_device_from_config(config, error_message, ConfigSource::Api, &learned_config, &warning,
+                                         old_device ? old_device->entry() : nullptr)) {
             if (error_message.empty()) {
                 error_message = "Failed to register device. Please verify the configuration.";
             }
@@ -3500,6 +3583,7 @@ Response Router::handle_configure_device(const Request& request, std::uint32_t s
 
         nlohmann::json stored_config = config;
         stored_config.update(learned_config);
+        if (old_device) old_device->replaced(stored_config);
         if (!store_secrets(stored_config)) {
             const std::string not_saved = "its secret settings are in use for this session but could NOT be saved";
             warning = warning.empty() ? not_saved : warning + "; " + not_saved;
@@ -3526,18 +3610,18 @@ Response Router::handle_remove_device(const Request& request, std::uint32_t serv
 
     try {
         // Parse JSON body
-        nlohmann::json config;
-        try {
-            config = nlohmann::json::parse(request.body());
-        } catch (const nlohmann::json::exception& e) {
-            return call.error(util::ErrorCode::INVALID_VALUE, "Invalid JSON: " + std::string(e.what()));
+        std::string parse_error;
+        std::optional<nlohmann::json> parsed = parse_json(request.body(), &parse_error);
+        if (!parsed) {
+            return call.error(util::ErrorCode::INVALID_VALUE, "Invalid JSON: " + parse_error);
         }
+        nlohmann::json& config = *parsed;
 
         std::string device_type_str = catalog_json::get_string(config, "deviceType");
         int device_number = catalog_json::get_int(config, "deviceNumber", -1);
 
-        // Issue #3195: the web UI's edit removes a device and adds it again, and sends keepSecrets so the device's
-        // Secret fields are kept for the add; any other removal deletes them. A non-boolean is named, as
+        // Issue #3195: a client that edits a device by removing it and adding it again sends keepSecrets, so the
+        // device's Secret fields are kept for the add; any other removal deletes them. A non-boolean is named, as
         // learnSiteFromClient is on configuredevice.
         if (catalog_json::has_value(config, "keepSecrets") && !config["keepSecrets"].is_boolean()) {
             return call.error(
@@ -3628,7 +3712,7 @@ Response Router::handle_update_device(const Request& request, std::uint32_t serv
 
     const auto refuse = [&](const std::string& message) { return call.error(util::ErrorCode::INVALID_VALUE, message); };
     try {
-        const auto config = nlohmann::json::parse(request.body(), nullptr, false);
+        const nlohmann::json config = parse_json(request.body()).value_or(nlohmann::json());
         if (!config.is_object()) {
             return refuse("Invalid JSON body: expected an object");
         }
@@ -4282,7 +4366,7 @@ Response Router::handle_software_update(const Request& request, const RouteMatch
             // before the manager is reached. The unit started is picked from
             // the manager's two-entry table, never built from this text, and
             // the text is not echoed.
-            const auto body = nlohmann::json::parse(request.body(), nullptr, false);
+            const nlohmann::json body = parse_json(request.body()).value_or(nlohmann::json());
             std::optional<util::UpdateChannel> channel;
             if (body.is_object() && body.contains("Channel") && body["Channel"].is_string()) {
                 channel = util::parse_channel(body["Channel"].get<std::string>());
@@ -4354,7 +4438,8 @@ nlohmann::json with_folded_connection_type(const nlohmann::json& config) {
 }  // namespace
 
 bool Router::register_device_from_config(const nlohmann::json& raw_config, std::string& error_message,
-                                         ConfigSource source, nlohmann::json* learned_config, std::string* warning) {
+                                         ConfigSource source, nlohmann::json* learned_config, std::string* warning,
+                                         const nlohmann::json* replaces) {
     const nlohmann::json config = with_folded_connection_type(raw_config);
     std::string device_type_str = catalog_json::get_string(config, "deviceType");
     std::string vendor = catalog_json::get_string(config, "vendor");
@@ -4459,6 +4544,7 @@ bool Router::register_device_from_config(const nlohmann::json& raw_config, std::
             if (catalog_.has_bind(key)) {
                 const std::string wanted_type = to_lower_copy(device_type_str);
                 for (const auto& other : persisted_store_->snapshot()) {
+                    if (replaces != nullptr && other == *replaces) continue;
                     const auto other_key = persisted_key(other);
                     if (!other_key || other_key->vendor != vendor || other_key->device_type != wanted_type) {
                         continue;
@@ -4629,30 +4715,30 @@ nlohmann::json Router::sanitize_device_config(const nlohmann::json& raw_config) 
     return sanitized;
 }
 
-std::vector<std::string> Router::secret_field_keys(const nlohmann::json& config) const {
-    // An unknown device type declares no Secret field; the registration names the problem. Only the type lookup is
+std::vector<std::string> Router::field_keys(const nlohmann::json& config, alpacacore::catalog::Role role) const {
+    // An unknown device type declares no field; the registration names the problem. Only the type lookup is
     // guarded, as in register_device_from_config().
     const std::string device_type_str = catalog_json::get_string(config, "deviceType");
     std::optional<alpacacore::DeviceType> device_type;
     try {
         device_type = string_to_device_type(device_type_str);
     } catch (const std::exception& ex) {
-        util::log_debug("secret_field_keys: device type \"" + util::escape_for_log(device_type_str) +
-                        "\" is not catalog-recognized (" + log_what(ex) + "); it has no Secret field");
+        util::log_debug("field_keys: device type \"" + util::escape_for_log(device_type_str) +
+                        "\" is not catalog-recognized (" + log_what(ex) + "); it declares no field");
     }
     std::vector<std::string> keys;
     if (!device_type) return keys;
     const alpacacore::catalog::DeviceKey key{catalog_json::get_string(config, "vendor"), *device_type};
     if (auto view = catalog_.describe(key)) {
         for (const auto& f : view->fields) {
-            if (f.role == alpacacore::catalog::Role::Secret) keys.emplace_back(f.key);
+            if (f.role == role) keys.emplace_back(f.key);
         }
     }
     return keys;
 }
 
 void Router::fill_stored_secrets(nlohmann::json& config) const {
-    const std::vector<std::string> keys = secret_field_keys(config);
+    const std::vector<std::string> keys = field_keys(config, alpacacore::catalog::Role::Secret);
     if (keys.empty()) return;
     const nlohmann::json stored =
         secret_store_->get(stored_unique_id(config), catalog_json::get_string(config, "deviceType"),
@@ -4668,9 +4754,37 @@ void Router::fill_stored_secrets(nlohmann::json& config) const {
     }
 }
 
+nlohmann::json Router::with_masked_passwords(nlohmann::json config) const {
+    for (const std::string& key : field_keys(config, alpacacore::catalog::Role::Url)) {
+        const auto url = config.find(key);
+        if (url != config.end() && url->is_string()) *url = util::mask_url_password(url->get<std::string>());
+    }
+    return config;
+}
+
+std::string Router::fill_stored_url_passwords(nlohmann::json& config) const {
+    const std::string unique_id = stored_unique_id(config);
+    for (const std::string& key : field_keys(config, alpacacore::catalog::Role::Url)) {
+        const auto sent = config.find(key);
+        if (sent == config.end() || !sent->is_string()) continue;
+        const std::string url = sent->get<std::string>();
+        if (!util::has_masked_url_password(url)) continue;
+        std::optional<std::string> filled;
+        for (const auto& entry : persisted_store_->snapshot()) {
+            const auto stored = entry.find(key);
+            if (stored_unique_id(entry) == unique_id && stored != entry.end() && stored->is_string()) {
+                filled = util::with_stored_url_password(url, stored->get<std::string>());
+            }
+        }
+        if (!filled) return key;
+        *sent = *filled;
+    }
+    return {};
+}
+
 bool Router::store_secrets(const nlohmann::json& config) {
     nlohmann::json secrets = nlohmann::json::object();
-    for (const std::string& key : secret_field_keys(config)) {
+    for (const std::string& key : field_keys(config, alpacacore::catalog::Role::Secret)) {
         const auto value = config.find(key);
         if (value != config.end() && value->is_string() && !value->get<std::string>().empty()) secrets[key] = *value;
     }

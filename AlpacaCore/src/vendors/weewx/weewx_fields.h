@@ -39,7 +39,7 @@
 namespace alpacacore::catalog {
 
 // The WeeWX JSON feed URL (e.g. http://weewx.local/current.json).
-inline const Field<std::string> kWeeWxUrl{.key = "weewxUrl", .default_value = ""};
+inline const Field<std::string> kWeeWxUrl{.key = "weewxUrl", .default_value = "", .role = Role::Url};
 
 inline const Field<std::int64_t> kWeeWxPollIntervalSeconds{.key = "pollIntervalSeconds", .default_value = 900};
 

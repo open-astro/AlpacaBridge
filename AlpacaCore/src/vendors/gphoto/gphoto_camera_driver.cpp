@@ -200,7 +200,7 @@ void store_cached_sensor_geometry(const std::string& model, const CachedSensorGe
 // either. This table is sourced from each model's published sensor
 // width/resolution spec, not from anything the camera itself reports, so
 // PixelSizeX/Y stay 0.0 (ASCOM "unknown") for any model not listed here --
-// every fixed-lens compact/camcorder libgphoto2 also supports, plus any
+// every fixed-lens PTP compact/camcorder libgphoto2 also supports, plus any
 // interchangeable-lens body released after this table was last updated.
 // Canon's Rebel/Kiss/EOS-number triplets are the same physical sensor sold
 // under different regional names, so they appear as separate entries here

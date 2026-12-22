@@ -24,6 +24,9 @@ WeeWX deltas ([decision 0009](../../docs/decisions/0009-link-loss-and-relink-pol
   false, every member `NotConnected`, the poll ends and the cached snapshot is dropped. Only the client's Connect
   relinks; `get_link_fault()` keeps the fault text until the next Connect or Disconnect.
 
+`weewxUrl` is a `Role::Url` field, so the API refuses a scheme other than http and https, or more than 8192 bytes,
+and a client sees its password masked (http-integration instructions).
+
 The feed is fetched through `util::HttpClient` (decision 0023, issue #1753); no WeeWX file names libcurl. The seam
 holds the body cap, the `http`/`https` allow-list and the call timeout, tested in `test_http_client.cpp`.
 

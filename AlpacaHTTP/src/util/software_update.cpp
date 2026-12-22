@@ -742,7 +742,9 @@ nlohmann::json SoftwareUpdateManager::check() {
         std::lock_guard<std::mutex> lock(mutex_);
         checked_at_ = std::chrono::system_clock::now();
         check_error_ = e.what();
-        log_warning(e.what());
+        // A client starts each check, so its failures are not WARNING (decision 0007
+        // rule 9). The status shows them.
+        log_info(e.what());
         throw;
     }
     const auto version = find_package_version(index, settings_.package);
@@ -753,7 +755,7 @@ nlohmann::json SoftwareUpdateManager::check() {
         std::lock_guard<std::mutex> lock(mutex_);
         checked_at_ = std::chrono::system_clock::now();
         check_error_ = error.what();
-        log_warning(error.what());
+        log_info(error.what());
         throw error;
     }
     const bool available = compare_debian_versions(*version, settings_.installed_version) > 0;
@@ -772,7 +774,7 @@ nlohmann::json SoftwareUpdateManager::check() {
             notes = std::move(text);
         } catch (const SoftwareUpdateError& e) {
             // Best effort: the release page still has them.
-            log_warning("Software update: release notes for " + *version + " not available (" + e.what() + ")");
+            log_info("Software update: release notes for " + *version + " not available (" + e.what() + ")");
         }
     }
 

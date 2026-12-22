@@ -22,8 +22,14 @@ Related decision: [LAN surface threat model](../../docs/decisions/0007-lan-surfa
   secrets, so this cannot be confirmed from read-back — verify on hardware
   when in doubt.
 - One `sd_bus*` connection is not thread-safe: every method serializes on
-  one mutex, and that mutex must stay held across any waits between bus
-  calls (a review round caught an unlock-during-sleep race). Blocking work
+  one mutex. A wait between bus calls must not carry anything read from the
+  bus across an unlock (a review round caught an unlock-during-sleep race).
+  `scan()` waits 1.5 s for the driver with the mutex free, so other calls go
+  on, and afterwards it opens the bus and resolves the device again. One scan
+  runs at a time (`scan_mutex_`, only ever tried, taken before `mutex_`): a
+  parallel one returns `last_scan_`, or before any scan has ended the list
+  NetworkManager holds. Each of them would hold a server worker for the wait
+  otherwise, and one address may send enough to take them all. Blocking work
   that touches no bus state (nl80211 netlink) belongs outside that mutex,
   on its own serialization if ordering matters.
 - Vendor driver capability reports lie: RK3568 `bcmdhd` tells NM 2.4-only

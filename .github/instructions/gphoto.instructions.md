@@ -30,13 +30,16 @@ the notes below say for each.
 SDK: **libgphoto2 is bundled**, `libraw` is a system package (`libraw-dev` via pkg-config). The
 libgphoto2 2.5.34 source tarball is vendored in `AlpacaCore/external/libgphoto2/` (pins and bump
 procedure in its README); `scripts/build_bundled_gphoto.sh` builds it into the private prefix
-`/usr/lib/alpacabridge/libgphoto2` (library, the default `standard` camlibs, iolibs and the
+`/usr/lib/alpacabridge/libgphoto2` (library, the one camlib `ptp2`, iolibs and the
 generated `61-alpacabridge-libgphoto2.rules`), and `AlpacaCore/src/vendors/gphoto/CMakeLists.txt`
 links that copy through `ALPACACORE_GPHOTO_PREFIX` / `ALPACACORE_GPHOTO_STAGE`. The distro's
 libgphoto2 is never linked or loaded: the executables carry a `DT_RPATH` (not `DT_RUNPATH`) to the
 prefix, and the prefix is never added to `/etc/ld.so.conf.d/`, so other programs on the host keep the
 distro library. `scripts/check_bundled_gphoto.sh` is the acceptance check (CI job `package-deb` before every merge, and the nightly build job before it publishes;
-on the rig add `--pid` of the service). A dev build runs the script once before CMake. Decision:
+on the rig add `--pid` of the service). Every supported body is served by `ptp2`, so the other upstream camlibs stay out: cameras
+that do not use PTP (Pentax K-series DSLRs, the Canon EOS D30 and D60, the EOS 10D outside its PTP mode, Nikon CoolPix in Sierra mode, toy cameras)
+are not detected. Add a camlib to `GPHOTO_CAMLIBS` in the script only for a camera this file names as
+supported; the acceptance check fails on any other set. A dev build runs the script once before CMake. Decision:
 [0012](../../docs/decisions/0012-bundled-libgphoto2.md). Unlike the proprietary camera SDKs there is
 no prebuilt binary under `external/`, so Step 4's SDK cleanup checklist does not apply.
 
@@ -137,7 +140,7 @@ no prebuilt binary under `external/`, so Step 4's SDK cleanup checklist does not
   `gphoto_camera_driver.cpp` covers ~140 interchangeable-lens Nikon and Canon bodies (Canon's
   Rebel/Kiss/EOS-number regional rebrand names included as separate keys with identical values,
   since libgphoto2 reports whichever name matches the camera's actual USB product ID). A model not
-  in the table — every fixed-lens compact/camcorder libgphoto2 also supports, or a body released
+  in the table — every fixed-lens PTP compact/camcorder libgphoto2 also supports, or a body released
   after the table was last updated — still reports `0.0` (ASCOM "unknown") rather than a guess.
   Nikon D5300 confirmed against ConformU: 3.91 microns; Nikon D3200: 3.86 microns; Nikon D3300: 3.92 microns; Canon EOS 4000D: 4.3 microns; Canon EOS 70D: 4.1 microns; Canon EOS 250D: 3.72 microns; Canon EOS 600D: 4.3 microns.
 - **ISO is a discrete `Gains()` list, not a continuous register** — deliberate departure from
