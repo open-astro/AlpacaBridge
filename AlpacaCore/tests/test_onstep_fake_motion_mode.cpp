@@ -12,7 +12,8 @@
 
 // FakeOnStepMount (fake_onstep_mount.h, #2692): the OnStepX mount commands answered from FakeMountMotionModel. The
 // cases drive respond_to() on a hand-advanced clock, so they pin the fake, not the driver (the driver runs against it
-// in the fake ConformU row).
+// in the fake ConformU row). One case pins the replies the scripted fakes (ScriptedOnStep, OnStepXController) give to
+// the commands a driver case does not check itself (#3884).
 
 #include <chrono>
 #include <cmath>
@@ -22,6 +23,8 @@
 
 #include "catch2_compat.h"
 #include "fake_onstep_mount.h"
+#include "fake_onstep_scripted.h"
+#include "onstep_controller_model.h"
 
 namespace {
 
@@ -283,7 +286,8 @@ TEST_CASE("FakeOnStepMount - Park is reached after its travel time, tracking goe
     rig.sync_to(6.0, "+40*00:00:00");
     rig.ask(":Te#");
     REQUIRE(rig.ask(":hP#") == "1");
-    CHECK(rig.has('I'));  // parking
+    CHECK(rig.last_error() == 25);  // CE_1: taken
+    CHECK(rig.has('I'));            // parking
     CHECK(rig.slewing());
     rig.advance(seconds(5));
     CHECK(rig.has('I'));
@@ -311,6 +315,7 @@ TEST_CASE("FakeOnStepMount - Park is reached after its travel time, tracking goe
     CHECK(rig.has('P'));
 
     REQUIRE(rig.ask(":hR#") == "1");
+    CHECK(rig.last_error() == 25);
     CHECK(rig.has('p'));
     CHECK(rig.ask(":hR#") == "0");  // not parked: the driver treats code 11 as ASCOM's no-op
     CHECK(rig.last_error() == 11);
@@ -376,4 +381,43 @@ TEST_CASE("FakeOnStepMount - site and clock writes are read back and run on", "[
     CHECK(rig.ask(":GC#") == "03/04/26#");
     rig.advance(seconds(90));
     CHECK(rig.ask(":GL#") == "05:07:37#");  // the written clock runs on
+}
+
+// OnStepX at af1d26bf: ProcessCmds.cpp:156 (every command replaces the code), Park.command.cpp:18 and :31 (25),
+// Home.command.cpp:41 (:hC# is not answered), Mount.command.cpp:436 (:Te# is).
+TEST_CASE("Fake OnStep controllers - :GE#, :Te# and :hC# answer as the firmware does", "[onstep][fake][unit]") {
+    SECTION("ScriptedOnStep: :GE# answers for the command right before it") {
+        alpacacore::test::ScriptedOnStep mount({.product = "On-Step",
+                                                .version = "10.23a",
+                                                .coordinate_mode = "1",
+                                                .status = "nNpEW180#",
+                                                .local_time = "10:20:30",
+                                                .local_date = "10/28/26",
+                                                .utc_offset = "+00:00"});
+        CHECK(mount.reply(":GE#") == "00#");
+        for (const char* const taken : {":hP#", ":hR#"}) {
+            CHECK(mount.reply(taken) == "1");
+            CHECK(mount.reply(":GE#") == "25#");
+            CHECK(mount.reply(":GE#") == "00#");  // :GE# is a command too
+        }
+        CHECK(mount.reply(":hC#").empty());
+        CHECK(mount.reply(":GE#") == "00#");
+
+        mount.refuse(":hP", "22#");
+        CHECK(mount.reply(":hP#") == "0");
+        CHECK(mount.reply(":GE#") == "22#");
+        CHECK(mount.reply(":hP#") == "0");
+        CHECK(mount.reply(":GU#") == "nNpEW180#");
+        CHECK(mount.reply(":GE#") == "00#");  // the :GU# replaced it
+        mount.unscript(":hP");
+        CHECK(mount.reply(":hP#") == "1");
+        CHECK(mount.reply(":GE#") == "25#");
+    }
+    SECTION("OnStepXController: :Te# is answered, the rate commands and :hC# are not") {
+        alpacacore::test::onstep_controller::OnStepXController controller;
+        CHECK(controller.reply(":Te#") == "1");
+        CHECK(controller.reply(":TQ#").empty());
+        CHECK(controller.reply(":hC#").empty());
+        CHECK(controller.reply(":hP#") == "1");
+    }
 }

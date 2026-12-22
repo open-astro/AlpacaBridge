@@ -23,7 +23,8 @@
 //   - a numeric reply (:S.. setters, :MS#, :Te#, :ST.., :hP#, :hR#, :hQ#, :SXT..) is one bare digit with no '#';
 //   - a command the firmware does not answer (:Q#, :Qn#.., :Mn#.., :RA.#, :RE.#, :RS#, :Mg..#, :TQ#.., :hC#) gets no
 //     reply at all, as a stray reply would be read as the next exchange's answer;
-//   - a refused command keeps its code for :GE# (the :MS# digits are the codes 15 to 23 less 14).
+//   - a refused command keeps its code for :GE# (the :MS# digits are the codes 15 to 23 less 14), and an accepted :hP#
+//     or :hR# leaves 25 (CE_1, Park.command.cpp:18 and :31, af1d26bf).
 //
 // What the firmware does that this fake keeps (the fake stays the HARSHER of the two, decision 0015):
 //   - :MS# is refused with the firmware's digit: 1 below the horizon limit (0 degrees here), 4 parked, 5 a GOTO already
@@ -41,7 +42,8 @@
 //   - A stopped axis does not brake: the firmware keeps `g` set for about 0.4 s after a stop.
 //   - Pier flips are off: :GX96# and :GX94# give the unknown-command "0#", so CanSetPierSide is false and the pier
 //     side reported in :GU# is the hour-angle rule (T east, W west, o at home or parked).
-//   - Only a refused command sets a :GE# code; the limit-driven general error digit in :GU# stays 0.
+//   - Reads, stops, moves and pulses leave the :GE# code as it is: the firmware replaces it with every command.
+//   - The limit-driven general error digit in :GU# stays 0.
 //   - A GOTO leaves the tracking state as it was (the firmware's behaviour at its end is not on rig evidence here).
 //
 // Every command is logged. The model owns time: a ConformU row runs it on the real clock, a unit case injects a clock
@@ -178,7 +180,8 @@ private:
         kBelowHorizon = 15,
         kSlewInPark = 18,  // "mount parked or parking"
         kGotoInProgress = 19,
-        kInMotion = 22
+        kInMotion = 22,
+        kTrue = 25  // CE_1, an accepted :hP# or :hR#
     };
 
     // ---- time: the model's clock, plus what a :SL#/:SC# write moved it by ----
@@ -240,8 +243,8 @@ private:
 
     // ---- the commands ----
 
-    std::string numeric(bool ok, Error failure) {
-        last_error_ = ok ? kNone : failure;
+    std::string numeric(bool ok, Error failure, Error success = kNone) {
+        last_error_ = ok ? success : failure;
         return ok ? "1" : "0";
     }
 
@@ -472,7 +475,7 @@ private:
         model_.park();
         park_pending_ = true;
         home_pending_ = false;
-        return numeric(true, kNone);
+        return numeric(true, kNone, kTrue);
     }
 
     // Park.cpp set(): no new park position while parked, during a GOTO or during a guide move (a pulse included).
@@ -484,7 +487,7 @@ private:
     std::string unpark_locked() {
         if (!model_.parked()) return numeric(false, kNotParked);
         model_.unpark();
-        return numeric(true, kNone);
+        return numeric(true, kNone, kTrue);
     }
 
     void home_locked() {
