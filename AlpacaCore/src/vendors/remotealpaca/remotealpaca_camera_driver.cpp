@@ -637,8 +637,9 @@ public:
     }
 
     void set_sub_exposure_duration(double duration) override {
-        if (!std::isfinite(duration) || duration < 0.0) {
-            throw AlpacaException("SubExposureDuration must be finite and non-negative", AlpacaError::InvalidValue);
+        if (!std::isfinite(duration) || duration <= 0.0) {
+            throw AlpacaException("SubExposureDuration must be finite and greater than zero",
+                                  AlpacaError::InvalidValue);
         }
         write_double("subexposureduration", "SubExposureDuration", duration, &Settings::sub_exposure_duration,
                      kFirstVersionV3);
