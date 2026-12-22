@@ -1877,8 +1877,8 @@ ROSTER_ARRAY_RE = re.compile(r"kFakeConnectableRoster\[\]\s*=\s*\{(.*?)\n\};", r
 HELPER_FAKES = {
     "fake_gphoto_c_api.h": "fake libgphoto2 C API that alpacacore_gphoto_c_api_tests links to exercise the SDK wrapper (#2902)",
     "fake_skywatcher_board.h": "transport-free Sky-Watcher axis model and command handler; the UDP fake in fake_skywatcher_mount.h is the transport the roster connects",
-    "fake_synscan_handset.h": "stateful SynScan handset responder plugged into FakeMountServer for the SynScan async, slot and supersede cases; the SynScan roster row stays on fake_mount_server.h",
-    "fake_celestron_handset.h": "stateful NexStar hand-controller responder plugged into FakeMountServer for the Celestron async cases; the Celestron roster row stays on fake_mount_server.h",
+    "fake_synscan_handset.h": "stateful SynScan handset responder plugged into FakeMountServer for the SynScan async, slot, supersede, clock-trust and pulse-estimate cases; the SynScan roster row stays on fake_mount_server.h",
+    "fake_celestron_handset.h": "stateful NexStar hand-controller responder plugged into FakeMountServer for the Celestron async, clock-trust, stress and deferred-connect cases; the Celestron roster row stays on fake_mount_server.h",
     "fake_mount_motion_model.h": "protocol-neutral equatorial mount motion model (GOTO travel time, tracking, pulses, park, home) that FakeIoptronMount answers from in its ConformU mode (#2614); the fake NexStar, SynScan, Bisque, ZWO AM and OnStep rows reuse it, and the CGX rows will",
     "fake_observingconditions_source.h": "scripted ObservingConditions device the conditions safety monitor reads as its source; the monitor has no fake connect path of its own",
     "fake_primalucelab_unit.h": "the pseudo-terminal reader, fault knobs and identity keys the ALTO and GIOTTO fakes share (#3581); each of those has its own roster row",
