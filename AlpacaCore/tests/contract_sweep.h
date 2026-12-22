@@ -173,6 +173,9 @@
 #ifdef ALPACACORE_ENABLE_GPHOTO
 #include <alpacacore/vendor/gphoto/gphoto_camera_driver.h>
 #endif
+#ifdef ALPACACORE_ENABLE_RAINBOWASTRO
+#include <alpacacore/vendor/rainbowastro/rainbowastro_telescope_driver.h>
+#endif
 
 namespace alpacacore::test::contract {
 
@@ -1228,6 +1231,25 @@ inline ContractEntry contract_entry_astroasis_focuser() {
 }
 #endif
 
+#ifdef ALPACACORE_ENABLE_RAINBOWASTRO
+// The Rainbow Astro RST/MC mount over a network endpoint the constructor never opens (#659): the discard port on
+// loopback. One entry: create_rainbowastro_telescope_auto() folds into this factory's name (check_contract_sweep.py
+// FACTORY_VARIANT_SUFFIXES), and the catalog never calls the _deferred factory. No Command* passthrough (base
+// defaults) and no action listed while disconnected (both are listed only while connected), so `actions` stays empty.
+inline ContractEntry contract_entry_rainbowastro_telescope() {
+    return make_entry(
+        "rainbowastro_telescope", "rainbowastro", "telescope", DeviceType::Telescope,
+        [](int n) -> std::unique_ptr<AlpacaDriver> {
+            vendor::rainbowastro::ConnectionInfo conn;
+            conn.type = vendor::rainbowastro::ConnectionType::Network;
+            conn.host = "127.0.0.1";
+            conn.tcp_port = 9;
+            return vendor::rainbowastro::create_rainbowastro_telescope(n, conn);
+        },
+        kSrcAgentsAxis);
+}
+#endif
+
 }  // namespace alpacacore::test::contract
 
 // ---------------------------------------------------------------------------
@@ -1407,6 +1429,11 @@ inline ContractEntry contract_entry_astroasis_focuser() {
 #else
 #define CS_DEEPSKYDAD(X)
 #endif
+#ifdef ALPACACORE_ENABLE_RAINBOWASTRO
+#define CS_RAINBOWASTRO(X) X(rainbowastro_telescope)
+#else
+#define CS_RAINBOWASTRO(X)
+#endif
 
 // The formatter does not reach a fixed point on this continuation list.
 // clang-format off
@@ -1437,7 +1464,8 @@ inline ContractEntry contract_entry_astroasis_focuser() {
     CS_WANDERERASTRO(X) \
     CS_ASTROASIS(X) \
     CS_DEEPSKYDAD(X) \
-    CS_PRIMALUCELAB(X)
+    CS_PRIMALUCELAB(X) \
+    CS_RAINBOWASTRO(X)
 // clang-format on
 
 namespace alpacacore::test::contract {
@@ -1497,6 +1525,7 @@ inline constexpr FakeRosterRow kFakeConnectableRoster[] = {
     {"onstep", "focuser", "fake_mount_server.h"},  // the focuser on the controller's shared link (#2223)
     {"onstep", "rotator", "fake_mount_server.h"},  // the rotator on the controller's shared link (#2221)
     {"onstep", "switch", "fake_mount_server.h"},   // the auxiliary features on the controller's shared link (#2222)
+    {"rainbowastro", "telescope", "fake_mount_server.h"},  // FakeRainbowAstroMount behind a FakeMountServer
     {"ioptron", "telescope", "fake_ioptron_mount.h"},
     {"ioptron", "focuser", "fake_ioptron_ieaf.h"},
     {"ioptron", "filterwheel", "fake_ioptron_ieaf.h"},  // the iEFW on the iEAF fake (model code 99)
@@ -1582,6 +1611,7 @@ inline constexpr SnapshotAdopterRow kSnapshotAdopterRoster[] = {
     {"onstep_focuser", "onstep", "AlpacaCore/src/vendors/onstep/onstep_focuser_driver.cpp"},
     {"onstep_rotator", "onstep", "AlpacaCore/src/vendors/onstep/onstep_rotator_driver.cpp"},
     {"onstep_switch", "onstep", "AlpacaCore/src/vendors/onstep/onstep_switch_driver.cpp"},
+    {"rainbowastro_telescope", "rainbowastro", "AlpacaCore/src/vendors/rainbowastro/rainbowastro_telescope_driver.cpp"},
     {"gemini_focuser", "gemini", "AlpacaCore/src/vendors/gemini/gemini_focuser_driver.cpp"},
     {"qhy_focuser", "qhy", "AlpacaCore/src/vendors/qhy/qhy_focuser_driver.cpp"},
     {"astroasis_focuser", "astroasis", "AlpacaCore/src/vendors/astroasis/astroasis_focuser_driver.cpp"},
