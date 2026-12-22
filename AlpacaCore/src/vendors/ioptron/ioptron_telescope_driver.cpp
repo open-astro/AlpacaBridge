@@ -570,13 +570,13 @@ public:
         // it for the next one, although the session reset or the teardown has cleared the motion flags. A Disconnect
         // over a live link records only a MoveAxis stop it could not send (stop_jogs_before_close_locked(), #3904): a
         // GOTO the client left running goes on.
-        if (connected_ && link_lost()) {
-            StateLock state(lock_gate_, StateLock::Mode::State);
-            // A stop that was not verified counts: the mount may not have obeyed it (#3348).
-            relink_stop_.note_link_lost(slew_in_progress_ || axis_move_active_primary_ || axis_move_active_secondary_ ||
-                                        stop_unverified_locked());
-        }
-        if (!connected || (connected_ && link_lost())) {
+        const auto end_session = [&](bool link_was_lost) {
+            if (link_was_lost) {
+                StateLock state(lock_gate_, StateLock::Mode::State);
+                // A stop that was not verified counts: the mount may not have obeyed it (#3348).
+                relink_stop_.note_link_lost(slew_in_progress_ || axis_move_active_primary_ ||
+                                            axis_move_active_secondary_ || stop_unverified_locked());
+            }
             // A disconnect, or a connect over a lost link (decision 0009 rule 4), ends the session's bodies
             // first, with no driver lock held: the clock-sync body and the slew dispatch take both locks, so a
             // join under either would deadlock, and a body mid-exchange must finish that exchange and then see
@@ -593,8 +593,19 @@ public:
                 std::lock_guard<std::mutex> handoff_lock(slew_handoff_mutex_);
                 reap_slew_dispatch();
             }
-        }
+        };
+        // Each decision below reads this one sample, so no path relinks with the old session's bodies still running. A
+        // loss the sample misses is the next call's.
+        bool lost = connected_ && link_lost();
+        if (!connected || lost) end_session(lost);
         StateLock lock(lock_gate_);
+        if (!lost && connected_ && link_lost()) {
+            // #3921: the loss came after the sample, while this call joined or waited for the locks.
+            lost = true;
+            lock.unlock();
+            end_session(lost);
+            lock.lock();
+        }
 
         ALPACA_LOG_INFO("iOptron", "set_connected called with: " + std::string(connected ? "true" : "false"));
 
@@ -608,10 +619,10 @@ public:
         if (connected && consume_pending_disconnect(connected_)) {
             return;
         }
-        // The connect check reads the link-aware value, so Connect over a lost link
+        // The connect check reads the link sample, so Connect over a lost link
         // reconnects (decision 0009 rule 4); the disconnect check reads the raw flag, so a
         // lost link still runs the teardown (#1289).
-        if (connected ? connected_ && !link_lost() : !connected_) {
+        if (connected ? connected_ && !lost : !connected_) {
             ALPACA_LOG_INFO("iOptron", "Already in requested state, returning");
             return;
         }

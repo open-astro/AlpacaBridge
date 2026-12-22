@@ -707,3 +707,52 @@ TEST_CASE("iOptron Link - a relink stop the mount ignores is sent again, then Sl
     CHECK(mount.count(":Q#") == q_before + 3);
     driver->set_connected(false);
 }
+
+namespace {
+
+namespace io = alpacacore::vendor::ioptron;
+
+// The dispatch has read its :MS1# reply: a loss it met itself would owe the stop from there.
+bool dispatch_ended(alpacacore::TelescopeDriver& driver) {
+    return alpacacore::test::wait_until([&] { return !io::slew_dispatch_live_for_testing(driver); });
+}
+
+}  // namespace
+
+// #3921: the link was up when set_connected() looked, and was lost before it had the driver locks. It must act as on
+// any lost link: join the old session's bodies and owe the GOTO left running a stop, which the Connect sends first.
+TEST_CASE("iOptron Link - a loss while set_connected waits for the driver locks still stops the old session",
+          "[ioptron][telescope][abort][unit][link-lost][goto-safety]") {
+    RunningMount rig;
+    rig.mount.ignore_stops(0);  // the fake runs the GOTO until the first :Q#
+    require_state_lock_wraps([&] { rig.start_slew(); });
+    REQUIRE(dispatch_ended(*rig.driver));
+    bool lost = false;
+    std::size_t sent = 0;
+    const std::function<void()> lose_before_lock = [&] {
+        rig.mount.reset_link();
+        CHECK_THROWS_AS(rig.driver->set_tracking(true), alpacacore::AlpacaException);  // finds the reset
+        lost = !rig.driver->get_connected();
+        sent = rig.mount.commands().size();
+    };
+    REQUIRE(rig.driver->get_connected());
+    SECTION("a Connect") {
+        before_ioptron_lock = &lose_before_lock;
+        rig.driver->set_connected(true);
+    }
+    SECTION("a Disconnect, then a Connect") {
+        before_ioptron_lock = &lose_before_lock;
+        rig.driver->set_connected(false);
+        CHECK_FALSE(rig.driver->get_connected());
+        rig.driver->set_connected(true);
+    }
+    before_ioptron_lock = nullptr;
+    REQUIRE(lost);
+    REQUIRE(rig.driver->get_connected());
+    const auto log = rig.mount.commands();
+    REQUIRE(log.size() > sent);
+    CHECK(log[sent] == ":Q#");
+    CHECK_FALSE(rig.mount.moving());
+    CHECK_FALSE(io::motion_bound_watchdog_running_for_testing(*rig.driver));
+    rig.driver->set_connected(false);
+}
