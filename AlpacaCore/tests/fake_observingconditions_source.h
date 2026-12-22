@@ -53,6 +53,11 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         sensors_[sensor] = message;
     }
+    // By day a source that measures clouds at night only has no CloudCover (CloudCoverDaylight).
+    void set_daylight() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        sensors_["cloudcover"] = Daylight{};
+    }
     void set_age(double seconds) {
         std::lock_guard<std::mutex> lock(mutex_);
         age_s_ = seconds;
@@ -114,6 +119,8 @@ public:
     void refresh() override {}
 
 private:
+    struct Daylight {};
+
     void require_connected() const {
         if (!connected_.load()) throw AlpacaException("fake source not connected", AlpacaError::NotConnected);
     }
@@ -131,6 +138,7 @@ private:
             throw AlpacaException(sensor + " not implemented", AlpacaError::PropertyNotImplemented);
         if (const auto* code = std::get_if<int>(&it->second))
             throw AlpacaException(sensor + " scripted failure", *code);
+        if (std::holds_alternative<Daylight>(it->second)) throw CloudCoverDaylight(sensor + " only at night");
         if (const auto* message = std::get_if<std::string>(&it->second)) throw std::runtime_error(*message);
         return std::get<double>(it->second);
     }
@@ -144,7 +152,7 @@ private:
     mutable std::mutex hook_mutex_;  // guards read_hook_ only
     std::function<void(const std::string&)> read_hook_;
     mutable std::mutex mutex_;
-    std::map<std::string, std::variant<double, int, std::string>> sensors_;
+    std::map<std::string, std::variant<double, int, std::string, Daylight>> sensors_;
     double age_s_ = 60.0;
 };
 

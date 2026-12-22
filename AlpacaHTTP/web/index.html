@@ -2128,9 +2128,10 @@
                 <div id="conditions-config" data-vendor="conditions" data-device-type="safetymonitor" class="vendor-config" style="display: none;">
                     <h3>Conditions safety (rules over ObservingConditions devices)</h3>
                     <p><small>Measures nothing itself: reads rain, wind, gusts and humidity from a weather device (OpenWeather,
-                       WeeWX, ...) and the cloud cover from a cloud device (an allsky camera at night), or from the weather
-                       device when the cloud device has none. Unsafe at once when a limit is exceeded or a reading is missing
-                       or too old; safe again only after the hold-off. Connecting it connects both devices.</small></p>
+                       WeeWX, ...) and the cloud cover from both that and a cloud device (an allsky camera at night); the
+                       cloudier one decides. Unsafe at once when a limit is exceeded or a reading is missing or too old, but
+                       not because an allsky camera measures no clouds by day; safe again only after the hold-off.
+                       Connecting it connects both devices.</small></p>
                     <div class="form-group">
                         <label for="conditions-weather-device">Weather device (ObservingConditions device number):</label>
                         <input type="number" id="conditions-weather-device" name="conditionsWeatherDevice" data-config-key="weatherDevice" value="0" min="0" max="999" step="1" data-config-blank="default">
