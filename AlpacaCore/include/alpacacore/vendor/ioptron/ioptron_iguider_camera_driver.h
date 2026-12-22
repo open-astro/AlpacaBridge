@@ -14,15 +14,14 @@
 
 #include <alpacacore/camera_driver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <memory>
 #include <string>
-#include <thread>
 
 namespace alpacacore::vendor::ioptron {
 
@@ -74,13 +73,16 @@ std::unique_ptr<CameraDriver> create_iguider_camera(int device_number, const std
                                                     IGuiderV4L2& v4l2,
                                                     util::TaskClock& clock = util::default_task_clock());
 
-/// Set the stream worker factory on an iGuider created above, while disconnected.
-void set_iguider_stream_spawn_for_testing(CameraDriver& camera,
-                                          std::function<std::thread(std::function<void()>)> spawn);
+/// Test seams of the iGuider (issue #3888): each field replaces one slot's thread factory.
+struct IGuiderCameraSeams {
+    /// The stream worker's slot. Set it while disconnected.
+    util::TestSpawn stream_spawn;
+    /// The exposure body's slot. Set it while no exposure is running.
+    util::TestSpawn exposure_spawn;
+};
 
-/// Set the exposure body's thread factory on an iGuider created above, while no exposure is running.
-void set_iguider_exposure_spawn_for_testing(CameraDriver& camera,
-                                            std::function<std::thread(std::function<void()>)> spawn);
+/// The seams of a camera from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+IGuiderCameraSeams& seams_for_testing(CameraDriver& camera);
 
 /// Test seam: the exposure session's state, with no connection check, so a case can see a Disconnect close the
 /// session (Exposing turns Idle) while the driver already reads disconnected.

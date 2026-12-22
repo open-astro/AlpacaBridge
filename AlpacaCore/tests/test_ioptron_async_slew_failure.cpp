@@ -381,7 +381,7 @@ TEST_CASE("iOptron async - a newer slew supersedes the body in flight without jo
     alpacacore::test::FakeTaskClock clock;
     auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope_with_slew_worker_hook(
         0, endpoint(mount.port()), [&] { gate.before_worker_lock(mount); }, std::nullopt, std::nullopt, {}, {}, clock);
-    alpacacore::vendor::ioptron::set_slew_spawn_for_testing(*driver, [&](std::function<void()> run) {
+    alpacacore::vendor::ioptron::seams_for_testing(*driver).slew_spawn.set([&](std::function<void()> run) {
         return std::thread([run = std::move(run), &bodies_returned] {
             run();
             bodies_returned.fetch_add(1);
@@ -532,7 +532,7 @@ TEST_CASE("iOptron motion owner - a MoveAxis on either axis supersedes an async 
             auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope_with_slew_worker_hook(
                 0, endpoint(mount.port()), [&] { gate.before_worker_lock(mount); }, std::nullopt, std::nullopt, {}, {},
                 clock);
-            alpacacore::vendor::ioptron::set_slew_spawn_for_testing(*driver, [&](std::function<void()> run) {
+            alpacacore::vendor::ioptron::seams_for_testing(*driver).slew_spawn.set([&](std::function<void()> run) {
                 return std::thread([run = std::move(run), &body_returned] {
                     run();
                     body_returned.store(true);
@@ -1116,8 +1116,8 @@ TEST_CASE("iOptron goto-safety - a superseded synchronous GOTO that times out do
     // The newer async GOTO starts with the synchronous one, so its own deadline (#2396 AB-8, the motion bound
     // watchdog) would stop it about when the waiter gives up. Refusing that slot leaves this case about the waiter
     // alone.
-    alpacacore::vendor::ioptron::set_motion_bound_watchdog_spawn_for_testing(
-        *driver, [](std::function<void()>) -> std::thread {
+    alpacacore::vendor::ioptron::seams_for_testing(*driver).motion_bound_watchdog_spawn.set(
+        [](std::function<void()>) -> std::thread {
             throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
         });
 

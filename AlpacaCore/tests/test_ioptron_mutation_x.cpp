@@ -120,13 +120,13 @@ struct Rig {
 
     Rig() {
         camera = ioptron::create_iguider_camera(0, "", v4l2, clock);
-        ioptron::set_iguider_stream_spawn_for_testing(*camera, [this](std::function<void()> body) {
+        ioptron::seams_for_testing(*camera).stream_spawn.set([this](std::function<void()> body) {
             std::thread t(std::move(body));
             worker = t.get_id();
             return t;
         });
-        ioptron::set_iguider_exposure_spawn_for_testing(
-            *camera, [this](std::function<void()> body) { return gate.spawn(std::move(body)); });
+        ioptron::seams_for_testing(*camera).exposure_spawn.set(
+            [this](std::function<void()> body) { return gate.spawn(std::move(body)); });
         // Holds the stream worker once, just woken inside a task-clock wait, with the driver mutex released.
         clock.set_after_wake([this](std::unique_lock<std::mutex>& lock, const std::function<bool()>&) {
             if (std::this_thread::get_id() != worker.load() || !hold_worker_once.exchange(false)) return;

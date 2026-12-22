@@ -67,7 +67,7 @@ std::unique_ptr<alpacacore::TelescopeDriver> hold_driver(FakeIoptronMount& mount
 
 // The async GOTO's deadline watchdog would wait on the same task clock; these cases are not about it.
 void refuse_motion_bound_watchdog(alpacacore::TelescopeDriver& driver) {
-    io::set_motion_bound_watchdog_spawn_for_testing(driver, [](std::function<void()>) -> std::thread {
+    io::seams_for_testing(driver).motion_bound_watchdog_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
 }
@@ -161,7 +161,7 @@ TEST_CASE("iOptron GOTO deadline - a GOTO body that reads :GSR# after the poll l
     Gate body_gate;
     std::atomic<bool> body_done{false};
     std::atomic<bool> body_spawned{false};
-    io::set_slew_spawn_for_testing(*driver, [&](std::function<void()> run) {
+    io::seams_for_testing(*driver).slew_spawn.set([&](std::function<void()> run) {
         body_spawned = true;
         return std::thread([&, run = std::move(run)] {
             (void)body_gate.wait(20s);
@@ -217,7 +217,7 @@ TEST_CASE("iOptron AbortSlew - the stop check of an earlier AbortSlew has ended 
     std::atomic<int> exited{0};
     std::atomic<int> exited_at_second_spawn{-1};
     std::atomic<std::thread::id> first{};
-    io::set_stop_verify_spawn_for_testing(*driver, [&](std::function<void()> run) {
+    io::seams_for_testing(*driver).stop_verify_spawn.set([&](std::function<void()> run) {
         if (++spawned == 2) exited_at_second_spawn = exited.load();
         std::thread t([&, run = std::move(run)] {
             run();

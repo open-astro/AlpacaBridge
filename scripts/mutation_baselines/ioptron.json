@@ -984,22 +984,6 @@
     ]
   },
   {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
-    "at": 922,
-    "mutator": "cxx_remove_void_call",
-    "line": "dynamic_cast<IGuiderCameraDriver&>(camera).set_stream_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "The IR also has a __cxa_bad_cast variant. Omitting the stream spawn forwarder by hand prevents the injection in 'iOptron iGuider closes the streaming handle when its worker cannot start and accepts a retry'."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
-    "at": 927,
-    "mutator": "cxx_remove_void_call",
-    "line": "dynamic_cast<IGuiderCameraDriver&>(camera).set_exposure_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "The IR also has a __cxa_bad_cast variant. Removing the exposure spawn forwarder by hand fails 'iOptron iGuider Camera Driver - an exposure whose body cannot start leaves the camera idle and usable'."
-  },
-  {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
     "at": 135,
     "mutator": "cxx_lt_to_le",
@@ -1754,14 +1738,6 @@
       23,
       "((void)(connected_), true)"
     ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 545,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (hook) hook();",
-    "classification": "misreport",
-    "reason": "Mull's exact mutant passes the case (3 runs). The same removal made by hand (`if (hook) (void)(hook);`) fails it 3 of 3 on ARM64: the exit hook never runs, so REQUIRE(delivered) at test_ioptron_clock_sync_slot.cpp:898 fails."
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
@@ -4245,14 +4221,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 4349,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (host_clock_busy_hook_) host_clock_busy_hook_();  // test seam: no driver lock held",
-    "classification": "equivalent",
-    "reason": "Calling an empty host_clock_busy_hook_ throws std::bad_function_call, which the catch (...) at :4333 swallows, ending the drain exactly as the return at :4324 does; with a hook set the call is the same."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
     "at": 4404,
     "mutator": "cxx_replace_scalar_call_zr",
     "line": "if (driver_motion_active_locked() || pulse_window_open() || slew_hold_.active(clock_.now()) ||",
@@ -4598,22 +4566,6 @@
     "reason": "tcp_port is written by util::parse_network_location() before any read and read only when it returned true, so the start value is never observed."
   },
   {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 5413,
-    "mutator": "cxx_remove_void_call",
-    "line": "dynamic_cast<iOptronTelescopeDriver&>(driver).set_clock_sync_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "Removing the set_clock_sync_spawn_for_testing forwarder call by hand fails 'iOptron host clock resynchronization retries the next event after a refused worker start' on ARM64 (the seam it forwards is never installed). The IR also has a __cxa_bad_cast variant."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 5418,
-    "mutator": "cxx_remove_void_call",
-    "line": "dynamic_cast<iOptronTelescopeDriver&>(driver).set_state_poll_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "Removing the set_state_poll_spawn_for_testing forwarder call by hand fails 'iOptron Connect releases the mount when the state poll thread cannot start' on ARM64 (the seam it forwards is never installed). The IR also has a __cxa_bad_cast variant."
-  },
-  {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
     "at": 60,
     "mutator": "cxx_remove_void_call",
@@ -4942,21 +4894,6 @@
       0,
       48,
       "(void)(driver)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
-    "at": 625,
-    "mutator": "cxx_remove_void_call",
-    "line": "dynamic_cast<IefwFilterWheelDriver&>(driver).set_move_check_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "The same edit by hand fails 'iOptron iEFW Filter Wheel Driver - a Disconnect between a move's two connection checks is NotConnected' (the hook never runs).",
-    "identity": [
-      1,
-      5,
-      0,
-      98,
-      "((void)(dynamic_cast<IefwFilterWheelDriver&>(driver)), (void)(std::move(hook)))"
     ]
   }
 ]

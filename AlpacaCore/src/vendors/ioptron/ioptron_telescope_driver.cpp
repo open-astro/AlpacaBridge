@@ -388,6 +388,13 @@ public:
           before_slew_reap_(std::move(before_slew_reap)),
           before_handoff_lock_(std::move(before_handoff_lock)) {
         // Initialize mount info (will be populated on connect)
+        seams_.slew_spawn.bind(slew_);
+        seams_.zero_search_watchdog_spawn.bind(zero_search_watchdog_);
+        seams_.stop_verify_spawn.bind(stop_verify_);
+        seams_.motion_bound_watchdog_spawn.bind(motion_bound_watchdog_);
+        seams_.move_axis_cap_spawn.bind(move_axis_cap_);
+        seams_.clock_sync_spawn.bind(clock_sync_);
+        seams_.state_poll_spawn.bind(polled_);
     }
 
     ~iOptronTelescopeDriver() override {
@@ -550,12 +557,10 @@ public:
         std::lock_guard<std::mutex> transition(transition_mutex_);
         // Test seam: the last thing before transition_mutex_ is released, with no other driver lock held.
         struct ExitHook {
-            const std::function<void()>& hook;
-            ~ExitHook() {
-                if (hook) hook();
-            }
-        } exit_hook{set_connected_exit_hook_};
-        if (set_connected_entry_hook_) set_connected_entry_hook_();  // test seam: transition_mutex_ held
+            const util::TestHook<void()>& hook;
+            ~ExitHook() { hook.run_noexcept(); }
+        } exit_hook{seams_.connected_exit};
+        seams_.connected_entry();  // test seam: transition_mutex_ held
         const Wire protocol = wire();
         // Issue #2396 (AB-9): a GOTO or a MoveAxis that was running when the link dropped is stopped as the first
         // command of the next Connect that opens the port, never forgotten. The record is taken here, before the reap
@@ -3655,7 +3660,7 @@ private:
     // motion unbounded. A start the slot refuses is logged and leaves the router's client-silence watchdog as the
     // bound. The MoveAxis cap is not here: it is util::MoveAxisCap (move_axis_cap_).
     void start_motion_bound_watchdog() {
-        if (motion_bound_watchdog_before_start_hook_) motion_bound_watchdog_before_start_hook_();
+        seams_.motion_bound_watchdog_before_start();
         try {
             motion_bound_watchdog_.start([this](util::OperationContext& ctx) {
                 run_motion_bound_watchdog(ctx);
@@ -3957,7 +3962,7 @@ private:
                 },
             .early_stop =
                 [this, axis](util::OperationContext& ctx) {
-                    if (jog_floor_check_hook_) jog_floor_check_hook_();
+                    seams_.jog_floor_check();
                     return jog_floor_crossed(axis, ctx);
                 },
             .early_stop_interval = kJogFloorCheckInterval,
@@ -4446,8 +4451,8 @@ private:
             while (host_clock_gate_.owed()) {
                 std::unique_lock<std::mutex> transition(transition_mutex_, std::try_to_lock);
                 if (!transition.owns_lock()) {
-                    if (host_clock_busy_hook_) host_clock_busy_hook_();  // test seam: no driver lock held
-                    return;                                              // its holder drains as it lets go
+                    seams_.host_clock_busy();  // test seam: no driver lock held
+                    return;                    // its holder drains as it lets go
                 }
                 // Construct the message inside the noexcept boundary, before consuming the owed write.
                 const std::string why = event ? util::HostClockWriteGate::describe(*event)
@@ -4548,9 +4553,7 @@ private:
         if (!ctx.wait_for(std::chrono::milliseconds(250))) {
             return;
         }
-        if (clock_sync_test_hook_) {
-            clock_sync_test_hook_();
-        }
+        seams_.clock_sync_body();  // test seam: no driver lock held
         std::optional<double> lat, lon;
         bool do_clock_sync = false;
         bool connect_pass_done = false;
@@ -4635,7 +4638,7 @@ private:
         std::optional<std::chrono::system_clock::time_point> old_mount_utc;
         if (host_clock_resync) {
             if (!wait_for_driver_motion_to_end(ctx, motion_give_up_at, motion_gave_up)) return;
-            if (clock_sync_resync_hook_) clock_sync_resync_hook_();  // test seam: no driver lock held
+            seams_.clock_sync_resync();  // test seam: no driver lock held
         }
         if (resync) {
             old_mount_utc = read_mount_utc();
@@ -4692,7 +4695,7 @@ private:
             retry_mount_command(
                 "UTC clock",
                 [&]() {
-                    if (clock_sync_before_utc_exchange_hook_) clock_sync_before_utc_exchange_hook_();  // no lock held
+                    seams_.clock_sync_before_utc_exchange();  // no lock held
                     gated_write([&] {
                         // A client UTCDate write after the re-sync was decided (while it waited out a GOTO, say) is
                         // newer and keeps the mount clock. Checked here, under the operation lock that write takes
@@ -4707,7 +4710,7 @@ private:
                             client_utc_kept = true;
                             return;
                         }
-                        if (clock_sync_utc_hook_) clock_sync_utc_hook_(false);
+                        seams_.clock_sync_utc(false);
                         // Fresh host time for each send attempt: a retry must not send the first attempt's time.
                         const auto now_utc = host_utc_now();
                         const auto sent_at = clock_.now();
@@ -4726,7 +4729,7 @@ private:
                                            " -> " +
                                            (new_mount_utc ? format_utc(*new_mount_utc) : std::string("unknown")));
         }
-        if (clock_sync_utc_hook_) clock_sync_utc_hook_(true);
+        seams_.clock_sync_utc(true);
 
         {
             StateLock lock(lock_gate_, StateLock::Mode::State);
@@ -4840,61 +4843,23 @@ private:
     }
 
 public:
-    void set_slew_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        slew_.set_spawn_for_testing(std::move(spawn));
-    }
-    void set_zero_search_watchdog_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        zero_search_watchdog_.set_spawn_for_testing(std::move(spawn));
-    }
-    void set_stop_verify_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        stop_verify_.set_spawn_for_testing(std::move(spawn));
-    }
-    void set_motion_bound_watchdog_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        motion_bound_watchdog_.set_spawn_for_testing(std::move(spawn));
-    }
+    // The hook and spawn seams, for seams_for_testing().
+    iOptronTelescopeSeams& seams() { return seams_; }
     bool motion_bound_watchdog_running_for_testing() const { return motion_bound_watchdog_.running(); }
-    void set_motion_bound_watchdog_before_start_hook_for_testing(std::function<void()> hook) {
-        motion_bound_watchdog_before_start_hook_ = std::move(hook);
-    }
     bool slew_dispatch_live_for_testing() const { return slew_.live(); }
     bool state_poll_stopping_for_testing() const { return poll_stop_.load(); }
-    void set_jog_floor_check_hook_for_testing(std::function<void()> hook) { jog_floor_check_hook_ = std::move(hook); }
-    void set_move_axis_cap_spawn_for_testing(const std::function<std::thread(std::function<void()>)>& spawn) {
-        move_axis_cap_.set_spawn_for_testing(spawn);
-    }
     // Forward the module's seams (util::PolledState::pause_for_testing / poll_now_for_testing). A paused poll waits its
     // ticks on the task clock and probes nothing: a case that scripts the mount's replies or advances the clock while
     // it counts them pauses it so the poll does not consume them. poll_state_now_for_testing() is one full tick on the
     // calling thread, paused or not.
-    void set_clock_sync_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        clock_sync_.set_spawn_for_testing(std::move(spawn));
-    }
-
-    void set_state_poll_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        polled_.set_spawn_for_testing(std::move(spawn));
-    }
-
     void set_state_poll_paused_for_testing(bool paused) { polled_.pause_for_testing(paused); }
     void read_status_on_calling_thread_for_testing() const { (void)wire().get_status(); }
 
     void poll_state_now_for_testing() { polled_.poll_now_for_testing(); }
-    void set_clock_sync_hook_for_testing(std::function<void()> hook) { clock_sync_test_hook_ = std::move(hook); }
-    void set_clock_sync_utc_hook_for_testing(std::function<void(bool)> hook) { clock_sync_utc_hook_ = std::move(hook); }
     void start_clock_sync_for_testing() { start_clock_sync(); }
     void set_host_utc_source_for_testing(std::function<std::chrono::system_clock::time_point()> source) {
         host_utc_source_ = std::move(source);
     }
-    void set_clock_sync_resync_hook_for_testing(std::function<void()> hook) {
-        clock_sync_resync_hook_ = std::move(hook);
-    }
-    void set_connected_entry_hook_for_testing(std::function<void()> hook) {
-        set_connected_entry_hook_ = std::move(hook);
-    }
-    void set_host_clock_busy_hook_for_testing(std::function<void()> hook) { host_clock_busy_hook_ = std::move(hook); }
-    void set_clock_sync_before_utc_exchange_hook_for_testing(std::function<void()> hook) {
-        clock_sync_before_utc_exchange_hook_ = std::move(hook);
-    }
-    void set_connected_exit_hook_for_testing(std::function<void()> hook) { set_connected_exit_hook_ = std::move(hook); }
     bool clock_sync_running_for_testing() const { return clock_sync_.running(); }
     std::optional<std::string> clock_sync_failure_for_testing() const { return clock_sync_.last_failure(); }
 
@@ -5097,8 +5062,9 @@ private:
     };
     mutable std::array<JogFloor, 2> jog_floor_{};
     mutable std::array<int, 2> jog_floor_stopped_{};  // #2967: per axis, the direction the floor stopped, or 0
-    std::function<void()> jog_floor_check_hook_;  // test seam; set before the jog starts
-    std::function<void()> motion_bound_watchdog_before_start_hook_;
+    // Test seams, bound in the constructor; empty in production. The destructor joins every body that runs a hook
+    // before any member dies.
+    iOptronTelescopeSeams seams_;
 
     mutable bool dec_guide_calibration_attempted_ = false;
     mutable bool dec_guide_calibrated_ = false;
@@ -5238,23 +5204,8 @@ private:
     mutable bool slew_hold_motion_seen_ = false;
     // Serializes clock-sync reapers across the join; see stop_clock_sync().
     std::mutex clock_sync_reap_mutex_;
-    // Test seam, set before connect: runs on the clock-sync body after its start delay.
-    std::function<void()> clock_sync_test_hook_;
-    // Test hook: called with false before each :SUT send attempt (operation lock held), true after the sends.
-    std::function<void(bool)> clock_sync_utc_hook_;
     // Test seam, set before connect: the host UTC the clock sync writes and set_utc_date() compares (#2419).
     std::function<std::chrono::system_clock::time_point()> host_utc_source_;
-    // Test seams (issue #2432), set before the call they hook: run on a re-sync's body once its motion wait found
-    // the mount still, and at the start of set_connected() with transition_mutex_ held.
-    std::function<void()> clock_sync_resync_hook_;
-    std::function<void()> set_connected_entry_hook_;
-    // Test seams (issue #2419): run when on_host_clock_changed() finds transition_mutex_ held (no driver lock held),
-    // and as set_connected()'s last step before it releases transition_mutex_.
-    std::function<void()> host_clock_busy_hook_;
-    std::function<void()> set_connected_exit_hook_;
-    // Test seam (issue #2419): runs before each attempt of the clock sync's UTC write, before its exchange, with no
-    // driver lock held.
-    std::function<void()> clock_sync_before_utc_exchange_hook_;
     // Issue #2419: a host clock change not acted on yet (owed): stored before on_host_clock_changed() tries
     // transition_mutex_, drained by whoever holds that lock as it lets go. Also the connect's untrusted warning.
     util::HostClockWriteGate host_clock_gate_{"iOptron"};
@@ -5470,42 +5421,9 @@ std::unique_ptr<TelescopeDriver> create_ioptron_telescope_auto_network(int devic
     return driver;
 }
 
-void set_slew_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
-        ioptron->set_slew_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_zero_search_watchdog_spawn_for_testing(TelescopeDriver& driver,
-                                                std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
-        ioptron->set_zero_search_watchdog_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_stop_verify_spawn_for_testing(TelescopeDriver& driver,
-                                       std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
-        ioptron->set_stop_verify_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_motion_bound_watchdog_spawn_for_testing(TelescopeDriver& driver,
-                                                 std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
-        ioptron->set_motion_bound_watchdog_spawn_for_testing(std::move(spawn));
-    }
-}
-
 void set_accept_low_altitude_limit(TelescopeDriver& driver, bool accept) {
     if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
         ioptron->set_accept_low_altitude_limit(accept);
-    }
-}
-
-void set_jog_floor_check_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
-        ioptron->set_jog_floor_check_hook_for_testing(std::move(hook));
     }
 }
 
@@ -5514,17 +5432,8 @@ bool accept_low_altitude_limit(const TelescopeDriver& driver) {
     return ioptron != nullptr && ioptron->accept_low_altitude_limit();
 }
 
-void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
-                                         std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
-        ioptron->set_move_axis_cap_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_motion_bound_watchdog_before_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
-        ioptron->set_motion_bound_watchdog_before_start_hook_for_testing(std::move(hook));
-    }
+iOptronTelescopeSeams& seams_for_testing(TelescopeDriver& driver) {
+    return dynamic_cast<iOptronTelescopeDriver&>(driver).seams();
 }
 
 bool slew_dispatch_live_for_testing(TelescopeDriver& driver) {
@@ -5544,16 +5453,6 @@ bool motion_bound_watchdog_running_for_testing(TelescopeDriver& driver) {
     return false;
 }
 
-void set_clock_sync_spawn_for_testing(TelescopeDriver& driver,
-                                      std::function<std::thread(std::function<void()>)> spawn) {
-    dynamic_cast<iOptronTelescopeDriver&>(driver).set_clock_sync_spawn_for_testing(std::move(spawn));
-}
-
-void set_state_poll_spawn_for_testing(TelescopeDriver& driver,
-                                      std::function<std::thread(std::function<void()>)> spawn) {
-    dynamic_cast<iOptronTelescopeDriver&>(driver).set_state_poll_spawn_for_testing(std::move(spawn));
-}
-
 void set_state_poll_paused_for_testing(TelescopeDriver& driver, bool paused) {
     if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
         ioptron->set_state_poll_paused_for_testing(paused);
@@ -5570,18 +5469,6 @@ void poll_state_now_for_testing(TelescopeDriver& driver) {
     }
 }
 
-void set_clock_sync_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
-        ioptron->set_clock_sync_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_clock_sync_utc_hook_for_testing(TelescopeDriver& driver, std::function<void(bool)> hook) {
-    if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
-        ioptron->set_clock_sync_utc_hook_for_testing(std::move(hook));
-    }
-}
-
 void start_clock_sync_for_testing(TelescopeDriver& driver) {
     if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
         ioptron->start_clock_sync_for_testing();
@@ -5592,36 +5479,6 @@ void set_host_utc_source_for_testing(TelescopeDriver& driver,
                                      std::function<std::chrono::system_clock::time_point()> source) {
     if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
         ioptron->set_host_utc_source_for_testing(std::move(source));
-    }
-}
-
-void set_clock_sync_resync_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
-        ioptron->set_clock_sync_resync_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_connected_entry_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
-        ioptron->set_connected_entry_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_host_clock_busy_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
-        ioptron->set_host_clock_busy_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_connected_exit_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
-        ioptron->set_connected_exit_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_clock_sync_before_utc_exchange_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
-        ioptron->set_clock_sync_before_utc_exchange_hook_for_testing(std::move(hook));
     }
 }
 
