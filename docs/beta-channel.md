@@ -12,37 +12,26 @@ reads, so they cannot disagree. Then press **Check for Updates**. Setting it bac
 reverses both. See [software-update.md](software-update.md#update-channel) for what the switch
 runs and how it is scoped.
 
-**Headless, by hand.** On a host without the card, make both edits by hand and together: the
-update check reads only `update_packages_url`, and the install always goes through apt. With the
-apt line alone the card never offers a beta. With the URL alone it offers a beta that apt cannot
-find. The beta source plus the beta URL below shows in the card as an
-override ("set by update_packages_url"): the selector is disabled and you remove the URL line to
-hand the channel back to the card.
+**Headless, by hand.** Write the beta apt source, the same file the card's Beta switch writes. Since
+6.0.0 the update check follows that file, so nothing else is needed. Leave `openastro.list` at `main`,
+as the README install step writes it:
 
-1. Write the beta apt source, the same file the card's Beta switch writes. Leave
-   `openastro.list` at `main`, as the README install step writes it:
+```sh
+printf '%s\n' 'Types: deb' 'URIs: https://apt.openastro.net' 'Suites: trixie' \
+    'Components: beta' 'Architectures: arm64' \
+    'Signed-By: /usr/share/keyrings/openastro-archive-keyring.gpg' \
+    | sudo tee /etc/apt/sources.list.d/alpacabridge-beta.sources
+sudo apt update
+```
 
-   ```sh
-   printf '%s\n' 'Types: deb' 'URIs: https://apt.openastro.net' 'Suites: trixie' \
-       'Components: beta' 'Architectures: arm64' \
-       'Signed-By: /usr/share/keyrings/openastro-archive-keyring.gpg' \
-       | sudo tee /etc/apt/sources.list.d/alpacabridge-beta.sources
-   sudo apt update
-   ```
+An earlier version of this page, and the 5.0.0-beta.5 release notes, said to add `beta` to the
+`openastro.list` line instead. If yours reads `trixie main beta`, change it back to `trixie main`.
+The card does not read `openastro.list`, so with `beta` there it shows Stable while apt still
+installs betas, choosing Stable changes nothing, and choosing Beta makes `apt update` warn that
+each beta target "is configured multiple times".
 
-   An earlier version of this page, and the 5.0.0-beta.5 release notes, said to add `beta` to the
-   `openastro.list` line instead. If yours reads `trixie main beta`, change it back to `trixie main`.
-   The card does not read `openastro.list`, so with `beta` there it shows Stable while apt still
-   installs betas, choosing Stable changes nothing, and choosing Beta makes `apt update` warn that
-   each beta target "is configured multiple times".
-
-2. Under `server:` in the AlpacaBridge config set (see [software-update.md](software-update.md)):
-
-   ```yaml
-   update_packages_url: https://apt.openastro.net/dists/trixie/beta/binary-arm64/Packages
-   ```
-
-The URL names `binary-arm64` on purpose: AlpacaBridge ships for arm64 only.
+An earlier version also said to set `update_packages_url` to the beta index. Remove that line: it
+disables the channel selector in the card ("set by update_packages_url").
 
 **Without the apt line**, install one beta by hand: every beta pre-release on GitHub carries
 `alpacabridge_X.Y.Z-beta.N_arm64.deb` and its `.sha256` under Assets. Download both, check the
@@ -61,9 +50,8 @@ Release carries too. Each attestation, and the SBOM attached to it, is also
 listed under the repository's Actions > Attestations.
 
 **Opt out** by choosing **Stable** in the card. On a headless install, delete the beta source
-(`sudo rm /etc/apt/sources.list.d/alpacabridge-beta.sources`, then `sudo apt update`) and remove
-the beta `update_packages_url` line, so the default URL applies again. If an older opt-in left
-`trixie main beta` in `openastro.list`, change it back to `trixie main` too. apt does not downgrade on its own, so a user who leaves mid-beta stays
+(`sudo rm /etc/apt/sources.list.d/alpacabridge-beta.sources`, then `sudo apt update`). If an older
+opt-in left a beta `update_packages_url` line, or `trixie main beta` in `openastro.list`, undo that too. apt does not downgrade on its own, so a user who leaves mid-beta stays
 on the beta build until the stable release overtakes it.
 
 Every stable release is published to both `main` and `beta`, so the beta index always holds the

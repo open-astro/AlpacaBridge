@@ -18,7 +18,11 @@ AlpacaHTTP provides:
 - C++20 compiler
 - CMake 3.20+ (AlpacaCore needs 3.20; AlpacaHTTP alone needs 3.18)
 - nlohmann/json
+- zlib, libsystemd and libcurl (development packages), and pkgconf
 - AlpacaCore library
+- For a build with all vendors (the default), the vendor libraries and the bundled libgphoto2
+
+[The development guide](../docs/development.md#prerequisites) has the `apt install` command and the libgphoto2 step.
 
 ## Building
 
