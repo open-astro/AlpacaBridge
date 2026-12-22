@@ -1896,6 +1896,7 @@ HELPER_FAKES = {
     "fake_zwo_c_api.h": "fake ZWO C API (ASICamera2, EAF, EFW, CAA) that alpacacore_zwo_c_api_tests links in place of the vendor libraries to test the four SDK wrappers (#2878); no driver connects through it",
     "fake_zwo_mount.h": "stateful ZWO mount responder plugged into FakeMountServer, motion derived from the shared FakeTaskClock, or from the shared motion model in its ConformU mode (#2692); the ZWO roster row stays on fake_mount_server.h",
     "fake_onstep_mount.h": "stateful OnStepX mount responder plugged into FakeMountServer, answering from the shared motion model (#2692); the OnStep roster row stays on fake_mount_server.h",
+    "fake_onstep_scripted.h": "scripted OnStep telescope responder with per-case reply knobs, plugged into FakeMountServer by the OnStep telescope cases and the sweep's OnStep telescope recipes (#3883); the OnStep roster row stays on fake_mount_server.h",
     "fake_usb_serial_tree.h": "fake /dev, by-id and sysfs tree for the attacheddevices listing (#2312); no driver connects through it",
     "fake_alpaca_server.h": "loopback fake upstream Alpaca server for the remotealpaca client (#1753 slice 2); no driver connects through it yet",
 }
