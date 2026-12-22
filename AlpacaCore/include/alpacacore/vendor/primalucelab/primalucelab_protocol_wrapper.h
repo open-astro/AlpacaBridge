@@ -82,6 +82,13 @@ struct PrimaLuceRotatorStatus {
 /// A set or cmd answer: "done", an ERROR (or "Error:") refusal, or nothing within the reply wait.
 enum class PrimaLuceAck : std::uint8_t { Accepted, Refused, Silent };
 
+/// The identity of an ALTO or a GIOTTO, read once at connect.
+struct PrimaLuceUnitInfo {
+    std::string modname;   // as reported
+    std::string serial;    // SN, empty when the unit does not answer it
+    std::string firmware;  // SWVERS.SWAPP, empty when the unit does not answer it
+};
+
 struct PrimaLucePortInfo {
     std::string port_path;
     std::string device_id;  // by-id symlink name, empty for raw nodes
@@ -110,7 +117,9 @@ bool probe_primalucelab_port(const std::string& port_path, std::string& modname)
  *
  * Every exchange runs under the session's I/O lock, the per-link lock of decision 0016. A hangup, or a loss
  * errno on a write or read, loses the link at once for both devices (decision 0009 rule 2): the port is
- * released, link_alive() turns false and the reason is kept for link_fault().
+ * released, link_alive() turns false and the reason is kept for link_fault(). link_alive() also checks that the
+ * device node is still there, so a pull with no exchange under way loses the link too (issue #3481). It only
+ * try-locks the I/O lock, never waits on it, and must not be called with it held (a lose_link_if() stale() callback).
  */
 class PrimaLuceLink {
 public:
@@ -144,6 +153,10 @@ public:
     /// keeps getting MOVE_ABS for the rest of the session. The caller clamps to 0..MaxStep.
     PrimaLuceAck focuser_goto(std::int32_t position);
     PrimaLuceAck focuser_stop();
+    /// A get of ABS_POS, its value unused: after MOT_STOP an ESATTO (3.05.28) keeps every position key on a stale
+    /// value until this get, and reads the real stop from then on (#3599). On a SESTO SENSO 3 ABS_POS is in
+    /// encoder units, so it is never a position. Throws as get() does.
+    void focuser_refresh_position();
 
     // --- ARCO (MOT2) ---
     /// The unit-wide ARCO enable flag: true when the rotator port is on.

@@ -329,7 +329,7 @@ TEST_CASE("ZWO EAF focuser - staleness losses race connects and reads behind Loc
     alpacacore::logging::set_log_sink(
         [&losses](alpacacore::logging::LogLevel level, std::string_view, std::string_view message) {
             if (level == alpacacore::logging::LogLevel::Warn &&
-                message.find("lost: status fault stood") != std::string_view::npos) {
+                message.find("gave no good status reply") != std::string_view::npos) {
                 losses.fetch_add(1);
             }
         });

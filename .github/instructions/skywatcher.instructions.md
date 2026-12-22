@@ -23,10 +23,10 @@ Protocol documentation: `AlpacaCore/external/SynScan/SkyWatcher_Motor_Controller
 
 Connection types: Serial (the mount's own USB port or an EQDIR-class adapter, 8N1; the scan probes
 9600 then 115200 per port, because an EQ board's built-in PL2303 port answers only at 115200,
-so a silent Prolific/FTDI/CH340-class port costs about 3.3 s per scan: 1.5 s at 9600, the
+so a silent Prolific/FTDI/CH340-class port takes about 3.3 s to probe: 1.5 s at 9600, the
 300 ms SynScan echo guard, 1.5 s at 115200, each read bounded by `poll(POLLIN)` against its
-deadline so a port that ignores `VTIME` cannot stretch it; multiplied by every such adapter on the
-rig; #403 records the measurement) and Network (built-in Wi-Fi module,
+deadline so a port that ignores `VTIME` cannot stretch it; `util::scan_serial_ports()` probes the
+ports concurrently, so several silent adapters do not add up; #403 records the measurement) and Network (built-in Wi-Fi module,
 **UDP** port 11880 — one command per datagram, one reply per datagram; AP-mode address
 192.168.4.1). The wrapper retransmits up to 3 times on UDP timeout and drains stale
 datagrams before each send so replies cannot get off-by-one.
@@ -229,8 +229,8 @@ datagrams before each send so replies cannot get off-by-one.
   stamp) ONLY when the status reports not-initialized — never re-stamp an aligned session.
 - **Wave USB port is STM32 CDC-ACM** (`0483:5740`, `/dev/ttyACM*`, by-id name
   `usb-STMicroelectronics_STM32_Virtual_ComPort_...`), NOT a ttyUSB bridge chip. The
-  auto-detect scan must include STM32/STMicroelectronics in the candidate filters and probe
-  `/dev/ttyACM0-9` as well as `/dev/ttyUSB0-9`. Baud rate is irrelevant on CDC-ACM.
+  auto-detect scan must include STM32/STMicroelectronics in the candidate filters and cover
+  `/dev/ttyACM*` as well as `/dev/ttyUSB*` (the shared scan lists every ttyUSB node before any ttyACM node). Baud rate is irrelevant on CDC-ACM.
   Hardware-verified: `:e1` on the Wave 100i replies `=033A44` (MC firmware 3.58.68).
 - **Park and MoveAxis(axis, 0) are asynchronous initiators** (ConformU 4.5 STANDARD timing,
   1 s target): a blocking park slew (19 s) and a blocking stop-and-wait in MoveAxis(0)
@@ -346,6 +346,11 @@ datagrams before each send so replies cannot get off-by-one.
   instead of waiting for it; the connect's own thread passes `check_connected()` because it holds `io_mutex_`.
   Tests: `test_skywatcher_getter_locks.cpp`. The `FakeTaskClock` goto pump (`skywatcher_fake_clock.h`) jumps only
   while the poll and a goto body are parked on the clock, since a getter no longer queues behind the dispatch.
+- **SlewSettleTime runs once per operation, after its last motion (open-astro#3669).** A goto settles after its
+  landing refinement, tracking restart and rate check (`settle_after_goto_locked()`), with Slewing still true; Park and
+  the count-frame FindHome settle after their landing. Never settle between a goto leg and its landing check: tracking
+  is off there, so the sky moves on, the check reads a miss and each re-goto settles again. The mount tracks in the
+  settle time, so the limit guard runs there (`tracking_restart_pending_locked()`).
 - **Slewing must be a STATE FLAG spanning the whole goto + landing refinement**
   (`goto_in_progress_`, same pattern as `parking_`/`homing_`), never a timed
   hold: the old 3 s timed slew window expired during a slow refine iteration
@@ -446,7 +451,7 @@ datagrams before each send so replies cannot get off-by-one.
     and Slewing raises why (INFO). A stop that does not verify keeps the axis reading as moving, sets
     `driver_stop_unverified_` and stores the failure (`util::kStopNotVerifiedText` after 3 stops) for Slewing at WARN.
     A start the slot refuses stops the axis just started and MoveAxis throws. Seam:
-    `set_move_axis_cap_spawn_for_testing()`.
+    `SkyWatcherTelescopeSeams::move_axis_cap_spawn`.
   - *Non-convergence.* A landing still more than `util::kLandingFarMissArcsec` (600") off after the three re-gotos is a
     failed slew (the failure path stops both axes and Slewing raises "did not converge"); a smaller residual
     keeps the old bound. The RA part is measured on the sky (times cos(dec)), so a good landing near the pole is
@@ -471,6 +476,10 @@ datagrams before each send so replies cannot get off-by-one.
     `abort_braking_watch_` (the check's watch), and Slewing reads true until the check ends or a
     newer motion command or stop reaches them, so a client never reads a stopped mount that is still moving. A
     board that stops at once reads stopped there, and Slewing is false as AbortSlew returns, as before.
+    AbortSlew turns Tracking back on when it was on before, except after a Park or FindHome (#3749, ITelescopeV4: an
+    equatorial slew starts and ends with Tracking on). The restore waits for RA to stop with `mutex_` released, so
+    `abort_restoring_tracking_` holds Slewing true until AbortSlew returns: a braking RA axis is never read as stopped.
+    A cancelled goto body that wakes in that wait clears the slew flags, so the restore has its own flag.
   - *GoTo deadline* (#2699). A GoTo leg still running 180 s after it started (`wait_for_slew_complete()`'s
     `SlewTimedOut`; the deadline is unchanged, not `util::slew_time_budget()`'s 300 s) is stopped with the `:L` pair
     as before, and an answered pair then gets the same check (`start_deadline_stop_check()`, on the async body and
@@ -784,7 +793,7 @@ against its checklist, 2026-09-06:
   in the registry BEFORE opening it and releases it in `disconnect_locked()`. Since #1202
   every serial wrapper does this through `util::SerialLink`, and the probe holds a Probe
   claim for its whole duration, which closes the TOCTOU window the post-`open()` re-check
-  only narrowed.
+  only narrowed. Since #3582 the scan is `util::scan_serial_ports()`.
 - [x] Pier side / meridian handling for GEMs in the southern hemisphere — open-astro#261.
   Audit (2026-09-09, no hardware): unlike the RA/Dec direction bugs above, the branch that
   drives `SideOfPier`/`DestinationSideOfPier` is chosen purely from the sign of hour angle
@@ -1167,6 +1176,29 @@ autoguiding session (PHD2 calibration reports the Dec direction directly) or a
 plate-solved drift run with a non-zero `DeclinationRate`. Do this before ConformU: the
 suite's offset-rate tests measure the Dec direction and will fail on the old code at a
 southern site.
+
+### Sky-Watcher SynLink Switch (dew heaters and sensors) — 2026-12-20
+
+The SynLink (RK3566, AraOS image `araos-skywatcher-synlink-rk3566`) is a Switch in this vendor, not a mount driver:
+`skywatcher_synlink_switch_driver.cpp`, built on `util::PowerPortSwitchDriver` (the shared rules are the GPIO section of
+[ascom-contract](ascom-contract.instructions.md#gpio-power-switch--soft-pwm-drivers-general-rules)). Deltas only:
+
+- **Pin map, metered on the unit:** port 11 (white, nearer the power input) = `pwmchip0` (PWM4, `fe6e0000.pwm`), port 12
+  (black) = `pwmchip1` (PWM6, `fe6e0020.pwm`). `pwmchip2` (PWM7) reaches neither jack; leave it alone.
+- **Kernel PWM, not soft-PWM** (decision 0027 rule 10). Stock period 2 s (`utility.sh PWM_PERIOD_NS`). After an
+  export the channel reads `inversed` and disabled; the connect normalises it to `normal` keeping the jack's level.
+  The kernel (6.18.43) refuses a period below the duty and a duty above the period, so the order is duty 0, period,
+  polarity, enable, duty.
+- **Permissions:** `AlpacaCore/external/SkyWatcher/synlink/99-skywatcher-synlink-pwm.rules` (packaged) exports `pwm0`
+  and gives the `gpio` group the attributes; it checks the device-tree model for `SynLink` first.
+- **Sensors** (1 s `util::PolledState` poll): SARADC `fe720000.saradc` (`iio:device0`) channel 1 is the 12 V input
+  (`raw x scale / 1000 x 16.0376`), channel 2 the NTC jack (port 13: 10 k, beta 3950, `R = 10000 x adc / (1024 - adc)`,
+  as the stock unigo agent). No probe reads ~895. A count of 880 or more answers
+  DriverException, and so does a probe colder than about -10.7 degC, which reads the same; 30 or less is a short. The
+  published range, -11 to 131 degC, is what the counts between them convert to (issue #3915); the probe's own limits
+  are not known.
+  `thermal_zone0` (`cpu-thermal`) is the SoC; zone 1 is the GPU, unused.
+- The four DC outputs have no GPIO or regulator in the device tree: always on, not Switch channels.
 
 ### Sky-Watcher serial recovery tests (PR #522)
 

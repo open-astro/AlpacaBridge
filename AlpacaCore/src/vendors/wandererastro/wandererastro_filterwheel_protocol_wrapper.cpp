@@ -20,13 +20,16 @@
 #include <alpacacore/vendor/wandererastro/wandererastro_filterwheel_protocol_wrapper.h>
 #include <termios.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <functional>
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 
 #include "wandererastro_serial_scan.h"
 #include "wandererastro_stream_session.h"
@@ -80,8 +83,11 @@ bool token_is_model(const std::string& token) { return token.rfind(kFilterWheelM
 class TokenStreamParser {
 public:
     // Feed one character. Returns true when a field was committed into `status`
-    // (the caller decides what to do with the update).
-    bool feed(char ch, FilterWheelStatus& status) {
+    // (the caller decides what to do with the update). `moves_sent` counts the move commands written so far.
+    bool feed(char ch, FilterWheelStatus& status, std::uint64_t moves_sent = 0) {
+        if (token_.empty()) {
+            token_moves_ = moves_sent;
+        }
         if (ch == 'A' || ch == '\r' || ch == '\n') {
             if (token_.empty()) {
                 return false;
@@ -99,11 +105,15 @@ public:
         return false;
     }
 
+    // `moves_sent` at the first byte of the frame being parsed.
+    std::uint64_t frame_moves() const { return frame_moves_; }
+
 private:
     bool handle_token(const std::string& token, FilterWheelStatus& status) {
         if (token_is_model(token)) {
             pending_ = FilterWheelStatus{};
             pending_.model = token;
+            frame_moves_ = token_moves_;
             field_index_ = 0;
             return false;
         }
@@ -164,6 +174,8 @@ private:
     std::string token_;
     FilterWheelStatus pending_;
     int field_index_ = -1;  // -1 = waiting for a model token
+    std::uint64_t token_moves_ = 0;
+    std::uint64_t frame_moves_ = 0;
 };
 
 // Open a candidate port and listen passively for up to ~3s for the streamed
@@ -186,6 +198,7 @@ bool probe_port(const std::string& port_path, FilterWheelPortInfo& info) {
     TokenStreamParser parser;
     FilterWheelStatus status;
     bool found = false;
+    std::chrono::steady_clock::time_point read_at{};
     // One read_until per token (A, CR or LF ends it); the parser sees every
     // byte, so its delimiter and runaway-token rules stay its own. A token of
     // MAX_TOKEN_LEN + 1 bytes without a delimiter is Overflow, and feeding it
@@ -202,6 +215,7 @@ bool probe_port(const std::string& port_path, FilterWheelPortInfo& info) {
         for (const char ch : token.bytes) {
             if (parser.feed(ch, status) && status.valid) {
                 found = true;
+                read_at = std::chrono::steady_clock::now();
                 break;
             }
         }
@@ -224,6 +238,8 @@ bool probe_port(const std::string& port_path, FilterWheelPortInfo& info) {
     if (found) {
         info.model = status.model;
         info.firmware_version = status.firmware_version;
+        info.scan_frame = status;
+        info.scan_frame_at = read_at;
         return true;
     }
     return false;
@@ -245,15 +261,28 @@ public:
     std::string connect(const FilterWheelConnectionConfig& config) {
         // Ready on the first published slot that carries a firmware date: a frame reading firmware 0 is not yet the
         // wheel's identity, and a later frame may still carry the date.
-        bool seen = false;
+        bool seen = false;  // a frame was read on this port: a silent port with no dated frame is "no status"
         int firmware = 0;
         std::string model;
-        const auto result = session_.handshake(config.serial_port, config.serial_timeout_s * 1000, token_parser(), [&] {
-            seen = true;
-            firmware = status_.firmware_version;
-            model = status_.model;
-            return firmware > 0;
-        });
+        // A fresh frame from the auto-detect scan of this port is checked the same way before any read; an undated
+        // scan frame does not count as a frame seen on this port, so a silent port after it is still "no status".
+        bool seeded = false;
+        pending_moves_ = moves_sent_.load();  // no move is in flight here, so the scan's frame counts
+        auto seed = detail::scan_seed(config.scan_frame, config.scan_frame_at, pending_);
+        if (seed) {
+            seed = [scan = std::move(seed), &seeded] { return seeded = scan(); };
+        }
+        const auto result = session_.handshake(
+            config.serial_port, config.serial_timeout_s * 1000, token_parser(),
+            [&] {
+                if (!std::exchange(seeded, false) || status_.firmware_version > 0) {
+                    seen = true;  // a dated scan frame is the wheel's identity: too-old firmware is reported as such
+                }
+                firmware = status_.firmware_version;
+                model = status_.model;
+                return firmware > 0;
+            },
+            seed);
         if (result == detail::StreamSession::Handshake::Ready && firmware >= kFilterWheelMinFirmware) {
             session_.publish();
             ALPACA_LOG_INFO("WandererAstro",
@@ -317,11 +346,22 @@ public:
             silent_move_slot_ = 0;  // nothing went on the wire, so no silent move
             throw;
         }
+        // Counted after the write, so a frame is taken as newer than the command only when it is.
+        const auto lock = session_.lock_state();
+        moves_sent_.fetch_add(1);
+        status_.since_move = false;
+    }
+
+    void end_pending_move() {
+        const auto lock = session_.lock_state();
+        silent_move_slot_ = 0;
     }
 
     void calibrate() { session_.send("1500002"); }
 
     void set_byte_hook(std::function<void(char)> hook) { session_.set_byte_hook(std::move(hook)); }
+
+    void set_reader_spawn(util::TestSpawn::Spawn spawn) { session_.set_reader_spawn(std::move(spawn)); }
 
 private:
     detail::StreamDevice device() {
@@ -331,6 +371,7 @@ private:
             .unit = "wheel",
             .fault_note = "",
             .serial_owner = kSerialOwner,
+            .model_prefix = kFilterWheelModelPrefix,
             // Commands are '\r'-terminated (unlike the WandererCover's '\n'),
             // matching the vendor's INDI reference byte-for-byte.
             .terminator = '\r',
@@ -357,10 +398,11 @@ private:
     // so a position update mid-frame keeps the letters and device ID.
     std::function<bool(char)> token_parser() {
         return [this, parser = TokenStreamParser{}, published = FilterWheelStatus{}](char ch) mutable {
-            if (!parser.feed(ch, published)) {
+            if (!parser.feed(ch, published, moves_sent_.load())) {
                 return false;
             }
             pending_ = published;
+            pending_moves_ = parser.frame_moves();
             return true;
         };
     }
@@ -368,7 +410,8 @@ private:
     // Under the session's state lock.
     bool land() {
         status_ = pending_;
-        if (silent_move_slot_ != 0 && pending_.valid && pending_.position == silent_move_slot_) {
+        status_.since_move = pending_moves_ == moves_sent_.load();
+        if (silent_move_slot_ != 0 && status_.since_move && pending_.valid && pending_.position == silent_move_slot_) {
             silent_move_slot_ = 0;  // arrived: idle silence is a dead link again
         }
         // Cache the firmware date once (YYYYMMDD int -> YYYY-MM-DD).
@@ -391,7 +434,10 @@ private:
     }
 
     FilterWheelStatus pending_;  // the token parser's last published field; the reading thread only
-    FilterWheelStatus status_;   // guarded by the session's state lock
+    // moves_sent_ when the frame of pending_ began; the reading thread only.
+    std::uint64_t pending_moves_ = 0;
+    std::atomic<std::uint64_t> moves_sent_{0};  // move commands written; changed under the session's state lock
+    FilterWheelStatus status_;                  // guarded by the session's state lock
     // Wire slot (1-8) of the commanded move that has not reported arrival, or 0.
     // Selects the longer silence limit; guarded by the session's state lock.
     int silent_move_slot_ = 0;
@@ -432,10 +478,16 @@ std::optional<std::string> WandererFilterWheelProtocolWrapper::get_firmware_date
 
 void WandererFilterWheelProtocolWrapper::select_filter(int slot) { impl_->select_filter(slot); }
 
+void WandererFilterWheelProtocolWrapper::end_pending_move() const { impl_->end_pending_move(); }
+
 void WandererFilterWheelProtocolWrapper::calibrate() { impl_->calibrate(); }
 
 void WandererFilterWheelProtocolWrapper::set_byte_hook_for_testing(std::function<void(char)> hook) {
     impl_->set_byte_hook(std::move(hook));
+}
+
+void WandererFilterWheelProtocolWrapper::set_reader_spawn_for_testing(util::TestSpawn::Spawn spawn) {
+    impl_->set_reader_spawn(std::move(spawn));
 }
 
 const std::vector<std::string>& wanderer_filterwheel_usb_tokens() {

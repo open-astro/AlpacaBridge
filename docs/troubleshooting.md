@@ -47,7 +47,7 @@ those. The default quick pre-flight builds nothing.
 ### Missing system libraries
 
 **Solution**: Install every package in the `Build-Depends` field of `debian/control`, the complete list (it includes `zlib1g-dev`, `libsystemd-dev` and `pkgconf`, which the configure step requires).
-Add `catch2` to build the tests. [development.md](development.md#prerequisites) has the `apt install` command.
+Add `catch2` to build the tests. libgphoto2 does not come from apt: a manual build with all vendors needs `sudo scripts/build_bundled_gphoto.sh` once first. [development.md](development.md#prerequisites) has the `apt install` command and the libgphoto2 step.
 
 ## Runtime issues
 
@@ -124,7 +124,7 @@ discovery:
 **Solution**:
 1. Ensure you have write permissions in the build directory
 2. Don't build in system directories — use the component build directory `AlpacaHTTP/build`
-3. For USB devices, add udev rules and join the `dialout` group
+3. For USB cameras, filter wheels and focusers, install the udev rules and join the `plugdev` group. For serial ports (`/dev/ttyUSB*`, `/dev/ttyACM*`), join the `dialout` group. The package does both for the `alpacabridge` service user; do it for your own user only when you run a source build by hand. Log out and back in afterwards
 
 ### Device clock resets to a stale time after reboot
 
@@ -157,7 +157,7 @@ This keeps Alpaca timestamps correct even with no NTP reachable. The hardware RT
 
 **Symptom**: a goto or a `MoveAxis` command stops on its own, with an `ERROR`-level log line like `Client-silence motion watchdog: no request reached <name> #<n> for 34 s (limit 30 s) while it was slewing; stopping motion, Connected left true.` The device stays `Connected` — the client can still see and reconnect to it.
 
-**What happened**: no Alpaca request reached that telescope for longer than the configured limit while it was actively slewing (a goto, a park, a find-home, or a `MoveAxis` at a nonzero rate). AlpacaBridge treats that as a client that crashed, a host that went to sleep, or a network that dropped — with nobody left watching a moving axis, it stops the axes itself (`AbortSlew`, then `MoveAxis(axis, 0)` on each) rather than let the mount keep driving with no supervision. This is a safety feature (issue #547), not a bug — it exists specifically so a live mount does not keep slewing unattended after the thing that commanded the slew has gone away.
+**What happened**: no Alpaca request reached that telescope for longer than the limit while it was actively slewing. The limit is 30 s by default for a goto, a park or a find-home. While a `MoveAxis` runs it is 10 s, or the configured limit if that is shorter. AlpacaBridge treats that as a client that crashed, a host that went to sleep, or a network that dropped — with nobody left watching a moving axis, it stops the axes itself (`AbortSlew`, then `MoveAxis(axis, 0)` on each) rather than let the mount keep driving with no supervision. This is a safety feature (issue #547), not a bug — it exists specifically so a live mount does not keep slewing unattended after the thing that commanded the slew has gone away.
 
 **It will never fire on a mount that is only tracking or guiding.** The watchdog arms only while `Slewing` is true (a goto/park/home/MoveAxis in progress); ordinary sidereal tracking and `PulseGuide` never set `Slewing`, so a quietly tracking mount with a disconnected client is left alone.
 
@@ -165,7 +165,7 @@ This keeps Alpaca timestamps correct even with no NTP reachable. The hardware RT
 
 **Sky-Watcher `MoveAxis` jogs.** On the Sky-Watcher driver, a stopped `MoveAxis` jog on a tracking mount goes back to tracking at its set rate; it does not stay stopped.
 
-**To change the limit or turn it off**: set `motion_watchdog_seconds` under `server:` in the server config file (default 30; 0 disables it). A slower-polling client may want a longer value; disabling it removes this backstop entirely, so only do that if you have another way to guarantee a hung client's slew gets stopped.
+**To change the limit or turn it off**: set `motion_watchdog_seconds` under `server:` in the server config file (default 30; 0 disables it, for `MoveAxis` too). A slower-polling client may want a longer value, but a value above 10 does not lengthen the 10 s limit of a `MoveAxis`; disabling it removes this backstop entirely, so only do that if you have another way to guarantee a hung client's slew gets stopped.
 
 On a package install the server config file is `/var/lib/alpacabridge/config/default.yaml`, owned by the `alpacabridge` service user. The package does not ship it (the web UI creates it on the first Server Info save), so it may not exist yet. Edit or create it as that user, because a file created with plain `sudo` is owned by root and later web UI saves then fail with "Unable to open config file for writing":
 
@@ -250,7 +250,7 @@ cmake -S AlpacaHTTP -B AlpacaHTTP/build
 cmake --build AlpacaHTTP/build --parallel
 ```
 
-Run it from the repository root; it builds into `AlpacaHTTP/build`, the directory `./build_and_run.sh` also uses (that script then installs and starts the server).
+It needs the packages and the bundled libgphoto2 from [development.md](development.md#prerequisites). Run it from the repository root; it builds into `AlpacaHTTP/build`, the directory `./build_and_run.sh` also uses (that script then installs and starts the server).
 
 ## Getting help
 

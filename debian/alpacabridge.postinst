@@ -110,6 +110,8 @@ case "$1" in
             udevadm trigger --action=add --subsystem-match=usb || true
             udevadm trigger --action=add --subsystem-match=hidraw || true
             udevadm trigger --action=add --subsystem-match=tty || true
+            # The SynLink dew heater rule acts on pwm add events.
+            udevadm trigger --action=add --subsystem-match=pwm || true
         fi
         ;;
 esac

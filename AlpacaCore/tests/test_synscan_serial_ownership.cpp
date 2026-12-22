@@ -301,13 +301,17 @@ TEST_CASE("SynScan wrapper - an expired echo read retries before taking another 
     auto info = handset.info();
     info.response_timeout_ms = 0;
     WrapperSession session(info);
-    // Queue the mismatch and the matching byte together before the echo. A zero-time read can still take queued
-    // bytes, but the budget for reading past the mismatch is already spent. Fail the retry to tell the two apart.
-    handset.set_answer([](const std::string& command) { return command == "V" ? "042A00#X#B#" : ""; });
-    REQUIRE(wrapper.send_command("V", true, 1000) == "042A00");
+    // Queue the mismatch and the matching byte together as the echo goes out (what is there before it is dropped,
+    // #3710). A zero-time read can still take queued bytes, but the budget for reading past the mismatch is already
+    // spent. Fail the retry to tell the two apart.
+    handset.set_answer([](const std::string& command) { return command == "V" ? "042A00#" : ""; });
+    REQUIRE(wrapper.send_command("V", true, 1000) == "042A00");  // the server has the connection: push() reaches it
     int attempts = 0;
-    alpacacore::test::SendFaultGuard<SynScanProtocolWrapper> retry(
-        EHOSTUNREACH, [&](const std::string& command) { return command == "KB" && ++attempts == 2; });
+    alpacacore::test::SendFaultGuard<SynScanProtocolWrapper> retry(EHOSTUNREACH, [&](const std::string& command) {
+        if (command != "KB") return false;
+        if (++attempts == 1) handset.server.push("X#B#");
+        return attempts == 2;
+    });
     retry.arm();
     CHECK_FALSE(wrapper.echo_test());
     CHECK(retry.failed() == 1);
@@ -467,6 +471,23 @@ TEST_CASE("SynScan wrapper - a blind command whose reply drain is interrupted do
     wrapper.set_interrupt(false);
 }
 
+// #3371: a disconnect that interrupts a fixed-length reply ends the read as a closing link, not as a silent mount.
+// Falsified by: synscan_protocol_wrapper.cpp read_response() dropping `if (r.outcome == Cancelled) throw_interrupted()`
+// from its binary read (the exchange fails with "Timeout waiting for SynScan response").
+TEST_CASE("SynScan wrapper - a fixed-length reply that a disconnect interrupts reports the closing link",
+          "[synscan][wrapper][unit]") {
+    auto& wrapper = SynScanProtocolWrapper::instance();
+    RecordingHandset handset;
+    handset.set_answer([](const std::string&) { return std::string(); });
+    WrapperSession session(handset.info());
+    wrapper.set_interrupt(true);
+    std::string message;
+    const int code = alpacacore::test::error_code_of([&] { (void)wrapper.get_tracking_mode(); }, &message);
+    wrapper.set_interrupt(false);
+    CHECK(code == alpacacore::AlpacaError::NotConnected);
+    CHECK(message.find("the link is closing") != std::string::npos);
+}
+
 TEST_CASE("SynScan wrapper - a variable rate of exactly 1e-6 goes out as the slowest rate and zero sends both stops",
           "[synscan][wrapper][unit]") {
     auto& wrapper = SynScanProtocolWrapper::instance();
@@ -599,6 +620,7 @@ TEST_CASE("SynScan scan - by-id and raw nodes in order, held ports listed or ski
     auto other = probe_handset("042A00#");      // another kind of device holds it
     auto found_raw = probe_handset("030900#");  // a raw node whose sysfs descriptor is a Prolific
     auto raw_other = probe_handset("042A00#");  // a raw node another device holds
+    auto unrelated = probe_handset("042A00#");  // would answer if the scan ignored its USB descriptor
     auto raw_plain = probe_handset("042A00#");  // a raw node with no USB descriptor
 
     tree.add_by_id_link("usb-Prolific_Technology_Inc._USB-Serial_A-if00-port0", found->slave_path());
@@ -618,6 +640,7 @@ TEST_CASE("SynScan scan - by-id and raw nodes in order, held ports listed or ski
                          "USB-Serial Controller");
     tree.add_linked_port("ttyUSB2", raw_other->slave_path(), "067b", "Prolific Technology Inc.",
                          "USB-Serial Controller");
+    tree.add_linked_port("ttyUSB4", unrelated->slave_path(), "2341", "Arduino", "Uno");
     std::filesystem::create_symlink(raw_plain->slave_path(), tree.dev() / "ttyUSB3");
 
     WrapperSession holder(serial_info(sibling->slave_path()));
@@ -628,6 +651,13 @@ TEST_CASE("SynScan scan - by-id and raw nodes in order, held ports listed or ski
         raw_other->slave_path(), alpacacore::util::SerialClaimKind::Link, "Other device");
     REQUIRE(raw_claim.held());
 
+    using alpacacore::logging::LogLevel;
+    const std::string prefix = "Found SynScan mount on " + sibling->slave_path() + " (HC firmware ";
+    std::atomic<bool> logged_sibling{false};
+    const alpacacore::test::CaseLogSink sink(
+        LogLevel::Debug, [&](LogLevel level, std::string_view tag, std::string_view message) {
+            if (level == LogLevel::Debug && tag == "SynScan" && message.starts_with(prefix)) logged_sibling = true;
+        });
     const auto ports = sc::enumerate_synscan_ports(tree.roots());
     (void)::tcflow(stalled->keepalive_fd(), TCOON);
 
@@ -638,6 +668,7 @@ TEST_CASE("SynScan scan - by-id and raw nodes in order, held ports listed or ski
     CHECK(ports[1].device_id == "usb-Prolific_Technology_Inc._USB-Serial_A-if00-port0");
     CHECK(ports[1].firmware_version == "04.42.00");
     CHECK(ports[2].port_path == sibling->slave_path());
+    CHECK_FALSE(logged_sibling.load());
     CHECK(ports[2].firmware_version.empty());  // listed, never probed
     CHECK(ports[3].port_path == nexstar->slave_path());
     CHECK(ports[3].firmware_version == "unknown");
@@ -651,6 +682,7 @@ TEST_CASE("SynScan scan - by-id and raw nodes in order, held ports listed or ski
     CHECK(other->received().empty());
     CHECK(raw_other->received().empty());
     CHECK(raw_plain->received().empty());
+    CHECK(unrelated->received().empty());
     CHECK(found_raw->received() == "KBV");  // not through its non-candidate by-id link
 }
 

@@ -390,8 +390,17 @@ public:
         return connected_;
     }
 
-    // The util::SerialLink verdict (#2262): lock-free, never waits on an exchange.
-    bool link_alive() const noexcept { return !link_.lost(); }
+    // The util::SerialLink verdict (#2262): lock-free, never waits on an exchange. The panel has no poll, so a pull
+    // with no command under way fails nothing; the node check finds it here, so Connected reads false at once
+    // (issue #3481, decision 0009 point 2a).
+    bool link_alive() noexcept {
+        if (link_.note_unplugged()) {
+            lose_unplugged_link();
+        } else if (link_.lost()) {
+            release_lost_port();
+        }
+        return !link_.lost();
+    }
 
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at() { return link_lost_at_.consume(); }
 
@@ -549,7 +558,7 @@ private:
         tcflush(link_.fd(), TCIOFLUSH);
     }
 
-    void disconnect_locked() {
+    void disconnect_locked() noexcept {
         connected_ = false;
         close_serial();
     }
@@ -570,7 +579,35 @@ private:
         throw AlpacaException(reason, AlpacaError::NotConnected);
     }
 
-    void close_serial() { link_.close(); }
+    // note_unplugged() latched the loss from a getter: stamp and log it once, and release the port now unless an
+    // exchange holds it (decision 0009 rule 3, best effort). Never waits on the I/O lock.
+    void lose_unplugged_link() noexcept {
+        try {
+            link_lost_at_.note(clock_.now());
+            std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+            if (!lock.owns_lock()) {
+                ALPACA_LOG_ERROR("Gemini", "Flat panel link lost: " + link_.fault() + " (port released when free)");
+                return;
+            }
+            ALPACA_LOG_ERROR(
+                "Gemini", "Flat panel link lost on " + config_.serial_port + ": " + link_.fault() + " (port released)");
+            if (connected_) disconnect_locked();
+        } catch (...) {  // NOLINT(bugprone-empty-catch): the loss is already latched
+            // The verdict is already latched: Connected reads false whatever the stamp or the log did.
+        }
+    }
+
+    // A loss latched while an exchange held the port: the exchange that meets the dead fd releases it, and so does
+    // the next getter that finds the I/O lock free, so an exchange that ended without touching the fd leaves no port
+    // held. connected_ is false once anything has released it. Nothing here throws (a try_lock, a flag and the link's
+    // noexcept close), so it needs no catch.
+    void release_lost_port() noexcept {
+        util::link_loss_recheck_gap();
+        std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+        if (lock.owns_lock() && connected_ && link_.lost()) disconnect_locked();
+    }
+
+    void close_serial() noexcept { link_.close(); }
 
     void write_data(const std::string& data) {
         if (!link_.write_all(data)) {

@@ -42,7 +42,9 @@ proxied type that has `Connect` is the driver's (`UpstreamProxy::Setup::platform
   `Accept: application/imagebytes` through `util::HttpClient::get_with()` (its own body cap and timeout) and decodes
   ImageBytes (Byte, Int16, UInt16, Int32, and UInt32 up to the Int32 range; rank 2, or rank 3 with three planes) from
   the wire's x-major order into the row-major `ImageArray`. A JSON reply is read for its `ErrorNumber` only: a JSON
-  image is a transport error (a full frame as JSON text is far too large to parse here).
+  image is a transport error (a full frame as JSON text is far too large to parse here). Its optional `util::HttpAbort`
+  ends the call from another thread within about a second (`RemoteCallAborted`, issue #3924); that is not a
+  `RemoteTransportError`, so no driver takes it as a failed call or a lost link.
 
 #### The ObservingConditions proxied device (issue #1753 slice 3)
 
@@ -85,6 +87,13 @@ Config (`remotealpaca_fields.h`, the same four fields for every proxied device t
   its error unchanged. Commands of every proxied device are serialized in caller order (`UpstreamProxy`'s command order
   mutex, held by the caller across the start and the wait), so a later command never reaches the upstream before an
   earlier one whose body the slot superseded but did not stop. A transport failure there is `DriverException`, or `NotConnected` when the link is lost.
+- **A command that a Disconnect overtook is never sent, a stop always is** (every device, issue #3918). A body sends its
+  PUT with `UpstreamProxy::checked_put()`, which refuses it (`NotConnected`) from the start of a Disconnect
+  (`DisconnectScope`), and in a later connect session than the one the command came in. A command that needs two PUTs
+  checks before the first only. A stop uses a plain `client().put()`: AbortSlew, Halt, HaltCover, AbortExposure,
+  StopExposure, `MoveAxis(axis, 0)` and CancelAsync. A stop that arrives while the Disconnect joins the slot waits for
+  the join (`slot_gate_`) and then goes out. A new command uses `checked_put()` unless it only stops something, and gets
+  a row in `test_remotealpaca_commands_after_disconnect.cpp`.
 - Actions and `Command*` are not forwarded (`ActionNotImplemented`, `NotImplemented`).
 
 #### The SafetyMonitor proxied device (issue #1753 slice 4)
@@ -281,8 +290,8 @@ bound. The mount rules apply on top (AGENTS.md: ConformU telescope runs on a bar
   have started the mount); only an upstream error answer gives it back. A `MoveAxis` PUT with no reply also gets a
   best-effort stop at once, and stays capped when that stop gets no reply either.
 - **Disconnect** stops each axis this server's `MoveAxis` still runs, before the forwarded Disconnect. The stops run
-  as a command, so they queue behind a move already sent; from the Disconnect's start a motion body refuses its PUT
-  (`NotConnected`), and the caps are joined after the stops. The first stop with no reply owes the relink stop. `AbortSlew` and
+  as a command, so they queue behind a move already sent; from the Disconnect's start every other body refuses its
+  PUT (`checked_put()`, `require_sendable()` in `owned_motion()`), and the caps are joined after the stops. The first stop with no reply owes the relink stop. `AbortSlew` and
   `MoveAxis(axis, 0)` cancel a cap only once the upstream answered the stop.
 
 #### The Focuser proxied device (issue #1753 slice 5, #2707)
@@ -337,7 +346,7 @@ bound. The upstream runs the exposure: no exposure body runs here, so there is n
   otherwise carried over). Two to seven calls a poll; five on a cooled camera with no heat-sink sensor, idle. A stale
   frame is served; a latched fault refuses it with `DriverException`. `DeviceState`'s `TimeStamp` is the frame's age
   (the camera base's `device_state_age()`). The upstream's `InvalidOperation` on `ImageArray` and `LastExposure*` is
-  flagged asked too early (#1167, #2182).
+  flagged asked too early (#1167, #2182), and so is `PercentCompleted`'s refusal outside Exposing (#3570).
 - **StartExposure** follows the camera argument order: the duration (`util::check_exposure_duration`), the connection,
   `ExposureMin`/`ExposureMax` as the Connect read them (`util::exposure_microseconds`: below the minimum runs at it).
   The frame against the sensor and an exposure already running are the upstream's to judge (its `InvalidValue` or
@@ -346,20 +355,31 @@ bound. The upstream runs the exposure: no exposure body runs here, so there is n
 - **Setters**: each static check (`util::check_bin`, `check_frame_size`, `check_frame_start`, `check_ccd_setpoint`, a
   negative `ReadoutMode` or `SubExposureDuration`) before the connection check, then the bounds the Connect read
   (`MaxBinX`/`MaxBinY`, the `ReadoutModes` count), refused while faulted, forwarded and written through. A bin write
-  reads the other bin and the frame back (an upstream without asymmetric binning sets both); a `Gain` or
-  `ReadoutMode` write reads `ElectronsPerADU` and `FullWellCapacity` back. A read-back with no reply keeps the value
-  held and does not fail the write. **PulseGuide** (direction 0 to 3, a duration of 0 to
+  reads both bins and the frame back (an upstream without asymmetric binning sets both), and a bin, `ReadoutMode` or
+  `FastReadout` write reads the limits that can follow it (`read_mode_limits()`, issue #3911): the frame, `Gain`,
+  `Offset`, `CameraXSize`/`YSize`, `MaxADU`, `MaxBinX`/`Y`, the gain, offset and exposure limits and lists,
+  `ElectronsPerADU` and `FullWellCapacity`; the image bounds follow the new sensor size. A `Gain` write reads the last two only. The first read-back with no reply ends
+  it: the values not read stay as held, and the write does not fail. **PulseGuide** (direction 0 to 3, a duration of 0 to
   `kDefaultMaxPulseGuideMs`, #2292) writes `IsPulseGuiding` true through, as the Telescope's does; the next poll
   serves the upstream's answer.
 - **AbortExposure and StopExposure** are forwarded even while the link is faulted (refused only for a lost link) and
-  read `CameraState` back. They reach the upstream after an earlier command (the caller order).
+  read `CameraState` back. They reach the upstream after an earlier command (the caller order), and they end an image
+  download that runs (next bullet), also when the upstream then refuses the command.
 - **ImageArray** is fetched in the command path, never polled: refused while faulted, then the client's
   `get_image_array()` with the bounds the Connect computed (`image_fetch_bounds()`): a body cap of the full sensor at
   four bytes an element plus 64 KiB (three planes for a Color sensor or one that did not say), at most 512 MiB and at
   least 1 MiB, and a timeout of 5 s plus the cap at 1 MiB/s, at most 300 s. The image is held until the next
   StartExposure, a Disconnect or a frame that reads `ImageReady` false; until then a read answers it again without a
-  call. `ImageArrayVariant` is `NotImplemented` (COM only). The download is a command, so a command sent during it
-  waits for it, and a Disconnect joins it (its timeout bounds both).
+  call. `ImageArrayVariant` is `NotImplemented` (COM only). The download is a command, so another command sent during
+  it waits for it.
+- **What ends a download** (`DownloadGate`, issue #3924): a stalled one would hold the command slot for its whole
+  timeout. AbortExposure, StopExposure, Disconnect, a Connect that relinks, a lost link and
+  `CameraDriver::set_image_downloads_allowed(false)` end it within about a second, and so does a reader that gets the
+  slot while a stop still waits for it. The reader gets `NotConnected` when the link went, else `InvalidOperation` (not
+  "asked too early": there was an image). An ended download is never a link fault, and the next exposure downloads as
+  usual. Nothing else ends one: a slow download that still moves keeps its whole timeout, with no low-speed limit.
+  AlpacaHTTP calls `set_image_downloads_allowed(false)` when a camera is removed (the request inside `ImageArray` holds
+  the last reference to the driver) and before `Server::stop()` joins its workers; a server start allows downloads again.
 - A refused connection on any command or on the image download is a lost link at once; another call with no reply is
   `DriverException`. Actions and `Command*` are not forwarded.
 
@@ -400,9 +420,7 @@ bound. No Dome member is missing by version: every one the driver calls is in `I
 - **A link lost mid-slew** never reads `Slewing` false: faulted, the frame is refused (`DriverException`); lost, every
   member is `NotConnected`. The relink's Connect measures a fresh frame before any getter answers, and sends no stop: the
   upstream's own driver runs the motion it was given.
-- **Disconnect.** From its start (`disconnecting_`) no command body but AbortSlew's sends its PUT: each checks before
-  the PUT and answers `NotConnected`, so a command queued behind a running one, or one whose caller passed its check
-  before the Disconnect, never reaches the upstream after it. AbortSlew is still forwarded while a Disconnect runs.
+- **Disconnect.** From its start only AbortSlew is still sent (`UpstreamProxy::checked_put()`, above).
   Nothing is stopped at Disconnect: a Dome has no MoveAxis, and the upstream runs each motion it took to its end.
 - A refused connection on any command is a lost link at once; another call with no reply is `DriverException`.
   Actions and `Command*` are not forwarded.
@@ -463,7 +481,10 @@ exposures run until `finish_exposure()` or StopExposure and whose image it serve
 `FakeTaskClock`. The contract sweep's snapshot
 rig for the SafetyMonitor states `IsSafe`'s lost answer in `SnapshotRig::lost_answer`.
 
-ConformU against the ASCOM Alpaca Simulators (OmniSim) runs on the rig host. The fake rows in
+ConformU against the ASCOM Alpaca Simulators (OmniSim) runs on the rig host. For the Switch run, set `Duration Switch0`
+to 0 and add `NumSwitches` = 10 in the simulators' switch profile (without `NumSwitches` they load their defaults), and
+restore the profile afterwards: the default 3 s switch misses ConformU's `SetSwitch` target by itself. The simulators'
+telescope can hold the rig's real site, so redact its report (`/conformu` step 6b0). The fake rows in
 `scripts/conformu_fake_runs.tsv` run the driver over `AlpacaUpstreamScript` through `FakeHttpClient`.
 The ObservingConditions and SafetyMonitor factories in `conformu_observingconditions_factories.h` run the
 driver's poll on the real task clock. The CoverCalibrator factory in `conformu_covercalibrator_factories.h`

@@ -55,8 +55,12 @@ namespace alpacacore::test {
  *   settle at once by default): the AAF and AFW report a move in progress for a
  *   number of reads after it starts. The ConformU factories set them (#2697).
  * - An AFW move the wheel drops (`wheel_dropped_moves`, #3420): the SDK takes it
- *   and the position reads -1 until a move to another slot or a home. A second
+ *   and the position reads -1 until a move to another slot, a home or an open
+ *   (the wheel homes itself after an open). A second
  *   move to the same slot sends nothing and succeeds, as the SDK's S_FALSE does.
+ * - An AFW still busy after its open (`wheel_busy_after_open` read on `wheel_clock`,
+ *   #3420): a move sent within that time of the open is dropped the same way. The
+ *   rig AFW-M dropped every move sent 0-1.5 s after the open and some sent at 3 s.
  *
  * KNOWN PARITY GAPS: a move lasts a count of reads, not a time, and the AAF
  * position does not sweep: it reads the start position until the move ends,
@@ -97,6 +101,15 @@ public:
     // A pulled camera (issue #3254): every SDK call that takes a handle throws NotConnected, as the real wrapper does
     // for a removed device, until it is cleared. close_camera is not such a call (the wrapper's close never throws).
     void set_device_gone(bool gone) { sync_->gone = gone; }
+    // A pulled device as the hardware answers it (issue #3635, rig probe 2026-12-13): the reads on the open handle
+    // (AAF GETs, the wheel position, heater, fan, taillight) answer 0 with success, while writes and
+    // check_device_answers() fail with the SDK's E_GEN_FAILURE, until it is cleared. Only the AAF was pulled on the
+    // rig; the wheel, heater, fan and taillight reads carry the AAF's answer over as an assumption, the worst case
+    // for the check (a plausible 0), not as rig evidence for those reads.
+    void set_device_pulled(bool pulled) { sync_->pulled = pulled; }
+    // A model that refuses Toupcam_get_FwVersion: check_device_answers() throws NotImplemented. Set before the
+    // connect that should see it.
+    bool refuses_device_check = false;
     // The SDK's own event thread calling back with @p event (TOUPCAM_EVENT_DISCONNECTED, say). A no-op when no
     // stream is running, as on hardware.
     void raise_event(unsigned event) {
@@ -114,6 +127,9 @@ public:
     // sets it on the connect call to hold a connect open.
     // Ownership (as fake_qhy_sdk.h): set before the driver exists, never changed while a connect is in flight.
     std::function<void(const std::string&)> before_call;
+    // Runs once the event callback is registered, inside the driver's start_pull_mode() call: an event raised here
+    // reaches a Connect that has not published its link yet. Same ownership as before_call.
+    std::function<void()> after_start_pull_mode;
     // When true, a trigger's frame event is held (an exposure stays in flight)
     // until release_wait_image() or stop() raises it. Lets a test observe the
     // driver's mid-exposure behaviour. A stop raising the held frame is harsher
@@ -143,6 +159,8 @@ public:
         return sync_->wait_cv.wait_for(lock, timeout, [this] { return sync_->held_wait_entered && sync_->wait_hold; });
     }
     bool deliver_frame = false;
+    // The sensor temperature. Change it only while no driver thread reads it (the thermal poller parked on the clock).
+    int temperature_deciC = 210;
     // True: a trigger's frame event follows the exposure time (put_exposure_us) in real time, from a timer
     // thread, instead of at once, as the SDK's does; a stop() or the destructor ends the wait with no event.
     // The ConformU factories set it: a frame that is ready at once leaves the camera no Exposing state for
@@ -171,6 +189,9 @@ public:
     int tec_voltage_deciV = 0;
     int tec_voltage_max_deciV = 42;
     std::vector<std::uint8_t> frame_bytes;
+    // Set: a pulled frame holds sensor_pixel(x, y) for the sensor pixel at the top left of each delivered pixel, by the
+    // ROI and binning the camera has, so a case can tell where the image starts. It wins over frame_bytes.
+    std::function<std::uint16_t(unsigned, unsigned)> sensor_pixel;
     // Thread-safe view of `calls` (the driver's background threads hit the
     // fake concurrently with the test body).
     int call_count(const char* fn) const {
@@ -188,6 +209,9 @@ public:
     int wheel_moving_reads = 0;
     // The next this many moves are accepted and never land (#3420): the position reads -1 from then on.
     int wheel_dropped_moves = 0;
+    // With wheel_clock set, a move sent less than this long after the wheel's open is dropped as above (#3420).
+    std::chrono::milliseconds wheel_busy_after_open{0};
+    std::function<std::chrono::steady_clock::time_point()> wheel_clock;
     // After an AAF SETPOSITION, this many ISMOVING reads answer 1 and GETPOSITION answers the start position; the next
     // ISMOVING read lands the focuser on the target. A HALT ends the move at the start position. 0 lands at once.
     int aaf_moving_reads = 0;
@@ -268,14 +292,24 @@ public:
     void start_pull_mode(HToupcam h, void (*event_callback)(unsigned, void*), void* ctx) override {
         hit("start_pull_mode");
         require_open(h);
-        std::lock_guard<std::mutex> lock(sync_->wait_mutex);
-        sync_->event_callback = event_callback;
-        sync_->event_ctx = ctx;
+        {
+            std::lock_guard<std::mutex> lock(sync_->wait_mutex);
+            sync_->event_callback = event_callback;
+            sync_->event_ctx = ctx;
+        }
+        if (after_start_pull_mode) after_start_pull_mode();
     }
     void stop(HToupcam h) override {
         hit("stop");
         require_open(h);
-        release_wait_image();  // a held frame races the stop
+        bool holding_a_frame = false;
+        {
+            std::lock_guard<std::mutex> lock(sync_->wait_mutex);
+            holding_a_frame = sync_->frame_pending;
+        }
+        // A held frame races the stop. A hold with no frame yet stays for the next trigger: the first exposure after a
+        // connect restarts the stream before it.
+        if (holding_a_frame) release_wait_image();
         std::lock_guard<std::mutex> lock(sync_->wait_mutex);
         sync_->event_callback = nullptr;  // a stopped stream raises no more events
         ++sync_->timer_generation;        // and a timer thread still waiting out an exposure ends
@@ -350,6 +384,23 @@ public:
                                               alpacacore::AlpacaError::DriverException);
         }
         const std::size_t required = static_cast<std::size_t>(row_pitch) * actual_height;
+        if (buffer != nullptr && sensor_pixel) {
+            const auto step = static_cast<unsigned>(std::max(bin_, 1));
+            auto* const bytes = static_cast<std::uint8_t*>(buffer);
+            for (unsigned row = 0; row < actual_height; ++row) {
+                for (unsigned col = 0; col < actual_width; ++col) {
+                    const std::uint16_t value = sensor_pixel(roi_.start_x + col * step, roi_.start_y + row * step);
+                    const std::size_t row_start = static_cast<std::size_t>(row) * static_cast<std::size_t>(row_pitch);
+                    if (bits > 8) {
+                        bytes[row_start + col * 2U] = static_cast<std::uint8_t>(value & 0xFF);
+                        bytes[row_start + col * 2U + 1U] = static_cast<std::uint8_t>(value >> 8);
+                    } else {
+                        bytes[row_start + col] = static_cast<std::uint8_t>(value);
+                    }
+                }
+            }
+            return true;
+        }
         if (buffer != nullptr && !frame_bytes.empty()) {
             std::memcpy(buffer, frame_bytes.data(), std::min(required, frame_bytes.size()));
         }
@@ -465,7 +516,7 @@ public:
     int get_temperature_deciC(HToupcam h) override {
         hit("get_temperature_deciC");
         require_open(h);
-        return 210;
+        return temperature_deciC;
     }
     void put_tec_enable(HToupcam h, bool v) override {
         hit("put_tec_enable");
@@ -553,21 +604,25 @@ public:
     int get_heat(HToupcam h) override {
         hit("get_heat");
         require_open(h);
+        if (sync_->pulled) return 0;
         return heat_;
     }
     void put_heat(HToupcam h, int v) override {
         hit("put_heat");
         require_open(h);
+        require_not_pulled("put_heat");
         heat_ = v;
     }
     int get_fan(HToupcam h) override {
         hit("get_fan");
         require_open(h);
+        if (sync_->pulled) return 0;
         return fan_;
     }
     void put_fan(HToupcam h, int v) override {
         hit("put_fan");
         require_open(h);
+        require_not_pulled("put_fan");
         fan_ = v;
         // ATR2600M (issue #1993): the firmware stops the cooler when the fan stops, and a fan restart leaves it off.
         if (v == 0) tec_on_ = false;
@@ -575,6 +630,7 @@ public:
     int get_taillight(HToupcam h) override {
         hit("get_taillight");
         require_open(h);
+        if (sync_->pulled) return 0;
         if (!taillight_supported) {
             throw AlpacaException("fake: taillight unsupported", AlpacaError::DriverException);
         }
@@ -583,6 +639,7 @@ public:
     void put_taillight(HToupcam h, bool v) override {
         hit("put_taillight");
         require_open(h);
+        require_not_pulled("put_taillight");
         taillight_ = v ? 1 : 0;
     }
 
@@ -595,6 +652,14 @@ public:
         hit("get_firmware_version");
         require_open(h);
         return firmware_version;
+    }
+    void check_device_answers(HToupcam h) override {
+        hit("check_device_answers");
+        require_open(h);
+        if (refuses_device_check) {
+            throw AlpacaException("fake: Toupcam_get_FwVersion: E_NOTIMPL", AlpacaError::NotImplemented);
+        }
+        require_not_pulled("Toupcam_get_FwVersion");
     }
     std::string get_hw_version(HToupcam h) override {
         hit("get_hw_version");
@@ -646,6 +711,7 @@ public:
     void aaf_set(HToupcam h, int action, int value, const char*) override {
         hit("aaf_set");
         require_open(h);
+        require_not_pulled("aaf_set");
         require_aaf_direction(action, /*write=*/true);
         // SETZERO makes its value the current position (INDI's toupaaf SyncFocuser); nothing moves.
         if (action == vendor::touptek::ToupAAF::SetZero) {
@@ -667,6 +733,7 @@ public:
         hit("aaf_get");
         require_open(h);
         require_aaf_direction(action, /*write=*/false);
+        if (sync_->pulled) return 0;
         if (auto fault = aaf_get_fault.find(action); fault != aaf_get_fault.end()) fault->second();
         // The move lands on the ISMOVING read that ends it, so the GETPOSITION after a "moving" answer still reads
         // the start: the two reads of one status frame agree.
@@ -695,6 +762,11 @@ public:
     }
     HToupcam open_filter_wheel_by_id(const std::string& id) override {
         hit("open_filter_wheel_by_id");
+        if (wheel_clock) wheel_opened_at_ = wheel_clock();
+        if (wheel_dropped_target_) {  // the wheel homes itself after an open, which recovers a dropped move
+            wheel_dropped_target_.reset();
+            wheel_position_ = 0;
+        }
         return open_shared(id);
     }
     void close_filter_wheel(HToupcam handle) override {
@@ -722,6 +794,7 @@ public:
     int get_filter_wheel_position(HToupcam h) override {
         hit("get_filter_wheel_position");
         require_open(h);
+        if (sync_->pulled) return 0;
         if (wheel_moving_left_ > 0) {
             --wheel_moving_left_;
             return -1;
@@ -742,11 +815,13 @@ public:
     void set_filter_wheel_position(HToupcam h, int position) override {
         hit("set_filter_wheel_position");
         require_open(h);
+        require_not_pulled("set_filter_wheel_position");
         if (wheel_dropped_target_ == position) return;  // S_FALSE: the SDK's target already, nothing is sent
         wheel_dropped_target_.reset();
         wheel_position_script.clear();
-        if (wheel_dropped_moves > 0) {
-            --wheel_dropped_moves;
+        const bool busy = wheel_clock && wheel_clock() - wheel_opened_at_ < wheel_busy_after_open;
+        if (busy || wheel_dropped_moves > 0) {
+            if (!busy) --wheel_dropped_moves;
             wheel_dropped_target_ = position;
             wheel_target_.reset();
             wheel_moving_left_ = 0;
@@ -763,6 +838,7 @@ public:
     }
 
 private:
+    std::chrono::steady_clock::time_point wheel_opened_at_{};
     // Sync primitives live behind a unique_ptr so the fake stays movable
     // (tests build it in a helper and return it by value).
     struct Sync {
@@ -776,8 +852,9 @@ private:
         bool wait_hold = false;
         bool hold_next_wait = false;
         bool held_wait_entered = false;
-        bool frame_pending = false;  // a trigger's event the hold kept back
-        std::atomic<bool> gone{false};  // set_device_gone()
+        bool frame_pending = false;       // a trigger's event the hold kept back
+        std::atomic<bool> gone{false};    // set_device_gone()
+        std::atomic<bool> pulled{false};  // set_device_pulled()
         void (*event_callback)(unsigned, void*) = nullptr;
         void* event_ctx = nullptr;
         // real_time_exposure: one thread per trigger, each waiting for its deadline. A stop() or the
@@ -945,6 +1022,13 @@ private:
                     sync_->event_callback = nullptr;  // the driver that registered it may be gone
                 }
                 break;
+        }
+    }
+
+    // The wrapper's text and code for the SDK's E_GEN_FAILURE ("device not functioning").
+    void require_not_pulled(const char* fn) const {
+        if (sync_->pulled) {
+            throw AlpacaException(std::string("fake: ") + fn + ": E_GEN_FAILURE", AlpacaError::DriverException);
         }
     }
 

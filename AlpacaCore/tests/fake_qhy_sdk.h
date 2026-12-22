@@ -191,10 +191,20 @@ public:
     /// close_camera() throws the generic DriverException, as the SDK's QHYCCD_ERROR does on the rig (#1985), and the
     /// camera list holds nothing. is_control_available() answers false and control_temp() returns, as the real
     /// wrapper does for a generic code: the one reads only QHYCCD_SUCCESS, the other only the removal code (#3527).
+    /// get_param_range() answers "not available", as the real wrapper does for a failed range query (#3591).
     /// Locked, so a case may pull and restore the camera while the driver's workers run.
     void set_pulled(bool pulled) {
         std::lock_guard<std::mutex> lock(sync_.calls_mutex);
         sync_.pulled = pulled;
+    }
+
+    /// A pull and a replug with no call in between (issue #3688, rig 2026-12-20): the camera is listed again, but
+    /// every later call on the old handle fails as set_pulled() makes it (the rig's StartExposure answered
+    /// "SetQHYCCDParam failed (code=0xffffffff)"), and camera_replugged() answers true, as the wrapper's sysfs check
+    /// does for the renumbered device.
+    void set_replugged(bool replugged) {
+        std::lock_guard<std::mutex> lock(sync_.calls_mutex);
+        sync_.replugged = replugged;
     }
 
     /// Test-only hook, run at the top of every forward (open-astro#339).
@@ -326,6 +336,7 @@ public:
     std::string last_guide_id;
     uint32_t last_guide_direction = 0;
     uint16_t last_guide_duration_ms = 0;
+    uint32_t last_single_frame_timeout_ms = 0;
     double last_temp_target = 0.0;
     /// How far control_temp() moves CURTEMP toward its target per call. The
     /// real ControlQHYCCDTemp is a PID that converges over many calls
@@ -427,6 +438,12 @@ public:
         return known_id(camera_id);
     }
 
+    bool camera_replugged(const std::string&) override {
+        hit("camera_replugged");
+        std::lock_guard<std::mutex> lock(sync_.calls_mutex);
+        return sync_.replugged;
+    }
+
     bool get_camera_model(const std::string& camera_id, std::string& model) override {
         hit("get_camera_model");
         require_resource();
@@ -518,6 +535,7 @@ public:
 
     bool get_chip_info(const std::string& camera_id, QHYCameraInfo& info) override {
         hit("get_chip_info");
+        mode_at_last_chip_info_ = readout_mode_;
         require_open(camera_id);
         if (!chip_info_available) return false;
         // QHYSDKWrapper::get_chip_info() never writes info.model at all -- the
@@ -567,7 +585,7 @@ public:
         hit("get_param_range");
         require_open(camera_id);
         auto it = param_ranges.find(control_id);
-        if (it == param_ranges.end()) {
+        if (it == param_ranges.end() || pulled_now()) {
             return QHYControlRange{0.0, 0.0, 0.0, false};
         }
         return it->second;
@@ -663,7 +681,9 @@ public:
     }
 
     bool get_single_frame(const std::string& camera_id, uint8_t* buffer, uint32_t& width, uint32_t& height,
-                          uint32_t& bpp, uint32_t& channels) override {
+                          uint32_t& bpp, uint32_t& channels,
+                          const vendor::qhy::StillWanted& still_wanted = nullptr) override {
+        if (!wanted("wait for get_single_frame", still_wanted)) return false;
         hit("get_single_frame");
         require_open(camera_id);
         if (frame_throw) throw AlpacaException(*frame_throw, AlpacaError::NotConnected);
@@ -704,6 +724,12 @@ public:
         return frame_ok;
     }
 
+    void set_single_frame_timeout(const std::string& camera_id, uint32_t timeout_ms) override {
+        hit("set_single_frame_timeout");
+        require_open(camera_id);
+        last_single_frame_timeout_ms = timeout_ms;
+    }
+
     void cancel_exposure(const std::string& camera_id) override {
         hit("cancel_exposure");
         // Matches QHYSDKWrapper::cancel_exposure(): a missing/closed handle
@@ -717,7 +743,9 @@ public:
         static_cast<void>(camera_id);
     }
 
-    void guide(const std::string& camera_id, uint32_t qhy_direction, uint16_t duration_ms) override {
+    bool guide(const std::string& camera_id, uint32_t qhy_direction, uint16_t duration_ms,
+               const vendor::qhy::StillWanted& still_wanted = nullptr) override {
+        if (!wanted("wait for guide", still_wanted)) return false;
         hit("guide");
         require_open(camera_id);
         last_guide_id = camera_id;
@@ -725,6 +753,7 @@ public:
         last_guide_duration_ms = duration_ms;
         // The real call blocks for the full pulse; this does only on a timing clock (rule 1).
         timing_.block_for(std::chrono::milliseconds(duration_ms));
+        return true;
     }
 
     void control_temp(const std::string& camera_id, double target_temp_c) override {
@@ -839,6 +868,9 @@ public:
         }
         readout_mode_ = mode_index;
     }
+    // The mode the camera runs, kept over a close and a new open, and the one it ran at the last get_chip_info().
+    uint32_t readout_mode() const { return readout_mode_; }
+    uint32_t mode_at_last_chip_info() const { return mode_at_last_chip_info_; }
 
     std::string get_sdk_version() override {
         hit("get_sdk_version");
@@ -867,6 +899,7 @@ private:
     struct Sync {
         mutable std::mutex calls_mutex;
         bool pulled = false;
+        bool replugged = false;
         std::string removing_fn;
         std::string failing_fn;  // fail_from(), guarded by calls_mutex
 
@@ -884,9 +917,17 @@ private:
     };
     Sync sync_;
 
+    // The old handle's calls answer the same way after a pull and after a pull and replug (#3688).
     bool pulled_now() {
         std::lock_guard<std::mutex> lock(sync_.calls_mutex);
-        return sync_.pulled;
+        return sync_.pulled || sync_.replugged;
+    }
+
+    // The wrapper's wait for its call mutex, then its StillWanted check. before_call sees the wait under its own name,
+    // so a case can hold a call there; a call that is no longer wanted is not counted as made (#3910).
+    bool wanted(const char* wait, const vendor::qhy::StillWanted& still_wanted) {
+        if (before_call) before_call(wait);
+        return !still_wanted || still_wanted();
     }
 
     void hit(const char* fn) {
@@ -908,9 +949,10 @@ private:
         {
             std::lock_guard<std::mutex> lock(sync_.calls_mutex);
             failing = sync_.failing_fn == fn ||
-                      (sync_.pulled && std::string_view(fn) != "enumerate_cameras" &&
-                       std::string_view(fn) != "is_camera_listed" && std::string_view(fn) != "close_camera" &&
-                       std::string_view(fn) != "is_control_available" && std::string_view(fn) != "control_temp");
+                      ((sync_.pulled || sync_.replugged) && std::string_view(fn) != "enumerate_cameras" &&
+                       std::string_view(fn) != "camera_replugged" && std::string_view(fn) != "is_camera_listed" &&
+                       std::string_view(fn) != "close_camera" && std::string_view(fn) != "is_control_available" &&
+                       std::string_view(fn) != "control_temp" && std::string_view(fn) != "get_param_range");
         }
         if (failing || throw_from.count(fn) != 0) {
             throw AlpacaException(std::string("fake: injected failure in ") + fn, AlpacaError::DriverException);
@@ -984,6 +1026,7 @@ private:
     uint32_t hbin_ = 1;
     uint32_t bits_ = 16;
     uint32_t readout_mode_ = 0;
+    uint32_t mode_at_last_chip_info_ = 0;
     int cfw_position_ = 0;
 };
 

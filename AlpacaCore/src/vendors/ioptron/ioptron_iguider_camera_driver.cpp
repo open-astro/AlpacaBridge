@@ -69,9 +69,6 @@ constexpr const char* kLog = "iGuider";
 constexpr int kWidth = 1280;
 constexpr int kHeight = 960;
 constexpr double kPixelSizeUm = 3.75;
-// Sensor figures from the vendor's ASCOM driver (ASCOM.iOptroniGuider.Camera 1.3.x).
-constexpr double kElectronsPerAdu = 1.28;
-constexpr double kFullWellCapacity = 14500.0;
 constexpr int kMaxAdu = 255;
 
 // Gain g in [0, 13] maps onto the UVC gain control's 64..480, step 32.
@@ -153,15 +150,13 @@ public:
           device_number_(device_number),
           configured_path_(std::move(device_path)),
           session_("iGuider", clock, kExposureGrace),
-          stream_("iGuider stream", stream_generation_, clock) {}
-
-    void set_stream_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        stream_.set_spawn_for_testing(std::move(spawn));
+          stream_("iGuider stream", stream_generation_, clock) {
+        seams_.stream_spawn.bind(stream_);
+        seams_.exposure_spawn.bind(session_);
     }
 
-    void set_exposure_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        session_.set_spawn_for_testing(std::move(spawn));
-    }
+    // The test seams, for seams_for_testing().
+    IGuiderCameraSeams& seams() { return seams_; }
 
     ~IGuiderCameraDriver() override {
         // Blocks new connection tasks, then joins the in-flight one: MUST be
@@ -249,8 +244,9 @@ public:
     double get_pixel_size_x() const override { return connected_value(kPixelSizeUm); }
     double get_pixel_size_y() const override { return connected_value(kPixelSizeUm); }
     int get_max_adu() const override { return connected_value(kMaxAdu); }
-    double get_electrons_per_adu() const override { return connected_value(kElectronsPerAdu); }
-    double get_full_well_capacity() const override { return connected_value(kFullWellCapacity); }
+    // The camera reports neither. The vendor's ASCOM driver has one fixed number for each, whatever the gain.
+    double get_electrons_per_adu() const override { not_implemented_when_connected("ElectronsPerADU"); }
+    double get_full_well_capacity() const override { not_implemented_when_connected("FullWellCapacity"); }
     SensorType get_sensor_type() const override { return connected_value(SensorType::Monochrome); }
     // The vendor does not publish the sensor part number (an AR0130 by its
     // figures, unconfirmed); ASCOM asks for an empty string when it is unknown.
@@ -542,6 +538,8 @@ private:
     // body has taken it or ended.
     std::shared_ptr<const ImageArray> handed_;
     std::condition_variable handoff_cv_;
+
+    IGuiderCameraSeams seams_;  // test seams, bound in the constructor; empty in production
 
     // The exposure: state, kept failure and LastExposure (decision 0020). Before the stream slot, which uses it.
     util::CaptureSession session_;
@@ -919,14 +917,8 @@ std::unique_ptr<CameraDriver> create_iguider_camera(int device_number, const std
     return std::make_unique<IGuiderCameraDriver>(device_number, device_path, v4l2, clock);
 }
 
-void set_iguider_stream_spawn_for_testing(CameraDriver& camera,
-                                          std::function<std::thread(std::function<void()>)> spawn) {
-    dynamic_cast<IGuiderCameraDriver&>(camera).set_stream_spawn_for_testing(std::move(spawn));
-}
-
-void set_iguider_exposure_spawn_for_testing(CameraDriver& camera,
-                                            std::function<std::thread(std::function<void()>)> spawn) {
-    dynamic_cast<IGuiderCameraDriver&>(camera).set_exposure_spawn_for_testing(std::move(spawn));
+IGuiderCameraSeams& seams_for_testing(CameraDriver& camera) {
+    return dynamic_cast<IGuiderCameraDriver&>(camera).seams();
 }
 
 CameraState iguider_session_state_for_testing(CameraDriver& camera) {

@@ -47,11 +47,7 @@ bool probe_primalucelab_alto_port(const std::string& port_path, std::string& mod
 std::vector<PrimaLucePortInfo> enumerate_primalucelab_alto_ports(const catalog::AttachedDeviceRoots& roots = {});
 
 /// The unit's identity, read once at connect.
-struct AltoInfo {
-    std::string modname;   // as reported
-    std::string serial;    // SN, empty when the unit does not answer it
-    std::string firmware;  // SWVERS.SWAPP, empty when the unit does not answer it
-};
+using AltoInfo = PrimaLuceUnitInfo;
 
 /// One status frame: MOT1 POSITION and STATUS.
 struct AltoStatus {

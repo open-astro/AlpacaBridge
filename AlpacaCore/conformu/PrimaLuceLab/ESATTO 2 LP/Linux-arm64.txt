@@ -1,88 +1,86 @@
-
-01:14:32.345 ASCOM Universal Device Conformance Checker Version 4.6.0.56430, Build time: Mon 26 October 2026 14:09:42          
-01:14:32.351                                              
-01:14:32.352 Operating system is Debian GNU/Linux 13 (trixie), Processor is ARM 64bit, Application is 64bit.          
-01:14:32.352                                              
-01:14:32.353 Alpaca device:  (localhost:6800 Focuser/1)          
-01:14:32.353                                              
-01:14:32.354 CreateDevice                        INFO     Creating Alpaca device: IP address: localhost, IP Port: 6800, Alpaca device number: 1
-01:14:32.418 CreateDevice                        INFO     Alpaca device created OK
-01:14:32.418 CreateDevice                        INFO     Successfully created driver
-01:14:33.739 CreateDevice                        OK       Found a valid interface version: 4
-01:14:33.739 CreateDevice                        OK       Driver instance created successfully
-01:14:33.739                                              
-01:14:33.739 Connect to device                            
-01:14:33.931 Connected                           OK       Connected to device successfully using Connected = True
-01:14:34.440 Connected                           OK       Disconnected from device successfully using Connected = False
-01:14:34.451 Connect                             OK       Connected to device successfully using Connect()
-01:14:34.451                                              
-01:14:34.455 Common Driver Methods                        
-01:14:34.455 InterfaceVersion                    OK       4
-01:14:34.459 Connected                           OK       True
-01:14:34.470 Description                         OK       PrimaLuceLab focuser over USB serial on /dev/ttyUSB0, SN ESATTO2LP0325
-01:14:34.474 DriverInfo                          OK       AlpacaCore PrimaLuceLab Focuser Driver
-01:14:34.477 DriverVersion                       OK       6.0.0~beta8
-01:14:34.480 Name                                OK       PrimaLuceLab ESATTO2LP
-01:14:34.481                                              
-01:14:34.494 SupportedActions                    OK       Driver returned an empty action list
-01:14:34.495 Action                              INFO     Conform cannot test the Action method
-01:14:34.495                                              
-01:14:34.577 DeviceState                         OK       Received 4 operational state properties.
-01:14:34.579 DeviceState                         OK         IsMoving = False
-01:14:34.579 DeviceState                         OK         Position = 217418
-01:14:34.580 DeviceState                         OK         Temperature = 23.42
-01:14:34.580 DeviceState                         OK         TimeStamp = 12/05/2026 01:14:34
-01:14:34.594 DeviceState                         OK       Found all expected operational properties
-01:14:34.594                                              
-01:14:34.595 Properties                                   
-01:14:34.598 Absolute                            OK       True
-01:14:34.602 IsMoving                            OK       False
-01:14:34.610 MaxStep                             OK       406929
-01:14:34.614 MaxIncrement                        OK       406929
-01:14:34.617 Position                            OK       217418
-01:14:34.664 StepSize                            OK       Optional member returned a NotImplementedException error.
-01:14:34.672 TempCompAvailable                   OK       False
-01:14:34.674 TempComp Read                       OK       False
-01:14:34.678 TempComp Write                      OK       Temperature compensation is not available and a NotImplementedException error was generated as expected
-01:14:34.706 Temperature                         OK       23.42
-01:14:34.707                                              
-01:14:34.707 Methods                                      
-01:14:34.723 Halt                                OK       Focuser halted OK
-01:14:39.913 Move - TempComp False               OK       Absolute move OK
-01:14:45.607                                              
-01:14:45.608 Disconnect from device                       
-01:14:45.621 Disconnect                          OK       Disconnected from device successfully using Disconnect()
-01:14:45.621                                              
-01:14:45.621 Conformance test has finished                
-01:14:45.621                                              
-01:14:45.621 Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!          
-
-01:14:45.621 Timing Summary                               See Help for further information.
-01:14:45.622 Timing Summary                               FAST target response time: 0.1 seconds, (configuration and state reporting members).
-01:14:45.622 Timing Summary                               STANDARD target response time: 1.0 second, (property write and asynchronous initiators).
-01:14:45.622 Timing Summary                               EXTENDED target response time: 600.0 seconds, (synchronous methods, ImageArray and ImageArrayVariant).
-01:14:45.622 Timing Summary                               Conform is configured to report both good and bad timing outcomes.
-01:14:45.622                                              
-01:14:45.622 Connect                                      At 01:14:34.443 Connect                  0.003 seconds. ✓ (STANDARD)
-01:14:45.623 InterfaceVersion                             At 01:14:34.455 InterfaceVersion         0.000 seconds. ✓ (FAST)
-01:14:45.623 Connected                                    At 01:14:34.459 Connected                0.003 seconds. ✓ (FAST)
-01:14:45.623 Description                                  At 01:14:34.470 Description              0.009 seconds. ✓ (FAST)
-01:14:45.623 DriverInfo                                   At 01:14:34.474 DriverInfo               0.003 seconds. ✓ (FAST)
-01:14:45.623 DriverVersion                                At 01:14:34.477 DriverVersion            0.003 seconds. ✓ (FAST)
-01:14:45.623 Name                                         At 01:14:34.480 Name                     0.003 seconds. ✓ (FAST)
-01:14:45.623 SupportedActions                             At 01:14:34.494 SupportedActions         0.013 seconds. ✓ (FAST)
-01:14:45.623 DeviceState                                  At 01:14:34.577 DeviceState              0.081 seconds. ✓ (FAST)
-01:14:45.623 Absolute                                     At 01:14:34.598 Absolute                 0.003 seconds. ✓ (FAST)
-01:14:45.623 IsMoving                                     At 01:14:34.602 IsMoving                 0.003 seconds. ✓ (FAST)
-01:14:45.624 MaxStep                                      At 01:14:34.610 MaxStep                  0.008 seconds. ✓ (FAST)
-01:14:45.624 MaxIncrement                                 At 01:14:34.613 MaxIncrement             0.003 seconds. ✓ (FAST)
-01:14:45.624 Position                                     At 01:14:34.617 Position                 0.003 seconds. ✓ (FAST)
-01:14:45.624 TempCompAvailable                            At 01:14:34.672 TempCompAvailable        0.003 seconds. ✓ (FAST)
-01:14:45.624 TempComp Read                                At 01:14:34.674 TempComp Read            0.003 seconds. ✓ (FAST)
-01:14:45.624 Temperature                                  At 01:14:34.706 Temperature              0.023 seconds. ✓ (FAST)
-01:14:45.624 Halt                                         At 01:14:34.723 Halt                     0.016 seconds. ✓ (STANDARD)
-01:14:45.624 Move to 258110                               At 01:14:34.807 Move to 258110           0.034 seconds. ✓ (STANDARD)
-01:14:45.624 Disconnect                                   At 01:14:45.614 Disconnect               0.003 seconds. ✓ (STANDARD)
-01:14:45.624                                              
-01:14:45.624 Congratulations, all members returned within their target response times!!          
-
+17:41:57.182 ASCOM Universal Device Conformance Checker Version 4.6.0.56430, Build time: Mon 26 October 2026 14:09:42          
+17:41:57.183                                              
+17:41:57.183 Operating system is Debian GNU/Linux 13 (trixie), Processor is ARM 64bit, Application is 64bit.          
+17:41:57.183                                              
+17:41:57.184 Alpaca device:  (localhost:6800 Focuser/1)          
+17:41:57.184                                              
+17:41:57.185 CreateDevice                        INFO     Creating Alpaca device: IP address: localhost, IP Port: 6800, Alpaca device number: 1
+17:41:57.245 CreateDevice                        INFO     Alpaca device created OK
+17:41:57.245 CreateDevice                        INFO     Successfully created driver
+17:41:58.582 CreateDevice                        OK       Found a valid interface version: 4
+17:41:58.582 CreateDevice                        OK       Driver instance created successfully
+17:41:58.582                                              
+17:41:58.583 Connect to device                            
+17:41:58.776 Connected                           OK       Connected to device successfully using Connected = True
+17:41:59.284 Connected                           OK       Disconnected from device successfully using Connected = False
+17:41:59.296 Connect                             OK       Connected to device successfully using Connect()
+17:41:59.296                                              
+17:41:59.299 Common Driver Methods                        
+17:41:59.300 InterfaceVersion                    OK       4
+17:41:59.303 Connected                           OK       True
+17:41:59.314 Description                         OK       PrimaLuceLab focuser over USB serial on /dev/ttyUSB0, SN ESATTO2LP0325
+17:41:59.317 DriverInfo                          OK       AlpacaCore PrimaLuceLab Focuser Driver
+17:41:59.320 DriverVersion                       OK       7.0.0~beta2
+17:41:59.323 Name                                OK       PrimaLuceLab ESATTO2LP
+17:41:59.323                                              
+17:41:59.336 SupportedActions                    OK       Driver returned an empty action list
+17:41:59.336 Action                              INFO     Conform cannot test the Action method
+17:41:59.336                                              
+17:41:59.425 DeviceState                         OK       Received 4 operational state properties.
+17:41:59.427 DeviceState                         OK         IsMoving = False
+17:41:59.427 DeviceState                         OK         Position = 176726
+17:41:59.428 DeviceState                         OK         Temperature = 22.69
+17:41:59.428 DeviceState                         OK         TimeStamp = 12/12/2026 17:41:59
+17:41:59.443 DeviceState                         OK       Found all expected operational properties
+17:41:59.443                                              
+17:41:59.443 Properties                                   
+17:41:59.447 Absolute                            OK       True
+17:41:59.450 IsMoving                            OK       False
+17:41:59.459 MaxStep                             OK       406929
+17:41:59.462 MaxIncrement                        OK       406929
+17:41:59.466 Position                            OK       176726
+17:41:59.514 StepSize                            OK       Optional member returned a NotImplementedException error.
+17:41:59.521 TempCompAvailable                   OK       False
+17:41:59.524 TempComp Read                       OK       False
+17:41:59.528 TempComp Write                      OK       Temperature compensation is not available and a NotImplementedException error was generated as expected
+17:41:59.540 Temperature                         OK       22.69
+17:41:59.540                                              
+17:41:59.540 Methods                                      
+17:41:59.556 Halt                                OK       Focuser halted OK
+17:42:05.242 Move - TempComp False               OK       Absolute move OK
+17:42:10.851                                              
+17:42:10.852 Disconnect from device                       
+17:42:10.868 Disconnect                          OK       Disconnected from device successfully using Disconnect()
+17:42:10.868                                              
+17:42:10.868 Conformance test has finished                
+17:42:10.868                                              
+17:42:10.868 Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!          
+17:42:10.868                                     
+17:42:10.869 Timing Summary                               See Help for further information.
+17:42:10.869 Timing Summary                               FAST target response time: 0.1 seconds, (configuration and state reporting members).
+17:42:10.869 Timing Summary                               STANDARD target response time: 1.0 second, (property write and asynchronous initiators).
+17:42:10.869 Timing Summary                               EXTENDED target response time: 600.0 seconds, (synchronous methods, ImageArray and ImageArrayVariant).
+17:42:10.869 Timing Summary                               Conform is configured to report both good and bad timing outcomes.
+17:42:10.869                                              
+17:42:10.869 Connect                                      At 17:41:59.287 Connect                  0.003 seconds. ✓ (STANDARD)
+17:42:10.869 InterfaceVersion                             At 17:41:59.299 InterfaceVersion         0.000 seconds. ✓ (FAST)
+17:42:10.869 Connected                                    At 17:41:59.303 Connected                0.003 seconds. ✓ (FAST)
+17:42:10.869 Description                                  At 17:41:59.314 Description              0.009 seconds. ✓ (FAST)
+17:42:10.870 DriverInfo                                   At 17:41:59.317 DriverInfo               0.003 seconds. ✓ (FAST)
+17:42:10.870 DriverVersion                                At 17:41:59.320 DriverVersion            0.003 seconds. ✓ (FAST)
+17:42:10.870 Name                                         At 17:41:59.323 Name                     0.003 seconds. ✓ (FAST)
+17:42:10.870 SupportedActions                             At 17:41:59.335 SupportedActions         0.012 seconds. ✓ (FAST)
+17:42:10.870 DeviceState                                  At 17:41:59.425 DeviceState              0.089 seconds. ✓ (FAST)
+17:42:10.870 Absolute                                     At 17:41:59.447 Absolute                 0.003 seconds. ✓ (FAST)
+17:42:10.870 IsMoving                                     At 17:41:59.450 IsMoving                 0.003 seconds. ✓ (FAST)
+17:42:10.870 MaxStep                                      At 17:41:59.459 MaxStep                  0.008 seconds. ✓ (FAST)
+17:42:10.870 MaxIncrement                                 At 17:41:59.462 MaxIncrement             0.003 seconds. ✓ (FAST)
+17:42:10.870 Position                                     At 17:41:59.465 Position                 0.003 seconds. ✓ (FAST)
+17:42:10.870 TempCompAvailable                            At 17:41:59.521 TempCompAvailable        0.003 seconds. ✓ (FAST)
+17:42:10.871 TempComp Read                                At 17:41:59.524 TempComp Read            0.003 seconds. ✓ (FAST)
+17:42:10.871 Temperature                                  At 17:41:59.540 Temperature              0.008 seconds. ✓ (FAST)
+17:42:10.871 Halt                                         At 17:41:59.556 Halt                     0.015 seconds. ✓ (STANDARD)
+17:42:10.871 Move to 217418                               At 17:41:59.662 Move to 217418           0.045 seconds. ✓ (STANDARD)
+17:42:10.871 Disconnect                                   At 17:42:10.859 Disconnect               0.003 seconds. ✓ (STANDARD)
+17:42:10.871                                              
+17:42:10.871 Congratulations, all members returned within their target response times!!          

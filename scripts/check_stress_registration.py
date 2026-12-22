@@ -328,6 +328,10 @@ DELEGATING_FACTORIES = {
         "switch",
         "create_ioptron_switch() builds util::PowerPortSwitchDriver "
         "(alpacacore/util/power_port_switch_driver.h) over the iMate PowerBox wrapper"),
+    "AlpacaCore/src/vendors/skywatcher/skywatcher_synlink_switch_driver.cpp": (
+        "switch",
+        "create_synlink_switch() builds util::PowerPortSwitchDriver "
+        "(alpacacore/util/power_port_switch_driver.h) over the SynLink sysfs ports"),
     "AlpacaCore/src/vendors/touptek/touptek_switch_driver.cpp": (
         "switch",
         "create_touptek_switch() builds util::PowerPortSwitchDriver "

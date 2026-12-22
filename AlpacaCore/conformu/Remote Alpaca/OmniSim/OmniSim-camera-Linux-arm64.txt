@@ -1,486 +1,486 @@
-02:20:14.848 ASCOM Universal Device Conformance Checker Version 4.6.0.56430, Build time: Tue 27 October 2026 03:09:42          
-02:20:14.850                                              
-02:20:14.851 Operating system is Debian GNU/Linux 13 (trixie), Processor is ARM 64bit, Application is 64bit.          
-02:20:14.851                                              
-02:20:14.851 Alpaca device:  (localhost:6900 Camera/0)          
-02:20:14.851                                              
-02:20:14.851 CreateDevice                        INFO     Creating Alpaca device: IP address: localhost, IP Port: 6900, Alpaca device number: 0
-02:20:14.865 CreateDevice                        INFO     Alpaca device created OK
-02:20:15.866 CreateDevice                        INFO     Successfully created driver
-02:20:15.922 CreateDevice                        OK       Found a valid interface version: 4
-02:20:15.922 CreateDevice                        OK       Driver instance created successfully
-02:20:15.922                                              
-02:20:15.922 Connect to device                            
-02:20:16.316 Connected                           OK       Connected to device successfully using Connected = True
-02:20:16.869 Connected                           OK       Disconnected from device successfully using Connected = False
-02:20:17.373 Connect                             OK       Connected to device successfully using Connect()
-02:20:17.373                                              
-02:20:17.374 Common Driver Methods                        
-02:20:17.374 InterfaceVersion                    OK       4
-02:20:17.374 Connected                           OK       True
-02:20:17.378 Description                         OK       Simulated Monochrome camera 
-02:20:17.378 DriverInfo                          OK       AlpacaCore Remote Alpaca Camera Driver
-02:20:17.379 DriverVersion                       OK       5.0.2
-02:20:17.379 Name                                OK       Remote Alpaca Alpaca Camera Simulator
-02:20:17.379                                              
-02:20:17.382 SupportedActions                    OK       Driver returned an empty action list
-02:20:17.382 Action                              INFO     Conform cannot test the Action method
-02:20:17.382                                              
-02:20:17.387 DeviceState                         OK       Received 5 operational state properties.
-02:20:17.387 DeviceState                         OK         CameraState = Idle
-02:20:17.387 DeviceState                         OK         CCDTemperature = 10
-02:20:17.387 DeviceState                         OK         CoolerPower = 0
-02:20:17.387 DeviceState                         OK         ImageReady = False
-02:20:17.387 DeviceState                         OK         TimeStamp = 29/11/2026 13:20:17
-02:20:17.391 DeviceState                         INFO     Operational property HeatSinkTemperature was not included in the DeviceState response.
-02:20:17.391 DeviceState                         INFO     Operational property IsPulseGuiding was not included in the DeviceState response.
-02:20:17.391 DeviceState                         INFO     Operational property PercentCompleted was not included in the DeviceState response.
-02:20:17.391                                              
-02:20:17.391 Can Properties                               
-02:20:17.392 CanAbortExposure                    OK       True
-02:20:17.392 CanAsymmetricBin                    OK       True
-02:20:17.393 CanGetCoolerPower                   OK       False
-02:20:17.393 CanPulseGuide                       OK       False
-02:20:17.394 CanSetCCDTemperature                OK       False
-02:20:17.394 CanStopExposure                     OK       True
-02:20:17.395 CanFastReadout                      OK       False
-02:20:17.395                                              
-02:20:17.395 Pre-run Checks                               
-02:20:17.395                                              
-02:20:17.395 Last Tests                                   
-02:20:17.408 LastExposureDuration                OK       LastExposureDuration returned an error before an exposure was made: 127.0.0.1:32323: Can't read LastExposureDuration when no image is ready
-02:20:17.411 LastExposureStartTime               OK       LastExposureStartTime returned an error before an exposure was made: 127.0.0.1:32323: Can't read LastExposureStartTime when no image is ready
-02:20:17.411                                              
-02:20:17.411 Properties                                   
-02:20:17.413 MaxBinX                             OK       4
-02:20:17.414 MaxBinY                             OK       4
-02:20:17.414 BinX Read                           OK       1
-02:20:17.414 BinY Read                           OK       1
-02:20:17.415 BinX Write                          OK       Received error on setting BinX to 0: Bin value must be positive
-02:20:17.416 BinX Write                          OK       Received error on setting BinX to 5: Bin value not supported
-02:20:17.417 BinY Write                          OK       Received error on setting BinY to 0: Bin value must be positive
-02:20:17.417 BinY Write                          OK       Received error on setting BinY to 5: Bin value not supported
-02:20:17.426 BinXY Write                         OK       Successfully set asymmetric XY binning: 1 x 1
-02:20:17.433 BinXY Write                         OK       Successfully set asymmetric XY binning: 1 x 2
-02:20:17.441 BinXY Write                         OK       Successfully set asymmetric XY binning: 1 x 3
-02:20:17.448 BinXY Write                         OK       Successfully set asymmetric XY binning: 1 x 4
-02:20:17.455 BinXY Write                         OK       Successfully set asymmetric XY binning: 2 x 1
-02:20:17.462 BinXY Write                         OK       Successfully set asymmetric XY binning: 2 x 2
-02:20:17.469 BinXY Write                         OK       Successfully set asymmetric XY binning: 2 x 3
-02:20:17.476 BinXY Write                         OK       Successfully set asymmetric XY binning: 2 x 4
-02:20:17.483 BinXY Write                         OK       Successfully set asymmetric XY binning: 3 x 1
-02:20:17.490 BinXY Write                         OK       Successfully set asymmetric XY binning: 3 x 2
-02:20:17.500 BinXY Write                         OK       Successfully set asymmetric XY binning: 3 x 3
-02:20:17.507 BinXY Write                         OK       Successfully set asymmetric XY binning: 3 x 4
-02:20:17.513 BinXY Write                         OK       Successfully set asymmetric XY binning: 4 x 1
-02:20:17.523 BinXY Write                         OK       Successfully set asymmetric XY binning: 4 x 2
-02:20:17.530 BinXY Write                         OK       Successfully set asymmetric XY binning: 4 x 3
-02:20:17.537 BinXY Write                         OK       Successfully set asymmetric XY binning: 4 x 4
-02:20:17.546 CameraState                         OK       Idle
-02:20:17.546 CameraXSize                         OK       800
-02:20:17.547 CameraYSize                         OK       600
-02:20:17.549 CCDTemperature                      OK       10
-02:20:17.550 CoolerOn Read                       OK       False
-02:20:17.552 CoolerOn Write                      OK       Successfully changed CoolerOn state
-02:20:17.554 CoolerPower                         OK       0
-02:20:17.555 ElectronsPerADU                     OK       0.8
-02:20:17.555 FullWellCapacity                    OK       30000
-02:20:17.556 HasShutter                          OK       True
-02:20:17.557 HeatSinkTemperature                 OK       Optional member returned a NotImplementedException error.
-02:20:17.559 ImageReady                          OK       False
-02:20:17.566 ImageArray                          OK       Received error when ImageReady is false: 127.0.0.1:32323: There is no image available
-02:20:17.571 ImageArrayVariant                   OK       Optional member returned a NotImplementedException error.
-02:20:17.575 IsPulseGuiding                      OK       Optional member returned a NotImplementedException error.
-02:20:17.577 MaxADU                              OK       65535
-02:20:17.578 NumX Read                           OK       1
-02:20:17.580 NumX write                          OK       Successfully wrote 400
-02:20:17.581 NumY Read                           OK       1
-02:20:17.582 NumY write                          OK       Successfully wrote 300
-02:20:17.583 PixelSizeX                          OK       5.6
-02:20:17.584 PixelSizeY                          OK       5.6
-02:20:17.585 SetCCDTemperature Read              OK       Optional member returned a NotImplementedException error.
-02:20:17.587 SetCCDTemperature Write             OK       Optional member returned a NotImplementedException error.
-02:20:17.587 StartX Read                         OK       0
-02:20:17.589 StartX write                        OK       Successfully wrote 400
-02:20:17.590 StartY Read                         OK       0
-02:20:17.591 StartY write                        OK       Successfully wrote 300
-02:20:17.592 SensorType Read                     OK       Monochrome
-02:20:17.592 BayerOffsetX Read                   OK       Sensor type is Monochrome and a NotImplementedException error was generated as expected
-02:20:17.593 BayerOffsetY Read                   OK       Sensor type is Monochrome and a NotImplementedException error was generated as expected
-02:20:17.594 ExposureMax Read                    OK       3600
-02:20:17.594 ExposureMin Read                    OK       0.001
-02:20:17.594 ExposureMin                         OK       ExposureMin is less than or equal to ExposureMax
-02:20:17.595 ExposureResolution Read             OK       0.001
-02:20:17.595 ExposureResolution                  OK       ExposureResolution is less than or equal to ExposureMax
-02:20:17.595 FastReadout Read                    OK       Optional member returned a NotImplementedException error.
-02:20:17.597 FastReadout Write                   OK       Optional member returned a NotImplementedException error.
-02:20:17.598 GainMin Read                        OK       Optional member returned a NotImplementedException error.
-02:20:17.599 GainMax Read                        OK       Optional member returned a NotImplementedException error.
-02:20:17.600 Gains Read                          OK       Optional member returned a NotImplementedException error.
-02:20:17.601 Gain Read                           OK       Optional member returned a NotImplementedException error.
-02:20:17.601 Gain Implementation                 OK       All four gain properties are not implemented - the driver is in "Gain Not Implemented" mode.
-02:20:17.603 Gain Write                          OK       PropertyNotImplemented error is expected and a NotImplementedException error was generated as expected
-02:20:17.604 PercentCompleted Read               OK       Operation is invalid when camera is not imaging or downloading
-02:20:17.605 ReadoutModes Read                   OK       Default
-02:20:17.606 ReadoutMode Read                    OK       0
-02:20:17.606 ReadoutMode Index                   OK       ReadReadoutMode is within the bounds of the ReadoutModes ArrayList
-02:20:17.606 ReadoutMode Index                   INFO     Current value: Default
-02:20:17.607 SensorName Read                     OK       The driver returned an empty string
-02:20:17.608 OffsetMin Read                      OK       Optional member returned a NotImplementedException error.
-02:20:17.609 OffsetMax Read                      OK       Optional member returned a NotImplementedException error.
-02:20:17.610 Offsets Read                        OK       Optional member returned a NotImplementedException error.
-02:20:17.611 Gain Read                           OK       Optional member returned a NotImplementedException error.
-02:20:17.611 Offset Implementation               OK       All four offset properties are not implemented - the driver is in "Offset Not Implemented" mode.
-02:20:17.613 Offset Write                        OK       PropertyNotImplemented error is expected and a NotImplementedException error was generated as expected
-02:20:17.614 SubExposureDuration                 OK       Optional member returned a NotImplementedException error.
-02:20:17.616 SubExposureDuration write           OK       Optional member returned a NotImplementedException error.
-02:20:17.616                                              
-02:20:17.616 Methods                                      
-02:20:17.619 AbortExposure                       OK       No error returned when camera is already idle
-02:20:17.621 PulseGuide                          OK       CanPulseGuide is false and an error was returned when calling the method: 127.0.0.1:32323: Method PulseGuide is not implemented in this driver.
-02:20:17.625 StopExposure                        OK       No error returned when camera is already idle
-02:20:17.638                                              
-02:20:17.639 Taking full frame image 1 x 1 bin (800 x 600) - 0.5 MPix          
-02:20:17.658 StartExposure                       OK       Completed successfully.
-02:20:21.667 ImageReady                          OK       ImageReady is True after a successful exposure of 2 seconds.
-02:20:21.667 LastExposureDuration                OK       Last exposure duration is: 1.997 seconds
-02:20:21.671 LastExposureStartTime               OK       LastExposureStartTime 2026-11-29T13:20:17 agrees with UTC time on this device to within ±2 seconds (Difference: 0.662 seconds)
-02:20:21.672 CameraState                         OK       The camera returned the camera state as Camera.Idle after exposure completed.
-02:20:21.693 ImageArray                          OK       Successfully read 32 bit integer array (1 plane) 800 x 600 pixels in 17ms.
-02:20:21.699 ImageArrayVariant                   OK       Optional member returned a NotImplementedException error.
-02:20:21.700                                              
-02:20:21.700 Taking full frame image 2 x 1 bin (400 x 600) - 0.2 MPix          
-02:20:21.736 StartExposure                       OK       Completed successfully.
-02:20:25.245 ImageReady                          OK       ImageReady is True after a successful exposure of 2 seconds.
-02:20:25.248 LastExposureDuration                OK       Last exposure duration is: 1.999 seconds
-02:20:25.250 LastExposureStartTime               OK       LastExposureStartTime 2026-11-29T13:20:21 agrees with UTC time on this device to within ±2 seconds (Difference: 0.740 seconds)
-02:20:25.251 CameraState                         OK       The camera returned the camera state as Camera.Idle after exposure completed.
-02:20:25.266 ImageArray                          OK       Successfully read 32 bit integer array (1 plane) 400 x 600 pixels in 12ms.
-02:20:25.279 ImageArrayVariant                   OK       Optional member returned a NotImplementedException error.
-02:20:25.279                                              
-02:20:25.279 Taking full frame image 3 x 1 bin (266 x 600) - 0.2 MPix          
-02:20:25.326 StartExposure                       OK       Completed successfully.
-02:20:29.335 ImageReady                          OK       ImageReady is True after a successful exposure of 2 seconds.
-02:20:29.337 LastExposureDuration                OK       Last exposure duration is: 1.998 seconds
-02:20:29.338 LastExposureStartTime               OK       LastExposureStartTime 2026-11-29T13:20:25 agrees with UTC time on this device to within ±2 seconds (Difference: 0.330 seconds)
-02:20:29.338 CameraState                         OK       The camera returned the camera state as Camera.Idle after exposure completed.
-02:20:29.346 ImageArray                          OK       Successfully read 32 bit integer array (1 plane) 266 x 600 pixels in 5ms.
-02:20:29.352 ImageArrayVariant                   OK       Optional member returned a NotImplementedException error.
-02:20:29.352                                              
-02:20:29.352 Taking full frame image 4 x 1 bin (200 x 600) - 0.1 MPix          
-02:20:29.390 StartExposure                       OK       Completed successfully.
-02:20:33.404 ImageReady                          OK       ImageReady is True after a successful exposure of 2 seconds.
-02:20:33.406 LastExposureDuration                OK       Last exposure duration is: 1.997 seconds
-02:20:33.407 LastExposureStartTime               OK       LastExposureStartTime 2026-11-29T13:20:29 agrees with UTC time on this device to within ±2 seconds (Difference: 0.392 seconds)
-02:20:33.409 CameraState                         OK       The camera returned the camera state as Camera.Idle after exposure completed.
-02:20:33.418 ImageArray                          OK       Successfully read 32 bit integer array (1 plane) 200 x 600 pixels in 6ms.
-02:20:33.425 ImageArrayVariant                   OK       Optional member returned a NotImplementedException error.
-02:20:33.426                                              
-02:20:33.426 Taking full frame image 1 x 2 bin (800 x 300) - 0.2 MPix          
-02:20:33.468 StartExposure                       OK       Completed successfully.
-02:20:37.475 ImageReady                          OK       ImageReady is True after a successful exposure of 2 seconds.
-02:20:37.477 LastExposureDuration                OK       Last exposure duration is: 1.997 seconds
-02:20:37.478 LastExposureStartTime               OK       LastExposureStartTime 2026-11-29T13:20:33 agrees with UTC time on this device to within ±2 seconds (Difference: 0.471 seconds)
-02:20:37.478 CameraState                         OK       The camera returned the camera state as Camera.Idle after exposure completed.
-02:20:37.488 ImageArray                          OK       Successfully read 32 bit integer array (1 plane) 800 x 300 pixels in 7ms.
-02:20:37.494 ImageArrayVariant                   OK       Optional member returned a NotImplementedException error.
-02:20:37.494                                              
-02:20:37.494 Taking full frame image 2 x 2 bin (400 x 300) - 0.1 MPix          
-02:20:37.530 StartExposure                       OK       Completed successfully.
-02:20:41.538 ImageReady                          OK       ImageReady is True after a successful exposure of 2 seconds.
-02:20:41.540 LastExposureDuration                OK       Last exposure duration is: 1.997 seconds
-02:20:41.541 LastExposureStartTime               OK       LastExposureStartTime 2026-11-29T13:20:37 agrees with UTC time on this device to within ±2 seconds (Difference: 0.533 seconds)
-02:20:41.541 CameraState                         OK       The camera returned the camera state as Camera.Idle after exposure completed.
-02:20:41.550 ImageArray                          OK       Successfully read 32 bit integer array (1 plane) 400 x 300 pixels in 6ms.
-02:20:41.557 ImageArrayVariant                   OK       Optional member returned a NotImplementedException error.
-02:20:41.558                                              
-02:20:41.558 Taking full frame image 3 x 2 bin (266 x 300) - 0.1 MPix          
-02:20:41.598 StartExposure                       OK       Completed successfully.
-02:20:45.607 ImageReady                          OK       ImageReady is True after a successful exposure of 2 seconds.
-02:20:45.609 LastExposureDuration                OK       Last exposure duration is: 2.001 seconds
-02:20:45.611 LastExposureStartTime               OK       LastExposureStartTime 2026-11-29T13:20:41 agrees with UTC time on this device to within ±2 seconds (Difference: 0.602 seconds)
-02:20:45.611 CameraState                         OK       The camera returned the camera state as Camera.Idle after exposure completed.
-02:20:45.620 ImageArray                          OK       Successfully read 32 bit integer array (1 plane) 266 x 300 pixels in 6ms.
-02:20:45.629 ImageArrayVariant                   OK       Optional member returned a NotImplementedException error.
-02:20:45.630                                              
-02:20:45.630 Taking full frame image 4 x 2 bin (200 x 300) - 0.1 MPix          
-02:20:45.680 StartExposure                       OK       Completed successfully.
-02:20:49.689 ImageReady                          OK       ImageReady is True after a successful exposure of 2 seconds.
-02:20:49.690 LastExposureDuration                OK       Last exposure duration is: 2.000 seconds
-02:20:49.691 LastExposureStartTime               OK       LastExposureStartTime 2026-11-29T13:20:45 agrees with UTC time on this device to within ±2 seconds (Difference: 0.683 seconds)
-02:20:49.692 CameraState                         OK       The camera returned the camera state as Camera.Idle after exposure completed.
-02:20:49.701 ImageArray                          OK       Successfully read 32 bit integer array (1 plane) 200 x 300 pixels in 5ms.
-02:20:49.706 ImageArrayVariant                   OK       Optional member returned a NotImplementedException error.
-02:20:49.706                                              
-02:20:49.706 Taking full frame image 1 x 3 bin (800 x 200) - 0.2 MPix          
-02:20:49.744 StartExposure                       OK       Completed successfully.
-02:20:53.251 ImageReady                          OK       ImageReady is True after a successful exposure of 2 seconds.
-02:20:53.253 LastExposureDuration                OK       Last exposure duration is: 1.999 seconds
-02:20:53.255 LastExposureStartTime               OK       LastExposureStartTime 2026-11-29T13:20:49 agrees with UTC time on this device to within ±2 seconds (Difference: 0.747 seconds)
-02:20:53.255 CameraState                         OK       The camera returned the camera state as Camera.Idle after exposure completed.
-02:20:53.266 ImageArray                          OK       Successfully read 32 bit integer array (1 plane) 800 x 200 pixels in 7ms.
-02:20:53.273 ImageArrayVariant                   OK       Optional member returned a NotImplementedException error.
-02:20:53.273                                              
-02:20:53.273 Taking full frame image 2 x 3 bin (400 x 200) - 0.1 MPix          
-02:20:53.314 StartExposure                       OK       Completed successfully.
-02:20:57.322 ImageReady                          OK       ImageReady is True after a successful exposure of 2 seconds.
-02:20:57.324 LastExposureDuration                OK       Last exposure duration is: 1.998 seconds
-02:20:57.326 LastExposureStartTime               OK       LastExposureStartTime 2026-11-29T13:20:53 agrees with UTC time on this device to within ±2 seconds (Difference: 0.317 seconds)
-02:20:57.326 CameraState                         OK       The camera returned the camera state as Camera.Idle after exposure completed.
-02:20:57.338 ImageArray                          OK       Successfully read 32 bit integer array (1 plane) 400 x 200 pixels in 4ms.
-02:20:57.345 ImageArrayVariant                   OK       Optional member returned a NotImplementedException error.
-02:20:57.345                                              
-02:20:57.345 Taking full frame image 3 x 3 bin (266 x 200) - 0.1 MPix          
-02:20:57.398 StartExposure                       OK       Completed successfully.
-02:21:01.406 ImageReady                          OK       ImageReady is True after a successful exposure of 2 seconds.
-02:21:01.408 LastExposureDuration                OK       Last exposure duration is: 1.999 seconds
-02:21:01.409 LastExposureStartTime               OK       LastExposureStartTime 2026-11-29T13:20:57 agrees with UTC time on this device to within ±2 seconds (Difference: 0.403 seconds)
-02:21:01.410 CameraState                         OK       The camera returned the camera state as Camera.Idle after exposure completed.
-02:21:01.415 ImageArray                          OK       Successfully read 32 bit integer array (1 plane) 266 x 200 pixels in 3ms.
-02:21:01.421 ImageArrayVariant                   OK       Optional member returned a NotImplementedException error.
-02:21:01.421                                              
-02:21:01.421 Taking full frame image 4 x 3 bin (200 x 200) - 0.0 MPix          
-02:21:01.463 StartExposure                       OK       Completed successfully.
-02:21:05.471 ImageReady                          OK       ImageReady is True after a successful exposure of 2 seconds.
-02:21:05.473 LastExposureDuration                OK       Last exposure duration is: 2.000 seconds
-02:21:05.474 LastExposureStartTime               OK       LastExposureStartTime 2026-11-29T13:21:01 agrees with UTC time on this device to within ±2 seconds (Difference: 0.466 seconds)
-02:21:05.475 CameraState                         OK       The camera returned the camera state as Camera.Idle after exposure completed.
-02:21:05.481 ImageArray                          OK       Successfully read 32 bit integer array (1 plane) 200 x 200 pixels in 3ms.
-02:21:05.489 ImageArrayVariant                   OK       Optional member returned a NotImplementedException error.
-02:21:05.489                                              
-02:21:05.489 Taking full frame image 1 x 4 bin (800 x 150) - 0.1 MPix          
-02:21:05.537 StartExposure                       OK       Completed successfully.
-02:21:09.545 ImageReady                          OK       ImageReady is True after a successful exposure of 2 seconds.
-02:21:09.547 LastExposureDuration                OK       Last exposure duration is: 1.995 seconds
-02:21:09.548 LastExposureStartTime               OK       LastExposureStartTime 2026-11-29T13:21:05 agrees with UTC time on this device to within ±2 seconds (Difference: 0.541 seconds)
-02:21:09.549 CameraState                         OK       The camera returned the camera state as Camera.Idle after exposure completed.
-02:21:09.560 ImageArray                          OK       Successfully read 32 bit integer array (1 plane) 800 x 150 pixels in 8ms.
-02:21:09.569 ImageArrayVariant                   OK       Optional member returned a NotImplementedException error.
-02:21:09.569                                              
-02:21:09.569 Taking full frame image 2 x 4 bin (400 x 150) - 0.1 MPix          
-02:21:09.616 StartExposure                       OK       Completed successfully.
-02:21:13.624 ImageReady                          OK       ImageReady is True after a successful exposure of 2 seconds.
-02:21:13.625 LastExposureDuration                OK       Last exposure duration is: 2.000 seconds
-02:21:13.626 LastExposureStartTime               OK       LastExposureStartTime 2026-11-29T13:21:09 agrees with UTC time on this device to within ±2 seconds (Difference: 0.620 seconds)
-02:21:13.627 CameraState                         OK       The camera returned the camera state as Camera.Idle after exposure completed.
-02:21:13.633 ImageArray                          OK       Successfully read 32 bit integer array (1 plane) 400 x 150 pixels in 4ms.
-02:21:13.648 ImageArrayVariant                   OK       Optional member returned a NotImplementedException error.
-02:21:13.648                                              
-02:21:13.648 Taking full frame image 3 x 4 bin (266 x 150) - 0.0 MPix          
-02:21:13.685 StartExposure                       OK       Completed successfully.
-02:21:17.693 ImageReady                          OK       ImageReady is True after a successful exposure of 2 seconds.
-02:21:17.695 LastExposureDuration                OK       Last exposure duration is: 1.998 seconds
-02:21:17.696 LastExposureStartTime               OK       LastExposureStartTime 2026-11-29T13:21:13 agrees with UTC time on this device to within ±2 seconds (Difference: 0.688 seconds)
-02:21:17.697 CameraState                         OK       The camera returned the camera state as Camera.Idle after exposure completed.
-02:21:17.706 ImageArray                          OK       Successfully read 32 bit integer array (1 plane) 266 x 150 pixels in 3ms.
-02:21:17.714 ImageArrayVariant                   OK       Optional member returned a NotImplementedException error.
-02:21:17.714                                              
-02:21:17.714 Taking full frame image 4 x 4 bin (200 x 150) - 0.0 MPix          
-02:21:17.763 StartExposure                       OK       Completed successfully.
-02:21:21.272 ImageReady                          OK       ImageReady is True after a successful exposure of 2 seconds.
-02:21:21.274 LastExposureDuration                OK       Last exposure duration is: 2.000 seconds
-02:21:21.275 LastExposureStartTime               OK       LastExposureStartTime 2026-11-29T13:21:17 agrees with UTC time on this device to within ±2 seconds (Difference: 0.768 seconds)
-02:21:21.275 CameraState                         OK       The camera returned the camera state as Camera.Idle after exposure completed.
-02:21:21.282 ImageArray                          OK       Successfully read 32 bit integer array (1 plane) 200 x 150 pixels in 4ms.
-02:21:21.287 ImageArrayVariant                   OK       Optional member returned a NotImplementedException error.
-02:21:21.287                                              
-02:21:21.287 StartExposure error cases                    
-02:21:21.304 Reject Negative Duration            OK       Received error: Exposure duration must be finite and non-negative
-02:21:21.316 Reject Bad XSize (bin 1 x 1)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '801' is an invalid value. The valid range is: 1 to 800.
-02:21:21.329 Reject Bad YSize (bin 1 x 1)        OK       Received error: 127.0.0.1:32323: StartExposure NumY set - '601' is an invalid value. The valid range is: 1 to 600.
-02:21:21.343 Reject Bad XStart (bin 1 x 1)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '801' is an invalid value. The valid range is: 0 to 800.
-02:21:21.356 Reject Bad YStart (bin 1 x 1)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '0' is an invalid value. The valid range is: 0 to 800.
-02:21:21.370 Reject Bad XSize (bin 1 x 2)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '801' is an invalid value. The valid range is: 1 to 800.
-02:21:21.385 Reject Bad YSize (bin 1 x 2)        OK       Received error: 127.0.0.1:32323: StartExposure NumY set - '301' is an invalid value. The valid range is: 1 to 300.
-02:21:21.398 Reject Bad XStart (bin 1 x 2)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '801' is an invalid value. The valid range is: 0 to 800.
-02:21:21.412 Reject Bad YStart (bin 1 x 2)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '0' is an invalid value. The valid range is: 0 to 800.
-02:21:21.425 Reject Bad XSize (bin 1 x 3)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '801' is an invalid value. The valid range is: 1 to 800.
-02:21:21.441 Reject Bad YSize (bin 1 x 3)        OK       Received error: 127.0.0.1:32323: StartExposure NumY set - '201' is an invalid value. The valid range is: 1 to 200.
-02:21:21.455 Reject Bad XStart (bin 1 x 3)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '801' is an invalid value. The valid range is: 0 to 800.
-02:21:21.467 Reject Bad YStart (bin 1 x 3)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '0' is an invalid value. The valid range is: 0 to 800.
-02:21:21.480 Reject Bad XSize (bin 1 x 4)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '801' is an invalid value. The valid range is: 1 to 800.
-02:21:21.493 Reject Bad YSize (bin 1 x 4)        OK       Received error: 127.0.0.1:32323: StartExposure NumY set - '151' is an invalid value. The valid range is: 1 to 150.
-02:21:21.506 Reject Bad XStart (bin 1 x 4)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '801' is an invalid value. The valid range is: 0 to 800.
-02:21:21.518 Reject Bad YStart (bin 1 x 4)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '0' is an invalid value. The valid range is: 0 to 800.
-02:21:22.231 Reject Bad XSize (bin 2 x 1)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '401' is an invalid value. The valid range is: 1 to 400.
-02:21:22.244 Reject Bad YSize (bin 2 x 1)        OK       Received error: 127.0.0.1:32323: StartExposure NumY set - '601' is an invalid value. The valid range is: 1 to 600.
-02:21:22.257 Reject Bad XStart (bin 2 x 1)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '401' is an invalid value. The valid range is: 0 to 400.
-02:21:22.270 Reject Bad YStart (bin 2 x 1)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '0' is an invalid value. The valid range is: 0 to 400.
-02:21:22.282 Reject Bad XSize (bin 2 x 2)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '401' is an invalid value. The valid range is: 1 to 400.
-02:21:22.294 Reject Bad YSize (bin 2 x 2)        OK       Received error: 127.0.0.1:32323: StartExposure NumY set - '301' is an invalid value. The valid range is: 1 to 300.
-02:21:22.359 Reject Bad XStart (bin 2 x 2)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '401' is an invalid value. The valid range is: 0 to 400.
-02:21:22.884 Reject Bad YStart (bin 2 x 2)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '0' is an invalid value. The valid range is: 0 to 400.
-02:21:23.200 Reject Bad XSize (bin 2 x 3)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '401' is an invalid value. The valid range is: 1 to 400.
-02:21:23.217 Reject Bad YSize (bin 2 x 3)        OK       Received error: 127.0.0.1:32323: StartExposure NumY set - '201' is an invalid value. The valid range is: 1 to 200.
-02:21:23.235 Reject Bad XStart (bin 2 x 3)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '401' is an invalid value. The valid range is: 0 to 400.
-02:21:23.251 Reject Bad YStart (bin 2 x 3)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '0' is an invalid value. The valid range is: 0 to 400.
-02:21:23.266 Reject Bad XSize (bin 2 x 4)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '401' is an invalid value. The valid range is: 1 to 400.
-02:21:23.281 Reject Bad YSize (bin 2 x 4)        OK       Received error: 127.0.0.1:32323: StartExposure NumY set - '151' is an invalid value. The valid range is: 1 to 150.
-02:21:23.295 Reject Bad XStart (bin 2 x 4)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '401' is an invalid value. The valid range is: 0 to 400.
-02:21:23.307 Reject Bad YStart (bin 2 x 4)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '0' is an invalid value. The valid range is: 0 to 400.
-02:21:23.319 Reject Bad XSize (bin 3 x 1)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '268' is an invalid value. The valid range is: 1 to 266.
-02:21:23.331 Reject Bad YSize (bin 3 x 1)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '267' is an invalid value. The valid range is: 1 to 266.
-02:21:23.343 Reject Bad XStart (bin 3 x 1)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '268' is an invalid value. The valid range is: 0 to 266.
-02:21:23.356 Reject Bad YStart (bin 3 x 1)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '0' is an invalid value. The valid range is: 0 to 266.
-02:21:23.368 Reject Bad XSize (bin 3 x 2)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '268' is an invalid value. The valid range is: 1 to 266.
-02:21:23.381 Reject Bad YSize (bin 3 x 2)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '267' is an invalid value. The valid range is: 1 to 266.
-02:21:23.394 Reject Bad XStart (bin 3 x 2)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '268' is an invalid value. The valid range is: 0 to 266.
-02:21:23.406 Reject Bad YStart (bin 3 x 2)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '0' is an invalid value. The valid range is: 0 to 266.
-02:21:23.418 Reject Bad XSize (bin 3 x 3)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '268' is an invalid value. The valid range is: 1 to 266.
-02:21:23.435 Reject Bad YSize (bin 3 x 3)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '267' is an invalid value. The valid range is: 1 to 266.
-02:21:23.448 Reject Bad XStart (bin 3 x 3)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '268' is an invalid value. The valid range is: 0 to 266.
-02:21:23.460 Reject Bad YStart (bin 3 x 3)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '0' is an invalid value. The valid range is: 0 to 266.
-02:21:23.472 Reject Bad XSize (bin 3 x 4)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '268' is an invalid value. The valid range is: 1 to 266.
-02:21:23.485 Reject Bad YSize (bin 3 x 4)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '267' is an invalid value. The valid range is: 1 to 266.
-02:21:23.503 Reject Bad XStart (bin 3 x 4)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '268' is an invalid value. The valid range is: 0 to 266.
-02:21:23.522 Reject Bad YStart (bin 3 x 4)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '0' is an invalid value. The valid range is: 0 to 266.
-02:21:23.543 Reject Bad XSize (bin 4 x 1)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '201' is an invalid value. The valid range is: 1 to 200.
-02:21:23.559 Reject Bad YSize (bin 4 x 1)        OK       Received error: 127.0.0.1:32323: StartExposure NumY set - '601' is an invalid value. The valid range is: 1 to 600.
-02:21:23.574 Reject Bad XStart (bin 4 x 1)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '201' is an invalid value. The valid range is: 0 to 200.
-02:21:23.588 Reject Bad YStart (bin 4 x 1)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '0' is an invalid value. The valid range is: 0 to 200.
-02:21:23.600 Reject Bad XSize (bin 4 x 2)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '201' is an invalid value. The valid range is: 1 to 200.
-02:21:23.614 Reject Bad YSize (bin 4 x 2)        OK       Received error: 127.0.0.1:32323: StartExposure NumY set - '301' is an invalid value. The valid range is: 1 to 300.
-02:21:23.673 Reject Bad XStart (bin 4 x 2)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '201' is an invalid value. The valid range is: 0 to 200.
-02:21:23.947 Reject Bad YStart (bin 4 x 2)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '0' is an invalid value. The valid range is: 0 to 200.
-02:21:23.959 Reject Bad XSize (bin 4 x 3)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '201' is an invalid value. The valid range is: 1 to 200.
-02:21:23.973 Reject Bad YSize (bin 4 x 3)        OK       Received error: 127.0.0.1:32323: StartExposure NumY set - '201' is an invalid value. The valid range is: 1 to 200.
-02:21:23.986 Reject Bad XStart (bin 4 x 3)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '201' is an invalid value. The valid range is: 0 to 200.
-02:21:24.000 Reject Bad YStart (bin 4 x 3)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '0' is an invalid value. The valid range is: 0 to 200.
-02:21:24.015 Reject Bad XSize (bin 4 x 4)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '201' is an invalid value. The valid range is: 1 to 200.
-02:21:24.031 Reject Bad YSize (bin 4 x 4)        OK       Received error: 127.0.0.1:32323: StartExposure NumY set - '151' is an invalid value. The valid range is: 1 to 150.
-02:21:24.052 Reject Bad XStart (bin 4 x 4)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '201' is an invalid value. The valid range is: 0 to 200.
-02:21:24.070 Reject Bad YStart (bin 4 x 4)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '0' is an invalid value. The valid range is: 0 to 200.
-02:21:24.070                                              
-02:21:24.070 Post-run Checks                              
-02:21:24.086                                              
-02:21:24.086 Disconnect from device                       
-02:21:24.589 Disconnect                          OK       Disconnected from device successfully using Disconnect()
-02:21:24.589                                              
-02:21:24.589 Conformance test has finished                
-02:21:24.589                                              
-02:21:24.589 Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!          
-02:21:24.589                                     
-02:21:24.589 Timing Summary                               See Help for further information.
-02:21:24.589 Timing Summary                               FAST target response time: 0.1 seconds, (configuration and state reporting members).
-02:21:24.589 Timing Summary                               STANDARD target response time: 1.0 second, (property write and asynchronous initiators).
-02:21:24.589 Timing Summary                               EXTENDED target response time: 600.0 seconds, (synchronous methods, ImageArray and ImageArrayVariant).
-02:21:24.589 Timing Summary                               Conform is configured to report both good and bad timing outcomes.
-02:21:24.589                                              
-02:21:24.589 Connect                                      At 02:20:16.870 Connect                  0.001 seconds. ✓ (STANDARD)
-02:21:24.589 InterfaceVersion                             At 02:20:17.374 InterfaceVersion         0.000 seconds. ✓ (FAST)
-02:21:24.589 Connected                                    At 02:20:17.374 Connected                0.001 seconds. ✓ (FAST)
-02:21:24.589 Description                                  At 02:20:17.378 Description              0.003 seconds. ✓ (FAST)
-02:21:24.589 DriverInfo                                   At 02:20:17.378 DriverInfo               0.001 seconds. ✓ (FAST)
-02:21:24.589 DriverVersion                                At 02:20:17.379 DriverVersion            0.000 seconds. ✓ (FAST)
-02:21:24.589 Name                                         At 02:20:17.379 Name                     0.000 seconds. ✓ (FAST)
-02:21:24.589 SupportedActions                             At 02:20:17.382 SupportedActions         0.003 seconds. ✓ (FAST)
-02:21:24.589 DeviceState                                  At 02:20:17.387 DeviceState              0.004 seconds. ✓ (FAST)
-02:21:24.590 CanAbortExposure                             At 02:20:17.392 CanAbortExposure         0.001 seconds. ✓ (FAST)
-02:21:24.590 CanAsymmetricBin                             At 02:20:17.392 CanAsymmetricBin         0.000 seconds. ✓ (FAST)
-02:21:24.590 CanGetCoolerPower                            At 02:20:17.393 CanGetCoolerPower        0.000 seconds. ✓ (FAST)
-02:21:24.590 CanPulseGuide                                At 02:20:17.393 CanPulseGuide            0.000 seconds. ✓ (FAST)
-02:21:24.590 CanSetCCDTemperature                         At 02:20:17.394 CanSetCCDTemperature     0.000 seconds. ✓ (FAST)
-02:21:24.590 CanStopExposure                              At 02:20:17.394 CanStopExposure          0.000 seconds. ✓ (FAST)
-02:21:24.590 CanFastReadout                               At 02:20:17.395 CanFastReadout           0.000 seconds. ✓ (FAST)
-02:21:24.590 MaxBinX                                      At 02:20:17.413 MaxBinX                  0.002 seconds. ✓ (FAST)
-02:21:24.590 MaxBinY                                      At 02:20:17.414 MaxBinY                  0.001 seconds. ✓ (FAST)
-02:21:24.590 BinX Read                                    At 02:20:17.414 BinX Read                0.000 seconds. ✓ (FAST)
-02:21:24.590 BinY Read                                    At 02:20:17.414 BinY Read                0.000 seconds. ✓ (FAST)
-02:21:24.590 BinX Write                                   At 02:20:17.422 BinX Write               0.005 seconds. ✓ (STANDARD)
-02:21:24.590 BinY Write                                   At 02:20:17.425 BinY Write               0.004 seconds. ✓ (STANDARD)
-02:21:24.590 BinX Write                                   At 02:20:17.430 BinX Write               0.004 seconds. ✓ (STANDARD)
-02:21:24.590 BinY Write                                   At 02:20:17.433 BinY Write               0.004 seconds. ✓ (STANDARD)
-02:21:24.590 BinX Write                                   At 02:20:17.437 BinX Write               0.004 seconds. ✓ (STANDARD)
-02:21:24.590 BinY Write                                   At 02:20:17.441 BinY Write               0.004 seconds. ✓ (STANDARD)
-02:21:24.590 BinX Write                                   At 02:20:17.444 BinX Write               0.003 seconds. ✓ (STANDARD)
-02:21:24.590 BinY Write                                   At 02:20:17.448 BinY Write               0.004 seconds. ✓ (STANDARD)
-02:21:24.590 BinX Write                                   At 02:20:17.451 BinX Write               0.003 seconds. ✓ (STANDARD)
-02:21:24.590 BinY Write                                   At 02:20:17.455 BinY Write               0.004 seconds. ✓ (STANDARD)
-02:21:24.590 BinX Write                                   At 02:20:17.459 BinX Write               0.004 seconds. ✓ (STANDARD)
-02:21:24.590 BinY Write                                   At 02:20:17.462 BinY Write               0.004 seconds. ✓ (STANDARD)
-02:21:24.590 BinX Write                                   At 02:20:17.466 BinX Write               0.003 seconds. ✓ (STANDARD)
-02:21:24.590 BinY Write                                   At 02:20:17.469 BinY Write               0.003 seconds. ✓ (STANDARD)
-02:21:24.590 BinX Write                                   At 02:20:17.472 BinX Write               0.003 seconds. ✓ (STANDARD)
-02:21:24.590 BinY Write                                   At 02:20:17.476 BinY Write               0.003 seconds. ✓ (STANDARD)
-02:21:24.590 BinX Write                                   At 02:20:17.479 BinX Write               0.004 seconds. ✓ (STANDARD)
-02:21:24.590 BinY Write                                   At 02:20:17.483 BinY Write               0.003 seconds. ✓ (STANDARD)
-02:21:24.590 BinX Write                                   At 02:20:17.486 BinX Write               0.004 seconds. ✓ (STANDARD)
-02:21:24.590 BinY Write                                   At 02:20:17.490 BinY Write               0.004 seconds. ✓ (STANDARD)
-02:21:24.590 BinX Write                                   At 02:20:17.496 BinX Write               0.006 seconds. ✓ (STANDARD)
-02:21:24.590 BinY Write                                   At 02:20:17.500 BinY Write               0.004 seconds. ✓ (STANDARD)
-02:21:24.590 BinX Write                                   At 02:20:17.503 BinX Write               0.003 seconds. ✓ (STANDARD)
-02:21:24.590 BinY Write                                   At 02:20:17.507 BinY Write               0.003 seconds. ✓ (STANDARD)
-02:21:24.590 BinX Write                                   At 02:20:17.510 BinX Write               0.003 seconds. ✓ (STANDARD)
-02:21:24.590 BinY Write                                   At 02:20:17.513 BinY Write               0.003 seconds. ✓ (STANDARD)
-02:21:24.590 BinX Write                                   At 02:20:17.517 BinX Write               0.004 seconds. ✓ (STANDARD)
-02:21:24.590 BinY Write                                   At 02:20:17.523 BinY Write               0.006 seconds. ✓ (STANDARD)
-02:21:24.590 BinX Write                                   At 02:20:17.526 BinX Write               0.003 seconds. ✓ (STANDARD)
-02:21:24.590 BinY Write                                   At 02:20:17.530 BinY Write               0.003 seconds. ✓ (STANDARD)
-02:21:24.590 BinX Write                                   At 02:20:17.533 BinX Write               0.004 seconds. ✓ (STANDARD)
-02:21:24.590 BinY Write                                   At 02:20:17.537 BinY Write               0.003 seconds. ✓ (STANDARD)
-02:21:24.590 CameraState                                  At 02:20:17.546 CameraState              0.002 seconds. ✓ (FAST)
-02:21:24.590 CameraXSize                                  At 02:20:17.546 CameraXSize              0.001 seconds. ✓ (FAST)
-02:21:24.590 CameraYSize                                  At 02:20:17.547 CameraYSize              0.000 seconds. ✓ (FAST)
-02:21:24.590 CCDTemperature                               At 02:20:17.549 CCDTemperature           0.002 seconds. ✓ (FAST)
-02:21:24.590 CoolerOn Read                                At 02:20:17.550 CoolerOn Read            0.001 seconds. ✓ (FAST)
-02:21:24.590 CoolerOn                                     At 02:20:17.552 CoolerOn                 0.001 seconds. ✓ (STANDARD)
-02:21:24.590 CoolerPower                                  At 02:20:17.554 CoolerPower              0.000 seconds. ✓ (FAST)
-02:21:24.590 ElectronsPerADU                              At 02:20:17.555 ElectronsPerADU          0.000 seconds. ✓ (FAST)
-02:21:24.590 FullWellCapacity                             At 02:20:17.555 FullWellCapacity         0.000 seconds. ✓ (FAST)
-02:21:24.590 HasShutter                                   At 02:20:17.556 HasShutter               0.000 seconds. ✓ (FAST)
-02:21:24.590 ImageReady                                   At 02:20:17.559 ImageReady               0.001 seconds. ✓ (FAST)
-02:21:24.590 MaxADU                                       At 02:20:17.577 MaxADU                   0.002 seconds. ✓ (FAST)
-02:21:24.590 NumX Read                                    At 02:20:17.578 NumX Read                0.001 seconds. ✓ (FAST)
-02:21:24.590 NumX write                                   At 02:20:17.580 NumX write               0.002 seconds. ✓ (STANDARD)
-02:21:24.590 NumY Read                                    At 02:20:17.581 NumY Read                0.001 seconds. ✓ (FAST)
-02:21:24.590 NumY write                                   At 02:20:17.582 NumY write               0.001 seconds. ✓ (STANDARD)
-02:21:24.590 PixelSizeX                                   At 02:20:17.583 PixelSizeX               0.001 seconds. ✓ (FAST)
-02:21:24.590 PixelSizeY                                   At 02:20:17.584 PixelSizeY               0.000 seconds. ✓ (FAST)
-02:21:24.590 StartX Read                                  At 02:20:17.587 StartX Read              0.001 seconds. ✓ (FAST)
-02:21:24.590 StartX write                                 At 02:20:17.589 StartX write             0.001 seconds. ✓ (STANDARD)
-02:21:24.590 StartY Read                                  At 02:20:17.590 StartY Read              0.001 seconds. ✓ (FAST)
-02:21:24.590 StartY write                                 At 02:20:17.591 StartY write             0.001 seconds. ✓ (STANDARD)
-02:21:24.590 SensorType                                   At 02:20:17.592 SensorType               0.001 seconds. ✓ (FAST)
-02:21:24.590 ExposureMax Read                             At 02:20:17.594 ExposureMax Read         0.000 seconds. ✓ (FAST)
-02:21:24.590 ExposureMin Read                             At 02:20:17.594 ExposureMin Read         0.000 seconds. ✓ (FAST)
-02:21:24.590 ExposureResolution Read                      At 02:20:17.595 ExposureResolution Read  0.000 seconds. ✓ (FAST)
-02:21:24.590 ReadoutModes                                 At 02:20:17.605 ReadoutModes             0.001 seconds. ✓ (FAST)
-02:21:24.590 ReadoutMode Read                             At 02:20:17.606 ReadoutMode Read         0.001 seconds. ✓ (FAST)
-02:21:24.590 SensorName Read                              At 02:20:17.607 SensorName Read          0.001 seconds. ✓ (FAST)
-02:21:24.590 AbortExposure                                At 02:20:17.619 AbortExposure            0.002 seconds. ✓ (STANDARD)
-02:21:24.591 StopExposure                                 At 02:20:17.623 StopExposure             0.002 seconds. ✓ (STANDARD)
-02:21:24.591 StartExposure                                At 02:20:17.658 StartExposure            0.002 seconds. ✓ (STANDARD)
-02:21:24.591 ImageArray                                   At 02:20:21.692 ImageArray               0.018 seconds. ✓ (EXTENDED)
-02:21:24.591 StartExposure                                At 02:20:21.736 StartExposure            0.022 seconds. ✓ (STANDARD)
-02:21:24.591 ImageArray                                   At 02:20:25.266 ImageArray               0.012 seconds. ✓ (EXTENDED)
-02:21:24.591 StartExposure                                At 02:20:25.325 StartExposure            0.025 seconds. ✓ (STANDARD)
-02:21:24.591 ImageArray                                   At 02:20:29.346 ImageArray               0.006 seconds. ✓ (EXTENDED)
-02:21:24.591 StartExposure                                At 02:20:29.389 StartExposure            0.023 seconds. ✓ (STANDARD)
-02:21:24.591 ImageArray                                   At 02:20:33.418 ImageArray               0.006 seconds. ✓ (EXTENDED)
-02:21:24.591 StartExposure                                At 02:20:33.467 StartExposure            0.023 seconds. ✓ (STANDARD)
-02:21:24.591 ImageArray                                   At 02:20:37.488 ImageArray               0.008 seconds. ✓ (EXTENDED)
-02:21:24.591 StartExposure                                At 02:20:37.530 StartExposure            0.022 seconds. ✓ (STANDARD)
-02:21:24.591 ImageArray                                   At 02:20:41.550 ImageArray               0.006 seconds. ✓ (EXTENDED)
-02:21:24.591 StartExposure                                At 02:20:41.598 StartExposure            0.023 seconds. ✓ (STANDARD)
-02:21:24.591 ImageArray                                   At 02:20:45.620 ImageArray               0.006 seconds. ✓ (EXTENDED)
-02:21:24.591 StartExposure                                At 02:20:45.680 StartExposure            0.030 seconds. ✓ (STANDARD)
-02:21:24.591 ImageArray                                   At 02:20:49.701 ImageArray               0.005 seconds. ✓ (EXTENDED)
-02:21:24.591 StartExposure                                At 02:20:49.744 StartExposure            0.024 seconds. ✓ (STANDARD)
-02:21:24.591 ImageArray                                   At 02:20:53.266 ImageArray               0.008 seconds. ✓ (EXTENDED)
-02:21:24.591 StartExposure                                At 02:20:53.314 StartExposure            0.023 seconds. ✓ (STANDARD)
-02:21:24.591 ImageArray                                   At 02:20:57.334 ImageArray               0.005 seconds. ✓ (EXTENDED)
-02:21:24.591 StartExposure                                At 02:20:57.398 StartExposure            0.029 seconds. ✓ (STANDARD)
-02:21:24.591 ImageArray                                   At 02:21:01.415 ImageArray               0.004 seconds. ✓ (EXTENDED)
-02:21:24.591 StartExposure                                At 02:21:01.463 StartExposure            0.024 seconds. ✓ (STANDARD)
-02:21:24.591 ImageArray                                   At 02:21:05.481 ImageArray               0.004 seconds. ✓ (EXTENDED)
-02:21:24.591 StartExposure                                At 02:21:05.537 StartExposure            0.026 seconds. ✓ (STANDARD)
-02:21:24.591 ImageArray                                   At 02:21:09.560 ImageArray               0.008 seconds. ✓ (EXTENDED)
-02:21:24.591 StartExposure                                At 02:21:09.616 StartExposure            0.026 seconds. ✓ (STANDARD)
-02:21:24.591 ImageArray                                   At 02:21:13.632 ImageArray               0.004 seconds. ✓ (EXTENDED)
-02:21:24.591 StartExposure                                At 02:21:13.684 StartExposure            0.023 seconds. ✓ (STANDARD)
-02:21:24.591 ImageArray                                   At 02:21:17.706 ImageArray               0.004 seconds. ✓ (EXTENDED)
-02:21:24.591 StartExposure                                At 02:21:17.763 StartExposure            0.027 seconds. ✓ (STANDARD)
-02:21:24.591 ImageArray                                   At 02:21:21.282 ImageArray               0.004 seconds. ✓ (EXTENDED)
-02:21:24.591 Disconnect                                   At 02:21:24.088 Disconnect               0.001 seconds. ✓ (STANDARD)
-02:21:24.591                                              
-02:21:24.591 Congratulations, all members returned within their target response times!!          
+14:31:23.959 ASCOM Universal Device Conformance Checker Version 4.6.0.56430, Build time: Tue 27 October 2026 03:09:42          
+14:31:23.962                                              
+14:31:23.962 Operating system is Debian GNU/Linux 13 (trixie), Processor is ARM 64bit, Application is 64bit.          
+14:31:23.962                                              
+14:31:23.962 Alpaca device:  (localhost:6800 Camera/2)          
+14:31:23.962                                              
+14:31:23.963 CreateDevice                        INFO     Creating Alpaca device: IP address: localhost, IP Port: 6800, Alpaca device number: 2
+14:31:23.976 CreateDevice                        INFO     Alpaca device created OK
+14:31:24.977 CreateDevice                        INFO     Successfully created driver
+14:31:25.035 CreateDevice                        OK       Found a valid interface version: 4
+14:31:25.035 CreateDevice                        OK       Driver instance created successfully
+14:31:25.035                                              
+14:31:25.035 Connect to device                            
+14:31:25.725 Connected                           OK       Connected to device successfully using Connected = True
+14:31:26.278 Connected                           OK       Disconnected from device successfully using Connected = False
+14:31:26.782 Connect                             OK       Connected to device successfully using Connect()
+14:31:26.782                                              
+14:31:26.783 Common Driver Methods                        
+14:31:26.783 InterfaceVersion                    OK       4
+14:31:26.784 Connected                           OK       True
+14:31:26.787 Description                         OK       Simulated Monochrome camera 
+14:31:26.788 DriverInfo                          OK       AlpacaCore Remote Alpaca Camera Driver
+14:31:26.789 DriverVersion                       OK       7.0.0~beta2
+14:31:26.789 Name                                OK       Remote Alpaca Alpaca Camera Simulator
+14:31:26.789                                              
+14:31:26.793 SupportedActions                    OK       Driver returned an empty action list
+14:31:26.793 Action                              INFO     Conform cannot test the Action method
+14:31:26.793                                              
+14:31:26.797 DeviceState                         OK       Received 5 operational state properties.
+14:31:26.798 DeviceState                         OK         CameraState = Idle
+14:31:26.798 DeviceState                         OK         CCDTemperature = 10
+14:31:26.798 DeviceState                         OK         CoolerPower = 0
+14:31:26.798 DeviceState                         OK         ImageReady = False
+14:31:26.798 DeviceState                         OK         TimeStamp = 15/12/2026 01:31:26
+14:31:26.801 DeviceState                         INFO     Operational property HeatSinkTemperature was not included in the DeviceState response.
+14:31:26.802 DeviceState                         INFO     Operational property IsPulseGuiding was not included in the DeviceState response.
+14:31:26.802 DeviceState                         INFO     Operational property PercentCompleted was not included in the DeviceState response.
+14:31:26.802                                              
+14:31:26.802 Can Properties                               
+14:31:26.802 CanAbortExposure                    OK       True
+14:31:26.803 CanAsymmetricBin                    OK       True
+14:31:26.804 CanGetCoolerPower                   OK       False
+14:31:26.804 CanPulseGuide                       OK       False
+14:31:26.805 CanSetCCDTemperature                OK       False
+14:31:26.805 CanStopExposure                     OK       True
+14:31:26.806 CanFastReadout                      OK       False
+14:31:26.806                                              
+14:31:26.806 Pre-run Checks                               
+14:31:26.806                                              
+14:31:26.806 Last Tests                                   
+14:31:26.816 LastExposureDuration                OK       LastExposureDuration returned an error before an exposure was made: 127.0.0.1:32323: Can't read LastExposureDuration when no image is ready
+14:31:26.822 LastExposureStartTime               OK       LastExposureStartTime returned an error before an exposure was made: 127.0.0.1:32323: Can't read LastExposureStartTime when no image is ready
+14:31:26.823                                              
+14:31:26.823 Properties                                   
+14:31:26.825 MaxBinX                             OK       4
+14:31:26.825 MaxBinY                             OK       4
+14:31:26.826 BinX Read                           OK       1
+14:31:26.827 BinY Read                           OK       1
+14:31:26.827 BinX Write                          OK       Received error on setting BinX to 0: Bin value must be positive
+14:31:26.828 BinX Write                          OK       Received error on setting BinX to 5: Bin value not supported
+14:31:26.829 BinY Write                          OK       Received error on setting BinY to 0: Bin value must be positive
+14:31:26.830 BinY Write                          OK       Received error on setting BinY to 5: Bin value not supported
+14:31:26.842 BinXY Write                         OK       Successfully set asymmetric XY binning: 1 x 1
+14:31:26.849 BinXY Write                         OK       Successfully set asymmetric XY binning: 1 x 2
+14:31:26.857 BinXY Write                         OK       Successfully set asymmetric XY binning: 1 x 3
+14:31:26.864 BinXY Write                         OK       Successfully set asymmetric XY binning: 1 x 4
+14:31:26.872 BinXY Write                         OK       Successfully set asymmetric XY binning: 2 x 1
+14:31:26.881 BinXY Write                         OK       Successfully set asymmetric XY binning: 2 x 2
+14:31:26.888 BinXY Write                         OK       Successfully set asymmetric XY binning: 2 x 3
+14:31:26.896 BinXY Write                         OK       Successfully set asymmetric XY binning: 2 x 4
+14:31:26.903 BinXY Write                         OK       Successfully set asymmetric XY binning: 3 x 1
+14:31:26.910 BinXY Write                         OK       Successfully set asymmetric XY binning: 3 x 2
+14:31:26.918 BinXY Write                         OK       Successfully set asymmetric XY binning: 3 x 3
+14:31:26.928 BinXY Write                         OK       Successfully set asymmetric XY binning: 3 x 4
+14:31:26.936 BinXY Write                         OK       Successfully set asymmetric XY binning: 4 x 1
+14:31:26.943 BinXY Write                         OK       Successfully set asymmetric XY binning: 4 x 2
+14:31:26.951 BinXY Write                         OK       Successfully set asymmetric XY binning: 4 x 3
+14:31:26.959 BinXY Write                         OK       Successfully set asymmetric XY binning: 4 x 4
+14:31:26.968 CameraState                         OK       Idle
+14:31:26.969 CameraXSize                         OK       800
+14:31:26.970 CameraYSize                         OK       600
+14:31:26.971 CCDTemperature                      OK       10
+14:31:26.973 CoolerOn Read                       OK       False
+14:31:26.977 CoolerOn Write                      OK       Successfully changed CoolerOn state
+14:31:26.979 CoolerPower                         OK       0
+14:31:26.980 ElectronsPerADU                     OK       0.8
+14:31:26.980 FullWellCapacity                    OK       30000
+14:31:26.981 HasShutter                          OK       True
+14:31:26.982 HeatSinkTemperature                 OK       Optional member returned a NotImplementedException error.
+14:31:26.989 ImageReady                          OK       False
+14:31:27.002 ImageArray                          OK       Received error when ImageReady is false: 127.0.0.1:32323: There is no image available
+14:31:27.008 ImageArrayVariant                   OK       Optional member returned a NotImplementedException error.
+14:31:27.013 IsPulseGuiding                      OK       Optional member returned a NotImplementedException error.
+14:31:27.015 MaxADU                              OK       65535
+14:31:27.016 NumX Read                           OK       800
+14:31:27.020 NumX write                          OK       Successfully wrote 400
+14:31:27.021 NumY Read                           OK       600
+14:31:27.024 NumY write                          OK       Successfully wrote 300
+14:31:27.025 PixelSizeX                          OK       5.6
+14:31:27.025 PixelSizeY                          OK       5.6
+14:31:27.026 SetCCDTemperature Read              OK       Optional member returned a NotImplementedException error.
+14:31:27.030 SetCCDTemperature Write             OK       Optional member returned a NotImplementedException error.
+14:31:27.031 StartX Read                         OK       0
+14:31:27.034 StartX write                        OK       Successfully wrote 400
+14:31:27.034 StartY Read                         OK       0
+14:31:27.037 StartY write                        OK       Successfully wrote 300
+14:31:27.038 SensorType Read                     OK       Monochrome
+14:31:27.039 BayerOffsetX Read                   OK       Sensor type is Monochrome and a NotImplementedException error was generated as expected
+14:31:27.040 BayerOffsetY Read                   OK       Sensor type is Monochrome and a NotImplementedException error was generated as expected
+14:31:27.041 ExposureMax Read                    OK       3600
+14:31:27.041 ExposureMin Read                    OK       0.001
+14:31:27.041 ExposureMin                         OK       ExposureMin is less than or equal to ExposureMax
+14:31:27.042 ExposureResolution Read             OK       0.001
+14:31:27.042 ExposureResolution                  OK       ExposureResolution is less than or equal to ExposureMax
+14:31:27.042 FastReadout Read                    OK       Optional member returned a NotImplementedException error.
+14:31:27.046 FastReadout Write                   OK       Optional member returned a NotImplementedException error.
+14:31:27.047 GainMin Read                        OK       Optional member returned a NotImplementedException error.
+14:31:27.048 GainMax Read                        OK       Optional member returned a NotImplementedException error.
+14:31:27.049 Gains Read                          OK       Optional member returned a NotImplementedException error.
+14:31:27.050 Gain Read                           OK       Optional member returned a NotImplementedException error.
+14:31:27.050 Gain Implementation                 OK       All four gain properties are not implemented - the driver is in "Gain Not Implemented" mode.
+14:31:27.053 Gain Write                          OK       PropertyNotImplemented error is expected and a NotImplementedException error was generated as expected
+14:31:27.054 PercentCompleted Read               OK       Operation is invalid when camera is not imaging or downloading
+14:31:27.056 ReadoutModes Read                   OK       Default
+14:31:27.057 ReadoutMode Read                    OK       0
+14:31:27.057 ReadoutMode Index                   OK       ReadReadoutMode is within the bounds of the ReadoutModes ArrayList
+14:31:27.057 ReadoutMode Index                   INFO     Current value: Default
+14:31:27.058 SensorName Read                     OK       The driver returned an empty string
+14:31:27.059 OffsetMin Read                      OK       Optional member returned a NotImplementedException error.
+14:31:27.060 OffsetMax Read                      OK       Optional member returned a NotImplementedException error.
+14:31:27.061 Offsets Read                        OK       Optional member returned a NotImplementedException error.
+14:31:27.062 Gain Read                           OK       Optional member returned a NotImplementedException error.
+14:31:27.062 Offset Implementation               OK       All four offset properties are not implemented - the driver is in "Offset Not Implemented" mode.
+14:31:27.065 Offset Write                        OK       PropertyNotImplemented error is expected and a NotImplementedException error was generated as expected
+14:31:27.066 SubExposureDuration                 OK       Optional member returned a NotImplementedException error.
+14:31:27.070 SubExposureDuration write           OK       Optional member returned a NotImplementedException error.
+14:31:27.070                                              
+14:31:27.070 Methods                                      
+14:31:27.075 AbortExposure                       OK       No error returned when camera is already idle
+14:31:27.079 PulseGuide                          OK       CanPulseGuide is false and an error was returned when calling the method: 127.0.0.1:32323: Method PulseGuide is not implemented in this driver.
+14:31:27.085 StopExposure                        OK       No error returned when camera is already idle
+14:31:27.096                                              
+14:31:27.096 Taking full frame image 1 x 1 bin (800 x 600) - 0.5 MPix          
+14:31:27.114 StartExposure                       OK       Completed successfully.
+14:31:31.125 ImageReady                          OK       ImageReady is True after a successful exposure of 2 seconds.
+14:31:31.126 LastExposureDuration                OK       Last exposure duration is: 2.001 seconds
+14:31:31.130 LastExposureStartTime               OK       LastExposureStartTime 2026-12-15T01:31:27 agrees with UTC time on this device to within ±2 seconds (Difference: 0.119 seconds)
+14:31:31.130 CameraState                         OK       The camera returned the camera state as Camera.Idle after exposure completed.
+14:31:31.181 ImageArray                          OK       Successfully read 32 bit integer array (1 plane) 800 x 600 pixels in 48ms.
+14:31:31.188 ImageArrayVariant                   OK       Optional member returned a NotImplementedException error.
+14:31:31.189                                              
+14:31:31.189 Taking full frame image 2 x 1 bin (400 x 600) - 0.2 MPix          
+14:31:31.248 StartExposure                       OK       Completed successfully.
+14:31:34.761 ImageReady                          OK       ImageReady is True after a successful exposure of 2 seconds.
+14:31:34.763 LastExposureDuration                OK       Last exposure duration is: 1.997 seconds
+14:31:34.765 LastExposureStartTime               OK       LastExposureStartTime 2026-12-15T01:31:31 agrees with UTC time on this device to within ±2 seconds (Difference: 0.253 seconds)
+14:31:34.766 CameraState                         OK       The camera returned the camera state as Camera.Idle after exposure completed.
+14:31:34.780 ImageArray                          OK       Successfully read 32 bit integer array (1 plane) 400 x 600 pixels in 11ms.
+14:31:34.788 ImageArrayVariant                   OK       Optional member returned a NotImplementedException error.
+14:31:34.788                                              
+14:31:34.788 Taking full frame image 3 x 1 bin (266 x 600) - 0.2 MPix          
+14:31:34.833 StartExposure                       OK       Completed successfully.
+14:31:38.846 ImageReady                          OK       ImageReady is True after a successful exposure of 2 seconds.
+14:31:38.848 LastExposureDuration                OK       Last exposure duration is: 1.997 seconds
+14:31:38.849 LastExposureStartTime               OK       LastExposureStartTime 2026-12-15T01:31:34 agrees with UTC time on this device to within ±2 seconds (Difference: 0.838 seconds)
+14:31:38.850 CameraState                         OK       The camera returned the camera state as Camera.Idle after exposure completed.
+14:31:38.861 ImageArray                          OK       Successfully read 32 bit integer array (1 plane) 266 x 600 pixels in 8ms.
+14:31:38.866 ImageArrayVariant                   OK       Optional member returned a NotImplementedException error.
+14:31:38.866                                              
+14:31:38.866 Taking full frame image 4 x 1 bin (200 x 600) - 0.1 MPix          
+14:31:38.906 StartExposure                       OK       Completed successfully.
+14:31:42.916 ImageReady                          OK       ImageReady is True after a successful exposure of 2 seconds.
+14:31:42.918 LastExposureDuration                OK       Last exposure duration is: 1.996 seconds
+14:31:42.920 LastExposureStartTime               OK       LastExposureStartTime 2026-12-15T01:31:38 agrees with UTC time on this device to within ±2 seconds (Difference: 0.909 seconds)
+14:31:42.921 CameraState                         OK       The camera returned the camera state as Camera.Idle after exposure completed.
+14:31:42.932 ImageArray                          OK       Successfully read 32 bit integer array (1 plane) 200 x 600 pixels in 7ms.
+14:31:42.939 ImageArrayVariant                   OK       Optional member returned a NotImplementedException error.
+14:31:42.940                                              
+14:31:42.940 Taking full frame image 1 x 2 bin (800 x 300) - 0.2 MPix          
+14:31:42.983 StartExposure                       OK       Completed successfully.
+14:31:46.993 ImageReady                          OK       ImageReady is True after a successful exposure of 2 seconds.
+14:31:46.994 LastExposureDuration                OK       Last exposure duration is: 1.999 seconds
+14:31:46.995 LastExposureStartTime               OK       LastExposureStartTime 2026-12-15T01:31:42 agrees with UTC time on this device to within ±2 seconds (Difference: 0.988 seconds)
+14:31:46.996 CameraState                         OK       The camera returned the camera state as Camera.Idle after exposure completed.
+14:31:47.006 ImageArray                          OK       Successfully read 32 bit integer array (1 plane) 800 x 300 pixels in 7ms.
+14:31:47.011 ImageArrayVariant                   OK       Optional member returned a NotImplementedException error.
+14:31:47.011                                              
+14:31:47.011 Taking full frame image 2 x 2 bin (400 x 300) - 0.1 MPix          
+14:31:47.052 StartExposure                       OK       Completed successfully.
+14:31:51.061 ImageReady                          OK       ImageReady is True after a successful exposure of 2 seconds.
+14:31:51.064 LastExposureDuration                OK       Last exposure duration is: 1.998 seconds
+14:31:51.065 LastExposureStartTime               OK       LastExposureStartTime 2026-12-15T01:31:47 agrees with UTC time on this device to within ±2 seconds (Difference: 0.055 seconds)
+14:31:51.066 CameraState                         OK       The camera returned the camera state as Camera.Idle after exposure completed.
+14:31:51.078 ImageArray                          OK       Successfully read 32 bit integer array (1 plane) 400 x 300 pixels in 8ms.
+14:31:51.085 ImageArrayVariant                   OK       Optional member returned a NotImplementedException error.
+14:31:51.085                                              
+14:31:51.085 Taking full frame image 3 x 2 bin (266 x 300) - 0.1 MPix          
+14:31:51.133 StartExposure                       OK       Completed successfully.
+14:31:55.143 ImageReady                          OK       ImageReady is True after a successful exposure of 2 seconds.
+14:31:55.144 LastExposureDuration                OK       Last exposure duration is: 1.998 seconds
+14:31:55.145 LastExposureStartTime               OK       LastExposureStartTime 2026-12-15T01:31:51 agrees with UTC time on this device to within ±2 seconds (Difference: 0.137 seconds)
+14:31:55.146 CameraState                         OK       The camera returned the camera state as Camera.Idle after exposure completed.
+14:31:55.153 ImageArray                          OK       Successfully read 32 bit integer array (1 plane) 266 x 300 pixels in 5ms.
+14:31:55.160 ImageArrayVariant                   OK       Optional member returned a NotImplementedException error.
+14:31:55.160                                              
+14:31:55.160 Taking full frame image 4 x 2 bin (200 x 300) - 0.1 MPix          
+14:31:55.217 StartExposure                       OK       Completed successfully.
+14:31:58.729 ImageReady                          OK       ImageReady is True after a successful exposure of 2 seconds.
+14:31:58.731 LastExposureDuration                OK       Last exposure duration is: 2.000 seconds
+14:31:58.732 LastExposureStartTime               OK       LastExposureStartTime 2026-12-15T01:31:55 agrees with UTC time on this device to within ±2 seconds (Difference: 0.222 seconds)
+14:31:58.733 CameraState                         OK       The camera returned the camera state as Camera.Idle after exposure completed.
+14:31:58.742 ImageArray                          OK       Successfully read 32 bit integer array (1 plane) 200 x 300 pixels in 5ms.
+14:31:58.751 ImageArrayVariant                   OK       Optional member returned a NotImplementedException error.
+14:31:58.752                                              
+14:31:58.752 Taking full frame image 1 x 3 bin (800 x 200) - 0.2 MPix          
+14:31:58.795 StartExposure                       OK       Completed successfully.
+14:32:02.804 ImageReady                          OK       ImageReady is True after a successful exposure of 2 seconds.
+14:32:02.805 LastExposureDuration                OK       Last exposure duration is: 2.000 seconds
+14:32:02.806 LastExposureStartTime               OK       LastExposureStartTime 2026-12-15T01:31:58 agrees with UTC time on this device to within ±2 seconds (Difference: 0.799 seconds)
+14:32:02.807 CameraState                         OK       The camera returned the camera state as Camera.Idle after exposure completed.
+14:32:02.815 ImageArray                          OK       Successfully read 32 bit integer array (1 plane) 800 x 200 pixels in 6ms.
+14:32:02.821 ImageArrayVariant                   OK       Optional member returned a NotImplementedException error.
+14:32:02.821                                              
+14:32:02.821 Taking full frame image 2 x 3 bin (400 x 200) - 0.1 MPix          
+14:32:02.863 StartExposure                       OK       Completed successfully.
+14:32:06.874 ImageReady                          OK       ImageReady is True after a successful exposure of 2 seconds.
+14:32:06.876 LastExposureDuration                OK       Last exposure duration is: 2.000 seconds
+14:32:06.877 LastExposureStartTime               OK       LastExposureStartTime 2026-12-15T01:32:02 agrees with UTC time on this device to within ±2 seconds (Difference: 0.867 seconds)
+14:32:06.878 CameraState                         OK       The camera returned the camera state as Camera.Idle after exposure completed.
+14:32:06.888 ImageArray                          OK       Successfully read 32 bit integer array (1 plane) 400 x 200 pixels in 6ms.
+14:32:06.900 ImageArrayVariant                   OK       Optional member returned a NotImplementedException error.
+14:32:06.900                                              
+14:32:06.900 Taking full frame image 3 x 3 bin (266 x 200) - 0.1 MPix          
+14:32:06.974 StartExposure                       OK       Completed successfully.
+14:32:10.982 ImageReady                          OK       ImageReady is True after a successful exposure of 2 seconds.
+14:32:10.983 LastExposureDuration                OK       Last exposure duration is: 2.000 seconds
+14:32:10.984 LastExposureStartTime               OK       LastExposureStartTime 2026-12-15T01:32:06 agrees with UTC time on this device to within ±2 seconds (Difference: 0.978 seconds)
+14:32:10.985 CameraState                         OK       The camera returned the camera state as Camera.Idle after exposure completed.
+14:32:10.994 ImageArray                          OK       Successfully read 32 bit integer array (1 plane) 266 x 200 pixels in 6ms.
+14:32:11.002 ImageArrayVariant                   OK       Optional member returned a NotImplementedException error.
+14:32:11.002                                              
+14:32:11.002 Taking full frame image 4 x 3 bin (200 x 200) - 0.0 MPix          
+14:32:11.045 StartExposure                       OK       Completed successfully.
+14:32:15.056 ImageReady                          OK       ImageReady is True after a successful exposure of 2 seconds.
+14:32:15.058 LastExposureDuration                OK       Last exposure duration is: 2.000 seconds
+14:32:15.060 LastExposureStartTime               OK       LastExposureStartTime 2026-12-15T01:32:11 agrees with UTC time on this device to within ±2 seconds (Difference: 0.049 seconds)
+14:32:15.060 CameraState                         OK       The camera returned the camera state as Camera.Idle after exposure completed.
+14:32:15.069 ImageArray                          OK       Successfully read 32 bit integer array (1 plane) 200 x 200 pixels in 5ms.
+14:32:15.078 ImageArrayVariant                   OK       Optional member returned a NotImplementedException error.
+14:32:15.078                                              
+14:32:15.078 Taking full frame image 1 x 4 bin (800 x 150) - 0.1 MPix          
+14:32:15.123 StartExposure                       OK       Completed successfully.
+14:32:19.134 ImageReady                          OK       ImageReady is True after a successful exposure of 2 seconds.
+14:32:19.136 LastExposureDuration                OK       Last exposure duration is: 1.999 seconds
+14:32:19.137 LastExposureStartTime               OK       LastExposureStartTime 2026-12-15T01:32:15 agrees with UTC time on this device to within ±2 seconds (Difference: 0.128 seconds)
+14:32:19.138 CameraState                         OK       The camera returned the camera state as Camera.Idle after exposure completed.
+14:32:19.148 ImageArray                          OK       Successfully read 32 bit integer array (1 plane) 800 x 150 pixels in 6ms.
+14:32:19.159 ImageArrayVariant                   OK       Optional member returned a NotImplementedException error.
+14:32:19.159                                              
+14:32:19.159 Taking full frame image 2 x 4 bin (400 x 150) - 0.1 MPix          
+14:32:19.218 StartExposure                       OK       Completed successfully.
+14:32:22.727 ImageReady                          OK       ImageReady is True after a successful exposure of 2 seconds.
+14:32:22.729 LastExposureDuration                OK       Last exposure duration is: 2.001 seconds
+14:32:22.731 LastExposureStartTime               OK       LastExposureStartTime 2026-12-15T01:32:19 agrees with UTC time on this device to within ±2 seconds (Difference: 0.222 seconds)
+14:32:22.731 CameraState                         OK       The camera returned the camera state as Camera.Idle after exposure completed.
+14:32:22.739 ImageArray                          OK       Successfully read 32 bit integer array (1 plane) 400 x 150 pixels in 4ms.
+14:32:22.746 ImageArrayVariant                   OK       Optional member returned a NotImplementedException error.
+14:32:22.747                                              
+14:32:22.747 Taking full frame image 3 x 4 bin (266 x 150) - 0.0 MPix          
+14:32:22.793 StartExposure                       OK       Completed successfully.
+14:32:26.806 ImageReady                          OK       ImageReady is True after a successful exposure of 2 seconds.
+14:32:26.807 LastExposureDuration                OK       Last exposure duration is: 2.002 seconds
+14:32:26.809 LastExposureStartTime               OK       LastExposureStartTime 2026-12-15T01:32:22 agrees with UTC time on this device to within ±2 seconds (Difference: 0.798 seconds)
+14:32:26.812 CameraState                         OK       The camera returned the camera state as Camera.Idle after exposure completed.
+14:32:26.822 ImageArray                          OK       Successfully read 32 bit integer array (1 plane) 266 x 150 pixels in 6ms.
+14:32:26.830 ImageArrayVariant                   OK       Optional member returned a NotImplementedException error.
+14:32:26.830                                              
+14:32:26.830 Taking full frame image 4 x 4 bin (200 x 150) - 0.0 MPix          
+14:32:26.885 StartExposure                       OK       Completed successfully.
+14:32:30.897 ImageReady                          OK       ImageReady is True after a successful exposure of 2 seconds.
+14:32:30.899 LastExposureDuration                OK       Last exposure duration is: 1.996 seconds
+14:32:30.900 LastExposureStartTime               OK       LastExposureStartTime 2026-12-15T01:32:26 agrees with UTC time on this device to within ±2 seconds (Difference: 0.891 seconds)
+14:32:30.902 CameraState                         OK       The camera returned the camera state as Camera.Idle after exposure completed.
+14:32:30.908 ImageArray                          OK       Successfully read 32 bit integer array (1 plane) 200 x 150 pixels in 3ms.
+14:32:30.919 ImageArrayVariant                   OK       Optional member returned a NotImplementedException error.
+14:32:30.919                                              
+14:32:30.919 StartExposure error cases                    
+14:32:30.940 Reject Negative Duration            OK       Received error: Exposure duration must be finite and non-negative
+14:32:30.960 Reject Bad XSize (bin 1 x 1)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '801' is an invalid value. The valid range is: 1 to 800.
+14:32:30.980 Reject Bad YSize (bin 1 x 1)        OK       Received error: 127.0.0.1:32323: StartExposure NumY set - '601' is an invalid value. The valid range is: 1 to 600.
+14:32:30.997 Reject Bad XStart (bin 1 x 1)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '801' is an invalid value. The valid range is: 0 to 800.
+14:32:31.014 Reject Bad YStart (bin 1 x 1)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '0' is an invalid value. The valid range is: 0 to 800.
+14:32:31.030 Reject Bad XSize (bin 1 x 2)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '801' is an invalid value. The valid range is: 1 to 800.
+14:32:31.880 Reject Bad YSize (bin 1 x 2)        OK       Received error: 127.0.0.1:32323: StartExposure NumY set - '301' is an invalid value. The valid range is: 1 to 300.
+14:32:31.894 Reject Bad XStart (bin 1 x 2)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '801' is an invalid value. The valid range is: 0 to 800.
+14:32:31.911 Reject Bad YStart (bin 1 x 2)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '0' is an invalid value. The valid range is: 0 to 800.
+14:32:32.923 Reject Bad XSize (bin 1 x 3)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '801' is an invalid value. The valid range is: 1 to 800.
+14:32:32.937 Reject Bad YSize (bin 1 x 3)        OK       Received error: 127.0.0.1:32323: StartExposure NumY set - '201' is an invalid value. The valid range is: 1 to 200.
+14:32:32.955 Reject Bad XStart (bin 1 x 3)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '801' is an invalid value. The valid range is: 0 to 800.
+14:32:33.500 Reject Bad YStart (bin 1 x 3)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '0' is an invalid value. The valid range is: 0 to 800.
+14:32:33.514 Reject Bad XSize (bin 1 x 4)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '801' is an invalid value. The valid range is: 1 to 800.
+14:32:33.535 Reject Bad YSize (bin 1 x 4)        OK       Received error: 127.0.0.1:32323: StartExposure NumY set - '151' is an invalid value. The valid range is: 1 to 150.
+14:32:33.565 Reject Bad XStart (bin 1 x 4)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '801' is an invalid value. The valid range is: 0 to 800.
+14:32:33.585 Reject Bad YStart (bin 1 x 4)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '0' is an invalid value. The valid range is: 0 to 800.
+14:32:33.600 Reject Bad XSize (bin 2 x 1)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '401' is an invalid value. The valid range is: 1 to 400.
+14:32:33.614 Reject Bad YSize (bin 2 x 1)        OK       Received error: 127.0.0.1:32323: StartExposure NumY set - '601' is an invalid value. The valid range is: 1 to 600.
+14:32:33.629 Reject Bad XStart (bin 2 x 1)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '401' is an invalid value. The valid range is: 0 to 400.
+14:32:33.644 Reject Bad YStart (bin 2 x 1)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '0' is an invalid value. The valid range is: 0 to 400.
+14:32:33.658 Reject Bad XSize (bin 2 x 2)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '401' is an invalid value. The valid range is: 1 to 400.
+14:32:33.672 Reject Bad YSize (bin 2 x 2)        OK       Received error: 127.0.0.1:32323: StartExposure NumY set - '301' is an invalid value. The valid range is: 1 to 300.
+14:32:33.686 Reject Bad XStart (bin 2 x 2)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '401' is an invalid value. The valid range is: 0 to 400.
+14:32:33.702 Reject Bad YStart (bin 2 x 2)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '0' is an invalid value. The valid range is: 0 to 400.
+14:32:33.717 Reject Bad XSize (bin 2 x 3)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '401' is an invalid value. The valid range is: 1 to 400.
+14:32:33.731 Reject Bad YSize (bin 2 x 3)        OK       Received error: 127.0.0.1:32323: StartExposure NumY set - '201' is an invalid value. The valid range is: 1 to 200.
+14:32:33.747 Reject Bad XStart (bin 2 x 3)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '401' is an invalid value. The valid range is: 0 to 400.
+14:32:33.764 Reject Bad YStart (bin 2 x 3)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '0' is an invalid value. The valid range is: 0 to 400.
+14:32:33.862 Reject Bad XSize (bin 2 x 4)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '401' is an invalid value. The valid range is: 1 to 400.
+14:32:33.881 Reject Bad YSize (bin 2 x 4)        OK       Received error: 127.0.0.1:32323: StartExposure NumY set - '151' is an invalid value. The valid range is: 1 to 150.
+14:32:33.897 Reject Bad XStart (bin 2 x 4)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '401' is an invalid value. The valid range is: 0 to 400.
+14:32:33.925 Reject Bad YStart (bin 2 x 4)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '0' is an invalid value. The valid range is: 0 to 400.
+14:32:34.055 Reject Bad XSize (bin 3 x 1)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '268' is an invalid value. The valid range is: 1 to 266.
+14:32:34.069 Reject Bad YSize (bin 3 x 1)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '267' is an invalid value. The valid range is: 1 to 266.
+14:32:34.085 Reject Bad XStart (bin 3 x 1)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '268' is an invalid value. The valid range is: 0 to 266.
+14:32:34.102 Reject Bad YStart (bin 3 x 1)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '0' is an invalid value. The valid range is: 0 to 266.
+14:32:34.116 Reject Bad XSize (bin 3 x 2)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '268' is an invalid value. The valid range is: 1 to 266.
+14:32:34.131 Reject Bad YSize (bin 3 x 2)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '267' is an invalid value. The valid range is: 1 to 266.
+14:32:34.146 Reject Bad XStart (bin 3 x 2)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '268' is an invalid value. The valid range is: 0 to 266.
+14:32:34.160 Reject Bad YStart (bin 3 x 2)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '0' is an invalid value. The valid range is: 0 to 266.
+14:32:34.175 Reject Bad XSize (bin 3 x 3)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '268' is an invalid value. The valid range is: 1 to 266.
+14:32:34.189 Reject Bad YSize (bin 3 x 3)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '267' is an invalid value. The valid range is: 1 to 266.
+14:32:34.893 Reject Bad XStart (bin 3 x 3)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '268' is an invalid value. The valid range is: 0 to 266.
+14:32:34.921 Reject Bad YStart (bin 3 x 3)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '0' is an invalid value. The valid range is: 0 to 266.
+14:32:34.937 Reject Bad XSize (bin 3 x 4)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '268' is an invalid value. The valid range is: 1 to 266.
+14:32:34.964 Reject Bad YSize (bin 3 x 4)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '267' is an invalid value. The valid range is: 1 to 266.
+14:32:35.079 Reject Bad XStart (bin 3 x 4)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '268' is an invalid value. The valid range is: 0 to 266.
+14:32:35.849 Reject Bad YStart (bin 3 x 4)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '0' is an invalid value. The valid range is: 0 to 266.
+14:32:35.863 Reject Bad XSize (bin 4 x 1)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '201' is an invalid value. The valid range is: 1 to 200.
+14:32:35.877 Reject Bad YSize (bin 4 x 1)        OK       Received error: 127.0.0.1:32323: StartExposure NumY set - '601' is an invalid value. The valid range is: 1 to 600.
+14:32:35.891 Reject Bad XStart (bin 4 x 1)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '201' is an invalid value. The valid range is: 0 to 200.
+14:32:35.906 Reject Bad YStart (bin 4 x 1)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '0' is an invalid value. The valid range is: 0 to 200.
+14:32:35.920 Reject Bad XSize (bin 4 x 2)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '201' is an invalid value. The valid range is: 1 to 200.
+14:32:35.935 Reject Bad YSize (bin 4 x 2)        OK       Received error: 127.0.0.1:32323: StartExposure NumY set - '301' is an invalid value. The valid range is: 1 to 300.
+14:32:35.948 Reject Bad XStart (bin 4 x 2)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '201' is an invalid value. The valid range is: 0 to 200.
+14:32:35.963 Reject Bad YStart (bin 4 x 2)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '0' is an invalid value. The valid range is: 0 to 200.
+14:32:35.976 Reject Bad XSize (bin 4 x 3)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '201' is an invalid value. The valid range is: 1 to 200.
+14:32:35.990 Reject Bad YSize (bin 4 x 3)        OK       Received error: 127.0.0.1:32323: StartExposure NumY set - '201' is an invalid value. The valid range is: 1 to 200.
+14:32:36.004 Reject Bad XStart (bin 4 x 3)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '201' is an invalid value. The valid range is: 0 to 200.
+14:32:36.018 Reject Bad YStart (bin 4 x 3)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '0' is an invalid value. The valid range is: 0 to 200.
+14:32:36.031 Reject Bad XSize (bin 4 x 4)        OK       Received error: 127.0.0.1:32323: StartExposure NumX set - '201' is an invalid value. The valid range is: 1 to 200.
+14:32:36.047 Reject Bad YSize (bin 4 x 4)        OK       Received error: 127.0.0.1:32323: StartExposure NumY set - '151' is an invalid value. The valid range is: 1 to 150.
+14:32:36.066 Reject Bad XStart (bin 4 x 4)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '201' is an invalid value. The valid range is: 0 to 200.
+14:32:36.084 Reject Bad YStart (bin 4 x 4)       OK       Received error: 127.0.0.1:32323: StartExposure StartX set - '0' is an invalid value. The valid range is: 0 to 200.
+14:32:36.084                                              
+14:32:36.085 Post-run Checks                              
+14:32:36.106                                              
+14:32:36.106 Disconnect from device                       
+14:32:36.611 Disconnect                          OK       Disconnected from device successfully using Disconnect()
+14:32:36.611                                              
+14:32:36.611 Conformance test has finished                
+14:32:36.611                                              
+14:32:36.611 Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!          
+14:32:36.611                                     
+14:32:36.611 Timing Summary                               See Help for further information.
+14:32:36.611 Timing Summary                               FAST target response time: 0.1 seconds, (configuration and state reporting members).
+14:32:36.611 Timing Summary                               STANDARD target response time: 1.0 second, (property write and asynchronous initiators).
+14:32:36.611 Timing Summary                               EXTENDED target response time: 600.0 seconds, (synchronous methods, ImageArray and ImageArrayVariant).
+14:32:36.611 Timing Summary                               Conform is configured to report both good and bad timing outcomes.
+14:32:36.611                                              
+14:32:36.611 Connect                                      At 14:31:26.279 Connect                  0.001 seconds. ✓ (STANDARD)
+14:32:36.611 InterfaceVersion                             At 14:31:26.783 InterfaceVersion         0.000 seconds. ✓ (FAST)
+14:32:36.611 Connected                                    At 14:31:26.784 Connected                0.001 seconds. ✓ (FAST)
+14:32:36.611 Description                                  At 14:31:26.787 Description              0.003 seconds. ✓ (FAST)
+14:32:36.611 DriverInfo                                   At 14:31:26.788 DriverInfo               0.001 seconds. ✓ (FAST)
+14:32:36.611 DriverVersion                                At 14:31:26.789 DriverVersion            0.001 seconds. ✓ (FAST)
+14:32:36.611 Name                                         At 14:31:26.789 Name                     0.001 seconds. ✓ (FAST)
+14:32:36.611 SupportedActions                             At 14:31:26.793 SupportedActions         0.003 seconds. ✓ (FAST)
+14:32:36.611 DeviceState                                  At 14:31:26.797 DeviceState              0.005 seconds. ✓ (FAST)
+14:32:36.611 CanAbortExposure                             At 14:31:26.802 CanAbortExposure         0.001 seconds. ✓ (FAST)
+14:32:36.611 CanAsymmetricBin                             At 14:31:26.803 CanAsymmetricBin         0.001 seconds. ✓ (FAST)
+14:32:36.612 CanGetCoolerPower                            At 14:31:26.804 CanGetCoolerPower        0.000 seconds. ✓ (FAST)
+14:32:36.612 CanPulseGuide                                At 14:31:26.804 CanPulseGuide            0.000 seconds. ✓ (FAST)
+14:32:36.612 CanSetCCDTemperature                         At 14:31:26.805 CanSetCCDTemperature     0.000 seconds. ✓ (FAST)
+14:32:36.612 CanStopExposure                              At 14:31:26.805 CanStopExposure          0.000 seconds. ✓ (FAST)
+14:32:36.612 CanFastReadout                               At 14:31:26.806 CanFastReadout           0.000 seconds. ✓ (FAST)
+14:32:36.612 MaxBinX                                      At 14:31:26.825 MaxBinX                  0.002 seconds. ✓ (FAST)
+14:32:36.612 MaxBinY                                      At 14:31:26.825 MaxBinY                  0.001 seconds. ✓ (FAST)
+14:32:36.612 BinX Read                                    At 14:31:26.826 BinX Read                0.000 seconds. ✓ (FAST)
+14:32:36.612 BinY Read                                    At 14:31:26.826 BinY Read                0.000 seconds. ✓ (FAST)
+14:32:36.612 BinX Write                                   At 14:31:26.837 BinX Write               0.007 seconds. ✓ (STANDARD)
+14:32:36.612 BinY Write                                   At 14:31:26.842 BinY Write               0.005 seconds. ✓ (STANDARD)
+14:32:36.612 BinX Write                                   At 14:31:26.846 BinX Write               0.004 seconds. ✓ (STANDARD)
+14:32:36.612 BinY Write                                   At 14:31:26.849 BinY Write               0.004 seconds. ✓ (STANDARD)
+14:32:36.612 BinX Write                                   At 14:31:26.853 BinX Write               0.004 seconds. ✓ (STANDARD)
+14:32:36.612 BinY Write                                   At 14:31:26.857 BinY Write               0.003 seconds. ✓ (STANDARD)
+14:32:36.612 BinX Write                                   At 14:31:26.860 BinX Write               0.004 seconds. ✓ (STANDARD)
+14:32:36.612 BinY Write                                   At 14:31:26.864 BinY Write               0.004 seconds. ✓ (STANDARD)
+14:32:36.612 BinX Write                                   At 14:31:26.868 BinX Write               0.004 seconds. ✓ (STANDARD)
+14:32:36.612 BinY Write                                   At 14:31:26.871 BinY Write               0.004 seconds. ✓ (STANDARD)
+14:32:36.612 BinX Write                                   At 14:31:26.876 BinX Write               0.005 seconds. ✓ (STANDARD)
+14:32:36.612 BinY Write                                   At 14:31:26.881 BinY Write               0.005 seconds. ✓ (STANDARD)
+14:32:36.612 BinX Write                                   At 14:31:26.885 BinX Write               0.004 seconds. ✓ (STANDARD)
+14:32:36.612 BinY Write                                   At 14:31:26.888 BinY Write               0.003 seconds. ✓ (STANDARD)
+14:32:36.612 BinX Write                                   At 14:31:26.892 BinX Write               0.004 seconds. ✓ (STANDARD)
+14:32:36.612 BinY Write                                   At 14:31:26.896 BinY Write               0.004 seconds. ✓ (STANDARD)
+14:32:36.612 BinX Write                                   At 14:31:26.899 BinX Write               0.003 seconds. ✓ (STANDARD)
+14:32:36.612 BinY Write                                   At 14:31:26.903 BinY Write               0.003 seconds. ✓ (STANDARD)
+14:32:36.612 BinX Write                                   At 14:31:26.907 BinX Write               0.004 seconds. ✓ (STANDARD)
+14:32:36.612 BinY Write                                   At 14:31:26.910 BinY Write               0.003 seconds. ✓ (STANDARD)
+14:32:36.612 BinX Write                                   At 14:31:26.914 BinX Write               0.004 seconds. ✓ (STANDARD)
+14:32:36.612 BinY Write                                   At 14:31:26.918 BinY Write               0.004 seconds. ✓ (STANDARD)
+14:32:36.612 BinX Write                                   At 14:31:26.924 BinX Write               0.006 seconds. ✓ (STANDARD)
+14:32:36.612 BinY Write                                   At 14:31:26.928 BinY Write               0.004 seconds. ✓ (STANDARD)
+14:32:36.612 BinX Write                                   At 14:31:26.932 BinX Write               0.004 seconds. ✓ (STANDARD)
+14:32:36.612 BinY Write                                   At 14:31:26.936 BinY Write               0.004 seconds. ✓ (STANDARD)
+14:32:36.612 BinX Write                                   At 14:31:26.940 BinX Write               0.004 seconds. ✓ (STANDARD)
+14:32:36.612 BinY Write                                   At 14:31:26.943 BinY Write               0.004 seconds. ✓ (STANDARD)
+14:32:36.612 BinX Write                                   At 14:31:26.947 BinX Write               0.004 seconds. ✓ (STANDARD)
+14:32:36.612 BinY Write                                   At 14:31:26.951 BinY Write               0.004 seconds. ✓ (STANDARD)
+14:32:36.612 BinX Write                                   At 14:31:26.955 BinX Write               0.004 seconds. ✓ (STANDARD)
+14:32:36.612 BinY Write                                   At 14:31:26.958 BinY Write               0.004 seconds. ✓ (STANDARD)
+14:32:36.612 CameraState                                  At 14:31:26.968 CameraState              0.002 seconds. ✓ (FAST)
+14:32:36.612 CameraXSize                                  At 14:31:26.969 CameraXSize              0.001 seconds. ✓ (FAST)
+14:32:36.612 CameraYSize                                  At 14:31:26.969 CameraYSize              0.000 seconds. ✓ (FAST)
+14:32:36.612 CCDTemperature                               At 14:31:26.971 CCDTemperature           0.002 seconds. ✓ (FAST)
+14:32:36.612 CoolerOn Read                                At 14:31:26.973 CoolerOn Read            0.002 seconds. ✓ (FAST)
+14:32:36.612 CoolerOn                                     At 14:31:26.977 CoolerOn                 0.003 seconds. ✓ (STANDARD)
+14:32:36.612 CoolerPower                                  At 14:31:26.979 CoolerPower              0.001 seconds. ✓ (FAST)
+14:32:36.612 ElectronsPerADU                              At 14:31:26.980 ElectronsPerADU          0.000 seconds. ✓ (FAST)
+14:32:36.612 FullWellCapacity                             At 14:31:26.980 FullWellCapacity         0.000 seconds. ✓ (FAST)
+14:32:36.612 HasShutter                                   At 14:31:26.981 HasShutter               0.000 seconds. ✓ (FAST)
+14:32:36.612 ImageReady                                   At 14:31:26.989 ImageReady               0.001 seconds. ✓ (FAST)
+14:32:36.612 MaxADU                                       At 14:31:27.015 MaxADU                   0.002 seconds. ✓ (FAST)
+14:32:36.612 NumX Read                                    At 14:31:27.016 NumX Read                0.001 seconds. ✓ (FAST)
+14:32:36.612 NumX write                                   At 14:31:27.020 NumX write               0.004 seconds. ✓ (STANDARD)
+14:32:36.612 NumY Read                                    At 14:31:27.020 NumY Read                0.001 seconds. ✓ (FAST)
+14:32:36.612 NumY write                                   At 14:31:27.023 NumY write               0.003 seconds. ✓ (STANDARD)
+14:32:36.612 PixelSizeX                                   At 14:31:27.025 PixelSizeX               0.001 seconds. ✓ (FAST)
+14:32:36.612 PixelSizeY                                   At 14:31:27.025 PixelSizeY               0.001 seconds. ✓ (FAST)
+14:32:36.612 StartX Read                                  At 14:31:27.030 StartX Read              0.001 seconds. ✓ (FAST)
+14:32:36.612 StartX write                                 At 14:31:27.034 StartX write             0.003 seconds. ✓ (STANDARD)
+14:32:36.612 StartY Read                                  At 14:31:27.034 StartY Read              0.001 seconds. ✓ (FAST)
+14:32:36.612 StartY write                                 At 14:31:27.037 StartY write             0.003 seconds. ✓ (STANDARD)
+14:32:36.612 SensorType                                   At 14:31:27.038 SensorType               0.001 seconds. ✓ (FAST)
+14:32:36.612 ExposureMax Read                             At 14:31:27.041 ExposureMax Read         0.001 seconds. ✓ (FAST)
+14:32:36.612 ExposureMin Read                             At 14:31:27.041 ExposureMin Read         0.000 seconds. ✓ (FAST)
+14:32:36.612 ExposureResolution Read                      At 14:31:27.042 ExposureResolution Read  0.000 seconds. ✓ (FAST)
+14:32:36.612 ReadoutModes                                 At 14:31:27.056 ReadoutModes             0.001 seconds. ✓ (FAST)
+14:32:36.613 ReadoutMode Read                             At 14:31:27.057 ReadoutMode Read         0.001 seconds. ✓ (FAST)
+14:32:36.613 SensorName Read                              At 14:31:27.058 SensorName Read          0.001 seconds. ✓ (FAST)
+14:32:36.613 AbortExposure                                At 14:31:27.075 AbortExposure            0.003 seconds. ✓ (STANDARD)
+14:32:36.613 StopExposure                                 At 14:31:27.083 StopExposure             0.004 seconds. ✓ (STANDARD)
+14:32:36.613 StartExposure                                At 14:31:27.114 StartExposure            0.004 seconds. ✓ (STANDARD)
+14:32:36.613 ImageArray                                   At 14:31:31.181 ImageArray               0.048 seconds. ✓ (EXTENDED)
+14:32:36.613 StartExposure                                At 14:31:31.248 StartExposure            0.043 seconds. ✓ (STANDARD)
+14:32:36.613 ImageArray                                   At 14:31:34.780 ImageArray               0.012 seconds. ✓ (EXTENDED)
+14:32:36.613 StartExposure                                At 14:31:34.833 StartExposure            0.026 seconds. ✓ (STANDARD)
+14:32:36.613 ImageArray                                   At 14:31:38.860 ImageArray               0.008 seconds. ✓ (EXTENDED)
+14:32:36.613 StartExposure                                At 14:31:38.906 StartExposure            0.025 seconds. ✓ (STANDARD)
+14:32:36.613 ImageArray                                   At 14:31:42.932 ImageArray               0.008 seconds. ✓ (EXTENDED)
+14:32:36.613 StartExposure                                At 14:31:42.983 StartExposure            0.025 seconds. ✓ (STANDARD)
+14:32:36.613 ImageArray                                   At 14:31:47.006 ImageArray               0.008 seconds. ✓ (EXTENDED)
+14:32:36.613 StartExposure                                At 14:31:47.052 StartExposure            0.025 seconds. ✓ (STANDARD)
+14:32:36.613 ImageArray                                   At 14:31:51.077 ImageArray               0.009 seconds. ✓ (EXTENDED)
+14:32:36.613 StartExposure                                At 14:31:51.133 StartExposure            0.026 seconds. ✓ (STANDARD)
+14:32:36.613 ImageArray                                   At 14:31:55.153 ImageArray               0.005 seconds. ✓ (EXTENDED)
+14:32:36.613 StartExposure                                At 14:31:55.217 StartExposure            0.040 seconds. ✓ (STANDARD)
+14:32:36.613 ImageArray                                   At 14:31:58.742 ImageArray               0.006 seconds. ✓ (EXTENDED)
+14:32:36.613 StartExposure                                At 14:31:58.795 StartExposure            0.025 seconds. ✓ (STANDARD)
+14:32:36.613 ImageArray                                   At 14:32:02.815 ImageArray               0.006 seconds. ✓ (EXTENDED)
+14:32:36.613 StartExposure                                At 14:32:02.863 StartExposure            0.026 seconds. ✓ (STANDARD)
+14:32:36.613 ImageArray                                   At 14:32:06.888 ImageArray               0.006 seconds. ✓ (EXTENDED)
+14:32:36.613 StartExposure                                At 14:32:06.974 StartExposure            0.050 seconds. ✓ (STANDARD)
+14:32:36.613 ImageArray                                   At 14:32:10.993 ImageArray               0.007 seconds. ✓ (EXTENDED)
+14:32:36.613 StartExposure                                At 14:32:11.045 StartExposure            0.025 seconds. ✓ (STANDARD)
+14:32:36.613 ImageArray                                   At 14:32:15.069 ImageArray               0.006 seconds. ✓ (EXTENDED)
+14:32:36.613 StartExposure                                At 14:32:15.123 StartExposure            0.026 seconds. ✓ (STANDARD)
+14:32:36.613 ImageArray                                   At 14:32:19.148 ImageArray               0.007 seconds. ✓ (EXTENDED)
+14:32:36.613 StartExposure                                At 14:32:19.218 StartExposure            0.037 seconds. ✓ (STANDARD)
+14:32:36.613 ImageArray                                   At 14:32:22.739 ImageArray               0.005 seconds. ✓ (EXTENDED)
+14:32:36.613 StartExposure                                At 14:32:22.793 StartExposure            0.026 seconds. ✓ (STANDARD)
+14:32:36.613 ImageArray                                   At 14:32:26.822 ImageArray               0.006 seconds. ✓ (EXTENDED)
+14:32:36.613 StartExposure                                At 14:32:26.885 StartExposure            0.034 seconds. ✓ (STANDARD)
+14:32:36.613 ImageArray                                   At 14:32:30.908 ImageArray               0.004 seconds. ✓ (EXTENDED)
+14:32:36.613 Disconnect                                   At 14:32:36.110 Disconnect               0.001 seconds. ✓ (STANDARD)
+14:32:36.613                                              
+14:32:36.613 Congratulations, all members returned within their target response times!!          

@@ -17,6 +17,7 @@
 #include <alpacacore/util/link_epoch.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/stale_fault_loss.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/util/ttl_status_cache.h>
 #include <alpacacore/util/version_format.h>
@@ -37,6 +38,10 @@
 namespace alpacacore::vendor::zwo {
 
 namespace {
+
+// A commanded move that has not reported its slot by then has failed (issue #3469), or Position would read -1 forever.
+// The longest move in the committed ConformU report is 4.5 s.
+constexpr auto kMoveArrivalTimeout = std::chrono::seconds(30);
 
 // CWE-117: the serial and SDK error texts are device text; control characters never reach the log or a client.
 std::string printable(std::string text) {
@@ -156,9 +161,8 @@ public:
         return link_.consume_lost_at();
     }
 
-    void set_after_connection_check_hook_for_testing(std::function<void()> hook) {
-        after_connection_check_hook_ = std::move(hook);
-    }
+    // The test seams, for seams_for_testing().
+    ZwoFilterWheelSeams& seams() { return seams_; }
 
     void set_connected(bool connected) override {
         // transition_mutex_ spans the whole call and no getter takes it: the connect handshake
@@ -183,6 +187,7 @@ public:
         // can no longer drop this one (issue #1668).
         if (connected) {
             (void)link_.begin_connect();  // the relink consumes the loss stamp (rule 3)
+            std::optional<Status> seed;
             {
                 Guard io(io_mutex_);
                 release_open_locked();  // an open left from a lost link
@@ -195,6 +200,7 @@ public:
                     sdk_.with_link(open_id_, open_link_,
                                    [&]() EFW_TSA(requires_capability(transition_mutex_, io_mutex_)) {
                                        publish_connect_state(open_id_, opened.serial);
+                                       seed = read_connect_position_locked();
                                    });
                 } catch (...) {
                     release_open_locked();
@@ -203,6 +209,9 @@ public:
             }
             // After the I/O lock is released: the cache lock is taken before it, never inside it.
             status_cache_.reset();
+            if (seed) {
+                (void)status_cache_.get([&seed] { return *seed; });
+            }
             link_.publish_open();
             return;
         }
@@ -266,6 +275,14 @@ public:
             // A moving frame is never held: the next poll sees the move end at once.
             status_cache_.invalidate();
         }
+        {
+            // After the device read, never before it: the reads must go on, or a wheel unplugged after a failed move
+            // would never become a lost link (the driver has no poll of its own).
+            Guard lock(mutex_);
+            if (!move_fault_.empty()) {
+                throw AlpacaException(move_fault_, AlpacaError::DriverException);
+            }
+        }
         return status.position;
     }
 
@@ -278,7 +295,7 @@ public:
             throw AlpacaException("Filter position out of range", AlpacaError::InvalidValue);
         }
         ensure_connected();
-        if (after_connection_check_hook_) after_connection_check_hook_();  // test seam: a Disconnect lands here
+        seams_.after_connection_check();  // test seam: a Disconnect lands here
         {
             Guard lock(mutex_);
             if (!wheel_info_valid_ || wheel_info_.slot_count <= 0) {
@@ -300,6 +317,11 @@ public:
             Guard io(io_mutex_);
             // A disconnect that won the I/O lock has closed the wheel: call_locked() refuses before the SDK.
             call_locked([&]() EFW_TSA(requires_capability(io_mutex_)) { sdk_.set_position(open_id_, position); });
+            // Once the SDK took the move, still under the I/O lock, so every later read is judged against it. A move
+            // the SDK refuses changes nothing: the wheel is still on its way to the previous target.
+            Guard lock(mutex_);
+            move_ = Move{position, clock_.now() + kMoveArrivalTimeout};
+            move_fault_.clear();
         } catch (...) {
             // A refused or half-done move leaves the cached frame untrusted.
             status_cache_.invalidate();
@@ -349,6 +371,12 @@ private:
         int position{};
     };
 
+    // A move the SDK took and the wheel has not reported the end of.
+    struct Move {
+        int target{};
+        util::TaskClock::clock::time_point deadline;
+    };
+
     static constexpr std::chrono::milliseconds kStatusTtl{100};
     static constexpr int kMovingPosition = -1;  // the SDK's value while the wheel moves
 
@@ -386,6 +414,50 @@ private:
         wheel_info_valid_ = true;
         slots_.publish_slot_count(info.slot_count, "ZWO");
         serial_number_ = serial;
+        // A move of an earlier session, or its failure, ends here (a lost link has no Disconnect of its own).
+        move_.reset();
+        move_fault_.clear();
+    }
+
+    // The frame that seeds the Position cache, so the first Position after a Connect needs no device read. Best effort:
+    // a failed read never fails the connect and counts toward no fault; the first Position then reads the wheel. A
+    // moving wheel gives no frame, as a moving frame is never held. Caller holds io_mutex_, under the open's link.
+    std::optional<Status> read_connect_position_locked() const EFW_TSA(requires_capability(io_mutex_)) {
+        try {
+            const int position = sdk_.get_position(open_id_);
+            if (position == kMovingPosition) {
+                return std::nullopt;
+            }
+            last_position_ = position;
+            return Status{false, position};
+        } catch (const std::exception& e) {
+            ALPACA_LOG_DEBUG("ZWO", "EFW position unavailable at Connect: " + printable(e.what()));
+            return std::nullopt;
+        }
+    }
+
+    // Issue #3920: from a move's start until the wheel reports its target, the wheel can answer the slot it left or one
+    // it passes; Position reads -1 until then. A move that has not reported its target by its deadline has failed (the
+    // failed-async rule): the text is kept for Position to raise until the next accepted move or a reconnect. Returns
+    // the position to report. Caller holds io_mutex_, so @p position was read after the latest move was sent.
+    int judge_move_locked(int position) const EFW_TSA(requires_capability(io_mutex_)) {
+        Guard lock(mutex_);
+        if (!move_) {
+            return position;
+        }
+        if (position == move_->target) {
+            move_.reset();
+            return position;
+        }
+        if (clock_.now() < move_->deadline) {
+            return kMovingPosition;
+        }
+        move_fault_ = "Filter wheel move to position " + std::to_string(move_->target) + " did not arrive within " +
+                      std::to_string(kMoveArrivalTimeout.count()) + " s: the wheel still reports " +
+                      (position == kMovingPosition ? "that it is moving" : "position " + std::to_string(position));
+        ALPACA_LOG_WARN("ZWO", move_fault_);
+        move_.reset();
+        return position;
     }
 
     // One Position frame from the cache, refilled under the I/O lock when it has aged out. Caller holds no driver
@@ -411,6 +483,7 @@ private:
                 throw AlpacaException(e.what(), AlpacaError::DriverException);
             }
             last_position_ = fresh.position;
+            fresh.position = judge_move_locked(fresh.position);
             return fresh;
         });
     }
@@ -423,26 +496,14 @@ private:
     // or Disconnect since then makes mark_lost() refuse and the new session is never dropped on the old one's fault.
     void lose_link_if_fault_stale_locked(util::LostLinkLatch::Word captured) const
         EFW_TSA(requires_capability(io_mutex_)) {
-        const std::string fault = status_cache_.fault();
-        // Decision 0009 rules 3 and 5: the reason and the task-clock stamp are latched with the loss, in one step.
-        if (!status_cache_.fault_stale() ||
-            !link_.mark_lost(captured,
-                             unit_label_locked() + " did not answer for " +
-                                 std::to_string(util::kLinkStalenessBound.count()) + " s (" + printable(fault) +
-                                 "); Connect again when it answers",
-                             clock_.now())) {
-            return;
-        }
-        ALPACA_LOG_WARN("ZWO", unit_label_locked() + " lost: Position fault stood for " +
-                                   std::to_string(util::kLinkStalenessBound.count()) + " s; last position " +
-                                   std::to_string(last_position_));
-        // The wheel may still be attached (a generic error, not a removal), so close the open now: best effort,
-        // the loss stands whatever the close does.
-        try {
-            release_open_locked();
-        } catch (const std::exception& e) {
-            ALPACA_LOG_WARN("ZWO", "EFW close at a lost link failed: " + printable(e.what()));
-        }
+        // Decision 0009 rules 3 and 5: the shared step latches the reason and the task-clock stamp with the loss. The
+        // unit may still be attached (a generic error, not a removal), so its open is closed: best effort.
+        (void)util::lose_link_if_fault_stale(
+            status_cache_, link_, captured, unit_label_locked(), "ZWO", clock_.now(),
+            [this]() EFW_TSA(requires_capability(io_mutex_)) {
+                ALPACA_LOG_INFO("ZWO", unit_label_locked() + " last position " + std::to_string(last_position_));
+                release_open_locked();
+            });
     }
 
     void ensure_connected() const {
@@ -582,6 +643,10 @@ private:
     std::optional<int> wheel_id_ EFW_TSA(guarded_by(mutex_));
     std::optional<int> wheel_index_;
     std::string serial_number_ EFW_TSA(guarded_by(mutex_));
+    // The move in progress and the text of a failed one: set by an accepted move, judged by the Position refill (hence
+    // mutable), cleared by Connect.
+    mutable std::optional<Move> move_ EFW_TSA(guarded_by(mutex_));
+    mutable std::string move_fault_ EFW_TSA(guarded_by(mutex_));
     ZWOEFWInfo wheel_info_ EFW_TSA(guarded_by(mutex_));
     bool wheel_info_valid_ EFW_TSA(guarded_by(mutex_));
     // Under mutex_: names, offsets and the slot count they are checked against (issue #1991).
@@ -590,7 +655,7 @@ private:
     // begin_disconnect() and publish_open() in set_connected(), mark_lost() on loss evidence (issue #3308).
     mutable util::LostLinkLatch link_;
     util::TaskClock& clock_;
-    std::function<void()> after_connection_check_hook_;  // test seam: set_after_connection_check_hook_for_testing()
+    ZwoFilterWheelSeams seams_;  // test seams; empty in production
     // Under io_mutex_: the open this driver holds (open_link_ 0 = none), the serial every Connect binds once one is
     // known (kept across Disconnect, in memory only: decision 0018), and the last position read, for the loss log.
     // Mutable: a staleness loss found by the const Position getter closes the open.
@@ -633,8 +698,8 @@ std::unique_ptr<FilterWheelDriver> create_zwo_efw_filterwheel_by_index(int devic
     return create_zwo_efw_filterwheel_by_index(device_number, wheel_index, ZWOEFWSDKWrapper::instance());
 }
 
-void set_after_connection_check_hook_for_testing(FilterWheelDriver& driver, std::function<void()> hook) {
-    dynamic_cast<ZWOEFWFilterWheelDriver&>(driver).set_after_connection_check_hook_for_testing(std::move(hook));
+ZwoFilterWheelSeams& seams_for_testing(FilterWheelDriver& driver) {
+    return dynamic_cast<ZWOEFWFilterWheelDriver&>(driver).seams();
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FilterWheelDriver& driver) {

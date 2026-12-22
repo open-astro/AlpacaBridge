@@ -18,9 +18,14 @@
 #include <alpacacore/vendor/qhy/qhy_cfw3_protocol_wrapper.h>
 #include <alpacacore/vendor/qhy/qhy_filterwheel_driver.h>
 #include <alpacacore/version.h>
+
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+#include <alpacacore/vendor/remotealpaca/remotealpaca_filterwheel_driver.h>
+#endif
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -35,6 +40,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <typeinfo>
 #include <utility>
 #include <vector>
 
@@ -569,18 +575,18 @@ TEST_CASE("QHY CFW3 Filter Wheel Driver - A disconnect between Position's check 
     driver->set_connected(true);
     REQUIRE(driver->get_position() >= 0);
 
-    alpacacore::vendor::qhy::set_position_read_gap_hook_for_testing(*driver, [&driver] {
-        alpacacore::vendor::qhy::set_position_read_gap_hook_for_testing(*driver, {});
+    alpacacore::vendor::qhy::seams_for_testing(*driver).position_read_gap.set([&driver] {
+        alpacacore::vendor::qhy::seams_for_testing(*driver).position_read_gap.set({});
         driver->set_connected(false);
     });
     require_alpaca_error([&]() { driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
     CHECK_FALSE(driver->get_connected());
 
     bool entered_read_path = false;
-    alpacacore::vendor::qhy::set_position_read_gap_hook_for_testing(*driver, [&] { entered_read_path = true; });
+    alpacacore::vendor::qhy::seams_for_testing(*driver).position_read_gap.set([&] { entered_read_path = true; });
     require_alpaca_error([&]() { driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
     CHECK_FALSE(entered_read_path);
-    alpacacore::vendor::qhy::set_position_read_gap_hook_for_testing(*driver, {});
+    alpacacore::vendor::qhy::seams_for_testing(*driver).position_read_gap.set({});
 }
 
 TEST_CASE("QHY CFW3 Filter Wheel Driver - reconnecting a held port logs only real disconnects",
@@ -611,14 +617,10 @@ TEST_CASE("QHY CFW3 Filter Wheel Driver - A severed link reads disconnected and 
     REQUIRE(driver->get_connected());
 
     fake.sever();
-    // Nothing is noticed until the next transaction (request/response, no
-    // reader thread); a goto is that transaction.
-    driver->set_position(2);
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-    while (driver->get_connected() && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
-    CHECK_FALSE(driver->get_connected());
+    // The pty's node goes with it, so the Connected getter finds the loss with
+    // no transaction (issue #3481). The kernel removes the node once the fake's
+    // poller lets go of the master, up to one poll interval later: wait for it.
+    REQUIRE(alpacacore::test::wait_until([&] { return !driver->get_connected(); }, std::chrono::seconds(2)));
     require_alpaca_error([&]() { driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
     // Static data keeps answering.
     CHECK(driver->get_names().size() == 7);
@@ -863,8 +865,12 @@ TEST_CASE("QHY CFW3 Filter Wheel Driver - Link loss follows decision 0009 (#2065
     CHECK_FALSE(alpacacore::vendor::qhy::consume_link_lost_at_for_testing(*driver).has_value());
     driver->set_connected(true);
 
+    // Pull it during a move: the goto's read meets the dead port, or the
+    // Connected getter the removed node (issue #3481), whichever runs first.
+    fake.set_travel_ms(1000);
+    driver->set_position(2);
+    REQUIRE(alpacacore::test::wait_until([&] { return fake.count("2") == 1; }));
     fake.sever();
-    driver->set_position(2);  // the transaction that notices the loss
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
     while (driver->get_connected() && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -936,6 +942,448 @@ TEST_CASE("QHY CFW3 protocol - EBADF on a command write is a lost link (#2262)",
     wrapper.disconnect();
     CHECK(wrapper.link_alive());
     CHECK(wrapper.link_fault().empty());
+}
+
+// Falsified by: qhy_cfw3_protocol_wrapper.cpp Impl::link_alive() returning !link_lost_ without
+// link_.note_unplugged() (an idle wheel keeps Connected true until the next Position PUT, issue #3481)
+TEST_CASE("QHY CFW3 Filter Wheel Driver - an idle pull reads Connected false before any command",
+          "[qhy][filterwheel][cfw3][unit][link-lost][issue3481]") {
+    FakeQhyCfw3 fake(7);
+    FakeQhyCfw3 replugged(7);
+    alpacacore::test::ReplugPort port(fake);
+    std::atomic<int> losses{0};
+    alpacacore::test::CaseLogSink messages(alpacacore::logging::LogLevel::Info, [&](auto level, std::string_view m) {
+        if (level == alpacacore::logging::LogLevel::Error && m.find("link lost") != std::string_view::npos) ++losses;
+    });
+    auto driver = alpacacore::vendor::qhy::create_qhy_cfw3_filterwheel(0, port.path.string(), fast_settings());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    const std::string old_pts = fake.slave_path();
+    REQUIRE(alpacacore::util::is_serial_port_in_use(old_pts));
+
+    fake.sever();  // nothing is on the wire: no exchange meets the dead fd
+    // The kernel removes the node once the fake's poller lets go of the master: wait for that, not for I/O.
+    REQUIRE(alpacacore::test::wait_until([&] { return !driver->get_connected(); }, std::chrono::seconds(2)));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_device_state().empty());
+    require_alpaca_error([&] { (void)driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->set_position(1); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(old_pts));  // the getter released it
+    // Only the node check sets this text; a failed exchange would publish "QHYCFW3 link lost on <port>".
+    CHECK(driver->get_link_fault() == alpacacore::util::serial_link_unplugged_text());
+    CHECK(alpacacore::vendor::qhy::consume_link_lost_at_for_testing(*driver).has_value());
+    CHECK(losses.load() == 1);  // logged once, however many getters ran
+
+    // Only a client Connect reopens it, with no Disconnect first.
+    port.replug(replugged);
+    CHECK_FALSE(driver->get_connected());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(replugged.connects() == 1);
+    REQUIRE_NOTHROW(driver->set_connected(false));
+}
+
+// Falsified by: qhy_cfw3_protocol_wrapper.cpp Impl::connect() taking the held-port path without
+// link_.note_unplugged() (the first Connect after a pull while disconnected handshakes on the dead held fd and
+// fails, issue #3481)
+TEST_CASE("QHY CFW3 Filter Wheel Driver - a wheel pulled and replugged while disconnected is reopened by Connect",
+          "[qhy][filterwheel][cfw3][unit][link-lost][issue3481]") {
+    FakeQhyCfw3 fake(7);
+    FakeQhyCfw3 replugged(7);
+    alpacacore::test::ReplugPort port(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_cfw3_filterwheel(0, port.path.string(), fast_settings());
+    const auto before = alpacacore::test::fds_open_on(fake.slave_path());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    const int held = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(fake.slave_path()));
+    REQUIRE(held >= 0);
+    driver->set_connected(false);
+    const std::string old_pts = fake.slave_path();
+    REQUIRE(alpacacore::util::is_serial_port_in_use(old_pts));  // held across the Disconnect
+
+    fake.sever();
+    // The node goes once the fake's poller lets go of the master; the held fd sees it as no links left.
+    REQUIRE(alpacacore::test::wait_until(
+        [&] {
+            struct stat node {};
+            return ::fstat(held, &node) == 0 && node.st_nlink == 0;
+        },
+        std::chrono::seconds(2)));
+    port.replug(replugged);
+    REQUIRE_NOTHROW(driver->set_connected(true));  // the first Connect, not a retry
+    REQUIRE(driver->get_connected());
+    CHECK(replugged.connects() == 1);
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(old_pts));
+    REQUIRE_NOTHROW(driver->set_connected(false));
+}
+
+// A Connected check while disconnected latches the pull on the held port first, so the Connect's own node check finds
+// nothing new: the latch alone must send it to reopen the port.
+// Falsified by: qhy_cfw3_protocol_wrapper.cpp connect() reading link_.lost() as false in its held-port check (the
+// Connect runs its handshake on the dead fd and fails)
+TEST_CASE("QHY CFW3 protocol - a pull a Connected check latched while disconnected is reopened by Connect",
+          "[qhy][filterwheel][cfw3][unit][link-lost][issue3481]") {
+    FakeQhyCfw3 fake(7);
+    FakeQhyCfw3 replugged(7);
+    alpacacore::test::ReplugPort port(fake);
+    alpacacore::vendor::qhy::Cfw3ProtocolWrapper wrapper;
+    auto config = wrapper_config(fake);
+    config.serial_port = port.path.string();
+    const auto before = alpacacore::test::fds_open_on(fake.slave_path());
+    (void)wrapper.connect(config);
+    const int held = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(fake.slave_path()));
+    REQUIRE(held >= 0);
+    wrapper.disconnect();
+
+    fake.sever();
+    REQUIRE(alpacacore::test::wait_until(
+        [&] {
+            struct stat node {};
+            return ::fstat(held, &node) == 0 && node.st_nlink == 0;
+        },
+        std::chrono::seconds(2)));
+    (void)wrapper.link_alive();  // latches the pull; a logically disconnected wheel keeps the port
+    port.replug(replugged);
+    REQUIRE_NOTHROW((void)wrapper.connect(config));
+    CHECK(wrapper.is_connected());
+    CHECK(replugged.connects() == 1);
+    wrapper.disconnect();
+}
+
+namespace {
+
+// A goto that holds the wrapper's I/O lock, parked at its "ignoring non-slot byte" log line (no fd access while
+// parked), so a pull is found by the Connected check while the move owns the port (issue #3481). start_and_pull() parks
+// it; let_go() lets it go on, after the case set cancel or not.
+struct MoveParkedOnLog {
+    FakeQhyCfw3 fake{7};
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::vendor::qhy::Cfw3ProtocolWrapper wrapper{clock};
+    std::string port;
+    alpacacore::test::Latch parked;
+    std::atomic<bool> park_once{true};
+    std::atomic<int> losses{0};    // ERROR "link lost" lines
+    std::atomic<int> releases{0};  // DEBUG "released after the link loss" lines
+    alpacacore::test::CaseLogSink log{
+        alpacacore::logging::LogLevel::Debug, [this](alpacacore::logging::LogLevel level, std::string_view m) {
+            if (level == alpacacore::logging::LogLevel::Error && m.find("link lost") != std::string_view::npos)
+                ++losses;
+            if (m.find("released after the link loss") != std::string_view::npos) ++releases;
+            if (m.find("ignoring non-slot byte") != std::string_view::npos && park_once.exchange(false)) parked.block();
+        }};
+    std::atomic<bool> cancel{false};
+    std::atomic<int> move_code{-2};
+    std::thread mover;
+
+    MoveParkedOnLog() = default;
+    MoveParkedOnLog(const MoveParkedOnLog&) = delete;
+    MoveParkedOnLog& operator=(const MoveParkedOnLog&) = delete;
+    ~MoveParkedOnLog() { let_go(); }
+
+    // Connect, start a goto that never arrives, park it, pull the wheel and wait for the Connected check to see it.
+    void start_and_pull() {
+        auto config = wrapper_config(fake);
+        config.move_timeout_ms = 20000;  // the move ends only when the case lets it go
+        (void)wrapper.connect(config);
+        port = fake.slave_path();
+        fake.set_travel_ms(20000);  // no arrival byte before the pull
+        mover = std::thread([this] {
+            move_code.store(alpacacore::test::worker_code_of([this] { (void)wrapper.goto_slot(2, cancel); }));
+        });
+        REQUIRE(alpacacore::test::wait_until([&] { return fake.count("2") == 1; }));
+        fake.send_raw("x");
+        REQUIRE(parked.wait_entered());
+        fake.sever();
+        // The kernel removes the node once the fake lets go of the master; the move holds the I/O lock meanwhile.
+        REQUIRE(alpacacore::test::wait_until([&] { return !wrapper.link_alive(); }, std::chrono::seconds(2)));
+    }
+
+    void let_go() {
+        parked.release();
+        if (mover.joinable()) mover.join();
+    }
+};
+
+}  // namespace
+
+// Falsified by: qhy_cfw3_protocol_wrapper.cpp Impl::publish_link_loss() dropping the link_lost_.load() test (the
+// move's own fail_link_locked() publishes the loss a second time over the getter's text, issue #3481)
+TEST_CASE("QHY CFW3 protocol - a pull found while a move holds the port is released by that move at the dead fd",
+          "[qhy][filterwheel][cfw3][unit][link-lost][issue3481]") {
+    MoveParkedOnLog rig;
+    rig.start_and_pull();
+    CHECK_FALSE(rig.wrapper.link_alive());  // a later check leaves the port alone too
+    // Found and published while the move held the port: the port is the move's to release.
+    CHECK(rig.losses.load() == 1);
+    CHECK(alpacacore::util::is_serial_port_in_use(rig.port));
+    CHECK(rig.wrapper.link_fault() == alpacacore::util::serial_link_unplugged_text());
+
+    rig.let_go();  // the move reads the dead fd next
+    CHECK(rig.move_code.load() == alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(rig.port));
+    CHECK_FALSE(rig.wrapper.is_connected());
+    CHECK(rig.releases.load() == 1);
+    // The getter's text, stamp and ERROR line stand; the move only released the port.
+    CHECK(rig.losses.load() == 1);
+    CHECK(rig.wrapper.link_fault() == alpacacore::util::serial_link_unplugged_text());
+    CHECK(rig.wrapper.consume_link_lost_at().has_value());
+    CHECK_FALSE(rig.wrapper.link_alive());
+}
+
+// Falsified by: qhy_cfw3_protocol_wrapper.cpp Impl::link_alive() dropping its else-if release_lost_port() call (a
+// move whose wait was cancelled after the pull leaves the dead port held until the next Connect, issue #3481)
+TEST_CASE(
+    "QHY CFW3 protocol - a pull found while a move holds the port is released by the next check after a "
+    "cancelled wait",
+    "[qhy][filterwheel][cfw3][unit][link-lost][issue3481]") {
+    MoveParkedOnLog rig;
+    rig.start_and_pull();
+    CHECK(rig.losses.load() == 1);
+
+    rig.cancel.store(true);
+    rig.let_go();  // the wait ends on the cancel flag without touching the fd
+    CHECK(rig.move_code.load() == alpacacore::AlpacaError::InvalidOperation);
+    CHECK(alpacacore::util::is_serial_port_in_use(rig.port));  // nothing has released it yet
+    CHECK(rig.releases.load() == 0);
+
+    CHECK_FALSE(rig.wrapper.link_alive());  // finds the I/O lock free: releases the port
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(rig.port));
+    CHECK_FALSE(rig.wrapper.is_connected());
+    CHECK(rig.releases.load() == 1);
+    CHECK(rig.losses.load() == 1);  // published once, by the check that found the pull
+    CHECK(rig.wrapper.link_fault() == alpacacore::util::serial_link_unplugged_text());
+    require_alpaca_error([&] { (void)rig.wrapper.get_position(); }, alpacacore::AlpacaError::NotConnected);
+}
+
+// Falsified by: qhy_cfw3_protocol_wrapper.cpp Impl::release_lost_port() returning unless link_lost_ is set (a
+// latched pull whose publish threw is never published: Connected stays true on a dead port, issue #3481)
+TEST_CASE("QHY CFW3 protocol - a pull whose loss stamp throws is published by a later Connected check",
+          "[qhy][filterwheel][cfw3][unit][link-lost][issue3481]") {
+    FakeQhyCfw3 fake(7);
+    alpacacore::test::TaskClockWithReadHook clock;  // on_now runs on this thread only, the one that checks
+    alpacacore::vendor::qhy::Cfw3ProtocolWrapper wrapper(clock);
+    std::atomic<int> losses{0};
+    alpacacore::test::CaseLogSink messages(alpacacore::logging::LogLevel::Error, [&](auto, std::string_view m) {
+        if (m.find("link lost") != std::string_view::npos) ++losses;
+    });
+    const std::string port = fake.slave_path();
+    const auto before = alpacacore::test::fds_open_on(port);
+    (void)wrapper.connect(wrapper_config(fake));
+    const int held = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(port));
+    REQUIRE(held >= 0);
+    int stamp_failures = 0;
+    clock.on_now = [&] {
+        if (stamp_failures < 2) {
+            ++stamp_failures;
+            throw std::runtime_error("loss stamp failed");
+        }
+    };
+
+    fake.sever();
+    REQUIRE(alpacacore::test::wait_until(
+        [&] {
+            struct stat node {};
+            return ::fstat(held, &node) == 0 && node.st_nlink == 0;
+        },
+        std::chrono::seconds(2)));
+    // The check that latches the pull fails to stamp it, and so does the next one that retries the publish: neither
+    // escapes the noexcept check, and neither publishes or releases.
+    (void)wrapper.link_alive();
+    CHECK(stamp_failures == 1);
+    (void)wrapper.link_alive();
+    CHECK(stamp_failures == 2);
+    CHECK(wrapper.link_fault().empty());
+    CHECK(alpacacore::util::is_serial_port_in_use(port));
+
+    CHECK_FALSE(wrapper.link_alive());  // the stamp works now: published once and released
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(port));
+    CHECK_FALSE(wrapper.is_connected());
+    CHECK(wrapper.link_fault() == alpacacore::util::serial_link_unplugged_text());
+    CHECK(wrapper.consume_link_lost_at().has_value());
+    CHECK(losses.load() == 1);
+}
+
+// Falsified by: qhy_cfw3_protocol_wrapper.cpp:526 lose_unplugged_link() taking the busy path with the I/O lock free
+// (the port stays claimed until another check), and :540 leaving connected_ set (is_connected() stays true)
+TEST_CASE("QHY CFW3 protocol - the check that finds an idle pull releases the port itself",
+          "[qhy][filterwheel][cfw3][unit][link-lost][issue3481]") {
+    FakeQhyCfw3 fake(7);
+    alpacacore::vendor::qhy::Cfw3ProtocolWrapper wrapper;
+    (void)wrapper.connect(wrapper_config(fake));
+    const std::string port = fake.slave_path();
+    REQUIRE(alpacacore::util::is_serial_port_in_use(port));
+
+    fake.sever();
+    // wait_until() stops at the first check that reads false: no later check has run.
+    REQUIRE(alpacacore::test::wait_until([&] { return !wrapper.link_alive(); }, std::chrono::seconds(2)));
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(port));
+    CHECK_FALSE(wrapper.is_connected());
+}
+
+// The check latches the pull while a move holds the I/O lock. Before it publishes, the move ends and the client
+// disconnects and connects another wheel: the loss belongs to the old session.
+// Falsified by: qhy_cfw3_protocol_wrapper.cpp:610 clear_link_loss() without session_.fetch_add(1) (the old pull is
+// published on the new wheel: Connected reads false)
+TEST_CASE("QHY CFW3 protocol - a pull found before a reconnect is not published on the new session",
+          "[qhy][filterwheel][cfw3][unit][link-lost][issue3481]") {
+    FakeQhyCfw3 pulled(7);
+    FakeQhyCfw3 next(7);
+    alpacacore::test::TaskClockWithReadHook clock;  // on_now runs on this thread only, the one that checks
+    alpacacore::vendor::qhy::Cfw3ProtocolWrapper wrapper(clock);
+    alpacacore::test::Latch parked;
+    std::atomic<bool> park_once{true};
+    std::atomic<int> losses{0};
+    alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Debug, [&](auto level, std::string_view m) {
+        if (level == alpacacore::logging::LogLevel::Error && m.find("link lost") != std::string_view::npos) ++losses;
+        if (m.find("ignoring non-slot byte") != std::string_view::npos && park_once.exchange(false)) parked.block();
+    });
+    auto config = wrapper_config(pulled);
+    config.move_timeout_ms = 20000;
+    (void)wrapper.connect(config);
+    pulled.set_travel_ms(20000);
+    std::atomic<bool> cancel{false};
+    auto move = std::async(std::launch::async, [&] {
+        return alpacacore::test::error_code_of([&] { (void)wrapper.goto_slot(2, cancel); });
+    });
+    const bool sent = alpacacore::test::wait_until([&] { return pulled.count("2") == 1; });
+    pulled.send_raw("x");
+    const bool held = parked.wait_entered();
+    int move_code = -1;
+    bool reconnected = false;
+    clock.on_now = [&] {
+        if (reconnected) return;
+        reconnected = true;
+        cancel.store(true);
+        parked.release();
+        move_code = move.get();
+        wrapper.disconnect();
+        (void)wrapper.connect(wrapper_config(next));
+    };
+
+    pulled.sever();
+    const bool found = alpacacore::test::wait_until(
+        [&] {
+            (void)wrapper.link_alive();
+            return reconnected;
+        },
+        std::chrono::seconds(5));
+    cancel.store(true);
+    parked.release();  // a case that failed above must not leave the move parked
+    REQUIRE(sent);
+    REQUIRE(held);
+    REQUIRE(found);
+    CHECK(move_code == alpacacore::AlpacaError::InvalidOperation);
+    CHECK(wrapper.link_alive());
+    CHECK(wrapper.is_connected());
+    CHECK(wrapper.link_fault().empty());
+    CHECK(losses.load() == 0);
+}
+
+// A Connect that is still in its handshake has no session to lose: the handshake itself fails on the dead port.
+// Falsified by: qhy_cfw3_protocol_wrapper.cpp:611 clear_link_loss() setting session_live_ whatever @p live says (the
+// check publishes the pull as a lost link of a wheel that never connected)
+TEST_CASE("QHY CFW3 protocol - a pull found during the handshake fails the Connect and is not a lost link",
+          "[qhy][filterwheel][cfw3][unit][link-lost][issue3481]") {
+    FakeQhyCfw3 fake(7);
+    alpacacore::vendor::qhy::Cfw3ProtocolWrapper wrapper;
+    alpacacore::test::Latch handshake;
+    std::atomic<bool> hold_once{true};
+    std::atomic<int> losses{0};
+    std::atomic<int> releases{0};  // DEBUG "released after the link loss": a session's release, never a handshake's
+    alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Trace, [&](auto level, std::string_view m) {
+        if (level == alpacacore::logging::LogLevel::Error && m.find("link lost") != std::string_view::npos) ++losses;
+        if (m.find("released after the link loss") != std::string_view::npos) ++releases;
+        if (m.starts_with("QHYCFW3 reply: ") && hold_once.exchange(false)) handshake.block();
+    });
+    const auto before = alpacacore::test::fds_open_on(fake.slave_path());
+    auto connecting = std::async(std::launch::async, [&] {
+        return alpacacore::test::error_code_of([&] { (void)wrapper.connect(wrapper_config(fake)); });
+    });
+    REQUIRE(handshake.wait_entered());
+    const int held = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(fake.slave_path()));
+    REQUIRE(held >= 0);
+
+    fake.sever();
+    REQUIRE(alpacacore::test::wait_until(
+        [&] {
+            struct stat node {};
+            return ::fstat(held, &node) == 0 && node.st_nlink == 0;
+        },
+        std::chrono::seconds(2)));
+    (void)wrapper.link_alive();  // finds the node gone
+    CHECK(wrapper.link_fault().empty());
+    CHECK(losses.load() == 0);
+    handshake.release();
+    CHECK(connecting.get() == alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(wrapper.consume_link_lost_at().has_value());
+    // Falsified by: qhy_cfw3_protocol_wrapper.cpp:268 connect() setting `in_connect_ = false` (the handshake's dead
+    // fd goes through a session's loss path and logs a release)
+    CHECK(releases.load() == 0);
+}
+
+namespace {
+
+// The wheel a Disconnect and a Connect moved to while a getter sat between its read of the old pull and the lock is
+// up: its port is open, nothing was published and Connected reads true.
+void require_new_wheel_up(alpacacore::vendor::qhy::Cfw3ProtocolWrapper& wrapper, const FakeQhyCfw3& next,
+                          const std::atomic<int>& losses) {
+    CHECK(alpacacore::util::is_serial_port_in_use(next.slave_path()));
+    CHECK(wrapper.is_connected());
+    CHECK(wrapper.link_alive());
+    CHECK(wrapper.link_fault().empty());
+    CHECK(losses.load() == 0);
+}
+
+}  // namespace
+
+// The check that latches a pull is held before it tries the I/O lock; a Disconnect and a Connect to another wheel run
+// meanwhile (#3808).
+// Falsified by: qhy_cfw3_protocol_wrapper.cpp:536 lose_unplugged_link() re-checking `!connected_` without
+// `!link_.lost()` (the old pull is published on the new wheel and its port closed)
+TEST_CASE("QHY CFW3 protocol - a pull latched before a reconnect never closes the new wheel's port",
+          "[qhy][filterwheel][cfw3][unit][link-lost][issue3808]") {
+    FakeQhyCfw3 pulled(7);
+    FakeQhyCfw3 next(7);
+    alpacacore::vendor::qhy::Cfw3ProtocolWrapper wrapper;
+    std::atomic<int> losses{0};
+    alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Error, [&](auto, std::string_view m) {
+        if (m.find("link lost") != std::string_view::npos) ++losses;
+    });
+    (void)wrapper.connect(wrapper_config(pulled));
+
+    pulled.sever();
+    REQUIRE(alpacacore::test::hold_in_link_loss_gap([&] { (void)wrapper.link_alive(); },
+                                                    [&] {
+                                                        wrapper.disconnect();
+                                                        (void)wrapper.connect(wrapper_config(next));
+                                                    }));
+    require_new_wheel_up(wrapper, next, losses);
+}
+
+// A loss already published and released: the next check goes to release it and is held before it tries the I/O
+// lock, while a Disconnect and a Connect to another wheel run (#3808).
+// Falsified by: qhy_cfw3_protocol_wrapper.cpp:557 release_lost_port() re-checking `link_lost_.load()` as true, or
+// `link_.lost()` as true (either way the old loss is published on the new wheel and its port closed)
+TEST_CASE("QHY CFW3 protocol - a lost link released before a reconnect never closes the new wheel's port",
+          "[qhy][filterwheel][cfw3][unit][link-lost][issue3808]") {
+    FakeQhyCfw3 pulled(7);
+    FakeQhyCfw3 next(7);
+    alpacacore::vendor::qhy::Cfw3ProtocolWrapper wrapper;
+    (void)wrapper.connect(wrapper_config(pulled));
+    pulled.sever();
+    REQUIRE(alpacacore::test::wait_until([&] { return !wrapper.link_alive(); }, std::chrono::seconds(2)));
+    REQUIRE_FALSE(wrapper.is_connected());  // published and released by that check
+    std::atomic<int> losses{0};
+    alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Error, [&](auto, std::string_view m) {
+        if (m.find("link lost") != std::string_view::npos) ++losses;
+    });
+
+    REQUIRE(alpacacore::test::hold_in_link_loss_gap([&] { (void)wrapper.link_alive(); },
+                                                    [&] {
+                                                        wrapper.disconnect();
+                                                        (void)wrapper.connect(wrapper_config(next));
+                                                    }));
+    require_new_wheel_up(wrapper, next, losses);
 }
 
 TEST_CASE("FakeQhyCfw3 - set_reply answers a query with the given bytes and send_raw writes unasked",
@@ -1318,7 +1766,7 @@ TEST_CASE("QHY CFW3 Filter Wheel Driver - a refused move thread keeps Position a
           "[qhy][filterwheel][cfw3][unit]") {
     FakeQhyCfw3 fake(7);
     auto driver = make_driver(fake);
-    alpacacore::vendor::qhy::set_move_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+    alpacacore::vendor::qhy::seams_for_testing(*driver).move_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
     driver->set_connected(true);
@@ -1337,7 +1785,7 @@ TEST_CASE("QHY CFW3 Filter Wheel Driver - a disconnected move refuses before wai
     alpacacore::test::Latch starting_move;
     FakeQhyCfw3 fake(7);
     auto driver = make_driver(fake);
-    alpacacore::vendor::qhy::set_move_spawn_for_testing(*driver, [&](std::function<void()>) -> std::thread {
+    alpacacore::vendor::qhy::seams_for_testing(*driver).move_spawn.set([&](std::function<void()>) -> std::thread {
         starting_move.block();
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
@@ -1406,11 +1854,19 @@ TEST_CASE("QHY CFW3 Filter Wheel Driver - the test seams leave a driver of anoth
           "[qhy][filterwheel][cfw3][unit]") {
     auto sdk = alpacacore::test::FakeQHYSDK::with_one_camera();
     auto integrated = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk);
-    bool hook_ran = false;
-    alpacacore::vendor::qhy::set_position_read_gap_hook_for_testing(*integrated, [&] { hook_ran = true; });
-    alpacacore::vendor::qhy::set_move_spawn_for_testing(*integrated, nullptr);
+    CHECK_THROWS_AS(alpacacore::vendor::qhy::seams_for_testing(*integrated), std::bad_cast);
 
     CHECK_FALSE(alpacacore::vendor::qhy::consume_link_lost_at_for_testing(*integrated).has_value());
     require_alpaca_error([&]() { integrated->get_position(); }, alpacacore::AlpacaError::NotConnected);
-    CHECK_FALSE(hook_ran);
 }
+
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+TEST_CASE("QHY CFW3 Filter Wheel Driver - the test seams refuse another vendor's driver",
+          "[qhy][filterwheel][cfw3][unit][test-seams]") {
+    alpacacore::vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 11111;
+    auto other = alpacacore::vendor::remotealpaca::create_remotealpaca_filterwheel(0, config);
+    CHECK_THROWS_AS(alpacacore::vendor::qhy::seams_for_testing(*other), std::bad_cast);
+}
+#endif

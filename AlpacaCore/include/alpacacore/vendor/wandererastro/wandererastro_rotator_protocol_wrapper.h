@@ -15,6 +15,7 @@
 #include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 
 #include <cstdint>
 #include <memory>
@@ -26,6 +27,11 @@ namespace alpacacore::vendor::wandererastro {
 
 /// Steps per degree for the WandererRotator Mini (V1/V2) worm drive.
 inline constexpr int kRotatorMiniStepsPerDegree = 1142;
+
+/// Every move ends within this many degrees of the unit's zero, either way, so the cables never twist by more (issue
+/// #3912). A full turn in all, so every angle can be reached, plus 5 degrees at each end, so small corrections about
+/// 180 degrees do not turn the camera all the way round each time.
+inline constexpr double kRotatorMiniTravelDegrees = 185.0;
 
 /// Minimum firmware (YYYYMMDD) the Mini protocol implemented here requires.
 inline constexpr int kRotatorMiniMinFirmware = 20240226;
@@ -65,13 +71,15 @@ struct RotatorPortInfo {
  * so position reads never block on serial I/O.
  */
 struct RotatorState {
-    bool valid = false;             // true once the handshake has been parsed
-    std::string model;              // handshake token, e.g. "WandererRotatorMini"
-    int firmware_version = 0;       // YYYYMMDD
-    double mechanical_angle = 0.0;  // mechanical angle in degrees (device-reported or extrapolated)
-    double backlash = 0.0;          // on-device backlash compensation (degrees, 0-3)
-    bool reverse = false;           // hardware reverse flag
-    bool moving = false;            // a move is in flight
+    bool valid = false;        // true once the handshake has been parsed
+    std::string model;         // handshake token, e.g. "WandererRotatorMini"
+    int firmware_version = 0;  // YYYYMMDD
+    // Degrees from the unit's zero (device-reported or extrapolated), signed and adding up over every turn: how far
+    // the cables are twisted, not an angle in 0-360.
+    double mechanical_angle = 0.0;
+    double backlash = 0.0;  // on-device backlash compensation (degrees, 0-3)
+    bool reverse = false;   // the unit's own reverse flag, read at connect and never written
+    bool moving = false;    // a move is in flight
     // The last move's completion report never arrived inside the budget (the
     // classic cause is missing DC power). mechanical_angle then stays at the
     // move start. Cleared by the next move, Halt, Sync or reconnect.
@@ -157,8 +165,13 @@ public:
      * monitor, loses the link at once: the wrapper resets its cached state
      * and firmware date, keeps the reason and releases the port. There is no
      * silence latch and no staleness bound (request/response, silent between
-     * moves), so an idle pull is found by the next command. Lock-free.
-     * Cleared by the next connect() or disconnect().
+     * moves). An idle pull fails no I/O, so each call also checks that the
+     * device node the port opened is still there (issue #3481, decision 0009
+     * point 2a; the canonical node, so a by-id link that moves is not a
+     * loss); a node that is gone loses the link the same way,
+     * releasing the port unless the I/O lock is busy (then the next call that
+     * finds it free, or the next command, releases it). Never waits on device
+     * I/O or the I/O lock. Cleared by the next connect() or disconnect().
      */
     bool link_alive() const;
 
@@ -182,23 +195,24 @@ public:
     std::optional<std::string> get_firmware_date() const;
 
     /**
-     * @brief Start a relative move (fire-and-forget on the wire).
+     * @brief Turn to an angle (fire-and-forget on the wire).
      *
-     * Sends "(delta_degrees * 1142) + 1000000" and starts the completion
-     * monitor. Throws InvalidOperation if a move is already in flight.
+     * Takes the way round that ends within kRotatorMiniTravelDegrees of the
+     * unit's zero, sends "(delta * 1142) + 1000000" and starts the completion
+     * monitor. A unit already at that angle gets no command, however far it is
+     * wound. A unit wound past the travel comes back by a turn at most a move.
+     * Throws InvalidOperation if a move is already in flight, and
+     * DriverException with nothing sent if the monitor thread cannot start.
      *
-     * @param delta_degrees Signed mechanical offset in degrees
+     * @param angle_degrees Target in the unit's own coordinate; whole turns do not matter
      */
-    void move_relative(double delta_degrees);
+    void move_to(double angle_degrees);
 
     /** @brief Halt an in-flight move. Command "Stop". No-op when idle. */
     void halt();
 
     /// Clear the completion_missing and move_fault faults (the driver's Sync does this).
     void clear_completion_missing();
-
-    /** @brief Set hardware direction reversal. Commands "1700001"/"1700000". */
-    void set_reverse(bool reverse);
 
     /**
      * @brief Set on-device backlash compensation.
@@ -208,6 +222,9 @@ public:
 
     /** @brief Declare the current position as mechanical zero. Command "1500002". */
     void set_zero();
+
+    /// Test seam: the thread a move's monitor runs on. Set it before the first move.
+    void set_monitor_spawn_for_testing(util::TestSpawn::Spawn spawn);
 
 private:
     class Impl;

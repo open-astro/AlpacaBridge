@@ -14,7 +14,9 @@
 
 #include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -34,29 +36,6 @@ inline constexpr int kFilterWheelSlotCount = 8;
 inline constexpr int kFilterWheelMinFirmware = 20260124;
 
 /**
- * @brief Connection configuration for the Wanderer filter wheels.
- *
- * The wheels are USB-serial only (CH340 adapter, fixed 19200 8N1). 12 V DC
- * power is separate from USB: the serial link and status stream work with DC
- * absent, but moves do nothing.
- */
-struct FilterWheelConnectionConfig {
-    std::string serial_port;  // e.g., "/dev/ttyUSB0"
-    int baud_rate = 19200;    // Wanderer filter wheel fixed protocol baud
-    int serial_timeout_s = 5;
-};
-
-/**
- * @brief Information about a detected serial port that may host a Wanderer filter wheel.
- */
-struct FilterWheelPortInfo {
-    std::string port_path;     // e.g., "/dev/ttyUSB0"
-    std::string device_id;     // e.g., "usb-1a86_USB_Serial-if00-port0"
-    std::string model;         // status model token, e.g. "WSFW368"
-    int firmware_version = 0;  // YYYYMMDD, populated after a successful probe
-};
-
-/**
  * @brief Latest decoded status streamed by the Wanderer filter wheel.
  *
  * The device continuously transmits an 'A'-delimited status frame:
@@ -74,6 +53,40 @@ struct FilterWheelStatus {
     int position = 0;          // current slot, 1-based (1-8)
     std::string letters;       // on-device single-letter slot names (best effort)
     int device_id = 0;         // on-device ID (0-10, best effort)
+    // The frame began after the last move command. The wheel sends nothing while it moves, so until then `position` is
+    // the slot the wheel left, not where it is (issue #3912).
+    bool since_move = true;
+};
+
+/**
+ * @brief Connection configuration for the Wanderer filter wheels.
+ *
+ * The wheels are USB-serial only (CH340 adapter, fixed 19200 8N1). 12 V DC
+ * power is separate from USB: the serial link and status stream work with DC
+ * absent, but moves do nothing.
+ */
+struct FilterWheelConnectionConfig {
+    std::string serial_port;  // e.g., "/dev/ttyUSB0"
+    int baud_rate = 19200;    // Wanderer filter wheel fixed protocol baud
+    int serial_timeout_s = 5;
+    // The frame the auto-detect scan read on serial_port, and when: it seeds the Connect while it is fresh
+    // (detail::kScanFrameMaxAge), so the Connect does not wait for a second frame. Empty on a fixed port.
+    std::optional<FilterWheelStatus> scan_frame;
+    std::chrono::steady_clock::time_point scan_frame_at{};
+};
+
+/**
+ * @brief Information about a detected serial port that may host a Wanderer filter wheel.
+ */
+struct FilterWheelPortInfo {
+    std::string port_path;     // e.g., "/dev/ttyUSB0"
+    std::string device_id;     // e.g., "usb-1a86_USB_Serial-if00-port0"
+    std::string model;         // status model token, e.g. "WSFW368"
+    int firmware_version = 0;  // YYYYMMDD, populated after a successful probe
+    // The frame the probe identified the port by, and when it was read; empty for a port the scan listed
+    // without probing (one a sibling driver holds).
+    std::optional<FilterWheelStatus> scan_frame;
+    std::chrono::steady_clock::time_point scan_frame_at{};
 };
 
 /**
@@ -104,7 +117,8 @@ const std::vector<std::string>& wanderer_filterwheel_usb_tokens();
  *     INDI reference driver)
  * A background reader thread keeps the most recent status frame so property
  * reads never block on the serial port; move completion is detected by the
- * caller polling get_status() until position matches the target.
+ * caller polling get_status() until a frame begun after the command reports
+ * the target.
  */
 class WandererFilterWheelProtocolWrapper {
 public:
@@ -185,6 +199,16 @@ public:
     void select_filter(int slot);
 
     /**
+     * @brief Drop the longer move silence limit for a move the driver has given up on (issue #3469).
+     *
+     * The wheel keeps streaming its old slot when its 12 V is off, so the move never reports its slot; once the
+     * driver fails it, silence is held to the idle limit again. Logically const: it only ends a pending allowance.
+     * The driver calls it with its state_mutex_ held, so it must stay I/O-free: it takes only the session's leaf
+     * state lock and sends nothing.
+     */
+    void end_pending_move() const;
+
+    /**
      * @brief Send the automatic calibration command ("1500002"). The wheel
      * homes itself; progress is visible via the streamed position.
      */
@@ -194,6 +218,9 @@ public:
     /// link checks and the cache, with no lock held, so a test can latch a loss in that window. Set it before
     /// connect(); null clears it.
     void set_byte_hook_for_testing(std::function<void(char)> hook);
+
+    /// Test seam: the thread the reader runs on. Set it before connect().
+    void set_reader_spawn_for_testing(util::TestSpawn::Spawn spawn);
 
 private:
     class Impl;

@@ -296,6 +296,18 @@ Checks:
      a parameter is a std::function<bool()> or a type the template line above
      it declares. driver_rig.h must itself define wait_until, so an extractor
      that stops matching fails instead of passing.
+ 33. No test file under AlpacaCore/tests other than driver_rig.h and
+     fake_task_clock.h defines a function that takes a predicate and loops
+     over the fake clock's advance() until it holds (issue #3777): 20-odd
+     copies each had their own rule for when a step is safe. step_until is
+     the one rule. The loop may reach advance() through another function
+     of the same file, however many calls deep (issue #3784: three copies
+     stepped through a one-step helper and were missed).
+     skywatcher_fake_clock.h's wall-clock pumps, test_qhy_camera.cpp's
+     pump_until and test_skywatcher_motion_limits.cpp's step_pump_until are
+     exempt by name: they are paced by real time, which step_until is not.
+     A helper that runs a call until it returns, or that wraps step_until,
+     is not a copy.
 """
 
 import glob
@@ -589,7 +601,7 @@ DRIVER_PROSE_NAMES = {
 # shared_driver_vendor_findings() holds each tuple to the vendor directories
 # that instantiate the class, in both directions.
 SHARED_DRIVER_HEADERS = {
-    "AlpacaCore/include/alpacacore/util/power_port_switch_driver.h": ("zwo", "ioptron", "touptek"),
+    "AlpacaCore/include/alpacacore/util/power_port_switch_driver.h": ("zwo", "ioptron", "touptek", "skywatcher"),
 }
 
 # Where each list lives in async_connectable.h, as (start marker, end marker).
@@ -1865,9 +1877,11 @@ ROSTER_ARRAY_RE = re.compile(r"kFakeConnectableRoster\[\]\s*=\s*\{(.*?)\n\};", r
 HELPER_FAKES = {
     "fake_gphoto_c_api.h": "fake libgphoto2 C API that alpacacore_gphoto_c_api_tests links to exercise the SDK wrapper (#2902)",
     "fake_skywatcher_board.h": "transport-free Sky-Watcher axis model and command handler; the UDP fake in fake_skywatcher_mount.h is the transport the roster connects",
-    "fake_synscan_handset.h": "stateful SynScan handset responder plugged into FakeMountServer for the SynScan async, slot and supersede cases; the SynScan roster row stays on fake_mount_server.h",
-    "fake_celestron_handset.h": "stateful NexStar hand-controller responder plugged into FakeMountServer for the Celestron async cases; the Celestron roster row stays on fake_mount_server.h",
+    "fake_synscan_handset.h": "stateful SynScan handset responder plugged into FakeMountServer for the SynScan async, slot, supersede, clock-trust and pulse-estimate cases; the SynScan roster row stays on fake_mount_server.h",
+    "fake_celestron_handset.h": "stateful NexStar hand-controller responder plugged into FakeMountServer for the Celestron async, clock-trust, stress and deferred-connect cases; the Celestron roster row stays on fake_mount_server.h",
     "fake_mount_motion_model.h": "protocol-neutral equatorial mount motion model (GOTO travel time, tracking, pulses, park, home) that FakeIoptronMount answers from in its ConformU mode (#2614); the fake NexStar, SynScan, Bisque, ZWO AM, OnStep and Rainbow Astro rows reuse it, and the CGX rows will",
+    "fake_observingconditions_source.h": "scripted ObservingConditions device the conditions safety monitor reads as its source; the monitor has no fake connect path of its own",
+    "fake_primalucelab_unit.h": "the pseudo-terminal reader, fault knobs and identity keys the ALTO and GIOTTO fakes share (#3581); each of those has its own roster row",
     "fake_pty_write.h": "bounded pty-master write and PtyPair, shared by the pty-backed fakes",
     "fake_raw_decoder.h": "fake RawDecoder seam for the gphoto camera, used together with fake_gphoto_sdk.h",
     "fake_task_clock.h": "virtual-time TaskClock for driver wait tests",
@@ -1883,6 +1897,7 @@ HELPER_FAKES = {
     "fake_zwo_mount.h": "stateful ZWO mount responder plugged into FakeMountServer, motion derived from the shared FakeTaskClock, or from the shared motion model in its ConformU mode (#2692); the ZWO roster row stays on fake_mount_server.h",
     "fake_onstep_mount.h": "stateful OnStepX mount responder plugged into FakeMountServer, answering from the shared motion model (#2692); the OnStep roster row stays on fake_mount_server.h",
     "fake_rainbowastro_mount.h": "stateful Rainbow Astro RST/MC mount responder plugged into FakeMountServer (and a pty for the serial cases), with unsolicited MM/CH frames and glued '1' acks, answering from the shared motion model in its ConformU mode; the Rainbow Astro roster row stays on fake_mount_server.h",
+    "fake_onstep_scripted.h": "scripted OnStep telescope responder with per-case reply knobs, plugged into FakeMountServer by the OnStep telescope cases and the sweep's OnStep telescope recipes (#3883); the OnStep roster row stays on fake_mount_server.h",
     "fake_usb_serial_tree.h": "fake /dev, by-id and sysfs tree for the attacheddevices listing (#2312); no driver connects through it",
     "fake_alpaca_server.h": "loopback fake upstream Alpaca server for the remotealpaca client (#1753 slice 2); no driver connects through it yet",
 }
@@ -2107,6 +2122,7 @@ SUPPORTED_HEADING_TO_README_BRAND = {
     "PrimaLuceLab": "PrimaLuceLab",
     "QHY": "QHY",
     "Rainbow Astro": "Rainbow Astro",
+    "Sky-Watcher": "Sky-Watcher",
     "Sky-Watcher (EQMOD direct)": "Sky-Watcher",
     "Sky-Watcher (SynScan hand controller)": "Sky-Watcher",
     "SVBONY": "SVBONY",
@@ -3678,6 +3694,96 @@ def check_predicate_wait_single_home(root=ROOT):
     return _predicate_wait_findings(files)
 
 
+# --- check 33: one predicate stepper for the fake clock, in driver_rig.h (issue #3777) ----
+
+CLOCK_STEPPER_HOMES = ("AlpacaCore/tests/driver_rig.h", "AlpacaCore/tests/fake_task_clock.h")
+# Steppers paced by real time, which step_until is not: (file, function).
+CLOCK_STEPPER_WALL_CLOCK = {
+    ("AlpacaCore/tests/skywatcher_fake_clock.h", "pump_until"),
+    ("AlpacaCore/tests/skywatcher_fake_clock.h", "follow_until"),
+    ("AlpacaCore/tests/skywatcher_fake_clock.h", "follow_wall_clock"),
+    # Paced in real time: its cases hold a worker in an SDK call, off the clock, while time moves.
+    ("AlpacaCore/tests/test_qhy_camera.cpp", "pump_until"),
+    # Follows the wall clock between the mount's frames and jumps a goto: pump_until() with idle steps.
+    ("AlpacaCore/tests/test_skywatcher_motion_limits.cpp", "step_pump_until"),
+}
+# A function or member definition at any indent, up to its opening brace.
+_CLOCK_STEPPER_RE = re.compile(
+    r"^[ \t]*(?:template\s*<(?P<tparams>[^<>]*)>\s*)?(?:(?:static|inline|\[\[nodiscard\]\])\s+)*"
+    r"(?:bool|auto|void|(?:std::chrono::)?(?:nano|micro|milli)?seconds)\s+(?P<name>\w+)\s*\((?P<params>(?:[^()]|\([^()]*\))*)\)\s*(?:const\s*)?\{", re.MULTILINE)
+
+
+# Any function or member definition, for the same-file calls a stepper may reach advance() through.
+_CLOCK_STEP_HELPER_RE = re.compile(
+    r"^[ \t]*(?:template\s*<[^<>]*>\s*)?(?:(?:static|inline|constexpr|\[\[nodiscard\]\])\s+)*"
+    r"[\w:<>,&*]+(?:\s+[\w:<>,&*]+)*?[\s&*]+(?P<name>\w+)\s*\((?:[^()]|\([^()]*\))*\)\s*(?:const\s*)?\{", re.MULTILINE)
+_CLOCK_STEP_NOT_A_NAME = {"if", "for", "while", "switch", "catch", "return"}
+
+
+def _brace_body(code, start):
+    depth, end = 1, start
+    while depth and end < len(code):
+        depth += {"{": 1, "}": -1}.get(code[end], 0)
+        end += 1
+    return code[start:end]
+
+
+def _clock_step_helpers(code):
+    """Names of the functions `code` defines that call advance(), directly or through one another."""
+    bodies = {}
+    for m in _CLOCK_STEP_HELPER_RE.finditer(code):
+        if m.group("name") not in _CLOCK_STEP_NOT_A_NAME:
+            bodies.setdefault(m.group("name"), []).append(_brace_body(code, m.end()))
+    helpers = {n for n, bs in bodies.items() if any(re.search(r"\badvance\s*\(", b) for b in bs)}
+    grew = True
+    while grew:
+        grew = False
+        for name, bs in bodies.items():
+            if name not in helpers and any(re.search(r"\b(?:%s)\s*\(" % "|".join(map(re.escape, sorted(helpers))), b)
+                                           for b in bs):
+                helpers.add(name)
+                grew = True
+    return helpers
+
+
+def _clock_stepper_findings(files, homes=CLOCK_STEPPER_HOMES, wall_clock=CLOCK_STEPPER_WALL_CLOCK):
+    """Check 33 over {path: text}. Pure, so --self-test can drive it."""
+    findings = []
+    if not re.search(r"^inline bool step_until\(", files.get(homes[0], ""), re.MULTILINE):
+        findings.append("%s defines no step_until(clock, done): it moved or the extractor is stale" % homes[0])
+    for path, text in sorted(files.items()):
+        if path in homes:
+            continue
+        code = _CPP_COMMENT_OR_LITERAL_RE.sub(lambda m: "\n" * m.group(0).count("\n") or " ", text)
+        helpers = _clock_step_helpers(code)
+        for m in _CLOCK_STEPPER_RE.finditer(code):
+            if (path, m.group("name")) in wall_clock or not _takes_predicate(m.group("tparams"), m.group("params")):
+                continue
+            body = _brace_body(code, m.end())
+            # Tested as a condition, not run as a command: run_virtual(clock, fn) steps until its call returns.
+            tested = any(re.search(r"(?:[(!]|return|&&|\|\|)\s*%s\(\)" % re.escape(n), body)
+                         for n in re.findall(r"(\w+)\s*(?:,|=|$)", m.group("params")))
+            if not tested or not re.search(r"\b(?:for|while)\s*\(|\bwait_until\s*\(", body):
+                continue
+            through = sorted(n for n in helpers - {m.group("name")} if re.search(r"\b%s\s*\(" % re.escape(n), body))
+            if re.search(r"\badvance\s*\(", body) or through:
+                line = code.count("\n", 0, m.start("name")) + 1
+                how = "" if re.search(r"\badvance\s*\(", body) else " through %s()" % through[0]
+                findings.append("%s:%d: %s() steps the fake clock%s until a predicate holds; use step_until from %s "
+                                "(testing instructions, shared test helpers)"
+                                % (path, line, m.group("name"), how, homes[0]))
+    return findings
+
+
+def check_clock_stepper_single_home(root=ROOT):
+    tracked = _run_git(["-c", "core.quotePath=false", "ls-files"], root=root).stdout.splitlines()
+    files = {}
+    for f in tracked:
+        if f.startswith("AlpacaCore/tests/") and f.endswith(LICENSE_HEADER_EXTENSIONS) and (Path(root) / f).is_file():
+            files[f] = read(f, root)
+    return _clock_stepper_findings(files)
+
+
 CHECKS = [
     ("Instruction discovery and Claude adapters", check_instruction_structure),
     ("CMake options documented in docs/development.md", check_cmake_options_documented),
@@ -3713,6 +3819,7 @@ CHECKS = [
     ("Fake ConformU run list matches the fake-connectable roster", check_conformu_run_list_matches_roster),
     ("No udev rule the package installs lets every user open a device", check_installed_udev_rules_not_world),
     ("Test files use the one predicate wait in driver_rig.h", check_predicate_wait_single_home),
+    ("Test files step the fake clock with step_until in driver_rig.h", check_clock_stepper_single_home),
 ]
 
 
@@ -5338,6 +5445,57 @@ def self_test():
     check("predicate waits: a second home in a fake header is reported", len(f) == 1 and "fake_mount_server.h:1:" in f[0])
     f = _predicate_wait_findings({PREDICATE_WAIT_HOME: "namespace alpacacore::test {}\n"})
     check("predicate waits: a rig with no wait_until is a floor finding", len(f) == 1 and "defines no wait_until" in f[0])
+
+    # check 33: one predicate stepper, in driver_rig.h (issue #3777; literal fixtures).
+    cs_ok = {CLOCK_STEPPER_HOMES[0]: "inline bool step_until(FakeTaskClock& clock, const std::function<bool()>& done) {\n"
+                                     "    while (!done()) clock.advance(step);\n}\n",
+             "AlpacaCore/tests/skywatcher_fake_clock.h":
+             "inline bool pump_until(const std::function<bool()>& pred) {\n    while (!pred()) clock.advance(d);\n}\n",
+             "AlpacaCore/tests/test_ok.cpp":
+             "bool land(FakeTaskClock& clock, const std::function<bool()>& pred) {\n"
+             "    return alpacacore::test::step_until(clock, pred);\n}\n"
+             "template <typename Fn>\nvoid run_virtual(FakeTaskClock& clock, Fn&& fn) {\n"
+             "    std::thread t([&] {\n        fn();\n    });\n    while (!done) clock.advance(1s);\n}\n"
+             "void run_for(FakeTaskClock& clock, int n) {\n    for (int i = 0; i < n; ++i) clock.advance(1s);\n}\n"}
+    check("clock stepper: the home, a wall-clock pump, a wrapper, a call runner and a fixed run are clean",
+          _clock_stepper_findings(cs_ok) == [])
+    cs_free = ("namespace {\nbool step_until(FakeTaskClock& clock, const std::function<bool()>& pred,\n"
+               "                int steps = 200) {\n    for (int i = 0; i < steps; ++i) {\n        if (pred()) return true;\n"
+               "        clock.advance(250ms);\n    }\n    return pred();\n}\n}\n")
+    f = _clock_stepper_findings({**cs_ok, "AlpacaCore/tests/test_x.cpp": cs_free})
+    check("clock stepper: a free copy is reported by file and line",
+          len(f) == 1 and f[0].startswith("AlpacaCore/tests/test_x.cpp:2:") and "step_until()" in f[0])
+    f = _clock_stepper_findings({**cs_ok, "AlpacaCore/tests/test_x.cpp": cs_free.replace("bool step", "milliseconds step")})
+    check("clock stepper: a copy that returns the time it spent is reported", len(f) == 1 and "step_until()" in f[0])
+    cs_member = ("struct Rig {\n    template <typename Pred>\n    bool land(Pred pred) {\n"
+                 "        return wait_until([&] { clock.advance(1s); return pred(); });\n    }\n};\n")
+    f = _clock_stepper_findings({**cs_ok, "AlpacaCore/tests/test_y.cpp": cs_member})
+    check("clock stepper: a template member that steps inside wait_until is reported", len(f) == 1 and "land()" in f[0])
+    cs_via = ("struct Rig {\n    void tick() {\n        clock.advance(100ms);\n        clock.wait_for_woken_settled(2s);\n    }\n"
+              "    bool tick_until(const std::function<bool()>& pred, std::chrono::milliseconds budget) {\n"
+              "        for (auto spent = 0ms; spent < budget; spent += 100ms) {\n            if (pred()) return true;\n"
+              "            tick();\n        }\n        return pred();\n    }\n"
+              "    void tick_for(std::chrono::milliseconds d) {\n        tick_until([] { return false; }, d);\n    }\n};\n")
+    f = _clock_stepper_findings({**cs_ok, "AlpacaCore/tests/test_z.cpp": cs_via})
+    check("clock stepper: a copy that steps through a one-step helper of its file is reported (#3784)",
+          len(f) == 1 and f[0].startswith("AlpacaCore/tests/test_z.cpp:6:") and "tick_until() steps the fake clock "
+          "through tick()" in f[0])
+    cs_deep = ("bool step_clock(FakeTaskClock& clock) {\n    clock.advance(50ms);\n    return true;\n}\n"
+               "bool one(FakeTaskClock& clock) {\n    return step_clock(clock);\n}\n"
+               "bool run_until(FakeTaskClock& clock, const std::function<bool()>& pred) {\n"
+               "    while (!pred()) {\n        if (!one(clock)) return pred();\n    }\n    return true;\n}\n")
+    f = _clock_stepper_findings({**cs_ok, "AlpacaCore/tests/test_z.cpp": cs_deep})
+    check("clock stepper: a copy two calls away from advance() is reported", len(f) == 1 and "run_until()" in f[0])
+    f = _clock_stepper_findings({**cs_ok, "AlpacaCore/tests/test_z.cpp": cs_via},
+                                wall_clock=CLOCK_STEPPER_WALL_CLOCK | {("AlpacaCore/tests/test_z.cpp", "tick_until")})
+    check("clock stepper: a stepper exempt by name is not reported through its helper", f == [])
+    cs_other = ("void tick(FakeTaskClock& clock) {\n    clock.advance(1s);\n}\n"
+                "bool settled(const std::function<bool()>& pred) {\n    while (!pred()) std::this_thread::yield();\n"
+                "    return true;\n}\n")
+    check("clock stepper: a predicate loop that calls no stepping helper is clean",
+          _clock_stepper_findings({**cs_ok, "AlpacaCore/tests/test_z.cpp": cs_other}) == [])
+    f = _clock_stepper_findings({"AlpacaCore/tests/test_ok.cpp": "int x;\n"})
+    check("clock stepper: a rig with no step_until is a floor finding", len(f) == 1 and "defines no step_until" in f[0])
 
     from check_instruction_structure import self_test as instruction_self_test
     instruction_self_test()

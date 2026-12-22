@@ -70,7 +70,9 @@ public:
           device_number_(device_number),
           config_(std::move(config)),
           connection_resolver_(std::move(connection_resolver)),
-          connected_(false) {}
+          connected_(false) {
+        seams_.move_spawn.bind(move_op_);
+    }
 
     ~QhyCfw3FilterWheelDriver() override {
         // Base contract: block new connection tasks and join the in-flight one
@@ -109,8 +111,9 @@ public:
     }
 
     // Connected follows the serial link (issue #445 shape): once a transaction
-    // has seen the port die the wrapper latches link_lost_ and releases the fd.
-    // Both reads are lock-free; this stays a FAST-timing getter.
+    // has seen the port die, or the wrapper finds the device node gone with no
+    // command (issue #3481), the wrapper latches link_lost_ and releases the fd.
+    // Neither read waits on the wrapper's I/O lock; this stays a FAST-timing getter.
     bool get_connected() const override { return connected_.load() && protocol_.link_alive(); }
     std::string get_link_fault() const override { return protocol_.link_fault(); }
 
@@ -187,12 +190,12 @@ public:
 
     int get_position() const override {
         ensure_connected();
-        run_position_read_gap_hook();
+        seams_.position_read_gap();
         std::lock_guard<std::mutex> lock(mutex_);
         // Re-assert under the lock: a disconnect that landed since the check
         // above has cleared the cache, which must read NotConnected, not the
         // "position unknown" DriverException below (#1699).
-        ensure_connected();
+        ensure_still_connected();
         // -1 while a goto is in flight: the wheel is silent until it arrives,
         // and the move body publishes the arrival slot into the cache.
         if (pending_target_.has_value()) return -1;
@@ -227,7 +230,7 @@ public:
             // body for a wheel that is being disconnected (it would report
             // NotConnected from the body, or worse, run a real move after a
             // reconnect).
-            ensure_connected();
+            ensure_still_connected();
             // Published (at least 1: the handshake refuses a lower count) before Connected goes true, and cleared
             // only by teardown after it went false, so it is set here.
             const int slot_count = slots_.slot_count().value_or(0);
@@ -293,28 +296,10 @@ public:
         return protocol_.consume_link_lost_at();
     }
 
-    void set_position_read_gap_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> hook_lock(test_hook_mutex_);
-        position_read_gap_hook_ = std::move(hook);
-    }
-
-    void set_move_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        move_op_.set_spawn_for_testing(std::move(spawn));
-    }
+    // The test seams, for seams_for_testing().
+    QhyCfw3FilterWheelSeams& seams() { return seams_; }
 
 private:
-    // Test seam: runs in get_position() between its connection check and mutex_, with no driver lock held.
-    void run_position_read_gap_hook() const {
-        std::function<void()> hook;
-        {
-            std::lock_guard<std::mutex> hook_lock(test_hook_mutex_);
-            hook = position_read_gap_hook_;
-        }
-        if (hook) {
-            hook();
-        }
-    }
-
     // Slot body: block on the arrival reply, then publish. Everything that
     // can throw is caught here and kept as move_failure_ (not the slot's last
     // failure: teardown clears it without a start).
@@ -372,17 +357,26 @@ private:
         pending_target_.reset();
     }
 
+    // Call with no driver state lock held: link_alive() may try_lock the wrapper's I/O lock and release the port
+    // (issue #3481), and that lock ranks above mutex_ (transition_mutex_ -> I/O lock -> mutex_).
     void ensure_connected() const {
-        if (!connected_.load()) {
-            throw AlpacaException("Filter wheel not connected", AlpacaError::NotConnected);
-        }
+        ensure_still_connected();
         if (!protocol_.link_alive()) {
-            throw AlpacaException("Filter wheel link lost; set Connected false then true to reconnect",
+            throw AlpacaException("Filter wheel link lost; Connect again once the wheel is back",
                                   AlpacaError::NotConnected);
         }
     }
 
+    // The re-check under a driver lock, after ensure_connected() ran before it: the flag only, so the wrapper's I/O
+    // lock is never taken under mutex_. A loss that lands in between is found by the next call.
+    void ensure_still_connected() const {
+        if (!connected_.load()) {
+            throw AlpacaException("Filter wheel not connected", AlpacaError::NotConnected);
+        }
+    }
+
     int device_number_;
+    QhyCfw3FilterWheelSeams seams_;  // test seams, bound in the constructor; empty in production
     Cfw3ConnectionConfig config_;
     // Set by the by-index factory; empty for an explicit port. connection_resolved_
     // is true once a connect has run the resolver, so a later connect retries
@@ -415,14 +409,14 @@ private:
     // and starts the body, and teardown cancels and joins it, each under
     // move_start_mutex_, so a disconnect cannot land between a claim and its
     // start. Lock order everywhere: transition_mutex_ -> move_start_mutex_ ->
-    // mutex_ -> wrapper mutex; the body takes only the wrapper mutex (inside
-    // goto_slot) and then mutex_ (to publish), never move_start_mutex_, so the
-    // join under it cannot wait on itself. start() and the join run without
-    // mutex_ (ADR 0006 rule 4).
+    // wrapper mutex -> mutex_, and the wrapper mutex is never taken under
+    // mutex_ (ensure_connected() runs before it, issue #3481); the body takes
+    // only the wrapper mutex (inside goto_slot), releases it, and then takes
+    // mutex_ (to publish), never move_start_mutex_, so the join under it
+    // cannot wait on itself. start() and the join run without mutex_ (ADR
+    // 0006 rule 4).
     std::mutex move_start_mutex_;
     std::atomic<bool> move_cancel_{false};
-    mutable std::mutex test_hook_mutex_;
-    std::function<void()> position_read_gap_hook_;  // guarded by test_hook_mutex_
     // Declared last: destroyed first, joining the body before any member it
     // touches goes away. The driver refuses a second goto while one is in
     // flight, so the generation is this slot's alone.
@@ -488,16 +482,8 @@ std::optional<std::chrono::steady_clock::time_point> consume_link_lost_at_for_te
     return std::nullopt;
 }
 
-void set_position_read_gap_hook_for_testing(FilterWheelDriver& driver, std::function<void()> hook) {
-    if (auto* cfw3 = dynamic_cast<QhyCfw3FilterWheelDriver*>(&driver)) {
-        cfw3->set_position_read_gap_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_move_spawn_for_testing(FilterWheelDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* cfw3 = dynamic_cast<QhyCfw3FilterWheelDriver*>(&driver)) {
-        cfw3->set_move_spawn_for_testing(std::move(spawn));
-    }
+QhyCfw3FilterWheelSeams& seams_for_testing(FilterWheelDriver& driver) {
+    return dynamic_cast<QhyCfw3FilterWheelDriver&>(driver).seams();
 }
 
 }  // namespace alpacacore::vendor::qhy

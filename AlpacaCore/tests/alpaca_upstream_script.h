@@ -381,6 +381,11 @@ public:
         if (rotator_target_) finish_rotator_locked();
     }
 
+    // ConformU reads the cover's motion again after half the open time it measured, and it sees an end only on the
+    // driver's next poll. The travel must outlast half of travel plus one 2 s poll period (kDefaultPollPeriod), so it
+    // must be longer than the period; 2 s raced it (#3787).
+    static constexpr std::chrono::seconds kTimedCoverTravel{5};
+
     // ConformU observes each part moving before it settles. Unit tests retain manual completion.
     void set_cover_completion_clock(util::TaskClock& clock) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -401,6 +406,10 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         finish_calibrator_locked();
     }
+
+    // ConformU expects Slewing true 3 s after it starts the slew it aborts, and the driver serves the last poll. The
+    // travel must outlast those 3 s: a 2 s travel had ended by then in about half of the poll phases.
+    static constexpr std::chrono::seconds kTimedDomeTravel{5};
 
     // Enable the ConformU dome's timed travel and bounded angles. Unit fixtures set their own upstream responses.
     void enable_timed_dome(util::TaskClock& clock) {
@@ -689,7 +698,7 @@ private:
                                 (member == "slewtoazimuth" && (target < 0.0 || target >= 360.0)))) {
                 return {{}, 0x401, "Dome target angle outside its range"};
             }
-            dome_completion_.start(std::chrono::seconds(2));
+            dome_completion_.start(kTimedDomeTravel);
             dome_motion_ = DomeMotion{member, target};
             replies_[{"slewing", ""}] = {"true", 0, {}};
             replies_[{"athome", ""}] = {"false", 0, {}};
@@ -720,7 +729,7 @@ private:
         } else if (member == "slaved") {
             replies_[{"slaved", ""}] = {lower(field(params, "Slaved")), 0, {}};
         } else if (member == "opencover" || member == "closecover") {
-            cover_completion_.start(std::chrono::seconds(2));
+            cover_completion_.start(kTimedCoverTravel);
             cover_target_ = member == "opencover" ? 3 : 1;  // Open, Closed
             replies_[{"coverstate", ""}] = {"2", 0, {}};    // Moving
             replies_[{"covermoving", ""}] = {"true", 0, {}};

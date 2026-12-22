@@ -1,117 +1,117 @@
-00:14:16.314 ASCOM Universal Device Conformance Checker Version 4.6.0.56430, Build time: Mon 26 October 2026 14:09:42          
-00:14:16.316                                              
-00:14:16.317 Operating system is Debian GNU/Linux 13 (trixie), Processor is ARM 64bit, Application is 64bit.          
-00:14:16.317                                              
-00:14:16.317 Alpaca device:  (localhost:6800 CoverCalibrator/0)          
-00:14:16.317                                              
-00:14:16.318 CreateDevice                        INFO     Creating Alpaca device: IP address: localhost, IP Port: 6800, Alpaca device number: 0
-00:14:16.365 CreateDevice                        INFO     Alpaca device created OK
-00:14:16.365 CreateDevice                        INFO     Successfully created driver
-00:14:17.618 CreateDevice                        OK       Found a valid interface version: 2
-00:14:17.618 CreateDevice                        OK       Driver instance created successfully
-00:14:17.618                                              
-00:14:17.618 Pre-connect checks                           
-00:14:17.618                                              
-00:14:17.618 Connect to device                            
-00:14:20.304 Connected                           OK       Connected to device successfully using Connected = True
-00:14:20.860 Connected                           OK       Disconnected from device successfully using Connected = False
-00:14:23.871 Connect                             OK       Connected to device successfully using Connect()
-00:14:23.871                                              
-00:14:23.873 Common Driver Methods                        
-00:14:23.874 InterfaceVersion                    OK       2
-00:14:23.876 Connected                           OK       True
-00:14:23.891 Description                         OK       Gemini Motorized Flat Panel V3 (Pro) Driver
-00:14:23.894 DriverInfo                          OK       AlpacaCore Gemini Flat Panel Pro Driver
-00:14:23.896 DriverVersion                       OK       6.0.0~beta8
-00:14:23.898 Name                                OK       Gemini Motorized Flat Panel V3
-00:14:23.898                                              
-00:14:23.907 SupportedActions                    OK       Driver returned an empty action list
-00:14:23.907 Action                              INFO     Conform cannot test the Action method
-00:14:23.908                                              
-00:14:23.921 DeviceState                         OK       Received 6 operational state properties.
-00:14:23.922 DeviceState                         OK         Brightness = 0
-00:14:23.922 DeviceState                         OK         CalibratorState = Off
-00:14:23.922 DeviceState                         OK         CoverState = Closed
-00:14:23.922 DeviceState                         OK         CalibratorChanging = False
-00:14:23.922 DeviceState                         OK         CoverMoving = False
-00:14:23.922 DeviceState                         OK         TimeStamp = 06/12/2026 00:14:23
-00:14:23.931 DeviceState                         OK       Found all expected operational properties
-00:14:23.931                                              
-00:14:23.931 Properties                                   
-00:14:23.937 CalibratorState                     OK       Off
-00:14:23.939 CoverState                          OK       Closed
-00:14:23.943 MaxBrightness                       OK       255
-00:14:23.947 Brightness                          OK       0
-00:14:23.949 CalibratorChanging                  OK       False
-00:14:23.973 CoverMoving                         OK       False
-00:14:23.973                                              
-00:14:23.973 Methods                                      
-00:14:42.330 OpenCover                           OK       OpenCover was successful. The asynchronous open took 18.4 seconds
-00:15:02.427 CloseCover                          OK       CloseCover was successful. The asynchronous close took 20.1 seconds
-00:15:02.431 HaltCover                           OK       HaltCover completed successfully when called while the cover is stationary
-00:15:11.616 HaltCover                           OK       Cover is no longer moving after issuing the HaltCover command
-00:15:11.650 CalibratorOn                        OK       CalibratorOn with brightness -1 threw an InvalidValueException as expected
-00:15:21.161 CalibratorOn                        OK       CalibratorOn with brightness 0 was successful. The asynchronous operation took 9.5 seconds
-00:15:21.419 CalibratorOn                        OK       Synchronous operation: CalibratorState was 'Ready' when the method completed: the call took 0.3 seconds
-00:15:21.422 CalibratorOn                        OK       The CalibratorChanging property returned false when CalibratorState returned CalibratorStatus.Ready.
-00:15:21.427 CalibratorOn                        OK       The Brightness property does return the value that was set
-00:15:21.690 CalibratorOn                        OK       Synchronous operation: CalibratorState was 'Ready' when the method completed: the call took 0.3 seconds
-00:15:21.693 CalibratorOn                        OK       The CalibratorChanging property returned false when CalibratorState returned CalibratorStatus.Ready.
-00:15:21.695 CalibratorOn                        OK       The Brightness property does return the value that was set
-00:15:21.954 CalibratorOn                        OK       Synchronous operation: CalibratorState was 'Ready' when the method completed: the call took 0.3 seconds
-00:15:21.955 CalibratorOn                        OK       The CalibratorChanging property returned false when CalibratorState returned CalibratorStatus.Ready.
-00:15:21.956 CalibratorOn                        OK       The Brightness property does return the value that was set
-00:15:22.213 CalibratorOn                        OK       Synchronous operation: CalibratorState was 'Ready' when the method completed: the call took 0.3 seconds
-00:15:22.215 CalibratorOn                        OK       The CalibratorChanging property returned false when CalibratorState returned CalibratorStatus.Ready.
-00:15:22.216 CalibratorOn                        OK       The Brightness property does return the value that was set
-00:15:22.218 CalibratorOn                        OK       CalibratorOn with brightness 256 threw an InvalidValueException as expected
-00:15:22.471 CalibratorOff                       OK       Synchronous operation: CalibratorState was 'Ready' when the method completed: the call took 0.3 seconds
-00:15:22.472 CalibratorOff                       OK       The CalibratorChanging property returned false when CalibratorState returned CalibratorStatus.Ready.
-00:15:22.472                                              
-00:15:22.472 Post-run Checks                              
-00:15:22.500 PostRunCheck                        INFO     Closing the cover...
-00:15:42.594 PostRunCheck                        INFO     Cover closed.
-00:15:42.596 PostRunCheck                        INFO     Turning off the calibrator...
-00:15:42.849 PostRunCheck                        INFO     Calibrator off.
-00:15:42.849                                              
-00:15:42.850 Disconnect from device                       
-00:15:43.408 Disconnect                          OK       Disconnected from device successfully using Disconnect()
-00:15:43.409                                              
-00:15:43.409 Conformance test has finished                
-00:15:43.409                                              
-00:15:43.409 Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!          
-00:15:43.409                                     
-00:15:43.409 Timing Summary                               See Help for further information.
-00:15:43.409 Timing Summary                               FAST target response time: 0.1 seconds, (configuration and state reporting members).
-00:15:43.409 Timing Summary                               STANDARD target response time: 1.0 second, (property write and asynchronous initiators).
-00:15:43.410 Timing Summary                               EXTENDED target response time: 600.0 seconds, (synchronous methods, ImageArray and ImageArrayVariant).
-00:15:43.410 Timing Summary                               Conform is configured to report both good and bad timing outcomes.
-00:15:43.410                                              
-00:15:43.410 Connect                                      At 00:14:20.863 Connect              0.002 seconds. ✓ (STANDARD)
-00:15:43.410 InterfaceVersion                             At 00:14:23.874 InterfaceVersion     0.000 seconds. ✓ (FAST)
-00:15:43.410 Connected                                    At 00:14:23.876 Connected            0.002 seconds. ✓ (FAST)
-00:15:43.410 Description                                  At 00:14:23.890 Description          0.013 seconds. ✓ (FAST)
-00:15:43.410 DriverInfo                                   At 00:14:23.893 DriverInfo           0.002 seconds. ✓ (FAST)
-00:15:43.410 DriverVersion                                At 00:14:23.896 DriverVersion        0.002 seconds. ✓ (FAST)
-00:15:43.411 Name                                         At 00:14:23.898 Name                 0.002 seconds. ✓ (FAST)
-00:15:43.411 SupportedActions                             At 00:14:23.907 SupportedActions     0.009 seconds. ✓ (FAST)
-00:15:43.411 DeviceState                                  At 00:14:23.921 DeviceState          0.013 seconds. ✓ (FAST)
-00:15:43.411 CalibratorState                              At 00:14:23.937 CalibratorState      0.005 seconds. ✓ (FAST)
-00:15:43.411 CoverState                                   At 00:14:23.939 CoverState           0.002 seconds. ✓ (FAST)
-00:15:43.411 MaxBrightness                                At 00:14:23.941 MaxBrightness        0.002 seconds. ✓ (FAST)
-00:15:43.411 Brightness                                   At 00:14:23.945 Brightness           0.002 seconds. ✓ (FAST)
-00:15:43.411 CalibratorChanging                           At 00:14:23.949 CalibratorChanging   0.002 seconds. ✓ (FAST)
-00:15:43.411 CoverMoving                                  At 00:14:23.973 CoverMoving          0.013 seconds. ✓ (FAST)
-00:15:43.411 OpenCover                                    At 00:14:23.982 OpenCover            0.005 seconds. ✓ (STANDARD)
-00:15:43.411 CloseCover                                   At 00:14:42.333 CloseCover           0.002 seconds. ✓ (STANDARD)
-00:15:43.411 HaltCover                                    At 00:15:02.430 HaltCover            0.003 seconds. ✓ (STANDARD)
-00:15:43.412 HaltCover                                    At 00:15:11.613 HaltCover            0.001 seconds. ✓ (STANDARD)
-00:15:43.412 CalibratorOn                                 At 00:15:11.652 CalibratorOn         0.002 seconds. ✓ (STANDARD)
-00:15:43.412 CalibratorOn                                 At 00:15:21.413 CalibratorOn         0.252 seconds. ✓ (STANDARD)
-00:15:43.412 CalibratorOn                                 At 00:15:21.682 CalibratorOn         0.255 seconds. ✓ (STANDARD)
-00:15:43.412 CalibratorOn                                 At 00:15:21.951 CalibratorOn         0.255 seconds. ✓ (STANDARD)
-00:15:43.412 CalibratorOn                                 At 00:15:22.210 CalibratorOn         0.254 seconds. ✓ (STANDARD)
-00:15:43.412 CalibratorOff                                At 00:15:22.469 CalibratorOff        0.250 seconds. ✓ (STANDARD)
-00:15:43.412 Disconnect                                   At 00:15:42.855 Disconnect           0.003 seconds. ✓ (STANDARD)
-00:15:43.412                                              
-00:15:43.412 Congratulations, all members returned within their target response times!!          
+22:53:37.468 ASCOM Universal Device Conformance Checker Version 4.6.0.56430, Build time: Mon 26 October 2026 14:09:42          
+22:53:37.468                                              
+22:53:37.469 Operating system is Debian GNU/Linux 13 (trixie), Processor is ARM 64bit, Application is 64bit.          
+22:53:37.469                                              
+22:53:37.469 Alpaca device:  (localhost:6800 CoverCalibrator/0)          
+22:53:37.470                                              
+22:53:37.471 CreateDevice                        INFO     Creating Alpaca device: IP address: localhost, IP Port: 6800, Alpaca device number: 0
+22:53:37.589 CreateDevice                        INFO     Alpaca device created OK
+22:53:37.589 CreateDevice                        INFO     Successfully created driver
+22:53:39.018 CreateDevice                        OK       Found a valid interface version: 2
+22:53:39.018 CreateDevice                        OK       Driver instance created successfully
+22:53:39.018                                              
+22:53:39.018 Pre-connect checks                           
+22:53:39.018                                              
+22:53:39.018 Connect to device                            
+22:53:41.779 Connected                           OK       Connected to device successfully using Connected = True
+22:53:42.341 Connected                           OK       Disconnected from device successfully using Connected = False
+22:53:45.366 Connect                             OK       Connected to device successfully using Connect()
+22:53:45.366                                              
+22:53:45.370 Common Driver Methods                        
+22:53:45.370 InterfaceVersion                    OK       2
+22:53:45.374 Connected                           OK       True
+22:53:45.391 Description                         OK       Gemini Motorized Flat Panel V3 (Pro) Driver
+22:53:45.395 DriverInfo                          OK       AlpacaCore Gemini Flat Panel Pro Driver
+22:53:45.399 DriverVersion                       OK       7.0.0~beta2
+22:53:45.403 Name                                OK       Gemini Motorized Flat Panel V3
+22:53:45.403                                              
+22:53:45.420 SupportedActions                    OK       Driver returned an empty action list
+22:53:45.420 Action                              INFO     Conform cannot test the Action method
+22:53:45.420                                              
+22:53:45.441 DeviceState                         OK       Received 6 operational state properties.
+22:53:45.442 DeviceState                         OK         Brightness = 0
+22:53:45.442 DeviceState                         OK         CalibratorState = Off
+22:53:45.443 DeviceState                         OK         CoverState = Closed
+22:53:45.443 DeviceState                         OK         CalibratorChanging = False
+22:53:45.443 DeviceState                         OK         CoverMoving = False
+22:53:45.443 DeviceState                         OK         TimeStamp = 12/14/2026 10:53:45 PM
+22:53:45.458 DeviceState                         OK       Found all expected operational properties
+22:53:45.459                                              
+22:53:45.459 Properties                                   
+22:53:45.467 CalibratorState                     OK       Off
+22:53:45.470 CoverState                          OK       Closed
+22:53:45.476 MaxBrightness                       OK       255
+22:53:45.482 Brightness                          OK       0
+22:53:45.485 CalibratorChanging                  OK       False
+22:53:45.488 CoverMoving                         OK       False
+22:53:45.488                                              
+22:53:45.488 Methods                                      
+22:54:04.130 OpenCover                           OK       OpenCover was successful. The asynchronous open took 18.6 seconds
+22:54:24.937 CloseCover                          OK       CloseCover was successful. The asynchronous close took 20.8 seconds
+22:54:24.944 HaltCover                           OK       HaltCover completed successfully when called while the cover is stationary
+22:54:34.283 HaltCover                           OK       Cover is no longer moving after issuing the HaltCover command
+22:54:34.370 CalibratorOn                        OK       CalibratorOn with brightness -1 threw an InvalidValueException as expected
+22:54:43.893 CalibratorOn                        OK       CalibratorOn with brightness 0 was successful. The asynchronous operation took 9.5 seconds
+22:54:44.165 CalibratorOn                        OK       Synchronous operation: CalibratorState was 'Ready' when the method completed: the call took 0.3 seconds
+22:54:44.169 CalibratorOn                        OK       The CalibratorChanging property returned false when CalibratorState returned CalibratorStatus.Ready.
+22:54:44.173 CalibratorOn                        OK       The Brightness property does return the value that was set
+22:54:44.451 CalibratorOn                        OK       Synchronous operation: CalibratorState was 'Ready' when the method completed: the call took 0.3 seconds
+22:54:44.457 CalibratorOn                        OK       The CalibratorChanging property returned false when CalibratorState returned CalibratorStatus.Ready.
+22:54:44.463 CalibratorOn                        OK       The Brightness property does return the value that was set
+22:54:44.741 CalibratorOn                        OK       Synchronous operation: CalibratorState was 'Ready' when the method completed: the call took 0.3 seconds
+22:54:44.748 CalibratorOn                        OK       The CalibratorChanging property returned false when CalibratorState returned CalibratorStatus.Ready.
+22:54:44.757 CalibratorOn                        OK       The Brightness property does return the value that was set
+22:54:45.035 CalibratorOn                        OK       Synchronous operation: CalibratorState was 'Ready' when the method completed: the call took 0.3 seconds
+22:54:45.040 CalibratorOn                        OK       The CalibratorChanging property returned false when CalibratorState returned CalibratorStatus.Ready.
+22:54:45.046 CalibratorOn                        OK       The Brightness property does return the value that was set
+22:54:45.052 CalibratorOn                        OK       CalibratorOn with brightness 256 threw an InvalidValueException as expected
+22:54:45.315 CalibratorOff                       OK       Synchronous operation: CalibratorState was 'Ready' when the method completed: the call took 0.3 seconds
+22:54:45.319 CalibratorOff                       OK       The CalibratorChanging property returned false when CalibratorState returned CalibratorStatus.Ready.
+22:54:45.319                                              
+22:54:45.319 Post-run Checks                              
+22:54:45.349 PostRunCheck                        INFO     Closing the cover...
+22:55:09.651 PostRunCheck                        INFO     Cover closed.
+22:55:09.657 PostRunCheck                        INFO     Turning off the calibrator...
+22:55:09.917 PostRunCheck                        INFO     Calibrator off.
+22:55:09.918                                              
+22:55:09.918 Disconnect from device                       
+22:55:09.958 Disconnect                          OK       Disconnected from device successfully using Disconnect()
+22:55:09.958                                              
+22:55:09.958 Conformance test has finished                
+22:55:09.959                                              
+22:55:09.959 Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!          
+22:55:09.959                                     
+22:55:09.959 Timing Summary                               See Help for further information.
+22:55:09.959 Timing Summary                               FAST target response time: 0.1 seconds, (configuration and state reporting members).
+22:55:09.959 Timing Summary                               STANDARD target response time: 1.0 second, (property write and asynchronous initiators).
+22:55:09.959 Timing Summary                               EXTENDED target response time: 600.0 seconds, (synchronous methods, ImageArray and ImageArrayVariant).
+22:55:09.959 Timing Summary                               Conform is configured to report both good and bad timing outcomes.
+22:55:09.959                                              
+22:55:09.959 Connect                                      At 22:53:42.351 Connect              0.007 seconds. ✓ (STANDARD)
+22:55:09.959 InterfaceVersion                             At 22:53:45.370 InterfaceVersion     0.000 seconds. ✓ (FAST)
+22:55:09.959 Connected                                    At 22:53:45.374 Connected            0.004 seconds. ✓ (FAST)
+22:55:09.959 Description                                  At 22:53:45.391 Description          0.014 seconds. ✓ (FAST)
+22:55:09.960 DriverInfo                                   At 22:53:45.395 DriverInfo           0.003 seconds. ✓ (FAST)
+22:55:09.960 DriverVersion                                At 22:53:45.399 DriverVersion        0.003 seconds. ✓ (FAST)
+22:55:09.960 Name                                         At 22:53:45.403 Name                 0.003 seconds. ✓ (FAST)
+22:55:09.960 SupportedActions                             At 22:53:45.420 SupportedActions     0.017 seconds. ✓ (FAST)
+22:55:09.960 DeviceState                                  At 22:53:45.440 DeviceState          0.020 seconds. ✓ (FAST)
+22:55:09.960 CalibratorState                              At 22:53:45.467 CalibratorState      0.007 seconds. ✓ (FAST)
+22:55:09.960 CoverState                                   At 22:53:45.470 CoverState           0.003 seconds. ✓ (FAST)
+22:55:09.960 MaxBrightness                                At 22:53:45.473 MaxBrightness        0.003 seconds. ✓ (FAST)
+22:55:09.960 Brightness                                   At 22:53:45.479 Brightness           0.003 seconds. ✓ (FAST)
+22:55:09.960 CalibratorChanging                           At 22:53:45.485 CalibratorChanging   0.003 seconds. ✓ (FAST)
+22:55:09.960 CoverMoving                                  At 22:53:45.488 CoverMoving          0.003 seconds. ✓ (FAST)
+22:55:09.960 OpenCover                                    At 22:53:45.495 OpenCover            0.003 seconds. ✓ (STANDARD)
+22:55:09.960 CloseCover                                   At 22:54:04.135 CloseCover           0.005 seconds. ✓ (STANDARD)
+22:55:09.960 HaltCover                                    At 22:54:24.944 HaltCover            0.004 seconds. ✓ (STANDARD)
+22:55:09.960 HaltCover                                    At 22:54:34.278 HaltCover            0.005 seconds. ✓ (STANDARD)
+22:55:09.960 CalibratorOn                                 At 22:54:34.373 CalibratorOn         0.002 seconds. ✓ (STANDARD)
+22:55:09.960 CalibratorOn                                 At 22:54:44.149 CalibratorOn         0.256 seconds. ✓ (STANDARD)
+22:55:09.961 CalibratorOn                                 At 22:54:44.432 CalibratorOn         0.259 seconds. ✓ (STANDARD)
+22:55:09.961 CalibratorOn                                 At 22:54:44.724 CalibratorOn         0.261 seconds. ✓ (STANDARD)
+22:55:09.961 CalibratorOn                                 At 22:54:45.017 CalibratorOn         0.260 seconds. ✓ (STANDARD)
+22:55:09.961 CalibratorOff                                At 22:54:45.307 CalibratorOff        0.255 seconds. ✓ (STANDARD)
+22:55:09.961 Disconnect                                   At 22:55:09.953 Disconnect           0.006 seconds. ✓ (STANDARD)
+22:55:09.961                                              
+22:55:09.961 Congratulations, all members returned within their target response times!!          

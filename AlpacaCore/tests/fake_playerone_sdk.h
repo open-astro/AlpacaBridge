@@ -39,6 +39,8 @@ namespace alpacacore::test {
 // hot-plug enumeration; image-ready is immediate unless set_timing_clock() times the
 // exposure (#2693); set_image_size/start/bin
 // model the state changes but not additional model-specific SDK alignment.
+// set_id_forgotten() forgets every camera at once (the SDK forgets only the pulled
+// one) and leaves the enumeration listing it; a relink must clear it first (#3639).
 // hold_image_data intentionally ignores the SDK timeout to model a late return
 // and is always released by explicit test release or stop_exposure(). The SDK
 // returns only success/timeout, not an actual byte count, so a partial successful
@@ -99,12 +101,21 @@ public:
         if (before_call) before_call("open_camera");
         alpacacore::test::connect_hold(open_delay_);  // connect_hold_gate.h
         std::lock_guard<std::mutex> lock(mutex_);
+        if (id_forgotten_.load()) {
+            // POAOpenCamera on an id the SDK no longer knows: InvalidValue through the wrapper (issue #3639).
+            throw alpacacore::AlpacaException("POAOpenCamera: invalid camera id",
+                                              alpacacore::AlpacaError::InvalidValue);
+        }
         if (auto* listed = find_listed_locked(camera_id)) {
             ++listed->open_refs;
         } else {
             ++open_refs_;
         }
         open_count_.fetch_add(1);
+    }
+    bool camera_replugged(int) override {
+        if (before_call) before_call("camera_replugged");
+        return replugged_.load() || replugged_silently_.load();
     }
     void init_camera(int camera_id) override {
         if (before_call) before_call("init_camera");
@@ -124,6 +135,8 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         if (auto* listed = find_listed_locked(camera_id)) {
             if (listed->open_refs > 0) --listed->open_refs;
+        } else if (camera_id != camera_.camera_id) {
+            return;  // no such camera: nothing closes, so open_count() and close_count() differ
         } else {
             if (downloads_in_flight_ != 0) close_during_download_.store(true);
             if (open_refs_ > 0) --open_refs_;
@@ -357,10 +370,11 @@ public:
         pulse_off_count_.fetch_add(1);
         if (pulse_off_failure_.load()) throw std::runtime_error("scripted pulse-off failure");
     }
-    double get_temperature_c(int) override {
+    // One temperature for every camera; the open check is the asked camera's (the thermal switch reads a listed one).
+    double get_temperature_c(int camera_id) override {
         if (before_call) before_call("get_temperature_c");
         std::lock_guard<std::mutex> lock(mutex_);
-        require_open_locked("get_temperature_c");
+        require_open_locked("get_temperature_c", camera_id);
         if (device_gone_) {
             // The real wrapper's throw_on_error() maps POA_ERROR_DEVICE_NOT_FOUND to NotConnected.
             throw alpacacore::AlpacaException("POAGetConfig: device not found", alpacacore::AlpacaError::NotConnected);
@@ -621,6 +635,16 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         temperature_c_ = celsius;
     }
+    // Issue #3639: the SDK re-enumerated after a pull and no longer knows the camera's id. Every per-device call that
+    // checks the open fails as POA_ERROR_INVALID_ID does through the wrapper (NotConnected); the close still succeeds.
+    void set_id_forgotten(bool forgotten) { id_forgotten_.store(forgotten); }
+    // Issue #3688: a pull and a replug that no call saw. The SDK still knows the id, every per-device call that
+    // checks the open fails with a generic error (DriverException through the wrapper, as POA_ERROR_OPERATION_FAILED
+    // is), and camera_replugged() answers true, as the wrapper's sysfs check does for the renumbered device.
+    void set_replugged(bool replugged) { replugged_.store(replugged); }
+    // Issue #3688, as the rig showed it (Ceres 462M, SDK 3.11.0, 2026-12-20): after the replug the old open answers
+    // every call with success and readiness stays false (set_image_ready(false)); only camera_replugged() tells.
+    void set_replugged_silently(bool replugged) { replugged_silently_.store(replugged); }
     // The temperature read fails as POA_ERROR_DEVICE_NOT_FOUND does through the wrapper (NotConnected).
     void set_device_gone(bool gone) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -723,6 +747,16 @@ private:
 
     // Without an id: the default camera, which every exposure call means.
     void require_open_locked(const char* operation, std::optional<int> camera_id = std::nullopt) {
+        if (id_forgotten_.load()) {
+            // POA_ERROR_INVALID_ID through the wrapper (issue #3639).
+            throw alpacacore::AlpacaException(std::string(operation) + ": invalid camera id",
+                                              alpacacore::AlpacaError::NotConnected);
+        }
+        if (replugged_.load()) {
+            // A generic failure on the old plug's handle (issue #3688).
+            throw alpacacore::AlpacaException(std::string(operation) + ": operation failed",
+                                              alpacacore::AlpacaError::DriverException);
+        }
         if (camera_id.has_value()) {
             if (const auto* listed = find_listed_locked(*camera_id)) {
                 if (listed->open_refs > 0) return;
@@ -801,6 +835,9 @@ private:
     std::atomic<int> image_size_set_count_{0};
     std::atomic<bool> close_during_download_{false};
     std::atomic<bool> operation_after_close_{false};
+    std::atomic<bool> id_forgotten_{false};
+    std::atomic<bool> replugged_{false};
+    std::atomic<bool> replugged_silently_{false};
     std::atomic<bool> start_readback_started_{false};
 };
 

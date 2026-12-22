@@ -94,6 +94,11 @@ TEST_CASE("Altaircam C API - AAF writes, reads and range queries pass their acti
     cases::aaf_calls_pass_action_and_value<AltaircamBrand>();
 }
 
+TEST_CASE("Altaircam C API - a pulled AAF reads 0 with success and only the device check fails",
+          "[altair][altair-c-api]") {
+    cases::device_check_fails_on_a_pulled_unit<AltaircamBrand>();
+}
+
 TEST_CASE("Altaircam C API - filter wheel slot count, home and position use the wheel options",
           "[altair][altair-c-api]") {
     cases::filter_wheel_slot_home_and_position<AltaircamBrand>();

@@ -21,9 +21,11 @@
 
 #include <atomic>
 #include <cmath>
+#include <concepts>
 #include <cstddef>
 #include <exception>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -31,7 +33,14 @@
 
 namespace alpacacore::util {
 
-// One port of a GPIO power-port board, as the shared driver serves it.
+// The value range of a read-only sensor port (an input voltage, a temperature).
+struct PowerPortReadingRange {
+    double min = 0.0;
+    double max = 0.0;
+    double step = 0.01;
+};
+
+// One port of a power-port board, as the shared driver serves it.
 struct PowerPortProfilePort {
     std::string name;          // the switch name until a client renames it
     std::string description;   // SwitchDescription
@@ -39,6 +48,9 @@ struct PowerPortProfilePort {
     bool writable = true;      // CanWrite; a read-only port answers writes NotImplemented
     bool has_line = true;      // false for a port with no GPIO line (the iMate pass-through)
     bool pwm_enabled = false;  // 0-100 in steps of 1; otherwise 0-1
+    // Set for a read-only sensor port (the SynLink's input voltage and temperatures): its Min/Max/SwitchStep, and the
+    // wrapper's get_value() answers a double in that range. Such a port is never writable.
+    std::optional<PowerPortReadingRange> reading;
 };
 
 // What one board tells the shared driver: plain data, built by the vendor's
@@ -83,6 +95,12 @@ public:
           wrapper_(std::forward<WrapperArgs>(wrapper_args)...) {
         // port_count() is read here, before open(): every wrapper takes its port table from the config. A wrapper that
         // learns its ports only when opened would be refused, so it needs its own check instead of this one.
+        for (const auto& p : profile_.ports) {
+            if (p.reading && p.writable) {
+                throw AlpacaException(profile_.name + ": sensor port " + p.name + " must be read-only",
+                                      AlpacaError::InvalidValue);
+            }
+        }
         if (wrapper_.port_count() != profile_.ports.size()) {
             throw AlpacaException(profile_.name + ": the port wrapper has " + std::to_string(wrapper_.port_count()) +
                                       " ports but the profile lists " + std::to_string(profile_.ports.size()),
@@ -132,7 +150,19 @@ public:
     // or disconnect and never nests a lock with AsyncConnectable's
     // pending_mutex_. Not the wrapper's is_open(): the lines may be held
     // since the server start without a client connected (decision 0021).
-    bool get_connected() const override { return connected_.load(std::memory_order_acquire); }
+    // A wrapper whose link is lost reads disconnected (decision 0009 rule 3).
+    bool get_connected() const override { return connected_.load(std::memory_order_acquire) && !wrapper_link_lost(); }
+
+    // The wrapper's fault text when it has one (decision 0009 rule 5); a board with no link has none.
+    std::string get_link_fault() const override {
+        if constexpr (requires(const Wrapper& w) {
+                          { w.link_fault() } -> std::convertible_to<std::string>;
+                      }) {
+            return wrapper_.link_fault();
+        } else {
+            return {};
+        }
+    }
 
     ALPACA_ASYNC_CONNECT_FORWARDERS()
 
@@ -149,7 +179,9 @@ public:
         // in-flight connect looks idempotent (both sides see disconnected) and
         // would be silently dropped without the record; a connect must honor a
         // newer pending disconnect by staying down.
-        if (!connected && record_disconnect_if_connect_in_flight(get_connected())) {
+        // A lost link reads disconnected for a connect, so the client's Connect relinks it; the disconnect gate
+        // takes the raw flag, so Connected=false still releases a lost link (decision 0009 rules 3 and 4).
+        if (!connected && record_disconnect_if_connect_in_flight(connected_.load(std::memory_order_acquire))) {
             return;
         }
         if (connected && consume_pending_disconnect(get_connected())) {
@@ -159,6 +191,10 @@ public:
             if (get_connected()) {
                 return;
             }
+            // A wrapper whose link was lost (under a client or held since the server start) starts over.
+            if (wrapper_.is_open() && wrapper_link_lost()) {
+                wrapper_.close();
+            }
             // Lines held since the server start (decision 0021) are taken over as they are.
             if (!wrapper_.is_open()) {
                 wrapper_.open();
@@ -167,7 +203,7 @@ public:
         } else {
             // A Disconnect with no client connected keeps lines held since the
             // server start: releasing them would drop a PWM duty to full on.
-            if (!get_connected()) {
+            if (!connected_.load(std::memory_order_acquire)) {
                 return;
             }
             connected_.store(false, std::memory_order_release);
@@ -225,8 +261,8 @@ public:
     bool get_switch(int id) const override {
         validate_id(id);
         ensure_connected();
-        // A wrapper's get_value() is never negative (0-1, or a 0-100 duty), so
-        // "above 0" and "not 0" are the same test on every board.
+        // A value above 0 reads true. A heater or power port is never negative (0-1, or a 0-100 duty); a sensor
+        // port at or below 0 (a temperature below freezing) reads false, which ASCOM allows for an analog switch.
         return wrapper_.get_value(static_cast<std::size_t>(id)) > 0;
     }
 
@@ -257,6 +293,14 @@ public:
         // precede the connection check (ASCOM precedence, issue #2264).
         if (!std::isfinite(value)) {
             throw AlpacaException("Switch value must be a finite number", AlpacaError::InvalidValue);
+        }
+        if (const auto& reading = port(id).reading) {
+            // A sensor port: a value in its range answers NotConnected, then NotImplemented (read-only).
+            if (value < reading->min || value > reading->max) {
+                throw AlpacaException(port(id).range_error, AlpacaError::InvalidValue);
+            }
+            ensure_connected();
+            ensure_writable(id);
         }
         const long rounded = std::lround(value);
         if (rounded < 0 || rounded > static_cast<long>(get_max_switch_value_unchecked(id))) {
@@ -300,7 +344,7 @@ public:
 
     double get_min_switch_value(int id) const override {
         validate_id(id);
-        return 0.0;
+        return port(id).reading ? port(id).reading->min : 0.0;
     }
 
     double get_max_switch_value(int id) const override {
@@ -310,7 +354,7 @@ public:
 
     double get_switch_step(int id) const override {
         validate_id(id);
-        return 1.0;
+        return port(id).reading ? port(id).reading->step : 1.0;
     }
 
 private:
@@ -320,6 +364,17 @@ private:
     // A failed save is logged by the store; the port was still set.
     void save_port_state(int id, int value) {
         PowerPortStateStore::save(get_unique_id(), id, value * 100.0 / get_max_switch_value_unchecked(id));
+    }
+
+    // Whether the wrapper's link is lost: false for a board whose wrapper has no link (GPIO lines). Lock-free.
+    bool wrapper_link_lost() const {
+        if constexpr (requires(const Wrapper& w) {
+                          { w.link_lost() } -> std::convertible_to<bool>;
+                      }) {
+            return wrapper_.link_lost();
+        } else {
+            return false;
+        }
     }
 
     void ensure_connected() const {
@@ -343,8 +398,11 @@ private:
         }
     }
 
-    // A PWM port is an analog channel [0,100]; a boolean port is [0,1].
-    double get_max_switch_value_unchecked(int id) const { return port(id).pwm_enabled ? 100.0 : 1.0; }
+    // A PWM port is an analog channel [0,100]; a boolean port is [0,1]; a sensor port has its own range.
+    double get_max_switch_value_unchecked(int id) const {
+        if (port(id).reading) return port(id).reading->max;
+        return port(id).pwm_enabled ? 100.0 : 1.0;
+    }
 
     const int device_number_;
     const PowerPortProfile profile_;

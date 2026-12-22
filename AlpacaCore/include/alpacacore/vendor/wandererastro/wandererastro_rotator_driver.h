@@ -15,12 +15,11 @@
 #include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/rotator_driver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 
-#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
-#include <thread>
 
 namespace alpacacore::vendor::wandererastro {
 
@@ -57,9 +56,20 @@ std::unique_ptr<RotatorDriver> create_wandererastro_rotator_by_index(int device_
 /// come from the factories above (anything else throws std::bad_cast).
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(RotatorDriver& driver);
 
-/// Test seam: the thread the connection task runs on (AsyncConnectable::set_connection_spawn_for_testing). A spawn
-/// that holds the task before it runs lets a case queue a Disconnect against a Connect still in flight. Set it before
-/// the first connect or disconnect. `driver` must come from the factories above (std::bad_cast otherwise).
-void set_connection_spawn_for_testing(RotatorDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
+/// Test seams of the WandererRotator (issue #3888).
+struct WandererRotatorSeams {
+    /// The thread a connect or disconnect task runs on. A spawn that holds the task before it runs lets a case queue a
+    /// Disconnect against a Connect still in flight. Set it before the first connect or disconnect.
+    util::TestSpawn connection_spawn;
+    /// The thread a move's monitor runs on, so a case can refuse it. Set it before the first move.
+    util::TestSpawn monitor_spawn;
+    /// In every member that reads or uses the angle, on the calling thread between its link check and its state read,
+    /// so a case can clear the state in that window. Sync, Reverse and Move hold the command lock here: the hook may
+    /// read or disconnect the driver, not command it.
+    util::TestHook<void()> link_checked;
+};
+
+/// The seams of a driver from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+WandererRotatorSeams& seams_for_testing(RotatorDriver& driver);
 
 }  // namespace alpacacore::vendor::wandererastro

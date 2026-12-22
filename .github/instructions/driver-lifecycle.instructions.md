@@ -64,9 +64,8 @@ vendor-agnostic; do them in the driver from the start.
   50 ms, and the driver throws `connect_cancel_message("<device>")` ("<device> connection
   cancelled by Disconnect"). It reaches the lookup and the connect only: handshake reads keep
   their own timeouts. A flag, not a callback or a virtual (decision 0013 rule 5); a driver that
-  does not read it is unaffected. Eight mount drivers (Bisque, Celestron NexStar and CGX,
-  iOptron, OnStep, Rainbow Astro, SynScan, ZWO) pass it; the Sky-Watcher driver and the
-  remotealpaca telescope proxy do not.
+  does not read it is unaffected. All eight mount drivers that connect through it (Bisque, Celestron NexStar and
+  CGX, iOptron, OnStep, Rainbow Astro, SynScan, ZWO) and the OnStep focuser, rotator and switch pass it.
 - **Operation task threads: use the slot where a driver has adopted it.** The Celestron
   (NexStar and CGX), SynScan, Sky-Watcher and iOptron telescope drivers, the Bisque telescope's pulse guide, the OnStep
   telescope's MoveAxis re-send (#1378), Park/FindHome tail (#1430), status poll (#1783; its slot is `util::PolledState`'s since #2495) and pulse-end tick (`pulse_measurement_`, a one-shot measurement slot that publishes through the module), the ZWO telescope's GOTO setup, pulse drain, disconnect teardown, telemetry poll (#1918) and host clock re-sync (#2419), the OnStep, Celestron NexStar and SynScan host clock re-syncs (#2419), the Rainbow Astro telescope's motion, pulse-end, stop-verify and host clock re-sync bodies, the ZWO camera's pulse-guide turn-off (#1667), the QHY camera's temperature, telemetry, cooler-off and pulse-guide bodies (#1736), the SVBONY camera's pulse drain (#2735), and the Gemini focuser and flat panel run their operation bodies (async slew,
@@ -132,7 +131,8 @@ vendor-agnostic; do them in the driver from the start.
   slot mutex, the `StateSnapshot` mutex, the `util::PolledState` mutexes (a driver
   that composes `PolledState` for its poll-fed frame), the `util::CaptureSession` mutex (a
   camera that composes the session; it never nests with the slot mutex), the
-  `util::LinkLostStamp` mutex, the `util::LostLinkLatch` mutex (#3308) and the telescope's `util::MoveAxisLeaseBook` mutex (a MoveAxis cap's
+  `util::LinkLostStamp` mutex, the `util::LostLinkLatch` mutex (#3308), the `util::TestHook` mutex (one per
+  hook, held only to swap or copy the function, #3887) and the telescope's `util::MoveAxisLeaseBook` mutex (a MoveAxis cap's
   `note_axis_stopped()`, #2856) are leaves that nest under `mutex_` (decisions 0006, 0009, 0010,
   0016, 0020). `util::MoveAxisCap` (#3304) adds no leaf: its `latest()` is one atomic load, and `arm()` and
   `cancel()` are an atomic serial bump plus the slot mutex, so they run under `mutex_`; its per-axis start lock is taken first, with no driver
@@ -234,7 +234,7 @@ vendor-agnostic; do them in the driver from the start.
   `session_.record_abort()`, which `start()` applies as it publishes the exposure, so no body runs and no SDK
   exposure starts
   ([decision 0020](../../docs/decisions/0020-capture-session.md) rule 9, issue #2260): ZWO, SVBONY,
-  Player One, ToupTek and gphoto do (ZWO for its geometry setters only); Player One adds its own SDK term, and
+  Player One, ToupTek and gphoto do (the cooler setters stay writable on ZWO, #3840); Player One adds its own SDK term, and
   gphoto also refuses a StartExposure while a stopped body is still inside libgphoto2 after its 40 s wait
   (#1982, #3331). Checking the
   state *before* taking that lock is a TOCTOU.
@@ -420,7 +420,15 @@ Rules, applied to every cache-backed serial driver (Gemini PDH, WandererBox/Cove
   (`fault()`, "Serial link lost (errno N)") across the wrapper's port-release `close()` until a new link is moved in or
   the wrapper calls `clear_loss()` on Disconnect; the wrapper still closes the port under its own I/O lock. Every
   serial wrapper reads its errno verdict from the link since #2262 (OnStep was the last); a wrapper that also loses its
-  link with no errno (a removed node, a stale fault) keeps its own published latch and reason on top of it. The QHY Q-Focuser follows the same
+  link with no errno (a removed node, a stale fault) keeps its own published latch and reason on top of it. A
+  request/response wrapper (no poll and no reader, so an idle pull fails no exchange) also calls the link's
+  `note_unplugged()` from its `link_alive()` since #3481: it `stat()`s the path against the node the fd opened (device
+  number and inode), with no I/O and no wrapper lock, and on a node that is gone or re-pointed latches the same
+  verdict, "Serial link lost (device node gone)"; only the call that latched stamps, logs and releases the port, with a
+  `try_lock` of the I/O lock (an exchange that holds it meets the dead fd and releases it itself). The Gemini flat
+  panels, QHY CFW3, WandererRotator, iOptron iEFW, iEAF and iFR and the PrimaLuceLab focuser and rotator do (on the rig
+  the Gemini panel had read `Connected` true for 15 s after a pull); a polled wrapper finds a pull within its poll
+  period without it. The QHY Q-Focuser follows the same
   shape since #527, detected on its next transaction (request/response, no reader thread) with a
   lock-free latch the getter reads (the link's `lost()` since #2262); since #1310 that transaction is the state poll
   (250 ms), because the getters are served from a snapshot and make none. OnStep follows the Sky-Watcher shape since #1241
@@ -435,7 +443,14 @@ Rules, applied to every cache-backed serial driver (Gemini PDH, WandererBox/Cove
   `Connected` on its next call. The QHY integrated filter wheel drops it on `QHYCCD_ERROR_DEVICELOSE` from its own call since #1985
   ([QHY](qhy.instructions.md)), and the SVBONY camera on `SVB_ERROR_CAMERA_REMOVED` or `SVB_ERROR_CAMERA_CLOSED` from a
   device call since #1986, its exposure body included (`SVB_ERROR_INVALID_ID` is not evidence; unverified on hardware,
-  [SVBONY](svbony.instructions.md)). A second owner of a shared open whose close counts opens, not owners (the QHY
+  [SVBONY](svbony.instructions.md)). The Player One camera drops it on `NotConnected` from a device call since #3254
+  (`POA_ERROR_NOT_OPENED`, `DEVICE_NOT_FOUND`, `ACCESS_DENIED`, and since #3639 `POA_ERROR_INVALID_ID` on a per-device
+  call, which a pulled camera answers once anything re-enumerates; `POAOpenCamera` keeps `InvalidValue`) or on the `-300`
+  temperature sentinel, and its thermal switch the same way at once since #3639 ([Player One](playerone.instructions.md)).
+  Where an SDK answers a pulled device's reads from the open handle with success (the ToupTek AAF, AFW and thermal switch,
+  #3635; the Player One heater and fan, #3639), a polled status refill ends with one read the SDK does fail or flag for a
+  gone device (the ToupTek firmware read, the Player One temperature sentinel), asked once at connect and skipped for a
+  model that refuses it, so a refusal is never taken for a pull. A second owner of a shared open whose close counts opens, not owners (the QHY
   wrapper's `close_camera()`), releases its reference exactly once, at the loss or the Disconnect, whichever comes first:
   a second release drops the other owner's reference. The Astroasis focuser follows it since #1756
   (`AstroasisProtocolWrapper::link_alive()`, a lock-free latch set by a HID write or read error on the next transaction, which is the

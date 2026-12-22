@@ -29,7 +29,7 @@ namespace alpacacore::util {
  * period — see test_poll_settle.cpp for the bounce/fast-homer/timeout
  * batteries).
  *
- * Semantics (mirrors the ToupTek AFW wait_for_home contract exactly):
+ * Semantics (mirrors the ToupTek AFW wait_for_slot contract exactly):
  * - A reading either "looks settled" (e.g. a real slot number) or not (the
  *   firmware's in-motion sentinel). The caller applies its own predicate and
  *   feeds the boolean.

@@ -42,7 +42,8 @@
 # sanitizers-tsan and package-deb, which skip a PR into main: main's merge queue
 # (merge_group) runs them on the merge commit before it lands, so they gate the
 # merge without running on every push. They still run on a PR into stable/**
-# (no queue there), on a push to main or stable/**, and on workflow_dispatch
+# (a stable branch with a queue runs them again), on a push to main or
+# stable/**, and on workflow_dispatch
 # (`gh workflow run ci.yml --ref <branch>` runs them on a PR branch in this
 # repository before it is queued; a fork PR's branch is not here, so the queue
 # is its first run). format, clang-tidy, static-checks' ConformU step and cppcheck's check step run
@@ -225,6 +226,14 @@ jobs:
         # save step reads.
         run: runuser -u builder -- env CCACHE_DIR="$HOME/.cache/ccache" ./run_all_tests.sh
 
+      - name: Drop the compiler cache entries this build did not use
+        # ccache marks an entry as used on each hit, so an entry older than two
+        # hours belongs to an older commit. Keep the limit of every job that does
+        # this, in nightly-build.yml too, under two hours. Without this step the saved cache grew to CCACHE_MAXSIZE, and the caches of
+        # main and one stable branch did not fit in GitHub's 10 GB (issue #3827).
+        # No `if: always()`: a build that stopped early did not touch every entry.
+        run: ccache --evict-older-than 7200s
+
       - name: Compiler cache statistics
         if: always()
         run: ccache --show-stats
@@ -258,7 +267,9 @@ jobs:
     needs: build-reach
     if: ${{ !cancelled() && needs.build-reach.outputs.build != 'false' }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
+    # A run with no compiler cache to restore needs a little over 30 minutes. Keep it
+    # under the 45 minutes claude-review.yml waits for this job and build-vendors.
+    timeout-minutes: 40
     strategy:
       # Every shard runs to the end, so one red shard does not hide another's failures.
       fail-fast: false
@@ -408,17 +419,23 @@ jobs:
           CXXFLAGS: "--coverage -O0 -g"
           LDFLAGS: "--coverage -fuse-ld=gold"
           CTEST_SHARD: ${{ matrix.shard }}/3
+          # The branch ratchet reads the counters from before the [stress] cases (#3371).
+          BEFORE_STRESS_CMD: .github/scripts/coverage-collect.sh coverage-raw/branches-${{ matrix.shard }}.json
         # Zeroed first: the statistics live in the cached directory, so they
         # would otherwise add up every run since the cache was first saved.
         run: |
           ccache --zero-stats
           ./run_all_tests.sh
 
-      - name: Check explicit ZWO replay against the built fake mount
+      - name: Check explicit mount sequence replay against the built fake mounts
         if: matrix.shard == 1
         env:
-          ZWO_SEQUENCE_BINARY: AlpacaHTTP/build/AlpacaCore/tests/alpacacore_tests
+          MOUNT_SEQUENCE_BINARY: AlpacaHTTP/build/AlpacaCore/tests/alpacacore_tests
         run: python3 -I scripts/tests/test_nightly_mount_sequences.py NightlySequences.test_replay
+
+      - name: Drop the compiler cache entries this build did not use
+        # See the build-test job (issue #3827).
+        run: ccache --evict-older-than 7200s
 
       - name: Compiler cache statistics
         # --verbose lists why calls were uncacheable.
@@ -435,29 +452,11 @@ jobs:
           key: ccache-all-vendors-coverage-${{ github.sha }}
 
       - name: Collect this shard's coverage data
-        # Over the one tree run_all_tests.sh builds: AlpacaHTTP/build holds
-        # AlpacaCore as a subdirectory, and both suites write the same .gcda
-        # files there (issue #1251). Raw JSON only: build-vendors merges the
-        # three shards' files (gcovr -a adds the hit counts) and writes the
-        # reports. --exclude-throw-branches drops the exception branches gcc
-        # emits at every call that can throw (about 30% of all branches, issue
-        # #2958): the branch numbers count decisions the code makes.
+        # Raw JSON only: build-vendors merges the three shards' files (gcovr -a
+        # adds the hit counts) and writes the reports.
         env:
           SHARD: ${{ matrix.shard }}
-        run: |
-          set -euo pipefail
-          mkdir -p coverage-raw
-          gcovr --root . -j "$(nproc)" \
-            --exclude '.*/tests/' \
-            --exclude '.*/external/' \
-            --exclude '.*/examples/' \
-            --exclude '.*/build[^/]*/' \
-            --gcov-ignore-parse-errors=all \
-            --exclude-throw-branches \
-            --filter 'AlpacaCore/(src|include)/' \
-            --filter 'AlpacaHTTP/(src|include)/' \
-            --json "coverage-raw/shard-${SHARD}.json" \
-            AlpacaHTTP/build
+        run: .github/scripts/coverage-collect.sh "coverage-raw/shard-${SHARD}.json"
 
       - name: Upload this shard's coverage data
         # Re-running one failed shard reads its siblings from the earlier attempt. All events,
@@ -522,8 +521,9 @@ jobs:
           set -euo pipefail
           mkdir -p coverage/html
           shards=(coverage-raw/shard-*.json)
-          if [ "${#shards[@]}" -ne 3 ] || [ ! -f "${shards[0]}" ]; then
-            echo "::error::expected three shard coverage files, found: ${shards[*]}"
+          branches=(coverage-raw/branches-*.json)
+          if [ "${#shards[@]}" -ne 3 ] || [ "${#branches[@]}" -ne 3 ]; then
+            echo "::error::expected three shard and three branch coverage files, found: ${shards[*]} ${branches[*]}"
             exit 1
           fi
           tracefiles=()
@@ -538,6 +538,10 @@ jobs:
             --txt coverage/combined.txt \
             --json-summary-pretty --json-summary coverage/combined.json \
             --html-details coverage/html/index.html
+          # Without the [stress] cases, for the branch ratchet only (#3371).
+          gcovr --root . "${branches[@]/#/--add-tracefile=}" \
+            --filter 'AlpacaCore/(src|include)/' --filter 'AlpacaHTTP/(src|include)/' \
+            --json coverage/combined-branches-raw.json
           report() {
             local name="$1"
             shift
@@ -592,15 +596,16 @@ jobs:
         # against the nearest base-branch push run with a coverage artifact goes to the
         # job summary and an error annotation. A new untested file or a per-file
         # increase in missed lines fails the required all-vendors check. Files whose
-        # missed non-exception branches grew (#2958) are listed as warnings: branch
-        # coverage still switches between runs of the same source, so the branch
-        # ratchet reports only.
+        # missed non-exception branches grew (#2958) are listed as warnings. That part
+        # compares the reports collected before the [stress] cases, and it reports
+        # only until branch coverage stops switching between runs of the same
+        # source (#3371).
         if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           COVERAGE_RATCHET_MODE: fail
           COVERAGE_BRANCH_RATCHET_MODE: report
-        run: python3 -I scripts/coverage_ratchet.py --mode "${COVERAGE_RATCHET_MODE}" --branch-mode "${COVERAGE_BRANCH_RATCHET_MODE}" --pr coverage/combined-raw.json --find-base HEAD^1
+        run: python3 -I scripts/coverage_ratchet.py --mode "${COVERAGE_RATCHET_MODE}" --branch-mode "${COVERAGE_BRANCH_RATCHET_MODE}" --pr coverage/combined-raw.json --pr-branches coverage/combined-branches-raw.json --find-base HEAD^1
 
       - name: Require full per-file line coverage
         run: python3 -I scripts/coverage_ratchet.py --pr coverage/combined-raw.json --require-full
@@ -724,6 +729,10 @@ jobs:
           ASAN_OPTIONS: "abort_on_error=1:detect_leaks=1"
           UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
         run: ./run_all_tests.sh
+
+      - name: Drop the compiler cache entries this build did not use
+        # See the build-test job (issue #3827).
+        run: ccache --evict-older-than 7200s
 
       - name: Compiler cache statistics
         if: always()
@@ -971,6 +980,10 @@ jobs:
             cat "${log}"
             echo "::endgroup::"
           done
+
+      - name: Drop the compiler cache entries this build did not use
+        # See the build-test job (issue #3827).
+        run: ccache --evict-older-than 7200s
 
       - name: Compiler cache statistics
         if: always()
@@ -1371,6 +1384,30 @@ jobs:
         # CHANGELOG.md; a malformed fragment would break the release step.
         run: python3 scripts/changelog_fragments.py --self-test && python3 scripts/changelog_fragments.py --check
 
+      - name: Docs drift - Require a changelog fragment on the PR
+        # The exemptions are listed under "Changelog fragments" in
+        # packaging-release.instructions.md (#3438): Dependabot, a release PR
+        # and a merge down, the last decided by scripts/merge_down.py. The head
+        # name is untrusted text: env only.
+        if: >-
+          ${{ !cancelled() && github.event_name == 'pull_request'
+          && github.event.pull_request.user.login != 'dependabot[bot]' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          set -euo pipefail
+          if [[ "$SAME_REPO" == true && "$HEAD_REF" == release/* ]]; then
+            echo "release PR: exempt"
+          elif python3 scripts/merge_down.py --exempt --head-ref "$HEAD_REF" --base-ref "$GITHUB_BASE_REF" \
+                 --base-rev "$BASE_SHA" --head-rev "$HEAD_SHA" --same-repo "$SAME_REPO"; then
+            echo "merge down: exempt"
+          else
+            python3 scripts/changelog_fragments.py --check-pr "$BASE_SHA"
+          fi
+
       - name: Docs drift - Self-test the debian/changelog generator
         if: ${{ !cancelled() }}
         # build_deb.sh feeds the fragments into the .deb changelog through
@@ -1392,8 +1429,8 @@ jobs:
 
       - name: Docs drift - Self-test the cache pruning rule
         if: ${{ !cancelled() }}
-        # cache-prune.yml runs it only after a run on main; here a change to
-        # which caches it deletes fails the PR that makes it.
+        # cache-prune.yml runs it only after a run on main or stable/**; here a
+        # change to which caches it deletes fails the PR that makes it.
         run: python3 scripts/prune_actions_caches.py --self-test
 
       - name: Docs drift - Self-test the merge-down exemption
@@ -1542,6 +1579,12 @@ jobs:
         # install_alpaca_service.sh install over shims (sudo records, runs nothing): the dialout and gpio
         # groups and the udev rules build_and_run.sh also sets up, through scripts/host_setup.sh (#1698).
         run: ./scripts/test_host_setup.sh
+
+      - name: ShellCheck - build_deb.sh self-test (--sanitize refused under GitHub Actions)
+        if: ${{ !cancelled() }}
+        # build_deb.sh over shims (the build tools record their call, build nothing): --sanitize
+        # stops before any build step under GITHUB_ACTIONS, so a sanitized .deb is never published (#3430).
+        run: ./scripts/test_build_deb.sh
 
       - name: JavaScript - Syntax-check web UI JavaScript
         if: ${{ !cancelled() }}

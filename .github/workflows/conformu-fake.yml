@@ -107,6 +107,7 @@ on:
       - "AlpacaCore/tests/fake_ioptron_ifr.h"
       - "AlpacaCore/tests/fake_primalucelab.h"
       - "AlpacaCore/tests/fake_primalucelab_giotto.h"
+      - "AlpacaCore/tests/fake_primalucelab_unit.h"
       - "AlpacaCore/tests/fake_qhy_qfocuser.h"
       - "AlpacaCore/tests/conformu_filterwheel_factories.h"
       - "AlpacaCore/tests/fake_zwo_efw_sdk.h"

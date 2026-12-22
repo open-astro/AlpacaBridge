@@ -337,14 +337,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 227,
-    "mutator": "cxx_remove_void_call",
-    "line": "proxy_.connect([this] { return read_at_connect(); });",
-    "classification": "equivalent",
-    "reason": "proxy_.connect takes const std::function<...>& (upstream_proxy.h:268), so line 227 builds a std::function temporary from the [this] lambda and destroys it at the end of the full expression. In -O0 IR the cleanup destructor carries the statement-start location 227:13, while the member call itself sits at the member-name column. Removing the real connect call would fail every rig.connect() (REQUIRE get_connected) and 'Connect and Disconnect are forwarded' (test_remotealpaca_camera.cpp:836), so the surviving mutant can only be the temporary's ~function. The lambda captures only this, fits the local buffer and is trivially destructible, so skipping the destructor frees nothing and changes nothing. Same verdict as the LLVM-IR-checked OC:175, rotator:141, switch:203 and safetymonitor:106."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
     "at": 231,
     "mutator": "cxx_remove_void_call",
     "line": "proxy_.with_state([this](Proxy::State&) { image_.reset(); });",
@@ -369,27 +361,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 336,
-    "mutator": "cxx_remove_void_call",
-    "line": "self.run([&self, serial, &fetched](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "Without self.run(...) no download happens and fetched stays null, so 'return *fetched' (:362) dereferences a null shared_ptr. 'Remote Alpaca Camera Driver - ImageArray is fetched as ImageBytes, decoded row-major, then held' (test_remotealpaca_camera.cpp:294) would crash at check_image(c.get_image_array(), 5, 6) (:304), and REQUIRE(calls(\"imagearray\")==1) (:305) fails too. The call is inside a try block (an invoke), the removal pattern this run did not apply (precedent: the telescope run() misreports)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
     "at": 378,
     "mutator": "cxx_remove_void_call",
     "line": "proxy_.require_connected();",
     "classification": "equivalent",
     "reason": "The next statement, proxy_.with_connected(...) at :326, calls require_connected() first (upstream_proxy.h:241-242). Between the two calls there is only the local 'serial = 0', so a disconnected or lost link throws the same NotConnected either way."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 388,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this, seconds, light](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "Removing run(...) drops the startexposure PUT and the Exposing write-through. 'Remote Alpaca Camera Driver - StartExposure reads Exposing at once, and only the poll reads ImageReady true' (test_remotealpaca_camera.cpp:264-272) asserts CHECK(rig.upstream.last_start()==\"2.5 false\") and CHECK(c.get_camera_state()==CameraState::Exposing). With no PUT, both fail. Matches telescope 389:9 (a std::function temporary passed to run; the mutant was likely not applied)."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
@@ -409,59 +385,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 423,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this, direction, duration](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "Removing run(...) drops the pulseguide PUT and the IsPulseGuiding write-through. 'Remote Alpaca Camera Driver - the setters are forwarded, written through and read back' does c.pulse_guide(2,500); CHECK(c.get_is_pulse_guiding()) (test_remotealpaca_camera.cpp:611-612). The frame still reads false, so the CHECK fails. Same std::function-temporary run() pattern as telescope 389:9."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 424,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Test-seam call command_hook_() in the PulseGuide body. The hook is empty in production, and no test installs a hook and then pulse-guides (the only camera use, test_remotealpaca_camera.cpp:555, does start and abort). Same verdict as the other drivers' command_hook_ mutants."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 424,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Test seam: command_hook_ is empty in production (set only via set_command_hook, cpp:515), so the condition is already false there. The only camera case that installs the hook ('an AbortExposure sent during a StartExposure', test_remotealpaca_camera.cpp:549-575) never calls pulse_guide. Same verdict as the other drivers' command_hook_ mutants."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
     "at": 464,
     "mutator": "cxx_remove_void_call",
     "line": "require_version(kFirstVersionV2, \"ReadoutMode\");",
     "classification": "equivalent",
     "reason": "Redundant. write_int (:473) calls require_version(kFirstVersionV2, \"ReadoutMode\") (:645) with the same version and member, throwing the identical NotImplemented text (:587-589). Between them only the with_connected range check (:465-472) runs; for an upstream below V2 the Connect stores readout_modes as lacks<> (:810, :583-584) with value nullopt, so `modes` is false and that check cannot throw first. require_connected (:463) guarantees a completed Connect, so held_ matches forwarded_version_."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 480,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this, fast](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "Removing run(...) sends no PUT and writes nothing through. 'StartY, FastReadout and SubExposureDuration are forwarded and written through' (test_remotealpaca_camera.cpp:626) would fail CHECK(c.get_fast_readout()) (:643, the held value is the Connect's error since the scripted camera has no FastReadout) and CHECK(count(puts,\"fastreadout\")==1) (:648). The call passes a temporary std::function built from the lambda, the invoke removal this run did not really apply (same as telescope :791, playerone :1314)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 481,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Test-seam call command_hook_() in the PulseGuide body. The hook is empty in production, and no test installs a hook and then pulse-guides (the only camera use, test_remotealpaca_camera.cpp:555, does start and abort). Same verdict as the other drivers' command_hook_ mutants."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 481,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Test seam: command_hook_ is empty in production (set only via set_command_hook, cpp:515), so the condition is already false there. The only camera case that installs the hook ('an AbortExposure sent during a StartExposure', test_remotealpaca_camera.cpp:549-575) never calls pulse_guide. Same verdict as the other drivers' command_hook_ mutants."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
@@ -473,59 +401,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 490,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this, on](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "Removing run(...) means set_cooler_on sends nothing and writes nothing through. 'the setters are forwarded, written through and read back' (test_remotealpaca_camera.cpp:577) does c.set_cooler_on(true); CHECK(c.get_cooler_on()) (:599-600); the scripted camera's cooleron defaults to false (alpaca_upstream_script.h:893), so it fails. The call takes a temporary std::function (an invoke), the removal this run did not apply."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 491,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Test-seam call command_hook_() in the PulseGuide body. The hook is empty in production, and no test installs a hook and then pulse-guides (the only camera use, test_remotealpaca_camera.cpp:555, does start and abort). Same verdict as the other drivers' command_hook_ mutants."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 491,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Test seam: command_hook_ is empty in production (set only via set_command_hook, cpp:515), so the condition is already false there. The only camera case that installs the hook ('an AbortExposure sent during a StartExposure', test_remotealpaca_camera.cpp:549-575) never calls pulse_guide. Same verdict as the other drivers' command_hook_ mutants."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
     "at": 555,
     "mutator": "cxx_replace_scalar_call_zr",
     "line": "return e.error_code() == AlpacaError::InvalidOperation && !e.is_asked_too_early();",
     "classification": "equivalent",
     "reason": "The mutant makes refused_too_early true for every InvalidOperation, including ones already flagged asked-too-early. Its callers are asked_too_early_if_refused (563, for LastExposureDuration/StartTime 313/316) and get_image_array's catch (357). For a flagged exception, AlpacaException::asked_too_early(e.what()) (error_handling.h:52-55) builds an exception with the same message (runtime_error what()), the same InvalidOperation code and the same flag that `throw;` would have rethrown. No remotealpaca code throws a derived AlpacaException that slicing could lose (grep of ': public AlpacaException' finds none under remotealpaca). So the client sees the same error either way."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 594,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this, member](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "Removing the run() in stop_or_abort (594-604) means no PUT is sent and CameraState is not read back. 'Remote Alpaca Camera Driver - AbortExposure and StopExposure are forwarded while faulted, others are not' CHECKs upstream.calls(\"stopexposure\") == 1 and calls(\"abortexposure\") == 1 (test_remotealpaca_camera.cpp:528-529) and puts().size() == puts_before + 2 (535). 'an AbortExposure whose CameraState read-back gets no reply' CHECKs calls(\"abortexposure\") == 1 (671)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 595,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Test-seam call command_hook_() in the PulseGuide body. The hook is empty in production, and no test installs a hook and then pulse-guides (the only camera use, test_remotealpaca_camera.cpp:555, does start and abort). Same verdict as the other drivers' command_hook_ mutants."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 595,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Test seam: command_hook_ is empty in production (set only via set_command_hook, cpp:515), so the condition is already false there. The only camera case that installs the hook ('an AbortExposure sent during a StartExposure', test_remotealpaca_camera.cpp:549-575) never calls pulse_guide. Same verdict as the other drivers' command_hook_ mutants."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
@@ -542,70 +422,6 @@
     "line": "proxy_.require_connected();",
     "classification": "equivalent",
     "reason": "The next statement, proxy_.with_connected(...) at :326, calls require_connected() first (upstream_proxy.h:241-242). Between the two calls there is only the local 'serial = 0', so a disconnected or lost link throws the same NotConnected either way."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 620,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this, member, parameter, bin, field](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "Removing set_bin's run() (620-638) means no PUT, no write-through and no read-back. 'Remote Alpaca Camera Driver - the setters are forwarded, written through and read back' does set_bin_x(2); CHECK(get_bin_x() == 2); CHECK(get_bin_y() == 2) (test_remotealpaca_camera.cpp:583-585) against a held 1. 'a bin write whose geometry read-back gets no reply' CHECKs get_bin_x() == 2 (692)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 621,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Test-seam call command_hook_() in the PulseGuide body. The hook is empty in production, and no test installs a hook and then pulse-guides (the only camera use, test_remotealpaca_camera.cpp:555, does start and abort). Same verdict as the other drivers' command_hook_ mutants."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 621,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Test seam: command_hook_ is empty in production (set only via set_command_hook, cpp:515), so the condition is already false there. The only camera case that installs the hook ('an AbortExposure sent during a StartExposure', test_remotealpaca_camera.cpp:549-575) never calls pulse_guide. Same verdict as the other drivers' command_hook_ mutants."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 648,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this, member, parameter, value, field, follows_gain](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "Removing write_int's run() (648-654) drops the PUT and the write-through for NumX/NumY/StartX/StartY/Gain/Offset/ReadoutMode. 'the setters are forwarded, written through and read back' does set_gain(50); CHECK(get_gain() == 50) against a held 10 (10 is shown at 525), then set_offset(7); CHECK(get_offset() == 7) (test_remotealpaca_camera.cpp:588-592). 'StartY, FastReadout and SubExposureDuration...' CHECKs the 'starty' PUT count == 1 (650)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 662,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this, member, parameter, value, field](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "Removing run(...) in write_double means no SetCCDTemperature PUT and no write-through. 'Remote Alpaca Camera Driver - the setters are forwarded, written through and read back' (test_remotealpaca_camera.cpp:601-602) does c.set_set_ccd_temperature(-15.5); CHECK(c.get_set_ccd_temperature() == -15.5), and the Connect read -10 (fake default setccdtemperature=-10, alpaca_upstream_script.h set_camera_defaults; test :218), so that check would fail. 'StartY, FastReadout and SubExposureDuration...' (:647-648) fails the same way for SubExposureDuration. The call passes a temporary lambda converted to a by-value std::function (an invoke). This run did not apply removals of that pattern (precedent playerone :1314/:1695). The sibling write_held removal at :665 was killed."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 663,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Test-seam call command_hook_() in the PulseGuide body. The hook is empty in production, and no test installs a hook and then pulse-guides (the only camera use, test_remotealpaca_camera.cpp:555, does start and abort). Same verdict as the other drivers' command_hook_ mutants."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 663,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Test seam: command_hook_ is empty in production (set only via set_command_hook, cpp:515), so the condition is already false there. The only camera case that installs the hook ('an AbortExposure sent during a StartExposure', test_remotealpaca_camera.cpp:549-575) never calls pulse_guide. Same verdict as the other drivers' command_hook_ mutants."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 682,
-    "mutator": "cxx_remove_void_call",
-    "line": "void run(std::function<void(util::OperationContext&)> body) { proxy_.run_command(std::move(body)); }",
-    "classification": "misreport",
-    "reason": "Removing proxy_.run_command(std::move(body)) means no camera command body ever runs: no PUT and no write-through. 'Remote Alpaca Camera Driver - the setters are forwarded, written through and read back' fails at c.set_bin_x(2); CHECK(c.get_bin_x() == 2) (test :582-583), and 'StartExposure reads Exposing at once...' fails at CHECK(rig.upstream.last_start() == \"2.5 false\") (:269). The call passes a moved by-value std::function (an invoke), a removal pattern this run did not apply (precedent playerone :1695)."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
@@ -662,132 +478,12 @@
     "reason": "Only the first division changes. Positive int dimensions give w*h < 2^62 and room*h < 2^58 on arm64 (room = 134201344). Neither product wraps. The unchanged w*h <= room/p implies w <= room/h and w <= room*h for p,h >= 1. Both versions choose the same cap."
   },
   {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_catalog.cpp",
-    "at": 82,
-    "mutator": "cxx_remove_void_call",
-    "line": "for (const ListenAddress& a : source()) out.push_back({a.host, a.port});",
-    "classification": "equivalent",
-    "reason": "Dropping the push_back itself would leave self() empty, so self_loop_refusal (self_loop.cpp:126) would return nullopt and test_catalog_builtins.cpp 'the remotealpaca factory refuses an upstream that is this server at configure' (REQUIRE(refused.rejection.has_value()) at :4835) would fail. That case ran: the sibling mutants at :79 and :96-97 were Killed. Since this mutant survived, the IR call Mull removed at 82:49 is the destructor of the ServerAddress temporary `{a.host, a.port}` moved into push_back (self_loop.h:29). Skipping it leaks only a moved-from std::string, with no observable effect."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_catalog.cpp",
-    "at": 111,
-    "mutator": "cxx_remove_void_call",
-    "line": "add_factory(catalog, DeviceType::ObservingConditions, \"observing conditions\",",
-    "classification": "misreport",
-    "reason": "Removing add_factory for ObservingConditions leaves no remotealpaca OC factory. catalog.bind then throws std::runtime_error from require_factory (device_catalog.cpp:263-265), not an AlpacaException. test_catalog_builtins.cpp:4799 'Builtin catalog - the remotealpaca factory refuses each field out of range with InvalidValue' ([unit], under the ALPACACORE_ENABLE_REMOTEALPACA define that tests/CMakeLists.txt:443 sets) fails on its first refusal CHECK and on REQUIRE(built.driver). The read_config bound mutants at :63-69 were Killed in the same run, so these cases ran. The survivor is the std::string('observing conditions') or lambda temporary artifact."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_catalog.cpp",
-    "at": 115,
-    "mutator": "cxx_remove_void_call",
-    "line": "add_factory(catalog, DeviceType::SafetyMonitor, \"safety monitor\",",
-    "classification": "misreport",
-    "reason": "test_catalog_builtins.cpp:4845 'the remotealpaca safety monitor factory refuses bad fields and this server' binds kRemoteAlpacaSafetyKey (:4859, REQUIRE driver != nullptr). Without the factory, bind throws runtime_error. Temporary-argument artifact."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_catalog.cpp",
-    "at": 119,
-    "mutator": "cxx_remove_void_call",
-    "line": "add_factory(catalog, DeviceType::Rotator, \"rotator\",",
-    "classification": "misreport",
-    "reason": "test_catalog_builtins.cpp:4873 'the remotealpaca rotator factory refuses bad fields and this server' binds kRemoteAlpacaRotatorKey (:4887). Without the factory, bind throws runtime_error. Temporary-argument artifact."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_catalog.cpp",
-    "at": 123,
-    "mutator": "cxx_remove_void_call",
-    "line": "add_factory(catalog, DeviceType::FilterWheel, \"filter wheel\",",
-    "classification": "misreport",
-    "reason": "test_catalog_builtins.cpp:4901 'the remotealpaca filter wheel factory refuses bad fields and this server' binds kRemoteAlpacaFilterWheelKey (:4915). Without the factory, bind throws runtime_error. Temporary-argument artifact."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_catalog.cpp",
-    "at": 127,
-    "mutator": "cxx_remove_void_call",
-    "line": "add_factory(catalog, DeviceType::Switch, \"switch\",",
-    "classification": "misreport",
-    "reason": "test_catalog_builtins.cpp:4929 'the remotealpaca switch factory refuses bad fields and this server' binds kRemoteAlpacaSwitchKey (:4943). Without the factory, bind throws runtime_error. Temporary-argument artifact."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_catalog.cpp",
-    "at": 131,
-    "mutator": "cxx_remove_void_call",
-    "line": "add_factory(catalog, DeviceType::Telescope, \"telescope\",",
-    "classification": "misreport",
-    "reason": "test_catalog_builtins.cpp:4957 'the remotealpaca telescope factory refuses bad fields and this server' binds kRemoteAlpacaTelescopeKey (:4971). Without the factory, bind throws runtime_error. Temporary-argument artifact."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_catalog.cpp",
-    "at": 135,
-    "mutator": "cxx_remove_void_call",
-    "line": "add_factory(catalog, DeviceType::Focuser, \"focuser\",",
-    "classification": "misreport",
-    "reason": "test_catalog_builtins.cpp:4985 'the remotealpaca focuser factory refuses bad fields and this server' binds kRemoteAlpacaFocuserKey (:4999). Without the factory, bind throws runtime_error. Temporary-argument artifact."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_catalog.cpp",
-    "at": 139,
-    "mutator": "cxx_remove_void_call",
-    "line": "add_factory(catalog, DeviceType::Camera, \"camera\",",
-    "classification": "misreport",
-    "reason": "test_catalog_builtins.cpp:5013 'the remotealpaca camera factory refuses bad fields and this server' binds kRemoteAlpacaCameraKey (:5027). Without the factory, bind throws runtime_error. Temporary-argument artifact."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_catalog.cpp",
-    "at": 143,
-    "mutator": "cxx_remove_void_call",
-    "line": "add_factory(catalog, DeviceType::Dome, \"dome\",",
-    "classification": "misreport",
-    "reason": "test_catalog_builtins.cpp:5041 'the remotealpaca dome factory refuses bad fields and this server' binds kRemoteAlpacaDomeKey (:5055). Without the factory, bind throws runtime_error. Temporary-argument artifact."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_catalog.cpp",
-    "at": 147,
-    "mutator": "cxx_remove_void_call",
-    "line": "add_factory(catalog, DeviceType::CoverCalibrator, \"cover calibrator\",",
-    "classification": "misreport",
-    "reason": "test_catalog_builtins.cpp:5069 'the remotealpaca cover calibrator factory refuses bad fields and this server' binds kRemoteAlpacaCoverKey (:5083). Without the factory, bind throws runtime_error. Temporary-argument artifact."
-  },
-  {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp",
     "at": 93,
     "mutator": "cxx_remove_void_call",
     "line": "shutdown_connection();",
     "classification": "misreport",
     "reason": "Without shutdown_connection() in the destructor, an in-flight connect task outlives the members it touches. test_remotealpaca_concurrency_stress.cpp:1193 'Remote Alpaca cover calibrator - destruction races an in-flight connect' (run_destruction_during_connect_stress, CHECK http.in_flight()==0) covers exactly this. It is tagged [stress], which Mull's ~[stress] filter excluded. No [unit] case destroys the driver with a connect in flight."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp",
-    "at": 139,
-    "mutator": "cxx_remove_void_call",
-    "line": "proxy_.connect([this] { return read_limits(); });",
-    "classification": "misreport",
-    "reason": "The replacement drops proxy_.connect(...) entirely, so a Connect never connects. Every Rig::connect() REQUIREs connect_and_park (test_remotealpaca_covercalibrator.cpp:86-87), and 'Connect and Disconnect are forwarded to the upstream' (:474) CHECKs calls(\"connect\")==1. The survivor is the lambda-to-std::function temporary artifact."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp",
-    "at": 182,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "The replacement drops run(body) in halt_cover, so no PUT is sent. test_remotealpaca_covercalibrator.cpp:322 'HaltCover is forwarded while the link is faulted, the rest is not' CHECKs calls(\"haltcover\")==1 (:345). The survivor is the lambda-to-std::function temporary artifact."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp",
-    "at": 183,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Same as :183:17: the only installed hook (test_remotealpaca_covercalibrator.cpp:400) is a no-op on every call after OpenCover's, and it is null in production."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp",
-    "at": 183,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "command_hook_ is a test seam that is null in production. Among the alpacacore_tests cases that drive this driver, only test_remotealpaca_covercalibrator.cpp:400 installs it, and that hook blocks only on its first call (held.exchange). OpenCover's body makes that first call, so the Halt body's call returns at once, and skipping it is indistinguishable."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp",
@@ -799,51 +495,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp",
-    "at": 253,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this, brightness](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "The replacement drops run(body) in calibrator_on. test_remotealpaca_covercalibrator.cpp:223 'CalibratorOn and CalibratorOff read NotReady at once' CHECKs calls(\"calibratoron\")==1 and a Brightness=60 form body (:229-230). Lambda-to-std::function temporary artifact."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp",
-    "at": 254,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Same as :183:17: the only installed hook (test_remotealpaca_covercalibrator.cpp:400) is a no-op on every call after OpenCover's, and it is null in production."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp",
     "at": 256,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "const bool changing_members = has_changing_members();",
     "classification": "equivalent",
     "reason": "For a V2 upstream, has_changing_members() is already true. For a V1 upstream, the extra frame.calibrator_changing write (:259) is never read. get_calibrator_changing refuses V1 in require_changing_members (:212-214) before it touches the frame. CoverCalibratorDriver::get_device_state reads it only through that getter (covercalibrator_driver.h:88), and sample() (:400-404) neither reads it nor asks for it for V1."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp",
-    "at": 271,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "The replacement drops run(body) in halt_cover, so no PUT is sent. test_remotealpaca_covercalibrator.cpp:322 'HaltCover is forwarded while the link is faulted, the rest is not' CHECKs calls(\"haltcover\")==1 (:345). The survivor is the lambda-to-std::function temporary artifact."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp",
-    "at": 272,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Same as :183:17: the only installed hook (test_remotealpaca_covercalibrator.cpp:400) is a no-op on every call after OpenCover's, and it is null in production."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp",
-    "at": 272,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "command_hook_ is a test seam that is null in production. Among the alpacacore_tests cases that drive this driver, only test_remotealpaca_covercalibrator.cpp:400 installs it, and that hook blocks only on its first call (held.exchange). OpenCover's body makes that first call, so the Halt body's call returns at once, and skipping it is indistinguishable."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp",
@@ -863,14 +519,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp",
-    "at": 351,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this, path](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "Removing run(...) in start_cover sends no PUT and writes nothing. 'OpenCover and CloseCover are forwarded and read Moving at once' then fails CHECK(rig.upstream.calls(\"opencover\") == 1) and CHECK(get_cover_state()==Moving) (test_remotealpaca_covercalibrator.cpp:196-198). The survivor is most likely the std::function temporary invoke."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp",
     "at": 353,
     "mutator": "cxx_remove_void_call",
     "line": "proxy_.client().put(path);",
@@ -886,14 +534,6 @@
     "reason": "For a V2 upstream, has_changing_members() is already true. For a V1 upstream, the extra frame.calibrator_changing write (:259) is never read. get_calibrator_changing refuses V1 in require_changing_members (:212-214) before it touches the frame. CoverCalibratorDriver::get_device_state reads it only through that getter (covercalibrator_driver.h:88), and sample() (:400-404) neither reads it nor asks for it for V1."
   },
   {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp",
-    "at": 362,
-    "mutator": "cxx_remove_void_call",
-    "line": "void run(std::function<void(util::OperationContext&)> body) { proxy_.run_command(std::move(body)); }",
-    "classification": "misreport",
-    "reason": "Removing proxy_.run_command(body) in run() (line 362) means no command body ever runs. 'OpenCover and CloseCover are forwarded and read Moving at once' then fails CHECK(rig.upstream.calls(\"opencover\") == 1). The survivor is most likely the by-value std::function invoke."
-  },
-  {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_dome_driver.cpp",
     "at": 136,
     "mutator": "cxx_remove_void_call",
@@ -903,123 +543,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_dome_driver.cpp",
-    "at": 180,
-    "mutator": "cxx_remove_void_call",
-    "line": "proxy_.connect([this] { return read_limits(); });",
-    "classification": "misreport",
-    "reason": "Removing proxy_.connect(...) means no Connect ever links. Every Rig::connect() (connect_and_park, then REQUIRE(get_connected())) fails, as does 'Connect and Disconnect are forwarded to the upstream' CHECK(calls(\"connect\")==1) (test_remotealpaca_dome.cpp:634). The survivor is most likely the lambda/std::function invoke."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_dome_driver.cpp",
-    "at": 236,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this, slaved](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "Removing run(...) in set_slaved means nothing is sent or written. 'SyncToAzimuth, SetPark and Slaved are forwarded and written through' fails CHECK(d.get_slaved()) after set_slaved(true) (test_remotealpaca_dome.cpp:566). It also fails the alpaca_error_message check for the refused write (line 574), because no error is thrown."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_dome_driver.cpp",
-    "at": 249,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this](util::OperationContext&) {",
-    "classification": "misreport",
-    "reason": "Removing run(...) in abort_slew sends no PUT. 'AbortSlew writes nothing: Slewing reads true until a poll after the stop' fails CHECK(rig.upstream.calls(\"abortslew\") == 1) (test_remotealpaca_dome.cpp:361) and the later CHECK_FALSE(get_slewing()) after the poll."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_dome_driver.cpp",
-    "at": 250,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Same as 250:17. The hook call in AbortSlew's body is a pass-through in every test that installs it, and the hook is empty in production."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_dome_driver.cpp",
-    "at": 250,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "This is the test seam command_hook_, empty in production. The tests that install it (test_remotealpaca_dome.cpp:419, 449) block only the first body, the slew's. AbortSlew's body passes straight through the hook in 'an AbortSlew sent during a slew', so skipping it changes nothing observable."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_dome_driver.cpp",
     "at": 251,
     "mutator": "cxx_remove_void_call",
     "line": "proxy_.client().put(\"abortslew\");",
     "classification": "misreport",
     "reason": "Removing put(\"abortslew\") fails 'AbortSlew writes nothing...' CHECK(calls(\"abortslew\")==1) (test_remotealpaca_dome.cpp:361). It also fails 'an AbortSlew sent during a slew reaches the upstream after the slew' CHECK(puts.back()==\"abortslew\") (line 437)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_dome_driver.cpp",
-    "at": 263,
-    "mutator": "cxx_remove_void_call",
-    "line": "start_motion(\"findhome\", {});",
-    "classification": "misreport",
-    "reason": "Removing start_motion(\"findhome\", {}) sends no FindHome. 'FindHome and Park read Slewing true at once and AtHome or AtPark from the poll' fails CHECK(rig.upstream.last_move()==\"findhome\") and CHECK(d.get_slewing()) (test_remotealpaca_dome.cpp:299-300)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_dome_driver.cpp",
-    "at": 268,
-    "mutator": "cxx_remove_void_call",
-    "line": "start_motion(\"park\", {});",
-    "classification": "misreport",
-    "reason": "Removing start_motion(\"park\", {}) fails the same case: CHECK(last_move()==\"park\") and CHECK(get_slewing()) (test_remotealpaca_dome.cpp:309-310), and later CHECK(get_at_park())."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_dome_driver.cpp",
-    "at": 286,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this](util::OperationContext&) { checked_put(\"setpark\", {}); });",
-    "classification": "misreport",
-    "reason": "Removing run(...) in set_park sends no PUT. 'SyncToAzimuth, SetPark and Slaved are forwarded and written through' fails CHECK(rig.upstream.calls(\"setpark\") == 1) (test_remotealpaca_dome.cpp:558)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_dome_driver.cpp",
-    "at": 286,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this](util::OperationContext&) { checked_put(\"setpark\", {}); });",
-    "classification": "misreport",
-    "reason": "Removing run(...) in set_park sends no PUT. 'SyncToAzimuth, SetPark and Slaved are forwarded and written through' fails CHECK(rig.upstream.calls(\"setpark\") == 1) (test_remotealpaca_dome.cpp:558)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_dome_driver.cpp",
-    "at": 295,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this, azimuth](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "Removing run(...) in sync_to_azimuth sends no PUT and does no read-back. 'SyncToAzimuth, SetPark and Slaved are forwarded and written through' fails CHECK(calls(\"synctoazimuth\")==1) and CHECK(get_azimuth()==330.0) (test_remotealpaca_dome.cpp:552-553). 'SyncToAzimuth reads the synced Azimuth back' fails CHECK(get_azimuth()==329.5) (line 533)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_dome_driver.cpp",
-    "at": 344,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this, member, params = std::move(params)](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "Without run(...) in start_motion (dome_driver.cpp:343-347), slew/findhome/park send nothing and write nothing. test_remotealpaca_dome.cpp:258 'a slew is forwarded and Slewing reads true at once...' fails CHECK(rig.upstream.last_move() == \"slewtoazimuth 200\") and CHECK(d.get_slewing()). The argument is a lambda converted to a std::function temporary, the artifact this run shows for removals."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_dome_driver.cpp",
-    "at": 351,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this, member, transition](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "Without run(...) in start_shutter (dome_driver.cpp:351-355), open_shutter sends no PUT and writes nothing. test_remotealpaca_dome.cpp:322 'the shutter commands write the transition through, never the end state' fails CHECK(rig.upstream.calls(\"openshutter\") == 1) and CHECK(d.get_shutter_status() == kOpening). The argument is a std::function temporary, the same artifact."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_dome_driver.cpp",
-    "at": 352,
-    "mutator": "cxx_remove_void_call",
-    "line": "in_progress_put(ctx, member, {}, [transition](const Plan& plan, Frame& frame) {",
-    "classification": "misreport",
-    "reason": "Without in_progress_put(...) at dome_driver.cpp:352 the shutter body does neither the checked_put nor the write_through. test_remotealpaca_dome.cpp:322 fails CHECK(rig.upstream.calls(\"openshutter\") == 1) and CHECK(d.get_shutter_status() == kOpening). The `{}` RemoteParams temporary argument fits the temporary-destructor artifact."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_dome_driver.cpp",
-    "at": 383,
-    "mutator": "cxx_remove_void_call",
-    "line": "void run(std::function<void(util::OperationContext&)> body) { proxy_.run_command(std::move(body)); }",
-    "classification": "misreport",
-    "reason": "Without proxy_.run_command at dome_driver.cpp:383 no dome command body ever runs. test_remotealpaca_dome.cpp:258 fails CHECK(rig.upstream.last_move() == \"slewtoazimuth 200\"), and :322 fails calls(\"openshutter\")==1. The moved std::function argument fits the invoke artifact."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_dome_driver.cpp",
@@ -1039,59 +567,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_filterwheel_driver.cpp",
-    "at": 115,
-    "mutator": "cxx_remove_void_call",
-    "line": "proxy_.connect([this] { return read_slots(); });",
-    "classification": "misreport",
-    "reason": "Without proxy_.connect at filterwheel_driver.cpp:115, set_connected(true) never connects. Every rig.connect() fails REQUIRE(connect_and_park(...)) / REQUIRE(get_connected()) (test_remotealpaca_filterwheel.cpp:86). 'Connect and Disconnect are forwarded to the upstream' (:311) fails calls(\"connect\")==1. Lambda-to-std::function temporary, the artifact."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_filterwheel_driver.cpp",
     "at": 149,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (!slots || position >= *slots) {",
     "classification": "equivalent",
     "reason": "The mutant makes `!slots` false. In the original, `slots` is always engaged past with_connected (filterwheel_driver.cpp:145-148), so `!slots` is already false there. store_slots (:228-234) publishes a count >0 under the state lock: read_slots throws on empty names (:216). It does so before connected_ goes true (upstream_proxy.h:310, :325). The disconnect stores connected_ false (:337) before clear_slot_count (filterwheel_driver.cpp:125). A failed Connect leaves connected_ false before its clear (:119). with_connected re-checks connected() under the same mutex_. The mutated code runs, but its value can never differ."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_filterwheel_driver.cpp",
-    "at": 152,
-    "mutator": "cxx_remove_void_call",
-    "line": "proxy_.run_command([this, position](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "Without proxy_.run_command at filterwheel_driver.cpp:152, set_position sends nothing. test_remotealpaca_filterwheel.cpp:178 'a Position write is forwarded and reads -1 until the upstream lands' fails CHECK(rig.upstream.last_position_put() == \"2\") and CHECK(get_position() == -1). Lambda-to-std::function temporary, the artifact."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_filterwheel_driver.cpp",
-    "at": 167,
-    "mutator": "cxx_remove_void_call",
-    "line": "proxy_.with_state([this, &offsets](Proxy::State&) { slots_.set_offsets(offsets); });",
-    "classification": "misreport",
-    "reason": "Removing slots_.set_offsets(offsets) also removes its length check (filterwheel_slots.h:84-89). test_remotealpaca_filterwheel.cpp:205 'Value range validation', section 'while connected, names and offsets take one entry per upstream slot', line 225: require_alpaca_error([&]{ set_focus_offsets({1,2,3,4,5}); }, InvalidValue) gets no throw with the mutant and fails. The sweep's case_t2_filterwheel_slot_data (test_contract_sweep.cpp:5968, :6001) fails too: InvalidValue on n+1 offsets, then get_focus_offsets()=={1,2,3} after Disconnect. set_offsets takes its vector by value, so the call builds a copy temporary: the temporary-destructor artifact."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_filterwheel_driver.cpp",
-    "at": 175,
-    "mutator": "cxx_remove_void_call",
-    "line": "proxy_.with_state([this, &names](Proxy::State&) { slots_.set_names(names); });",
-    "classification": "misreport",
-    "reason": "Removing slots_.set_names(names) also removes its length check and store. test_remotealpaca_filterwheel.cpp:224 require_alpaca_error(set_names({L,R,G}), InvalidValue) fails, and :228 get_names()=={L,R,G,B} fails. 'State machine contracts' (:380-381) fails set_names({A,B}) then get_names()=={A,B}. By-value vector parameter, so the call builds a copy temporary: the artifact."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_filterwheel_driver.cpp",
-    "at": 231,
-    "mutator": "cxx_remove_void_call",
-    "line": "slots_.set_names(std::move(read_names_));",
-    "classification": "misreport",
-    "reason": "Without slots_.set_names(read_names_) in store_slots, slots_ is reset (:230) and publish_slot_count fills the default 'Filter 1..4' names (filterwheel_slots.h:52-57). test_remotealpaca_filterwheel.cpp:144 'Position is the snapshot, Names and FocusOffsets the Connect's' fails CHECK(get_names() == kUpstreamNames) at :150 (kUpstreamNames = Red, Green, Blue, Clear). The by-value moved-vector argument fits the temporary artifact."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_filterwheel_driver.cpp",
-    "at": 232,
-    "mutator": "cxx_remove_void_call",
-    "line": "slots_.set_offsets(std::move(read_offsets_));",
-    "classification": "misreport",
-    "reason": "Without slots_.set_offsets(read_offsets_), publish_slot_count assigns zeros. test_remotealpaca_filterwheel.cpp:151 CHECK(get_focus_offsets() == kUpstreamOffsets) fails, since kUpstreamOffsets = {100,200,300,0} (:57). 'State machine contracts' :368 CHECK(get_focus_offsets()=={0,1,2,3,4}) fails too. By-value argument, temporary artifact."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_focuser_driver.cpp",
@@ -1103,75 +583,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_focuser_driver.cpp",
-    "at": 127,
-    "mutator": "cxx_remove_void_call",
-    "line": "proxy_.connect([this] { return read_limits(); });",
-    "classification": "misreport",
-    "reason": "Removing proxy_.connect(...) at :127 means no Connect ever happens. Rig::connect() (test_remotealpaca_focuser.cpp:83-85) does REQUIRE(driver->get_connected()), and 'Connect and Disconnect are forwarded to the upstream' checks calls('connect')==1, so both fail. The survival matches this run's pattern: removed invoke calls were not applied."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_focuser_driver.cpp",
-    "at": 175,
-    "mutator": "cxx_remove_void_call",
-    "line": "proxy_.run_command([this, temp_comp](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "Removing the TempComp run_command at :175 means no PUT tempcomp and no write-through. 'TempComp is forwarded and written through' (test_remotealpaca_focuser.cpp:383) fails CHECK(calls('tempcomp')==before+1) and CHECK(f.get_temp_comp()) before any poll (the frame holds false). Removed invoke, not applied in this run."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_focuser_driver.cpp",
-    "at": 176,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "command_hook_ is a test-only seam, null outside tests, so the call at :176 never runs in the product. The only case that installs a hook (test_remotealpaca_focuser.cpp:337) never calls set_temp_comp."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_focuser_driver.cpp",
-    "at": 176,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "command_hook_ is a test-only seam (:225, :276) and is null outside tests, so 'if (command_hook_)' at :176 is false either way. The only case that installs a hook ('a Halt sent during a move', test_remotealpaca_focuser.cpp:337) never calls set_temp_comp. Skipping the hook therefore changes no product behaviour."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_focuser_driver.cpp",
-    "at": 187,
-    "mutator": "cxx_remove_void_call",
-    "line": "proxy_.run_command([this](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "Removing the Halt run_command at :187 means no PUT halt and no IsMoving=false write-through. 'Halt is forwarded while the link is faulted, Move and TempComp are not' (test_remotealpaca_focuser.cpp:306) fails CHECK(calls('halt')==1). 'IsMoving reads false after a Halt that follows a Move' (:370) fails CHECK_FALSE(get_is_moving()). Removed invoke, not applied in this run."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_focuser_driver.cpp",
-    "at": 188,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "command_hook_ is a test-only seam, null outside tests, so the call at :176 never runs in the product. The only case that installs a hook (test_remotealpaca_focuser.cpp:337) never calls set_temp_comp."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_focuser_driver.cpp",
-    "at": 188,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "command_hook_ is a test-only seam (:225, :276) and is null outside tests, so 'if (command_hook_)' at :176 is false either way. The only case that installs a hook ('a Halt sent during a move', test_remotealpaca_focuser.cpp:337) never calls set_temp_comp. Skipping the hook therefore changes no product behaviour."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_focuser_driver.cpp",
     "at": 189,
     "mutator": "cxx_remove_void_call",
     "line": "proxy_.client().put(\"halt\");",
     "classification": "misreport",
     "reason": "Removing put(\"halt\") at :189 means the upstream never gets the Halt. 'a Halt sent during a move reaches the upstream after the move' (test_remotealpaca_focuser.cpp:337) fails REQUIRE(puts.size()>=2) / CHECK(puts.back()=='halt'). The faulted-link case (:306) fails CHECK(calls('halt')==1). Removed invoke, not applied."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_focuser_driver.cpp",
-    "at": 212,
-    "mutator": "cxx_remove_void_call",
-    "line": "proxy_.run_command([this, target, moves](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "Removing the Move run_command at :212 means no PUT move and no write-through. 'Move is forwarded and IsMoving reads true at once' (test_remotealpaca_focuser.cpp:193) fails CHECK(last_move()=='move 30000') and CHECK(get_is_moving()). Removed invoke, not applied."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_observingconditions_driver.cpp",
@@ -1188,30 +604,6 @@
     "line": "shutdown_connection();",
     "classification": "misreport",
     "reason": "Without shutdown_connection() in the destructor at :131, the connection thread is never joined, so ~std::thread in the AsyncConnectable base (async_connectable.h:532) runs std::terminate whenever a connect() task was ever spawned. 'Contract sweep tier 2 - remotealpaca_observingconditions - Connecting semantics' (test_contract_sweep.cpp:5862-5863, host at :3082, CS2_REMOTEALPACA at :4252) calls d.connect() through connect_and_observe (:1447) and then destroys the hosted driver, so it aborts. That case is a non-stress case in alpacacore_tests. The [stress] case 'destruction races an in-flight connect' fails too. Destructor invoke removal, not applied in this run."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_observingconditions_driver.cpp",
-    "at": 175,
-    "mutator": "cxx_remove_void_call",
-    "line": "proxy_.connect([this] { return probe_sensors(); });",
-    "classification": "misreport",
-    "reason": "A real removal of proxy_.connect(...) leaves set_connected(true) a no-op, so Rig::connect()'s REQUIRE(driver->get_connected()) (test_remotealpaca_observingconditions.cpp:82-83) fails in nearly every case, e.g. 'getters serve the polled snapshot and never call the upstream'. Mull's executed mutant is the destructor of the std::function temporary built from the lambda for connect(const std::function<...>&) (upstream_proxy.h:268), which shares 175:13 and is unobservable (small [this] capture, no heap)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_observingconditions_driver.cpp",
-    "at": 194,
-    "mutator": "cxx_remove_void_call",
-    "line": "proxy_.run_command([this, period](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "A real removal of proxy_.run_command(...) in set_average_period fails 'an upstream error passes through unchanged with its host' (test_remotealpaca_observingconditions.cpp:319-331): set_average_period(0.5) must throw the upstream's InvalidValue, and after set_average_period(0.25) CHECK(get_average_period()==0.25) reads 0. Mull's executed mutant is the destructor of run_command's by-value std::function temporary (upstream_proxy.h:360); inner mutants 196:32, 201:13, 203:17 were Killed."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_observingconditions_driver.cpp",
-    "at": 256,
-    "mutator": "cxx_remove_void_call",
-    "line": "proxy_.run_command([this](util::OperationContext& ctx) {",
-    "classification": "equivalent",
-    "reason": "Skips a temporary's destructor (LLVM IR check); removing the real run_command would fail the Refresh assertions. Leak only."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_observingconditions_driver.cpp",
@@ -1239,14 +631,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_observingconditions_driver.cpp",
-    "at": 280,
-    "mutator": "cxx_remove_void_call",
-    "line": "proxy_.set_poll_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "The current variant removes the setter that injects the refusal in 'Remote Alpaca ObservingConditions Driver - a state poll that cannot start fails the Connect'. Run 48186857890 reported Survived and run 49010186935 reported Killed."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_observingconditions_driver.cpp",
     "at": 315,
     "mutator": "cxx_replace_scalar_call_zr",
     "line": "const auto stopped = [&stop] { return stop && stop(); };",
@@ -1260,21 +644,6 @@
     "line": "const auto stopped = [&stop] { return stop && stop(); };",
     "classification": "equivalent",
     "reason": "The only stop passed in is refresh()'s superseded() (line 269), and it can never be true while the body runs. Superseded needs command_generation_ to move or b.superseded to be set (util/async_operation.h:389). Both happen only in command_op_.start() (async_operation.h:234/248), and only run_command() calls that (upstream_proxy.h:373). The previous caller holds command_order_mutex_ until its body has set done after body(ctx) returned (upstream_proxy.h:367-398), so no start can land during a measurement. Disconnect, Connect and the destructor use cancel_all_and_join(), which gives Cancelled (async_operation.h:291), not Superseded. stop() is therefore always false and stopped() is false with or without the mutant. The poll's sample() passes no stop."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_observingconditions_driver.cpp",
-    "at": 321,
-    "mutator": "cxx_lt_to_le",
-    "line": "for (std::size_t i = 0; i < kSensorCount; ++i) {",
-    "classification": "equivalent",
-    "reason": "With 'i <= kSensorCount' sample() reads supported[13], one past the std::array<bool, 13> copy it was given. The byte is uninitialised stack, so the extra upstream request happens only when it is nonzero. That is undefined behaviour, and only a sanitizer or a bounds-checked build sees it deterministically. Replayed by hand on x86_64 clang Debug (#3259 run 4): it survives 2 of 5 plain runs and 4 of 8 runs under 8 busy loops on 2 CPUs, and the other runs die in test_remotealpaca_observingconditions.cpp:634 ('a write sent during a Refresh's measurement waits for all of it') on the extra request. Mull reported it Survived in run 48009800159, like the same edit at :92 and, in other runs, :344 (that one segfaults on 10 of 10 replays).",
-    "identity": [
-      2,
-      35,
-      0,
-      36,
-      "<="
-    ]
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_observingconditions_driver.cpp",
@@ -1294,91 +663,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_rotator_driver.cpp",
-    "at": 141,
-    "mutator": "cxx_remove_void_call",
-    "line": "proxy_.connect([this] { return read_limits(); });",
-    "classification": "equivalent",
-    "reason": "Skips a temporary std::function's destructor (LLVM IR check); removing the real proxy_.connect would fail every connect test. Leak only."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_rotator_driver.cpp",
-    "at": 197,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this, reverse](util::OperationContext& ctx) {",
-    "classification": "equivalent",
-    "reason": "Skips a temporary's destructor (LLVM IR check); the real run is covered by the Sync-and-Reverse write-through case. Leak only."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_rotator_driver.cpp",
-    "at": 198,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Test seam command_hook_ call, empty in production."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_rotator_driver.cpp",
-    "at": 198,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Test seam command_hook_, empty in production; only a test installing a hook on SetReverse would see it."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_rotator_driver.cpp",
-    "at": 208,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this](util::OperationContext& ctx) {",
-    "classification": "equivalent",
-    "reason": "Skips a temporary's destructor (LLVM IR check); the real Halt run is asserted (calls(\"halt\")). Leak only."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_rotator_driver.cpp",
     "at": 210,
     "mutator": "cxx_remove_void_call",
     "line": "proxy_.client().put(\"halt\");",
     "classification": "equivalent",
     "reason": "Skips the destructor of put()'s default empty parameter vector (LLVM IR check); the real put(\"halt\") is asserted. No behaviour change."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_rotator_driver.cpp",
-    "at": 246,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this, position](util::OperationContext& ctx) {",
-    "classification": "equivalent",
-    "reason": "Skips a temporary's destructor (LLVM IR check); the real Sync run is asserted by the Sync case. Leak only."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_rotator_driver.cpp",
-    "at": 247,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Test seam command_hook_ call, empty in production."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_rotator_driver.cpp",
-    "at": 247,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Test seam command_hook_, empty in production; only a test installing a hook on SetReverse would see it."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_rotator_driver.cpp",
-    "at": 291,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this, member, position, moves](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "The source mutant drops run(...) in start_move() (:291-304), so MoveAbsolute, Move and MoveMechanical never reach the upstream. 'Remote Alpaca Rotator Driver - MoveAbsolute is forwarded and IsMoving and TargetPosition read at once' (test_remotealpaca_rotator.cpp:202) would fail at CHECK(rig.upstream.last_move() == \"moveabsolute 200\") and at CHECK(r.get_is_moving()). Mull's IR mutant only dropped a temporary's destructor."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_rotator_driver.cpp",
-    "at": 307,
-    "mutator": "cxx_remove_void_call",
-    "line": "void run(std::function<void(util::OperationContext&)> body) { proxy_.run_command(std::move(body)); }",
-    "classification": "misreport",
-    "reason": "The source mutant drops proxy_.run_command(std::move(body)) in run() (:307), so no rotator command body ever runs. 'Remote Alpaca Rotator Driver - Sync and Reverse are forwarded and written through' (test_remotealpaca_rotator.cpp:414) would fail at CHECK(rig.upstream.calls(\"sync\") == 1), and so would every move case. Mull's IR mutant dropped the by-value parameter's destructor."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_safetymonitor_driver.cpp",
@@ -1387,14 +676,6 @@
     "line": "shutdown_connection();",
     "classification": "misreport",
     "reason": "Without shutdown_connection() in ~RemoteAlpacaSafetyMonitorDriver (:62), the finished connection_thread_ is still joinable when the base is destroyed, so ~std::thread calls std::terminate. 'Contract sweep tier 2 - remotealpaca_safetymonitor - Connecting semantics' (test_contract_sweep.cpp:1485, host :3113, roster :4252) calls connect() async and then drops Hosted, so it would abort. Mull ran [contract] cases. The removal survived because a call inside a noexcept destructor is an invoke, and Mull did not apply it there, as with playerone/touptek destructors. The [stress] case 'Remote Alpaca safety monitor - destruction races an in-flight connect' covers it too."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_safetymonitor_driver.cpp",
-    "at": 106,
-    "mutator": "cxx_remove_void_call",
-    "line": "proxy_.connect({});  // the Connect reads nothing of its own: IsSafe is the first frame",
-    "classification": "misreport",
-    "reason": "The source mutant (Mull's replacement '(void)(proxy_)') drops proxy_.connect({}) (:106), so set_connected(true) never connects. 'Remote Alpaca SafetyMonitor Driver - Connect and Disconnect are forwarded to the upstream' (test_remotealpaca_safetymonitor.cpp:153) fails in Rig::connect at REQUIRE(driver->get_connected()) (:83) and at CHECK(calls(\"connect\")==1). Mull's IR form only dropped the empty std::function temporary's destructor."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_switch_driver.cpp",
@@ -1427,86 +708,6 @@
     "line": "shutdown_connection();",
     "classification": "misreport",
     "reason": "Without shutdown_connection() in ~RemoteAlpacaSwitchDriver (:159), the joinable connection_thread_ reaches ~std::thread and std::terminate runs. 'Contract sweep tier 2 - remotealpaca_switch - Connecting semantics' (test_contract_sweep.cpp:1485, host :3207) calls connect() async and then destroys the driver, so it would abort. The removal survived because a call inside a noexcept destructor is an invoke, which Mull did not apply (the playerone/touptek destructor precedent). The [stress] case 'Remote Alpaca switch - destruction races an in-flight connect' covers it as well."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_switch_driver.cpp",
-    "at": 203,
-    "mutator": "cxx_remove_void_call",
-    "line": "proxy_.connect([this] { return read_limits(); });",
-    "classification": "misreport",
-    "reason": "The source mutant drops proxy_.connect([this]{ return read_limits(); }) (:203), so the switch never connects. Every switch case fails in Rig::connect at REQUIRE(driver->get_connected()) (test_remotealpaca_switch.cpp:86), e.g. 'Remote Alpaca Switch Driver - SetSwitch and SetSwitchValue are forwarded and written through'. Mull's IR form only dropped the temporary std::function's destructor."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_switch_driver.cpp",
-    "at": 267,
-    "mutator": "cxx_remove_void_call",
-    "line": "proxy_.run_command([this, id, state, i](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "The source mutant drops proxy_.run_command(...) in set_switch (:267-279), so SetSwitch never reaches the upstream. 'Remote Alpaca Switch Driver - SetSwitch and SetSwitchValue are forwarded and written through' (test_remotealpaca_switch.cpp:242) fails at CHECK(rig.upstream.calls(\"setswitch\") == 1) and at CHECK_FALSE(s.get_switch(0)). Mull's IR form dropped the lambda/std::function temporary's destructor."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_switch_driver.cpp",
-    "at": 288,
-    "mutator": "cxx_remove_void_call",
-    "line": "proxy_.run_command([this, id, value, i](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "The reported mutant removes proxy_.run_command(...) from set_switch_value. 'Remote Alpaca Switch Driver - SetSwitch and SetSwitchValue are forwarded and written through' would fail at CHECK(rig.upstream.calls(\"setswitchvalue\") == 1) (test_remotealpaca_switch.cpp:247). The call sits inside an EH scope: the local Info i and the temporary std::function both have destructors, so it is an invoke. This run did not apply removals of invokes (same pattern as the Opus-checked playerone and bisque verdicts)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_switch_driver.cpp",
-    "at": 291,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "With zr, `if (command_hook_)` is always false. command_hook_ is a test seam that stays empty in production (switch_driver.cpp:535). The only switch case that sets it ('two writes ... in caller order', test_remotealpaca_switch.cpp:456) calls set_switch, not set_switch_value, so skipping the empty hook changes nothing."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_switch_driver.cpp",
-    "at": 309,
-    "mutator": "cxx_remove_void_call",
-    "line": "proxy_.run_command([this, id, state, i](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "The source mutant drops proxy_.run_command(...) in set_switch (:267-279), so SetSwitch never reaches the upstream. 'Remote Alpaca Switch Driver - SetSwitch and SetSwitchValue are forwarded and written through' (test_remotealpaca_switch.cpp:242) fails at CHECK(rig.upstream.calls(\"setswitch\") == 1) and at CHECK_FALSE(s.get_switch(0)). Mull's IR form dropped the lambda/std::function temporary's destructor."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_switch_driver.cpp",
-    "at": 312,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "With zr, `if (command_hook_)` is always false. command_hook_ is a test seam that stays empty in production (switch_driver.cpp:535). The only switch case that sets it ('two writes ... in caller order', test_remotealpaca_switch.cpp:456) calls set_switch, not set_switch_value, so skipping the empty hook changes nothing."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_switch_driver.cpp",
-    "at": 321,
-    "mutator": "cxx_remove_void_call",
-    "line": "proxy_.run_command([this, id, value, i](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "The reported mutant removes proxy_.run_command(...) from set_switch_value. 'Remote Alpaca Switch Driver - SetSwitch and SetSwitchValue are forwarded and written through' would fail at CHECK(rig.upstream.calls(\"setswitchvalue\") == 1) (test_remotealpaca_switch.cpp:247). The call sits inside an EH scope: the local Info i and the temporary std::function both have destructors, so it is an invoke. This run did not apply removals of invokes (same pattern as the Opus-checked playerone and bisque verdicts)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_switch_driver.cpp",
-    "at": 324,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "With zr, `if (command_hook_)` is always false. command_hook_ is a test seam that stays empty in production (switch_driver.cpp:535). The only switch case that sets it ('two writes ... in caller order', test_remotealpaca_switch.cpp:456) calls set_switch, not set_switch_value, so skipping the empty hook changes nothing."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_switch_driver.cpp",
-    "at": 334,
-    "mutator": "cxx_remove_void_call",
-    "line": "proxy_.run_command([this, id, name](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "The reported mutant removes run_command from set_switch_name. 'Remote Alpaca Switch Driver - SetSwitchName is forwarded and written through' would fail at CHECK(rig.upstream.calls(\"setswitchname\") == 1) and CHECK(s.get_switch_name(1) == \"Heater A\") (test_remotealpaca_switch.cpp:487-488). It is an invoke (the lambda captures a std::string, so the temporary std::function needs EH cleanup), a pattern this run did not apply."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_switch_driver.cpp",
-    "at": 337,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "With zr, `if (command_hook_)` is always false. command_hook_ is a test seam that stays empty in production (switch_driver.cpp:535). The only switch case that sets it ('two writes ... in caller order', test_remotealpaca_switch.cpp:456) calls set_switch, not set_switch_value, so skipping the empty hook changes nothing."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_switch_driver.cpp",
@@ -1547,14 +748,6 @@
     "line": "if (p.two_state && v && (*v == p.min || *v == p.max)) {",
     "classification": "equivalent",
     "reason": "The mutant only adds a dereference of a disengaged optional when GetSwitchValue errored. Its effect depends on the indeterminate payload equalling exactly p.min or p.max. 'a two-state switch's GetSwitch follows its value through the poll, the writes and a fault' runs that leg (test_remotealpaca_switch.cpp:680-685: error on getswitchvalue \"0\", then CHECK getswitch asked +3) and passes under the mutant. In practice the garbage does not match, and there is no defined behaviour a test could pin."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_switch_driver.cpp",
-    "at": 517,
-    "mutator": "cxx_remove_void_call",
-    "line": "read_limits_.switches.assign(static_cast<std::size_t>(count), Info{});",
-    "classification": "misreport",
-    "reason": "The reported mutant removes read_limits_.switches.assign(count, Info{}). The loop at :520 then indexes an empty vector (null data) on every Connect with switches and crashes. 'Remote Alpaca Switch Driver - SetSwitchName is forwarded and written through' (rig.connect() then get_switch_name(1)) and every other connected switch case would fail. The call builds a temporary Info{} with string members, which makes it an invoke, a pattern this run did not apply."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
@@ -1662,59 +855,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
-    "at": 286,
-    "mutator": "cxx_remove_void_call",
-    "line": "proxy_.connect([this] { return read_settings(); });",
-    "classification": "misreport",
-    "reason": "Without proxy_.connect() no Connect ever happens. Rig::connect() (test_remotealpaca_telescope.cpp:96-99) calls connect_and_park, which waits for the poll waiter that never appears (driver_rig.h:339-343), then REQUIRE(get_connected()). Both fail. 'Remote Alpaca Telescope Driver - Connect and Disconnect are forwarded to the upstream' (:867) fails at rig.connect() and at CHECK(rig.upstream.calls(\"connect\") == 1) (:872). Survival matches the run's pattern of removed invoke calls (proxy_.connect can throw) that Mull did not apply."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
-    "at": 389,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this, seconds](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "'Remote Alpaca Telescope Driver - the settings and the targets are forwarded and written through' calls t.set_slew_settle_time(3) (test_remotealpaca_telescope.cpp:682) and then CHECK(t.get_slew_settle_time() == 3) (:687). With run() removed there is no PUT and no store, so the read returns the Connect's 0 (alpaca_upstream_script.h:135) and the check fails. The case is tagged [remotealpaca] and is in the filter. The likely cause of the survival is that Mull did not truly remove this call: the lambda becomes a temporary std::function argument (run's by-value parameter), the same artifact seen at 1018:9 and in the bisque precedent."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
-    "at": 465,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this, rate](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "The mutant removes the whole run() body of set_guide_rate (driver.cpp:465-471), so no PUT is sent and nothing is stored. Test 'Remote Alpaca Telescope Driver - GuideRate writes both axes, and each axis's write only its own' (test_remotealpaca_telescope.cpp:1528) then fails: CHECK(t.get_guide_rate().ra == 0.003) reads the frame's 0.004178, and count(puts,\"guideraterightascension\")==2 and count(\"guideratedeclination\")==1 both fail."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
     "at": 546,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (!utc) throw AlpacaException(\"Upstream UTCDate has no value\", AlpacaError::DriverException);",
     "classification": "equivalent",
     "reason": "The mutant makes `!utc` false, so it changes behaviour only when UtcOffset::current() returns nullopt, which needs valid_==false (utc_offset.h:54). Every Answer<UtcOffset> that holds a value is built after offset.set(): sample() at driver.cpp:1392-1394 and set_utc_date at driver.cpp:555-557. A failed read or parse stores an error Answer (driver.cpp:1390, 1396), and get() throws that error before current() runs. So no served frame holds an unset offset. The zr twin (false) is killed only because it always throws."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
-    "at": 553,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this, utc](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "With run() removed, set_utc_date does nothing. In 'UTCDate and SiderealTime advance with the frame's age' (test_remotealpaca_telescope.cpp:243), CHECK(t.get_utc_date() == written) (line 264) reads upstream_utc+20s instead of 2026-12-01. 'a UTCDate write reads back advanced by task-clock time' (line 282) fails the same way at line 293."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
-    "at": 563,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this, tracking](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "With run() removed, set_tracking does nothing. In 'the settings and the targets are forwarded and written through' (test_remotealpaca_telescope.cpp:654), CHECK_FALSE(t.get_tracking()) (line 668) fails because the frame read Tracking true, and so does the reconnect read-back at line 693."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
-    "at": 576,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this, side](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "With run() removed, no PUT is sent and Slewing is not written. In 'a SideOfPier write is a slew: Slewing reads true until a poll' (test_remotealpaca_telescope.cpp:1549), CHECK(t.get_slewing()) (line 1557) fails, and so does CHECK(t.get_side_of_pier() == 1 - before) after the poll (line 1561)."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
@@ -1726,51 +871,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
-    "at": 589,
-    "mutator": "cxx_remove_void_call",
-    "line": "self->run([self, ra, dec, &side](util::OperationContext&) {",
-    "classification": "misreport",
-    "reason": "With run() removed, side stays -1. In 'PulseGuide, syncs and DestinationSideOfPier are forwarded' (test_remotealpaca_telescope.cpp:704), CHECK(t.get_destination_side_of_pier(3.0, 10.0) == 1) (line 726) fails, and so does the request-URL check CHECK(asked)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
-    "at": 603,
-    "mutator": "cxx_remove_void_call",
-    "line": "run(",
-    "classification": "misreport",
-    "reason": "With run() removed, AbortSlew sends nothing. 'AbortSlew and MoveAxis stops are forwarded while faulted, nothing else' expects puts_from(from)=={\"moveaxis 1 0\",\"abortslew\"} (test_remotealpaca_telescope.cpp:827). 'an AbortSlew sent during a slew reaches the upstream after the slew' expects puts.back()==\"abortslew\" (line 862)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
     "at": 605,
     "mutator": "cxx_remove_void_call",
     "line": "proxy_.client().put(\"abortslew\");",
     "classification": "misreport",
     "reason": "With the abortslew put() removed, the same two cases fail: test_remotealpaca_telescope.cpp:827 expects puts {\"moveaxis 1 0\",\"abortslew\"}, and line 862 expects puts.back()==\"abortslew\"."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
-    "at": 626,
-    "mutator": "cxx_remove_void_call",
-    "line": "run(",
-    "classification": "misreport",
-    "reason": "With run() removed, AbortSlew sends nothing. 'AbortSlew and MoveAxis stops are forwarded while faulted, nothing else' expects puts_from(from)=={\"moveaxis 1 0\",\"abortslew\"} (test_remotealpaca_telescope.cpp:827). 'an AbortSlew sent during a slew reaches the upstream after the slew' expects puts.back()==\"abortslew\" (line 862)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
-    "at": 639,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this, axis, index, rate](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "With run() removed, a non-zero MoveAxis sends nothing. 'a move not renewed within 60 s is stopped, and Slewing raises it' fails at REQUIRE(rig.upstream.axis_moving(0)) (test_remotealpaca_telescope.cpp:1038)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
-    "at": 666,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this, direction, duration](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "With run() removed, PulseGuide does nothing. In 'PulseGuide, syncs and DestinationSideOfPier are forwarded' (test_remotealpaca_telescope.cpp:704), CHECK(t.get_is_pulse_guiding()) (line 709) fails because the frame read false."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
@@ -1782,43 +887,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
-    "at": 677,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this, ra, dec](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "With run() removed, the slew is not sent. 'SlewToCoordinatesAsync is forwarded and Slewing and the targets read at once' fails at CHECK(t.get_slewing()) and the target checks (test_remotealpaca_telescope.cpp:601-603) and at count(puts,\"slewtocoordinatesasync\")==1 (line 625)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
-    "at": 689,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "With run() removed, the slew is not sent. In the SlewToCoordinatesAsync case, CHECK(t.get_slewing()) (test_remotealpaca_telescope.cpp:614) fails after the earlier poll read false, and so does count(puts,\"slewtotargetasync\")==1 (line 626)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
     "at": 690,
     "mutator": "cxx_remove_void_call",
     "line": "owned_motion([&] { proxy_.client().put(\"slewtotargetasync\"); });",
     "classification": "misreport",
     "reason": "With the PUT removed, no slewtotargetasync reaches the upstream. CHECK(std::count(puts.begin(), puts.end(), \"slewtotargetasync\") == 1) (test_remotealpaca_telescope.cpp:626) fails."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
-    "at": 698,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this, altitude, azimuth](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "With run() removed, the slew is not sent. In the SlewToCoordinatesAsync case, CHECK(t.get_slewing()) (test_remotealpaca_telescope.cpp:618) fails, and so do altitude 60 / azimuth 180 after the poll and count(puts,\"slewtoaltazasync\")==1 (line 627)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
-    "at": 722,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "With run() removed, the slew is not sent. In the SlewToCoordinatesAsync case, CHECK(t.get_slewing()) (test_remotealpaca_telescope.cpp:614) fails after the earlier poll read false, and so does count(puts,\"slewtotargetasync\")==1 (line 626)."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
@@ -1830,27 +903,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
-    "at": 730,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "With run() removed, the slew is not sent. In the SlewToCoordinatesAsync case, CHECK(t.get_slewing()) (test_remotealpaca_telescope.cpp:614) fails after the earlier poll read false, and so does count(puts,\"slewtotargetasync\")==1 (line 626)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
     "at": 731,
     "mutator": "cxx_remove_void_call",
     "line": "owned_motion([&] { proxy_.client().put(\"findhome\"); });",
     "classification": "misreport",
     "reason": "A real removal of put(\"findhome\") fails 'Remote Alpaca Telescope Driver - members it does not proxy are not implemented' (test_remotealpaca_telescope.cpp:967-969): with set_put_error(\"findhome\", 0x400, ...) find_home() must throw NotImplemented; without the PUT nothing throws. It also fails 'Slewing reads true...' CHECK(t.get_at_home()) at :651 (the scripted upstream sets athome only on the findhome PUT, alpaca_upstream_script.h:359). Artifact: put(std::string_view, const RemoteParams& = {}) (remote_alpaca_client.h:120) builds a default-argument RemoteParams temporary whose destructor is the executed mutant; every no-argument put() remove_void_call mutant in the drivers survived (12/12), while put(member, params) ones were killed."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
-    "at": 738,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "With run() removed, the slew is not sent. In the SlewToCoordinatesAsync case, CHECK(t.get_slewing()) (test_remotealpaca_telescope.cpp:614) fails after the earlier poll read false, and so does count(puts,\"slewtotargetasync\")==1 (line 626)."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
@@ -1870,51 +927,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
-    "at": 746,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this](util::OperationContext&) { proxy_.client().put(\"setpark\"); });",
-    "classification": "misreport",
-    "reason": "A real removal of run(...) in set_park() fails 'Remote Alpaca Telescope Driver - PulseGuide, syncs and DestinationSideOfPier are forwarded' at test_remotealpaca_telescope.cpp:735: CHECK(std::count(puts, \"setpark\") == 1) reads 0. Artifact: run()'s by-value std::function temporary destructor."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
-    "at": 753,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this, ra, dec](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "With run() removed, the slew is not sent. 'SlewToCoordinatesAsync is forwarded and Slewing and the targets read at once' fails at CHECK(t.get_slewing()) and the target checks (test_remotealpaca_telescope.cpp:601-603) and at count(puts,\"slewtocoordinatesasync\")==1 (line 625)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
-    "at": 770,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "With run() removed, the slew is not sent. In the SlewToCoordinatesAsync case, CHECK(t.get_slewing()) (test_remotealpaca_telescope.cpp:614) fails after the earlier poll read false, and so does count(puts,\"slewtotargetasync\")==1 (line 626)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
     "at": 771,
     "mutator": "cxx_remove_void_call",
     "line": "proxy_.client().put(\"synctotarget\");",
     "classification": "misreport",
     "reason": "A real removal of put(\"synctotarget\") fails 'PulseGuide, syncs and DestinationSideOfPier are forwarded' at test_remotealpaca_telescope.cpp:734: CHECK(count(puts,\"synctotarget\")==1) reads 0. Artifact: put()'s default RemoteParams temporary destructor."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
-    "at": 791,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this, altitude, azimuth](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "With run() removed, the slew is not sent. In the SlewToCoordinatesAsync case, CHECK(t.get_slewing()) (test_remotealpaca_telescope.cpp:618) fails, and so do altitude 60 / azimuth 180 after the poll and count(puts,\"slewtoaltazasync\")==1 (line 627)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
-    "at": 815,
-    "mutator": "cxx_remove_void_call",
-    "line": "for (auto& cap : move_axis_cap_) cap->set_spawn_for_testing(spawn);",
-    "classification": "misreport",
-    "reason": "Removing the cap spawn setter makes both sections of 'Remote Alpaca Telescope MoveAxis - a cap that cannot start stops the axis and fails the MoveAxis' fail. Without the throwing spawn, move_axis(0, 2.0) succeeds."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
@@ -1931,30 +948,6 @@
     "line": "if (offsets_set_locked() && reading && !reading->stale && offset_model_allowed_locked(reading->value)) {",
     "classification": "equivalent",
     "reason": "anchor_offset_model_at_sync_locked is called only inside write_through (:757-762, :772-783), which runs under the state lock after checking get_connected() (:1040). The frame is reset only by connect()/disconnect(), each after joining the command slot (upstream_proxy.h:271-275, :333-342) and with connected_ false. So read() is never empty there: not even a racing Disconnect can empty it."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
-    "at": 1008,
-    "mutator": "cxx_remove_void_call",
-    "line": "proxy_.run_command([this, body = std::move(body)](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "Removing proxy_.run_command(...) makes every command a no-op. 'Remote Alpaca Telescope Driver - the settings and the targets are forwarded and written through' would fail at CHECK(t.get_target_right_ascension() == 5.5) (:663): no store, so InvalidOperation is thrown. run_command takes a temporary std::function by value (an invoke with a cleanup), the removal pattern this run did not apply (precedent: the playerone verdicts)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
-    "at": 1018,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this, member, params = std::move(params), apply = std::move(apply)](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "Removing run(...) in write_setting drops the PUT and the store. 'the settings and the targets are forwarded and written through' fails at CHECK(t.get_target_right_ascension() == 5.5) (:663), and 'GuideRate writes both axes' at CHECK(t.get_guide_rate().ra == 0.001) (:1537). run takes a std::function by value built from the lambda temporary (an invoke), not applied in this run."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
-    "at": 1028,
-    "mutator": "cxx_remove_void_call",
-    "line": "run([this, member, params = std::move(params), apply = std::move(apply)](util::OperationContext& ctx) {",
-    "classification": "misreport",
-    "reason": "Removing run(...) in write_setting drops the PUT and the store. 'the settings and the targets are forwarded and written through' fails at CHECK(t.get_target_right_ascension() == 5.5) (:663), and 'GuideRate writes both axes' at CHECK(t.get_guide_rate().ra == 0.001) (:1537). run takes a std::function by value built from the lambda temporary (an invoke), not applied in this run."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
@@ -1990,14 +983,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
-    "at": 1115,
-    "mutator": "cxx_remove_void_call",
-    "line": "proxy_.run_command([this](util::OperationContext&) { send_disconnect_stops(); });",
-    "classification": "misreport",
-    "reason": "Removing the Disconnect's stop command kills two cases. 'Remote Alpaca Telescope MoveAxis - a stopped move, an AbortSlew or a Disconnect sends no cap stop' fails at CHECK(rig.puts_from(before_disconnect) == {\"moveaxis 1 0\", \"disconnect\"}) (:1106). 'Disconnect - a jog still running is stopped' fails at CHECK_FALSE(rig.upstream.axis_moving(0)) (:1149), because cap cancel_all_and_join (:1177) sends no stop. run_command takes a temporary std::function inside a try (an invoke), not applied in this run."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
     "at": 1132,
     "mutator": "cxx_lt_to_le",
     "line": "for (int axis = 0; axis < kAxes; ++axis) {",
@@ -2011,14 +996,6 @@
     "line": "offset_model_.reset();",
     "classification": "equivalent",
     "reason": "Without reset(), the old anchor and floor_ survive into the new session. offset_model_position_locked (950) uses the anchor only when predates(position_at) holds, which is position_at < floor_ (rate_offset_model.h:64). floor_ is a task-clock time from the old session and the clock is monotone, so every frame of the new session (position_at = clock.now() at sample, 1382) is >= floor_ and anchors on itself. reanchor and sync (966, 983) also go through offset_model_position_locked or overwrite the anchor and floor. The stale anchor is never read."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
-    "at": 1266,
-    "mutator": "cxx_remove_void_call",
-    "line": "proxy_.run_command([this, axis, &cap](util::OperationContext&) {",
-    "classification": "misreport",
-    "reason": "Removing the cap's run_command means no 'moveaxis 0 0' is ever sent. In 'MoveAxis - a move not renewed within 60 s is stopped' (test:1032) the upstream axis keeps running, Slewing reads true, and the verifier fails with kStopNotVerifiedText. Then CHECK_FALSE(upstream.axis_moving(0)) and the message == 'MoveAxis ran for 60 s...' check both fail. This is the same invoke-type removal as the 1113:13 precedent."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
@@ -2046,27 +1023,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
-    "at": 1375,
-    "mutator": "cxx_remove_void_call",
-    "line": "heard([&] { client.put(\"abortslew\"); });",
-    "classification": "misreport",
-    "reason": "Without heard(abortslew), no abortslew goes out. 'link loss - a Connect after a loss during a GoTo stops the mount first' (test:1390) does CHECK(puts_from(from)=={connect,abortslew,moveaxis 0 0,moveaxis 1 0}) and later calls(\"abortslew\")==1. Both fail, as do test:1411's and test:1422's calls(\"abortslew\")==1."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
     "at": 1376,
     "mutator": "cxx_lt_to_le",
     "line": "for (int axis = 0; axis < kAxes; ++axis) {",
     "classification": "misreport",
     "reason": "send_disconnect_stops (telescope:1128-1137) loops axis 0..kAxes with kAxes = 3 (:95). The mutant reads moving[3], one past the local std::array<bool,3>, on every Disconnect of a connected telescope with a live link (stop_jogs_before_disconnect, :1105-1112). test_remotealpaca_telescope.cpp:1142 'Remote Alpaca Telescope Disconnect - a jog still running is stopped, and a stop with no reply is owed' runs it. Under -D_GLIBCXX_ASSERTIONS, std::array::operator[] asserts, and under -fsanitize=bounds the _M_elems index is checked, so that case aborts. It survives only because the byte read was 0, so no 'moveaxis 3 0' went out. This follows the bisque out-of-bounds misreports (bisque_telescope_driver.cpp:154:23 and 2129:33)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_telescope_driver.cpp",
-    "at": 1379,
-    "mutator": "cxx_remove_void_call",
-    "line": "heard([&] { client.put(\"moveaxis\", {{\"Axis\", std::to_string(axis)}, {\"Rate\", \"0\"}}); });",
-    "classification": "misreport",
-    "reason": "Without the per-axis relink stops, test:1390's list {connect,abortslew,moveaxis 0 0,moveaxis 1 0} loses its last two items, so its CHECK fails."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/self_loop.cpp",
@@ -2174,14 +1135,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/upstream_proxy.h",
-    "at": 318,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (error) std::rethrow_exception(error);",
-    "classification": "misreport",
-    "reason": "Removing std::rethrow_exception(error) by hand fails 'Remote Alpaca Camera Driver - Connect reports the first frame's upstream error'. The generic poll failure omits HTTP status 500 for camerastate. Mull still reports cxx_remove_void_call at this location."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/upstream_proxy.h",
     "at": 322,
     "mutator": "cxx_remove_void_call",
     "line": "connected_.store(false);",
@@ -2195,22 +1148,6 @@
     "line": "bool lost = false;",
     "classification": "equivalent",
     "reason": "`bool lost = 1` at :334 is overwritten at :337 (`lost = !loss_reason_locked().empty()`) before its only read at :345."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/upstream_proxy.h",
-    "at": 379,
-    "mutator": "cxx_remove_void_call",
-    "line": "lose_link(e.what());",
-    "classification": "misreport",
-    "reason": "Without lose_link() at :379, a refused command throws NotConnected 'Device not connected', but connected_ stays true and the module latch stays clear. 'Remote Alpaca Telescope Driver - State machine contracts' (test_remotealpaca_telescope.cpp:902) then fails: after refuse_next(1) and a slew that requires NotConnected (:925-926), CHECK_FALSE(t.get_connected()) at :927 fails, and so does CHECK(get_link_fault() contains 'connection refused') at :931. The same pattern is in the other drivers' State machine contracts cases (e.g. test_remotealpaca_camera.cpp:884). These are [unit] cases, not filtered out."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/upstream_proxy.h",
-    "at": 402,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (auto error = std::move(outcome->error)) std::rethrow_exception(error);",
-    "classification": "misreport",
-    "reason": "Without std::rethrow_exception at :402, every command error is swallowed. 'Remote Alpaca Telescope Driver - an upstream refusal passes through unchanged with its host' (test_remotealpaca_telescope.cpp:980) fails: alpaca_error_message(slew_to_coordinates_async, InvalidWhileParked) at :989 reaches FAIL(\"Expected AlpacaException\") (driver_rig.h:197). The require_alpaca_error at :926 in State machine contracts fails too."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/upstream_proxy.h",
@@ -2230,14 +1167,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/upstream_proxy.h",
-    "at": 495,
-    "mutator": "cxx_remove_void_call",
-    "line": "lose_link(e.what());",
-    "classification": "misreport",
-    "reason": "Without lose_link() at :379, a refused command throws NotConnected 'Device not connected', but connected_ stays true and the module latch stays clear. 'Remote Alpaca Telescope Driver - State machine contracts' (test_remotealpaca_telescope.cpp:902) then fails: after refuse_next(1) and a slew that requires NotConnected (:925-926), CHECK_FALSE(t.get_connected()) at :927 fails, and so does CHECK(get_link_fault() contains 'connection refused') at :931. The same pattern is in the other drivers' State machine contracts cases (e.g. test_remotealpaca_camera.cpp:884). These are [unit] cases, not filtered out."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/upstream_proxy.h",
     "at": 513,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (!connected_.load()) return;  // a refusal already took it down",
@@ -2251,20 +1180,5 @@
     "line": "connected_.store(false);",
     "classification": "equivalent",
     "reason": "connect() stores false at :274 before anything can throw, and connected_.store(true) at :320 is the last statement of the try, so nothing after it throws. Other writers only store false: lose_link :525, on_lost :515. Connect is serialized by transition_mutex_. So connected_ is already false whenever the catch at :321 runs."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp",
-    "at": 254,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "identity": [
-      2,
-      17,
-      0,
-      30,
-      "((void)(command_hook_), false)"
-    ],
-    "classification": "equivalent",
-    "reason": "command_hook_ is a test seam that is null in production. Among the alpacacore_tests cases that drive this driver, only test_remotealpaca_covercalibrator.cpp:400 installs it, and that hook blocks only on its first call (held.exchange). OpenCover's body makes that first call, so CalibratorOn's call returns at once, and skipping it is indistinguishable. Replayed by hand: the 23 'Remote Alpaca CoverCalibrator' cases pass with the call skipped."
   }
 ]

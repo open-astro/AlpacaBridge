@@ -1,139 +1,96 @@
 [
   {
     "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 92,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "std::size_t brace_pos = payload.find('{', key_pos + target.size());",
-    "classification": "equivalent",
-    "reason": "the search starts at the key instead of after it; no key contains '{'"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 97,
+    "at": 98,
     "mutator": "cxx_lt_to_le",
-    "line": "for (std::size_t i = brace_pos; i < payload.size(); ++i) {",
+    "line": "for (std::size_t i = open + 1; i < text.size(); ++i) {",
     "classification": "equivalent",
-    "reason": "reads only past the end of a balanced block, with the same result"
+    "reason": "string_end() reading text[size]: a '\"' there returns size+1, which closing_bracket() and member_value_pos() treat exactly like npos (their loops end and nothing is found); any other byte gives npos as before"
   },
   {
     "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 103,
-    "mutator": "cxx_sub_to_add",
-    "line": "return payload.substr(brace_pos + 1, i - brace_pos - 1);",
+    "at": 115,
+    "mutator": "cxx_lt_to_le",
+    "line": "while (i < text.size() && std::isspace(static_cast<unsigned char>(text[i]))) {",
     "classification": "equivalent",
-    "reason": "the changed length reads only an empty tail past the block, with the same result"
+    "reason": "the whitespace skip is redundant: strtod skips leading whitespace"
   },
   {
     "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 111,
+    "at": 132,
     "mutator": "cxx_ge_to_gt",
-    "line": "if (start >= text.size()) {",
+    "line": "if (open >= text.size() || text[open] != '{') {",
     "classification": "equivalent",
-    "reason": "start == size gives an empty tail either way, with the same result"
+    "reason": "open == size now reaches text[size]; even if that byte is '{', closing_bracket(text, size) returns npos at once, so object_body() still returns nullopt"
   },
   {
     "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 115,
-    "mutator": "cxx_lt_to_ge",
-    "line": "while (i < text.size() && std::isspace(static_cast<unsigned char>(text[i]))) {",
+    "at": 139,
+    "mutator": "cxx_sub_to_add",
+    "line": "return text.substr(open + 1, close - open - 1);",
     "classification": "equivalent",
-    "reason": "the whitespace skip is redundant: strtod skips leading whitespace"
+    "reason": "`close - open + 1` adds only the closing brace and one byte after it to the body; the brace stops every number and key scan, and a string or bracket opening on the last byte never closes, so nothing new is found",
+    "identity": [
+      1,
+      47,
+      0,
+      48,
+      "+"
+    ]
   },
   {
     "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 115,
+    "at": 146,
     "mutator": "cxx_lt_to_le",
-    "line": "while (i < text.size() && std::isspace(static_cast<unsigned char>(text[i]))) {",
+    "line": "while (i < body.size()) {",
     "classification": "equivalent",
-    "reason": "the whitespace skip is redundant: strtod skips leading whitespace"
+    "reason": "member_value_pos() only ever gets an object body, so body[size] is the bracket that closed it; the extra pass steps over it with ++i and returns npos as before"
   },
   {
     "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 115,
+    "at": 151,
+    "mutator": "cxx_lt_to_le",
+    "line": "if (colon < body.size() && body[colon] == ':' && body.substr(i + 1, end - i - 2) == key) {",
+    "classification": "equivalent",
+    "reason": "colon == size reads body[size], which is always the closing bracket of the object body, never ':'; the condition stays false"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 173,
+    "mutator": "cxx_ge_to_gt",
+    "line": "if (start >= text.size() || text.substr(start, 4) == \"null\") {",
+    "classification": "equivalent",
+    "reason": "start == size gives substr(size, 4) == \"\" and strtod() on an empty string converts nothing, so the result is still nullopt"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 173,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (start >= text.size() || text.substr(start, 4) == \"null\") {",
+    "classification": "equivalent",
+    "reason": "without the null test strtod(\"null...\") converts nothing (it accepts nan/inf, never \"null\"), so a null value is still nullopt",
+    "identity": [
+      1,
+      33,
+      0,
+      64,
+      "((void)(text.substr(start, 4)), (void)(\"null\"), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 233,
     "mutator": "cxx_replace_scalar_call_nz",
-    "line": "while (i < text.size() && std::isspace(static_cast<unsigned char>(text[i]))) {",
+    "line": "if (!top_block || !lcd_block) {",
     "classification": "equivalent",
-    "reason": "the whitespace skip is redundant: strtod skips leading whitespace"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 115,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "while (i < text.size() && std::isspace(static_cast<unsigned char>(text[i]))) {",
-    "classification": "equivalent",
-    "reason": "the whitespace skip is redundant: strtod skips leading whitespace"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 115,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "while (i < text.size() && std::isspace(static_cast<unsigned char>(text[i]))) {",
-    "classification": "equivalent",
-    "reason": "the whitespace skip is redundant: strtod skips leading whitespace"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 118,
-    "mutator": "cxx_add_to_sub",
-    "line": "if (i + 4 <= text.size() && text.substr(i, 4) == \"null\") {",
-    "classification": "equivalent",
-    "reason": "the null check is redundant: strtod rejects null"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 118,
-    "mutator": "cxx_le_to_gt",
-    "line": "if (i + 4 <= text.size() && text.substr(i, 4) == \"null\") {",
-    "classification": "equivalent",
-    "reason": "the null check is redundant: strtod rejects null"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 118,
-    "mutator": "cxx_le_to_lt",
-    "line": "if (i + 4 <= text.size() && text.substr(i, 4) == \"null\") {",
-    "classification": "equivalent",
-    "reason": "the null check is redundant: strtod rejects null"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 118,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (i + 4 <= text.size() && text.substr(i, 4) == \"null\") {",
-    "classification": "equivalent",
-    "reason": "the null check is redundant: strtod rejects null"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 118,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (i + 4 <= text.size() && text.substr(i, 4) == \"null\") {",
-    "classification": "equivalent",
-    "reason": "the null check is redundant: strtod rejects null"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 118,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (i + 4 <= text.size() && text.substr(i, 4) == \"null\") {",
-    "classification": "equivalent",
-    "reason": "the null check is redundant: strtod rejects null"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 136,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "std::size_t value_pos = current_block.find(\"\\\"value\\\"\", key_pos + target.size());",
-    "classification": "equivalent",
-    "reason": "the search starts at the key instead of after it; no key contains the searched text"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 158,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "std::size_t colon_pos = block.find(':', key_pos + target.size());",
-    "classification": "equivalent",
-    "reason": "the search starts at the key instead of after it; no key contains ':'"
+    "reason": "lcd_block is nullopt whenever top_block is (the line above), so `!lcd_block` alone throws in the same cases",
+    "identity": [
+      1,
+      10,
+      0,
+      19,
+      "((void)(top_block), true)"
+    ]
   },
   {
     "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",

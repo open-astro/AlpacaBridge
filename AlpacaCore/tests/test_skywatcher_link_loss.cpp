@@ -19,6 +19,7 @@
 
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/link_health.h>
+#include <alpacacore/util/logging.h>
 #include <alpacacore/util/motion_limits.h>
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/vendor/skywatcher/skywatcher_protocol_wrapper.h>
@@ -28,11 +29,13 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <future>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <thread>
 
 #include "catch2_compat.h"
@@ -407,6 +410,25 @@ TEST_CASE("SkyWatcher link loss - a latched loss does not close a session relink
     s.protocol.disconnect();
 }
 
+// Falsified by: skywatcher_protocol_wrapper.cpp lose_stale_link() dropping `connected_.load() && link_lost_.load()`,
+// (the log reports a lost link for a session the client has closed itself).
+TEST_CASE("SkyWatcher link loss - a latched loss closes nothing once the client has disconnected",
+          "[skywatcher][linkloss][udp]") {
+    StaleUdpLink s;
+    std::atomic<int> closes{0};
+    const alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Warn, [&](auto, std::string_view message) {
+        if (message.find("; link closed") != std::string_view::npos) ++closes;
+    });
+    s.protocol.set_link_loss_hook_for_test([&](auto point) {
+        if (point == sw::SkyWatcherProtocolWrapper::LinkLossPoint::AfterStaleLatch) s.protocol.disconnect();
+    });
+    CHECK_FALSE(s.protocol.link_alive());  // latches, then the hook disconnects before the close
+    s.protocol.set_link_loss_hook_for_test({});
+    CHECK_FALSE(s.protocol.is_connected());
+    CHECK(s.protocol.link_fault().empty());
+    CHECK(closes == 0);
+}
+
 TEST_CASE("SkyWatcher link loss - serial: a node-gone verdict does not stamp or close a session relinked after it",
           "[skywatcher][linkloss][serial]") {
     FakeTaskClock clock;
@@ -524,7 +546,7 @@ TEST_CASE("SkyWatcher link loss - a rate-applied check in flight does not re-kic
     std::promise<void> parked;
     std::promise<void> release;
     auto released = release.get_future().share();
-    sw::set_rate_verify_before_start_hook_for_testing(*r.driver, [&parked, released] {
+    sw::seams_for_testing(*r.driver).rate_verify_before_start.set([&parked, released] {
         parked.set_value();
         released.wait();
     });
@@ -536,7 +558,7 @@ TEST_CASE("SkyWatcher link loss - a rate-applied check in flight does not re-kic
     release.set_value();
     setter.join();
     r.step(60);  // past the settle and the longest window
-    sw::set_rate_verify_before_start_hook_for_testing(*r.driver, nullptr);
+    sw::seams_for_testing(*r.driver).rate_verify_before_start.set(nullptr);
 
     CHECK(r.frames_since(from, "IJ") == 0);
 }
@@ -547,7 +569,7 @@ TEST_CASE("SkyWatcher link loss - a park started before the board restarted send
     std::promise<void> release;
     auto released = release.get_future().share();
     std::promise<void> finished;
-    sw::set_slew_spawn_for_testing(*r.driver, [released, &finished](std::function<void()> body) {
+    sw::seams_for_testing(*r.driver).slew_spawn.set([released, &finished](std::function<void()> body) {
         return std::thread([released, &finished, body = std::move(body)] {
             released.wait();
             body();
@@ -561,7 +583,7 @@ TEST_CASE("SkyWatcher link loss - a park started before the board restarted send
     release.set_value();
     REQUIRE(finished.get_future().wait_for(std::chrono::seconds(5)) == std::future_status::ready);
 
-    sw::set_slew_spawn_for_testing(*r.driver, nullptr);
+    sw::seams_for_testing(*r.driver).slew_spawn.set(nullptr);
 
     CHECK(r.frames_since(from, "KSGIJ") == 0);
 }
@@ -569,12 +591,15 @@ TEST_CASE("SkyWatcher link loss - a park started before the board restarted send
 TEST_CASE("SkyWatcher link loss - a pulse that ends after the board restarted does not restore the tracking drive",
           "[skywatcher][linkloss][serial]") {
     RestartedBoardRig r;
+    const std::size_t sent = r.board.frames().size();
     r.driver->pulse_guide(2, 12000);  // East: a live in-place rate change, restored at the end
-    r.step(60);                       // dispatch and its rate check are done; the hold is in flight
+    REQUIRE(alpacacore::test::wait_until([&] { return r.frames_since(sent, "I") >= 1; }, std::chrono::seconds(5)));
+    r.step(60);  // dispatch and its rate check are done; the hold is in flight
     r.restart_board();
     const std::size_t from = r.board.frames().size();
     r.step(80);  // past the end of the hold
 
+    CHECK(r.frames_since(from, "K") >= 1);  // the pulse ended after the restart; its stop is ungated
     CHECK(r.frames_since(from, "IJG") == 0);
 }
 
@@ -596,7 +621,9 @@ TEST_CASE("SkyWatcher link loss - a pulse sent with Tracking off and ended after
           "[skywatcher][linkloss][serial]") {
     RestartedBoardRig r;
     r.driver->set_tracking(false);
+    const std::size_t sent = r.board.frames().size();
     r.driver->pulse_guide(2, 12000);
+    REQUIRE(alpacacore::test::wait_until([&] { return r.frames_since(sent, "J") >= 1; }, std::chrono::seconds(5)));
     r.step(20);
     r.driver->set_tracking(true);  // lands mid-pulse: the end would normally put RA back on the drive
     r.restart_board();

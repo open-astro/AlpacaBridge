@@ -15,6 +15,7 @@
 #include <alpacacore/util/logging.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -136,9 +137,26 @@ protected:
     /// connect's error raised at it. Reset by every Connect/Disconnect that
     /// start_connection_task() accepts, unlike last_connect_error(), which
     /// the management API keeps across a Disconnect.
+    ///
+    /// Raised for kConnectingErrorHold after the failure, then no more (#3619): the client that sent the Connect
+    /// polls Connecting within that time, and a client that comes later (ConformU reads Connecting before it
+    /// connects) is not handed an earlier attempt's failure and turned away without ever connecting.
     std::string connecting_error() const {
         std::lock_guard<std::mutex> lock(connect_error_mutex_);
+        if (connecting_error_.empty()) return {};
+        const auto now = connecting_error_now_ ? connecting_error_now_() : std::chrono::steady_clock::now();
+        if (now - connecting_error_at_ >= kConnectingErrorHold) return {};
         return connecting_error_;
+    }
+
+    /// How long GET Connecting raises a failed connect's error (#3619).
+    static constexpr std::chrono::seconds kConnectingErrorHold{30};
+
+    /// Test hook: the clock connecting_error() ages the stored failure by. It is called with
+    /// connect_error_mutex_ held, so it must not take a driver lock.
+    void set_connecting_error_clock_for_testing(std::function<std::chrono::steady_clock::time_point()> now) {
+        std::lock_guard<std::mutex> lock(connect_error_mutex_);
+        connecting_error_now_ = std::move(now);
     }
 
     explicit AsyncConnectable(std::string log_tag) : log_tag_(std::move(log_tag)) {}
@@ -488,6 +506,7 @@ private:
         last_connect_error_ = reason;
         if (request == request_seq_) {
             connecting_error_ = reason;
+            connecting_error_at_ = connecting_error_now_ ? connecting_error_now_() : std::chrono::steady_clock::now();
         }
     }
 
@@ -526,9 +545,11 @@ private:
     // Leaf lock, taken by nothing else and never held across a driver call.
     // mutable so the accessor can stay const.
     mutable std::mutex connect_error_mutex_;
-    std::string last_connect_error_;  // under connect_error_mutex_
-    std::string connecting_error_;    // under connect_error_mutex_
-    std::uint64_t request_seq_ = 0;   // under connect_error_mutex_
+    std::string last_connect_error_;                               // under connect_error_mutex_
+    std::string connecting_error_;                                 // under connect_error_mutex_
+    std::chrono::steady_clock::time_point connecting_error_at_{};  // under connect_error_mutex_: when it was set
+    std::function<std::chrono::steady_clock::time_point()> connecting_error_now_;  // under connect_error_mutex_
+    std::uint64_t request_seq_ = 0;                                                // under connect_error_mutex_
     std::thread connection_thread_;
     std::function<std::thread(std::function<void()>)> spawn_;  // test seam; guarded by connection_mutex_
 };

@@ -7,14 +7,25 @@ Pick the section that matches your hardware.
 | Controller | Status | SBC | GPIO library |
 |----|----|----|----|
 | [ZWO ASIair Pro](#zwo-asiair-pro-raspberry-pi-4) | Available | Raspberry Pi 4 (BCM2711) | libgpiod v2 |
-| [ZWO ASIair Plus (Pi CM4)](#zwo-asiair-plus-raspberry-pi-cm4) | Available — ConformU pending | Raspberry Pi CM4 (BCM2711) | libgpiod v2 |
-| [ZWO ASIair Plus (RK3568)](#zwo-asiair-plus-rockchip-rk3568) | Available — ConformU pending | Rockchip RK3568 | `/dev/pwm-gpio-misc` ioctl (ZWO `pwm_gpio.ko` or `pwm_gpio_compat`) |
-| [ToupTek StellaVita](#touptek-stellavita-raspberry-pi-cm4) | Available — ConformU pending | Raspberry Pi CM4 (BCM2711) | libgpiod v2 |
-| [iOptron iMate](#ioptron-imate) | Available — ConformU pending | OrangePi 3 LTS (Allwinner H6) | libgpiod v2 |
+| [ZWO ASIair Plus (Pi CM4)](#zwo-asiair-plus-raspberry-pi-cm4) | Available | Raspberry Pi CM4 (BCM2711) | libgpiod v2 |
+| [ZWO ASIair Plus (RK3568)](#zwo-asiair-plus-rockchip-rk3568) | Available | Rockchip RK3568 | `/dev/pwm-gpio-misc` ioctl (ZWO `pwm_gpio.ko` or `pwm_gpio_compat`) |
+| [ToupTek StellaVita](#touptek-stellavita-raspberry-pi-cm4) | Available | Raspberry Pi CM4 (BCM2711) | libgpiod v2 |
+| [iOptron iMate](#ioptron-imate) | Available | OrangePi 3 LTS (Allwinner H6) | libgpiod v2 |
+| [Sky-Watcher SynLink](#sky-watcher-synlink-rk3566) | Available | Rockchip RK3566 | kernel PWM (sysfs) |
 
 ## What the ports do when AlpacaBridge starts
 
-Every board in the table powers its DC ports on at boot, before AlpacaBridge runs. A dew heater you left at 30% would otherwise come back at full power after a reboot. Each power-port Switch device has an **At server start** setting in the web UI (`powerOnState` in the device config):
+What the ports do at power-on, before AlpacaBridge runs, depends on the board and its image:
+
+| Controller | Ports after a boot |
+|----|----|
+| ASIair Pro, ASIair Plus (Pi CM4) | Off on a re-imaged board, unless you add the optional `gpio=` line to `config.txt` (step 3 of each section). Measured on the Pro; the CM4 has the same wiring |
+| ASIair Plus (RK3568) | On with ZWO's stock kernel. Off on the OpenAstro mainline image |
+| StellaVita | On, from the `gpio=` line in its `config.txt` |
+| iMate | DC1 and DC2 off on the OpenAstro image. DC3 is always on |
+| SynLink | Dew heaters off. The four 12V DC outputs are always on |
+
+On a board that powers its ports on, a dew heater you left at 30% comes back at full power after a reboot. Each power-port Switch device has an **At server start** setting in the web UI (`powerOnState` in the device config):
 
 | Setting | What happens when AlpacaBridge starts |
 |----|----|
@@ -22,7 +33,7 @@ Every board in the table powers its DC ports on at boot, before AlpacaBridge run
 | **Restore the last setting** | Each port goes back to the value a client (NINA, the web UI) last set. A port never set is left alone. |
 | **Turn every port off** | After a reboot, every switchable port is turned off. After a service restart or an update within the same boot, the last setting is restored instead, so gear in use keeps its power. |
 
-AlpacaBridge remembers the last value a client set on each port in `config/power_port_states.json` (in `/var/lib/alpacabridge/` on an installed system). Connecting or disconnecting a client never changes a port, and a connect reports what each port is actually doing. The ports are still on between power-on and the AlpacaBridge start (about 26 seconds on an ASIAIR Plus CM4); making them come up off before that is a change to the board's boot configuration (the `gpio=` lines below).
+AlpacaBridge remembers the last value a client set on each port in `config/power_port_states.json` (in `/var/lib/alpacabridge/` on an installed system). Connecting or disconnecting a client never changes a port, and a connect reports what each port is actually doing. The one exception is an ASIAIR Plus (RK3568) on ZWO's stock firmware: its kernel module cannot report a port's level, so with **Leave ports as they are**, every port reads on at the first connect after each AlpacaBridge start (a reboot, a service restart or an update) until a client sets it. On the OpenAstro image the same happens if a port's level cannot be read. On a board that powers its ports on, they stay on between power-on and the AlpacaBridge start (about 26 seconds on an ASIAIR Plus CM4 with the `gpio=` line), whatever this setting is; making them come up off before that is a change to the board's boot configuration (on the Pi boards, the `gpio=` lines below).
 
 ---
 
@@ -59,7 +70,7 @@ sudo apt install -y \
 sudo usermod -aG gpio "$USER"
 ```
 
-> **Runtime libs** (`libgpiod3`, `libusb-1.0-0`, `libudev1`, `libcurl4`) are what AlpacaBridge links against at runtime — required even if you install only the `.deb`. `gpiod` provides the `gpioget` / `gpioinfo` command-line tools used by the verification step below. **Dev libs** (`libgpiod-dev`, `libusb-1.0-0-dev`, `libudev-dev`, `libcurl4-openssl-dev`, `nlohmann-json3-dev`, `catch2`) and **build tools** (`git`, `build-essential`, `cmake`) are needed when building from source on the device via `build_and_run.sh`. They are harmless on a `.deb`-only target.
+> **Runtime libs** (`libgpiod3`, `libusb-1.0-0`, `libudev1`, `libcurl4`) are what AlpacaBridge links against at runtime — required even if you install only the `.deb`. `gpiod` provides `gpioinfo`, which lists the lines without changing them. **Dev libs** (`libgpiod-dev`, `libusb-1.0-0-dev`, `libudev-dev`, `libcurl4-openssl-dev`, `nlohmann-json3-dev`, `catch2`) and **build tools** (`git`, `build-essential`, `cmake`) are needed when building from source on the device via `build_and_run.sh`. They are harmless on a `.deb`-only target.
 
 Log out and log back in (or reboot) so the new group membership applies. Verify with:
 
@@ -112,10 +123,12 @@ Or `POST` the equivalent JSON to `/management/v1/configuredevice`:
 Connect the device from the **Devices** tab. You should see four channels (Port 1–4). From a second SSH session, watch the live GPIO state while you toggle a port in the Web UI:
 
 ```bash
-gpioget --numeric -c gpiochip0 12 13 26 18
+sudo cat /sys/kernel/debug/gpio | grep alpacabridge
 ```
 
-The value of the toggled line flips between `0` (off) and `1` (on).
+Each switchable port has one line, claimed by `alpacabridge-asiair` (the name can be cut short). `out hi` is on and `out lo` is off; a PWM port between 0% and 100% changes between the two. On Raspberry Pi OS, `sudo pinctrl get 12,13,26,18` shows the same levels, also after a disconnect.
+
+> **Do not run `gpioget` on these lines.** While the device is connected it fails, because AlpacaBridge holds the lines. After a disconnect it turns each line into an input, which can cut the power to your gear.
 
 ### Advanced configuration
 
@@ -204,7 +217,7 @@ sudo apt install -y \
 sudo usermod -aG gpio "$USER"
 ```
 
-> **Runtime libs** (`libgpiod3`, `libusb-1.0-0`, `libudev1`, `libcurl4`) are what AlpacaBridge links against at runtime — required even if you install only the `.deb`. `gpiod` provides the `gpioget` / `gpioinfo` command-line tools used by the verification step below. **Dev libs** (`libgpiod-dev`, `libusb-1.0-0-dev`, `libudev-dev`, `libcurl4-openssl-dev`, `nlohmann-json3-dev`, `catch2`) and **build tools** (`git`, `build-essential`, `cmake`) are needed only when building from source on the device via `build_and_run.sh`. They are harmless on a `.deb`-only target.
+> **Runtime libs** (`libgpiod3`, `libusb-1.0-0`, `libudev1`, `libcurl4`) are what AlpacaBridge links against at runtime — required even if you install only the `.deb`. `gpiod` provides `gpioinfo`, which lists the lines without changing them. **Dev libs** (`libgpiod-dev`, `libusb-1.0-0-dev`, `libudev-dev`, `libcurl4-openssl-dev`, `nlohmann-json3-dev`, `catch2`) and **build tools** (`git`, `build-essential`, `cmake`) are needed only when building from source on the device via `build_and_run.sh`. They are harmless on a `.deb`-only target.
 
 Log out and log back in (or reboot) so the new group membership applies. Verify with:
 
@@ -257,10 +270,12 @@ Or `POST` the equivalent JSON to `/management/v1/configuredevice`:
 Connect the device from the **Devices** tab. You should see four channels (Port 1–4). From a second SSH session, watch the live GPIO state while you toggle a port in the Web UI:
 
 ```bash
-gpioget --numeric -c gpiochip0 12 13 26 18
+sudo cat /sys/kernel/debug/gpio | grep alpacabridge
 ```
 
-The value of the toggled line flips between `0` (off) and `1` (on).
+Each switchable port has one line, claimed by `alpacabridge-asiair` (the name can be cut short). `out hi` is on and `out lo` is off; a PWM port between 0% and 100% changes between the two. On Raspberry Pi OS, `sudo pinctrl get 12,13,26,18` shows the same levels, also after a disconnect.
+
+> **Do not run `gpioget` on these lines.** While the device is connected it fails, because AlpacaBridge holds the lines. After a disconnect it turns each line into an input, which can cut the power to your gear.
 
 ### Advanced configuration, disconnect behavior, and stock-app coexistence
 
@@ -286,7 +301,7 @@ Four 12V DC outputs controlled through a kernel module that registers a misc-dev
 The ASIair Plus RK3568 ships with ZWO's heavily customised stock OS. AlpacaBridge requires **Debian 13 (Trixie) on aarch64** and a kernel module that owns the device-tree `airplus-gpios` node and provides `/dev/pwm-gpio-misc` — it is the only way to drive the four DC ports. Two images provide one:
 
 - **Stock-kernel image** (the original ZWO kernel 4.19.219): ZWO's `pwm_gpio.ko` **must** remain loaded. This is the field-validated path.
-- **OpenAstro mainline image** (Armbian, kernel 6.18, built by `rk-flashtool`): ships the clean-room `pwm_gpio_compat` module in place of `pwm_gpio.ko`. The driver detects it and uses its corrected ioctl numbering. This image is new and not yet validated in the field.
+- **OpenAstro mainline image** (Armbian, kernel 6.18, built by `rk-flashtool`): ships the clean-room `pwm_gpio_compat` module in place of `pwm_gpio.ko`. The driver detects it and uses its corrected ioctl numbering. ConformU passed on it on 2026-12-19.
 
 Standard mainline RK3568 distros ship neither module and will leave the ports unmanageable.
 
@@ -347,7 +362,7 @@ sudo cat /sys/kernel/debug/gpio    # shows the airplus-gpios assignments
 
 ### Advanced configuration
 
-For non-default deployments (e.g. you've remapped the device node), the full config schema is:
+`devicePath` must be `/dev/pwm-gpio-misc` (the default); the server refuses any other value. You can change the PWM frequency, the port names and the PWM flags. The full config schema is:
 
 ```json
 {
@@ -370,7 +385,7 @@ The driver's userspace soft-PWM accepts any value in 1–100,000 Hz, but the pra
 
 ### Disconnect behavior
 
-Same policy as the ASIair Pro driver: `close()` stops each PWM worker and sets a PWM port that a client or the server-start power-on pass set (since the device node was opened) to the steady level of its duty (`PWM_GPIO_SET_LEVEL`: on for any duty above 0, off at 0%); a PWM port neither of them set is left alone (no request is sent), and boolean ports keep their commanded level. Then it releases our fd. The next connect reports the settled level (100 or 0) and writes nothing. The kernel module retains per-port mode + level across opens, so a disconnect from the ASCOM client does **not** power-cycle anything. Set each port OFF in your client before disconnecting if you want a cold release.
+Same policy as the ASIair Pro driver: `close()` stops each PWM worker and sets a PWM port that a client or the server-start power-on pass set (since the device node was opened) to the steady level of its duty (`PWM_GPIO_SET_LEVEL`: on for any duty above 0, off at 0%); a PWM port neither of them set is left alone, and boolean ports keep their commanded level. Then it releases our fd. On stock firmware no request is sent for a port left alone, and the next connect reports the settled level (100 or 0) and writes nothing. On the OpenAstro image (`pwm_gpio_compat`) a connect reads each port's level, so close sets an untouched PWM port to the level it read (no change on the port), and the next connect reports each port as it is: a PWM port whose duty was between 0 and 100 keeps that duty and resumes it. The kernel module retains per-port mode + level across opens, so a disconnect from the ASCOM client does **not** power-cycle anything. Set each port OFF in your client before disconnecting if you want a cold release.
 
 ### What about the USB power ports and the button?
 
@@ -408,7 +423,7 @@ sudo apt install -y \
 sudo usermod -aG gpio "$USER"
 ```
 
-> **Runtime libs** (`libgpiod3`, `libusb-1.0-0`, `libudev1`, `libcurl4`) are what AlpacaBridge links against at runtime — required even if you install only the `.deb`. `gpiod` provides the `gpioget` / `gpioinfo` command-line tools used by the verification step below. **Dev libs** (`libgpiod-dev`, `libusb-1.0-0-dev`, `libudev-dev`, `libcurl4-openssl-dev`, `nlohmann-json3-dev`, `catch2`) and **build tools** (`git`, `build-essential`, `cmake`) are needed only when building from source on the device via `build_and_run.sh`. They are harmless on a `.deb`-only target.
+> **Runtime libs** (`libgpiod3`, `libusb-1.0-0`, `libudev1`, `libcurl4`) are what AlpacaBridge links against at runtime — required even if you install only the `.deb`. `gpiod` provides `gpioinfo`, which lists the lines without changing them. **Dev libs** (`libgpiod-dev`, `libusb-1.0-0-dev`, `libudev-dev`, `libcurl4-openssl-dev`, `nlohmann-json3-dev`, `catch2`) and **build tools** (`git`, `build-essential`, `cmake`) are needed only when building from source on the device via `build_and_run.sh`. They are harmless on a `.deb`-only target.
 
 Log out and log back in (or reboot) so the new group membership applies. Verify with:
 
@@ -433,7 +448,7 @@ The StellaVita firmware enables the DC ports (and the USB-hub power lines) at bo
 gpio=18,10,17,4,9,11=op,dh,pu
 ```
 
-This line should already be present under the `[all]` section. It configures the lines as outputs, driven high (so the ports are **powered on at boot**) with pull-ups. **Do not remove `9` or `11`** — they power the on-board Cypress USB hub, and dropping them disables all USB devices. If you want a DC port to come up OFF until the driver claims it, you can remove that port's GPIO from the line (e.g. drop `4` to leave Port 4 off at boot); the four DC ports are `18`, `10`, `17`, `4`. Reboot after editing.
+This line should already be present under the `[all]` section. It configures the lines as outputs, driven high (so the ports are **powered on at boot**) with pull-ups. **Do not remove `9` or `11`** — they power the on-board Cypress USB hub, and dropping them disables all USB devices. If you do not want the board to turn a DC port on at boot, you can remove that port's GPIO from the line (e.g. drop `4` for Port 4). This is not checked on hardware, so check that the port is off after a boot before you rely on it. The four DC ports are `18`, `10`, `17`, `4`. Reboot after editing.
 
 ### 4. Install AlpacaBridge
 
@@ -464,15 +479,17 @@ Or `POST` the equivalent JSON to `/management/v1/configuredevice`:
 
 ### 6. Verify
 
-Connect the device from the **Devices** tab. You should see four channels (Port 1–4). From a second SSH session, watch the live GPIO state while you toggle a port in the Web UI (libgpiod v2 syntax — `-c` addresses lines by offset on a chip):
+Connect the device from the **Devices** tab. You should see four channels (Port 1–4). From a second SSH session, watch the live GPIO state while you toggle a port in the Web UI:
 
 ```bash
-gpioget --numeric -c gpiochip0 18 10 17 4
+sudo cat /sys/kernel/debug/gpio | grep alpacabridge
 ```
 
-The value of the toggled line flips between `0` (off) and `1` (on). While connected, `gpioinfo -c gpiochip0 18` shows the line claimed by consumer `alpacabridge-stellavita-powerbox`.
+Each switchable port has one line, claimed by `alpacabridge-stellavita-powerbox` (the name can be cut short). `out hi` is on and `out lo` is off; a PWM port between 0% and 100% changes between the two. On Raspberry Pi OS, `sudo pinctrl get 18,10,17,4` shows the same levels, also after a disconnect.
 
-> **Client renames are session-only.** Renaming a channel through an ASCOM client (e.g. NINA's `SetSwitchName`) is kept in memory for the life of the driver instance and is **not** persisted — the names go back to the configured names on the next server restart or reconnect. The StellaVita web form has no name fields. For persistent names, set `ports[].name` in the device JSON (see [Dimmable ports](#dimmable-ports-pwm) below).
+> **Do not run `gpioget` on these lines.** While the device is connected it fails, because AlpacaBridge holds the lines. After a disconnect it turns each line into an input, which can cut the power to your gear.
+
+> **Client renames are lost at a restart.** Renaming a channel through an ASCOM client (e.g. NINA's `SetSwitchName`) is kept in memory only. It survives a disconnect and reconnect, but it is **not** saved: the names go back to the configured names when AlpacaBridge restarts or you save the device again. The StellaVita web form has no name fields. For persistent names, set `ports[].name` in the device JSON (see [Dimmable ports](#dimmable-ports-pwm) below).
 
 ### Dimmable ports (PWM)
 
@@ -580,13 +597,17 @@ Or `POST` the equivalent JSON to `/management/v1/configuredevice`:
 
 ### 4. Verify
 
-Connect the device from the **Devices** tab. You should see three channels: `DC3 (always on)` (read-only, always ON), `DC1`, and `DC2`. From a second SSH session, watch the live GPIO state while you toggle DC1/DC2 in the Web UI (libgpiod v2 syntax — `-c` addresses lines by offset on a chip):
+Connect the device from the **Devices** tab. You should see three channels: `DC3 (always on)` (read-only, always ON), `DC1`, and `DC2`. From a second SSH session, watch the live GPIO state while you toggle DC1/DC2 in the Web UI:
 
 ```bash
-gpioget --numeric -c gpiochip1 118 114    # DC1 line 118, DC2 line 114
+sudo cat /sys/kernel/debug/gpio | grep alpacabridge
 ```
 
-The value of the toggled line flips between `0` (off) and `1` (on). Attempting to write `DC3` returns an ASCOM "not implemented" error — it is a read-only pass-through.
+Each switchable port has one line, claimed by `alpacabridge-imate-powerbox` (the name can be cut short). `out hi` is on and `out lo` is off; a PWM port between 0% and 100% changes between the two.
+
+> **Do not run `gpioget` on these lines.** While the device is connected it fails, because AlpacaBridge holds the lines. After a disconnect it turns each line into an input, which can cut the power to your gear.
+
+Attempting to write `DC3` returns an ASCOM "not implemented" error — it is a read-only pass-through.
 
 ### Dimmable ports (PWM)
 
@@ -620,6 +641,36 @@ Same policy as the ASIair drivers: at connect the wrapper claims DC1/DC2 at the 
 > libgpiod releases the line on `close()`, so for unattended setups keep AlpacaBridge connected for the duration of the session rather than relying on a disconnected-but-powered state.
 
 ---
+
+## Sky-Watcher SynLink (RK3566)
+
+The SynLink runs AlpacaBridge on the OpenAstro AraOS image. Its Switch device has five switches:
+
+| Switch | What it is |
+|----|----|
+| 0 Dew Heater 1 | Dew heater jack 11 (white, nearer the power input), 0-100% |
+| 1 Dew Heater 2 | Dew heater jack 12 (black), 0-100% |
+| 2 Input Voltage | The 12V input, in volts (read-only) |
+| 3 Ambient Temperature | A 10k NTC probe in sensor port 13, in degrees C (read-only). With no probe plugged in it reports an error instead of a reading |
+| 4 SoC Temperature | The processor temperature, in degrees C (read-only) |
+
+The four 12V DC outputs have no switch in the hardware: they are always on, so they are not Switch channels.
+
+### 1. Install AlpacaBridge
+
+AraOS ships AlpacaBridge. To update it: `sudo apt update && sudo apt install alpacabridge`. The package installs a udev rule (`99-skywatcher-synlink-pwm.rules`) that opens the two heater channels to the `gpio` group the service runs in; it does nothing on any board that is not a SynLink. The install re-sends the PWM add events, so the rule exports the channels at once; if the heaters still fail to connect, reboot once.
+
+### 2. Add the Switch device
+
+In the web UI choose **Switch**, then **Sky-Watcher**, and pick what the heaters do at server start. Nothing else needs setting: the heater channels and sensors are fixed by the board.
+
+### 3. Verify
+
+Connect from NINA or ConformU. Set Dew Heater 1 to 50%: the jack carries the supply voltage half of each 2-second period, the stock firmware's rate. Input Voltage should read within a few tenths of a volt of your supply.
+
+### Disconnect behavior
+
+The heaters are hardware PWM: a disconnect leaves each one at its duty, and so does stopping AlpacaBridge. Set a heater to 0 before disconnecting if you want it off.
 
 ## See also
 

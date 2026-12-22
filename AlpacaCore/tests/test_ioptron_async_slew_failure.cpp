@@ -240,7 +240,7 @@ SlewingRead read_slewing(alpacacore::TelescopeDriver& driver, std::string* messa
     }
 }
 
-// Steps the driver's clock until Slewing reads false: the 5 s post-dispatch override and the status-cache
+// Steps the driver's clock until Slewing reads false: the 2 s post-dispatch override and the status-cache
 // age both run on it, so the virtual 20 s the old real-time wait allowed costs no real time.
 bool advance_until_not_slewing(alpacacore::TelescopeDriver& driver, alpacacore::test::FakeTaskClock& clock) {
     const auto deadline = clock.now() + std::chrono::seconds(20);
@@ -381,7 +381,7 @@ TEST_CASE("iOptron async - a newer slew supersedes the body in flight without jo
     alpacacore::test::FakeTaskClock clock;
     auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope_with_slew_worker_hook(
         0, endpoint(mount.port()), [&] { gate.before_worker_lock(mount); }, std::nullopt, std::nullopt, {}, {}, clock);
-    alpacacore::vendor::ioptron::set_slew_spawn_for_testing(*driver, [&](std::function<void()> run) {
+    alpacacore::vendor::ioptron::seams_for_testing(*driver).slew_spawn.set([&](std::function<void()> run) {
         return std::thread([run = std::move(run), &bodies_returned] {
             run();
             bodies_returned.fetch_add(1);
@@ -532,7 +532,7 @@ TEST_CASE("iOptron motion owner - a MoveAxis on either axis supersedes an async 
             auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope_with_slew_worker_hook(
                 0, endpoint(mount.port()), [&] { gate.before_worker_lock(mount); }, std::nullopt, std::nullopt, {}, {},
                 clock);
-            alpacacore::vendor::ioptron::set_slew_spawn_for_testing(*driver, [&](std::function<void()> run) {
+            alpacacore::vendor::ioptron::seams_for_testing(*driver).slew_spawn.set([&](std::function<void()> run) {
                 return std::thread([run = std::move(run), &body_returned] {
                     run();
                     body_returned.store(true);
@@ -1014,7 +1014,11 @@ TEST_CASE("iOptron goto-safety - a synchronous GOTO that settles far from the ta
 }
 
 // Issue #2396: a synchronous GOTO the mount never finishes (status 2 past its deadline, #2769) fails, and the mount is
-// sent :Q# so it does not keep moving after the throw. The slew state, hold included, ends with it.
+// sent :Q# so it does not keep moving after the throw. The slew state, hold included, ends with it, and so does the
+// slewing status of the frame read before the stop: Slewing reads false at the throw, with no poll since (the stop
+// pauses the poll, and Slewing is read on the GOTO's own thread as it throws).
+// Falsified by: ioptron_telescope_driver.cpp:3334 fail_synchronous_slew() writing `is_slewing = 1` into the frame
+// after the stop, or :3328 leaving `slew_in_progress_` true (Slewing reads true until the next poll).
 TEST_CASE("iOptron goto-safety - a synchronous GOTO that times out stops the mount",
           "[ioptron][telescope][slewfailure][goto-safety]") {
     alpacacore::test::FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
@@ -1024,15 +1028,29 @@ TEST_CASE("iOptron goto-safety - a synchronous GOTO that times out stops the mou
     auto driver = safety_driver(mount, clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     const int stops_before = mount.count(":Q#");
+    mount.set_on_command([&](const std::string& command) {
+        if (command == ":Q#") alpacacore::vendor::ioptron::set_state_poll_paused_for_testing(*driver, true);
+    });
 
-    const std::exception_ptr error = run_stepping_clock(clock, [&] { driver->slew_to_coordinates(5.5, 20.0); });
+    std::optional<SlewingRead> slewing_at_throw;
+    const std::exception_ptr error = run_stepping_clock(clock, [&] {
+        try {
+            driver->slew_to_coordinates(5.5, 20.0);
+        } catch (...) {
+            slewing_at_throw = read_slewing(*driver);
+            throw;
+        }
+    });
     int code = 0;
     const std::string message = message_of(error, &code);
     CHECK(code == alpacacore::AlpacaError::DriverException);
     CHECK(contains(message, "SlewToCoordinates timed out"));
     CHECK(contains(message, "the mount was sent a stop"));
     CHECK(mount.count(":Q#") == stops_before + 1);
+    CHECK(slewing_at_throw == std::optional<SlewingRead>(SlewingRead::False));
     CHECK(read_slewing(*driver) == SlewingRead::False);
+    mount.set_on_command({});
+    alpacacore::vendor::ioptron::set_state_poll_paused_for_testing(*driver, false);
     driver->set_connected(false);
 }
 
@@ -1098,8 +1116,8 @@ TEST_CASE("iOptron goto-safety - a superseded synchronous GOTO that times out do
     // The newer async GOTO starts with the synchronous one, so its own deadline (#2396 AB-8, the motion bound
     // watchdog) would stop it about when the waiter gives up. Refusing that slot leaves this case about the waiter
     // alone.
-    alpacacore::vendor::ioptron::set_motion_bound_watchdog_spawn_for_testing(
-        *driver, [](std::function<void()>) -> std::thread {
+    alpacacore::vendor::ioptron::seams_for_testing(*driver).motion_bound_watchdog_spawn.set(
+        [](std::function<void()>) -> std::thread {
             throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
         });
 
@@ -1137,24 +1155,41 @@ TEST_CASE("iOptron goto-safety - a synchronous GOTO whose landing position canno
     const int stops_before = mount.count(":Q#");
 
     // The poll reads the position too, and three failed polls would latch a fault that Slewing reports before the wait
-    // reaches its landing reads. So the poll is paused and ticked by hand: once the 5 s hold is over, one tick samples
+    // reaches its landing reads. So the poll is paused and ticked by hand: once the 2 s hold is over, one tick samples
     // the stopped mount (Slewing ends), and only then do the position reads start to fail, for the wait's own three
-    // direct reads alone.
+    // direct reads alone. The clock moves only while the call waits on it: a slow call thread would let
+    // it pass the paused poll's 30 s staleness bound.
     alpacacore::vendor::ioptron::set_state_poll_paused_for_testing(*driver, true);
     const bool stop_write_fails = GENERATE(false, true);
     alpacacore::test::SendFaultGuard<alpacacore::vendor::ioptron::iOptronProtocolWrapper> fault(
         EHOSTUNREACH, [](const std::string& command) { return command == ":Q#"; });
     if (stop_write_fails) fault.arm();
     bool armed = false;
-    const std::exception_ptr error = run_stepping_clock(
-        clock, [&] { driver->slew_to_coordinates(5.5, 20.0); },
-        [&](std::chrono::nanoseconds stepped) {
-            if (!armed && stepped >= std::chrono::seconds(6)) {
-                armed = true;
-                alpacacore::vendor::ioptron::poll_state_now_for_testing(*driver);
-                mount.fail_next_position_reads(3);
-            }
-        });
+    std::exception_ptr error;
+    std::atomic<bool> done{false};
+    std::thread caller([&] {
+        try {
+            driver->slew_to_coordinates(5.5, 20.0);
+        } catch (...) {
+            error = std::current_exception();
+        }
+        done = true;
+    });
+    const auto finished = [&] { return done.load(); };
+    CHECK(alpacacore::test::wait_for_caller(clock, caller.get_id(), finished));
+    const auto began = clock.now();  // the wait for the sent GOTO is parked on the clock
+    alpacacore::test::step_until(clock, finished,
+                                 {.step = std::chrono::milliseconds(500),
+                                  .on_thread = caller.get_id(),
+                                  .advance = [&](std::chrono::nanoseconds step) {
+                                      if (!armed && clock.now() - began >= std::chrono::seconds(6)) {
+                                          armed = true;
+                                          alpacacore::vendor::ioptron::poll_state_now_for_testing(*driver);
+                                          mount.fail_next_position_reads(3);
+                                      }
+                                      clock.advance(step);
+                                  }});
+    alpacacore::test::join_or_abort(caller, finished, clock, std::chrono::milliseconds(500));
     int code = 0;
     const std::string message = message_of(error, &code);
     CHECK(code == alpacacore::AlpacaError::DriverException);

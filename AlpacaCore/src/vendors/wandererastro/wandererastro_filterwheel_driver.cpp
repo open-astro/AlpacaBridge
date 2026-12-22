@@ -19,6 +19,7 @@
 #include <alpacacore/version.h>
 
 #include <atomic>
+#include <chrono>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -28,6 +29,16 @@
 #include "wandererastro_serial_scan.h"
 
 namespace alpacacore::vendor::wandererastro {
+
+namespace {
+
+// A commanded move that has not reported its slot by then has failed (issue #3469): the wheel keeps streaming its old
+// slot when its 12 V is off, so the silence limit never fires and Position would read -1 forever. The longest move
+// seen is 19.1 s, the first after a connect, which homes first (SFW36S, #2145); the wrapper's move silence limit
+// (kFilterWheelMoveSilenceMs) is the same 30 s.
+constexpr auto kMoveArrivalTimeout = std::chrono::seconds(30);
+
+}  // namespace
 
 class WandererFilterWheelDriver : public FilterWheelDriver, protected alpacacore::AsyncConnectable {
 public:
@@ -41,7 +52,12 @@ public:
           config_(std::move(config)),
           resolver_(std::move(resolver)),
           connected_(false),
+          clock_(clock),
           protocol_(clock) {
+        seams_.connection_spawn.bind_sink(
+            [this](util::TestSpawn::Spawn spawn) { set_connection_spawn_for_testing(std::move(spawn)); });
+        seams_.reader_spawn.bind_sink(
+            [this](util::TestSpawn::Spawn spawn) { protocol_.set_reader_spawn_for_testing(std::move(spawn)); });
         // The whole Wanderer lineup is 8-slot, so the count is published at
         // construction and never cleared: names and offsets are length-checked
         // even while disconnected (unlike SDK-enumerated wheels, issue #1991).
@@ -115,9 +131,8 @@ public:
         return protocol_.consume_link_lost_at();
     }
 
-    void set_connection_spawn(std::function<std::thread(std::function<void()>)> spawn) {
-        set_connection_spawn_for_testing(std::move(spawn));
-    }
+    // The test seams, for seams_for_testing().
+    WandererFilterWheelSeams& seams() { return seams_; }
 
     void set_connected(bool connected) override {
         // Serialize the whole connect/disconnect transition (see the cover
@@ -176,6 +191,7 @@ public:
                 model_ = model;
                 moving_ = false;
                 target_slot_ = 0;
+                move_fault_.clear();  // the one clear on the connect path: Position is NotConnected until here
             } catch (...) {
                 // The calibrate command never reached the wheel — undo the
                 // protocol connect so the open port and reader thread aren't
@@ -196,12 +212,23 @@ public:
     int get_position() const override {
         ensure_connected();
         ensure_link_up();  // -1 would masquerade as "moving" (issue #237)
-        const FilterWheelStatus s = protocol_.get_status();
+        // The status is read under the lock a move command holds, so it is never older than the target it is held to.
         std::lock_guard<std::mutex> lock(state_mutex_);
+        const FilterWheelStatus s = protocol_.get_status();
+        // The wheel is silent while it moves, so a slot from before the command is where it started, never an arrival
+        // (issue #3912).
+        const bool arrived = s.valid && s.since_move && s.position == target_slot_;
+        // A move that failed keeps its error until the next move or a reconnect (the ASCOM async rule), never -1.
+        if (!move_fault_.empty()) {
+            throw AlpacaException(move_fault_, AlpacaError::DriverException);
+        }
+        if (moving_ && !arrived && clock_.now() - move_started_at_ > kMoveArrivalTimeout) {
+            fail_move_locked(s);
+        }
         // ASCOM: Position is -1 while the wheel is moving. So is a frame the
         // link fault invalidated after ensure_link_up() read the link: report
         // "moving/unknown" per the IFilterWheel contract rather than invent a slot.
-        if (!s.valid || (moving_ && s.position != target_slot_)) {
+        if (!s.valid || (moving_ && !arrived)) {
             return -1;
         }
         if (moving_) {
@@ -222,19 +249,25 @@ public:
         }
         ensure_connected();
         ensure_link_up();
+        seams_.move_link_checked();
         const int target = position + 1;  // Alpaca 0-based -> wire 1-based
-        const FilterWheelStatus s = protocol_.get_status();
         // Hold state_mutex_ across the write so the move target and the command
         // can't be separated by a concurrent set_position (lock order is always
         // state_mutex_ -> protocol mutex; the protocol never calls back).
         std::lock_guard<std::mutex> lock(state_mutex_);
-        if (s.valid && !moving_ && s.position == target) {
-            return;  // already there — the wheel ignores same-slot moves anyway
+        const FilterWheelStatus s = protocol_.get_status();
+        if (s.valid && s.since_move && !moving_ && s.position == target) {
+            move_fault_.clear();  // a new move, already done: the last one's failure no longer stands
+            return;               // already there — the wheel ignores same-slot moves anyway
         }
         const bool prev_moving = moving_;
         const int prev_target = target_slot_;
+        const auto prev_started_at = move_started_at_;
+        std::string prev_fault = move_fault_;  // a copy: the clear below is what ends the old failure
         moving_ = true;
         target_slot_ = target;
+        move_started_at_ = clock_.now();
+        move_fault_.clear();
         try {
             protocol_.select_filter(target);
         } catch (...) {
@@ -242,6 +275,8 @@ public:
             // Position doesn't report a move that never started.
             moving_ = prev_moving;
             target_slot_ = prev_target;
+            move_started_at_ = prev_started_at;
+            move_fault_ = prev_fault;
             throw;
         }
     }
@@ -308,20 +343,44 @@ private:
         }
     }
 
+    // A move that has not arrived within kMoveArrivalTimeout: latch the failure (issue #3469) and drop the wrapper's
+    // move silence allowance, as the wheel is idle again. Caller holds state_mutex_ (lock order state_mutex_ ->
+    // protocol mutex). Throws the failure.
+    [[noreturn]] void fail_move_locked(const FilterWheelStatus& s) const {
+        moving_ = false;
+        protocol_.end_pending_move();
+        move_fault_ = "Filter wheel move to position " + std::to_string(target_slot_ - 1) + " did not arrive within " +
+                      std::to_string(kMoveArrivalTimeout.count()) + " s";
+        if (s.valid && s.since_move) {
+            move_fault_ += ": the wheel still reports position " + std::to_string(s.position - 1);
+        } else {
+            move_fault_ += ": the wheel has sent no status since the command";
+        }
+        move_fault_ += " (check the wheel's 12 V power)";
+        ALPACA_LOG_WARN("WandererAstro", move_fault_);
+        throw AlpacaException(move_fault_, AlpacaError::DriverException);
+    }
+
     int device_number_;
+    WandererFilterWheelSeams seams_;  // test seams, bound in the constructor; empty in production
     FilterWheelConnectionConfig config_;
     util::ConnectionResolver<FilterWheelConnectionConfig> resolver_;
     bool resolved_ = false;
     std::atomic<bool> connected_;
+    util::TaskClock& clock_;  // times a move against kMoveArrivalTimeout; tests pass a FakeTaskClock
     WandererFilterWheelProtocolWrapper protocol_;
 
     mutable std::mutex state_mutex_;
     std::string model_;  // status model token captured at connect ("WSFW368"/"WSFW508")
     // Commanded move target (wire slot, 1-based). Position reports -1 until the
-    // streamed position matches, then latches idle. Guarded by state_mutex_;
+    // position in a frame begun after the command matches, then latches idle. Guarded by state_mutex_;
     // moving_ is mutable so the arrival latch can run in const get_position().
     mutable bool moving_ = false;
     int target_slot_ = 0;
+    util::TaskClock::clock::time_point move_started_at_{};  // when the current move was sent, on clock_
+    // A move that did not arrive (issue #3469): Position throws it until the next move or a reconnect. Guarded by
+    // state_mutex_; mutable so the deadline check in const get_position() can latch it.
+    mutable std::string move_fault_;
     util::FilterWheelSlots slots_;  // names and offsets; guarded by state_mutex_
 
     std::mutex transition_mutex_;  // serializes set_connected() connect/disconnect transitions
@@ -349,9 +408,8 @@ std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testi
     return dynamic_cast<WandererFilterWheelDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
-void set_connection_spawn_for_testing(FilterWheelDriver& driver,
-                                      std::function<std::thread(std::function<void()>)> spawn) {
-    dynamic_cast<WandererFilterWheelDriver&>(driver).set_connection_spawn(std::move(spawn));
+WandererFilterWheelSeams& seams_for_testing(FilterWheelDriver& driver) {
+    return dynamic_cast<WandererFilterWheelDriver&>(driver).seams();
 }
 
 }  // namespace alpacacore::vendor::wandererastro

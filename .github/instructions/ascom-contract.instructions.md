@@ -102,7 +102,7 @@ and assert only that the slew threw. An Alt/Az slew test in a driver that refuse
 
 A telescope member refuses in this order: argument (`InvalidValue`), connected, parked, link fault, tracking (#2257). Out of range always throws `InvalidValue`; no mount driver clamps a client argument (drivers that still drift are listed in `kProbeExemptions` until their fix lands). The parked-against-fault order is per driver (Sky-Watcher checks the fault first). The contract sweep probes PulseGuide, MoveAxis, SlewToCoordinates(Async), the guide-rate setters (#2257) and SideOfPier, TrackingRate, the target setters, SlewToAltAz(Async), SyncToCoordinates, SyncToAltAz, the rate-offset setters and DestinationSideOfPier (#2287) disconnected, connected and parked; `kProbeExemptions` in `test_contract_sweep.cpp` lists each known failure (deleted by the fix) and each member a driver does not implement. A PulseGuide `Duration` above the driver's bound is `InvalidValue`, on a camera too; a driver whose hardware sets no bound of its own uses `kDefaultMaxPulseGuideMs` (60 s, `alpaca_defs.h`, #2292), and none clamps it.
 
-The order lives in one module, `util/telescope_command_gate.h` (#2258): `check_pulse_guide`, `check_move_axis`, `check_equatorial_slew`, `check_guide_rate`, `check_tracking_rate`, `check_destination_side_of_pier` and the target setters' `check_target_right_ascension` and `check_target_declination` and the rate offsets' `check_rate_offset`, the Alt/Az members' `check_alt_az_slew` and `check_alt_az_sync` and `check_sync` for SyncToCoordinates (#2418), each also as an `_arguments` half and a `_state` half. The argument half takes the driver's `TelescopeCommandLimits` only: the protocol limits and the InvalidValue texts (each driver keeps its own words) are data, so a driver replaces its argument helpers with a limits value. The state half calls the driver's own connected, parked, fault and Tracking checks in order, through a checks object of the driver's, because those checks read the mount or its link (OnStep's `:GU#` read for an unread status, a fault check that closes a stale link); the parked-against-fault order per member family, the MoveAxis stop epsilon and whether a stop skips the fault check are limits too. The gate does no I/O and takes no lock. All nine mount drivers call it: OnStep, Sky-Watcher, NexStar, SynScan, iOptron, ZWO AM, Bisque, Celestron CGX and Rainbow Astro; the seven that implement a TrackingRate write call `check_tracking_rate` for it (Sky-Watcher and CGX its argument half only, NexStar and SynScan do not implement the write). All nine call `check_destination_side_of_pier_arguments`; NexStar, SynScan, ZWO AM and Rainbow Astro also call its state half, and the other five keep their own state checks for it (Sky-Watcher and CGX check no fault there, OnStep refuses a fault in its read text, iOptron serves it through its cache helper, Bisque checks the link in its served frame). All nine call the target setters' argument halves; SynScan, iOptron, Bisque and Rainbow Astro also call `check_target_state`, and the other five keep their own state checks for them (NexStar, OnStep and ZWO AM store a target while disconnected, Sky-Watcher checks writability, CGX refuses a parked write and checks no fault). Sky-Watcher, the one mount driver that implements the rate-offset writes, calls `check_rate_offset_arguments` and keeps its own state checks, because it runs one more check, the site (decision 0019), after the fault in the gate's connected, fault, TrackingRate order. OnStep's rate offsets are read-only (#3614): its setters throw `PropertyNotImplemented` and call no gate helper. The three drivers that implement the Alt/Az slews, OnStep, iOptron and Rainbow Astro, call `check_alt_az_slew` (Rainbow Astro its two halves) for both forms, and OnStep, the one that implements SyncToAltAz, calls `check_alt_az_sync`; the gate adds a site check (the conversion to RA/Dec needs it) after the fault, or right after the connection check where the driver's limits say so (iOptron), and a slew's Tracking-on refusal last. All nine call `check_sync_arguments` for SyncToCoordinates; NexStar, SynScan, iOptron, ZWO AM, Bisque, OnStep and Rainbow Astro also call `check_sync_state`, its parked-against-fault order in `sync_order` (ZWO AM in `sync_to_pair()`, after its own connection check and the target store, where its parked check ran), and Sky-Watcher and CGX keep their own state checks for it (Sky-Watcher checks writability and then the site and a running MoveAxis after the parked check, CGX the site between connected and parked). The sync bound (`util::check_sync_bound`) stays the driver's, after the state half.
+The order lives in one module, `util/telescope_command_gate.h` (#2258): `check_pulse_guide`, `check_move_axis`, `check_equatorial_slew`, `check_guide_rate`, `check_tracking_rate`, `check_destination_side_of_pier` and the target setters' `check_target_right_ascension` and `check_target_declination` and the rate offsets' `check_rate_offset`, the Alt/Az members' `check_alt_az_slew` and `check_alt_az_sync` and `check_sync` for SyncToCoordinates (#2418), each also as an `_arguments` half and a `_state` half. The argument half takes the driver's `TelescopeCommandLimits` only: the protocol limits and the InvalidValue texts (each driver keeps its own words) are data, so a driver replaces its argument helpers with a limits value. The state half calls the driver's own connected, parked, fault and Tracking checks in order, through a checks object of the driver's, because those checks read the mount or its link (OnStep's `:GU#` read for an unread status, a fault check that closes a stale link); the parked-against-fault order per member family, the MoveAxis stop epsilon and whether a stop skips the fault check are limits too. The gate does no I/O and takes no lock. All nine mount drivers call it: OnStep, Sky-Watcher, NexStar, SynScan, iOptron, ZWO AM, Bisque, Celestron CGX and Rainbow Astro; the seven that implement a TrackingRate write call `check_tracking_rate` for it (Sky-Watcher and CGX its argument half only, NexStar and SynScan do not implement the write). All nine call `check_destination_side_of_pier_arguments`; NexStar, SynScan, ZWO AM and Rainbow Astro also call its state half, and the other five keep their own state checks for it (Sky-Watcher and CGX check no fault there, OnStep refuses a fault in its read text, iOptron serves it through its cache helper, Bisque checks the link in its served frame). All nine call the target setters' argument halves; SynScan, iOptron, Bisque and Rainbow Astro also call `check_target_state`, and the other five keep their own state checks for them (NexStar, OnStep and ZWO AM store a target while disconnected, Sky-Watcher checks writability, CGX refuses a parked write and checks no fault). The two drivers that implement the rate-offset writes, Sky-Watcher and OnStep (10.30d and later, #3815), call `check_rate_offset_arguments` and keep their own state checks, because each runs one more check inside the gate's connected, fault, TrackingRate order: Sky-Watcher the site (decision 0019) after the fault, OnStep the firmware (`PropertyNotImplemented` before 10.30d) before it. The argument check also applies on read-only OnStep firmware. The three drivers that implement the Alt/Az slews, OnStep, iOptron and Rainbow Astro, call `check_alt_az_slew` (Rainbow Astro its two halves) for both forms, and OnStep, the one that implements SyncToAltAz, calls `check_alt_az_sync`; the gate adds a site check (the conversion to RA/Dec needs it) after the fault, or right after the connection check where the driver's limits say so (iOptron), and a slew's Tracking-on refusal last. All nine call `check_sync_arguments` for SyncToCoordinates; NexStar, SynScan, iOptron, ZWO AM, Bisque, OnStep and Rainbow Astro also call `check_sync_state`, its parked-against-fault order in `sync_order` (ZWO AM in `sync_to_pair()`, after its own connection check and the target store, where its parked check ran), and Sky-Watcher and CGX keep their own state checks for it (Sky-Watcher checks writability and then the site and a running MoveAxis after the parked check, CGX the site between connected and parked). The sync bound (`util::check_sync_bound`) stays the driver's, after the state half.
 
 The motion guards that make telescope motion fail closed live in one module, `util/motion_guards.h` (#2405), and every threshold they use lives in `util/motion_policy.h`, next to `kRelinkMotionPreserveWindow`, `kClientSilenceStopInterval` and `kMoveAxisSilenceStopInterval` (the silence interval while a MoveAxis runs, see the `moveaxislease` section below); a driver that adopts a guard keeps no copy of its own. The guards are the verified stop (`run_verified_stop`: status "no motion" alone never verifies, two position reads `kStillSampleSpacing` apart must agree within `kStillToleranceArcsec`, at most `kStopResendRounds` stops in `kStopVerifyBudget`, else `Slewing` raises `kStopNotVerifiedText`; a 1 s round that ends while the status reads stopped and the last position read agreed with the earlier one waits for the next read, up to `kStillPairGrace` (1 s) after the earlier read, so slow reads do not fail a mount that stopped (HAE29C over Wi-Fi, 2026-12-05); a driver whose initiators supersede the check only once they hold the wire sets `StopVerifyHooks::resend_deferred`, which holds a due resend while a motion command waits), the slew deadline (`slew_time_budget`) and the MoveAxis cap (`validate_move_axis_time_limit`), both enforced by `enforce_motion_deadline`, which runs the verified stop; the landing gate (`LandingGate`: a still mount more than `kLandingFarMissArcsec` off its target is an error, a moving one never is); `kLandingFarMissArcsec` is the one 600 arcsec far-miss bound in every mount driver (#2701): Bisque, NexStar and SynScan judge landings with `LandingGate`, OnStep compares the bound on one polled frame (`judge_landing_locked`, with no stillness pair), and iOptron, Sky-Watcher and ZWO AM compare the bound with their own miss metric (RA on the sky, times cos Dec, for iOptron and Sky-Watcher; the great-circle angle for ZWO AM), which a near-pole landing needs, and the Celestron Park arrival check and the SynScan refine limit use the same bound), the sync bound (`check_sync_bound`, InvalidValue) and the relink stop (`RelinkMotionStop`), which holds the stop a relink owes (#2700). Each is a clock-free value or a free function over the driver's callbacks: it takes no driver lock and does no I/O of its own (decision 0016), waits only through the slot context on the task clock (decision 0005) and sends nothing once superseded (decision 0006 rule 6).
 
@@ -168,6 +168,15 @@ All map to HTTP 200 with a non-zero `ErrorNumber` — clients read the body, not
 **A Focuser `Move` outside `0..MaxStep` is the one out-of-range argument that is not an `InvalidValue`** (every focuser driver, #2028): ConformU's focuser tester moves below 0 and above `MaxStep` and expects the focuser to stop at that limit ("Move should fail gracefully by just moving to position MaxStep; it should not throw an exception"; an `InvalidValue` is logged as an Issue), so a focuser driver clamps the target to `0..MaxStep` after its connection check and sends the limit, and its `contract_sweep.h` entry is `with_clamping_focuser`. The iFR, iEAF, QHY, ToupTek and ZWO focusers threw `InvalidValue` until 2026-11-04 and passed anyway, because every ConformU release up to 4.6.0-rc.1 ran the range sweep (`Move - To 0`, `Below 0`, `To MidPoint`, `To MaxStep`, `Above MaxStep`, and since the fix `Halt While Moving`) only for a focuser with temperature compensation (ConformU `a226f298`, 2026-10-28, unreleased when the five were fixed); a focuser report made with 4.6.0-rc.1 or earlier on a focuser without `TempComp` proves one short move and `Halt`, nothing at the limits. The ZWO EAF still refuses every Move while the unit's stored max step is 0 and none is configured ([ZWO](zwo.instructions.md)).
 
 A camera's "no image yet" answer (`ImageArray` before any exposure, or while one is still running) is an `InvalidOperation` the contract requires, not a fault: throw it with `AlpacaException::asked_too_early(message)`, so the router logs it at DEBUG instead of ERROR (issue #1167). Never use it for an `InvalidOperation` that reports a failed, stopped or racing exposure. The tier-2 contract sweep checks the first case on every camera fake.
+
+### A cached thermal reading has an age limit (all camera vendors)
+
+A camera that stops its thermal reads while an exposure runs (ToupTek, Altair and QHY: the SDK call can cost the frame)
+serves the last good reading for `util::kThermalReadingLimit` (10 s, `util/thermal_reading.h`), counted on the driver's
+task clock from that reading. After that `CCDTemperature` and `CoolerPower` raise `InvalidOperation` through
+`require_current_thermal_reading()`, so a failed cooler does not read as cold, and DeviceState omits the item (issue
+#3924). It is an `asked_too_early()` answer, because a client polls the temperature through a long exposure. Never add an
+SDK call during the exposure to renew the reading. The first reading after the exposure serves again.
 
 ### Telescope refraction, site elevation and DestinationSideOfPier (all telescope drivers)
 
@@ -309,7 +318,8 @@ value checks, whose text names the value.
   exposing-only policy lives once, in `CameraDriver::get_percent_completed_checked()`;
   the GET route and the DeviceState builder both call it, never the virtual `get_percent_completed()` (the raw
   driver value, 0..100). It reads `CameraState` and the raw value first, so a link fault or `NotConnected` still
-  surfaces before the `InvalidOperation` (ADR 0006, 0009). DeviceState therefore omits `PercentCompleted` while the
+  surfaces before the `InvalidOperation` (ADR 0006, 0009). That `InvalidOperation` is the contract's answer, thrown with
+  `AlpacaException::asked_too_early()`, so the router logs it at DEBUG (#3570). DeviceState therefore omits `PercentCompleted` while the
   camera is not Exposing, on purpose, and carries it as an integer while Exposing. A new camera driver adds
   nothing for this; it only keeps `get_percent_completed()` honest while Exposing.
 - **`CoolerOn` (get and set) and `CoolerPower` raise `PropertyNotImplemented` on a camera without a cooler**
@@ -338,18 +348,29 @@ value checks, whose text names the value.
   for sensor-start accuracy. If no trustworthy source exists, the optional property may raise
   `PropertyNotImplemented` rather than invent a timestamp; document that vendor's limitation.
 
+### A geometry write keeps the last image (all camera vendors)
+
+- `Bin*`, `Num*` and `Start*` are the **next** exposure's frame. After an exposure, a write to one leaves `ImageReady`
+  true and `ImageArray` and `LastExposure*` as they were, at the dimensions the image was taken with, until the next
+  `StartExposure` (issue #3839). A client may set up its next frame before it downloads this one. A driver never calls
+  `util::CaptureSession::discard_image()` from a geometry setter, and an `ImageArray` carries its own dimensions, never
+  the current `NumX`/`NumY`. A proxied camera follows its upstream. A geometry write while an exposure runs is still refused.
+  Checked by: the contract sweep's "a geometry write keeps the last image" case, on every camera host.
+
 ### Camera values the SDK cannot give (all camera vendors)
 
 - **`ElectronsPerADU` and `FullWellCapacity` raise `PropertyNotImplemented` when the SDK has no figure that follows the
   current gain and mode** (ICameraV4: "if not available"); never `1.0`, `0.0`, the ADU saturation (MaxADU) or a static
   figure. Once connected they raise it (`NotConnected` first while disconnected). Today: QHY, ToupTek (and Altair),
-  SVBONY, GPhoto and ZWO (the SDK's `ElecPerADU` is one static number) raise it for both; Player One raises it for
+  SVBONY, GPhoto, the iGuider and ZWO (the SDK's `ElecPerADU` is one static number) raise it for both; Player One raises it for
   `FullWellCapacity` and returns the real per-gain `POA_EGAIN` for `ElectronsPerADU`, raising it only when the camera
   lacks `POA_EGAIN` or the read fails. A client such as Ara stores whatever it is told, so a missing value beats a false
   one. Restore a return only when a per-gain source turns up.
 - **`SensorName` is never a placeholder**: ICameraV4 makes it mandatory and says to "return an empty string if the name
   is not known". It never raises PropertyNotImplemented, and a literal such as `"<vendor> Sensor"` is a made-up
-  name. Return `""`.
+  name. The camera model is not a sensor name either, and clients write the value to FITS: return `""` unless the SDK
+  names the sensor part, as Player One's does (issue #3911). Checked by: the contract sweep's "SensorName is not the
+  camera model" case, on every camera host.
 
 ### Mount `gps_status` action (iOptron, Celestron)
 
@@ -468,7 +489,7 @@ the driver's own `move_axis(axis, 0)`, one ERROR line naming the device, axis an
   are in the constant's comment.
 
 Tests: the `[move-axis-lease]` cases (`test_move_axis_lease.cpp`, `test_telescope_driver_watchdog.cpp`) and the
-`moveaxislease` cases in `AlpacaHTTP/tests/test_routing.cpp`.
+`moveaxislease` cases in `AlpacaHTTP/tests/test_routing_requests_and_telescope_motion.cpp`.
 
 ### Camera-attached thermal switches pick their camera (ZWO, ToupTek, Player One)
 
@@ -504,6 +525,16 @@ neither camera. The rules:
   motion (ToupTek AFW) or a distinct moving state (Player One `PW_ERROR_IS_MOVING`)
   map directly onto it — pass it through; don't invent a separate is-moving flag, and
   never translate the SDK's moving-read into an exception on the read path.
+- **A driver that waits for its own commanded target bounds the wait** (issue #3469): once the
+  driver has sent a move and holds `-1` until the wheel reports that slot, a move that has not
+  reported it within a deadline has failed, whether the wheel meanwhile answers another slot or
+  `-1`. `Position` then throws `DriverException` naming the target and what the wheel reports,
+  and keeps throwing until the next move or a reconnect, never `-1` (the async rule); `DeviceState`
+  omits `Position`; `Connected` and the link fault are untouched, as every read was answered.
+  Size the deadline from the slowest rig move: 30 s for the WandererAstro SFW (19.1 s homing
+  move), the iOptron iEFW (3.5 s) and the ZWO EFW (4.5 s, #3920). A wheel the driver keeps no
+  target for (Player One, ToupTek AFW) is passed through as above. Known exception: the QHY integrated CFW ends a
+  move that rests 2 s on another slot by reporting that slot, with a WARN (issue #777).
 - **Names must be non-empty** — default `"Filter 1..N"`; names and focus offsets are
   settable while disconnected.
 - **Slot data lives in `util::FilterWheelSlots`** (`filterwheel_slots.h`, issue #1991): the
@@ -534,7 +565,9 @@ notes carry only the pin map and per-board deltas.
   `util::GpiodLineBackend` (libgpiod v2) or the vendor's own (`PwmGpioMiscBackend`, the ASIAIR
   Plus RK3568 ioctl path, with its two ioctl numberings and its kernel index offset). The wrapper
   type is `util::OwnedSoftPwmPorts<Backend>`. The ASIAIR Pro, Plus CM4 and Plus RK3568, the iOptron iMate and the ToupTek
-  StellaVita are on it (the roster is `docs/adoption/0027-gpio-soft-pwm-composition.md`);
+  StellaVita are on it (the roster is `docs/adoption/0027-gpio-soft-pwm-composition.md`). The Sky-Watcher SynLink
+  is the one board whose heaters are kernel PWM channels: it uses the same driver over its own sysfs port wrapper and
+  has no PWM thread (decision 0027 rule 10), and its read-only sensor switches carry a `PowerPortReadingRange`;
   none has a wrapper of its own, and a factory's test overload takes a `util::GpioLineBackend` and a
   `util::TaskClock` in place of libgpiod and the wall clock. A test drives the engine over `FakeGpioLineBackend` and `FakeTaskClock`
   (`tests/test_soft_pwm_ports.cpp`), with no real sleep.
@@ -548,7 +581,9 @@ notes carry only the pin map and per-board deltas.
   through `util::claim_outputs_at_current_level()` (request as-is, read, reconfigure
   to outputs at the read levels) and its cache follows the line through
   `util::reconcile_cached_value()`; never request a line with an initial value. The
-  RK3568 cannot read its pads (`GET_LEVEL` lies), so it keeps its "on" cache.
+  RK3568 on ZWO's stock `pwm_gpio.ko` cannot read its pads (`GET_LEVEL` lies), so it
+  keeps its "on" cache; on `pwm_gpio_compat` (the OpenAstro image) `GET_LEVEL` reads the
+  pad, and it reads its ports like a libgpiod board (#3567).
 - **Power-on state is applied once per server start, never at connect**
   ([decision 0021](../../docs/decisions/0021-power-port-power-on-state.md)):
   `powerOnState` = `leave` (default) / `restore` / `off`, applied by

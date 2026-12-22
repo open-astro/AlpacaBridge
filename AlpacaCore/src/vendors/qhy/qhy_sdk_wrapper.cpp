@@ -12,6 +12,7 @@
 
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/usb_replug.h>
 #include <alpacacore/vendor/qhy/detail/qhy_enumeration.h>
 #include <alpacacore/vendor/qhy/qhy_sdk_wrapper.h>
 
@@ -25,6 +26,7 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 
 namespace alpacacore::vendor::qhy {
@@ -40,6 +42,9 @@ std::string failure_text(uint32_t ret, const char* context) {
 // Issue #1985, #3254: the removal code (QHYCCD_ERROR_DEVICELOSE) is the one answer that means the camera is gone
 // (decision 0009 point 2(a)), so every call that reports a code throws NotConnected for it, for the camera and wheel
 // drivers to treat as a lost link; any other code is a DriverException.
+// QHYCCD's USB vendor ID, as sysfs spells idVendor (#3688).
+constexpr std::string_view kQhyUsbVendorId = "1618";
+
 constexpr uint32_t kDeviceLost = static_cast<uint32_t>(QHYCCD_ERROR_DEVICELOSE);
 
 void throw_if_device_lost(uint32_t ret, const char* context) {
@@ -103,6 +108,9 @@ public:
         // close_camera() erasing this map entry can't destroy a mutex a
         // waiting/held caller still needs.
         std::shared_ptr<std::mutex> call_mutex{std::make_shared<std::mutex>()};
+        // The QHY USB devices on the bus at this handle's OpenQHYCCD, with their device numbers (#3688):
+        // camera_replugged() compares them. Taken at the fresh open only: a shared reopen keeps the first plug's.
+        util::UsbDevnumSnapshot usb{};
     };
     std::unordered_map<std::string, SharedHandle> handles;
     // Deliberately a SEPARATE map from `handles` above, not a field on
@@ -250,6 +258,12 @@ bool QHYSDKWrapper::is_camera_listed(const std::string& camera_id) {
     return detail::camera_listed(ScanQHYCCD, GetQHYCCDId, camera_id);
 }
 
+bool QHYSDKWrapper::camera_replugged(const std::string& camera_id) {
+    std::lock_guard<std::mutex> lock(pimpl_->mutex);
+    const auto it = pimpl_->handles.find(camera_id);
+    return it != pimpl_->handles.end() && it->second.usb.changed();
+}
+
 bool QHYSDKWrapper::get_camera_model(const std::string& camera_id, std::string& model) {
     std::lock_guard<std::mutex> lock(pimpl_->mutex);
     pimpl_->ensure_resource();
@@ -338,7 +352,9 @@ void QHYSDKWrapper::open_camera(const std::string& camera_id) {
             }
         }
     };
-    pimpl_->handles[camera_id] = Impl::SharedHandle{std::shared_ptr<qhyccd_handle>(raw_handle, close_handle), 1};
+    auto& entry = pimpl_->handles[camera_id];
+    entry = Impl::SharedHandle{std::shared_ptr<qhyccd_handle>(raw_handle, close_handle), 1};
+    entry.usb = util::UsbDevnumSnapshot::take("/sys", kQhyUsbVendorId);
 }
 
 void QHYSDKWrapper::init_camera(const std::string& camera_id) {
@@ -549,10 +565,8 @@ uint32_t QHYSDKWrapper::get_exposure_remaining(const std::string& camera_id) {
     return GetQHYCCDExposureRemaining(ref.handle.get());
 }
 
-bool QHYSDKWrapper::get_single_frame(const std::string& camera_id,
-                                     uint8_t* buffer,
-                                     uint32_t& width, uint32_t& height,
-                                     uint32_t& bpp, uint32_t& channels) {
+bool QHYSDKWrapper::get_single_frame(const std::string& camera_id, uint8_t* buffer, uint32_t& width, uint32_t& height,
+                                     uint32_t& bpp, uint32_t& channels, const StillWanted& still_wanted) {
     // NOTE: This is the long blocking call the per-handle call_mutex exists
     // for (see the SharedHandle comment) -- every other call on this camera
     // now queues behind it instead of racing it and wedging. cancel_exposure()
@@ -562,6 +576,11 @@ bool QHYSDKWrapper::get_single_frame(const std::string& camera_id,
     ALPACA_LOG_DEBUG("QHY", "get_single_frame: acquiring call_mutex...");
     auto ref = pimpl_->get_handle_ref(camera_id);
     std::lock_guard<std::mutex> call_lock(*ref.call_mutex);
+    // After the wait for the mutex: a stop that arrived during it cancelled nothing, so the read must not start
+    // (#3910).
+    if (still_wanted && !still_wanted()) {
+        return false;
+    }
     ALPACA_LOG_DEBUG("QHY", "get_single_frame: call_mutex acquired, calling GetQHYCCDSingleFrame...");
     uint32_t ret = GetQHYCCDSingleFrame(ref.handle.get(), &width, &height, &bpp, &channels, buffer);
     ALPACA_LOG_DEBUG(
@@ -572,6 +591,16 @@ bool QHYSDKWrapper::get_single_frame(const std::string& camera_id,
         }());
     throw_if_device_lost(ret, "GetQHYCCDSingleFrame");
     return ret == QHYCCD_SUCCESS;
+}
+
+void QHYSDKWrapper::set_single_frame_timeout(const std::string& camera_id, uint32_t timeout_ms) {
+    auto ref = pimpl_->get_handle_ref(camera_id);
+    std::lock_guard<std::mutex> call_lock(*ref.call_mutex);
+    const uint32_t ret = SetQHYCCDSingleFrameTimeOut(ref.handle.get(), timeout_ms);
+    throw_if_device_lost(ret, "SetQHYCCDSingleFrameTimeOut");
+    if (ret != QHYCCD_SUCCESS) {
+        ALPACA_LOG_DEBUG("QHY", failure_text(ret, "SetQHYCCDSingleFrameTimeOut"));
+    }
 }
 
 void QHYSDKWrapper::cancel_exposure(const std::string& camera_id) {
@@ -596,8 +625,8 @@ void QHYSDKWrapper::cancel_exposure(const std::string& camera_id) {
 // Guide port
 // ────────────────────────────────────────────────────────────────────────────
 
-void QHYSDKWrapper::guide(const std::string& camera_id,
-                          uint32_t qhy_direction, uint16_t duration_ms) {
+bool QHYSDKWrapper::guide(const std::string& camera_id, uint32_t qhy_direction, uint16_t duration_ms,
+                          const StillWanted& still_wanted) {
     // Holds the per-handle call_mutex for the full ControlQHYCCDGuide call (up
     // to the pulse duration, e.g. 2s) -- the caller (qhy_camera_driver's
     // pulse_guide()) already runs this in its pulse slot so it never
@@ -605,7 +634,12 @@ void QHYSDKWrapper::guide(const std::string& camera_id,
     // call on this handle for that duration (see the SharedHandle comment).
     auto ref = pimpl_->get_handle_ref(camera_id);
     std::lock_guard<std::mutex> call_lock(*ref.call_mutex);
+    // After the wait for the mutex, which a readout can hold for a minute (#3910).
+    if (still_wanted && !still_wanted()) {
+        return false;
+    }
     check_result(ControlQHYCCDGuide(ref.handle.get(), qhy_direction, duration_ms), "ControlQHYCCDGuide");
+    return true;
 }
 
 // ────────────────────────────────────────────────────────────────────────────

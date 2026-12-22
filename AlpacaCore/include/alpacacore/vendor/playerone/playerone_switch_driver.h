@@ -14,10 +14,10 @@
 
 #include <alpacacore/switch_driver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 #include <alpacacore/util/thermal_camera_choice.h>
 #include <alpacacore/vendor/playerone/playerone_sdk_wrapper.h>
 
-#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -54,10 +54,16 @@ std::unique_ptr<SwitchDriver> create_playerone_switch(int device_number, int cam
 /// One thermal switch is a bad_cast.
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(SwitchDriver& driver);
 
-/// Test seam (#3253): runs `hook` in a status read whose refill failed, before the staleness check, with no driver
-/// lock held, so a case can reconnect there; null clears it. Set it before any concurrent call. A driver that is not a
-/// Player One thermal switch is a bad_cast.
-void set_read_gap_hook_for_testing(SwitchDriver& driver, std::function<void()> hook);
+/// Test seams of the Player One thermal switch (issue #3888). Empty in production.
+struct PlayerOneSwitchSeams {
+    /// In a status read whose refill failed, before the staleness check, with no driver lock held, so a case can
+    /// reconnect there (#3253).
+    util::TestHook<void()> read_gap;
+};
+
+/// The seams of a switch from this header's factories, valid for its lifetime. Throws std::bad_cast on any other
+/// driver.
+PlayerOneSwitchSeams& seams_for_testing(SwitchDriver& driver);
 
 /**
  * @brief Every attached Player One camera for a thermal switch's camera picker:
@@ -85,6 +91,9 @@ public:
     virtual int get_fan_power_percent(int camera_id) = 0;
     virtual void set_heater_power_percent(int camera_id, int percent) = 0;
     virtual void set_fan_power_percent(int camera_id, int percent) = 0;
+    // POA_TEMPERATURE in degrees C. Read as the device check only (issue #3639): the SDK answers the heater and fan
+    // of a pulled camera with their last values and POA_OK, and this read with -300.
+    virtual double get_temperature_c(int camera_id) = 0;
 
 protected:
     ~PlayerOneThermalSdk() = default;

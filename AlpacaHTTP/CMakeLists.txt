@@ -204,6 +204,12 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../AlpacaCore/CMakeLists.txt")
     if(TARGET alpacacore_jackery)
         add_definitions(-DALPACACORE_ENABLE_JACKERY)
     endif()
+    if(TARGET alpacacore_conditions)
+        add_definitions(-DALPACACORE_ENABLE_CONDITIONS)
+    endif()
+    if(TARGET alpacacore_allsky)
+        add_definitions(-DALPACACORE_ENABLE_ALLSKY)
+    endif()
 else()
     # AlpacaCore is installed system-wide
     find_package(AlpacaCore REQUIRED)
@@ -291,6 +297,12 @@ else()
     if(TARGET alpacacore_jackery)
         add_definitions(-DALPACACORE_ENABLE_JACKERY)
     endif()
+    if(TARGET alpacacore_conditions)
+        add_definitions(-DALPACACORE_ENABLE_CONDITIONS)
+    endif()
+    if(TARGET alpacacore_allsky)
+        add_definitions(-DALPACACORE_ENABLE_ALLSKY)
+    endif()
 endif()
 
 # Include directories
@@ -329,6 +341,9 @@ if(ALPACAHTTP_BUILD_FUZZERS)
         target_link_libraries(fuzz_${weather}_reply PRIVATE alpacacore_http_client)
         target_compile_definitions(fuzz_${weather}_reply PRIVATE ALPACACORE_VERSION="${ALPACABRIDGE_VERSION}")
     endforeach()
+    # The allsky frame decode (the vendored stb_image, JPEG only) and the star count (issue #3761).
+    add_vendor_fuzzer(fuzz_allsky_image allsky/allsky_image_analysis.cpp)
+    target_include_directories(fuzz_allsky_image PRIVATE ${ALPACACORE_DIR}/external/stb)
 endif()
 
 
@@ -455,14 +470,40 @@ if(ALPACAHTTP_BUILD_TESTS)
         set_tests_properties(svbony_server_symbol_isolation PROPERTIES
             FAIL_REGULAR_EXPRESSION "[ \t]libusb_")
     endif()
+    if(TARGET alpacacore_zwo)
+        # The ZWO EAF, EFW and CAA archives bundle hidapi; none of it may be exported for a shared SDK to bind to
+        # (the Player One wheel's libPlayerOnePW defines its own, #3644).
+        add_test(NAME zwo_server_symbol_isolation
+            COMMAND "${CMAKE_NM}" -D --defined-only "$<TARGET_FILE:alpacahttp_server>")
+        set_tests_properties(zwo_server_symbol_isolation PROPERTIES
+            FAIL_REGULAR_EXPRESSION "[ \t]hid_")
+    endif()
     
     # Test executables
-    add_executable(test_routing tests/test_routing.cpp)
+    # test_routing's main() calls one runner per file, in order. GCC's optimizer is superlinear in
+    # function size: as one ~12,900-line main() the file took 42 to over 69 min on the arm64
+    # nightly (#3715), so keep each runner to about 1,000 lines (#3751).
+    add_executable(test_routing tests/test_routing.cpp
+        tests/test_routing_host_time_zone.cpp
+        tests/test_routing_paths_and_camera_images.cpp
+        tests/test_routing_requests_and_telescope_motion.cpp
+        tests/test_routing_vendor_config_switches_and_serial.cpp
+        tests/test_routing_zwo_config.cpp
+        tests/test_routing_vendor_config_round_trips.cpp
+        tests/test_routing_remote_and_serial_vendor_config.cpp
+        tests/test_routing_skywatcher_config_and_site.cpp
+        tests/test_routing_persisted_config_validation.cpp
+        tests/test_routing_config_roundtrip_table.cpp
+        tests/test_routing_configureddevices_and_static_files.cpp
+        tests/test_routing_host_clock.cpp
+        tests/test_routing_clock_check_wifi_and_responses.cpp
+        tests/test_routing_connect_and_device_numbers.cpp
+        tests/test_routing_catalog_and_attached_devices.cpp
+        tests/test_routing_startup_guids_and_description.cpp
+        tests/test_routing_config_file_comments_and_refusals.cpp
+        tests/test_routing_http_errors_and_logs.cpp
+        tests/test_routing_client_limits_and_setters.cpp)
     target_link_libraries(test_routing alpacahttp)
-    # Release only: test_routing.cpp is one ~12,900-line main(), and GCC's -O2/-O3 instruction
-    # scheduling is superlinear in function size (46 min on the arm64 nightly); -O1 skips it.
-    # The libraries under test keep -O3; -O1 comes after CMAKE_CXX_FLAGS_RELEASE, so it wins.
-    target_compile_options(test_routing PRIVATE $<$<CONFIG:Release>:-O1>)
     # Own working directory (open-astro#274 review): the router resolves its
     # state file as the relative path config/registered_devices.json, so every
     # test binary sharing a cwd shares that file. test_routing now asserts on
@@ -655,7 +696,7 @@ if(ALPACAHTTP_BUILD_TESTS)
     add_test(NAME test_client_connection_ledger COMMAND test_client_connection_ledger)
     
     # Socket-level tests for the Server request-read path (read_request), which
-    # test_routing.cpp bypasses. Covers the header-size (431) boundary (#129).
+    # the test_routing cases bypass. Covers the header-size (431) boundary (#129).
     # Both this target and test_thread_join need src/ on the include path
     # because http/thread_join.h is an internal seam, not public API under
     # include/.
@@ -835,12 +876,13 @@ test "$rc" = "$want" && printf '%s' "$err" | grep -q -- "$text"]=])
         COMMAND sh -c "${SERVER_CLI_EXPECT}" sh $<TARGET_FILE:alpacahttp_server> 1 "cannot read config file"
             ${CMAKE_CURRENT_BINARY_DIR}/no_such_config.yaml)
     # Issue #2088: a stop nobody asked for (here the first bind failing) exits 1 for systemd.
+    # Issue #3918: a SIGTERM around a restart from the web UI exits 0.
     find_program(ALPACAHTTP_PYTHON3 python3)
     if(ALPACAHTTP_PYTHON3)
         add_test(NAME server_exit_status_unrequested_stop
             COMMAND ${ALPACAHTTP_PYTHON3} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/server_exit_status.py
                 $<TARGET_FILE:alpacahttp_server>)
-        set_tests_properties(server_exit_status_unrequested_stop PROPERTIES TIMEOUT 30)
+        set_tests_properties(server_exit_status_unrequested_stop PROPERTIES TIMEOUT 150)
     endif()
     set_tests_properties(server_cli_unknown_option server_cli_extra_argument server_cli_missing_config PROPERTIES TIMEOUT 20)
 endif()

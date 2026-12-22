@@ -79,7 +79,7 @@ public:
         return static_cast<std::uint8_t>(sum % 255);  // the box's rule (rig): a sum of 255 is 0x00
     }
 
-    // A USB unplug: the worker stops and both pty ends close (PtyPair::sever()). Not reversible.
+    // A USB unplug: the worker stops and the pty master closes (PtyPair::sever()). Not reversible.
     void sever_link() {
         stop_.store(true);
         gate_cv_.notify_all();
@@ -88,7 +88,7 @@ public:
     }
 
     // Where the box is unplugged by itself: when the next restart raises the lines, or halfway through the boot text
-    // that follows it. The worker closes both pty ends there, so the driver's next line change or read fails as a
+    // that follows it. The worker closes the pty master there, so the driver's next line change or read fails as a
     // pulled cable does (EIO). Read slave_path() before arming it: the unplug clears it.
     enum class Unplug { Never, AtReset, MidBoot };
     void unplug_at(Unplug when) { unplug_at_.store(when); }
@@ -248,7 +248,7 @@ private:
         static_cast<void>(pty_write_bounded(pty_.master_fd(), text.data(), text.size(), stop_));
     }
 
-    // sever_link() from the worker itself: it cannot join itself, so it only stops and closes both ends.
+    // sever_link() from the worker itself: it cannot join itself, so it only stops and closes the pty master.
     void unplug_from_worker() {
         stop_.store(true);
         gate_cv_.notify_all();

@@ -58,6 +58,12 @@
 
 #include "fake_ioptron_gpio.h"
 #endif
+#ifdef FAKE_CONFORMU_SKYWATCHER
+#include <alpacacore/util/task_clock.h>
+#include <alpacacore/vendor/skywatcher/skywatcher_synlink_switch_driver.h>
+
+#include "fake_skywatcher_synlink_sysfs.h"
+#endif
 #ifdef FAKE_CONFORMU_GEMINI
 #include <alpacacore/vendor/gemini/gemini_pdh_switch_driver.h>
 
@@ -182,6 +188,11 @@ inline std::unique_ptr<SwitchDriver> make_gemini_pdh_switch(int device_number) {
 #ifdef FAKE_CONFORMU_CELESTRON
 inline FakeCelestronDewHeater& celestron_dew_heater() {
     static FakeCelestronDewHeater fake;
+    // Both rings have their thermistor: a missing one raises on its id.
+    [[maybe_unused]] static const bool ringed = [] {
+        fake.set_thermistor(1, true);
+        return true;
+    }();
     return fake;
 }
 inline std::unique_ptr<SwitchDriver> make_celestron_dew_heater_switch(int device_number) {
@@ -198,6 +209,16 @@ inline std::unique_ptr<SwitchDriver> make_touptek_switch(int device_number) {
     // The wall clock, not the bundle's virtual one: ConformU waits in real time.
     return vendor::touptek::create_touptek_switch(device_number, vendor::touptek::default_stellavita_config(),
                                                   touptek_powerbox().gpio);
+}
+#endif
+
+#ifdef FAKE_CONFORMU_SKYWATCHER
+// The SynLink's dew heaters and sensors over an in-process sysfs, with the probe in the sensor port. The wall clock,
+// not a virtual one: ConformU waits in real time.
+inline std::unique_ptr<SwitchDriver> make_skywatcher_switch(int device_number) {
+    static FakeSynlinkSysfs sysfs;
+    return vendor::skywatcher::create_synlink_switch(device_number, vendor::skywatcher::SynlinkSwitchConfig{}, sysfs,
+                                                     util::default_task_clock());
 }
 #endif
 
@@ -236,12 +257,12 @@ inline std::unique_ptr<SwitchDriver> make_touptek_thermal_switch(int device_numb
 #endif
 
 #ifdef FAKE_CONFORMU_WANDERERASTRO
-// The WandererBox Pro V3 status frame of the WandererAstro box tests, streamed every 500 ms. The streamer's box mode
-// is off, so no output state follows a command (the driver reports the commanded value either way).
+// The WandererBox Pro V3 status frame of the WandererAstro box tests with its three probes connected (a missing one
+// raises on its id), streamed every 500 ms. The box mode is on: the driver serves what the frames say about an output.
 inline FakeSerialStreamer& wandererastro_box() {
     static FakeSerialStreamer streamer(
-        "ZXWBProV3A20250410A-127.00A-127.00A-127.00A45.20A21.30A1.50A0.20A0.30A13.10A1A1A1A1A1A1A0A0A0A1A1A120A\n",
-        std::chrono::milliseconds(500));
+        "ZXWBProV3A20250410A12.50A13.50A14.50A45.20A21.30A1.50A0.20A0.30A13.10A1A1A1A1A1A1A0A0A0A1A1A120A\n",
+        std::chrono::milliseconds(500), std::chrono::milliseconds(0), std::chrono::milliseconds(0), 0.0, true);
     return streamer;
 }
 inline std::unique_ptr<SwitchDriver> make_wandererastro_box_switch(int device_number) {

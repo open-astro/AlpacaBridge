@@ -15,6 +15,7 @@
 #include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/util/task_clock.h>
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -36,26 +37,6 @@ enum class ConnectionType : std::uint8_t {
 };
 
 /**
- * @brief Connection configuration for the WandererCover.
- */
-struct ConnectionConfig {
-    ConnectionType type = ConnectionType::Serial;
-    std::string serial_port;  // e.g., "/dev/ttyUSB0"
-    int baud_rate = 19200;    // WandererCover V4 fixed protocol baud
-    int serial_timeout_s = 3;
-};
-
-/**
- * @brief Information about a detected serial port that may host a WandererCover.
- */
-struct WandererPortInfo {
-    std::string port_path;     // e.g., "/dev/ttyUSB0"
-    std::string device_id;     // e.g., "usb-1a86_USB_Serial-if00-port0"
-    std::string model;         // e.g., "WandererCoverV4Pro"
-    int firmware_version = 0;  // YYYYMMDD, populated after a successful probe
-};
-
-/**
  * @brief Latest decoded status frame streamed by the WandererCover.
  *
  * The device continuously transmits a single '\n'-terminated, 'A'-delimited
@@ -74,6 +55,34 @@ struct WandererStatus {
     int brightness = 0;             // flat panel PWM (0-255)
     int dew_heater = 0;             // dew heater power (0/50/100/150)
     bool asiair_control = false;    // ASIAIR control enabled flag
+};
+
+/**
+ * @brief Connection configuration for the WandererCover.
+ */
+struct ConnectionConfig {
+    ConnectionType type = ConnectionType::Serial;
+    std::string serial_port;  // e.g., "/dev/ttyUSB0"
+    int baud_rate = 19200;    // WandererCover V4 fixed protocol baud
+    int serial_timeout_s = 3;
+    // The frame the auto-detect scan read on serial_port, and when: it seeds the Connect while it is fresh
+    // (detail::kScanFrameMaxAge), so the Connect does not wait for a second frame. Empty on a fixed port.
+    std::optional<WandererStatus> scan_frame;
+    std::chrono::steady_clock::time_point scan_frame_at{};
+};
+
+/**
+ * @brief Information about a detected serial port that may host a WandererCover.
+ */
+struct WandererPortInfo {
+    std::string port_path;     // e.g., "/dev/ttyUSB0"
+    std::string device_id;     // e.g., "usb-1a86_USB_Serial-if00-port0"
+    std::string model;         // e.g., "WandererCoverV4Pro"
+    int firmware_version = 0;  // YYYYMMDD, populated after a successful probe
+    // The frame the probe identified the port by, and when it was read; empty for a port the scan listed
+    // without probing (one a sibling driver holds).
+    std::optional<WandererStatus> scan_frame;
+    std::chrono::steady_clock::time_point scan_frame_at{};
 };
 
 /**

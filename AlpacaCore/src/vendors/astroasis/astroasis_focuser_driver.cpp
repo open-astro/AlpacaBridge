@@ -111,6 +111,8 @@ public:
         return link_lost_at_.consume();
     }
 
+    AstroasisFocuserSeams& seams_for_testing() { return seams_; }
+
     void set_connected(bool connected) override {
         // Serializes whole transitions against each other (AsyncConnectable
         // obligations 4/5): this driver's disconnect() calls set_connected
@@ -174,7 +176,6 @@ public:
             if (!state_.start()) {
                 state_.stop_and_join();
                 state_.reset();
-                max_step_.store(0);
                 protocol_.disconnect();
                 throw AlpacaException("Astroasis focuser did not answer the first state poll",
                                       AlpacaError::DriverException);
@@ -194,11 +195,11 @@ public:
         // checklist): a throwing close must not leave the driver
         // half-connected.
         connected_.store(false);
-        max_step_.store(0);
         // Join the poll before the transport closes; its body takes no lock
         // this thread holds.
         state_.stop_and_join();
         state_.reset();
+        seams_.teardown_before_close();
         protocol_.disconnect();
     }
 
@@ -266,16 +267,20 @@ public:
         try {
             protocol_.stop_move();
         } catch (...) {
-            state_.write([](StateFrame&) {});
+            state_.write([](StateFrame& frame) { frame.commanded = true; });
             throw;
         }
         // Write-through (decision 0010, point 3): IsMoving reads false now, not after the next poll.
-        state_.write([](StateFrame& frame) { frame.moving = false; });
+        state_.write([](StateFrame& frame) {
+            frame.moving = false;
+            frame.commanded = true;
+        });
     }
 
     void move(int position) override {
         // No transition_mutex_: see halt().
         (void)served_frame();  // refused while the link is faulted or lost
+        seams_.move_checked();
         const int max_step = max_step_.load();
         // ConformU requires graceful clamping, not exceptions.
         if (position < 0) {
@@ -286,12 +291,17 @@ public:
         try {
             protocol_.move_to(position);
         } catch (...) {
-            state_.write([](StateFrame&) {});  // the device may have moved; the next poll measures it
+            // The device may have moved; the next poll measures it.
+            state_.write([](StateFrame& frame) { frame.commanded = true; });
             throw;
         }
         // Write-through: IsMoving must read true right after a successful Move,
-        // not after the next poll. Position stays the measured one.
-        state_.write([position](StateFrame& frame) { frame.moving = frame.position != position; });
+        // not after the next poll. Position stays the measured one. It reads false only when the frame shows the motor
+        // at rest at the target with no command since (#3922).
+        state_.write([position](StateFrame& frame) {
+            frame.moving = frame.moving || frame.commanded || frame.position != position;
+            frame.commanded = true;
+        });
     }
 
 private:
@@ -299,12 +309,15 @@ private:
     struct StateFrame {
         int position = 0;
         bool moving = false;
+        // A Move, or a Halt that may have stopped the motor anywhere, went out since this frame was measured: the
+        // position is from before it and does not say where the motor is.
+        bool commanded = false;
         double temperature = 0.0;
     };
 
     // The single fault text (decision 0009, point 5): the latched poll fault,
     // kept after the link is lost so the management listing says why. A HID error comes first:
-    // probe() keeps failing after it, and that poll fault must not replace the transport text.
+    // a poll fault that timeouts latched before the node vanished must not replace the transport text.
     std::string get_link_fault() const override {
         if (connected_.load() && !protocol_.link_alive()) return "HID transport error";
         auto fault = state_.fault();
@@ -323,7 +336,7 @@ private:
             throw AlpacaException("Focuser not connected", AlpacaError::NotConnected);
         }
         if (!link_up()) {
-            throw AlpacaException("Focuser link lost; set Connected false then true to reconnect",
+            throw AlpacaException("Focuser link lost; Connect again once the focuser is back",
                                   AlpacaError::NotConnected);
         }
     }
@@ -336,14 +349,17 @@ private:
     }
 
     // The poll's one exchange, on the poll thread with no driver lock held
-    // (the protocol wrapper serialises it).
+    // (the protocol wrapper serialises it). A HID error, met by this exchange or
+    // by a Move or Halt since the last poll, ends the poll in this tick
+    // (decision 0009 rule 2a): stamped now (first wins), the transport released
+    // once by the on-lost callback, and no fault latched against a node that is gone.
     StateFrame probe() {
-        // A HID error already lost the link: release the transport and stop writing to the dead node
-        // (decision 0009, point 3). disconnect() keeps the latch, so link_alive() stays false.
+        // A Move or Halt already met the HID error: write nothing to the dead node. The on-lost disconnect()
+        // keeps the wrapper's latch, so link_alive() stays false until the next connect.
         if (!protocol_.link_alive()) {
             // Decision 0009 rule 3: stamped once, on the task clock, by the first poll that sees the HID error.
             link_lost_at_.note(clock_.now());
-            protocol_.disconnect();
+            state_.lose_link();
             throw AlpacaException("HID transport error", AlpacaError::NotConnected);
         }
         AstroasisProtocolWrapper::Status status;
@@ -351,7 +367,10 @@ private:
             status = protocol_.get_status();
         } catch (...) {
             // The exchange that met the HID error is the loss: stamp it here, not a poll later (first wins).
-            if (!protocol_.link_alive()) link_lost_at_.note(clock_.now());
+            if (!protocol_.link_alive()) {
+                link_lost_at_.note(clock_.now());
+                state_.lose_link();
+            }
             throw;
         }
         StateFrame frame;
@@ -362,6 +381,7 @@ private:
         return frame;
     }
 
+    AstroasisFocuserSeams seams_;
     util::TaskClock& clock_;
     // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect.
     util::LinkLostStamp link_lost_at_;
@@ -374,7 +394,9 @@ private:
     bool connection_resolved_ = false;
     std::atomic<bool> connected_;
     AstroasisProtocolWrapper protocol_;
-    std::atomic<int> max_step_{0};  // read at connect, cleared at disconnect
+    // Read at each connect and kept across a disconnect: a Move past its connection check clamps to it, and a cleared
+    // limit would send that Move to position 0. Every reader checks the connection first.
+    std::atomic<int> max_step_{0};
     util::OperationGeneration state_poll_generation_;
     // Position, motion and temperature served to the getters (open-astro#1327).
     // Declared after clock_ and protocol_: it is destroyed first and joins its
@@ -403,6 +425,10 @@ std::unique_ptr<FocuserDriver> create_astroasis_focuser(int device_number, const
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FocuserDriver& driver) {
     return dynamic_cast<AstroasisFocuserDriver&>(driver).consume_link_lost_at_for_testing();
+}
+
+AstroasisFocuserSeams& seams_for_testing(FocuserDriver& driver) {
+    return dynamic_cast<AstroasisFocuserDriver&>(driver).seams_for_testing();
 }
 
 std::unique_ptr<FocuserDriver> create_astroasis_focuser_deferred(int device_number,

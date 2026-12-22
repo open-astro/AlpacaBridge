@@ -30,7 +30,9 @@
 #include "../src/catalog/builtin_descriptors.h"
 #include "catch2_compat.h"
 #include "driver_rig.h"
+#include "fake_task_clock.h"
 #include "fake_touptek_sdk.h"
+#include "toupcam_thermal_checks.h"
 
 namespace AlpacaError = alpacacore::AlpacaError;
 using alpacacore::test::FakeToupTekSDK;
@@ -135,7 +137,7 @@ TEST_CASE("Altair Camera Driver - Connected identity comes from the Altair SDK",
     CHECK(fake.last_opened_id == "altair-178m-0");
     CHECK(fake.ref_count("altair-178m-0") == 1);
     CHECK(driver->get_name() == "ALTAIR178M3");
-    CHECK(driver->get_sensor_name() == "ALTAIR178M3");
+    CHECK(driver->get_sensor_name().empty());  // the SDK names the camera model, never the sensor part (#3911)
     CHECK(driver->get_unique_id() == "ALTAIR_SN_FAKESN0001");
     CHECK(driver->get_camera_x_size() == 3040);
     CHECK(driver->get_camera_y_size() == 2048);
@@ -275,9 +277,9 @@ TEST_CASE("Altair Camera Driver - State machine", "[altair][camera][unit]") {
     auto fake = make_fake_with_178m();
     auto driver = alpacacore::vendor::altair::create_altair_camera(0, 0, fake);
 
-    // Disconnected: CameraState throws NotConnected, not guiding.
+    // Disconnected: CameraState and IsPulseGuiding throw NotConnected.
     require_alpaca_error([&]() { (void)driver->get_camera_state(); }, AlpacaError::NotConnected);
-    REQUIRE(driver->get_is_pulse_guiding() == false);
+    require_alpaca_error([&]() { (void)driver->get_is_pulse_guiding(); }, AlpacaError::NotConnected);
 
     // Connected, before any exposure: still Idle with no image.
     driver->set_connected(true);
@@ -387,4 +389,32 @@ TEST_CASE("Altair Camera Driver - an SDK disconnected event is a lost link; the 
     CHECK(driver->get_link_fault().empty());
     driver->set_connected(false);
     CHECK(fake.call_count("open_camera_by_id") == fake.call_count("close_camera"));
+}
+
+// The Altair camera is the ToupTek driver, so one case proves the guide state read under the Altair label (#3835).
+TEST_CASE("Altair Camera Driver - a failed IsPulseGuiding read raises the SDK error or the loss, not false",
+          "[altair][camera][unit][link][issue3835]") {
+    auto fake = make_fake_with_178m();
+    fake.cameras.front().supports_pulse_guide = true;
+    fake.guiding = true;
+    auto driver = alpacacore::vendor::altair::create_altair_camera(0, 0, fake);
+    driver->set_connected(true);
+    driver->pulse_guide(0, 60000);
+    REQUIRE(driver->get_is_pulse_guiding());
+
+    fake.fail_from("is_guiding");
+    require_alpaca_error([&] { (void)driver->get_is_pulse_guiding(); }, AlpacaError::DriverException);
+    fake.clear_fail("is_guiding");
+    fake.raise_event(alpacacore::vendor::touptek::kToupEventDisconnected);
+    require_alpaca_error([&] { (void)driver->get_is_pulse_guiding(); }, AlpacaError::NotConnected);
+    driver->set_connected(false);
+}
+
+TEST_CASE("Altair Camera Driver - a thermal reading over 10 s old is refused through an exposure (#3924)",
+          "[altair][camera][unit][taskclock][issue3924]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeToupTekSDK fake;
+    fake.cameras.push_back(FakeToupTekSDK::default_camera("altair-0", "Altair One"));  // cooled
+    auto driver = alpacacore::vendor::altair::create_altair_camera(0, 0, fake, clock);
+    alpacacore::test::check_thermal_readings_through_an_exposure(*driver, fake, clock);
 }

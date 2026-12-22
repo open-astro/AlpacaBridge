@@ -1,0 +1,3 @@
+### Changed (docs)
+
+- **PrimaLuceLab, Deep Sky Dad, SVBONY and OpenWeather drivers re-validated for 7.0** (issues #3484, #3485, #3486, #3487, #3488, #3490 and #3492). ConformU 4.6.0 on the rig (Raspberry Pi, Linux arm64) against 7.0.0-beta.2 (the ARCO 2 with the #3598 and #3600 fixes added) gave 0 errors, 0 issues and every member within its timing target on 14 devices: the ESATTO 2" LP, SESTO SENSO 3, ARCO 2, ALTO-1, ALTO-2, GIOTTO 120, 150, 220, 255 and 320, ECCO2, SV241 Pro, Deep Sky Dad FP2 and OpenWeather. The reports replace the earlier ones. The OpenWeather report has its site coordinates redacted. The SESTO SENSO 3 SC report stays as it is until it is re-run with the #3600 fix.

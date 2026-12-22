@@ -400,7 +400,7 @@ TEST_CASE("Player One camera wrapper translates SDK error categories and keeps t
     auto& wrapper = PlayerOneSDKWrapper::instance();
     const std::array errors{
         std::pair{POA_ERROR_INVALID_INDEX, Error::InvalidValue},
-        std::pair{POA_ERROR_INVALID_ID, Error::InvalidValue},
+        std::pair{POA_ERROR_INVALID_ID, Error::NotConnected},  // a per-device call: the camera is gone (#3639)
         std::pair{POA_ERROR_INVALID_CONFIG, Error::InvalidValue},
         std::pair{POA_ERROR_INVALID_ARGU, Error::InvalidValue},
         std::pair{POA_ERROR_OUT_OF_LIMIT, Error::InvalidValue},
@@ -664,4 +664,63 @@ TEST_CASE("Player One camera wrapper leaves a zero frame size and start after a 
     CHECK_THROWS_AS(wrapper.get_image_start_pos(kCameraId, start_x, start_y), AlpacaException);
     CHECK(start_x == 0);
     CHECK(start_y == 0);
+}
+
+// Issue #3639, the rig sequence (Uranus-C PRO, SDK 3.11.0): a pulled camera keeps answering its configs with POA_OK,
+// the temperature with -300, until something re-enumerates; then its id is POA_ERROR_INVALID_ID, which a per-device
+// call reports as NotConnected (the camera is gone) and POAOpenCamera as InvalidValue (an id it does not know).
+// Falsified by: playerone_sdk_wrapper.cpp throw_on_error() mapping POA_ERROR_INVALID_ID through map_poa_error() for
+// every call (the refused open and the read after the re-enumeration are both DriverException), or open_camera()
+// calling throw_on_error() without AlpacaError::InvalidValue (the refused open is NotConnected);
+// fake_playerone_camera_c_api.cpp POACloseCamera() leaving a forgotten camera open (the reset throws).
+TEST_CASE("Player One camera C API - a pulled camera reads -300 until a re-enumeration and then its id is NotConnected",
+          "[playerone][camera-c-api]") {
+    namespace Error = alpacacore::AlpacaError;
+    fake::reset();
+    auto& camera = add_camera();
+    auto& wrapper = PlayerOneSDKWrapper::instance();
+    fake::state().fail_next("POAOpenCamera", POA_ERROR_INVALID_ID);
+    try {
+        wrapper.open_camera(kCameraId);
+        FAIL("The SDK refused the open");
+    } catch (const AlpacaException& error) {
+        CHECK(error.error_code() == Error::InvalidValue);
+    }
+
+    OpenCamera opened(wrapper);
+    wrapper.init_camera(kCameraId);
+    CHECK(wrapper.get_temperature_c(kCameraId) == -12.5);
+
+    camera.listed = false;  // the cable is out
+    CHECK(wrapper.get_temperature_c(kCameraId) == -300.0);
+    CHECK_FALSE(wrapper.get_cooler_on(kCameraId));  // the last value, with success
+
+    CHECK(wrapper.enumerate_cameras().empty());  // anything that lists cameras re-enumerates
+    try {
+        static_cast<void>(wrapper.get_temperature_c(kCameraId));
+        FAIL("The SDK no longer knows the id");
+    } catch (const AlpacaException& error) {
+        CHECK(error.error_code() == Error::NotConnected);
+        CHECK(std::string(error.what()) ==
+              std::string("POAGetConfig(float): ") + POAGetErrorString(POA_ERROR_INVALID_ID));
+    }
+    opened.close();  // the close of a forgotten id leaves nothing open
+    CHECK_NOTHROW(fake::reset());
+}
+
+// Issue #3688: the replug check answers only for a camera this process holds open. Its snapshot of /sys at the open
+// still matches /sys here, since nothing replugs during the case, so it reads no replug.
+// Falsified by: playerone_sdk_wrapper.cpp camera_replugged() answering true for a camera with no open (no usage entry,
+// or an entry whose open count went back to 0).
+TEST_CASE("Player One camera wrapper - no replug unless an open camera's USB device changed (#3688)",
+          "[playerone][camera-c-api][issue3688]") {
+    fake::reset();
+    add_camera();
+    auto& wrapper = PlayerOneSDKWrapper::instance();
+    CHECK_FALSE(wrapper.camera_replugged(kCameraId));  // never opened
+    {
+        OpenCamera open(wrapper);
+        CHECK_FALSE(wrapper.camera_replugged(kCameraId));  // open, and /sys is as it was at the open
+    }
+    CHECK_FALSE(wrapper.camera_replugged(kCameraId));  // closed again
 }

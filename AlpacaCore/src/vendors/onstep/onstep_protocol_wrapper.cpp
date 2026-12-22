@@ -39,6 +39,8 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -283,6 +285,19 @@ MountStatus parse_status(std::string text) {
     return status;
 }
 
+// Whether `text` can be a :GU# frame at all. Both builders (OnStepX Status.command.cpp, OnStep 4.x Command.ino)
+// write letters, '(' and the PEC character (one of "/,~;^"), then three code characters '0' to '?'. A coordinate,
+// angle or rate reply has a '.', '*', '+' or '-', or a ':' before those three (high-precision "16:47:30.2773",
+// "-40*00:00.000", "HH:MM:SS"): the reply to an earlier command that came in after its timeout, read in place of the
+// status. It has no 'g', so taken as the status it would end a MoveAxis the mount is still running.
+bool is_status_frame(const std::string& text) {
+    if (text.find_first_of(".*+-") != std::string::npos) {
+        return false;
+    }
+    const auto colon = text.find(':');
+    return colon == std::string::npos || colon + 3 >= text.size();
+}
+
 // Line settings shared by the probe and the connected link: 8N1 raw at
 // @p speed, with HUPCL cleared so DTR stays asserted on close.
 //
@@ -400,11 +415,108 @@ std::mutex& link_registry_mutex() {
     return *m;
 }
 
-std::map<std::string, std::weak_ptr<OnStepProtocolWrapper>>& link_registry() {
+std::condition_variable& link_registry_cv() {       // a slot's opener is done, or its link closed
+    static auto* cv = new std::condition_variable;  // NOLINT(cppcoreguidelines-owning-memory): never destroyed
+    return *cv;
+}
+
+// One key's place in the registry. The registry mutex is a leaf held for the map only, never across an open, a close
+// or a link_alive() (#3922).
+struct LinkSlot {
+    std::weak_ptr<OnStepProtocolWrapper> link;
+    // The number of the link `link` names, until its destructor has closed the port; 0 for none. Set with an expired
+    // `link`, the last holder is still closing it.
+    std::uint64_t open_id = 0;
+    bool opening = false;  // one acquire() is looking at or opening this key's link
+};
+
+std::map<std::string, LinkSlot>& link_registry() {
     // NOLINTNEXTLINE(cppcoreguidelines-owning-memory): never destroyed (exit order)
-    static auto* registry = new std::map<std::string, std::weak_ptr<OnStepProtocolWrapper>>;
+    static auto* registry = new std::map<std::string, LinkSlot>;
     return *registry;
 }
+
+// Caller holds link_registry_mutex().
+void drop_idle_slot_locked(std::map<std::string, LinkSlot>::iterator slot) {
+    if (!slot->second.opening && slot->second.open_id == 0) {
+        link_registry().erase(slot);
+    }
+}
+
+// A registered link's deleter: the port closes in the destructor, and only then is the key free to open again. A
+// lost link another one has replaced no longer has a say in the slot.
+struct RegisteredLinkDeleter {
+    std::string key;
+    std::uint64_t id;
+    void operator()(OnStepProtocolWrapper* link) const {
+        delete link;  // NOLINT(cppcoreguidelines-owning-memory): the shared_ptr's deleter
+        {
+            std::lock_guard<std::mutex> lock(link_registry_mutex());
+            const auto slot = link_registry().find(key);
+            if (slot != link_registry().end() && slot->second.open_id == id) {
+                slot->second.open_id = 0;
+                drop_idle_slot_locked(slot);
+            }
+        }
+        link_registry_cv().notify_all();
+    }
+};
+
+// The one acquire() at work on a key. Waits for another one, and for a closing link, up to `cancel`.
+class LinkOpenerRole {
+public:
+    LinkOpenerRole(std::string key, const std::atomic<bool>* cancel) : key_(std::move(key)) {
+        constexpr auto kCancelCheck = std::chrono::milliseconds(50);
+        std::unique_lock<std::mutex> lock(link_registry_mutex());
+        for (bool waited = false; cancel == nullptr || !cancel->load(); waited = true) {
+            LinkSlot& slot = link_registry()[key_];
+            if (!slot.opening) {
+                link_ = slot.link.lock();
+                if (link_ || slot.open_id == 0) {
+                    slot.opening = true;
+                    held_ = true;
+                    return;
+                }
+            }
+            if (!waited) {
+                lock.unlock();
+                run_link_loss_hook(detail::LinkLossHookPoint::AcquireWaits);
+                lock.lock();
+                continue;  // the key may be free by now
+            }
+            link_registry_cv().wait_for(lock, kCancelCheck);
+        }
+    }
+    ~LinkOpenerRole() {
+        if (!held_) return;
+        {
+            std::lock_guard<std::mutex> lock(link_registry_mutex());
+            const auto slot = link_registry().find(key_);
+            slot->second.opening = false;
+            drop_idle_slot_locked(slot);
+        }
+        link_registry_cv().notify_all();
+    }
+    LinkOpenerRole(const LinkOpenerRole&) = delete;
+    LinkOpenerRole& operator=(const LinkOpenerRole&) = delete;
+
+    /// False: cancelled before the key was free.
+    explicit operator bool() const { return held_; }
+    /// The link registered on the key, live or lost; null when there is none.
+    std::shared_ptr<OnStepProtocolWrapper> take_link() { return std::move(link_); }
+
+    void publish(const std::shared_ptr<OnStepProtocolWrapper>& link, std::uint64_t id) {
+        std::lock_guard<std::mutex> lock(link_registry_mutex());
+        LinkSlot& slot = link_registry()[key_];
+        slot.link = link;
+        slot.open_id = id;
+    }
+
+private:
+    const std::string key_;
+    std::shared_ptr<OnStepProtocolWrapper> link_;
+    bool held_ = false;
+};
 
 // The controller a ConnectionInfo names: the serial port by its canonical path (a by-id symlink and the node it
 // points at are one port), or the host and TCP port as typed.
@@ -618,9 +730,10 @@ public:
                 if (!present) {
                     reason = "the adapter at " + link_path_ + " was removed or re-enumerated";
                 }
-            } else if (link_socket_fd_ >= 0) {
+            } else {
                 // The fd is recorded under this lock and cleared under it before the close (disconnect_locked()),
-                // so it is still open here. A hangup is a lost link at once, as a removed node is (#2220).
+                // so it is still open here. A hangup is a lost link at once, as a removed node is (#2220). With no
+                // fd (-1, a Disconnect got in first) poll() reports no hangup.
                 present = !socket_hung_up(link_socket_fd_);
                 if (!present) {
                     reason = "the controller at " + link_endpoint_ + " closed the connection";
@@ -897,7 +1010,13 @@ public:
         return limits;
     }
 
-    MountStatus get_status() { return parse_status(send_command(":GU#", true, 0)); }
+    MountStatus get_status() {
+        std::string reply = send_command(":GU#", true, 0);
+        if (!is_status_frame(reply)) {
+            throw AlpacaException("Invalid OnStep status response");
+        }
+        return parse_status(std::move(reply));
+    }
 
     void set_target_ra(double ra_hours) {
         // :Sr#/:Sd# are the same "bare '1', no '#'" ack pattern as
@@ -1802,35 +1921,36 @@ OnStepProtocolWrapper::~OnStepProtocolWrapper() = default;
 std::shared_ptr<OnStepProtocolWrapper> OnStepProtocolWrapper::acquire(const ConnectionInfo& info, std::string* error,
                                                                       const std::atomic<bool>* cancel) {
     const std::string key = link_key(info);
-    std::lock_guard<std::mutex> lock(link_registry_mutex());
-    auto& registry = link_registry();
-    if (const auto it = registry.find(key); it != registry.end()) {
-        if (auto live = it->second.lock()) {
-            if (live->link_alive()) {
-                const ConnectionInfo& opened = live->pimpl_->connection_info();
-                if (info.type == ConnectionType::Serial && info.baud_rate != opened.baud_rate) {
-                    ALPACA_LOG_WARN("OnStep", "Joining the open link on " + info.port_path + " at its " +
-                                                  std::to_string(opened.baud_rate) + " baud, not the " +
-                                                  std::to_string(info.baud_rate) + " this device is set to");
-                }
-                return live;
-            }
-            run_link_loss_hook(detail::LinkLossHookPoint::AcquireFoundLost);
-            live->pimpl_->close_lost_link();
+    LinkOpenerRole role(key, cancel);
+    if (!role) {
+        if (error != nullptr) {
+            *error = "the connect was cancelled";
         }
-        registry.erase(it);
+        return nullptr;
     }
-    for (auto it = registry.begin(); it != registry.end();) {
-        it = it->second.expired() ? registry.erase(it) : std::next(it);
+    if (const auto live = role.take_link()) {
+        if (live->link_alive()) {
+            const ConnectionInfo& opened = live->pimpl_->connection_info();
+            if (info.type == ConnectionType::Serial && info.baud_rate != opened.baud_rate) {
+                ALPACA_LOG_WARN("OnStep", "Joining the open link on " + info.port_path + " at its " +
+                                              std::to_string(opened.baud_rate) + " baud, not the " +
+                                              std::to_string(info.baud_rate) + " this device is set to");
+            }
+            return live;
+        }
+        run_link_loss_hook(detail::LinkLossHookPoint::AcquireFoundLost);
+        live->pimpl_->close_lost_link();
     }
-    auto link = std::make_shared<OnStepProtocolWrapper>();
+    static std::atomic<std::uint64_t> last_id{0};
+    const std::uint64_t id = ++last_id;
+    const std::shared_ptr<OnStepProtocolWrapper> link(new OnStepProtocolWrapper(), RegisteredLinkDeleter{key, id});
     if (!link->connect(info, cancel)) {
         if (error != nullptr) {
             *error = link->last_connect_error();
         }
         return nullptr;
     }
-    registry[key] = link;
+    role.publish(link, id);
     return link;
 }
 
@@ -2044,6 +2164,7 @@ void set_link_loss_hook(std::function<void(LinkLossHookPoint)> hook) {
 }
 
 void run_connection_check_hook() { run_link_loss_hook(LinkLossHookPoint::AfterConnectionCheck); }
+void run_link_read_hook() { run_link_loss_hook(LinkLossHookPoint::BeforeLinkRead); }
 
 void set_tcp_read_slice_for_testing(std::chrono::milliseconds slice) {
     tcp_read_slice_override_ms().store(slice.count() > 0 ? static_cast<int>(slice.count()) : 0,
@@ -2053,7 +2174,7 @@ void set_tcp_read_slice_for_testing(std::chrono::milliseconds slice) {
 std::shared_ptr<OnStepProtocolWrapper> registered_link_for_testing(const ConnectionInfo& info) {
     std::lock_guard<std::mutex> lock(link_registry_mutex());
     const auto it = link_registry().find(link_key(info));
-    return it == link_registry().end() ? nullptr : it->second.lock();
+    return it == link_registry().end() ? nullptr : it->second.link.lock();
 }
 }  // namespace detail
 

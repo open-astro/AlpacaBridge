@@ -16,6 +16,10 @@
 #include <alpacacore/vendor/touptek/touptek_focuser_driver.h>
 #include <alpacacore/version.h>
 
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+#include <alpacacore/vendor/remotealpaca/remotealpaca_focuser_driver.h>
+#endif
+
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -24,6 +28,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <typeinfo>
 #include <variant>
 #include <vector>
 
@@ -543,7 +548,7 @@ TEST_CASE("ToupTek AAF Focuser Driver - a status fault standing for the stalenes
     require_alpaca_error([&] { (void)driver->get_position(); }, AlpacaError::NotConnected);
     CHECK_FALSE(driver->get_connected());
     CHECK(driver->get_device_state().empty());
-    CHECK(driver->get_link_fault().find("did not answer for 30 s") != std::string::npos);
+    CHECK(driver->get_link_fault().find("gave no good status reply for 30 s") != std::string::npos);
     CHECK(fake.call_count("close_focuser") == closes + 1);  // the focuser may still be attached
     require_alpaca_error([&] { driver->move(100); }, AlpacaError::NotConnected);
     clock.advance(std::chrono::seconds(5));
@@ -558,6 +563,67 @@ TEST_CASE("ToupTek AAF Focuser Driver - a status fault standing for the stalenes
     CHECK(fake.call_count("open_focuser_by_id") == 2);
     CHECK(driver->get_link_fault().empty());
     CHECK(driver->get_position() == 0);
+    driver->set_connected(false);
+}
+
+// Issue #3635: a pulled AAF answers its reads from the open handle with S_OK and 0 (the rig probe of 2026-12-13), so
+// only the device check fails; the refill counts it, the fault latches at once and the staleness bound loses the
+// link. A replug does not revive the dead handle; the client's Disconnect and Connect relink.
+// Falsified by: touptek_focuser_driver.cpp fetch_status() without its sdk_.check_device_answers(handle) call
+// (Position reads 0 with Connected true for ever).
+TEST_CASE("ToupTek AAF Focuser Driver - a pulled focuser that reads 0 latches the fault and is lost after the bound",
+          "[touptek][focuser][unit][link]") {
+    namespace AlpacaError = alpacacore::AlpacaError;
+    alpacacore::test::FakeTaskClock clock;  // first: it and the SDK outlive the driver
+    alpacacore::test::FakeToupTekSDK fake;
+    auto driver = make_connected_on(fake, clock);
+    driver->move(500);
+    CHECK(driver->get_position() == 500);
+
+    fake.set_device_pulled(true);
+    clock.advance(std::chrono::milliseconds(150));
+    for (int i = 0; i < 3; ++i) {  // the third failed read latches the fault
+        require_alpaca_error([&] { (void)driver->get_position(); }, AlpacaError::DriverException);
+    }
+    CHECK(driver->get_connected());  // a fault first (rule 1)
+    CHECK(driver->get_link_fault().find("E_GEN_FAILURE") != std::string::npos);
+    require_alpaca_error([&] { (void)driver->get_is_moving(); }, AlpacaError::DriverException);
+    CHECK(driver->get_device_state().empty());
+
+    clock.advance(alpacacore::util::kLinkStalenessBound);
+    require_alpaca_error([&] { (void)driver->get_position(); }, AlpacaError::NotConnected);
+    CHECK_FALSE(driver->get_connected());
+
+    fake.set_device_pulled(false);  // the replug: the session stays lost until the client relinks (rule 4)
+    require_alpaca_error([&] { (void)driver->get_position(); }, AlpacaError::NotConnected);
+    CHECK(fake.call_count("open_focuser_by_id") == 1);
+    driver->set_connected(false);
+    CHECK(driver->get_link_fault().empty());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(fake.call_count("open_focuser_by_id") == 2);
+    CHECK(driver->get_position() == 500);
+    driver->set_connected(false);
+}
+
+// Issue #3635: a model that refuses the firmware read at connect is never checked again, so its refusal is never
+// taken for a pulled cable and its reads keep answering.
+// Falsified by: touptek_focuser_driver.cpp fetch_status() calling sdk_.check_device_answers(handle) without its
+// device_check_ guard (every refill fails with NotImplemented and the fault latches).
+TEST_CASE("ToupTek AAF Focuser Driver - a focuser that refuses the device check at connect is read without it",
+          "[touptek][focuser][unit][link]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeToupTekSDK fake;
+    fake.refuses_device_check = true;
+    auto driver = make_connected_on(fake, clock);
+    REQUIRE(driver->get_connected());
+    CHECK(fake.call_count("check_device_answers") == 1);  // asked once, at connect
+    for (int i = 0; i < 4; ++i) {
+        clock.advance(std::chrono::milliseconds(150));
+        CHECK(driver->get_position() == 0);
+    }
+    CHECK(fake.call_count("check_device_answers") == 1);
+    CHECK(driver->get_link_fault().empty());
     driver->set_connected(false);
 }
 
@@ -625,7 +691,7 @@ TEST_CASE("ToupTek AAF Focuser Driver - a stale fault met after a relink in the 
     auto driver = make_connected_on(fake, clock);
     bool relinked = false;
     int closes = 0;
-    alpacacore::vendor::touptek::set_read_gap_hook_for_testing(*driver, [&] {
+    alpacacore::vendor::touptek::seams_for_testing(*driver).read_gap.set([&] {
         if (relinked) return;  // the new session's own failed reads below pass through here too
         relinked = true;
         fake.throw_from.clear();
@@ -646,10 +712,10 @@ TEST_CASE("ToupTek AAF Focuser Driver - a stale fault met after a relink in the 
     REQUIRE(relinked);
     CHECK(driver->get_connected());
     // The new session's own fault stands, but no loss reason: the refused loss left the link alone.
-    CHECK(driver->get_link_fault().find("did not answer") == std::string::npos);
+    CHECK(driver->get_link_fault().find("gave no good status reply") == std::string::npos);
     CHECK(fake.call_count("close_focuser") == closes);  // the new session's focuser stays open
     CHECK_FALSE(alpacacore::vendor::touptek::consume_link_lost_at_for_testing(*driver).has_value());
-    alpacacore::vendor::touptek::set_read_gap_hook_for_testing(*driver, nullptr);
+    alpacacore::vendor::touptek::seams_for_testing(*driver).read_gap.set(nullptr);
     fake.throw_from.clear();
     CHECK(driver->get_position() == 0);
     driver->set_connected(false);
@@ -928,3 +994,14 @@ TEST_CASE("ToupTek AAF Focuser Driver - Temperature is the AAF reading in tenths
     CHECK(driver->get_temperature() == 23.5);  // 235 / 10.0 is exact in binary floating point
     driver->set_connected(false);
 }
+
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+TEST_CASE("ToupTek AAF Focuser Driver - the test seams refuse another vendor's driver",
+          "[touptek][focuser][unit][test-seams]") {
+    alpacacore::vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 11111;
+    auto other = alpacacore::vendor::remotealpaca::create_remotealpaca_focuser(0, config);
+    CHECK_THROWS_AS(alpacacore::vendor::touptek::seams_for_testing(*other), std::bad_cast);
+}
+#endif

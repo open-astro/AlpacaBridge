@@ -141,7 +141,7 @@ using alpacacore::test::wait_until;
 double counts_deg(uint32_t counts, const FakeMountProfile& profile) { return counts * 360.0 / profile.cpr; }
 
 // Stepping a driver on the fake's own clock: skywatcher_fake_clock.h (#3274).
-using alpacacore::test::skywatcher_clock::step_until;
+using alpacacore::test::step_until;
 
 // A sky goto with the driver on the fake's own clock, stepped until Slewing
 // clears.
@@ -573,7 +573,8 @@ TEST_CASE("SkyWatcher backlash - Dec landings after guide pulses stay within one
             const double before = mount.axis_degrees(2);
             const double shaft_before = mount.shaft_degrees(2);
             driver->pulse_guide(direction, 1500);
-            REQUIRE(step_until(clock, [&] { return !driver->get_is_pulse_guiding(); }, std::chrono::seconds(10)));
+            REQUIRE(step_until(clock, [&] { return !driver->get_is_pulse_guiding(); },
+                               {.limit = std::chrono::seconds(10)}));
             *pulse_moved_shaft = std::max(*pulse_moved_shaft, std::abs(mount.shaft_degrees(2) - shaft_before));
             return mount.axis_degrees(2) - before;
         };

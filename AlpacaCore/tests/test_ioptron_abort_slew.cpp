@@ -375,8 +375,8 @@ struct RunningMount {
         driver = alpacacore::vendor::ioptron::create_ioptron_telescope(0, endpoint(mount.port()), clock);
         namespace io = alpacacore::vendor::ioptron;
         alpacacore::test::MotionWorker watchdog;
-        io::set_motion_bound_watchdog_spawn_for_testing(*driver, watchdog.spawn());
-        io::set_stop_verify_spawn_for_testing(*driver, check.spawn());
+        io::seams_for_testing(*driver).motion_bound_watchdog_spawn.set(watchdog.spawn());
+        io::seams_for_testing(*driver).stop_verify_spawn.set(check.spawn());
         driver->set_connected(true);
         REQUIRE(driver->get_connected());
         driver->slew_to_coordinates_async(6.0, 45.0);
@@ -667,6 +667,7 @@ TEST_CASE("iOptron Link - a relink stop the mount ignores is sent again, then Sl
         return;
     }
     REQUIRE(rig.check.parked(rig.clock));
+    REQUIRE(clock.wait_for_quiescent(std::chrono::seconds(5)));  // the new session's poll too: Slewing reads its frame
     if (then == "obeys") {
         mount.ignore_stops(0);
         CHECK(advance_verify_until(clock, [&] { return !mount.moving(); }));

@@ -10,6 +10,8 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
+#include <alpacacore/camera_driver.h>
+#include <alpacacore/device_registry.h>
 #include <alpacahttp/server.h>
 #include <alpacahttp/util/logging_adapter.h>
 #include <alpacahttp/util/socket_utils.h>
@@ -42,6 +44,24 @@ namespace {
 // via an injectable joiner/detacher and a process-wide test hook. All call
 // sites below keep the exact one-arg call shape they had before the move.
 using detail::join_or_abandon;
+
+// A worker inside a remote camera's ImageArray waits for another computer, minutes when its download stalls: stop()
+// ends those downloads and refuses new ones before it joins the workers, and a start allows them again (issue #3924).
+void set_image_downloads_allowed(bool allowed) {
+    const auto cameras =
+        alpacacore::management::DeviceRegistry::instance().get_devices_by_type(alpacacore::DeviceType::Camera);
+    for (const auto& device : cameras) {
+        if (auto* camera = dynamic_cast<alpacacore::CameraDriver*>(device.get())) {
+            camera->set_image_downloads_allowed(allowed);
+        }
+    }
+}
+
+// How long stop() lets a request finish arriving or a response finish leaving before it ends the connection. Every
+// reply but an image fits the socket's send buffer, so it is gone in milliseconds and 2 s is ample even over a poor
+// Wi-Fi link; an image on such a link needs minutes, which the process does not have (systemd kills it after 90 s, and
+// the drivers' motor stops come after this).
+constexpr std::chrono::seconds kStopGrace{2};
 
 }  // namespace
 
@@ -93,9 +113,7 @@ void Server::set_restart_callback(std::function<void()> callback) {
 }
 
 Server::~Server() {
-    // First: the delayed shutdown/restart callback reaches this Server.
-    router_.cancel_delayed_callback();
-    stop();
+    shut_down();
     {
         // Anything stop() could not join because it ran on that thread.
         // Joined here, on whatever thread destroys the Server, so no server
@@ -136,6 +154,7 @@ void Server::reset_queues_for_start() {
     {
         std::lock_guard<std::mutex> lock(queue_mutex_);
         shutdown_workers_ = false;
+        serving_cut_ = false;
         leftover_ready.swap(ready_queue_);
     }
     std::vector<ConnectionPtr> leftover_incoming;
@@ -152,7 +171,7 @@ void Server::reset_queues_for_start() {
 }
 
 void Server::start() {
-    if (running_) {
+    if (final_stop_ || running_) {
         return;
     }
 
@@ -160,12 +179,13 @@ void Server::start() {
     listener_failed_ = false;
     reset_queues_for_start();
     router_.set_stopping(false);
+    set_image_downloads_allowed(true);
     running_ = true;
     run_server();
 }
 
 void Server::start_async() {
-    if (running_) {
+    if (final_stop_ || running_) {
         return;
     }
 
@@ -180,6 +200,7 @@ void Server::start_async() {
     listener_failed_ = false;
     reset_queues_for_start();
     router_.set_stopping(false);
+    set_image_downloads_allowed(true);
     running_ = true;
     {
         // Same guard as join_server_thread(): the assignment is the other half
@@ -201,6 +222,65 @@ void Server::start_async() {
         ++server_thread_generation_;
         server_thread_cv_.notify_all();
     }
+}
+
+void Server::shut_down() {
+    // The flag first: a restart that is already past its delay stops the server and then starts nothing. The join
+    // second: once it returns, that restart is over and no later one can begin, so the stop() below is the last word.
+    final_stop_ = true;
+    router_.cancel_delayed_callback();
+    stop();
+}
+
+// Workers of a stopping server serve what is queued, then exit. What can hold one is a peer: a request still being
+// read, or a response a slow peer is still taking (a camera frame, minutes on a slow link). Those get kStopGrace to
+// end by themselves; then their sockets are shut down, which ends the recv or send at once. A handler that runs is
+// left alone: the driver call it makes has its own bound.
+void Server::cut_slow_connections() {
+    std::size_t cut = 0;
+    {
+        std::unique_lock<std::mutex> lock(queue_mutex_);
+        serving_cv_.wait_for(lock, kStopGrace, [this] {
+            return ready_queue_.empty() && std::none_of(serving_.begin(), serving_.end(), [](const Connection* conn) {
+                       return conn->phase == Connection::Phase::Reading || conn->phase == Connection::Phase::Sending;
+                   });
+        });
+        serving_cut_ = true;
+        for (const Connection* conn : serving_) {
+            if (conn->phase == Connection::Phase::Reading) {
+                // Only the read side: a request that has arrived in full, perhaps an AbortSlew, is still served.
+                ::shutdown(conn->fd, SHUT_RD);
+                ++cut;
+            } else if (conn->phase == Connection::Phase::Sending) {
+                ::shutdown(conn->fd, SHUT_RDWR);
+                ++cut;
+            }
+        }
+    }
+    if (cut > 0) {
+        util::log_info("Stopping: ended " + std::to_string(cut) + " request(s) a client was still sending or reading");
+    }
+}
+
+void Server::set_phase(Connection& conn, Connection::Phase phase) {
+    {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        conn.phase = phase;
+        if (phase == Connection::Phase::Reading && serving_cut_) {
+            ::shutdown(conn.fd, SHUT_RD);
+        }
+    }
+    serving_cv_.notify_all();
+}
+
+// The worker is done with the connection's socket: from here cut_slow_connections() cannot reach the descriptor, which
+// the caller closes or hands to the reactor next.
+void Server::end_serving(const Connection& conn) {
+    {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        serving_.erase(std::find(serving_.begin(), serving_.end(), &conn));
+    }
+    serving_cv_.notify_all();
 }
 
 void Server::stop() {
@@ -233,13 +313,14 @@ void Server::stop() {
 
     util::log_info("Stopping HTTP server...");
     router_.set_stopping(true);
+    set_image_downloads_allowed(false);
     running_ = false;
     const auto current_id = std::this_thread::get_id();
-    // Phases 1 and 2 run under lifecycle_mutex_, serialized against
+    // Phases 1 to 3 run under lifecycle_mutex_, serialized against
     // run_server()'s spawn phase: either that phase ran first and every
     // thread it made is in worker_threads_ and counted in worker_count_, or
     // it runs after this and sees running_ false and spawns nothing. The
-    // mutex is released before phase 3 joins the server thread, which may be
+    // mutex is released before phase 4 joins the server thread, which may be
     // about to take it for exactly that check.
     {
         std::lock_guard<std::mutex> lifecycle(lifecycle_mutex_);
@@ -254,29 +335,8 @@ void Server::stop() {
             reactor_accepting_ = false;
         }
         wake_reactor();
-        // The RTC probe timer, woken out of its wait the same way. It holds
-        // no connections and serves no request, so it can go first; a pass
-        // already in flight finishes before the flag is observed. That pass
-        // can be an RTC read (bounded by the bus timeout, #314) or, since
-        // #547, a client-silence watchdog tick inside get_slewing()/
-        // abort_slew()/move_axis() on every registered telescope, each
-        // bounded by that mount's own transport timeouts (Sky-Watcher's stop
-        // confirm alone is kAxisStopTimeout = 5 s per axis). The join below
-        // has no deadline of its own.
-        {
-            std::lock_guard<std::mutex> lock(rtc_probe_mutex_);
-            rtc_probe_stop_ = true;
-        }
-        rtc_probe_cv_.notify_all();
         // Threads a previous stop() could not join because it ran on them.
         join_orphaned_threads(current_id);
-        if (rtc_probe_thread_.joinable()) {
-            if (rtc_probe_thread_.get_id() == current_id) {
-                orphaned_threads_.push_back(std::move(rtc_probe_thread_));
-            } else {
-                join_or_abandon(rtc_probe_thread_, "stop (rtc_probe_thread_)");
-            }
-        }
         if (reactor_thread_.joinable()) {
             // The reactor runs no handler code, so it cannot be the caller;
             // the orphan branch is kept only so a future bug cannot deadlock.
@@ -296,6 +356,7 @@ void Server::stop() {
         // One permit per live worker, including any detached one that is no
         // longer in worker_threads_, so none stays blocked on the semaphore.
         ready_signal_.release(static_cast<std::ptrdiff_t>(worker_count_.load(std::memory_order_relaxed)));
+        cut_slow_connections();
         // All joinable: run_server() emplaced them and only this loop, which
         // clears the vector after it, joins them.
         for (auto& thread : worker_threads_) {
@@ -313,9 +374,32 @@ void Server::stop() {
             join_or_abandon(thread, "stop (worker_threads_)");
         }
         worker_threads_.clear();
+
+        // 3. The timer thread last: it stops a MoveAxis whose client went
+        //    silent and the driver's other leases (Router::
+        //    run_motion_watchdogs()), so it runs until no request can reach a
+        //    driver any more. A pass already in flight finishes before the
+        //    flag is observed. That pass can be an RTC read (bounded by the
+        //    bus timeout, #314) or, since #547, a client-silence watchdog tick
+        //    inside get_slewing()/abort_slew()/move_axis() on every registered
+        //    telescope, each bounded by that mount's own transport timeouts
+        //    (Sky-Watcher's stop confirm alone is kAxisStopTimeout = 5 s per
+        //    axis). The join below has no deadline of its own.
+        {
+            std::lock_guard<std::mutex> lock(rtc_probe_mutex_);
+            rtc_probe_stop_ = true;
+        }
+        rtc_probe_cv_.notify_all();
+        if (rtc_probe_thread_.joinable()) {
+            if (rtc_probe_thread_.get_id() == current_id) {
+                orphaned_threads_.push_back(std::move(rtc_probe_thread_));
+            } else {
+                join_or_abandon(rtc_probe_thread_, "stop (rtc_probe_thread_)");
+            }
+        }
     }
 
-    // 3. Listener: shutdown before close so a blocked accept() wakes up.
+    // 4. Listener: shutdown before close so a blocked accept() wakes up.
     auto fd = server_fd_.exchange(util::kInvalidSocket);
     if (fd != util::kInvalidSocket) {
         util::socket_shutdown(fd);
@@ -964,18 +1048,8 @@ constexpr std::uint64_t kMaxRequestsPerConnection = 1000;
 // rejected before any body is read.
 constexpr std::size_t kMaxHeaderBytes = std::size_t{64} * 1024;
 
-void send_error(util::SocketHandle socket_fd, int status, const char* reason, const char* body) {
-    Response error_response;
-    error_response.set_status(status, reason);
-    error_response.set_body(body);
-    const std::string response_headers = error_response.to_header_string();
-    const std::string& response_body = error_response.body();
-    util::socket_send_allv(
-        socket_fd, response_headers.data(), response_headers.size(), response_body.data(), response_body.size(),
-        std::chrono::steady_clock::now() +
-            util::send_budget(response_headers.size() + response_body.size(), kSendDeadline, kSendMinBytesPerSecond),
-        kSendStall);
-}
+// Answers a request that is refused before it is routed: status, reason, body.
+using SendError = std::function<void(int, const char*, const char*)>;
 
 // True when the client wants the connection kept open after this request
 // (RFC 7230 §6.3): HTTP/1.1 persists unless it says "Connection: close";
@@ -1090,7 +1164,8 @@ bool wait_readable_until(util::SocketHandle socket_fd, std::chrono::steady_clock
 // we get here the request has begun arriving and deserves the same budget as
 // request 1.
 bool read_request(util::SocketHandle socket_fd, std::string& raw_request, std::string& surplus,
-                  std::chrono::milliseconds header_budget, const Server::SystemCalls& calls) {
+                  std::chrono::milliseconds header_budget, const Server::SystemCalls& calls,
+                  const SendError& send_error) {
     char buffer[8192];
 
     // Total-request wall-clock deadline. SO_RCVTIMEO bounds each individual
@@ -1126,11 +1201,11 @@ bool read_request(util::SocketHandle socket_fd, std::string& raw_request, std::s
         // Enforce the header-size cap before reading more: without a
         // terminator the whole buffer is header so far.
         if (raw_request.size() > kMaxHeaderBytes) {
-            send_error(socket_fd, 431, "Request Header Fields Too Large", "Request headers too large");
+            send_error(431, "Request Header Fields Too Large", "Request headers too large");
             return false;
         }
         if (!wait_readable_until(socket_fd, header_deadline, calls)) {
-            send_error(socket_fd, 408, "Request Timeout", "Request headers took too long to arrive");
+            send_error(408, "Request Timeout", "Request headers took too long to arrive");
             return false;
         }
         int bytes_read = calls.recv(socket_fd, buffer, static_cast<int>(sizeof(buffer)));
@@ -1139,7 +1214,7 @@ bool read_request(util::SocketHandle socket_fd, std::string& raw_request, std::s
             return false;
         }
         if (calls.now() > deadline) {
-            send_error(socket_fd, 408, "Request Timeout", "Request took too long to arrive");
+            send_error(408, "Request Timeout", "Request took too long to arrive");
             return false;
         }
         raw_request.append(buffer, static_cast<std::size_t>(bytes_read));
@@ -1150,7 +1225,7 @@ bool read_request(util::SocketHandle socket_fd, std::string& raw_request, std::s
     // could push the header block up to one recv buffer past the cap
     // unchecked. Only the bytes up to the terminator count as headers.
     if (header_end > kMaxHeaderBytes) {
-        send_error(socket_fd, 431, "Request Header Fields Too Large", "Request headers too large");
+        send_error(431, "Request Header Fields Too Large", "Request headers too large");
         return false;
     }
 
@@ -1163,14 +1238,14 @@ bool read_request(util::SocketHandle socket_fd, std::string& raw_request, std::s
         // the body framing cannot desync (#1692).
         const std::size_t request_line_end = raw_request.find("\r\n");
         if (std::string_view(raw_request).substr(0, request_line_end).find_first_of("\r\n") != std::string_view::npos) {
-            send_error(socket_fd, 400, "Bad Request", "Invalid request line");
+            send_error(400, "Bad Request", "Invalid request line");
             return false;
         }
         for (std::size_t start = request_line_end; start != std::string::npos && start < header_end;) {
             start += 2;
             const std::size_t eol = raw_request.find("\r\n", start);
             if (!Request::header_line_ok(std::string_view(raw_request).substr(start, eol - start))) {
-                send_error(socket_fd, 400, "Bad Request", "Invalid header name");
+                send_error(400, "Bad Request", "Invalid header name");
                 return false;
             }
             start = eol;
@@ -1189,7 +1264,7 @@ bool read_request(util::SocketHandle socket_fd, std::string& raw_request, std::s
         // answer for a transfer coding we do not implement (RFC 7230 §3.3.1);
         // the connection closes because we cannot know where the body ended.
         if (headers.find("\r\ntransfer-encoding:") != std::string::npos) {
-            send_error(socket_fd, 501, "Not Implemented", "Transfer-Encoding is not supported");
+            send_error(501, "Not Implemented", "Transfer-Encoding is not supported");
             return false;
         }
         auto pos = headers.find("\r\ncontent-length:");
@@ -1197,7 +1272,7 @@ bool read_request(util::SocketHandle socket_fd, std::string& raw_request, std::s
             // Reject duplicate Content-Length headers outright (RFC 7230 §3.3.2)
             // instead of one layer using the first and another the last.
             if (headers.find("\r\ncontent-length:", pos + 1) != std::string::npos) {
-                send_error(socket_fd, 400, "Bad Request", "Duplicate Content-Length");
+                send_error(400, "Bad Request", "Duplicate Content-Length");
                 return false;
             }
             pos += std::strlen("\r\ncontent-length:");
@@ -1213,11 +1288,11 @@ bool read_request(util::SocketHandle socket_fd, std::string& raw_request, std::s
                     throw std::invalid_argument("trailing garbage");
                 }
             } catch (...) {
-                send_error(socket_fd, 400, "Bad Request", "Invalid Content-Length");
+                send_error(400, "Bad Request", "Invalid Content-Length");
                 return false;
             }
             if (content_length > Request::kMaxBodyBytes) {
-                send_error(socket_fd, 413, "Payload Too Large", "Request body too large");
+                send_error(413, "Payload Too Large", "Request body too large");
                 return false;
             }
         }
@@ -1233,7 +1308,7 @@ bool read_request(util::SocketHandle socket_fd, std::string& raw_request, std::s
             return false;
         }
         if (calls.now() > deadline) {
-            send_error(socket_fd, 408, "Request Timeout", "Request took too long to arrive");
+            send_error(408, "Request Timeout", "Request took too long to arrive");
             return false;
         }
         raw_request.append(buffer, static_cast<std::size_t>(bytes_read));
@@ -1251,6 +1326,43 @@ bool read_request(util::SocketHandle socket_fd, std::string& raw_request, std::s
 
 }  // namespace
 
+void Server::send_error(Connection& conn, int status, const char* reason, const char* body) {
+    Response error_response;
+    error_response.set_status(status, reason);
+    error_response.set_body(body);
+    (void)send_response(conn, error_response);
+}
+
+// Send both buffers as one vectored write: small responses avoid the Nagle/delayed-ACK stall of separate header/body
+// sends, and large bodies do not require a second full-sized HTTP response string. False when it was not fully sent.
+bool Server::send_response(Connection& conn, const Response& response) {
+    const std::string headers = response.to_header_string();
+    const std::string& body = response.body();
+    const std::string_view tail = response.body_tail();  // a shared camera frame (#1716)
+    const std::size_t bytes = headers.size() + body.size() + tail.size();
+    auto budget = send_deadline_.count() > 0 ? util::send_budget(bytes, send_deadline_, send_min_bytes_per_second_)
+                                             : util::send_budget(bytes, kSendDeadline, kSendMinBytesPerSecond);
+    {
+        // A response that begins once the server stops gets the grace itself as its deadline, so cut_slow_connections()
+        // leaves it alone: the short reply to a driver call that outlasted the grace still goes out.
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        conn.phase = shutdown_workers_ ? Connection::Phase::SendingBounded : Connection::Phase::Sending;
+        if (shutdown_workers_) {
+            budget = std::min<std::chrono::milliseconds>(budget, kStopGrace);
+        }
+    }
+    const bool sent = util::socket_send_allv(conn.fd, headers.data(), headers.size(), body.data(), body.size(),
+                                             tail.data(), tail.size(), std::chrono::steady_clock::now() + budget,
+                                             send_stall_.count() > 0 ? send_stall_ : kSendStall);
+    const int error = util::socket_get_last_error();
+    set_phase(conn, Connection::Phase::Handling);
+    if (!sent) {
+        // A client that stops reading triggers this, so not WARNING (decision 0007 rule 9).
+        util::log_info("Closing connection, response not fully sent: " + util::socket_error_message(error));
+    }
+    return sent;
+}
+
 // Serve exactly one request on `conn`. Returns KeepOpen when the connection
 // may persist (the caller decides whether to keep serving carried bytes or
 // hand it back to the reactor) and Close when it must end: the client asked,
@@ -1261,18 +1373,22 @@ Server::ServeResult Server::serve_one_request(Connection& conn) {
     // read past the end of one request (a pipelining client) seed the next.
     std::string raw_request = std::move(conn.carried);
     conn.carried.clear();
+    set_phase(conn, Connection::Phase::Reading);
     if (!read_request(conn.fd, raw_request, conn.carried,
                       header_deadline_.count() > 0
                           ? header_deadline_
                           : std::chrono::milliseconds(std::chrono::seconds(kHeaderDeadlineSeconds)),
-                      calls_)) {
+                      calls_, [this, &conn](int status, const char* reason, const char* body) {
+                          send_error(conn, status, reason, body);
+                      })) {
         return ServeResult::Close;
     }
+    set_phase(conn, Connection::Phase::Handling);
 
     // Parse request
     Request request;
     if (!request.parse(raw_request)) {
-        send_error(conn.fd, 400, "Bad Request", "Invalid request");
+        send_error(conn, 400, "Bad Request", "Invalid request");
         return ServeResult::Close;
     }
     request.set_remote_address(conn.remote_address);
@@ -1335,23 +1451,7 @@ Server::ServeResult Server::serve_one_request(Connection& conn) {
     // header unset, since Response::to_header_string() defaults to "close".
     response.set_header("Connection", keep_alive ? "keep-alive" : "close");
 
-    // Send both buffers as one vectored write: small responses avoid the
-    // Nagle/delayed-ACK stall of separate header/body sends, and large bodies
-    // do not require a second full-sized HTTP response string.
-    const std::string response_headers = response.to_header_string();
-    const std::string& response_body = response.body();
-    const std::string_view response_tail = response.body_tail();  // a shared camera frame (#1716)
-    const std::size_t response_bytes = response_headers.size() + response_body.size() + response_tail.size();
-    const auto send_deadline =
-        std::chrono::steady_clock::now() +
-        (send_deadline_.count() > 0 ? util::send_budget(response_bytes, send_deadline_, send_min_bytes_per_second_)
-                                    : util::send_budget(response_bytes, kSendDeadline, kSendMinBytesPerSecond));
-    if (!util::socket_send_allv(conn.fd, response_headers.data(), response_headers.size(), response_body.data(),
-                                response_body.size(), response_tail.data(), response_tail.size(), send_deadline,
-                                send_stall_.count() > 0 ? send_stall_ : kSendStall)) {
-        // A client that stops reading triggers this, so not WARNING (decision 0007 rule 9).
-        util::log_info("Closing connection, response not fully sent: " +
-                       util::socket_error_message(util::socket_get_last_error()));
+    if (!send_response(conn, response)) {
         return ServeResult::Close;
     }
 
@@ -1389,6 +1489,11 @@ void Server::worker_thread(std::uint64_t generation) {
             if (!ready_queue_.empty()) {
                 conn = std::move(ready_queue_.front());
                 ready_queue_.pop_front();
+                // In the same hold as the pop, so stop() never sees the queue empty and this connection nowhere.
+                if (!conn->close_only) {
+                    conn->phase = Connection::Phase::Reading;
+                    serving_.push_back(conn.get());
+                }
             }
         }
         if (!conn) {
@@ -1418,6 +1523,7 @@ void Server::worker_thread(std::uint64_t generation) {
             }
             conn->carried.erase(0, skip);
         } while (result == ServeResult::KeepOpen && !conn->carried.empty());
+        end_serving(*conn);
 
         if (result != ServeResult::KeepOpen) {
             // Every closing exit of serve_one_request lands here: this and

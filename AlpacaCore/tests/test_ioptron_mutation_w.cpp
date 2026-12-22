@@ -14,6 +14,16 @@
 // and network scans over fakes, and the wrapper's TCP and serial transport over loopback servers and ptys. Each case
 // names the mutants it falsifies.
 
+// Set under a sanitizer (gcc's predefined macro, or __has_feature on gcc 14+ and clang). The no-descriptor case
+// below cannot run there: UBSan's vptr check needs a descriptor of its own (test_fake_pty_write.cpp, #586; #3625).
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define ALPACACORE_TESTS_SANITIZED 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(undefined_behavior_sanitizer)
+#define ALPACACORE_TESTS_SANITIZED 1
+#endif
+#endif
+
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/vendor/ioptron/ioptron_protocol_wrapper.h>
@@ -282,11 +292,13 @@ TEST_CASE("iOptron mount serial scan keeps answering USB and ACM mounts with mat
     alpacacore::test::PtyIoptronMount first("0036");
     alpacacore::test::PtyIoptronMount eleventh("0012");
     alpacacore::test::PtyIoptronMount acm("0045");
+    alpacacore::test::PtyIoptronMount other_vendor;
     alpacacore::test::PtyIoptronMount missing_descriptor;
     tree.add_linked_port("ttyUSB0", first.slave_path(), "067b", "Prolific Technology Inc.", "USB-Serial Controller");
     tree.add_linked_port("ttyUSB10", eleventh.slave_path(), "067b", "Prolific Technology Inc.",
                          "USB-Serial Controller");
     tree.add_linked_port("ttyACM0", acm.slave_path(), "0403", "FTDI", "FT232R USB UART");
+    tree.add_linked_port("ttyUSB3", other_vendor.slave_path(), "1a86", "", "USB2.0-Ser!");  // a CH340: not a mount's
     std::filesystem::create_symlink(missing_descriptor.slave_path(), tree.dev() / "ttyUSB5");
     tree.add_port("ttyUSB7", "067b", "Prolific Technology Inc.", "USB-Serial Controller");  // a plain file: no mount
 
@@ -300,6 +312,7 @@ TEST_CASE("iOptron mount serial scan keeps answering USB and ACM mounts with mat
     CHECK(ports[1].model_code == "0012");
     CHECK(ports[2].port_path == std::filesystem::canonical(acm.slave_path()).string());
     CHECK(ports[2].model_code == "0045");
+    CHECK(other_vendor.model().commands().empty());  // never probed, though it would answer as a mount
     CHECK(missing_descriptor.model().commands().empty());
 }
 
@@ -520,6 +533,13 @@ TEST_CASE("iOptron network sweep - reading the route table leaves no file open",
 // nothing); :659 the subnet phase polling an empty batch (1.2 s each)
 TEST_CASE("iOptron network sweep - with no descriptor to open it never waits on an empty poll",
           "[ioptron][telescope][unit][mutation]") {
+#if defined(ALPACACORE_TESTS_SANITIZED)
+    // With RLIMIT_NOFILE at 0 UBSan cannot read a vtable and reports a false "invalid vptr" (#3625). The case runs
+    // for real in the unsanitized and optimized jobs.
+    WARN("built with sanitizers; the no-descriptor sweep check is skipped (#3625)");
+    SUCCEED("skipped under sanitizers");
+    return;
+#endif
     alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     ioptron::iOptronScanHooks hooks;  // the built-in known addresses and probe ports
     hooks.route_table = "/nonexistent/3149-w-route";

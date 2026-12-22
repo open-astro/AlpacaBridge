@@ -305,12 +305,16 @@ std::map<std::string, RegistrySlot>& registry() {
     return sessions;
 }
 
-// The live session on @p key, or none. Takes registry_mutex().
+// The live session on @p key, or none. Takes registry_mutex() for the lookup only: link_alive() may release a lost
+// port (issue #3481), so it runs outside that leaf lock.
 std::shared_ptr<PrimaLuceLink> live_session(const std::string& key) {
-    std::lock_guard<std::mutex> lock(registry_mutex());
-    const auto it = registry().find(key);
-    if (it == registry().end()) return nullptr;
-    auto existing = it->second.session.lock();
+    std::shared_ptr<PrimaLuceLink> existing;
+    {
+        std::lock_guard<std::mutex> lock(registry_mutex());
+        const auto it = registry().find(key);
+        if (it == registry().end()) return nullptr;
+        existing = it->second.session.lock();
+    }
     return existing && existing->link_alive() ? existing : nullptr;
 }
 
@@ -339,16 +343,20 @@ std::shared_ptr<PrimaLuceLink> PrimaLuceLink::acquire(const PrimaLuceConnectionC
     // The port's open lock is held across the open, so a focuser and a rotator connecting at the same moment open
     // the port once and the second joins. registry_mutex() is taken only briefly, never across the open: a unit
     // in its handshake (up to seconds on a mute one) never holds up another port. Order: the open lock, then
-    // registry_mutex(); the open takes the serial-port registry's own lock inside, under neither of these.
+    // registry_mutex(); the open takes the serial-port registry's own lock inside, never under registry_mutex().
+    // link_alive() runs outside registry_mutex() too: it may release a lost port the same way (issue #3481).
     std::shared_ptr<std::mutex> open_mutex;
+    std::shared_ptr<PrimaLuceLink> existing;
     {
         std::lock_guard<std::mutex> lock(registry_mutex());
         auto& slot = registry()[key];
-        if (auto existing = slot.session.lock(); existing && existing->link_alive()) return existing;
+        existing = slot.session.lock();
         open_mutex = slot.open_mutex;
     }
+    if (existing && existing->link_alive()) return existing;
+    existing.reset();
     std::lock_guard<std::mutex> open_lock(*open_mutex);
-    if (auto existing = live_session(key)) return existing;  // opened while this call waited
+    if (auto joined = live_session(key)) return joined;  // opened while this call waited
     PrimaLuceConnectionConfig resolved = config;
     resolved.serial_port = key;
     auto session = std::make_shared<PrimaLuceLink>(OpenTag{}, resolved);
@@ -362,7 +370,12 @@ PrimaLuceLink::PrimaLuceLink(OpenTag, const PrimaLuceConnectionConfig& config)
 
 PrimaLuceLink::~PrimaLuceLink() = default;
 
-bool PrimaLuceLink::link_alive() const noexcept { return impl_->io.link_alive(); }
+// The unit has no poll, so a pull with no command under way fails nothing; the node check finds it here, so
+// Connected reads false at once for the focuser and the ARCO alike (issue #3481, decision 0009 point 2a).
+bool PrimaLuceLink::link_alive() const noexcept {
+    impl_->io.note_unplugged();
+    return impl_->io.link_alive();
+}
 
 std::string PrimaLuceLink::link_fault() const { return impl_->io.link_fault(); }
 
@@ -370,8 +383,11 @@ bool PrimaLuceLink::lose_link_if(const std::function<bool()>& stale, const std::
     return impl_->io.lose_link_if(stale, reason);
 }
 
+// POSITION_STEP, not ABS_POS_STEP: after an ABS_POS read the ESATTO (firmware 3.05.28) has been seen with
+// ABS_POS_STEP one CAL_BKLASH off the real stop and POSITION_STEP on it; the SESTO SENSO 3 and the SC report the same
+// in both (fork rig 2026-12-19, #3599). After a Halt see focuser_refresh_position().
 PrimaLuceFocuserStatus PrimaLuceLink::focuser_status() {
-    auto [position, status] = impl_->io.get_pair("MOT1", "ABS_POS_STEP", "STATUS");
+    auto [position, status] = impl_->io.get_pair("MOT1", "POSITION_STEP", "STATUS");
     return parse_motor_status(position, status);
 }
 
@@ -417,6 +433,8 @@ PrimaLuceAck PrimaLuceLink::focuser_goto(std::int32_t position) {
     }
     return fallback;
 }
+
+void PrimaLuceLink::focuser_refresh_position() { (void)impl_->io.get("MOT1", "ABS_POS"); }
 
 PrimaLuceAck PrimaLuceLink::focuser_stop() { return impl_->io.command("cmd", "MOT1", "{\"MOT_STOP\":\"\"}"); }
 

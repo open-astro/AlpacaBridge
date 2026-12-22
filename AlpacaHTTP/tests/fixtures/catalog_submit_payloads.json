@@ -1,4 +1,8 @@
 {
+  "allsky/observingconditions": {
+    "defaults": {"deviceType": "observingconditions", "deviceNumber": 2, "vendor": "allsky", "connectionType": null, "imageUrl": "", "latitude": 0, "longitude": 0, "clearSkyStars": 200, "roiCenterX": 0.47, "roiCenterY": 0.5, "roiRadius": 0.36, "pollIntervalSeconds": 60, "timeoutSeconds": 60},
+    "filled": {"deviceType": "observingconditions", "deviceNumber": 2, "vendor": "allsky", "connectionType": null, "imageUrl": "  Example  ", "latitude": 27.5, "longitude": 27.5, "clearSkyStars": 27.5, "roiCenterX": 27.5, "roiCenterY": 27.5, "roiRadius": 27.5, "pollIntervalSeconds": 27.5, "timeoutSeconds": 27.5}
+  },
   "altair/camera": {
     "defaults": {"deviceType": "camera", "deviceNumber": 2, "vendor": "altair", "connectionType": null, "cameraIndex": 0},
     "filled": {"deviceType": "camera", "deviceNumber": 2, "vendor": "altair", "connectionType": null, "cameraIndex": 27.5}
@@ -26,6 +30,10 @@
     "connectionType=serial": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "celestron", "connectionType": "serial", "protocol": "nexstar", "alignmentMode": "auto", "portPath": "  Example  ", "baudRate": 27, "apertureDiameter": 0.0275, "focalLength": 0.0275, "allowRawMotionCommands": true, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5},
     "connectionType=network": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "celestron", "connectionType": "network", "protocol": "nexstar", "alignmentMode": "auto", "host": "Example", "tcpPort": 27, "apertureDiameter": 0.0275, "focalLength": 0.0275, "allowRawMotionCommands": true, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5},
     "protocol=nexstar": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "celestron", "connectionType": "auto", "protocol": "nexstar", "alignmentMode": "auto", "apertureDiameter": 0.0275, "focalLength": 0.0275, "allowRawMotionCommands": true, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5}
+  },
+  "conditions/safetymonitor": {
+    "defaults": {"deviceType": "safetymonitor", "deviceNumber": 2, "vendor": "conditions", "connectionType": null, "weatherDevice": 0, "cloudDevice": -1, "maxCloudCover": 50, "maxWindSpeed": 10, "maxWindGust": 15, "maxHumidity": 95, "holdOffMinutes": 15, "maxWeatherAgeMinutes": 30, "maxCloudAgeMinutes": 15, "pollIntervalSeconds": 30},
+    "filled": {"deviceType": "safetymonitor", "deviceNumber": 2, "vendor": "conditions", "connectionType": null, "weatherDevice": 27.5, "cloudDevice": 27.5, "maxCloudCover": 27.5, "maxWindSpeed": 27.5, "maxWindGust": 27.5, "maxHumidity": 27.5, "holdOffMinutes": 27.5, "maxWeatherAgeMinutes": 27.5, "maxCloudAgeMinutes": 27.5, "pollIntervalSeconds": 27.5}
   },
   "deepskydad/covercalibrator": {
     "defaults": {"deviceType": "covercalibrator", "deviceNumber": 2, "vendor": "deepskydad", "connectionType": "auto", "panelIndex": 0},
@@ -217,6 +225,10 @@
   "remotealpaca/telescope": {
     "defaults": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "remotealpaca", "connectionType": null, "upstreamHost": "", "upstreamPort": 32323, "upstreamDeviceNumber": 0, "pollPeriodSeconds": 2},
     "filled": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "remotealpaca", "connectionType": null, "upstreamHost": "Example", "upstreamPort": 27.5, "upstreamDeviceNumber": 27.5, "pollPeriodSeconds": 27.5}
+  },
+  "skywatcher/switch": {
+    "defaults": {"deviceType": "switch", "deviceNumber": 2, "vendor": "skywatcher", "connectionType": null, "powerOnState": "leave"},
+    "filled": {"deviceType": "switch", "deviceNumber": 2, "vendor": "skywatcher", "connectionType": null, "powerOnState": "leave"}
   },
   "skywatcher/telescope": {
     "defaults": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "skywatcher", "connectionType": "auto", "siteLatitude": 45, "siteLongitude": 5, "minAltitudeDeg": null, "meridianLimitMinutes": null, "decAxisSense": "auto", "backlashStepsRA": 0, "backlashStepsDec": 0, "backlashEnabledRA": false, "backlashEnabledDec": false, "learnSiteFromClient": true, "allowRawMotionCommands": false},

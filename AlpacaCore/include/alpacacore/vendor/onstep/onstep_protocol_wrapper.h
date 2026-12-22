@@ -226,9 +226,13 @@ public:
      * link on the key is returned as it is: its line settings and response
      * timeout are the first opener's. A lost one is closed and a fresh link
      * opened in its place; its holders keep it, and its loss reason, until they
-     * let go (decision 0009 rule 5). The registry lock is held across the open,
-     * so two connects at once open the port once. Returns null, with the
-     * operator-facing reason in @p error, when the open fails.
+     * let go (decision 0009 rule 5). Two connects at once on one key open the
+     * port once: the second waits for the first, and a connect on another key
+     * waits for neither. A connect also waits for a link whose last holder is
+     * still closing it, so it never meets that link's port claim (#3922).
+     * @p cancel (the driver's AsyncConnectable::connect_cancel()) ends either
+     * wait within 50 ms. Returns null, with the operator-facing reason in
+     * @p error, when the open fails or @p cancel is set.
      */
     static std::shared_ptr<OnStepProtocolWrapper> acquire(const ConnectionInfo& info, std::string* error = nullptr,
                                                           const std::atomic<bool>* cancel = nullptr);
@@ -594,7 +598,7 @@ public:
      *
      * OnStepX and OnStep 4.x keep it per serial channel with the same codes
      * (0 no error, 22 mount in motion, 12 no park position set, ...;
-     * OnStepX adds 25 for an explicit success: docs/reference/COMMAND_REFERENCE.md,
+     * OnStepX adds 25 for an explicit success: docs/reference/commands.md,
      * OnStep Globals.h CommandErrors). Any later command replaces it, so read
      * it right after the command it is about. Empty when the reply is not a
      * two-digit code (firmware without :GE#); waits at most 1 s.
@@ -781,9 +785,11 @@ enum class LinkLossHookPoint : std::uint8_t {
     AliveBeforeClose,       ///< link_alive(): loss recorded, port not yet closed; no lock held
     DisconnectBeforeClose,  ///< disconnect_locked(): link marked down, port not yet closed; mutex_ held
     BeforeExchange,         ///< send_command(): before this exchange takes the wire; only a caller's Sequence held
+    BeforeLinkRead,         ///< a focuser, rotator or switch is about to read its shared link; no lock of a getter held
     AfterConnectionCheck,   ///< a focuser, rotator or switch member passed its connection check; no lock held
     WriteFailed,            ///< fail_write_locked(): a command's write failed, before the loss checks; mutex_ held
-    AcquireFoundLost,       ///< acquire(): the registered link reads lost, before it is closed; registry lock held
+    AcquireFoundLost,       ///< acquire(): the registered link reads lost, before it is closed; no lock held
+    AcquireWaits,           ///< acquire(): about to wait for the key's opener or closing link; no lock held
     ReadEndedQuiet,         ///< checked_read(): a serial read ended on silence, before the node check; mutex_ held
 };
 /// Test hook: lets a test land a Disconnect, a reconnect or a sibling's exchange at the points above.
@@ -793,6 +799,8 @@ void set_link_loss_hook(std::function<void(LinkLossHookPoint)> hook);
 /// connection check, so a test can land a Disconnect between that check and the member's read of the connect-time
 /// state. Does nothing (and takes no lock) while no hook is set.
 void run_connection_check_hook();
+/// The same at BeforeLinkRead: between a read's connected flag and the shared link it then asks.
+void run_link_read_hook();
 /// The live registered link on @p info's key, or null; opens nothing. For tests that inspect a driver's link.
 std::shared_ptr<OnStepProtocolWrapper> registered_link_for_testing(const ConnectionInfo& info);
 /// The read slice over TCP: the drain after a blind command waits it for a first byte and ends after one quiet slice,

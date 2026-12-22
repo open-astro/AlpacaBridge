@@ -192,6 +192,11 @@ public:
           site_info_valid_(site_latitude_deg.has_value() && site_longitude_deg.has_value()) {
         guide_rate_.ra = kDefaultGuideRateDegPerSec;
         guide_rate_.dec = kDefaultGuideRateDegPerSec;
+        seams_.move_axis_cap_spawn.bind(move_axis_cap_);
+        seams_.status_poll_spawn.bind(polled_);
+        seams_.motion_spawn.bind(motion_op_);
+        seams_.pulse_guide_spawn.bind(pulse_guide_op_);
+        seams_.slew_stop_spawn.bind(slew_stop_);
     }
 
     ~BisqueTelescopeDriver() override {
@@ -242,9 +247,15 @@ public:
     // Reads published_connected_: raised only at the end of a connect, dropped when the session ends or
     // the link is declared lost, so it takes no lock set_connected() holds and stays false while
     // Connecting is true (#910). The blocking-driver list lives in async_connectable.h.
-    bool get_connected() const override { return published_connected_.load() && !polled_.link_lost(); }
+    bool get_connected() const override { return published_connected_.load() && !link_lost(); }
 
-    std::string get_link_fault() const override { return polled_.fault(); }
+    // Decision 0009 rule 5: the latched fault text, kept after a loss. A hangup loses the link with no fault latched
+    // first, so a session the loss ended names the loss until the client's Connect or Disconnect.
+    std::string get_link_fault() const override {
+        auto fault = polled_.fault();
+        if (!fault.empty()) return fault;
+        return published_connected_.load() && link_lost() ? "TheSkyX link lost" : std::string();
+    }
 
     ALPACA_ASYNC_CONNECT_FORWARDERS()
 
@@ -255,7 +266,7 @@ public:
         // in-flight connect looks idempotent (both sides see disconnected) and
         // would be silently dropped without the record; a connect must honor a
         // newer pending disconnect by staying down.
-        const bool effectively_connected = connected_ && !polled_.link_lost();
+        const bool effectively_connected = connected_ && !link_lost();
         if (!connected && record_disconnect_if_connect_in_flight(effectively_connected)) {
             return;
         }
@@ -288,6 +299,10 @@ public:
                 motion_op_.cancel_all_and_join();
                 abort_verify_.cancel_all_and_join();  // #2966
                 slew_stop_.cancel_all_and_join();     // #2699
+                // The lost session may still hold the wrapper: a hangup no tick met, or a loss a getter latched
+                // (staleness) with the poll stopped before its on_lost ran. Close it, so another device may connect;
+                // a session another device opened since is left alone.
+                BisqueProtocolWrapper::instance().disconnect_session(wrapper_session_.load());
             }
             return;
         }
@@ -320,6 +335,7 @@ public:
             // wrapper's per-link lock, and no getter waits behind the wire (decision 0016).
             lock.unlock();
             (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
+            protocol.disconnect_session(wrapper_session_.load());  // this driver's own old session, no other
             if (!protocol.connect(connection_info_, connect_cancel())) {
                 if (const std::string cancelled = connect_cancel_message("Bisque mount"); !cancelled.empty()) {
                     throw AlpacaException(cancelled);
@@ -329,20 +345,21 @@ public:
                                                       : "Failed to connect to TheSkyX at " + connection_info_.host +
                                                             ":" + std::to_string(connection_info_.tcp_port));
             }
+            wrapper_session_.store(protocol.session());  // the session this driver opened and owns
             // A handshake that throws (timeout, send failure, closed socket) must
             // release the shared wrapper too, or every later connect is refused.
             bool handshake_ok = false;
             try {
                 handshake_ok = protocol.handshake();
             } catch (...) {
-                protocol.disconnect();
+                protocol.disconnect_session(wrapper_session_.load());
                 throw;
             }
             if (!handshake_ok) {
-                protocol.disconnect();
+                protocol.disconnect_session(wrapper_session_.load());
                 throw AlpacaException("TheSkyX handshake failed — is the mount connected in TheSkyX?");
             }
-            const bool relink_abort_sent = send_relink_stop_if_pending(lock);
+            const AbortVerifyRequest relink_stop = send_relink_stop_if_pending(lock);
             // Check initial park/tracking state.
             bool parked_now = false;
             try {
@@ -379,15 +396,20 @@ public:
             if (!started) {
                 reset_snapshot_state_locked();
                 lock.unlock();
-                protocol.disconnect();
+                // Decision 0009 rule 2a: TheSkyX closed or reset the connection during the seed, or during the
+                // IsParked query the connect swallows; the wrapper released the socket.
+                const bool link_gone = !protocol.link_alive(wrapper_session_.load());
+                protocol.disconnect_session(wrapper_session_.load());
+                if (link_gone) {
+                    throw AlpacaException("TheSkyX closed the connection during the connect",
+                                          AlpacaError::NotConnected);
+                }
                 throw AlpacaException("Bisque status poll did not start", AlpacaError::DriverException);
             }
             connected_ = true;
-            if (relink_abort_sent) {  // checked and sent again, as AbortSlew's (#3348)
-                relink_abort_.stop_sent();
-                abort_verify_owed_ = AbortVerifyRequest{{false, false}, session_, abort_verify_epoch_, true};
-                abort_verify_pending_ = abort_verify_owed_;
-            }
+            relink_abort_.stop_sent();
+            relink_move_stop_.stop_sent();
+            owe_stop_check_locked(relink_stop);  // checked and sent again, as AbortSlew's (#3348, #3701)
             ALPACA_LOG_INFO("Bisque", "Connected to TheSkyX, parked=" + std::string(parked_ ? "true" : "false"));
             published_connected_ = true;  // the connect is complete (#910)
             lock.unlock();
@@ -429,7 +451,7 @@ public:
             }
             // State is cleared first; the close then takes the wrapper's lock with mutex_ free, so an exchange in
             // flight finishes before the socket closes and no getter waits for it.
-            protocol.disconnect();
+            protocol.disconnect_session(wrapper_session_.load());
             polled_.stop_and_join();
             pulse_guide_op_.cancel_all_and_join();
             move_axis_cap_.join();
@@ -511,14 +533,15 @@ public:
     bool get_at_home() const override {
         std::lock_guard<std::mutex> lock(mutex_);
         check_link_locked();
-        check_motion_error_locked();  // a failed Park or FindHome (#2809)
+        // A failed Park or FindHome (#2809); another motion's failure is Slewing's to raise (#3702).
+        if (motion_error_of_ != Motion::Slew) check_motion_error_locked();
         return at_home_;
     }
 
     bool get_at_park() const override {
         std::lock_guard<std::mutex> lock(mutex_);
         check_link_locked();
-        check_motion_error_locked();  // a failed Park or FindHome (#2809)
+        if (motion_error_of_ == Motion::Park) check_motion_error_locked();  // see get_at_home()
         return parked_;
     }
 
@@ -825,13 +848,16 @@ public:
     void find_home() override {
         util::MotionClaim claim;
         {
-            std::lock_guard<std::mutex> lock(mutex_);
+            std::lock_guard<std::mutex> ilock(
+                initiator_mutex_);  // no MoveAxis starts between the jog's stop and the claim
+            std::unique_lock<std::mutex> lock(mutex_);
             check_link_locked();
             check_not_parked("FindHome");
+            stop_jogs_before_motion(lock);
             begin_motion_command_locked();
             // Claims both axes before it sets its flags (decision 0006 rule 3): a running Park or FindHome body is
             // superseded and touches no state from here on.
-            claim = motion_owner_.claim_slew_keep_jogs();
+            claim = motion_owner_.claim(util::MotionCommand::Slew);
             leave_home_locked();
             home_claim_ = claim;
             homing_ = true;  // Slewing reads true and PulseGuide is refused until the body ends or a motion retires it
@@ -853,17 +879,20 @@ public:
             // or sees parking_ after it (#1838).
             std::lock_guard<std::mutex> ilock(initiator_mutex_);
             {
-                std::lock_guard<std::mutex> lock(mutex_);
+                std::unique_lock<std::mutex> lock(mutex_);
                 check_link_locked();
+                stop_jogs_before_motion(lock);
                 begin_motion_command_locked();
                 // Before its flag (0006 rule 3): supersedes a running Park or FindHome body.
-                claim = motion_owner_.claim_slew_keep_jogs();
+                claim = motion_owner_.claim(util::MotionCommand::Slew);
                 parking_ = true;
                 leave_home_locked();  // a park moves the mount off home (#2461)
             }
             try {
                 protocol.park();
             } catch (...) {
+                // A hangup in place of the reply may follow the Park script. The driver does not stop a park it cannot
+                // watch: parked is the safe end state, and the reconnect reads IsParked (#3474 review).
                 end_parking(claim);
                 throw;
             }
@@ -892,19 +921,14 @@ public:
         if (duration == 0) {
             return;
         }
-        // #2263: a slew or a home owns both axes. A Park was refused above (InvalidWhileParked). The slews, parks and
-        // homes run in TheSkyX, not in a body here, so the refusal reads their own state, not slew_running().
-        if (slewing_cached_ || homing_locked()) {
-            throw AlpacaException("PulseGuide is not allowed while a slew, park or home is running",
+        // #2966: AbortSlew clears Slewing before the stop check verifies the stop. A DirectGuide would hold the socket
+        // the check reads on, and a re-sent stop would cut the pulse. The check of a MoveAxis stop (#3701) does not
+        // refuse the pulse: clients guide right after that stop, so the body waits for the check (below).
+        if (abort_verify_owed_ && (abort_verify_owed_->slew || abort_verify_owed_->relink)) {
+            throw AlpacaException("PulseGuide is not allowed until the stop check has verified the stop",
                                   AlpacaError::InvalidOperation);
         }
-        // #2966: AbortSlew clears Slewing before its stop check verifies the stop. A DirectGuide would hold the socket
-        // the check reads on, and a re-sent Abort() would cut the pulse.
-        if (abort_verify_owed_) {
-            throw AlpacaException("PulseGuide is not allowed until the AbortSlew stop check has verified the stop",
-                                  AlpacaError::InvalidOperation);
-        }
-        motion_owner_.check_pulse_axis(direction < 2 ? 1 : 0);  // North/South move Dec, East/West RA
+        check_pulse_motion_locked(direction);
         if (pulse_guiding_ && pulse_guide_error_.empty()) {
             throw AlpacaException("TheSkyX DirectGuide is already guiding; wait for IsPulseGuiding=false",
                                   AlpacaError::InvalidOperation);
@@ -946,15 +970,12 @@ public:
         // bumps again after the retiring call.
         lock.unlock();
         try {
-            run_motion_start_hook();
+            seams_.motion_start();
             pulse_guide_op_.start(
-                [this, request, ra_arcsec, dec_arcsec, guide_timeout_ms](util::OperationContext& ctx) {
-                    {
-                        std::lock_guard<std::mutex> lock(mutex_);
-                        if (pulse_body_retired_locked(ctx, request)) return;
-                    }
+                [this, request, direction, ra_arcsec, dec_arcsec, guide_timeout_ms](util::OperationContext& ctx) {
                     std::string error;
                     try {
+                        if (!wait_for_stop_check_before_pulse(ctx, request, direction)) return;
                         BisqueProtocolWrapper::instance().guide(ra_arcsec, dec_arcsec, guide_timeout_ms);
                     } catch (const std::exception& e) {
                         error = std::string("PulseGuide failed: ") + e.what();
@@ -990,6 +1011,35 @@ public:
         }
     }
 
+    // #2263: a slew or a home owns both axes. The gate refuses a Park (InvalidWhileParked). The slews, parks and homes
+    // run in TheSkyX, not in a body here, so the refusal reads their own state, not slew_running(). Under mutex_.
+    void check_pulse_motion_locked(int direction) const {
+        if (slewing_cached_ || homing_locked()) {
+            throw AlpacaException("PulseGuide is not allowed while a slew, park or home is running",
+                                  AlpacaError::InvalidOperation);
+        }
+        motion_owner_.check_pulse_axis(direction < 2 ? 1 : 0);  // North/South move Dec, East/West RA
+    }
+
+    // The start of a guide body: waits for the check of a MoveAxis stop (#3701) to end, then checks again what may
+    // have changed meanwhile, as a stop that did not verify puts the jog back. False when the guide is retired.
+    bool wait_for_stop_check_before_pulse(util::OperationContext& ctx, uint64_t request, int direction) {
+        for (bool waited = false;; waited = true) {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (pulse_body_retired_locked(ctx, request)) return false;
+                if (!abort_verify_owed_) {
+                    if (waited) {
+                        util::check_pulse_guide_state(kCommandLimits, GateChecks{*this, "PulseGuide"});
+                        check_pulse_motion_locked(direction);
+                    }
+                    return true;
+                }
+            }
+            static_cast<void>(ctx.wait_for(util::kStopVerifyPollInterval));  // a stop shows as retired above
+        }
+    }
+
     // A guide body that AbortSlew, a connect, a disconnect or a newer PulseGuide retired sends and records nothing.
     // Each of those bumps pulse_request_ and sets pulse_guiding_ itself in the same mutex_ hold; a stopped body whose
     // request is still the current one (two start() calls running in the opposite order to their requests) clears
@@ -1020,6 +1070,7 @@ public:
         // mutex_ was released for the tracking read: a disconnect or a park may have landed meanwhile (#1838).
         check_link_locked();
         check_not_parked("SlewToCoordinates");
+        stop_jogs_before_motion(lock);
 
         target_ra_hours_ = ra;
         target_dec_degrees_ = dec;
@@ -1050,6 +1101,7 @@ public:
         // See slew_to_coordinates().
         check_link_locked();
         check_not_parked("SlewToCoordinatesAsync");
+        stop_jogs_before_motion(lock);
 
         target_ra_hours_ = ra;
         target_dec_degrees_ = dec;
@@ -1153,10 +1205,11 @@ public:
     }
 
     void move_axis(int axis, double rate) override {
+        const AbortVerifyStarter start_stop_check_after{*this};  // a stop's check (#3701), once the locks are released
         const std::optional<util::MoveAxisCap::Ticket> cap = move_axis_under_initiator(axis, rate);
         // The initiator lock is released: the cap body's stop takes it (decision 0006 rule 4).
         if (cap) {
-            run_move_axis_cap_before_start_hook();
+            seams_.move_axis_cap_before_start();
             start_move_axis_cap(axis, *cap);
         }
     }
@@ -1175,9 +1228,11 @@ public:
         std::lock_guard<std::mutex> transition(transition_mutex_);
         std::lock_guard<std::mutex> ilock(initiator_mutex_);
         util::MotionOwner::JogStart jog;  // PulseGuide can run while TheSkyX answers the open-loop start
+        AbortVerifyRequest owed;          // what an earlier stop's check has not verified yet (#3701)
         {
             std::lock_guard<std::mutex> lock(mutex_);
             util::check_move_axis_state(kCommandLimits, stop, GateChecks{*this, "MoveAxis"});
+            owed = abort_verify_owed_.value_or(AbortVerifyRequest{});
             begin_motion_command_locked();
             // #2263: a move claims its own axis, so a FindHome in flight loses it; a stop cancels its own axis. A
             // Park refuses both above, and a slew's Slewing stays the slew's own (slew_claim_) until TheSkyX reports
@@ -1193,13 +1248,26 @@ public:
 
         if (stop) {
             // Stop motion.
-            protocol.stop_open_loop_motion();
+            try {
+                protocol.stop_open_loop_motion();
+            } catch (...) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                restore_motion_after_failed_stop_locked(owed.slew, owed.axes);
+                throw;
+            }
             std::lock_guard<std::mutex> lock(mutex_);
+            owed.axes[axis] = owed.axes[axis] || manual_axis_slewing_[axis];
             end_jog_locked(axis);
+            drop_poll_in_flight_locked();
             // DoCommand(10) stopped both axes, but only this axis's stop is the client's; the cap of the other axis
             // finds its own flag still set and stops (and verifies) as before.
-            move_axis_cap_.cancel(axis);
-            drop_poll_in_flight_locked();
+            // #3701: the reply is not a stopped axis, so the stop check verifies it and only then ends this axis's
+            // cap. During a slew it cannot: the slew moves the mount, and the landing gate sees it at rest.
+            if (!slewing_cached_ && (owed.axes[0] || owed.axes[1])) {
+                owe_stop_check_locked(owed);
+            } else {
+                move_axis_cap_.cancel(axis);
+            }
             return std::nullopt;
         }
 
@@ -1210,12 +1278,23 @@ public:
         // Axis 1 (Secondary/Dec): positive=North(0), negative=South(1)
         int direction;
         if (axis == 0) {
-            direction = rate > 0 ? 2 : 3; // East or West
+            direction = rate > 0 ? 2 : 3;  // East or West
         } else {
-            direction = rate > 0 ? 0 : 1; // North or South
+            direction = rate > 0 ? 0 : 1;  // North or South
         }
 
-        protocol.start_open_loop_motion(direction, speed_index);
+        // A hangup in place of the reply may follow the whole jog script, and a jog has no end of its own: the lost
+        // link owes the stop, which the next connect sends first (#3474, as send_slew() keeps a slew's).
+        const std::uint64_t hangups_before = protocol.hangup_count();
+        try {
+            protocol.start_open_loop_motion(direction, speed_index);
+        } catch (...) {
+            if (protocol.hangup_count() != hangups_before) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                relink_move_stop_.note_link_lost(true);
+            }
+            throw;
+        }
         std::lock_guard<std::mutex> lock(mutex_);
         jog.confirm();
         manual_axis_slewing_[axis] = true;
@@ -1256,10 +1335,11 @@ public:
         }
         // #2410: what was moving, so a stop that fails or is not verified keeps reporting it (fail closed). #2966: a
         // stop check of an earlier AbortSlew still running has not verified its stop, so this call takes it over.
-        const std::optional<AbortVerifyRequest> owed = abort_verify_owed_;
-        const bool slew_was_active = slewing_cached_ || owed.has_value();
-        const bool axes_were_active[2] = {manual_axis_slewing_[0] || (owed && owed->axes[0]),
-                                          manual_axis_slewing_[1] || (owed && owed->axes[1])};
+        AbortVerifyRequest moving = abort_verify_owed_.value_or(AbortVerifyRequest{});
+        moving.relink = false;
+        moving.slew = moving.slew || slewing_cached_;
+        moving.axes[0] = moving.axes[0] || manual_axis_slewing_[0];
+        moving.axes[1] = moving.axes[1] || manual_axis_slewing_[1];
         const uint64_t session = session_;
         begin_motion_command_locked();
         // Cancels a Park poll (it no longer sets parked_ when the mount reports parked, open-astro#2062) and a
@@ -1292,40 +1372,31 @@ public:
         std::exception_ptr error;
         try {
             protocol.abort();
-            if (axes_were_active[0] || axes_were_active[1]) {
+            if (moving.axes[0] || moving.axes[1]) {
                 protocol.stop_open_loop_motion();
             }
         } catch (...) {
             error = std::current_exception();
         }
-        run_stop_sent_hook();
+        seams_.stop_sent();
         if (error) {
             lock.lock();
             // A disconnect or connect since: the state is the new session's (decision 0016 rule 6).
-            if (session == session_ && (slew_was_active || axes_were_active[0] || axes_were_active[1])) {
+            if (session == session_ && moving.any()) {
                 // The mount may still be moving: keep reporting it, and raise the failure from Slewing.
-                restore_motion_after_failed_stop_locked(slew_was_active, axes_were_active);
-                motion_error_ = "AbortSlew failed: " + exception_text(error);
+                restore_motion_after_failed_stop_locked(moving.slew, moving.axes);
+                keep_motion_error_locked("AbortSlew failed: " + exception_text(error));
             } else if (session == session_) {
                 move_axis_cap_.cancel_all();
             }
             std::rethrow_exception(error);
         }
-        if (!slew_was_active) {
-            lock.lock();
-            if (session == session_) {
-                move_axis_cap_.cancel_all();
-            }
-            return;
-        }
         // #2396 AB-4, #2966: a stop that went out is not a stopped mount. The stop check verifies it on its own slot
-        // (run_abort_verify()), started as this call returns.
+        // (run_abort_verify()), started as this call returns, and ends the caps of the jogs it stopped (#3701).
         lock.lock();
-        if (session == session_) {
-            abort_verify_owed_ =
-                AbortVerifyRequest{{axes_were_active[0], axes_were_active[1]}, session, abort_verify_epoch_};
-            abort_verify_pending_ = abort_verify_owed_;
-        }
+        if (session != session_) return;
+        owe_stop_check_locked(moving);
+        if (!moving.any()) move_axis_cap_.cancel_all();
     }
 
     void slew_to_alt_az(double /*altitude*/, double /*azimuth*/) override {
@@ -1359,50 +1430,13 @@ public:
     // is lost.
     bool poll_status_now_for_testing() {
         polled_.poll_now_for_testing();
-        return !polled_.link_lost();
+        return !link_lost();
     }
 
     void probe_before_publish_for_testing(const std::function<void()>& hook) { probe(hook); }
 
-    void set_slew_complete_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> lock(test_hook_mutex_);
-        slew_complete_hook_ = std::move(hook);
-    }
-
-    void set_stop_sent_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> lock(test_hook_mutex_);
-        stop_sent_hook_ = std::move(hook);
-    }
-
-    void set_abort_verify_hook_for_testing(std::function<void(const char*)> hook) {
-        std::lock_guard<std::mutex> lock(test_hook_mutex_);
-        abort_verify_hook_ = std::move(hook);
-    }
-
-    void set_move_axis_cap_before_start_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> lock(test_hook_mutex_);
-        move_axis_cap_before_start_hook_ = std::move(hook);
-    }
-
-    void set_move_axis_cap_spawn_for_testing(const std::function<std::thread(std::function<void()>)>& spawn) {
-        move_axis_cap_.set_spawn_for_testing(spawn);
-    }
-
-    void set_status_poll_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        polled_.set_spawn_for_testing(std::move(spawn));
-    }
-
-    void set_motion_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        motion_op_.set_spawn_for_testing(std::move(spawn));
-    }
-
-    void set_pulse_guide_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        pulse_guide_op_.set_spawn_for_testing(std::move(spawn));
-    }
-
-    void set_slew_stop_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        slew_stop_.set_spawn_for_testing(std::move(spawn));
-    }
+    // The hook and spawn seams, for seams_for_testing().
+    BisqueTelescopeSeams& seams() { return seams_; }
 
     bool slew_hold_active_for_testing() const {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -1414,14 +1448,32 @@ public:
         return slew_hold_.until() == util::HoldWindow::mono::min();
     }
 
-    void set_motion_start_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> lock(test_hook_mutex_);
-        motion_start_hook_ = std::move(hook);
+private:
+    // The motion a kept failure belongs to (#3702). An AbortSlew and a MoveAxis count as Slew: only Slewing raises
+    // them.
+    enum class Motion : std::uint8_t { Slew, Home, Park };
+
+    // What a stop check owns: the session and epoch it was asked in, and what the stop was for, a slew and the jogs
+    // (put back if the stop does not verify). It picks the stop sent again: Abort(), DoCommand(10) or both.
+    struct AbortVerifyRequest {
+        bool slew = false;
+        bool axes[2] = {false, false};
+        uint64_t session = 0;
+        uint64_t epoch = 0;
+        bool relink = false;  // the stop is a reconnect's: Slewing reads true until it is verified (#3348)
+
+        bool any() const { return slew || axes[0] || axes[1]; }
+    };
+
+    // Decision 0009: lost when the poll latched it (a fault past the staleness bound, or the probe's lose_link()), or
+    // at once on positive evidence: the wrapper saw TheSkyX close or reset the connection and released the socket.
+    // Lock-free.
+    bool link_lost() const {
+        return polled_.link_lost() || !BisqueProtocolWrapper::instance().link_alive(wrapper_session_.load());
     }
 
-private:
     void check_connected() const {
-        if (!connected_ || polled_.link_lost()) {
+        if (!connected_ || link_lost()) {
             throw AlpacaException("Not connected to TheSkyX", AlpacaError::NotConnected);
         }
     }
@@ -1597,7 +1649,7 @@ private:
 
     // `start` holds the state the slew replaces; it is taken by value, so the caller owns its cleanup.
     SlewStart arm_slew_locked(SlewStart start) {
-        slew_claim_ = motion_owner_.claim_slew_keep_jogs();
+        slew_claim_ = motion_owner_.claim(util::MotionCommand::Slew);
         start.claim = slew_claim_;
         note_slew_started_locked();
         return start;
@@ -1694,8 +1746,7 @@ private:
     // The sample half of publish_measurement(), callable without mutex_. nullopt: the position read failed.
     std::optional<PolledFrame> measure_frame() const {
         try {
-            const auto previous = polled_.read();
-            return sample_frame(previous ? previous->value : PolledFrame{});
+            return sample_frame(polled_.read().value_or(util::PolledState<PolledFrame>::Reading{}).value);
         } catch (const std::exception&) {
             return std::nullopt;
         }
@@ -1774,11 +1825,14 @@ private:
         try {
             frame = sample_frame(held ? held->value : PolledFrame{});
         } catch (const std::exception&) {
+            fail_probe_if_link_gone();
             if (!seeding_.load()) {
                 throw;
             }
             // The seed publishes a frame with nothing known even when TheSkyX does not answer the position.
         }
+        // The slew-complete read and the optional reads swallow their own failures, so a hangup there returns here.
+        fail_probe_if_link_gone();
         if (before_publish) before_publish();
         const util::MountPosition landing_at{frame.ra_hours, frame.dec_degrees};  // before the frame moves
         std::lock_guard<std::mutex> lock(mutex_);
@@ -1804,6 +1858,21 @@ private:
         return std::nullopt;
     }
 
+    // Decision 0009 rule 2a: the wrapper saw TheSkyX close or reset the connection, in this tick or in an exchange
+    // since the last one, and released the socket. The loss is stamped now (first wins) and latched, so the poll ends
+    // after this tick and its on_lost() runs once; the frame is not published. During the connect's seed it only fails
+    // the probe, so start() fails the Connect rather than publish a frame with nothing known.
+    void fail_probe_if_link_gone() {
+        if (BisqueProtocolWrapper::instance().link_alive(wrapper_session_.load())) {
+            return;
+        }
+        if (!seeding_.load()) {
+            link_lost_at_.note(clock_.now());
+            polled_.lose_link();
+        }
+        throw AlpacaException("TheSkyX link lost during the status poll", AlpacaError::NotConnected);
+    }
+
     // #2410 (#2396 AB-7): an async slew is over only once the landing gate sees the mount still after TheSkyX's
     // slew end. A mount at rest more than kLandingFarMissArcsec from its target did not land: Slewing raises it.
     // Called by the poll under mutex_, with the position sampled after the IsSlewComplete that read true.
@@ -1815,7 +1884,7 @@ private:
         slewing_cached_ = false;
         slew_hold_.clear();  // landed: decision 0022 rule 2
         if (landing == util::Landing::FarMiss) {
-            motion_error_ = far_miss_text("SlewToCoordinatesAsync", at, slew_target_);
+            keep_motion_error_locked(far_miss_text("SlewToCoordinatesAsync", at, slew_target_));
             ALPACA_LOG_WARN("Bisque", motion_error_);
         }
     }
@@ -1828,7 +1897,13 @@ private:
                std::to_string(static_cast<int>(util::kLandingFarMissArcsec)) + " arcsec a landing allows";
     }
 
-    // #2410: a motion the driver had to stop or could not stop raises until the next motion command or a connect.
+    // #2410: a motion the driver had to stop or could not stop raises until the next motion command or a connect:
+    // from Slewing whichever motion it was, from AtPark and AtHome only for `of` a Park or a FindHome (#3702).
+    void keep_motion_error_locked(std::string text, Motion of = Motion::Slew) {
+        motion_error_ = std::move(text);
+        motion_error_of_ = of;
+    }
+
     void check_motion_error_locked() const {
         if (!motion_error_.empty()) {
             throw AlpacaException(motion_error_, AlpacaError::DriverException);
@@ -1993,7 +2068,7 @@ private:
                     check_connected();
                     continue;
                 }
-                run_slew_complete_hook();  // test seam: a retarget lands before the outcome is applied
+                seams_.slew_complete();  // test seam: a retarget lands before the outcome is applied
                 lock.lock();
                 // A failure an AbortSlew stored meanwhile (its stop failed) is checked before "complete": the slew
                 // may have ended short of its target, not on it. Only an AbortSlew or a retarget takes the slew's
@@ -2005,7 +2080,7 @@ private:
                     slewing_cached_ = false;
                     slew_hold_.clear();  // landed: decision 0022 rule 2
                     if (outcome == util::Landing::FarMiss) {
-                        motion_error_ = far_miss_text("SlewToCoordinates", reading->position, target);
+                        keep_motion_error_locked(far_miss_text("SlewToCoordinates", reading->position, target));
                         ALPACA_LOG_WARN("Bisque", motion_error_);
                         drop_poll_in_flight_locked();
                         throw AlpacaException(motion_error_, AlpacaError::DriverException);
@@ -2062,27 +2137,30 @@ private:
         }
     }
 
-    // #2966: an AbortSlew whose stop check has not ended has not verified its stop: the mount may still move. A lost
-    // link and a client disconnect both leave that stop to the next connect (decision 0009). Under mutex_.
+    // #2966: a stop whose check has not ended is not verified: the mount may still move. A lost link and a client
+    // disconnect both leave that stop to the next connect (decision 0009). Under mutex_.
     void note_relink_stop_if_check_owed_locked() {
         if (!abort_verify_owed_) return;
-        relink_abort_.note_link_lost(true);
+        if (abort_verify_owed_->slew) {
+            relink_abort_.note_link_lost(true);
+        }
         if (abort_verify_owed_->axes[0] || abort_verify_owed_->axes[1]) {
             relink_move_stop_.note_link_lost(true);
         }
     }
 
     // Call with `lock` (mutex_) released, right after the handshake: the stop goes out before any other command.
-    // A stop that fails fails the connect, and the record stays for the next one. Returns whether an Abort() went out:
-    // its record stays until the connect completes and hands it to the stop check. IsSlewComplete says nothing about
-    // a MoveAxis, so DoCommand(10) is not verified.
-    bool send_relink_stop_if_pending(std::unique_lock<std::mutex>& lock) {
+    // A stop that fails fails the connect, and the record stays for the next one. Returns what went out, for the stop
+    // check: the records stay until the connect completes and hands it over (#3348, #3701).
+    AbortVerifyRequest send_relink_stop_if_pending(std::unique_lock<std::mutex>& lock) {
         lock.lock();
         const bool abort_pending = relink_abort_.stop_owed();
         const bool move_stop_pending = relink_move_stop_.stop_owed();
         lock.unlock();
-        if (!abort_pending && !move_stop_pending) {
-            return false;
+        const AbortVerifyRequest sent{
+            .slew = abort_pending, .axes = {move_stop_pending, move_stop_pending}, .relink = true};
+        if (!sent.any()) {
+            return sent;
         }
         auto& protocol = BisqueProtocolWrapper::instance();
         try {
@@ -2093,18 +2171,35 @@ private:
                 protocol.stop_open_loop_motion();
             }
         } catch (const std::exception& e) {
-            protocol.disconnect();
+            protocol.disconnect_session(wrapper_session_.load());
             throw AlpacaException(
                 std::string("The mount was moving when the link to TheSkyX was lost, and the stop sent on connect "
                             "failed: ") +
                     e.what(),
                 AlpacaError::DriverException);
         }
-        lock.lock();
-        relink_move_stop_.stop_sent();
-        lock.unlock();
         ALPACA_LOG_INFO("Bisque", "Connect: sent the stop for the motion a lost link left running");
-        return abort_pending;
+        return sent;
+    }
+
+    // #3700: TheSkyX starts a slew, Park or FindHome without ending open-loop motion, so a running MoveAxis is stopped
+    // first. A stop that fails refuses the command, and the jog keeps its flag and its cap. Call with initiator_mutex_
+    // and `lock` (mutex_) held, after the gate; `lock` is released for the exchange.
+    void stop_jogs_before_motion(std::unique_lock<std::mutex>& lock) {
+        if (!manual_axis_slewing_[0] && !manual_axis_slewing_[1]) {
+            return;
+        }
+        const uint64_t session = session_;
+        lock.unlock();
+        BisqueProtocolWrapper::instance().stop_open_loop_motion();
+        lock.lock();
+        if (session != session_) {
+            throw AlpacaException("Not connected to TheSkyX", AlpacaError::NotConnected);
+        }
+        end_jog_locked(0);
+        end_jog_locked(1);
+        move_axis_cap_.cancel_all();
+        check_link_locked();
     }
 
     // Puts back what AbortSlew cleared when its stop failed or was not verified. Under mutex_.
@@ -2115,24 +2210,25 @@ private:
         for (int axis = 0; axis < 2; ++axis) {
             if (axes_active[axis]) {
                 motion_owner_.set_jogging(axis, true);
-                manual_axis_slewing_[axis] = true;  // its cap body still runs: AbortSlew cancels it only once stopped
+                manual_axis_slewing_[axis] = true;  // a cap body still waiting keeps its deadline; none is started here
             }
         }
     }
 
-    // ── The AbortSlew stop check (#2396 AB-4, #2966) ──────────────────────────────────────────────────────────────
-    // AbortSlew's stop is followed on its own slot (abort_verify_) through util::run_verified_stop(). Under mutex_
-    // AbortSlew only notes the request; the check starts with no driver lock held (AbortVerifyStarter, decision 0006
-    // rule 4). The next motion command, a connect or a disconnect ends it.
+    // ── The stop check (#2396 AB-4, #2966, #3701) ────────────────────────────────────────────────────────────────
+    // The stop of AbortSlew, MoveAxis(axis, 0) and a reconnect is followed on its own slot (abort_verify_) through
+    // util::run_verified_stop(). Under mutex_ the command only notes the request; the check starts with no driver lock
+    // held (AbortVerifyStarter, decision 0006 rule 4). The next motion command, a connect or a disconnect ends it.
 
-    // What a stop check owns: the session and epoch it was asked in, and the jogs AbortSlew stopped (put back if the
-    // stop does not verify).
-    struct AbortVerifyRequest {
-        bool axes[2] = {false, false};
-        uint64_t session = 0;
-        uint64_t epoch = 0;
-        bool relink = false;  // the stop is a reconnect's: Slewing reads true until it is verified (#3348)
-    };
+    // Notes the check of a stop that went out, in this session; nothing for a stop of nothing. Under mutex_; the
+    // caller's start_pending_abort_verify() starts it.
+    void owe_stop_check_locked(AbortVerifyRequest request) {
+        if (!request.any()) return;
+        request.session = session_;
+        request.epoch = abort_verify_epoch_;
+        abort_verify_owed_ = request;
+        abort_verify_pending_ = request;
+    }
 
     // Every motion command (and a connect) ends the check of an older stop: the epoch a body owns moves on, so a body
     // started late, or one cancelled while it waited for a lock, owns nothing. cancel() never blocks, so mutex_ may be
@@ -2155,7 +2251,7 @@ private:
             abort_verify_pending_.reset();
         }
         try {
-            run_abort_verify_hook("before_start");
+            seams_.abort_verify("before_start");
             abort_verify_.start([this, request](util::OperationContext& ctx) { run_abort_verify(ctx, request); });
         } catch (const std::exception& ex) {
             fail_abort_verify_start(request, ex.what());
@@ -2170,8 +2266,8 @@ private:
         std::lock_guard<std::mutex> lock(mutex_);
         if (!connected_ || session_ != request.session || abort_verify_epoch_ != request.epoch) return;
         abort_verify_owed_.reset();
-        restore_motion_after_failed_stop_locked(true, request.axes);
-        motion_error_ = "AbortSlew: the stop check did not start, so the stop is not verified: " + what;
+        restore_motion_after_failed_stop_locked(request.slew, request.axes);
+        keep_motion_error_locked("The stop is not verified, the stop check did not start: " + what);
         ALPACA_LOG_ERROR("Bisque", motion_error_);
         drop_poll_in_flight_locked();
     }
@@ -2182,13 +2278,13 @@ private:
         ~AbortVerifyStarter() { driver.start_pending_abort_verify(); }
     };
 
-    // The body of the stop check. AbortSlew's Abort() already went out, so the first send_stop is skipped. Every
+    // The body of the stop check. The command's stop already went out, so the first send_stop is skipped. Every
     // util::kStopVerifyPollInterval it reads IsSlewComplete and the position; the stop is verified when IsSlewComplete
-    // reads true and two position reads util::kStillSampleSpacing apart agree. Abort() goes out again when a round ends
-    // unverified, util::kStopResendRounds stops in all. A verified stop ends the MoveAxis caps of the jogs AbortSlew
-    // stopped; one that never verifies puts back the motion flags AbortSlew cleared (the jogs keep their caps) and
+    // reads true and two position reads util::kStillSampleSpacing apart agree. The stop goes out again when a round
+    // ends unverified, util::kStopResendRounds stops in all. A verified stop ends the MoveAxis caps of the jogs it
+    // stopped; one that never verifies puts back the motion flags the command cleared (a cap still running stays) and
     // Slewing raises util::kStopNotVerifiedText. Each hook takes mutex_ only to check that the body still owns the
-    // stop, and sends nothing once it does not (decision 0006 rule 6); Abort() goes out under initiator_mutex_. A body
+    // stop, and sends nothing once it does not (decision 0006 rule 6); a stop goes out under initiator_mutex_. A body
     // that owns nothing never cancels the slot: cancel() would reach a newer body.
     void run_abort_verify(util::OperationContext& ctx, const AbortVerifyRequest& request) {
         const auto owns_locked = [&] {
@@ -2206,11 +2302,12 @@ private:
             if (std::exchange(first_stop_already_sent, false)) return;
             std::lock_guard<std::mutex> ilock(initiator_mutex_);  // order: initiator_mutex_, the wrapper, mutex_
             if (!owns()) return;
-            ALPACA_LOG_WARN("Bisque", "AbortSlew: TheSkyX still reports motion; sending Abort() again");
-            protocol.abort();
+            ALPACA_LOG_WARN("Bisque", "Stop check: the mount still moves; sending the stop again");
+            if (request.slew) protocol.abort();
+            if (request.axes[0] || request.axes[1]) protocol.stop_open_loop_motion();
         };
         const auto read_status = [&]() -> std::optional<util::MotionStatusReading> {
-            run_abort_verify_hook("read_status");
+            seams_.abort_verify("read_status");
             if (!owns()) return std::nullopt;
             const bool moving = !protocol.is_slew_complete();
             return util::MotionStatusReading{moving, clock_.now()};
@@ -2232,40 +2329,41 @@ private:
         if (!owns_locked()) return;
         abort_verify_owed_.reset();
         if (failure.empty()) {
-            move_axis_cap_.cancel_all();  // the stop verified: the jogs it ended need no cap
+            // The stop verified: the jogs it ended need no cap. An axis whose jog flag is set keeps its own.
+            for (int axis = 0; axis < 2; ++axis) {
+                if (!manual_axis_slewing_[axis]) move_axis_cap_.cancel(axis);
+            }
             return;
         }
-        restore_motion_after_failed_stop_locked(true, request.axes);
-        motion_error_ = failure;
+        restore_motion_after_failed_stop_locked(request.slew, request.axes);
+        keep_motion_error_locked(failure);
         ALPACA_LOG_ERROR("Bisque", motion_error_);
         drop_poll_in_flight_locked();
-    }
-
-    // Test seam (#2966): runs with no driver lock held, in the stop check's start gap ("before_start") and before each
-    // status read of its body ("read_status").
-    void run_abort_verify_hook(const char* where) {
-        std::function<void(const char*)> hook;
-        {
-            std::lock_guard<std::mutex> lock(test_hook_mutex_);
-            hook = abort_verify_hook_;
-        }
-        if (hook) hook(where);
     }
 
     // SlewToRaDec with initiator_mutex_ held and `lock` (mutex_) released. A TheSkyX error reply means the slew did
     // not start and is thrown as it is. No reply, or a send that failed, is not "not slewing": TheSkyX may have
     // taken the command, so the driver stops the mount and the slew fails (#2410).
     // `start` is the arm begin_slew_locked() made: a slew that did not start puts it back (undo_failed_slew_locked()).
+    // A NotConnected is "nothing was sent" only when no hangup came during the call (the link was gone before it): a
+    // hangup during it may follow the whole script, so TheSkyX may be slewing, and the slew keeps Slewing so the next
+    // connect sends the stop (#3474). The count never resets, so the poll's on-lost release cannot hide the hangup.
     void send_slew(std::unique_lock<std::mutex>& lock, const SlewStart& start, double ra, double dec, const char* who) {
+        auto& protocol = BisqueProtocolWrapper::instance();
+        const std::uint64_t hangups_before = protocol.hangup_count();
         try {
-            BisqueProtocolWrapper::instance().slew_to_ra_dec(ra, dec);
+            protocol.slew_to_ra_dec(ra, dec);
         } catch (const AlpacaException& e) {
-            if (is_theskyx_refusal(e) || e.error_code() == AlpacaError::NotConnected) {
+            const bool unsent =
+                e.error_code() == AlpacaError::NotConnected && protocol.hangup_count() == hangups_before;
+            if (is_theskyx_refusal(e) || unsent) {
                 lock.lock();
                 undo_failed_slew_locked(start);  // nothing was sent, or TheSkyX refused it
                 throw;
             }
-            fail_unconfirmed_slew(lock, who, e.what());
+            fail_unconfirmed_slew(
+                lock, who, e.what(),
+                e.error_code() == AlpacaError::NotConnected ? AlpacaError::NotConnected : AlpacaError::DriverException);
         } catch (const std::exception& e) {
             fail_unconfirmed_slew(lock, who, e.what());
         }
@@ -2273,14 +2371,15 @@ private:
 
     // #2699: the slew stop is due at once; it runs on its own slot when the caller's SlewStopStarter ends, and Slewing
     // stays true (from begin_slew_locked(): TheSkyX may be slewing) until it verifies.
-    [[noreturn]] void fail_unconfirmed_slew(std::unique_lock<std::mutex>& lock, const char* who,
-                                            const std::string& why) {
+    // `code`: NotConnected when the hangup ended the exchange (the stop is then the next connect's, decision 0009).
+    [[noreturn]] void fail_unconfirmed_slew(std::unique_lock<std::mutex>& lock, const char* who, const std::string& why,
+                                            int code = AlpacaError::DriverException) {
         lock.lock();
         const std::string unconfirmed = std::string(who) + ": TheSkyX did not confirm the slew (" + why + ")";
         arm_slew_stop_locked(std::chrono::nanoseconds::zero(), unconfirmed);
         ALPACA_LOG_WARN("Bisque", unconfirmed + "; the driver stops the mount");
         drop_poll_in_flight_locked();
-        throw AlpacaException(unconfirmed, AlpacaError::DriverException);
+        throw AlpacaException(unconfirmed, code);
     }
 
     // The synchronous wait's 120 s deadline. Called with `lock` (mutex_) held; arms the slew stop due at once (it runs
@@ -2301,9 +2400,9 @@ private:
     // #2410: a stop that failed after a slew deadline, an unconfirmed slew, a Park timeout or a FindHome timeout is
     // sent again kFailedStopRetry later: the status poll starts the slew stop again then (start_armed_slew_stop()). The
     // mount may be moving, so Slewing keeps reporting it. Under mutex_.
-    void retry_failed_slew_stop_locked(const std::string& reason) {
+    void retry_failed_slew_stop_locked(const std::string& reason, Motion of) {
         slewing_cached_ = true;
-        arm_slew_stop_locked(kFailedStopRetry, reason);
+        arm_slew_stop_locked(kFailedStopRetry, reason, of);
     }
 
     // ── The slew stop (#2410, #2699) ──────────────────────────────────────────────────────────────────────────────
@@ -2314,17 +2413,18 @@ private:
     // released (SlewStopStarter, decision 0006 rule 4). The body runs util::enforce_motion_deadline()
     // (stop_at_deadline()); a newer arm or a landing leaves it nothing to stop, and a disconnect joins it.
 
-    // Arms the slew stop: due `after` from now, `reason` kept for Slewing. Under mutex_.
-    void arm_slew_stop_locked(std::chrono::nanoseconds after, std::string reason) {
+    // Arms the slew stop: due `after` from now, `reason` kept for Slewing, `of` the motion it stops. Under mutex_.
+    void arm_slew_stop_locked(std::chrono::nanoseconds after, std::string reason, Motion of = Motion::Slew) {
         slew_stop_window_.arm(clock_.now(), after);
         slew_stop_reason_ = std::move(reason);
+        slew_stop_of_ = of;
         slew_stop_started_ = false;
     }
 
     // True while the slew stop of `window` still owns the slew: Slewing set, the window not re-armed, the link up and
     // the body not cancelled or superseded. Under mutex_.
     bool slew_stop_owns_locked(const util::HoldWindow& window, const util::OperationContext& ctx) const {
-        return slewing_cached_ && !polled_.link_lost() && slew_stop_window_.until() == window.until() &&
+        return slewing_cached_ && !link_lost() && slew_stop_window_.until() == window.until() &&
                ctx.stop_reason() == util::StopReason::None;
     }
 
@@ -2333,30 +2433,33 @@ private:
     void start_armed_slew_stop() noexcept {
         util::HoldWindow window;
         std::string reason;
+        Motion of = Motion::Slew;
         uint64_t session = 0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (slew_stop_started_ || !connected_ || polled_.link_lost() || !slewing_cached_ ||
+            if (slew_stop_started_ || !connected_ || link_lost() || !slewing_cached_ ||
                 slew_stop_window_.until() == util::HoldWindow::mono::min() || slew_stop_window_.active(clock_.now())) {
                 return;
             }
             slew_stop_started_ = true;
             window = slew_stop_window_;
             reason = slew_stop_reason_;
+            of = slew_stop_of_;
             session = session_;
         }
         try {
             // A disconnect can land between the read above and start(), after its cancel_all_and_join(): the body
             // refuses a session other than the one that armed it (run_slew_stop()), and the next join reaps it.
-            slew_stop_.start([this, window, reason, session](util::OperationContext& ctx) {
-                run_slew_stop(ctx, window, reason, session);
+            slew_stop_.start([this, window, reason, of, session](util::OperationContext& ctx) {
+                run_slew_stop(ctx, window, reason, of, session);
             });
         } catch (const std::exception& e) {
-            fail_slew_stop_start(window, session, e.what());
+            fail_slew_stop_start(window, of, session, e.what());
         }
     }
 
-    void fail_slew_stop_start(const util::HoldWindow& window, uint64_t session, const std::string& what) noexcept {
+    void fail_slew_stop_start(const util::HoldWindow& window, Motion of, uint64_t session,
+                              const std::string& what) noexcept {
         const auto owns_locked = [&] {
             return connected_ && session == session_ && slewing_cached_ && slew_stop_window_.until() == window.until();
         };
@@ -2373,8 +2476,9 @@ private:
         }
         std::lock_guard<std::mutex> lock(mutex_);
         if (!owns_locked()) return;
-        motion_error_ = "The slew stop could not start (" + what + "), so the driver sent Abort() once" +
-                        (stop_error.empty() ? "" : ", which failed: " + stop_error);
+        keep_motion_error_locked("The slew stop could not start (" + what + "), so the driver sent Abort() once" +
+                                     (stop_error.empty() ? "" : ", which failed: " + stop_error),
+                                 of);
         ALPACA_LOG_ERROR("Bisque", motion_error_);
         drop_poll_in_flight_locked();
     }
@@ -2389,14 +2493,14 @@ private:
     // body still owns the slew (stop_at_deadline()). A slew still running at its deadline logs at INFO (decision 0007
     // rule 9, as the poll's bound did).
     void run_slew_stop(util::OperationContext& ctx, const util::HoldWindow& window, const std::string& reason,
-                       uint64_t session) {
+                       Motion of, uint64_t session) {
         const auto owns_locked = [&] { return slew_stop_owns_locked(window, ctx); };
         {
             std::lock_guard<std::mutex> lock(mutex_);
             // Landed, aborted, re-armed, the link lost, or a disconnect since the arm (start_armed_slew_stop()).
             if (!connected_ || session != session_ || !owns_locked()) return;
         }
-        stop_at_deadline(ctx, owns_locked, reason, [this] { slewing_cached_ = false; }, window, true);
+        stop_at_deadline(ctx, of, owns_locked, reason, [this] { slewing_cached_ = false; }, window, true);
     }
 
     // A FindHome body runs and still owns its claim. A claim or stop that retired the home (a MoveAxis stop or a
@@ -2415,19 +2519,10 @@ private:
         if (motion_owner_.stop_reason(claim) == util::StopReason::None) parking_ = false;
     }
 
-    void run_motion_start_hook() {
-        std::function<void()> hook;
-        {
-            std::lock_guard<std::mutex> lock(test_hook_mutex_);
-            hook = motion_start_hook_;
-        }
-        if (hook) hook();
-    }
-
     // Starts a Park or FindHome body on motion_op_. Call without mutex_ held (AsyncOperation rule 10). A refused start
     // runs `undo` under mutex_ and rethrows, so the command's flag does not stay set with no body to clear it.
     void start_motion_body(std::function<void(util::OperationContext&)> body, const std::function<void()>& undo) {
-        run_motion_start_hook();
+        seams_.motion_start();
         try {
             motion_op_.start(std::move(body));
         } catch (...) {
@@ -2500,7 +2595,7 @@ private:
             std::lock_guard<std::mutex> lock(mutex_);
             if (!owns()) return;
             homing_ = false;
-            motion_error_ = error;
+            keep_motion_error_locked(error, Motion::Home);
             ALPACA_LOG_WARN("Bisque", motion_error_);
         };
         auto& protocol = BisqueProtocolWrapper::instance();
@@ -2523,7 +2618,7 @@ private:
                     if (!owns()) return;
                 }
                 if (clock_.now() - start >= util::kMaxHomeSearchDuration) {  // #2823: the shared home-search bound
-                    stop_at_deadline(ctx, owns,
+                    stop_at_deadline(ctx, Motion::Home, owns,
                                      "FindHome timed out after " +
                                          std::to_string(util::kMaxHomeSearchDuration.count()) + " seconds" +
                                          (last_error.empty() ? "" : "; last IsSlewComplete error: " + last_error),
@@ -2565,7 +2660,7 @@ private:
                              const std::string& last_error) {
         const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(util::park_time_budget()).count();
         stop_at_deadline(
-            ctx, [&] { return parking_ && motion_owner_.stop_reason(claim) == util::StopReason::None; },
+            ctx, Motion::Park, [&] { return parking_ && motion_owner_.stop_reason(claim) == util::StopReason::None; },
             "Park timed out after " + std::to_string(seconds) + " seconds" +
                 (last_error.empty() ? "" : "; last IsParked error: " + last_error),
             [] {});
@@ -2576,9 +2671,9 @@ private:
     // has checked its own deadline, and an unarmed window reads as passed), then `timed_out` is kept for Slewing. A
     // stop that does not verify keeps Slewing true and is armed again kFailedStopRetry later
     // (retry_failed_slew_stop_locked()), which the status poll then starts. `owns_locked` (under mutex_) says the body
-    // still owns the motion; `end_locked` clears its flag, under mutex_, once the outcome is kept. `info_on_success`: a
-    // stop a client caused logs at INFO (decision 0007 rule 9). Call with no driver lock held.
-    void stop_at_deadline(util::OperationContext& ctx, const std::function<bool()>& owns_locked,
+    // still owns the motion `of`; `end_locked` clears its flag, under mutex_, once the outcome is kept.
+    // `info_on_success`: a stop a client caused logs at INFO (decision 0007 rule 9). Call with no driver lock held.
+    void stop_at_deadline(util::OperationContext& ctx, Motion of, const std::function<bool()>& owns_locked,
                           const std::string& timed_out, const std::function<void()>& end_locked,
                           util::HoldWindow deadline = {}, bool info_on_success = false) {
         uint64_t session = 0;
@@ -2613,13 +2708,13 @@ private:
         } catch (const AlpacaException& e) {
             if (e.what() != timed_out) stop_failure = e.what();  // the expired text is the verified stop
         }
-        run_stop_sent_hook();  // test seam: a disconnect and reconnect land during the stop
+        seams_.stop_sent();  // test seam: a disconnect and reconnect land during the stop
         std::lock_guard<std::mutex> lock(mutex_);
         if (!owns()) return;
         end_locked();
         drop_poll_in_flight_locked();
         if (stop_failure.empty()) {
-            motion_error_ = timed_out + "; the driver stopped the mount";
+            keep_motion_error_locked(timed_out + "; the driver stopped the mount", of);
             if (info_on_success) {
                 ALPACA_LOG_INFO("Bisque", motion_error_);
             } else {
@@ -2627,9 +2722,9 @@ private:
             }
             return;
         }
-        motion_error_ = timed_out + ", and stopping it failed: " + stop_failure;
+        keep_motion_error_locked(timed_out + ", and stopping it failed: " + stop_failure, of);
         ALPACA_LOG_ERROR("Bisque", motion_error_);
-        retry_failed_slew_stop_locked(timed_out);
+        retry_failed_slew_stop_locked(timed_out, of);
     }
 
     // ── The MoveAxis cap (#2410, #2651, #3304) ───────────────────────────────────────────────────────────────────
@@ -2709,10 +2804,10 @@ private:
                                     const util::OperationContext& ctx, util::MoveAxisCap::Outcome outcome,
                                     const std::string& text) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (polled_.link_lost() || !move_axis_cap_owns_locked(axis, ctx)) {
+        if (link_lost() || !move_axis_cap_owns_locked(axis, ctx)) {
             return;  // a newer command, a stop, AbortSlew or a disconnect owns the axis
         }
-        motion_error_ = text;
+        keep_motion_error_locked(text);
         drop_poll_in_flight_locked();
         if (outcome == util::MoveAxisCap::Outcome::StopFailed) {
             ALPACA_LOG_WARN("Bisque", motion_error_);
@@ -2731,40 +2826,6 @@ private:
             move_axis_cap_.cancel(other);
         }
         ALPACA_LOG_INFO("Bisque", motion_error_);
-    }
-
-    void run_slew_complete_hook() {
-        std::function<void()> hook;
-        {
-            std::lock_guard<std::mutex> lock(test_hook_mutex_);
-            hook = slew_complete_hook_;
-        }
-        if (hook) {
-            hook();
-        }
-    }
-
-    // Test seam: runs in move_axis()'s unlocked gap, before the cap starts.
-    void run_move_axis_cap_before_start_hook() {
-        std::function<void()> hook;
-        {
-            std::lock_guard<std::mutex> lock(test_hook_mutex_);
-            hook = move_axis_cap_before_start_hook_;
-        }
-        if (hook) {
-            hook();
-        }
-    }
-
-    void run_stop_sent_hook() {
-        std::function<void()> hook;
-        {
-            std::lock_guard<std::mutex> lock(test_hook_mutex_);
-            hook = stop_sent_hook_;
-        }
-        if (hook) {
-            hook();
-        }
     }
 
     util::TaskClock& clock_;
@@ -2802,14 +2863,13 @@ private:
     int slew_poll_error_code_ = AlpacaError::DriverException;
     std::atomic<int> slew_waiters_{0};  // SlewToCoordinates waits polling by themselves; atomic: a wait that throws
                                         // leaves its guard without mutex_
+    // The wrapper session this driver's last connect opened: its verdicts and releases name it, so another Bisque
+    // device's session is never read as this one's or released by it (#3474).
+    std::atomic<std::uint64_t> wrapper_session_{0};
     std::atomic<bool> seeding_{false};  // the connect's first probe: it publishes a frame even when TheSkyX is silent
-    std::mutex test_hook_mutex_;                // leaf; never held while the hook runs
-    std::function<void()> slew_complete_hook_;  // guarded by test_hook_mutex_
-    std::function<void()> stop_sent_hook_;      // guarded by test_hook_mutex_
-    std::function<void()> move_axis_cap_before_start_hook_;  // guarded by test_hook_mutex_
-    std::function<void()> motion_start_hook_;                // guarded by test_hook_mutex_
-    // #2966: guarded by test_hook_mutex_.
-    std::function<void(const char*)> abort_verify_hook_;
+    // Test seams, bound in the constructor; empty in production. Declared before the slots it binds, whose bodies the
+    // destructor joins before any member dies.
+    BisqueTelescopeSeams seams_;
 
     double site_latitude_ = 0.0;
     double site_longitude_ = 0.0;
@@ -2821,7 +2881,7 @@ private:
     // disconnect cancel both, MoveAxis(axis, 0) its own. A Park or FindHome that is no longer None is retired: it
     // writes neither parked_, parking_ nor at_home_ (open-astro#2062). The driver never asks slew_running() and never
     // calls finished(): TheSkyX runs the slews, parks and homes, and the PulseGuide refusal reads slewing_cached_,
-    // homing_ and the owner's jog state (#2503). A slew, park or home leaves open-loop motion under its cap.
+    // homing_ and the owner's jog state (#2503). A slew, park or home stops open-loop motion first (#3700).
     // Pulses are not claimed: one DirectGuide holds the socket and nothing can end it early.
     util::MotionOwner motion_owner_;
     bool parking_ = false;     // under mutex_; a Park is sent and its IsParked poll runs; refuses slews like parked_
@@ -2840,6 +2900,7 @@ private:
     // (keep_move_axis_cap_outcome()), the failure Slewing raises until the next motion command or a connect, and the
     // stop a lost link leaves for the next connect. The relink records survive a disconnect and a connect that fails.
     std::string motion_error_;
+    Motion motion_error_of_ = Motion::Slew;  // what failed (#3702): set with the text, meaningless without one
     // #2699, under mutex_: the slew stop's window and whether its body has started for this arm
     // (arm_slew_stop_locked()).
     util::HoldWindow slew_stop_window_;
@@ -2848,6 +2909,7 @@ private:
     // and the async slew's landing gate, armed by each slew start and fed after IsSlewComplete reads true.
     util::MountPosition slew_target_{0.0, 0.0};
     std::string slew_stop_reason_;
+    Motion slew_stop_of_ = Motion::Slew;  // the motion that stop is for: a Park's or FindHome's retry runs here too
     util::LandingGate landing_{{0.0, 0.0}, util::MotionTime{}};
     // #2719, under mutex_: where and when the slew in flight started (the served position; nullopt when unknown).
     std::optional<util::MountPosition> slew_start_;
@@ -2907,7 +2969,7 @@ private:
         [this] { return probe(); },
         [this] {
             link_lost_at_.note(clock_.now());  // once per loss, on the task clock (decision 0009 rule 3)
-            BisqueProtocolWrapper::instance().disconnect();
+            BisqueProtocolWrapper::instance().disconnect_session(wrapper_session_.load());
         }};
 };
 
@@ -2922,6 +2984,10 @@ std::unique_ptr<TelescopeDriver> create_bisque_telescope_with_site(
     std::optional<double> site_longitude_deg, std::optional<double> site_elevation_m, util::TaskClock& clock) {
     return std::make_unique<BisqueTelescopeDriver>(device_number, connection_info, site_latitude_deg,
                                                    site_longitude_deg, site_elevation_m, clock);
+}
+
+BisqueTelescopeSeams& seams_for_testing(TelescopeDriver& driver) {
+    return dynamic_cast<BisqueTelescopeDriver&>(driver).seams();
 }
 
 void set_status_poll_paused_for_testing(TelescopeDriver& driver, bool paused) {
@@ -2939,65 +3005,8 @@ void probe_before_publish_for_testing(TelescopeDriver& driver, const std::functi
     dynamic_cast<BisqueTelescopeDriver&>(driver).probe_before_publish_for_testing(hook);
 }
 
-void set_slew_complete_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver)) {
-        bisque->set_slew_complete_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_stop_sent_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver)) {
-        bisque->set_stop_sent_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
-                                         std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver)) {
-        bisque->set_move_axis_cap_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_status_poll_spawn_for_testing(TelescopeDriver& driver,
-                                       std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver)) {
-        bisque->set_status_poll_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_motion_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver)) {
-        bisque->set_motion_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_pulse_guide_spawn_for_testing(TelescopeDriver& driver,
-                                       std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver)) {
-        bisque->set_pulse_guide_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_slew_stop_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver)) {
-        bisque->set_slew_stop_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_abort_verify_hook_for_testing(TelescopeDriver& driver, std::function<void(const char*)> hook) {
-    if (auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver)) {
-        bisque->set_abort_verify_hook_for_testing(std::move(hook));
-    }
-}
-
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(TelescopeDriver& driver) {
     return dynamic_cast<BisqueTelescopeDriver&>(driver).consume_link_lost_at_for_testing();
-}
-
-void set_move_axis_cap_before_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver)) {
-        bisque->set_move_axis_cap_before_start_hook_for_testing(std::move(hook));
-    }
 }
 
 bool slew_hold_active_for_testing(TelescopeDriver& driver) {
@@ -3008,12 +3017,6 @@ bool slew_hold_active_for_testing(TelescopeDriver& driver) {
 bool slew_hold_cleared_for_testing(TelescopeDriver& driver) {
     auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver);
     return bisque != nullptr && bisque->slew_hold_cleared_for_testing();
-}
-
-void set_motion_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver)) {
-        bisque->set_motion_start_hook_for_testing(std::move(hook));
-    }
 }
 
 } // namespace alpacacore::vendor::bisque

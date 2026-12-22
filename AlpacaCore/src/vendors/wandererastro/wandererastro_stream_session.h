@@ -21,6 +21,7 @@
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 
 #include <atomic>
 #include <chrono>
@@ -30,6 +31,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 
 namespace alpacacore::vendor::wandererastro::detail {
 
@@ -41,7 +43,8 @@ struct StreamDevice {
     std::string unit;        // "cover": "Connect again once the cover is back"
     std::string fault_note;  // after "cached status is invalid" in the fault log line, e.g. " and reads will fail"
     std::string serial_owner;
-    char terminator = '\n';  // ends every command
+    std::string model_prefix;  // starts this device's own model token; another product's names a stale port
+    char terminator = '\n';    // ends every command
     /// State lock: publish what the connect's feed parsed; true when a frame (or a field of one) landed.
     std::function<bool()> land;
     /// State lock: drop the cached status, the firmware date and any per-session state.
@@ -51,6 +54,36 @@ struct StreamDevice {
     /// State lock: how much silence latches the fault.
     std::function<std::chrono::milliseconds()> silence_limit;
 };
+
+/// How old a scan's frame may be, when it lands, and still seed a Connect: the box probe's window (one 3.23 s
+/// WandererBox frame period plus margin), so a seed is about as old as the cache the reader keeps between two box
+/// frames. An older frame (a scan that waited for a slower probe of another port, or an open that waited behind another
+/// scan's probe of the port) is dropped and the Connect waits for a frame of its own.
+inline constexpr std::chrono::milliseconds kScanFrameMaxAge{3500};
+
+/// True when a scan frame read at @p read_at may seed a Connect (kScanFrameMaxAge). Read only with a frame in hand:
+/// the connect wait stays on steady_clock, and a caller with no frame must not consume a clock sample.
+inline bool scan_frame_is_fresh(std::chrono::steady_clock::time_point read_at) {
+    return std::chrono::steady_clock::now() - read_at <= kScanFrameMaxAge;
+}
+
+/// The handshake seed of a wrapper whose connect config carries the auto-detect scan's frame: stages @p frame in
+/// @p pending (the wrapper's parser slot; the handshake's thread is the reading thread until publish()) when it is
+/// still fresh as it lands, after the port open, which can wait behind another scan's probe. None without a frame.
+template <class Frame>
+std::function<bool()> scan_seed(const std::optional<Frame>& frame, std::chrono::steady_clock::time_point read_at,
+                                Frame& pending) {
+    if (!frame.has_value()) {
+        return {};
+    }
+    return [&pending, staged = *frame, read_at] {
+        if (!scan_frame_is_fresh(read_at)) {
+            return false;
+        }
+        pending = staged;
+        return true;
+    };
+}
 
 class StreamSession {
 public:
@@ -67,10 +100,17 @@ public:
     /// with no lock held and returns true when it has something to land; it is the connection's parser, used by the
     /// reader too, so a partial frame carries over. Anything but Ready clears the cache, closes the port and keeps no
     /// loss reason: a session that never started is not lost (decision 0009 rule 4). Throws InvalidOperation while
-    /// connected and NotConnected when the port does not open.
+    /// connected, NotConnected when the port does not open, and util::StaleEndpoint when the port streams the
+    /// complete model token of another WandererAstro product (issue #3605).
+    /// @p seed (state lock), when set, stages the frame an auto-detect scan read on this port moments ago, as @p feed
+    /// would, and returns true when it staged one (false for a frame that aged out); the session lands it once the port
+    /// is open and the cache cleared, and returns Ready without a read when @p ready then holds. A device that streams
+    /// every few seconds is otherwise waited on twice, once by the scan and again here (the WandererBox: a frame
+    /// every 3.2 s).
     Handshake handshake(const std::string& port, int timeout_ms, std::function<bool(char)> feed,
-                        const std::function<bool()>& ready);
-    /// After Ready: publishes the session and starts the reader.
+                        const std::function<bool()>& ready, const std::function<bool()>& seed = {});
+    /// After Ready: publishes the session and starts the reader. A thread the system refuses undoes the handshake and
+    /// throws DriverException.
     void publish();
     /// Stops the reader, clears the cache and the loss reason, and closes the port. Also undoes a Ready handshake
     /// the wrapper refuses.
@@ -90,6 +130,8 @@ public:
     void set_byte_hook(std::function<void(char)> hook) { byte_hook_ = std::move(hook); }
     /// Test seam: runs on the reader with each byte the feed reports, before it lands, no lock held.
     void set_frame_hook(std::function<void()> hook) { frame_hook_ = std::move(hook); }
+    /// Test seam: the thread the reader runs on. Set it before publish().
+    void set_reader_spawn(util::TestSpawn::Spawn spawn) { reader_spawn_ = std::move(spawn); }
 
 private:
     struct Pass {
@@ -98,6 +140,7 @@ private:
     };
 
     Pass read_pass(bool on_reader, int window_ms);
+    void note_product(char ch);
     std::optional<std::string> check_link_silence(int fd);
     void reader_loop();
     void end_link_from_reader(const std::string& reason);
@@ -120,9 +163,14 @@ private:
     std::atomic<bool> link_lost_{false};
     util::LinkLostStamp link_lost_at_;  // decision 0009 rule 3; consumed by the next handshake()
 
+    // The handshake's thread only: the token being read, and the model token of another product once one is complete.
+    std::string product_token_;
+    std::string other_product_;
+
     std::function<bool(char)> feed_;  // the connection's parser: the handshake's thread, then the reader's
     std::atomic<bool> running_{false};
     std::thread reader_thread_;
+    util::TestSpawn::Spawn reader_spawn_ = [](std::function<void()> body) { return std::thread(std::move(body)); };
     std::function<void(char)> byte_hook_;
     std::function<void()> frame_hook_;
 };

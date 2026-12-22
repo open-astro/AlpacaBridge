@@ -26,6 +26,10 @@
 #include <alpacacore/vendor/remotealpaca/self_loop.h>
 #include <alpacacore/version.h>
 
+#ifdef ALPACACORE_ENABLE_GEMINI
+#include <alpacacore/vendor/gemini/gemini_focuser_driver.h>
+#endif
+
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -33,6 +37,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <typeinfo>
 #include <variant>
 #include <vector>
 
@@ -342,14 +347,14 @@ TEST_CASE("Remote Alpaca Focuser Driver - a Halt sent during a move reaches the 
     rig.connect();
     alpacacore::test::Latch move_body;
     std::atomic<bool> held{false};  // only the first body (the Move's) holds
-    remote::set_command_hook_for_testing(*rig.driver, [&] {
+    remote::seams_for_testing(*rig.driver).command.set([&] {
         if (!held.exchange(true)) move_body.block();
     });
     std::thread mover([&] { rig.driver->move(30000); });
     CHECK(move_body.wait_entered());  // CHECK, not REQUIRE: the threads are joined below either way
     // The Halt's caller finds the Move's command running and waits for it: the hook marks the moment.
     alpacacore::test::Latch halt_waits;
-    remote::set_command_waiting_hook_for_testing(*rig.driver, [&] { halt_waits.block(); });
+    remote::seams_for_testing(*rig.driver).command_waiting.set([&] { halt_waits.block(); });
     std::thread halter([&] { rig.driver->halt(); });
     CHECK(halt_waits.wait_entered());
     CHECK(rig.upstream.calls("halt") == 0);
@@ -680,10 +685,10 @@ HaltRaceOutcome write_during_a_connect() {
     });
     rig.connect();
     auto& f = *rig.driver;
-    remote::set_command_hook_for_testing(f, [&] {
+    remote::seams_for_testing(f).command.set([&] {
         if (!a_held.exchange(true)) first_held.block();
     });
-    remote::set_command_waiting_hook_for_testing(f, [&] { waiting.block(); });
+    remote::seams_for_testing(f).command_waiting.set([&] { waiting.block(); });
     std::thread a([&] { f.move(50); });  // holds the command order
     REQUIRE(first_held.wait_entered());
     std::thread b([&] {
@@ -741,3 +746,11 @@ TEST_CASE("Remote Alpaca Focuser Driver - a loss a getter latched is stamped whe
     const auto lost_at = rig.clock.now();
     CHECK(remote::consume_link_lost_at_for_testing(*rig.driver) == lost_at);
 }
+
+#ifdef ALPACACORE_ENABLE_GEMINI
+TEST_CASE("Remote Alpaca Focuser Driver - the test seams refuse another vendor's driver",
+          "[remotealpaca][focuser][unit][test-seams]") {
+    auto other = alpacacore::vendor::gemini::create_gemini_focuser(0, "/dev/null");
+    CHECK_THROWS_AS(alpacacore::vendor::remotealpaca::seams_for_testing(*other), std::bad_cast);
+}
+#endif

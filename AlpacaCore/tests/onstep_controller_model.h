@@ -273,7 +273,9 @@ struct OnStepXController {
         if (c.rfind(":GG", 0) == 0) return "+00:00#";
         if (c.rfind(":Gt", 0) == 0) return "+40*30#";
         if (c.rfind(":Gg", 0) == 0) return "+074*00#";
-        if (c.rfind(":Q", 0) == 0 || c.rfind(":M", 0) == 0 || c.rfind(":R", 0) == 0 || c.rfind(":T", 0) == 0) {
+        if (c == ":Te#") return "1";  // numeric, unlike the rate commands (Mount.command.cpp:436 and :455, af1d26bf)
+        if (c.rfind(":Q", 0) == 0 || c.rfind(":M", 0) == 0 || c.rfind(":R", 0) == 0 || c.rfind(":T", 0) == 0 ||
+            c == ":hC#") {
             return "";
         }
         if (c.rfind(":S", 0) == 0 || c.rfind(":h", 0) == 0) return "1";

@@ -165,20 +165,23 @@ TEST_CASE("QHY Q-Focuser auto-detect scan - probes GD32 ports by by-id name and 
     std::atomic<int> probed_ports{0};
     std::atomic<bool> wrong_tag{false};
     std::atomic<int> found{0};
-    alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Info,
-                                      [&](auto, std::string_view tag, std::string_view message) {
-                                          if (message.starts_with("Found ")) {
-                                              if (tag != "QHY") wrong_tag = true;
-                                              ++found;
-                                          }
-                                          if (message.starts_with("Probing ") && message.ends_with(" for Q-Focuser..."))
-                                              ++probed_ports;
-                                      });
+    std::atomic<int> described{0};
+    alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Debug, [&](auto, std::string_view tag,
+                                                                                std::string_view message) {
+        if (message.find("(firmware 20231207, board 208)") != std::string_view::npos && message.starts_with("Found ")) {
+            ++described;
+        } else if (message.starts_with("Found ")) {
+            if (tag != "QHY") wrong_tag = true;
+            ++found;
+        }
+        if (message.starts_with("Probing ") && message.ends_with(" for Q-Focuser...")) ++probed_ports;
+    });
     const auto ports = alpacacore::vendor::qhy::enumerate_qfocuser_ports(tree.roots());
 
     REQUIRE(ports.size() == 3);
     CHECK_FALSE(wrong_tag.load());
     CHECK(found.load() == 3);
+    CHECK(described.load() == 3);
     CHECK(ports[0].port_path == canonical(by_id_focuser.slave_path()));
     CHECK(ports[0].device_id == kGd32ById);
     CHECK(ports[0].info.firmware == 20231207);

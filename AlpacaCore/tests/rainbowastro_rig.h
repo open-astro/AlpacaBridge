@@ -183,21 +183,17 @@ struct Rig {
     // One status poll tick as tick number `tick` (5: :CY#, :Ct?#, :GH#; 10: also :GY#, :CP#, :Cv#, :CT#).
     void poll(int tick) { REQUIRE(rainbow::poll_status_tick_for_testing(*driver, tick)); }
 
-    // Steps the clock by `step` (the motion body polls every 250 ms, the status poll every 1 s) until `done` holds.
-    // Before each step it waits (real time, bounded) for a thread to park on the clock: on a paused rig a body just
-    // started is the only waiter, and stepping before it parks would run the task clock ahead on its own, under
-    // load past util::kLinkStalenessBound, so a getter would read the never-refreshed frame as a lost link.
-    // A running slot body must be parked too (SlotThreads): with the status poll running, one waiter is the poll
-    // alone.
+    // The shared step_until() (driver_rig.h) by `step` (the motion body polls every 250 ms, the status poll every 1 s).
+    // A running slot body must be parked before each step too (SlotThreads): with the status poll running, the clock
+    // can be quiet while a body just started has not reached it, and stepping then would run the task clock past
+    // util::kLinkStalenessBound, so a getter would read the never-refreshed frame as a lost link.
     bool step_until(const std::function<bool()>& done, std::chrono::milliseconds step = 100ms) {
-        const auto deadline = std::chrono::steady_clock::now() + 30s;
-        while (!done() && std::chrono::steady_clock::now() < deadline) {
-            (void)clock.wait_for_waiters(1, 200ms);
-            slots.wait_parked(clock);
-            clock.advance(step);
-            (void)clock.wait_for_woken_settled(100ms);
-        }
-        return done();
+        return alpacacore::test::step_until(
+            clock, done,
+            {.step = step, .limit = 30min, .rendezvous = 5s, .advance = [this](std::chrono::nanoseconds by) {
+                 slots.wait_parked(clock);
+                 clock.advance(by);
+             }});
     }
 
     // alpacacore::test::call_stepping() that also waits for a running slot body to park before each step: a synchronous

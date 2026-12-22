@@ -26,6 +26,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -62,14 +63,16 @@ std::string normalize_property_name(std::string name) {
 // The sensor names IObservingConditions defines, normalized. A name outside this set is InvalidValue; one inside it
 // that OpenWeather does not serve is NotImplemented.
 bool is_ascom_sensor_name(const std::string& normalized) {
-    static const std::unordered_set<std::string> kSensorNames = {
+    static constexpr std::array<std::string_view, 13> kSensorNames = {
         "cloudcover",     "dewpoint", "humidity",    "pressure",      "rainrate", "skybrightness", "skyquality",
         "skytemperature", "starfwhm", "temperature", "winddirection", "windgust", "windspeed"};
-    return kSensorNames.count(normalized) != 0;
+    return std::find(kSensorNames.begin(), kSensorNames.end(), normalized) != kSensorNames.end();
 }
 
 // The body of the first object value of "key" (between its braces). The first occurrence of a key need not hold an
 // object: "weather":[{"main":"Clouds"}] comes before "main":{...}, so a key whose value is not an object is skipped.
+// A brace inside a string does not count (#3483, the WeeWX parser's sibling), and a string that never closes is a
+// cut-off reply.
 std::optional<std::string_view> object_block(std::string_view payload, std::string_view key) {
     const std::string target = "\"" + std::string(key) + "\"";
     for (auto key_pos = payload.find(target); key_pos != std::string_view::npos;
@@ -82,8 +85,17 @@ std::optional<std::string_view> object_block(std::string_view payload, std::stri
             continue;
         }
         int depth = 0;
+        bool in_string = false;
         for (auto j = i; j < payload.size(); ++j) {
-            if (payload[j] == '{') {
+            if (in_string) {
+                if (payload[j] == '\\') {
+                    ++j;  // the escaped character
+                } else if (payload[j] == '"') {
+                    in_string = false;
+                }
+            } else if (payload[j] == '"') {
+                in_string = true;
+            } else if (payload[j] == '{') {
                 ++depth;
             } else if (payload[j] == '}' && --depth == 0) {
                 return payload.substr(i + 1, j - i - 1);
@@ -111,6 +123,17 @@ double number_field(std::string_view block, std::string_view key) {
     return end == rest.c_str() ? kNaN : value;
 }
 
+// The rate in mm/h of the precipitation block "key" (rain or snow): its 1h member, else the mean rate of its 3h total.
+// OpenWeather leaves the block out while there is none, so no block is 0; a block with no number in it is NaN.
+double precipitation_rate(std::string_view payload, std::string_view key) {
+    const auto block = object_block(payload, key);
+    if (!block) {
+        return 0.0;
+    }
+    const double one_hour = number_field(*block, "1h");
+    return std::isfinite(one_hour) ? one_hour : number_field(*block, "3h") / 3.0;
+}
+
 struct Sensor {
     const char* key;  // normalized ASCOM name
     double OpenWeatherCurrentValues::*member;
@@ -126,7 +149,7 @@ const std::array<Sensor, 9> kSensors{{
     {"winddirection", &OpenWeatherCurrentValues::wind_direction_deg, "Wind direction (OpenWeather wind.deg)"},
     {"windgust", &OpenWeatherCurrentValues::wind_gust_ms, "Wind gust (OpenWeather wind.gust)"},
     {"cloudcover", &OpenWeatherCurrentValues::cloud_cover_pct, "Model cloud cover (OpenWeather clouds.all)"},
-    {"rainrate", &OpenWeatherCurrentValues::rain_rate_mmh, "Rain in the last hour (OpenWeather rain.1h)"},
+    {"rainrate", &OpenWeatherCurrentValues::rain_rate_mmh, "Rain and snow rate (OpenWeather rain and snow)"},
 }};
 
 const Sensor& sensor(std::string_view key) {
@@ -136,13 +159,14 @@ const Sensor& sensor(std::string_view key) {
 struct Snapshot {
     OpenWeatherCurrentValues values{kNaN, kNaN, kNaN, kNaN, kNaN, kNaN, kNaN, kNaN, kNaN, kNaN};
     std::chrono::system_clock::time_point timestamp{};
+    std::uint64_t fetch_serial{0};  // the order the fetches started in; a later one is newer
 };
 
 // Stamp with the OBSERVATION time OpenWeather reports (dt), not the fetch time: a fetch of an unchanged observation
 // must not reset TimeSinceLastUpdate. The fetch time stands in when the reply carries no dt, or one ahead of the
 // bridge clock (the WeeWX rule, issue #3025); the comparison runs on the double, so no epoch can overflow.
-Snapshot to_snapshot(const OpenWeatherCurrentValues& values) {
-    Snapshot snapshot{values, std::chrono::system_clock::now()};
+Snapshot to_snapshot(const OpenWeatherCurrentValues& values, std::uint64_t fetch_serial) {
+    Snapshot snapshot{values, std::chrono::system_clock::now(), fetch_serial};
     const double epoch = values.observed_epoch_s;
     if (epoch > 0.0 && epoch <= std::chrono::duration<double>(snapshot.timestamp.time_since_epoch()).count()) {
         snapshot.timestamp = std::chrono::system_clock::time_point(std::chrono::seconds(static_cast<long long>(epoch)));
@@ -165,6 +189,9 @@ public:
           clock_(clock),
           connected_(false),
           poll_op_("OpenWeather poll", poll_generation_, clock) {
+        seams_.poll_spawn.bind(poll_op_);
+        seams_.connection_spawn.bind_sink(
+            [this](util::TestSpawn::Spawn spawn) { set_connection_spawn_for_testing(std::move(spawn)); });
         if (config_.api_key.empty()) {
             throw AlpacaException("OpenWeather API key is required", AlpacaError::InvalidValue);
         }
@@ -237,7 +264,7 @@ public:
             const Snapshot snapshot = fetch_snapshot();  // a refused key fails the Connect with OpenWeather's reason
             {
                 std::lock_guard<std::mutex> lock(data_mutex_);
-                commit_snapshot_locked(snapshot);
+                (void)commit_snapshot_locked(snapshot);  // nothing else commits while disconnected
             }
             connected_.store(true);
             try {
@@ -333,8 +360,7 @@ public:
         {
             std::lock_guard<std::mutex> lock(data_mutex_);
             require_connected_locked();  // lost or disconnected during the fetch: serve nothing
-            commit_snapshot_locked(snapshot);
-            restored = link_health_.on_reply();
+            restored = commit_snapshot_locked(snapshot) && link_health_.on_reply();
         }
         if (restored) {
             ALPACA_LOG_INFO(kDriverComponent, "OpenWeather feed restored: Refresh answered");
@@ -345,13 +371,8 @@ public:
         return link_lost_at_.consume();
     }
 
-    void set_poll_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        poll_op_.set_spawn_for_testing(std::move(spawn));
-    }
-
-    void set_connection_spawn(std::function<std::thread(std::function<void()>)> spawn) {
-        set_connection_spawn_for_testing(std::move(spawn));
-    }
+    // The test seams, for seams_for_testing().
+    OpenWeatherObservingConditionsSeams& seams() { return seams_; }
 
 private:
     // NotConnected before a NotImplemented answer (ASCOM contract precedence).
@@ -413,7 +434,12 @@ private:
 
     // Only add sensors that have had a value, never remove them: a gust that OpenWeather reports only on a windy
     // night becomes supported for good (the WeeWX rule). Each sensor's time is the observation time of its value.
-    void commit_snapshot_locked(const Snapshot& snapshot) {
+    // Returns false, and keeps what is served, when the served reply comes from a fetch that started later: a slow
+    // Refresh never puts an older reply over a newer poll's, nor the other way round (#3922).
+    bool commit_snapshot_locked(const Snapshot& snapshot) {
+        if (snapshot.fetch_serial < last_snapshot_.fetch_serial) {
+            return false;
+        }
         last_snapshot_ = snapshot;
         for (const Sensor& s : kSensors) {
             if (std::isfinite(snapshot.values.*(s.member))) {
@@ -421,11 +447,13 @@ private:
                 property_last_update_[s.key] = snapshot.timestamp;
             }
         }
+        return true;
     }
 
     // The feed through the HTTP seam (decision 0023), which bounds the body, the schemes and the call time. No text
     // here names the URL: it carries the key (decision 0007 rule 8).
-    Snapshot fetch_snapshot() const {
+    Snapshot fetch_snapshot() {
+        const std::uint64_t serial = fetch_serial_.fetch_add(1) + 1;
         const util::HttpResponse response = http_->get(openweather_request_url(config_), config_.timeout);
         if (response.status == 401) {
             throw AlpacaException(
@@ -445,7 +473,7 @@ private:
         if (!values) {
             throw AlpacaException("OpenWeather reply carries no current weather", AlpacaError::DriverException);
         }
-        return to_snapshot(*values);
+        return to_snapshot(*values, serial);
     }
 
     // Decision 0006 rule 1: the poll is a slot body. set_connected() runs under transition_mutex_, so a start never
@@ -484,8 +512,7 @@ private:
         bool restored = false;
         {
             std::lock_guard<std::mutex> lock(data_mutex_);
-            commit_snapshot_locked(snapshot);
-            restored = link_health_.on_reply();
+            restored = commit_snapshot_locked(snapshot) && link_health_.on_reply();
         }
         if (restored) {
             ALPACA_LOG_INFO(kDriverComponent, "OpenWeather feed restored: the poll answered again");
@@ -544,11 +571,13 @@ private:
     }
 
     int device_number_;
+    OpenWeatherObservingConditionsSeams seams_;  // test seams, bound in the constructor; empty in production
     OpenWeatherConfig config_;
     std::shared_ptr<util::HttpClient> http_;
     util::TaskClock& clock_;  // the fault stamp and the loss bound (decision 0005); the poll waits on it
 
     std::atomic<bool> connected_;
+    std::atomic<std::uint64_t> fetch_serial_{0};  // fetches started, by the Connect, the poll and Refresh
 
     // A leaf: guards the snapshot, the sensor sets and link_health_; never held across a fetch.
     mutable std::mutex data_mutex_;
@@ -571,16 +600,8 @@ std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testi
     return dynamic_cast<OpenWeatherObservingConditionsDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
-void set_poll_spawn_for_testing(ObservingConditionsDriver& driver,
-                                std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* openweather = dynamic_cast<OpenWeatherObservingConditionsDriver*>(&driver)) {
-        openweather->set_poll_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_connection_spawn_for_testing(ObservingConditionsDriver& driver,
-                                      std::function<std::thread(std::function<void()>)> spawn) {
-    dynamic_cast<OpenWeatherObservingConditionsDriver&>(driver).set_connection_spawn(std::move(spawn));
+OpenWeatherObservingConditionsSeams& seams_for_testing(ObservingConditionsDriver& driver) {
+    return dynamic_cast<OpenWeatherObservingConditionsDriver&>(driver).seams();
 }
 
 double openweather_dew_point(double temperature_c, double humidity_pct) {
@@ -598,22 +619,26 @@ std::optional<OpenWeatherCurrentValues> parse_openweather_current(std::string_vi
     if (!main) {
         return std::nullopt;
     }
-    OpenWeatherCurrentValues c{kNaN, kNaN, kNaN, kNaN, kNaN, kNaN, kNaN, kNaN, 0.0, kNaN};
+    OpenWeatherCurrentValues c{kNaN, kNaN, kNaN, kNaN, kNaN, kNaN, kNaN, kNaN, kNaN, kNaN};
     c.temperature_c = number_field(*main, "temp");
     c.humidity = number_field(*main, "humidity");
     c.pressure_hpa = number_field(*main, "grnd_level");
     c.dewpoint_c = openweather_dew_point(c.temperature_c, c.humidity);
     if (const auto wind = object_block(payload, "wind")) {
         c.wind_speed_ms = number_field(*wind, "speed");
-        c.wind_direction_deg = number_field(*wind, "deg");
+        // ASCOM: the direction of calm air is 0, whatever the last vane reading (#3922).
+        c.wind_direction_deg = c.wind_speed_ms == 0.0 ? 0.0 : number_field(*wind, "deg");
         c.wind_gust_ms = number_field(*wind, "gust");
     }
     if (const auto clouds = object_block(payload, "clouds")) {
         c.cloud_cover_pct = number_field(*clouds, "all");
     }
-    if (const auto rain = object_block(payload, "rain")) {
-        c.rain_rate_mmh = number_field(*rain, "1h");
-    }
+    // Rain and snow together (#3916). When one block has no number the other still counts while it falls; with nothing
+    // falling in the other the rate is unset, never 0.
+    const double rain = precipitation_rate(payload, "rain");
+    const double snow = precipitation_rate(payload, "snow");
+    const double known = (std::isfinite(rain) ? rain : 0.0) + (std::isfinite(snow) ? snow : 0.0);
+    c.rain_rate_mmh = known > 0.0 ? known : rain + snow;
     c.observed_epoch_s = number_field(payload, "dt");
     return c;
 }

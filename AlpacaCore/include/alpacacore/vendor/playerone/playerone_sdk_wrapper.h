@@ -122,6 +122,11 @@ public:
     virtual void open_camera(int camera_id) = 0;
     virtual void init_camera(int camera_id) = 0;
     virtual void close_camera(int camera_id) = 0;
+    // Whether a Player One USB device on the bus at this camera's open has since left it, replugged or not
+    // (issue #3688, decision 0009 point 2): the evidence a pull and a replug that no call saw leaves. Reads only
+    // sysfs; false for a camera that is not open and when sysfs cannot be read. Not matched to this camera alone (a
+    // replug of another Player One USB device reads the same), so ask it only after a call failed.
+    virtual bool camera_replugged(int camera_id) = 0;
     virtual PlayerOneCameraInfo get_camera_properties_by_id(int camera_id) = 0;
     virtual PlayerOneConfigCaps probe_config_caps(int camera_id) = 0;
     virtual long get_config_int(int camera_id, int config_id, bool* is_auto = nullptr) = 0;
@@ -188,6 +193,7 @@ public:
     void open_camera(int camera_id) override;
     void init_camera(int camera_id) override;
     void close_camera(int camera_id) override;
+    bool camera_replugged(int camera_id) override;
 
     // Re-read the properties struct for a specific ID (useful after setting
     // userCustomID or to pull serial_number once opened).

@@ -27,13 +27,20 @@
 #include <alpacacore/vendor/remotealpaca/self_loop.h>
 #include <alpacacore/version.h>
 
+#ifdef ALPACACORE_ENABLE_WANDERERASTRO
+#include <alpacacore/vendor/wandererastro/wandererastro_rotator_driver.h>
+#endif
+
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
+#include <typeinfo>
 #include <variant>
 #include <vector>
 
@@ -381,14 +388,14 @@ TEST_CASE("Remote Alpaca Rotator Driver - a Halt sent during a move reaches the 
     rig.connect();
     alpacacore::test::Latch move_body;
     std::atomic<bool> held{false};  // only the first body (the move's) holds
-    remote::set_command_hook_for_testing(*rig.driver, [&] {
+    remote::seams_for_testing(*rig.driver).command.set([&] {
         if (!held.exchange(true)) move_body.block();
     });
     std::thread mover([&] { rig.driver->move_absolute(200.0); });
     REQUIRE(move_body.wait_entered());
     // The Halt's caller finds the move's command running and waits for it: the hook marks the moment.
     alpacacore::test::Latch halt_waits;
-    remote::set_command_waiting_hook_for_testing(*rig.driver, [&] { halt_waits.block(); });
+    remote::seams_for_testing(*rig.driver).command_waiting.set([&] { halt_waits.block(); });
     std::thread halter([&] { rig.driver->halt(); });
     CHECK(halt_waits.wait_entered());  // CHECK, not REQUIRE: the threads are joined below either way
     CHECK(rig.upstream.calls("halt") == 0);
@@ -414,7 +421,7 @@ TEST_CASE("Remote Alpaca Rotator Driver - a Disconnect waits for a running comma
     Rig rig;
     rig.connect();
     alpacacore::test::Latch halt_body;
-    remote::set_command_hook_for_testing(*rig.driver, [&] { halt_body.block(); });
+    remote::seams_for_testing(*rig.driver).command.set([&] { halt_body.block(); });
     std::thread halter([&] { rig.driver->halt(); });
     REQUIRE(halt_body.wait_entered());
     std::atomic<bool> returned{false};
@@ -746,10 +753,10 @@ HaltRaceOutcome write_during_a_connect() {
     });
     rig.connect();
     auto& r = *rig.driver;
-    remote::set_command_hook_for_testing(r, [&] {
+    remote::seams_for_testing(r).command.set([&] {
         if (!a_held.exchange(true)) first_held.block();
     });
-    remote::set_command_waiting_hook_for_testing(r, [&] { waiting.block(); });
+    remote::seams_for_testing(r).command_waiting.set([&] { waiting.block(); });
     std::thread a([&] { r.move_absolute(50.0); });  // holds the command order
     REQUIRE(first_held.wait_entered());
     std::thread b([&] {
@@ -790,3 +797,78 @@ TEST_CASE("Remote Alpaca Rotator Driver - a write checked before a Disconnect ch
     }
     CHECK(inside);
 }
+
+namespace {
+
+struct Command {
+    const char* name;
+    std::function<void(RotatorDriver&)> run;
+};
+
+// One command per write-through in the driver.
+const std::vector<Command>& commands() {
+    static const std::vector<Command> all = {
+        {"Move", [](RotatorDriver& d) { d.move(10.0); }},
+        {"Sync", [](RotatorDriver& d) { d.sync(30.0); }},
+        {"Reverse", [](RotatorDriver& d) { d.set_reverse(true); }},
+        {"Halt", [](RotatorDriver& d) { d.halt(); }},
+    };
+    return all;
+}
+
+}  // namespace
+
+// The frame passes the loss bound while the upstream holds a command's PUT, and a getter finds the loss: the command
+// the upstream took still succeeds, and the link stays lost. The poll is paused, so only the getter's latch says so.
+// Falsified by: remotealpaca_rotator_driver.cpp:119 get_connected()'s `&& !proxy_.link_lost()` removed (the client
+// still reads Connected true on the lost link).
+TEST_CASE("Remote Alpaca Rotator Driver - a link lost during a command's PUT stays lost after it",
+          "[remotealpaca][rotator][unit]") {
+    for (const Command& command : commands()) {
+        INFO(command.name);
+        Rig rig;
+        rig.connect();
+        remote::set_poll_paused_for_testing(*rig.driver, true);
+        std::atomic<bool> armed{true};
+        rig.upstream.set_call_hook([&] {
+            if (!armed.exchange(false)) return;
+            rig.clock.advance(alpacacore::util::kLinkStalenessBound);
+            CHECK(alpacacore::test::error_code_of([&] { (void)rig.driver->get_position(); }) ==
+                  AlpacaError::NotConnected);
+        });
+        CHECK(alpacacore::test::error_code_of([&] { command.run(*rig.driver); }) == 0);
+        CHECK_FALSE(armed.load());
+        CHECK_FALSE(rig.driver->get_connected());
+        CHECK(rig.driver->get_link_fault() == "no answer for 30 s");
+        require_alpaca_error([&] { (void)rig.driver->get_position(); }, AlpacaError::NotConnected);
+    }
+}
+
+// Falsified by: remotealpaca_rotator_driver.cpp:248 the synced Position written through before the PUT (the client
+// reads a Position the rotator was never synced to).
+TEST_CASE("Remote Alpaca Rotator Driver - a command with no reply is a DriverException and writes nothing through",
+          "[remotealpaca][rotator][unit]") {
+    for (const Command& command : commands()) {
+        INFO(command.name);
+        Rig rig;
+        rig.connect();
+        const auto state = [&rig] {
+            const auto& d = *rig.driver;
+            return std::make_tuple(d.get_is_moving(), d.get_position(), d.get_target_position(), d.get_reverse());
+        };
+        const auto before = state();
+        rig.http.fail_next(1);
+        require_alpaca_error([&] { command.run(*rig.driver); }, AlpacaError::DriverException);
+        CHECK(rig.driver->get_connected());
+        CHECK(rig.driver->get_link_fault().empty());
+        CHECK(state() == before);
+    }
+}
+
+#ifdef ALPACACORE_ENABLE_WANDERERASTRO
+TEST_CASE("Remote Alpaca Rotator Driver - the test seams refuse another vendor's driver",
+          "[remotealpaca][rotator][unit][test-seams]") {
+    auto other = alpacacore::vendor::wandererastro::create_wandererastro_rotator(0, "/dev/null");
+    CHECK_THROWS_AS(alpacacore::vendor::remotealpaca::seams_for_testing(*other), std::bad_cast);
+}
+#endif

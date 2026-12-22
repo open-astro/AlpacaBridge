@@ -14,7 +14,7 @@
 // duplicate serial / UniqueID checks against the stored entries, the serials
 // other entries claim, the UniqueID kept or generated, and what registration
 // learns for the entry to store. These are the router arm's rules (#914) moved
-// into the catalog; the router-level cases live in AlpacaHTTP/tests/test_routing.cpp.
+// into the catalog; the router-level cases live in AlpacaHTTP/tests/test_routing_zwo_config.cpp.
 
 #include <alpacacore/catalog/builtin_catalog.h>
 #include <alpacacore/util/error_handling.h>

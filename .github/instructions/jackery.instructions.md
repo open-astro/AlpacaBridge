@@ -42,13 +42,17 @@ A client Connect on either device opens the shared session: check the adapter, s
 matches, stop the scan, connect (retrying `le-connection-abort-by-local`), wait for services, find EE01 and EE02,
 `StartNotify`, check model code 8, derive the key, then send the first query. `Connected` turns true only after a real
 reply. The open budget is 60 s and 128 attempts (`JackeryLinkTiming`): on the rig a connect took 15-26 s after 30-48
-aborts. Every wait of the open checks the cancel flag at least every 50 ms; the cleanup calls (`StopDiscovery`,
+aborts. The scan checks its window and the open budget after each advert that is not this unit's, so adverts that keep
+arriving do not extend it (#3922). Every wait of the open checks the cancel flag at least every 50 ms; the cleanup calls (`StopDiscovery`,
 `StopNotify`, `Device1.Disconnect`) do not, so a cancel never skips them, and their own 1-2 s timeouts bound them.
 
 - **A unit with its wireless asleep** (rig 2026-12-10) went silent for minutes, or sent its serial with no `0xBDEE`
   service data, even with its screen on; a screen-button press did not wake it. Without service data there is no
   GUID and so no key: the scan skips that advert and, if no full one follows, the refusal says the unit was heard and
   names the screen's Wi-Fi/Bluetooth icon. The full advert came back once that icon blinked.
+  Seen once: on 2026-12-20 (7.0 test plan #3489) cold connects on two ASIAIR Plus boards (CM4 and RK3568) all
+  succeeded within 3 to 28 s with the screen off and the Wi-Fi/Bluetooth icon off, so neither turns the advert off
+  on its own. Keep the refusal; do not treat the screen or icon as a wake rule.
 - **A unit BlueZ already holds connected** (left by a crashed bridge or another client) stops advertising. The scan
   offers its cached advert from `GetManagedObjects` first; a device that is not connected waits for a fresh advert.
 

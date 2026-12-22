@@ -158,12 +158,14 @@ public:
     // An on-wire jog may outlive a failed stop or end without cancelling a newer motion.
     void set_jogging(int axis, bool running) {
         assert(axis == 0 || axis == 1);
+        if (axis != 0 && axis != 1) __builtin_unreachable();  // #3625: NDEBUG drops the assert; a return warns callers
         running_[axis] = running ? observe(axes_of(MotionCommand::MoveAxis, axis)) : MotionClaim{};
     }
 
     // A cap stops the confirmed jog, never a replacement start or a newer firmware operation.
     void cancel_jog(int axis) {
         assert(axis == 0 || axis == 1);
+        if (axis != 0 && axis != 1) __builtin_unreachable();  // #3625: NDEBUG drops the assert; a return warns callers
         const auto& jog = running_[axis];
         if (jog.axes != 0 && stop_reason(jog) == StopReason::None) {
             cancels_[axis].bump();

@@ -469,6 +469,80 @@ TEST_CASE(
 }
 
 // ---------------------------------------------------------------------------
+// Allsky camera (issue #3761): the ranges live in the schema, so normalize refuses an API config out of range; the
+// factory refuses an empty imageUrl, and the driver a URL that is not http or https.
+
+namespace {
+
+const DeviceKey kAllskyKey{"allsky", DeviceType::ObservingConditions};
+
+}  // namespace
+
+TEST_CASE("Builtin catalog - register_builtin_schemas describes the allsky observing conditions in every build",
+          "[catalog][allsky][unit]") {
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    const auto views = catalog.describe();
+    const DescriptorView* v = find_view(views, kAllskyKey);
+    REQUIRE(v != nullptr);
+    CHECK(v->display_name == "Allsky camera (cloud cover)");
+    CHECK(v->build_option == "ALPACACORE_ENABLE_ALLSKY");
+    CHECK_FALSE(v->available);
+    REQUIRE(v->fields.size() == 9);
+    CHECK(std::string_view(v->fields[0].key) == "imageUrl");
+    CHECK(v->fields[0].required);
+
+    DeviceConfig good;
+    good.set("imageUrl", std::string{"https://example.org/allsky/image.jpg"});
+    CHECK_FALSE(catalog.normalize(kAllskyKey, good, Source::Api).rejection.has_value());
+    CHECK(catalog.normalize(kAllskyKey, DeviceConfig{}, Source::Api).rejection.has_value());
+    for (const auto& [key, value] :
+         std::vector<std::pair<const char*, ConfigValue>>{{"latitude", 90.5},
+                                                          {"longitude", -180.5},
+                                                          {"clearSkyStars", std::int64_t{9}},
+                                                          {"roiRadius", 0.01},
+                                                          {"pollIntervalSeconds", std::int64_t{29}},
+                                                          {"timeoutSeconds", std::int64_t{601}}}) {
+        INFO(key);
+        DeviceConfig bad = good;
+        bad.set(key, value);
+        CHECK(catalog.normalize(kAllskyKey, bad, Source::Api).rejection.has_value());
+    }
+}
+
+TEST_CASE(
+    "Builtin catalog - register_builtin_factories makes the allsky observing conditions available only when built",
+    "[catalog][allsky][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    const auto views = catalog.describe();
+    const DescriptorView* v = find_view(views, kAllskyKey);
+    REQUIRE(v != nullptr);
+#ifdef ALPACACORE_ENABLE_ALLSKY
+    CHECK(v->available);
+    DeviceConfig config;
+    config.set("imageUrl", std::string{"https://example.org/allsky/image.jpg"});
+    config.set("clearSkyStars", std::int64_t{220});
+    const auto driver = catalog.create(kAllskyKey, catalog.normalize(kAllskyKey, config, Source::Api).config, 4);
+    REQUIRE(driver);
+    CHECK(driver->get_device_number() == 4);
+    CHECK(driver->get_connected() == false);
+    CHECK(driver->get_name() == "Allsky Camera");
+
+    config.set("imageUrl", std::string{});
+    try {
+        (void)catalog.create(kAllskyKey, config, 0);
+        FAIL("an empty imageUrl was accepted");
+    } catch (const alpacacore::AlpacaException& e) {
+        CHECK(e.error_code() == alpacacore::AlpacaError::InvalidValue);
+        CHECK(std::string(e.what()) == "Allsky observing conditions requires imageUrl");
+    }
+#else
+    CHECK_FALSE(v->available);
+    CHECK_THROWS_AS(catalog.create(kAllskyKey, DeviceConfig{}, 0), std::runtime_error);
+#endif
+}
+
+// ---------------------------------------------------------------------------
 // SVBONY camera: schema in every build, factory only when built.
 
 namespace {
@@ -1677,6 +1751,31 @@ TEST_CASE("Builtin catalog - the SkyWatcher factory warns about a saved config w
 
         CHECK_FALSE(driver->get_connected());
     }
+}
+
+// Falsified by: skywatcher_catalog.cpp:118 powerOnState not mapped into SynlinkSwitchConfig (off stays leave, so the
+// start never tries the heaters).
+TEST_CASE("Builtin catalog - the SynLink switch's powerOnState reaches the driver", "[catalog][skywatcher][unit]") {
+    alpacacore::test::TempPowerPortDir dir;
+    const DeviceCatalog catalog = builtin_catalog();
+    const DeviceKey key{"skywatcher", DeviceType::Switch};
+    // Any log from the board means the start tried the heaters: off tries them (and, off a SynLink, fails to open
+    // them), leave never does.
+    auto board_logs = [&](const std::string& state) {
+        DeviceConfig cfg;
+        cfg.set("powerOnState", state);
+        auto driver = catalog.create(key, cfg, 0);
+        std::vector<std::string> logs;
+        const auto previous = logging::get_log_sink();
+        logging::set_log_sink([&logs](logging::LogLevel, std::string_view component, std::string_view message) {
+            if (component == "SKYWATCHER_SYNLINK") logs.emplace_back(message);
+        });
+        driver->apply_power_on_state(true);
+        logging::set_log_sink(previous);
+        return logs.size();
+    };
+    CHECK(board_logs("leave") == 0);
+    CHECK(board_logs("off") > 0);
 }
 
 #endif  // ALPACACORE_ENABLE_SKYWATCHER
@@ -4966,6 +5065,17 @@ TEST_CASE("Builtin catalog - ZWO sanitize keeps the declared fields per device t
     CHECK((*kept_ports)[0].has("pwm"));
     CHECK_FALSE((*kept_ports)[0].has("secretish"));
 }
+
+#ifdef ALPACACORE_ENABLE_ZWO
+TEST_CASE("Builtin catalog - ZWO mount lists its USB serial identity", "[catalog][zwo][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    const auto& identities = catalog.usb_serial_identities();
+    const auto identity = std::find_if(identities.begin(), identities.end(),
+                                       [](const UsbSerialIdentity& row) { return row.key == kZwoTelescopeKey; });
+    REQUIRE(identity != identities.end());
+    CHECK(identity->tokens == std::vector<std::string>{"ZWO", "03c3"});
+}
+#endif
 
 TEST_CASE("Builtin catalog - ZWO camera identity strings and selector rule", "[catalog][zwo][unit]") {
     DeviceCatalog catalog;

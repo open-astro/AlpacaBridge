@@ -546,6 +546,48 @@ TEST_CASE("SkyWatcher serial discovery - scan keeps held siblings and deduplicat
     CHECK(unsupported.frames().empty());
 }
 
+TEST_CASE("SkyWatcher serial discovery - raw nodes scan ttyUSB before ttyACM and carry the baud that answered",
+          "[skywatcher][serial][probe][discovery]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    FakeSkyWatcherSerialBoard wave;
+    FakeSkyWatcherSerialBoard eqm35(FakeMountProfile::eqm35_pro());
+    eqm35.answer_only_at_baud(115200);
+    tree.add_linked_port("ttyACM0", wave.slave_path(), "0483", "STMicroelectronics", "STM32");
+    tree.add_linked_port("ttyUSB0", eqm35.slave_path(), "067b", "Prolific", "PL2303");
+
+    const auto ports = sw::enumerate_skywatcher_ports(tree.roots());
+    REQUIRE(ports.size() == 2);
+    CHECK(ports[0].port_path == eqm35.slave_path());
+    CHECK(ports[0].baud_rate == 115200);
+    CHECK(ports[0].firmware_version == "3.39");
+    CHECK(ports[0].mount_code == 0x32);
+    CHECK(ports[0].model_name == "EQM-35 Pro");
+    CHECK(ports[1].port_path == wave.slave_path());
+    CHECK(ports[1].baud_rate == 9600);
+}
+
+TEST_CASE("SkyWatcher serial discovery - a connected mount on a high raw node keeps its place and is not opened",
+          "[skywatcher][serial][probe][discovery]") {
+    using alpacacore::util::SerialClaimKind;
+    using alpacacore::util::SerialPortClaim;
+    alpacacore::test::FakeUsbSerialTree tree;
+    FakeSkyWatcherSerialBoard sibling;
+    FakeSkyWatcherSerialBoard wave;
+    tree.add_linked_port("ttyUSB10", sibling.slave_path(), "067b", "Prolific", "PL2303");
+    tree.add_linked_port("ttyUSB11", wave.slave_path(), "0403", "FTDI", "FT232R");
+    const auto connected_mount =
+        SerialPortClaim::acquire(sibling.slave_path(), SerialClaimKind::Link, "Sky-Watcher mount");
+    REQUIRE(connected_mount);
+
+    const auto ports = sw::enumerate_skywatcher_ports(tree.roots());
+    REQUIRE(ports.size() == 2);
+    CHECK(ports[0].port_path == sibling.slave_path());
+    CHECK(ports[0].firmware_version.empty());  // counted, not probed
+    CHECK(sibling.frames().empty());
+    CHECK(ports[1].port_path == wave.slave_path());
+    CHECK(ports[1].firmware_version == "3.58");
+}
+
 TEST_CASE("SkyWatcher serial discovery - resolver carries the winning baud and bounds the index",
           "[skywatcher][serial][probe][discovery]") {
     alpacacore::test::FakeUsbSerialTree tree;
@@ -1240,6 +1282,51 @@ TEST_CASE("SkyWatcher serial - an operation that hits a dead link fails NotConne
     proto.disconnect();
 }
 
+// #3673: a loss latched while an exchange holds the link leaves its close pending (see "closed by the next caller"
+// above). With no client exchange to come, the driver's status poll finishes it on its exit. The poll is paused before
+// the Connect that starts it, so no cycle that passed the pause check can latch the loss or close the link early
+// (#3768).
+TEST_CASE("SkyWatcher serial - a loss seen while an exchange holds the link is closed by the status poll",
+          "[skywatcher][serial][linkhealth]") {
+    FakeSkyWatcherSerialBoard board;
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::Latch held;
+    std::atomic<bool> hold_next_write{false};
+    auto write = [&](int fd, const char* buf, std::size_t n) -> std::ptrdiff_t {
+        if (hold_next_write.exchange(false)) held.block();
+        return ::write(fd, buf, n);
+    };
+    auto owned = std::make_unique<sw::SkyWatcherProtocolWrapper>(sw::SkyWatcherProtocolWrapper::SerialRead{}, write);
+    auto* proto = owned.get();
+    auto info = serial_info(board.slave_path());
+    info.response_timeout_ms = 100;
+    auto driver = sw::create_skywatcher_telescope(0, info, -37.0, 175.0, 50.0, std::move(owned), {}, clock);
+    sw::set_status_poll_paused_for_testing(*driver, true);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    board.set_muted(true);
+    for (int i = 0; i < 3; ++i) {
+        CHECK(alpacacore::test::error_code_of([&] { (void)proto->inquire_position(1); }) != 0);
+    }
+    clock.advance(alpacacore::util::kLinkStalenessBound + 1s);
+    board.set_muted(false);
+    hold_next_write = true;
+    // jthread: a failed REQUIRE below joins it (the latch is bounded) instead of terminating the binary.
+    std::jthread in_flight([&] { (void)alpacacore::test::worker_code_of([&] { (void)proto->inquire_position(1); }); });
+    REQUIRE(held.wait_entered());
+    CHECK_FALSE(proto->link_alive());  // lost; the close waits for the exchange that holds the link
+    held.release();
+    in_flight.join();
+    REQUIRE(proto->is_connected());  // still pending: only the poll is left to finish it
+    sw::set_status_poll_paused_for_testing(*driver, false);
+    for (int i = 0; i < 300 && proto->is_connected(); ++i) {
+        clock.advance(100ms);
+        static_cast<void>(clock.wait_for_woken_settled(2s));
+    }
+    CHECK_FALSE(proto->is_connected());
+    driver->set_connected(false);
+}
+
 TEST_CASE("SkyWatcher serial - Connected=true on a stale link reconnects instead of short-circuiting",
           "[skywatcher][serial][connected]") {
     // The #445 recovery path: the adapter comes back (here under the same
@@ -1767,22 +1854,15 @@ struct DutyRig {
     DutyRig(const DutyRig&) = delete;
     DutyRig& operator=(const DutyRig&) = delete;
 
-    // One status-poll period of virtual time, then what it woke parks again.
-    void tick() {
-        clock.advance(std::chrono::milliseconds(100));
-        static_cast<void>(clock.wait_for_woken_settled(std::chrono::milliseconds(2000)));
-    }
-    // Ticks until pred() holds; false once `budget` of virtual time has passed.
+    // step_until() in status-poll periods; false once `budget` of virtual time has passed.
     bool tick_until(const std::function<bool()>& pred, std::chrono::milliseconds budget) {
-        for (auto spent = std::chrono::milliseconds(0); spent < budget; spent += std::chrono::milliseconds(100)) {
-            if (pred()) return true;
-            tick();
-        }
-        return pred();
+        return alpacacore::test::step_until(clock, pred, {.step = std::chrono::milliseconds(100), .limit = budget});
     }
     // `d` of virtual time, the stretch the case asserts the driver sent nothing in.
     void tick_for(std::chrono::milliseconds d) {
+        const auto start = clock.now();
         static_cast<void>(tick_until([] { return false; }, d));
+        REQUIRE(clock.now() - start >= d);  // step_until() gives up early when the clock does not go quiet
     }
     void mute(bool on) {
         // Quiet only while nothing can answer: on after the mute, off before the board answers again.
@@ -2516,6 +2596,8 @@ TEST_CASE("SkyWatcher serial - a refused connect names the port or host:port and
         CHECK(last.find("No such file or directory") != std::string::npos);
     }
     SECTION("a UDP endpoint that never answers the handshake") {
+        // A mutation that removes the socket timeout can strand the connect thread even after the check fails.
+        alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(30));
         sw::ConnectionInfo info;
         info.type = sw::ConnectionType::Network;
         info.host = "127.0.0.1";

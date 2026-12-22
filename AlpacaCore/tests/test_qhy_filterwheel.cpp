@@ -555,6 +555,7 @@ TEST_CASE("QHY Filter Wheel Driver - slot zero at the move deadline still report
     fake.cfw_position_script = {0, 3};
     clock.advance(std::chrono::seconds(15));
     CHECK(driver->get_position() == -1);
+    CHECK(fake.call_count("is_camera_listed") == 0);  // a slot read is no reason to ask for a pull
     CHECK(driver->get_position() == 3);
 }
 
@@ -922,6 +923,7 @@ TEST_CASE("QHY Filter Wheel Driver - A removal on a move drops Connected", "[qhy
     fake.remove_from.insert("move_cfw");
     require_alpaca_error([&] { driver->set_position(1); }, alpacacore::AlpacaError::NotConnected);
     CHECK_FALSE(driver->get_connected());
+    CHECK(fake.call_count("is_camera_listed") == 0);  // a removal code needs no second opinion
     CHECK(warns.warns.load() == 1);
     CHECK(warns.last.find("fake-qhy-0") != std::string::npos);
     CHECK(driver->get_link_fault().find("0xfffffffd") != std::string::npos);
@@ -1031,6 +1033,49 @@ TEST_CASE("QHY Filter Wheel Driver - A generic move error from a camera gone fro
     driver->set_connected(true);  // the relink clears the reason
     CHECK(driver->get_connected());
     CHECK(driver->get_link_fault().empty());
+    driver->set_connected(false);
+}
+
+// Issue #3688: the camera pulled and plugged back in before any call is listed again, so the old handle's generic
+// move error used to keep the wheel Connected. The wrapper's sysfs check finds the USB device renumbered.
+// Falsified by: qhy_filterwheel_driver.cpp lose_if_unlisted() losing its sdk_.camera_replugged() step.
+TEST_CASE("QHY Filter Wheel Driver - A generic move error after a pull and replug no call saw drops Connected (#3688)",
+          "[qhy][filterwheel][unit][issue3688]") {
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk);
+    LossWarnCounter warns;
+    driver->set_connected(true);
+
+    fake.set_replugged(true);
+    require_alpaca_error([&] { driver->set_position(1); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_device_state().empty());
+    CHECK(driver->get_link_fault().find("unplugged and plugged back in") != std::string::npos);
+    CHECK(warns.warns.load() == 1);
+    CHECK(fake.ref_count("fake-qhy-0") == 0);
+
+    fake.set_replugged(false);
+    driver->set_connected(true);
+    CHECK(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    driver->set_connected(false);
+}
+
+// A replug check that fails is no evidence: the listed camera's generic move error keeps the link (decision 0009).
+// Falsified by: qhy_filterwheel_driver.cpp lose_if_unlisted() reading a throwing camera_replugged() as a replug.
+TEST_CASE("QHY Filter Wheel Driver - A failed replug check is no evidence of a pull (#3688)",
+          "[qhy][filterwheel][unit][issue3688]") {
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+    fake.throw_from.insert("move_cfw");
+    fake.throw_from.insert("camera_replugged");
+    require_alpaca_error([&] { driver->set_position(1); }, alpacacore::AlpacaError::DriverException);
+    CHECK(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    fake.throw_from.clear();
     driver->set_connected(false);
 }
 
@@ -1282,16 +1327,18 @@ TEST_CASE("QHY Filter Wheel Driver - a slot past the wheel's count is InvalidVal
 
 TEST_CASE("QHY Filter Wheel Driver - a wheel still moving at connect reads Position live", "[qhy][filterwheel][unit]") {
     auto fake = make_fake();
-    fake.cfw_position_script = {-1, 0, 4};  // the warm-up read finds it between slots
+    fake.cfw_position_script = {-1, -1, 0, 4};  // the warm-up read finds it between slots
     LockedQHYSDK sdk(fake);
     auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk);
     driver->set_connected(true);
     REQUIRE(fake.call_count("get_cfw_position") == 1);
 
-    REQUIRE(driver->get_position() == 0);  // no cache to serve: a live read
-    CHECK(fake.call_count("get_cfw_position") == 2);
+    CHECK(driver->get_position() == -1);
+    CHECK(fake.call_count("is_camera_listed") == 0);  // no move is pending, so none is overdue
+    REQUIRE(driver->get_position() == 0);             // no cache to serve: a live read
+    CHECK(fake.call_count("get_cfw_position") == 3);
     CHECK(driver->get_position() == 0);  // the live read of slot 0 now serves from cache
-    CHECK(fake.call_count("get_cfw_position") == 2);
+    CHECK(fake.call_count("get_cfw_position") == 3);
     driver->set_connected(false);
 }
 

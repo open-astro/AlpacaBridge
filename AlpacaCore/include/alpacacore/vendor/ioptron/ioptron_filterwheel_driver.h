@@ -15,6 +15,7 @@
 #include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/filterwheel_driver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 
 #include <memory>
 #include <optional>
@@ -63,5 +64,16 @@ std::unique_ptr<FilterWheelDriver> create_iefw_filterwheel_by_index(int device_n
 /// Test seam: reads and clears the wheel's loss stamp (decision 0009 rule 3); nullopt when no loss was stamped.
 /// `driver` must come from the factories above (anything else throws std::bad_cast).
 std::optional<util::TaskClock::clock::time_point> consume_iefw_link_lost_at_for_testing(FilterWheelDriver& driver);
+
+/// Test seams of the iEFW wheel (issue #3888). Empty in production.
+struct IefwFilterWheelSeams {
+    /// Inside set_position(), on the calling thread, after its unlocked connection check (the node check) and before
+    /// the re-check under the driver's state lock, with no driver lock held, so a case can lose the link in that window
+    /// (#3481).
+    util::TestHook<void()> move_check;
+};
+
+/// The seams of a wheel from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+IefwFilterWheelSeams& seams_for_testing(FilterWheelDriver& driver);
 
 }  // namespace alpacacore::vendor::ioptron

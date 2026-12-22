@@ -15,14 +15,13 @@
 #include <alpacacore/observingconditions_driver.h>
 #include <alpacacore/util/http_client.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 
 #include <chrono>
-#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <thread>
 
 namespace alpacacore::vendor::openweather {
 
@@ -49,7 +48,7 @@ struct OpenWeatherCurrentValues {
     double wind_direction_deg;
     double wind_gust_ms;
     double cloud_cover_pct;
-    double rain_rate_mmh;     // rain.1h; 0 when the reply has no rain block (OpenWeather omits it while it is dry)
+    double rain_rate_mmh;     // rain plus snow; 0 when the reply has neither block (OpenWeather omits them while dry)
     double observed_epoch_s;  // dt, the observation time; NaN when the reply has none
 };
 
@@ -92,16 +91,18 @@ std::unique_ptr<ObservingConditionsDriver> create_openweather_observingcondition
 std::unique_ptr<ObservingConditionsDriver> create_openweather_observingconditions(
     int device_number, const OpenWeatherConfig& config, std::shared_ptr<util::HttpClient> http, util::TaskClock& clock);
 
-/// Test seam: replaces the thread factory of the driver's poll slot, so a case can make the poll's start at the end
-/// of a Connect fail. Call only while no Connect is in flight. A driver not from the factories above is ignored.
-void set_poll_spawn_for_testing(ObservingConditionsDriver& driver,
-                                std::function<std::thread(std::function<void()>)> spawn);
+/// Test seams of the OpenWeather driver (issue #3888): each field replaces one thread factory.
+struct OpenWeatherObservingConditionsSeams {
+    /// The poll slot, so a case can make the poll's start at the end of a Connect fail. Set it while no Connect is in
+    /// flight.
+    util::TestSpawn poll_spawn;
+    /// The thread a connect or disconnect task runs on. A spawn that holds the task before it runs lets a case queue a
+    /// Disconnect against a Connect still in flight. Set it before the first connect or disconnect.
+    util::TestSpawn connection_spawn;
+};
 
-/// Test seam: the thread the connection task runs on (AsyncConnectable::set_connection_spawn_for_testing). A spawn
-/// that holds the task before it runs lets a case queue a Disconnect against a Connect still in flight. Set it before
-/// the first connect or disconnect. `driver` must come from the factories above (std::bad_cast otherwise).
-void set_connection_spawn_for_testing(ObservingConditionsDriver& driver,
-                                      std::function<std::thread(std::function<void()>)> spawn);
+/// The seams of a driver from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+OpenWeatherObservingConditionsSeams& seams_for_testing(ObservingConditionsDriver& driver);
 
 /// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
 /// come from the factories above (anything else throws std::bad_cast).

@@ -114,7 +114,9 @@ public:
     using alpacacore::AsyncConnectable::connect_cancel;
     using alpacacore::AsyncConnectable::connect_cancel_message;
     using alpacacore::AsyncConnectable::connecting_error;
+    using alpacacore::AsyncConnectable::kConnectingErrorHold;
     using alpacacore::AsyncConnectable::last_connect_error;
+    using alpacacore::AsyncConnectable::set_connecting_error_clock_for_testing;
     // This double holds mutex_ across its whole connect, so a sync set_connected(false) would wait for it; a case
     // calls the base's sync gate directly, as a real driver's set_connected(false) does under its own lock.
     using alpacacore::AsyncConnectable::record_disconnect_if_connect_in_flight;
@@ -416,7 +418,8 @@ TEST_CASE("AsyncConnectable - a failed disconnect does not write the connect rea
 
 // Issue #776: after a failed Connect(), the completion property (Connecting)
 // has to report the failure until the client's next Connect or Disconnect,
-// not fall back to false as if the connect had simply finished.
+// not fall back to false as if the connect had simply finished. #3619 bounds
+// that to kConnectingErrorHold; the case below covers the bound.
 TEST_CASE("AsyncConnectable - a failed connect stands until the next request", "[async_connectable][unit]") {
     TestConnectable d;
     CHECK(d.connecting_error().empty());
@@ -447,6 +450,48 @@ TEST_CASE("AsyncConnectable - a failed connect stands until the next request", "
     wait_until_idle(d);
     CHECK(d.get_connected());
     CHECK(d.connecting_error().empty());
+}
+
+// Falsified by: async_connectable.h connecting_error() not comparing the failure's age with kConnectingErrorHold.
+TEST_CASE("AsyncConnectable - a failed connect is raised for a limited time only (#3619)",
+          "[async_connectable][unit]") {
+    // A ConformU run read Connecting before it connected and got a failure from 50 minutes before, from another
+    // run, so it never connected (fork rig 2026-12-13). The failure stands long enough for the client that sent the
+    // Connect to poll it, then goes; LastConnectError keeps it.
+    TestConnectable d;
+    auto now = std::chrono::steady_clock::now();
+    std::mutex now_mutex;
+    d.set_connecting_error_clock_for_testing([&] {
+        std::lock_guard<std::mutex> lock(now_mutex);
+        return now;
+    });
+    const auto advance = [&](std::chrono::steady_clock::duration by) {
+        std::lock_guard<std::mutex> lock(now_mutex);
+        now += by;
+    };
+    const std::string reason = "site latitude and longitude must be set before connecting";
+
+    d.fail_connect_.store(true);
+    d.connect();
+    wait_until_idle(d);
+    REQUIRE_FALSE(d.get_connecting());
+    CHECK(d.connecting_error() == reason);
+
+    advance(TestConnectable::kConnectingErrorHold - 1s);
+    CHECK(d.connecting_error() == reason);  // the client that sent the Connect still sees it
+    CHECK(d.connecting_error() == reason);  // on every read inside the window, not just the first
+
+    advance(1s);
+    CHECK(d.connecting_error().empty());  // a later client is not turned away by it
+    CHECK(d.last_connect_error() == reason);
+    CHECK_FALSE(d.get_connected());
+
+    // A new failed Connect stands for its own full window.
+    d.connect();
+    wait_until_idle(d);
+    CHECK(d.connecting_error() == reason);
+    advance(TestConnectable::kConnectingErrorHold - 1s);
+    CHECK(d.connecting_error() == reason);
 }
 
 TEST_CASE("AsyncConnectable - a connect failure superseded by a disconnect is not reported",

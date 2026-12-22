@@ -78,6 +78,21 @@ async function setup({ apOn, confirmAnswer, host = 'pi.local', status }) {
 
 const flush = () => new Promise((r) => setImmediate(r));
 
+test('WiFi scan failure displays server markup as literal text', async () => {
+    const { ctx, els } = await setup({ status: { WirelessEnabled: true } });
+    const src = fs.readFileSync(APP_JS, 'utf8');
+    vm.runInContext(src.match(/function escapeHtml\(text\) \{[\s\S]*?\n\}/)[0], ctx);
+    const list = els['wifi-networks'] = makeEl();
+    for (const [message, expected] of [
+        ['<b>Busy</b> &amp;', '&lt;b&gt;Busy&lt;/b&gt; &amp;amp;'],
+        ['Adapter busy', 'Adapter busy'],
+    ]) {
+        ctx.fetch = async () => ({ json: async () => ({ ErrorNumber: 1, ErrorMessage: message }) });
+        await ctx.wifiRenderNetworks(true);
+        assert.equal(list.innerHTML, `<p class="wifi-substatus">Scan failed: ${expected}</p>`);
+    }
+});
+
 test('hotspot off, Cancel: no request, toggle stays on', async () => {
     const t = await setup({ apOn: true, confirmAnswer: { value: false } });
     t.els['wifi-ap-toggle'].checked = false;

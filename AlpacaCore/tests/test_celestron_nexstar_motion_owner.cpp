@@ -21,6 +21,7 @@
 #include <chrono>
 #include <cstddef>
 #include <functional>
+#include <future>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -49,6 +50,7 @@ using namespace std::chrono_literals;
 struct NexstarRig {
     alpacacore::test::FakeTaskClock clock;
     std::shared_ptr<FakeCelestronHandset> st;
+    std::atomic<alpacacore::test::Latch*> hold_next_guide{nullptr};  // keeps the next pulse chunk on the wire
     std::unique_ptr<alpacacore::test::FakeMountServer> server;
     std::unique_ptr<alpacacore::TelescopeDriver> driver;
 
@@ -56,7 +58,13 @@ struct NexstarRig {
         st = std::make_shared<FakeCelestronHandset>(clock, CelestronTracking::EqNorth, "12AB0500,20000500#");
         st->model_id.store(model);
         st->pier_side.store('0');
-        server = std::make_unique<alpacacore::test::FakeMountServer>(st->responder());
+        server = std::make_unique<alpacacore::test::FakeMountServer>(
+            [this, answer = st->responder()](const std::string& command) {
+                if (command.size() >= 4 && command[0] == 'P' && command[3] == 0x26) {
+                    if (auto* latch = hold_next_guide.exchange(nullptr)) latch->block();
+                }
+                return answer(command);
+            });
         REQUIRE(server->ok());
         cel::ConnectionInfo info;
         info.type = cel::ConnectionType::Network;
@@ -68,7 +76,7 @@ struct NexstarRig {
         REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
         cel::set_status_poll_paused_for_testing(*driver, true);  // the poll sends nothing of its own
     }
-    ~NexstarRig() { driver->set_connected(false); }
+    ~NexstarRig() { CHECK_NOTHROW(driver->set_connected(false)); }
 };
 
 // Steps the fake clock `span` in 250 ms steps, each settled.
@@ -79,14 +87,8 @@ void step_virtual(alpacacore::test::FakeTaskClock& clock, std::chrono::milliseco
     }
 }
 
-bool advance_until(alpacacore::test::FakeTaskClock& clock, const std::function<bool()>& pred, std::size_t waiters) {
-    for (int i = 0; i < 200; ++i) {
-        if (pred()) return true;
-        if (!clock.wait_for_waiters(waiters, std::chrono::seconds(5))) break;
-        clock.advance(std::chrono::milliseconds(250));
-        clock.wait_for_woken_settled(std::chrono::seconds(2));
-    }
-    return pred();
+bool advance_until(alpacacore::test::FakeTaskClock& clock, const std::function<bool()>& pred) {
+    return alpacacore::test::step_until(clock, pred, {.rendezvous = std::chrono::seconds(5)});
 }
 
 // Rate-0 frames sent to the RA (axis 0) or DEC (axis 1) motor.
@@ -117,7 +119,7 @@ TEST_CASE("Celestron motion owner - PulseGuide is accepted again after a Park co
     std::string running_text;
     CHECK(alpacacore::test::error_code_of([&] { rig.driver->pulse_guide(2, 100); }, &running_text) ==
           alpacacore::AlpacaError::InvalidWhileParked);  // a Park keeps its older refusal
-    REQUIRE(advance_until(rig.clock, [&] { return alpacacore::test::park_done(*rig.driver); }, 2));
+    REQUIRE(advance_until(rig.clock, [&] { return alpacacore::test::park_done(*rig.driver); }));
     REQUIRE(rig.driver->get_at_park());
     std::string parked_text;
     CHECK(alpacacore::test::error_code_of([&] { rig.driver->pulse_guide(2, 100); }, &parked_text) ==
@@ -126,7 +128,7 @@ TEST_CASE("Celestron motion owner - PulseGuide is accepted again after a Park co
     CHECK(rig.st->guide_command_count(0) == 0);
 
     rig.driver->unpark();
-    REQUIRE(advance_until(rig.clock, [&] { return !rig.driver->get_at_park() && !rig.driver->get_slewing(); }, 1));
+    REQUIRE(advance_until(rig.clock, [&] { return !rig.driver->get_at_park() && !rig.driver->get_slewing(); }));
     rig.driver->set_tracking(true);
     CHECK_NOTHROW(rig.driver->pulse_guide(2, 100));
     CHECK(rig.st->guide_command_count(0) == 1);
@@ -139,7 +141,7 @@ TEST_CASE("Celestron motion owner - a refused pulse chain start stops the axis a
           "[celestron][telescope][pulseguide][motion-owner]") {
     NexstarRig rig;
     REQUIRE(rig.driver->get_can_pulse_guide());
-    cel::set_pulse_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
+    cel::nexstar_seams_for_testing(*rig.driver).pulse_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
     const int stops = zero_rate_stops(*rig.st, 0);
@@ -160,7 +162,9 @@ TEST_CASE("Celestron motion owner - a blocking slew whose pier read fails leaves
     rig.driver->pulse_guide(3, 5000);  // RA: no pier read of its own
     REQUIRE(rig.clock.wait_for_waiters(idle + 1, std::chrono::seconds(5)));
     REQUIRE(rig.st->guide_command_count(0) == 1);
-    rig.st->pier_hold_ms.store(1000);  // the flip decision's pier read now outlasts the 300 ms response timeout
+    // The flip decision's pier read outlasts the 300 ms response timeout and its 200 ms read slice, by less than the
+    // echo check of the next chunk waits (#3710).
+    rig.st->pier_hold_ms.store(600);
     bool threw = false;
     try {
         rig.driver->slew_to_coordinates(5.5, 20.0);
@@ -200,13 +204,13 @@ TEST_CASE("Celestron motion owner - a pulse chunk is not sent once a newer comma
         }
         return n;
     };
-    cel::set_pulse_spawn_for_testing(*rig.driver, [&chain_done](std::function<void()> body) {
+    cel::nexstar_seams_for_testing(*rig.driver).pulse_spawn.set([&chain_done](std::function<void()> body) {
         return std::thread([body = std::move(body), &chain_done] {
             body();
             chain_done.store(true);  // the chain made its chunk decision and returned
         });
     });
-    cel::set_pulse_chunk_hook_for_testing(*rig.driver, [&] {
+    cel::nexstar_seams_for_testing(*rig.driver).pulse_chunk.set([&] {
         if (hook_calls.fetch_add(1) != 0) return;
         newer_code.store(alpacacore::test::worker_code_of([&] {
             if (leg == 0) {
@@ -248,6 +252,74 @@ TEST_CASE("Celestron motion owner - a pulse chunk is not sent once a newer comma
     CHECK(hook_calls.load() == 1);
 }
 
+// #3371: a Dec pulse chunk is on the wire when a second motion command comes: the command queues at the send gate, and
+// goes out once the chunk was answered and only while it still owns its axis.
+// Falsified by: celestron_telescope_driver.cpp send_motion_locked() dropping the send_cv_.wait(), (the RA pulse chunk
+// is committed to the wire before the client's MoveAxis takes RA, and lands in front of the jog).
+TEST_CASE("Celestron motion owner - a command behind a pulse chunk on the wire goes out only while it owns its axis",
+          "[celestron][telescope][pulseguiding][motion-owner]") {
+    alpacacore::test::Latch wire;
+    std::atomic<int> queued{0};
+    std::atomic<int> chains_done{0};
+    NexstarRig rig;
+    const alpacacore::test::ReleaseLatchOnExit release_wire{wire};
+    REQUIRE(rig.driver->get_can_pulse_guide());
+    cel::nexstar_seams_for_testing(*rig.driver).pulse_spawn.set([&chains_done](std::function<void()> body) {
+        return std::thread([body = std::move(body), &chains_done] {
+            body();
+            ++chains_done;
+        });
+    });
+    cel::nexstar_seams_for_testing(*rig.driver).send_queued.set([&queued] { ++queued; });
+    REQUIRE(rig.clock.wait_for_waiters(1, 5s));
+    const auto idle = rig.clock.waiter_count();
+    const auto hold_second_dec_chunk = [&](std::chrono::milliseconds left) {
+        rig.hold_next_guide = &wire;
+        rig.clock.advance(left);
+        REQUIRE(wire.wait_entered());
+    };
+    rig.driver->pulse_guide(0, 5000);  // Dec, 500 cs: a 255 cs first chunk, and a 245 cs second one from the chain
+    REQUIRE(rig.clock.wait_for_waiters(idle + 1, 5s));
+
+    SECTION("an RA pulse chunk whose axis a MoveAxis takes meanwhile") {
+        step_virtual(rig.clock, 250ms);
+        rig.driver->pulse_guide(3, 5000);
+        REQUIRE(rig.clock.wait_for_waiters(idle + 2, 5s));
+        hold_second_dec_chunk(2300ms);
+        rig.clock.advance(250ms);
+        REQUIRE(wait_until([&] { return queued == 1; }, 5s));
+        auto jog = std::async(std::launch::async, [&] { rig.driver->move_axis(0, 0.5); });
+        const bool both_queued = wait_until([&] { return queued == 2; }, 5s);
+        wire.release();
+        CHECK_NOTHROW(jog.get());
+        CHECK(both_queued);
+        REQUIRE(wait_until([&] { return chains_done == 2; }, 5s));
+        CHECK(rig.st->guide_command_count(0) == 1);
+    }
+    SECTION("an RA PulseGuide") {
+        hold_second_dec_chunk(2550ms);
+        auto pulse = std::async(std::launch::async, [&] { rig.driver->pulse_guide(3, 1000); });
+        const bool pulse_queued = wait_until([&] { return queued == 1; }, 5s);
+        wire.release();
+        CHECK_NOTHROW(pulse.get());
+        CHECK(pulse_queued);
+        CHECK(rig.st->guide_command_count(0) == 1);
+    }
+    SECTION("a FindHome") {
+        rig.st->hold_home = true;
+        hold_second_dec_chunk(2550ms);
+        auto home = std::async(std::launch::async, [&] { rig.driver->find_home(); });
+        const bool home_queued = wait_until([&] { return queued == 1; }, 5s);
+        wire.release();
+        CHECK_NOTHROW(home.get());
+        CHECK(home_queued);
+        CHECK(rig.st->level_start_count == 2);
+        CHECK(rig.driver->get_slewing());
+    }
+    CHECK(rig.st->guide_command_count(1) == 2);
+    cel::nexstar_seams_for_testing(*rig.driver).send_queued.set({});
+}
+
 TEST_CASE("Celestron motion owner - a failed pulse rearm sends no later guide chunk and logs the reason once",
           "[celestron][telescope][pulseguiding][motion-owner]") {
     const bool standard_error = GENERATE(false, true);
@@ -258,7 +330,7 @@ TEST_CASE("Celestron motion owner - a failed pulse rearm sends no later guide ch
         if (message == expected) ++warnings;
     });
     NexstarRig rig;
-    cel::set_pulse_chunk_hook_for_testing(*rig.driver, [standard_error] {
+    cel::nexstar_seams_for_testing(*rig.driver).pulse_chunk.set([standard_error] {
         if (standard_error) throw std::runtime_error("failed rearm");
         throw 1;
     });
@@ -350,14 +422,14 @@ TEST_CASE("Celestron motion owner - the cap of a jog that took one axis from a G
     std::thread::id cap_thread;  // before the rig: the stored spawn seam refers to it until the rig dies
     NexstarRig rig;
     if (refused) {
-        cel::set_move_axis_cap_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
+        cel::nexstar_seams_for_testing(*rig.driver).move_axis_cap_spawn.set([](std::function<void()>) -> std::thread {
             throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
         });
     } else {
         rig.driver->set_move_axis_time_limit(2s);
         // The cap body starts late, as on a loaded runner: a real-time scheduling delay, which the stepping below must
         // wait out (the CI flake of 2026-12-11 stepped past the cap's deadline before its body first waited).
-        cel::set_move_axis_cap_spawn_for_testing(*rig.driver, [&cap_thread](std::function<void()> body) {
+        cel::nexstar_seams_for_testing(*rig.driver).move_axis_cap_spawn.set([&cap_thread](std::function<void()> body) {
             std::thread thread([body = std::move(body)] {
                 std::this_thread::sleep_for(200ms);
                 body();

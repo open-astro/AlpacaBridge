@@ -3394,7 +3394,7 @@ document.getElementById('vendor').addEventListener('change', function() {
     } else if (vendor === 'synscan') {
         document.getElementById('synscan-config').style.display = 'block';
     } else if (vendor === 'skywatcher') {
-        document.getElementById('skywatcher-config').style.display = 'block';
+        updateSkywatcherConfigFields();
     } else if (vendor === 'celestron') {
         document.getElementById('celestron-config').style.display = 'block';
         updateCelestronConnectionFields();
@@ -3436,6 +3436,10 @@ document.getElementById('vendor').addEventListener('change', function() {
         document.getElementById('weewx-config').style.display = 'block';
     } else if (vendor === 'openweather') {
         document.getElementById('openweather-config').style.display = 'block';
+    } else if (vendor === 'conditions') {
+        document.getElementById('conditions-config').style.display = 'block';
+    } else if (vendor === 'allsky') {
+        document.getElementById('allsky-config').style.display = 'block';
     } else if (vendor === 'remotealpaca') {
         document.getElementById('remotealpaca-config').style.display = 'block';
         updateRemoteAlpacaConfigFields();
@@ -3542,6 +3546,14 @@ function updateWandererastroConfigFields() {
 // iOptron covers three device types from one vendor config block: the mount
 // (telescope), the iMate PowerBox (switch) and the iEAF focuser. Show the
 // relevant sub-section based on the selected device type.
+// Sky-Watcher offers the EQMOD telescope and the SynLink switch: show the one the Device Type names.
+function updateSkywatcherConfigFields() {
+    const deviceTypeSelect = document.getElementById('device-type');
+    const isSwitch = deviceTypeSelect ? normalizeDeviceType(deviceTypeSelect.value) === 'switch' : false;
+    document.getElementById('skywatcher-config').style.display = isSwitch ? 'none' : 'block';
+    document.getElementById('skywatcher-switch-config').style.display = isSwitch ? 'block' : 'none';
+}
+
 function updateIoptronConfigFields() {
     const telescopeSection = document.getElementById('ioptron-telescope-config');
     const switchSection = document.getElementById('ioptron-switch-config');
@@ -4728,7 +4740,7 @@ document.getElementById('device-form').addEventListener('submit', async function
         if (!applyOpticsMm(formData, deviceData, 'synscanApertureDiameter', 'synscanFocalLength')) {
             return;
         }
-    } else if (deviceData.vendor === 'skywatcher') {
+    } else if (deviceData.vendor === 'skywatcher' && normalizedType === 'telescope') {
         if (!applyOpticsMm(formData, deviceData, 'skywatcherApertureDiameter', 'skywatcherFocalLength')) {
             return;
         }
@@ -5669,7 +5681,7 @@ async function wifiRenderNetworks(rescan) {
     try {
         networks = await wifiApi('/scan');
     } catch (e) {
-        list.innerHTML = '<p class="wifi-substatus">Scan failed: ' + e.message + '</p>';
+        list.innerHTML = '<p class="wifi-substatus">Scan failed: ' + escapeHtml(e.message) + '</p>';
         return;
     }
     const profiles = wifiState.profiles || [];

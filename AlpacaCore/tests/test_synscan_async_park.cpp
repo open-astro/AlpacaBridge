@@ -95,18 +95,10 @@ void check_six_hour_park_goto(const std::string& cmd) {
     CHECK(past_six <= resolution_hours);
 }
 
-// Steps the fake clock one `step` at a time, once the driver's task is parked
-// on it, until `pred` holds or `max_steps` steps pass. Each step waits for the
-// woken task to settle, so no step lands between two of its waits.
+// step_until() with the limit as a step count.
 bool advance_until(alpacacore::test::FakeTaskClock& clock, const std::function<bool()>& pred,
                    std::chrono::milliseconds step = std::chrono::milliseconds(250), int max_steps = 200) {
-    for (int i = 0; i < max_steps; ++i) {
-        if (pred()) return true;
-        clock.wait_for_waiters(1, std::chrono::milliseconds(100));
-        clock.advance(step);
-        clock.wait_for_woken_settled(std::chrono::seconds(2));
-    }
-    return pred();
+    return alpacacore::test::step_until(clock, pred, {.step = step, .limit = step * max_steps});
 }
 
 // Names the Park body's thread through the slew spawn seam, so a stepping loop waits for the body's own wait on the
@@ -116,7 +108,7 @@ bool advance_until(alpacacore::test::FakeTaskClock& clock, const std::function<b
 class ParkBodyThread {
 public:
     void install(alpacacore::TelescopeDriver& driver) {
-        alpacacore::vendor::synscan::set_slew_spawn_for_testing(driver, [this](std::function<void()> body) {
+        alpacacore::vendor::synscan::seams_for_testing(driver).slew_spawn.set([this](std::function<void()> body) {
             // After freeze() a later body (AbortSlew's stop check, #3202) is not the Park body this tracks.
             if (frozen_.load()) return std::thread(std::move(body));
             ended_.store(false);
@@ -247,8 +239,8 @@ TEST_CASE("SynScan - a garbled echo reply recovers on retry", "[synscan][telesco
         if (chunk.empty()) return "0#";
         switch (chunk[0]) {
             case 'K': {
-                const int attempt = echo_attempts->fetch_add(1);
-                if (attempt == 0) {
+                // Only the connect's own echo ('B'): a later query this fake answers too short sends another (#3710).
+                if (chunk == "KB" && echo_attempts->fetch_add(1) == 0) {
                     return "X#";  // wrong byte, first attempt only
                 }
                 return std::string(1, chunk.size() > 1 ? chunk[1] : 'K') + "#";
@@ -287,7 +279,7 @@ TEST_CASE("SynScan - a stale reply queued ahead of the echo does not fail the co
         if (chunk.empty()) return "0#";
         switch (chunk[0]) {
             case 'K':
-                echo_attempts->fetch_add(1);
+                if (chunk == "KB") echo_attempts->fetch_add(1);  // the connect's own echo, as above
                 return std::string("12AB0500,20000500#") + std::string(1, chunk.size() > 1 ? chunk[1] : 'K') + "#";
             case 'V':
                 return "042A00#";
@@ -970,17 +962,14 @@ TEST_CASE("SynScan Park without SetPark - a second Park after a slew elsewhere g
 TEST_CASE("SynScan Park without SetPark - an unknown alignment with no site parks where the mount is and warns",
           "[synscan][telescope][park]") {
     std::atomic<int> warnings{0};
-    struct SinkGuard {
-        alpacacore::logging::LogSink previous = alpacacore::logging::get_log_sink();
-        ~SinkGuard() { alpacacore::logging::set_log_sink(previous); }
-    } sink_guard;
-    alpacacore::logging::set_log_sink(
-        [&](alpacacore::logging::LogLevel level, std::string_view component, std::string_view message) {
-            if (level == alpacacore::logging::LogLevel::Warn && component == "SynScan" &&
-                message.find("Park: no site is known") != std::string_view::npos) {
-                ++warnings;
-            }
-        });
+    using alpacacore::logging::LogLevel;
+    const alpacacore::test::CaseLogSink sink(LogLevel::Warn,
+                                             [&](LogLevel level, std::string_view component, std::string_view message) {
+                                                 if (level == LogLevel::Warn && component == "SynScan" &&
+                                                     message.find("Park: no site is known") != std::string_view::npos) {
+                                                     ++warnings;
+                                                 }
+                                             });
     alpacacore::test::FakeTaskClock clock;
     auto st = make_handset(clock);
     st->model_id.store(255);  // no alignment the driver can name
@@ -988,16 +977,31 @@ TEST_CASE("SynScan Park without SetPark - an unknown alignment with no site park
     st->set_position("40000000,10000000#");  // RA 6 h, Dec 22.5
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
+    ParkBodyThread park;
     auto driver = connect_default_park_driver(server, clock);
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    park.install(*driver);
 
     driver->park();
-    REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }));
+    REQUIRE(park.finish(clock));
+    REQUIRE(driver->get_at_park());
     const auto gotos = st->goto_snapshot();
     REQUIRE(gotos.size() == 1);
     INFO("Park GOTO: " << gotos.front());
     CHECK(goto_ra_hours(gotos.front()) == Catch::Approx(6.0).margin(0.001));
     CHECK(goto_second_degrees(gotos.front()) == Catch::Approx(22.5).margin(0.001));
     CHECK(warnings.load() == 1);
+
+    // The fallback was for one Park only. With a site available again the next Park retries the default.
+    driver->unpark();
+    st->no_location.store(false);
+    clock.advance(3s);
+    driver->park();
+    REQUIRE(park.finish(clock));
+    REQUIRE(driver->get_at_park());
+    const auto retried = st->goto_snapshot();
+    REQUIRE(retried.size() == 2);
+    check_pole_park_goto(retried.back(), 90.0);
     driver->set_connected(false);
 }
 
@@ -1304,8 +1308,8 @@ TEST_CASE("SynScan async - malformed Park status reply persists through Slewing"
     auto driver = alpacacore::vendor::synscan::create_synscan_telescope_with_site(
         0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4, std::nullopt, std::nullopt,
         std::nullopt, std::nullopt, alpacacore::vendor::synscan::SynScanAlignmentSetting::Auto, clock);
-    alpacacore::vendor::synscan::set_slew_spawn_for_testing(
-        *driver, [&park_thread, park_ended](std::function<void()> body) {
+    alpacacore::vendor::synscan::seams_for_testing(*driver).slew_spawn.set(
+        [&park_thread, park_ended](std::function<void()> body) {
             std::thread thread([park_ended, body = std::move(body)] {
                 body();
                 park_ended->store(true);
@@ -1627,13 +1631,13 @@ TEST_CASE("SynScan - Connect fails when neither initial status sample can publis
     REQUIRE(server.ok());
     auto driver = mk(server.port(), clock);
     int samples = 0;
-    alpacacore::vendor::synscan::set_status_poll_after_sample_hook_for_testing(*driver, [&] {
+    alpacacore::vendor::synscan::seams_for_testing(*driver).status_poll_after_sample.set([&] {
         ++samples;
         throw std::runtime_error("status sample failed");
     });
     std::string message;
     const int code = alpacacore::test::error_code_of([&] { driver->set_connected(true); }, &message);
-    alpacacore::vendor::synscan::set_status_poll_after_sample_hook_for_testing(*driver, {});
+    alpacacore::vendor::synscan::seams_for_testing(*driver).status_poll_after_sample.set({});
     CHECK(code == alpacacore::AlpacaError::DriverException);
     CHECK(message == "SynScan status poll did not start");
     CHECK(samples == 2);
@@ -1650,7 +1654,7 @@ TEST_CASE("SynScan - Connected=false cancels a queued Connect before the handsha
     REQUIRE(server.ok());
     alpacacore::test::Latch closing;
     auto driver = mk(server.port(), clock);
-    alpacacore::vendor::synscan::set_closing_hook_for_testing(*driver, [&] { closing.block(); });
+    alpacacore::vendor::synscan::seams_for_testing(*driver).closing.set([&] { closing.block(); });
     int disconnect_error = -1;
     std::jthread disconnect(
         [&] { disconnect_error = alpacacore::test::worker_code_of([&] { driver->set_connected(false); }); });
@@ -1660,7 +1664,7 @@ TEST_CASE("SynScan - Connected=false cancels a queued Connect before the handsha
     const bool connect_queued = driver->get_connecting();
     closing.release();
     disconnect.join();
-    alpacacore::vendor::synscan::set_closing_hook_for_testing(*driver, {});
+    alpacacore::vendor::synscan::seams_for_testing(*driver).closing.set({});
 
     REQUIRE(disconnect_entered);
     REQUIRE(connect_queued);
@@ -1710,13 +1714,13 @@ TEST_CASE("SynScan - a failed Park status read after AbortSlew leaves no Park wa
     REQUIRE(held_read.wait_entered());
 
     // AbortSlew claims the slew slot before taking its wire turn. Only then may the old read fail.
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, [&] {
+    alpacacore::vendor::synscan::seams_for_testing(*driver).wire_turn_wait.set([&] {
         abort_claimed.store(true);
         held_read.release();
     });
     park_body.freeze();
     alpacacore::test::abort_slew_stepping(clock, *driver);
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});
+    alpacacore::vendor::synscan::seams_for_testing(*driver).wire_turn_wait.set({});
     driver->set_connected(false);  // Join the old Park body before inspecting its logs.
     CHECK(fail_poll.failed() == 1);
     CHECK(failed_after_claim.load());
@@ -1760,13 +1764,13 @@ TEST_CASE("SynScan Park - AbortSlew during the tracking stop or landing samples 
     // The tracking stop is written through to the frame at once: the body is held at its verification read.
     if (held_sample == 1) CHECK_FALSE(driver->get_tracking());
 
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, [&] {
+    alpacacore::vendor::synscan::seams_for_testing(*driver).wire_turn_wait.set([&] {
         abort_claimed = true;
         landing.release();
     });
     park_body.freeze();
     alpacacore::test::abort_slew_stepping(clock, *driver);
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});
+    alpacacore::vendor::synscan::seams_for_testing(*driver).wire_turn_wait.set({});
     REQUIRE(sample_returned_after_claim.load());
     // A T0 that went out before the abort took over does not leave the cache off: AbortSlew restores tracking.
     if (held_sample == 0) CHECK(driver->get_tracking());
@@ -1811,9 +1815,9 @@ TEST_CASE("SynScan Park - AbortSlew during the target verification leaves no Par
     REQUIRE(park_body.parked(clock));
     clock.advance(8s);
     REQUIRE(verification.wait_entered());
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, [&] { verification.release(); });
+    alpacacore::vendor::synscan::seams_for_testing(*driver).wire_turn_wait.set([&] { verification.release(); });
     alpacacore::test::call_stepping(clock, [&] { driver->abort_slew(); });
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});
+    alpacacore::vendor::synscan::seams_for_testing(*driver).wire_turn_wait.set({});
     driver->set_connected(false);  // join the park body before counting its warnings
     CHECK(park_warnings.load() == 0);
 }
@@ -1872,7 +1876,7 @@ TEST_CASE("SynScan Park - AbortSlew takes over a failed park before its stop or 
     alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
     driver->set_park();
     park_body.install(*driver);
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, [&] {
+    alpacacore::vendor::synscan::seams_for_testing(*driver).wire_turn_wait.set([&] {
         if (!failed_tracking_stop) return;
         if (park_body.on_body_thread()) {
             if (takeover == Takeover::BeforeStop) stop_stage.block();
@@ -1907,7 +1911,7 @@ TEST_CASE("SynScan Park - AbortSlew takes over a failed park before its stop or 
     REQUIRE(stop_stage.wait_entered());
     park_body.freeze();
     alpacacore::test::abort_slew_stepping(clock, *driver);
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});
+    alpacacore::vendor::synscan::seams_for_testing(*driver).wire_turn_wait.set({});
     CHECK(abort_claimed.load());
     REQUIRE(park_body.finish(clock));
     CHECK(park_cancels.load() == (takeover == Takeover::BeforeStop ? 0 : 1));
@@ -2015,7 +2019,7 @@ TEST_CASE("SynScan Park - overtaking an alt-az GOTO before its wire turn or duri
     REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
     alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
     driver->set_park();
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, [&] {
+    alpacacore::vendor::synscan::seams_for_testing(*driver).wire_turn_wait.set([&] {
         if (!park_queued.exchange(true)) {
             if (before_send) dispatch.block();
         } else {
@@ -2025,7 +2029,7 @@ TEST_CASE("SynScan Park - overtaking an alt-az GOTO before its wire turn or duri
     driver->park();
     REQUIRE(dispatch.wait_entered());
     alpacacore::test::abort_slew_stepping(clock, *driver);
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});
+    alpacacore::vendor::synscan::seams_for_testing(*driver).wire_turn_wait.set({});
     CHECK_FALSE(driver->get_at_park());
     CHECK_FALSE(driver->get_slewing());
     CHECK(response_held.load() == !before_send);
@@ -2047,7 +2051,7 @@ TEST_CASE("SynScan Park - an equatorial park overtaken before its wire turn send
     REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
     alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
     driver->set_park();
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, [&] {
+    alpacacore::vendor::synscan::seams_for_testing(*driver).wire_turn_wait.set([&] {
         if (!park_queued.exchange(true)) {
             dispatch.block();
         } else {
@@ -2057,7 +2061,7 @@ TEST_CASE("SynScan Park - an equatorial park overtaken before its wire turn send
     driver->park();
     REQUIRE(dispatch.wait_entered());
     alpacacore::test::abort_slew_stepping(clock, *driver);
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});
+    alpacacore::vendor::synscan::seams_for_testing(*driver).wire_turn_wait.set({});
     CHECK_FALSE(driver->get_at_park());
     CHECK_FALSE(driver->get_slewing());
     driver->set_connected(false);  // join the replaced worker before counting all its writes
@@ -2080,7 +2084,7 @@ TEST_CASE("SynScan Park - a park overtaken before its tracking stop sends no T0"
     alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
     driver->set_park();
     park_body.install(*driver);
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, [&] {
+    alpacacore::vendor::synscan::seams_for_testing(*driver).wire_turn_wait.set([&] {
         if (park_body.on_body_thread()) {
             if (++body_turns == 2) stop_turn.block();
         } else {
@@ -2092,7 +2096,7 @@ TEST_CASE("SynScan Park - a park overtaken before its tracking stop sends no T0"
     clock.advance(8s);
     REQUIRE(stop_turn.wait_entered());
     alpacacore::test::call_stepping(clock, [&] { driver->abort_slew(); });
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});
+    alpacacore::vendor::synscan::seams_for_testing(*driver).wire_turn_wait.set({});
     driver->set_connected(false);  // join the park body before counting all its writes
     const auto sent = handset->command_snapshot();
     CHECK(std::count(sent.begin(), sent.end(), std::string("T\0", 2)) == 0);
@@ -2146,7 +2150,7 @@ TEST_CASE("SynScan Park - an alt-az park body that starts late holds Slewing for
     std::promise<void> may_start;
     const std::shared_future<void> start = may_start.get_future().share();
     std::atomic<std::thread::id> body{};
-    alpacacore::vendor::synscan::set_slew_spawn_for_testing(*driver, [&](std::function<void()> fn) {
+    alpacacore::vendor::synscan::seams_for_testing(*driver).slew_spawn.set([&](std::function<void()> fn) {
         return std::thread([&, fn = std::move(fn)] {
             body = std::this_thread::get_id();
             start.wait();
@@ -2754,7 +2758,7 @@ TEST_CASE("SynScan Park - an equatorial park overtaken during its GOTO reply lea
     alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
     driver->set_park();
     park_body.install(*driver);
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, [&] {
+    alpacacore::vendor::synscan::seams_for_testing(*driver).wire_turn_wait.set([&] {
         if (park_queued.exchange(true)) {
             dispatch.release();  // AbortSlew has claimed the operation
         }
@@ -2762,7 +2766,7 @@ TEST_CASE("SynScan Park - an equatorial park overtaken during its GOTO reply lea
     driver->park();
     REQUIRE(dispatch.wait_entered());
     alpacacore::test::call_stepping(clock, [&] { driver->abort_slew(); });
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});
+    alpacacore::vendor::synscan::seams_for_testing(*driver).wire_turn_wait.set({});
     REQUIRE(park_body.finish(clock));
     alpacacore::test::require_alpaca_error([&] { static_cast<void>(driver->get_target_right_ascension()); },
                                            alpacacore::AlpacaError::ValueNotSet);

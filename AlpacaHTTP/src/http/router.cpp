@@ -2641,20 +2641,16 @@ Response Router::dispatch_device_method(std::shared_ptr<alpacacore::AlpacaDriver
                     // one client's disconnect must not take the mount away
                     // from the imaging app still using it.
                     device->disconnect();
-                    auto deadline = std::chrono::steady_clock::now()
-                                  + std::chrono::seconds(8);
-                    // Wait on get_connecting() alone, not get_connected(): some
-                    // drivers clear their connected flag at the START of teardown
-                    // (driver-lifecycle.instructions.md: state must be cleared before a throwing SDK
-                    // call), so get_connected() can flip false while the
-                    // disconnect task is still in flight. Gating on it here let
-                    // this handler return "done" before the task actually
-                    // finished, letting the next Connect() race the still-running
-                    // task and get silently dropped by AsyncConnectable's
-                    // connect-vs-in-flight-disconnect rule (QHY ConformU failure).
-                    while (device->get_connecting() && std::chrono::steady_clock::now() < deadline) {
-                        std::this_thread::sleep_for(
-                            std::chrono::milliseconds(50));
+                    const auto limit =
+                        std::chrono::milliseconds(disconnect_wait_limit_ms_.load(std::memory_order_relaxed));
+                    const auto deadline = std::chrono::steady_clock::now() + limit;
+                    // Connected can clear at the start of teardown. Only Connecting tracks the whole task.
+                    while (device->get_connecting() && !stopping() && std::chrono::steady_clock::now() < deadline) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                    }
+                    if (device->get_connecting()) {
+                        throw alpacacore::AlpacaException(device->get_name() + " was still disconnecting",
+                                                          alpacacore::AlpacaError::DriverException);
                     }
                 }
                 return call.ok_void();
@@ -2800,7 +2796,8 @@ Response Router::dispatch_device_method(std::shared_ptr<alpacacore::AlpacaDriver
             if (request.method() == HttpMethod::GET) {
                 // Issue #776: Connecting is the completion property of
                 // Connect(), so a connect that failed raises its error here,
-                // on every read, until the next Connect or Disconnect. Read
+                // on every read, until the next Connect or Disconnect, and for
+                // 30 s at most (#3619: a later client is not turned away). Read
                 // after get_connecting(): the base stores the error before it
                 // publishes the task as finished.
                 const bool connecting = device->get_connecting();
@@ -3587,6 +3584,10 @@ Response Router::handle_remove_device(const Request& request, std::uint32_t serv
             // the registering handlers refuse a device the registry no
             // longer resolves (PR #164 review).
             client_ledger_->purge(device.get());
+            // A request inside ImageArray keeps the removed camera alive: end its download (issue #3924).
+            if (auto* camera = dynamic_cast<alpacacore::CameraDriver*>(device.get())) {
+                camera->set_image_downloads_allowed(false);
+            }
         } else {
             was_registered = registry.unregister_device(device_type, device_number);
         }

@@ -1166,6 +1166,40 @@ TEST_CASE("WandererAstro Cover Protocol Wrapper - a write's loss keeps its reaso
     CHECK_FALSE(wrapper.link_fault().has_value());
 }
 
+// Falsified by: wandererastro_stream_session.cpp end_link_from_reader without its connected_ check (the Disconnect logs
+// a lost link and leaves a loss stamp).
+TEST_CASE("WandererAstro Cover Protocol Wrapper - a fault that goes stale during a Disconnect is no link loss",
+          "[wandererastro][covercalibrator][unit][fake][link-lost]") {
+    const alpacacore::test::CaseLog log("WandererAstro");
+    alpacacore::test::Latch held;
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer cover(kCoverFrame, std::chrono::milliseconds(20));
+    std::atomic<bool> armed{false};
+    wanderer::WandererProtocolWrapper wrapper(clock);
+    std::future<void> disconnect;
+    const alpacacore::test::ReleaseLatchOnExit release{held};
+    wrapper.set_byte_hook_for_testing([&](char) {
+        if (armed.exchange(false)) held.block();
+    });
+    wrapper.connect(cover_config(cover.slave_path()));
+    cover.set_muted(true);
+    REQUIRE(alpacacore::test::wanderer::drain_after_mute(cover, clock));
+    REQUIRE(alpacacore::test::wanderer::advance_one_pass(clock, std::chrono::milliseconds(10001)));
+    REQUIRE(wrapper.link_fault().has_value());  // faulted, not lost
+    armed.store(true);
+    cover.set_muted(false);
+    REQUIRE(held.wait_entered());  // the reader has a byte and has not judged the fault's age yet
+
+    clock.advance(alpacacore::util::kLinkStalenessBound);
+    disconnect = std::async(std::launch::async, [&] { wrapper.disconnect(); });
+    REQUIRE(wait_until([&] { return !wrapper.is_connected(); }, std::chrono::seconds(5)));
+    held.release();
+    disconnect.get();
+    CHECK(log.count("link lost") == 0);
+    CHECK_FALSE(wrapper.consume_link_lost_at().has_value());
+    CHECK_FALSE(wrapper.link_fault().has_value());
+}
+
 // Falsified by: wandererastro_covercalibrator_driver.cpp set_connected not checking protocol_.link_alive() after the
 // wrapper connect, so a session that died on the way up is published.
 TEST_CASE("WandererAstro CoverCalibrator Driver - a link lost between the wrapper connect and the publish fails it",

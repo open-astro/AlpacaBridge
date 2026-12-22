@@ -35,6 +35,7 @@
 #include <alpacacore/util/raw_command_policy.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/util/telescope_command_gate.h>
+#include <alpacacore/util/test_seams.h>
 #include <alpacacore/util/utc_offset.h>
 #include <alpacacore/vendor/celestron/celestron_protocol_wrapper.h>
 #include <alpacacore/vendor/celestron/celestron_telescope_driver.h>
@@ -221,6 +222,14 @@ public:
           clock_(clock) {
         guide_rate_.ra = kDefaultGuideRateDegPerSec;
         guide_rate_.dec = kDefaultGuideRateDegPerSec;
+        seams_.slew_spawn.bind(slew_);
+        seams_.status_poll_spawn.bind(polled_);
+        seams_.clock_resync_spawn.bind(clock_resync_);
+        seams_.stop_verify_spawn.bind(abort_verify_);
+        seams_.pulse_spawn.bind_sink([this](const util::TestSpawn::Spawn& spawn) {
+            for (auto& slot : pulse_ops_) slot.set_spawn_for_testing(spawn);
+        });
+        seams_.move_axis_cap_spawn.bind(move_axis_cap_);
     }
 
     ~CelestronTelescopeDriver() override {
@@ -311,14 +320,17 @@ public:
         std::lock_guard<std::mutex> resync_gate(clock_resync_gate_mutex_);
         // The pending flag is not cleared here: a hook that found this gate held has just set it, and this call's
         // exit consumes it. Every earlier call's exit consumed its own (a disconnect's drops it), so none is stale.
-        run_clock_resync_hook(ClockResyncStep::Gated);
+        seams_.clock_resync(ClockResyncStep::Gated);
         std::unique_lock<std::mutex> ilock(initiator_mutex_, std::defer_lock);
         // Decision 0009 point 4: a lost link is relinked only by the client's Connected=true, which tears the dead
         // session down (slew bodies included) and connects afresh.
-        const bool relink = connected && connected_.load() && link_lost();
-        if (relink) {
+        const bool over_lost_link = connected_.load() && link_lost();
+        const bool relink = connected && over_lost_link;
+        if (over_lost_link) {
             // #2409 (#2396 AB-9): a motion this driver started may still run on the mount; the reconnect stops it
-            // before anything else (connect_session()).
+            // before anything else (connect_session()). Recorded before the teardown clears the motion state, on a
+            // Connect or a Disconnect over the lost link (#3738). A Disconnect over a live link records nothing: the
+            // client left the motion on a link it could still command.
             std::lock_guard<std::mutex> lock(mutex_);
             relink_stop_.note_link_lost(driver_motion_active_locked());
         }
@@ -887,7 +899,7 @@ public:
         std::lock_guard<std::mutex> transition(transition_mutex_);
         std::lock_guard<std::mutex> initiator(initiator_mutex_);
         refuse_while_moving("SiteLatitude");
-        run_clock_resync_hook(ClockResyncStep::ClientWriting);
+        seams_.clock_resync(ClockResyncStep::ClientWriting);
         LocationInfo info = current_location();
         info.latitude_degrees = latitude;
         CelestronProtocolWrapper::instance().set_location(info);
@@ -912,7 +924,7 @@ public:
         std::lock_guard<std::mutex> transition(transition_mutex_);
         std::lock_guard<std::mutex> initiator(initiator_mutex_);
         refuse_while_moving("SiteLongitude");
-        run_clock_resync_hook(ClockResyncStep::ClientWriting);
+        seams_.clock_resync(ClockResyncStep::ClientWriting);
         LocationInfo info = current_location();
         info.longitude_degrees = longitude;
         CelestronProtocolWrapper::instance().set_location(info);
@@ -1095,7 +1107,7 @@ public:
         check_connected();
         refuse_while_moving("UTCDate");
         const TimeWrite write = prepare_time_write(utc);
-        run_clock_resync_hook(ClockResyncStep::ClientWriting);
+        seams_.clock_resync(ClockResyncStep::ClientWriting);
         // The generation bump and the stamp go in the write's own exchange (#2419): a host clock re-sync decided
         // before this reaches the wire leaves the mount clock to it, and whichever time write is later on the wire
         // is the one UTCDate publishes, whatever order the two publish in.
@@ -1106,7 +1118,7 @@ public:
             sequence = ++time_write_sequence_;
             return write.info;
         });
-        run_clock_resync_hook(ClockResyncStep::ClientWritten);
+        seams_.clock_resync(ClockResyncStep::ClientWritten);
         std::lock_guard<std::mutex> lock(mutex_);
         if (connected_) {
             publish_sequenced_time_write_locked(write, sequence);
@@ -1130,7 +1142,7 @@ public:
             do {
                 std::unique_lock<std::mutex> gate(clock_resync_gate_mutex_, std::try_to_lock);
                 if (!gate.owns_lock()) {
-                    run_clock_resync_hook(ClockResyncStep::HookBusy);
+                    seams_.clock_resync(ClockResyncStep::HookBusy);
                     return;  // the holder looks at the flag after it lets go
                 }
                 // One body covers this change and any left pending before it.
@@ -1150,7 +1162,7 @@ private:
             const std::uint64_t generation = utc_write_generation_.load();
             clock_resync_.start([this, why = std::move(why), generation](util::OperationContext& ctx) {
                 run_clock_resync(ctx, why, generation);
-                run_clock_resync_hook(ClockResyncStep::Finished);
+                seams_.clock_resync(ClockResyncStep::Finished);
             });
         } catch (const std::exception& e) {
             ALPACA_LOG_WARN("Celestron", std::string("Could not start the mount clock re-sync: ") + e.what());
@@ -1177,7 +1189,7 @@ private:
                 std::unique_lock<std::mutex> gate(clock_resync_gate_mutex_, std::try_to_lock);
                 if (!gate.owns_lock()) return;
                 start_pending_clock_resync_gate_locked();
-                run_clock_resync_hook(ClockResyncStep::ExitChecked);
+                seams_.clock_resync(ClockResyncStep::ExitChecked);
             } while (host_clock_gate_.owed());
         } catch (...) {  // NOLINT(bugprone-empty-catch): a destructor's body (only the test hook can throw)
         }
@@ -1213,7 +1225,7 @@ private:
     // mount clock as it was; it latches nothing beyond what the failed exchange itself does.
     void run_clock_resync(util::OperationContext& ctx, const std::string& why, std::uint64_t generation) {
         if (!util::HostClockTrust::trusted()) return;
-        run_clock_resync_hook(ClockResyncStep::Decided);
+        seams_.clock_resync(ClockResyncStep::Decided);
 
         enum class Outcome : std::uint8_t { Stopped, AlignmentUnknown, Aligned, ClientWrote, Moving, Written };
         const auto give_up_at = clock_.now() + util::kHostClockResyncMotionBound;
@@ -1232,7 +1244,7 @@ private:
                 known_moving = driver_motion_active_locked();
             }
             if (known_moving) outcome = Outcome::Moving;
-            if (!known_moving) run_clock_resync_hook(ClockResyncStep::Exchange);
+            if (!known_moving) seams_.clock_resync(ClockResyncStep::Exchange);
             try {
                 if (!known_moving)
                     CelestronProtocolWrapper::instance().set_time_if_alignment_checked(
@@ -1301,7 +1313,7 @@ private:
             }
             if (!ctx.wait_for(util::kHostClockResyncMotionPoll)) return;
         }
-        run_clock_resync_hook(ClockResyncStep::Written);
+        seams_.clock_resync(ClockResyncStep::Written);
         {
             std::lock_guard<std::mutex> lock(mutex_);
             // The write reached the wire, so the mount now runs on it: publish it even when a newer body superseded
@@ -1314,21 +1326,7 @@ private:
         ALPACA_LOG_INFO("Celestron", why + "; the mount clock was set from the host clock");
     }
 
-    void run_clock_resync_hook(ClockResyncStep step) const {
-        std::function<void(ClockResyncStep)> hook;
-        {
-            std::lock_guard<std::mutex> lock(status_poll_hook_mutex_);
-            hook = clock_resync_hook_;
-        }
-        if (hook) hook(step);
-    }
-
 public:
-    void set_clock_resync_hook_for_testing(std::function<void(ClockResyncStep)> hook) {
-        std::lock_guard<std::mutex> lock(status_poll_hook_mutex_);
-        clock_resync_hook_ = std::move(hook);
-    }
-
     void find_home() override {
         std::lock_guard<std::mutex> ilock(initiator_mutex_);
         std::unique_lock<std::mutex> lock(mutex_);
@@ -1564,7 +1562,7 @@ public:
     };
 
     FailureStop stop_park_slew_unless_superseded(const util::MotionClaim& claim) const {
-        run_failure_stop_hook(FailureStopStep::BeforeSend);
+        seams_.failure_stop(FailureStopStep::BeforeSend);
         std::unique_lock<std::mutex> ilock(initiator_mutex_, std::try_to_lock);
         if (!ilock.owns_lock()) {
             bool first_deferral = false;
@@ -1594,7 +1592,7 @@ public:
     // that still holds the mount: a retry that read the stop before an initiator handed it on leaves it handed on.
     void send_failure_stop(const util::MotionClaim& claim, const std::string& message, bool home) const {
         const FailureStop stop = stop_park_slew_unless_superseded(claim);
-        run_failure_stop_hook(FailureStopStep::BeforePublish);
+        seams_.failure_stop(FailureStopStep::BeforePublish);
         std::lock_guard<std::mutex> lock(mutex_);
         if (!connected_) return;
         if (stop.outcome == StopOutcome::Busy) {
@@ -1761,7 +1759,7 @@ public:
     // Lease book (#2856): note_axis_stopped() stays here, under mutex_ beside the flag write.
     void keep_move_axis_cap_outcome(int axis, const util::MotionClaim& claim, const util::OperationContext& ctx,
                                     util::MoveAxisCap::Outcome outcome, const std::string& text) {
-        run_failure_stop_hook(FailureStopStep::AxisCapPublish);
+        seams_.failure_stop(FailureStopStep::AxisCapPublish);
         std::lock_guard<std::mutex> lock(mutex_);
         if (!move_axis_cap_owns_locked(axis, claim, ctx)) {
             return;  // a newer command, a stop, AbortSlew or a disconnect owns the axis
@@ -2083,7 +2081,7 @@ public:
                 lock, [] { return true; },
                 [&] {
                     protocol.pulse_guide_axis(axis, velocity, first_chunk_cs);
-                    run_clock_resync_hook(ClockResyncStep::PulseSent);  // test seam: the pulse is out, mutex_ free
+                    seams_.clock_resync(ClockResyncStep::PulseSent);  // test seam: the pulse is out, mutex_ free
                 });
         } catch (...) {
             disarm_locked();  // the gate holds mutex_ again here
@@ -2108,7 +2106,7 @@ public:
                     while (left > 0) {
                         const int chunk = std::min(left, 255);
                         try {
-                            run_pulse_chunk_hook();  // test seam: a newer command can land before the chunk's gate
+                            seams_.pulse_chunk();  // test seam: a newer command can land before the chunk's gate
                             std::unique_lock<std::mutex> chunk_lock(mutex_);
                             const bool sent = send_motion_locked(
                                 chunk_lock, [&] { return pulse_owns_locked(ctx, claim); },
@@ -3332,6 +3330,7 @@ private:
     // still holds once the gate frees (accepted; a hardware-timed chunk that goes out late just ends the pulse late).
     template <typename Owns, typename Fn>
     bool send_motion_locked(std::unique_lock<std::mutex>& lock, Owns&& owns, Fn&& fn) const {
+        if (motion_sends_in_flight_ != 0) seams_.send_queued();  // test seam: mutex_ held
         send_cv_.wait(lock, [&] { return !owns() || motion_sends_in_flight_ == 0; });
         if (!owns()) {
             return false;
@@ -3392,32 +3391,6 @@ private:
         move_axis_cap_.cancel_all();
     }
 
-public:
-    void set_slew_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        slew_.set_spawn_for_testing(std::move(spawn));
-    }
-    void set_status_poll_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        polled_.set_spawn_for_testing(std::move(spawn));
-    }
-
-    void set_clock_resync_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        clock_resync_.set_spawn_for_testing(std::move(spawn));
-    }
-
-    void set_stop_verify_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        abort_verify_.set_spawn_for_testing(std::move(spawn));
-    }
-
-    void set_pulse_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        pulse_ops_[0].set_spawn_for_testing(spawn);
-        pulse_ops_[1].set_spawn_for_testing(std::move(spawn));
-    }
-
-    void set_move_axis_cap_spawn_for_testing(const std::function<std::thread(std::function<void()>)>& spawn) {
-        move_axis_cap_.set_spawn_for_testing(spawn);
-    }
-
-private:
     // Ends every pulse's state: the IsPulseGuiding windows and the position holds and corrections they armed
     // (decision 0022 rule 2). AbortSlew, connect, disconnect and claim_slew_locked() (the slews, Park, FindHome) call
     // it.
@@ -3778,7 +3751,7 @@ private:
         if (seeding_.load()) {
             return seed_;
         }
-        run_status_poll_before_tick_hook();  // test seam: no lock held, the pause check below follows it
+        seams_.status_poll_before_tick();  // test seam: no lock held, the pause check below follows it
         // Held for the whole tick, so pausing the poll can wait out a tick already in flight.
         std::lock_guard<std::mutex> tick_lock(status_poll_tick_mutex_);
         // The module checks its own pause flag before probe() runs, so a pause set after that check would still let
@@ -3929,7 +3902,7 @@ private:
                                   manual_axis_slewing_[1] || slew_hold_.active(clock_.now()));
             read_site = !site_info_valid_ && plan.full && site_read_due_locked();
         }
-        run_status_poll_after_plan_hook();  // test seam: the tick has its plan, mutex_ is free
+        seams_.status_poll_after_plan();  // test seam: the tick has its plan, mutex_ is free
         if (read_site) {
             std::optional<LocationInfo> site;
             try {
@@ -3952,7 +3925,7 @@ private:
             }
         }
         const Sample sample = sample_raw(plan);
-        run_status_poll_after_sample_hook();
+        seams_.status_poll_after_sample();
         std::lock_guard<std::mutex> lock(mutex_);
         if (session_gone_locked()) {  // a hangup a slow field swallowed in the sample is still a lost link
             return std::nullopt;
@@ -3961,93 +3934,12 @@ private:
         return decode_sample(sample, previous ? previous->value : PolledFrame{});
     }
 
-    void run_slewing_read_hook(SlewingReadStep step = SlewingReadStep::Status) const {
-        std::function<void()> hook;
-        {
-            std::lock_guard<std::mutex> lock(status_poll_hook_mutex_);
-            if (step == slewing_read_step_) hook = slewing_read_hook_;
-        }
-        if (hook) {
-            hook();
-        }
-    }
-
-    void run_pulse_chunk_hook() const {
-        std::function<void()> hook;
-        {
-            std::lock_guard<std::mutex> lock(status_poll_hook_mutex_);
-            hook = pulse_chunk_hook_;
-        }
-        if (hook) {
-            hook();
-        }
-    }
-
-    void run_failure_stop_hook(FailureStopStep step) const {
-        std::function<void()> hook;
-        {
-            std::lock_guard<std::mutex> lock(status_poll_hook_mutex_);
-            if (failure_stop_step_ == step) hook = failure_stop_hook_;
-        }
-        if (hook) {
-            hook();
-        }
-    }
-
-    // The two slew test seams release mutex_ only when a hook is set, so a production run is unchanged.
-    void run_slew_dispatch_hook(std::unique_lock<std::mutex>& lock) const {
-        std::function<void()> hook;
-        {
-            std::lock_guard<std::mutex> hook_lock(status_poll_hook_mutex_);
-            hook = slew_dispatch_hook_;
-        }
-        if (hook) {
-            without_lock(lock, hook);
-        }
-    }
-
+    // Test seam: mutex_ is released only when the hook names a function for this step, so a production run is
+    // unchanged.
     void run_slew_body_hook(std::unique_lock<std::mutex>& lock, const util::OperationContext& ctx,
                             SlewBodyStep step = SlewBodyStep::Dispatched) const {
-        SlewBodyHook hook;
-        {
-            std::lock_guard<std::mutex> hook_lock(status_poll_hook_mutex_);
-            if (step == slew_body_step_) hook = slew_body_hook_;
-        }
-        if (hook) {
+        if (const SlewBodyHook hook = seams_.slew_body(step)) {
             without_lock(lock, [&] { hook([&ctx] { return ctx.stop_reason(); }); });
-        }
-    }
-
-    void run_status_poll_after_sample_hook() {
-        std::function<void()> hook;
-        {
-            std::lock_guard<std::mutex> lock(status_poll_hook_mutex_);
-            hook = status_poll_after_sample_hook_;
-        }
-        if (hook) {
-            hook();
-        }
-    }
-
-    void run_status_poll_before_tick_hook() {
-        std::function<void()> hook;
-        {
-            std::lock_guard<std::mutex> lock(status_poll_hook_mutex_);
-            hook = status_poll_before_tick_hook_;
-        }
-        if (hook) {
-            hook();
-        }
-    }
-
-    void run_status_poll_after_plan_hook() {
-        std::function<void()> hook;
-        {
-            std::lock_guard<std::mutex> lock(status_poll_hook_mutex_);
-            hook = status_poll_after_plan_hook_;
-        }
-        if (hook) {
-            hook();
         }
     }
 
@@ -4075,48 +3967,8 @@ public:
         return !link_lost();
     }
 
-    void set_slewing_read_hook_for_testing(std::function<void()> hook, SlewingReadStep step) {
-        std::lock_guard<std::mutex> lock(status_poll_hook_mutex_);
-        slewing_read_step_ = step;
-        slewing_read_hook_ = std::move(hook);
-    }
-
-    void set_pulse_chunk_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> lock(status_poll_hook_mutex_);
-        pulse_chunk_hook_ = std::move(hook);
-    }
-
-    void set_failure_stop_hook_for_testing(std::function<void()> hook, FailureStopStep step) {
-        std::lock_guard<std::mutex> lock(status_poll_hook_mutex_);
-        failure_stop_hook_ = std::move(hook);
-        failure_stop_step_ = step;
-    }
-
-    void set_slew_dispatch_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> lock(status_poll_hook_mutex_);
-        slew_dispatch_hook_ = std::move(hook);
-    }
-
-    void set_slew_body_hook_for_testing(SlewBodyHook hook, SlewBodyStep step) {
-        std::lock_guard<std::mutex> lock(status_poll_hook_mutex_);
-        slew_body_hook_ = std::move(hook);
-        slew_body_step_ = step;
-    }
-
-    void set_status_poll_after_sample_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> lock(status_poll_hook_mutex_);
-        status_poll_after_sample_hook_ = std::move(hook);
-    }
-
-    void set_status_poll_before_tick_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> lock(status_poll_hook_mutex_);
-        status_poll_before_tick_hook_ = std::move(hook);
-    }
-
-    void set_status_poll_after_plan_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> lock(status_poll_hook_mutex_);
-        status_poll_after_plan_hook_ = std::move(hook);
-    }
+    // The hook and spawn seams, for nexstar_seams_for_testing().
+    CelestronTelescopeSeams& seams() { return seams_; }
 
 private:
     bool link_faulted() const { return !polled_.fault().empty(); }
@@ -4194,7 +4046,8 @@ private:
                 if (was_slewing && !slewing) {
                     measurement = take_measurement(landed_plan);
                 }
-                run_slewing_read_hook();  // test seam: a newer motion command lands before the read is applied
+                // Test seam: a newer motion command lands before the read is applied.
+                seams_.slewing_read(SlewingReadStep::Status);
                 return std::make_tuple(slewing, measurement);
             });
             if (lost_locked(generation)) {
@@ -4651,7 +4504,8 @@ private:
         }
         const bool hc = hc_available_;
         const bool precise = use_precise_commands_;
-        run_slew_dispatch_hook(lock);  // test seam: an initiator lands between the flip decision and the GOTO
+        // Test seam: an initiator lands between the flip decision and the GOTO. mutex_ is released only for a hook.
+        if (const auto run = seams_.slew_dispatch()) without_lock(lock, run);
         bool sent = false;
         try {
             sent = send_motion_locked(lock, still_mine, [&] {
@@ -4788,7 +4642,7 @@ private:
         const SamplePlan plan = sample_plan_locked(true);
         const Measurement landed = without_lock(lock, [&] {
             const auto reading = take_measurement(plan);
-            run_slewing_read_hook(SlewingReadStep::BlockingLanding);
+            seams_.slewing_read(SlewingReadStep::BlockingLanding);
             return reading;
         });
         if (lost_locked(mine)) {
@@ -4862,10 +4716,10 @@ private:
     mutable int home_status_poll_failures_ = 0;
     mutable util::HoldWindow slew_hold_;  // under mutex_; Slewing's 8 s hold from a GOTO's start (decision 0022)
     mutable bool manual_axis_slewing_[2] = {false, false};
-    // #2409: a relink found driver motion under way when the link was lost; the next connect_session() that opens the
-    // port sends the stops before anything else. Kept across a failed open and a Disconnect, since the mount may still
-    // be moving then too, and kept when the stop fails, whether the Connect then completes or not; only a stop that
-    // went out clears it (#3072 review). Under transition_mutex_.
+    // #2409: a Connect or a Disconnect over a lost link (#3738) found driver motion under way; the next
+    // connect_session() that opens the port sends the stops before anything else. Kept across a failed open and a
+    // Disconnect, since the mount may still be moving then too, and kept when the stop fails, whether the Connect then
+    // completes or not; only a stop that went out clears it (#3072 review). Under transition_mutex_.
     util::RelinkMotionStop relink_stop_;
     // #2409: the claim of each axis's running MoveAxis, so the cap's stop (move_axis_cap_hooks()) acts only
     // while that MoveAxis still owns the axis. Under mutex_.
@@ -4965,6 +4819,8 @@ private:
     std::mutex transition_mutex_;
     // Declared last, initialised last; must outlive the driver (decision 0005).
     util::TaskClock& clock_;
+    // Test seams, bound in the constructor; empty in production. Declared before the slots, whose bodies run the hooks.
+    CelestronTelescopeSeams seams_;
     // Declared after clock_ (the slots take it) and last, so they are destroyed
     // (and join) before any member their bodies touch. The slew slot carries
     // slew, Park and the completion tails; each axis has its own pulse slot and
@@ -4975,22 +4831,9 @@ private:
     util::AsyncOperation pulse_ops_[2] = {{"Celestron pulse guide (RA)", pulse_generation_[0], clock_},
                                           {"Celestron pulse guide (Dec)", pulse_generation_[1], clock_}};
     util::OperationGeneration poll_generation_;
-    std::mutex status_poll_tick_mutex_;  // held across one poll-body tick
-    mutable std::mutex status_poll_hook_mutex_;
-    std::function<void()> status_poll_after_sample_hook_;
-    std::function<void()> status_poll_after_plan_hook_;  // guarded by status_poll_hook_mutex_
-    std::function<void()> status_poll_before_tick_hook_;  // guarded by status_poll_hook_mutex_
+    std::mutex status_poll_tick_mutex_;                   // held across one poll-body tick
     std::atomic<bool> poll_paused_{false};                // test seam: see probe()
     std::atomic<std::thread::id> direct_tick_thread_{};   // the thread inside poll_status_now_for_testing, if any
-    SlewingReadStep slewing_read_step_ = SlewingReadStep::Status;
-    std::function<void()> slewing_read_hook_;   // guarded by status_poll_hook_mutex_
-    FailureStopStep failure_stop_step_ = FailureStopStep::BeforeSend;
-    std::function<void()> failure_stop_hook_;   // guarded by status_poll_hook_mutex_
-    std::function<void()> pulse_chunk_hook_;    // guarded by status_poll_hook_mutex_
-    std::function<void()> slew_dispatch_hook_;  // guarded by status_poll_hook_mutex_
-    SlewBodyStep slew_body_step_ = SlewBodyStep::Dispatched;
-    SlewBodyHook slew_body_hook_;               // guarded by status_poll_hook_mutex_
-    std::function<void(ClockResyncStep)> clock_resync_hook_;  // guarded by status_poll_hook_mutex_
     // open-astro#2419, the host clock re-sync. Bumped under mutex_ by each client UTCDate write inside its own
     // exchange; a re-sync that sees it change since its decision does not write. Atomic so the hook reads it without
     // a lock.
@@ -5056,44 +4899,8 @@ std::optional<util::TaskClock::clock::time_point> consume_nexstar_link_lost_at_f
     return dynamic_cast<CelestronTelescopeDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
-void set_slew_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* celestron = dynamic_cast<CelestronTelescopeDriver*>(&driver)) {
-        celestron->set_slew_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_status_poll_spawn_for_testing(TelescopeDriver& driver,
-                                       std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* celestron = dynamic_cast<CelestronTelescopeDriver*>(&driver)) {
-        celestron->set_status_poll_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_clock_resync_spawn_for_testing(TelescopeDriver& driver,
-                                        std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* celestron = dynamic_cast<CelestronTelescopeDriver*>(&driver)) {
-        celestron->set_clock_resync_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_stop_verify_spawn_for_testing(TelescopeDriver& driver,
-                                       std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* celestron = dynamic_cast<CelestronTelescopeDriver*>(&driver)) {
-        celestron->set_stop_verify_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_pulse_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* celestron = dynamic_cast<CelestronTelescopeDriver*>(&driver)) {
-        celestron->set_pulse_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
-                                         std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* celestron = dynamic_cast<CelestronTelescopeDriver*>(&driver)) {
-        celestron->set_move_axis_cap_spawn_for_testing(std::move(spawn));
-    }
+CelestronTelescopeSeams& nexstar_seams_for_testing(TelescopeDriver& driver) {
+    return dynamic_cast<CelestronTelescopeDriver&>(driver).seams();
 }
 
 void set_status_poll_paused_for_testing(TelescopeDriver& driver, bool paused) {
@@ -5107,60 +4914,6 @@ bool poll_status_now_for_testing(TelescopeDriver& driver) {
         return celestron->poll_status_now_for_testing();
     }
     return false;
-}
-
-void set_status_poll_after_sample_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* celestron = dynamic_cast<CelestronTelescopeDriver*>(&driver)) {
-        celestron->set_status_poll_after_sample_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_status_poll_before_tick_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* celestron = dynamic_cast<CelestronTelescopeDriver*>(&driver)) {
-        celestron->set_status_poll_before_tick_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_status_poll_after_plan_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* celestron = dynamic_cast<CelestronTelescopeDriver*>(&driver)) {
-        celestron->set_status_poll_after_plan_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_pulse_chunk_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* celestron = dynamic_cast<CelestronTelescopeDriver*>(&driver)) {
-        celestron->set_pulse_chunk_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_slewing_read_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook, SlewingReadStep step) {
-    if (auto* celestron = dynamic_cast<CelestronTelescopeDriver*>(&driver)) {
-        celestron->set_slewing_read_hook_for_testing(std::move(hook), step);
-    }
-}
-
-void set_failure_stop_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook, FailureStopStep step) {
-    if (auto* celestron = dynamic_cast<CelestronTelescopeDriver*>(&driver)) {
-        celestron->set_failure_stop_hook_for_testing(std::move(hook), step);
-    }
-}
-
-void set_slew_body_hook_for_testing(TelescopeDriver& driver, SlewBodyHook hook, SlewBodyStep step) {
-    if (auto* celestron = dynamic_cast<CelestronTelescopeDriver*>(&driver)) {
-        celestron->set_slew_body_hook_for_testing(std::move(hook), step);
-    }
-}
-
-void set_clock_resync_hook_for_testing(TelescopeDriver& driver, std::function<void(ClockResyncStep)> hook) {
-    if (auto* celestron = dynamic_cast<CelestronTelescopeDriver*>(&driver)) {
-        celestron->set_clock_resync_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_slew_dispatch_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* celestron = dynamic_cast<CelestronTelescopeDriver*>(&driver)) {
-        celestron->set_slew_dispatch_hook_for_testing(std::move(hook));
-    }
 }
 
 std::unique_ptr<TelescopeDriver> create_celestron_telescope_deferred(

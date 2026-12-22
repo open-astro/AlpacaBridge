@@ -18,7 +18,11 @@ AlpacaHTTP provides:
 - C++20 compiler
 - CMake 3.20+ (AlpacaCore needs 3.20; AlpacaHTTP alone needs 3.18)
 - nlohmann/json
+- zlib, libsystemd and libcurl (development packages), and pkgconf
 - AlpacaCore library
+- For a build with all vendors (the default), the vendor libraries and the bundled libgphoto2
+
+[The development guide](../docs/development.md#prerequisites) has the `apt install` command and the libgphoto2 step.
 
 ## Building
 
@@ -58,6 +62,7 @@ The seed inputs are in `corpus/<name>/` beside them.
 | `fuzz_celestron_frame` | Celestron AUX frames and NexStar handset replies |
 | `fuzz_weewx_reply` | WeeWX JSON feed |
 | `fuzz_openweather_reply` | OpenWeather current-weather replies |
+| `fuzz_allsky_image` | Allsky camera JPEG frames (decode and star count) |
 
 On Linux arm64, use Clang with its libFuzzer and sanitizer runtimes installed.
 Build the targets and replay the checked-in inputs of one from the repository root.

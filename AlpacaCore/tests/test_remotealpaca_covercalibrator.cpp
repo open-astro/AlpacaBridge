@@ -28,6 +28,10 @@
 #include <alpacacore/vendor/remotealpaca/self_loop.h>
 #include <alpacacore/version.h>
 
+#ifdef ALPACACORE_ENABLE_WANDERERASTRO
+#include <alpacacore/vendor/wandererastro/wandererastro_covercalibrator_driver.h>
+#endif
+
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -36,6 +40,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <typeinfo>
 #include <variant>
 #include <vector>
 
@@ -401,14 +406,14 @@ TEST_CASE("Remote Alpaca CoverCalibrator Driver - a HaltCover sent during an Ope
     rig.connect();
     alpacacore::test::Latch open_body;
     std::atomic<bool> held{false};  // only the first body (the OpenCover's) holds
-    remote::set_command_hook_for_testing(*rig.driver, [&] {
+    remote::seams_for_testing(*rig.driver).command.set([&] {
         if (!held.exchange(true)) open_body.block();
     });
     std::thread opener([&] { rig.driver->open_cover(); });
     REQUIRE(open_body.wait_entered());
     // The Halt's caller finds the OpenCover's command running and waits for it: the hook marks the moment.
     alpacacore::test::Latch halt_waits;
-    remote::set_command_waiting_hook_for_testing(*rig.driver, [&] { halt_waits.block(); });
+    remote::seams_for_testing(*rig.driver).command_waiting.set([&] { halt_waits.block(); });
     std::thread halter([&] { rig.driver->halt_cover(); });
     CHECK(halt_waits.wait_entered());  // CHECK, not REQUIRE: the threads are joined below either way
     CHECK(rig.upstream.calls("haltcover") == 0);
@@ -803,12 +808,12 @@ CoverRaceOutcome write_during_a_connect() {
             if (get && request.url.find("/maxbrightness?") != std::string::npos) {
                 waiting.release();  // the Connect's last read of the limits: the write queues its body
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
-            } else if (!get && request.url.find("/calibratoroff") != std::string::npos) {
+            } else if (!get && request.url.find("/haltcover") != std::string::npos) {
                 b_put = true;
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));  // the Connect stores its limits
-            } else if (get && request.url.find("/coverstate?") != std::string::npos && b_put.load() &&
+            } else if (get && request.url.find("/calibratorstate?") != std::string::npos && b_put.load() &&
                        !frame_seen.exchange(true)) {
-                // The first frame's first call: the write ends before the Connect publishes and reads Connected.
+                // In the first frame: the write ends before the Connect publishes and reads Connected.
                 b_inside = alpacacore::test::wait_until([&] { return b_done.load(); }, kRendezvous);
             }
         }
@@ -816,15 +821,15 @@ CoverRaceOutcome write_during_a_connect() {
     });
     rig.connect();
     auto& c = *rig.driver;
-    remote::set_command_hook_for_testing(c, [&] {
+    remote::seams_for_testing(c).command.set([&] {
         if (!a_held.exchange(true)) first_held.block();
     });
-    remote::set_command_waiting_hook_for_testing(c, [&] { waiting.block(); });
+    remote::seams_for_testing(c).command_waiting.set([&] { waiting.block(); });
     std::thread a([&] { c.open_cover(); });  // holds the command order
     REQUIRE(first_held.wait_entered());
     std::thread b([&] {
         try {
-            c.calibrator_off();
+            c.halt_cover();                // a stop: the one command still sent after a Disconnect
         } catch (const std::exception&) {  // the attempt is judged on what the Connect reads
         }
         b_done = true;
@@ -861,3 +866,39 @@ TEST_CASE(
     }
     CHECK(inside);
 }
+
+// #3787: the fake ConformU row failed when the timed cover ended just as ConformU read it. ConformU halts after half
+// the open time it measured, which the driver's poll rounds up.
+TEST_CASE("Remote Alpaca CoverCalibrator Driver - the timed upstream cover still moves at half the open time measured",
+          "[remotealpaca][covercalibrator][unit]") {
+    Rig rig;
+    rig.upstream.set_cover_completion_clock(rig.clock);
+    rig.driver = remote::create_remotealpaca_covercalibrator(0, Rig::config(remote::kDefaultPollPeriod),
+                                                             rig.http.client(), {}, rig.clock);
+    rig.connect();
+    const auto step = [&] {
+        rig.clock.advance(std::chrono::milliseconds(500));
+        REQUIRE(rig.clock.wait_for_woken_settled(kRendezvous));
+    };
+    step();  // between two polls, so the poll that sees the cover open comes late
+    rig.driver->open_cover();
+    std::chrono::milliseconds open_time{0};
+    for (; rig.driver->get_cover_moving() && open_time < std::chrono::seconds(30);
+         open_time += std::chrono::milliseconds(500)) {
+        step();
+    }
+    REQUIRE(rig.driver->get_cover_state() == CoverState::Open);
+
+    rig.driver->close_cover();
+    for (std::chrono::milliseconds spent{0}; spent < open_time / 2; spent += std::chrono::milliseconds(500)) step();
+    CHECK(rig.driver->get_cover_moving());
+    CHECK(rig.driver->get_cover_state() == CoverState::Moving);
+}
+
+#ifdef ALPACACORE_ENABLE_WANDERERASTRO
+TEST_CASE("Remote Alpaca CoverCalibrator Driver - the test seams refuse another vendor's driver",
+          "[remotealpaca][covercalibrator][unit][test-seams]") {
+    auto other = alpacacore::vendor::wandererastro::create_wandererastro_covercalibrator(0, "/dev/null");
+    CHECK_THROWS_AS(alpacacore::vendor::remotealpaca::seams_for_testing(*other), std::bad_cast);
+}
+#endif

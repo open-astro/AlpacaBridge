@@ -12,7 +12,7 @@ No vendor SDK — OnStep is open-source LX200-protocol firmware (Arduino Mega/Du
 ESP32, STM32) for DIY/retrofit mounts. The protocol reference is the firmware's own OnStepX
 command reference, kept unmodified in [`AlpacaCore/external/OnStep/`](../../AlpacaCore/external/OnStep/README.md)
 (GPL-3.0, with its license; upstream
-[at the same commit](https://github.com/hjd1964/OnStepX/blob/181e26dae21b7693122e745ec1f138301cf170c5/docs/reference/COMMAND_REFERENCE.md),
+[at the same commit](https://github.com/hjd1964/OnStepX/blob/b5ec2dc828b6ade56fe89fcff54bb650e982815b/docs/reference/commands.md),
 the one read for the table below), then the firmware source itself
 ([OnStepX](https://github.com/hjd1964/OnStepX), and [OnStep](https://github.com/hjd1964/OnStep)
 `Command.ino` for the older firmware). Check a reply format there before a driver change or a
@@ -41,7 +41,7 @@ also first drops whatever is already buffered, as `tcflush()` does on serial.
 | `:GXE9#` / `:GXEA#` | meridian limit east / west (OnStepX, #2179) | whole minutes past the meridian `#`, may be 0 or negative | `#`-terminated; whole number, else unknown |
 | `:GXEe#` / `:GXEw#` | RA-axis limit min / max (OnStepX, #2179) | whole degrees `#` | `#`-terminated; whole number, else unknown |
 | `:GXEF#` / `:GXEG#` | tangent arm / sector gear (FindHome, #2296; 4.x answers `:GXEF#` only, and is not asked `:GXEG#` once its version reads) | `1`/`0` bare digit | read at connect (#3630: each bare read waits out its timeout, and over Wi-Fi two of them put the first FindHome at 1.19 s against ConformU's 1 s target); FindHome reads them only as the fallback when the connect read left them unknown (a reply that is neither digit, or a read that threw; a lost link fails the connect like the other connect reads); an unknown command answers `0` |
-| `:GX93#` / `:GXE4#` | base slew period in us/step / axis 1 steps per degree (park and home bound, #2296) | `n.nnn#` / `n#` | `#`-terminated, at connect; a reply that does not parse, or `0`, keeps 20 minutes |
+| `:GX93#` / `:GXE4#` | base slew period in us/step / axis 1 steps per degree (park and home bound, #2296; GOTO bound, #3755) | `n.nnn#` / `n#` | `#`-terminated, at connect; a reply that does not parse, or `0`, keeps 20 minutes for a park or home and 120 s for a GOTO |
 | `:MNe#` / `:MNw#` | GOTO the current RA/Dec on the east / west side of the pier (the flip, #2179; OnStepX) | one digit, codes as `:MS#` | bare digit, no `#` (suppressFrame, like `:MS#`); `0` accepted; with the flips off the firmware answers the unknown-command `0`, so only a `CanSetPierSide` mount sends it |
 | `:GRa#` / `:GDe#` | RA / Dec | `HH:MM:SS.SSSS#` / `sDD*MM:SS.SSS#` | `#`-terminated. Not in the reference: aliases of `:GRH#`/`:GDH#` (OnStepX `Mount.command.cpp`, the `'a'`/`'e'` parameter) |
 | `:GA#` / `:GZ#` | altitude / azimuth | `sDD*MM#` or `sDD*MM'SS#` / `DDD*MM#` or `DDD*MM'SS#` | `#`-terminated |
@@ -64,13 +64,13 @@ also first drops whatever is already buffered, as `tcflush()` does on serial.
 | `:ST60.164275#` / `:ST0#` | tracking on (OnStep 4.x) / off (both) | `0`/`1` | bare digit for the client's `Tracking` write (`0` throws with the `:GE#` reason, #1379); blind for the driver's own tracking restores |
 | `:Te#` | tracking on (OnStepX; `:ST` sets the rate back to sidereal there) | `0`/`1` | as `:ST` above; `0` is `CE_PARKED` |
 | `:TQ#` / `:TL#` / `:TS#` / `:TK#` | tracking rate sidereal / lunar / solar / King (`TrackingRate` write, OnStepX, #2214) | none | blind; changes neither tracking on/off nor the rate offsets |
-| `:GT#` | tracking rate in Hz (`60.16427` sidereal, `57.90000` lunar, `60.00000` solar, `60.13600` King), `0` when not tracking (OnStepX, #2214) | `n.nnnnn#` | `#`-terminated; read at connect and on the slow tick while compensation hides the `:GU#` letter and the mount tracks; matched within 0.01 Hz, else the last rate stays |
-| `:SXTR,0.000000#` / `:SXTD,0.000000#` | zero the RA / Dec rate offset, sent only before a `TrackingRate` change while a stored offset is non-zero (OnStepX; #2214, #3614). The driver sends no other value: the `RightAscensionRate` and `DeclinationRate` setters are not implemented | `0`/`1` | bare digit; `0` throws with the `:GE#` reason |
-| `:GXTR#` / `:GXTD#` | RA / Dec rate offset in arcseconds per sidereal second: the mount's actual offsets, which `RightAscensionRate` and `DeclinationRate` report (OnStepX, #2214) | `n.nnnnnnnn#` | `#`-terminated; needs a decimal point (an unknown command answers `0`), else the previous value stays |
+| `:GT#` | tracking rate in Hz (`60.16427` sidereal, `57.90000` lunar, `60.00000` solar, `60.13600` King), `0` when not tracking (OnStepX, #2214) | `n.nnnnn#` | `#`-terminated; read at connect, by a rate offset write before it judges, and on the slow tick while compensation hides the `:GU#` letter, or while the driver's rate is King and the frame shows no letter, and the mount tracks; matched within 0.01 Hz, else the last rate stays |
+| `:SXTR,n.n#` / `:SXTD,n.n#` | RA / Dec rate offset, arcseconds per sidereal second (`RightAscensionRate` x 15, `DeclinationRate` x 0.9972695663): a client write on OnStepX 10.30d and later only (#3815); on any OnStepX the driver also sends `0.000000` before a `TrackingRate` change while a stored offset is non-zero (#2214, #3614) | `0`/`1` | bare digit; `0` throws with the `:GE#` reason; the firmware clamps silently at +/-1800, so the driver refuses a larger request first |
+| `:GXTR#` / `:GXTD#` | RA / Dec rate offset in arcseconds per sidereal second: the mount's actual offsets, which `RightAscensionRate` and `DeclinationRate` report; read back after a write (OnStepX, #2214) | `n.nnnnnnnn#` | `#`-terminated; needs a decimal point (an unknown command answers `0`), else the previous value stays |
 | `:GX90#` | pulse-guide rate as a multiple of sidereal (`GuideRate`, both firmwares, #2214) | `n.nn#` | `#`-terminated; a positive decimal, else `GuideRate` keeps its informational value |
 | `:hP#` | park | `0`/`1` | bare digit; then `:GE#` for the reason |
 | `:hC#` | find home | none | blind; then `:GE#` for the reason |
-| `:hR#` | unpark | `0`/`1` | bare digit; `0` throws with the `:GE#` reason, except `11` (not parked), ASCOM's no-op |
+| `:hR#` | unpark | `0`/`1` | bare digit; `0` throws with the `:GE#` reason, except `11` (not parked), ASCOM's no-op; on OnStepX an unpark the mount took (`1`, or `0` with `:GE#` `00` or `25`) turns tracking on (`Park.cpp` `Park::restore(true)`), so `Tracking` reads true at once |
 | `:hQ#` | set park position | `0`/`1` | bare digit; `0` throws with the `:GE#` reason |
 | `:F<n>T#` | focuser n (1-6) status: the connect's check, and every focuser poll (#2223) | `M` moving or `S` stopped, then the goto-rate digit, `#` | read without waiting for the `#`: a controller without focuser n answers the unknown-command `0`, a bare digit; anything but `M`/`S` and a digit fails Connect with "OnStepX reports no focuser n" |
 | `:F<n>g#` | focuser position in raw steps (poll) | `n#` (`%ld`, less the TCF offset) | `#`-terminated; `Position` is it less `:F<n>i#` |
@@ -110,7 +110,11 @@ The telescope and every OnStep focuser on one controller share ONE link, the iOp
 ([decision 0017](../../docs/decisions/0017-serial-port-ownership.md) adoption row).
 `OnStepProtocolWrapper::acquire(info)` returns the live link to the same controller, keyed by the serial
 port's canonical path or by `host:port`, or opens one (`util::SerialLink` under the owner name `OnStep`, or the
-TCP channel); the registry lock is held across the open, so two connects at once open it once. A joiner takes the
+TCP channel). One acquirer at a time opens or checks a controller's link, and the others for that controller wait for
+it, so two connects at once open it once; an acquirer also waits while the last holder still closes the link, which
+holds the port claim. The registry lock is held across no open, close or link check, so one controller that does not
+answer holds up no other. The wait and the TCP connect end within 50 ms of the driver's `connect_cancel()`, which the
+telescope, focuser, rotator and switch all pass (#3922). A joiner takes the
 link as the first device opened it (line settings and response timeout; a different baud is a WARN). Each driver
 holds a `shared_ptr` in an `std::atomic<std::shared_ptr>` (so `Connected` stays lock-free), and the link closes when
 the last holder lets go: a device's Disconnect only lets go, and the other device keeps the link and its poll.
@@ -119,7 +123,7 @@ standalone `OnStepProtocolWrapper` and calls `connect()`/`disconnect()` on it, a
 `detail::registered_link_for_testing(info)` returns the registered link, if any.
 
 - **Wire turns**: every exchange holds the link's wire lock for its command and reply, as before. A command whose
-  error code is read next with `:GE#` (the telescope's `:hP#`/`:hC#`, `:ST`/`:Te#`, `:hQ#`, `:hR#`, the `:SXTR`/`:SXTD` zeroing before a `TrackingRate` change;
+  error code is read next with `:GE#` (the telescope's `:hP#`/`:hC#`, `:ST`/`:Te#`, `:hQ#`, `:hR#`, `:SXTR`/`:SXTD`;
   the focuser's `:F<n>s` and `:F<n>c0`/`c1`; the rotator's `:rT#` check and `:rS`, #2221; the switch's `:SXX`, #2222) holds the link's sequence lock (`hold_sequence()`, a recursive mutex
   above the wire lock) across both, because OnStep keeps one code per channel and a sibling's command in between
   would replace it. The telescope takes it through `Wire::hold_sequence()`, with `mutex_` released. Nothing else
@@ -150,14 +154,16 @@ standalone `OnStepProtocolWrapper` and calls `connect()`/`disconnect()` on it, a
   refuses them. `Move` clamps to `0..MaxStep`
   (the shared #2028 rule, not the `InvalidValue` #2214 first wrote) and sends `:F<n>s<p + min>#` on the caller's
   thread: one exchange answered at once, so a refusal throws from `Move` itself, and the motion is followed by the
-  poll (whose slot is the `AsyncOperation`); IsMoving is written through. `Halt` sends `:F<n>Q#` and writes
+  poll (whose slot is the `AsyncOperation`); IsMoving is written through: true unless the target is the position of a
+  poll that no `Move` or `Halt` has followed. After one, the position is out of date and `Move` reads moving until
+  the next poll (#3922, also the rotator). `Halt` sends `:F<n>Q#` and writes
   not-moving through; it is not refused for a fault. `TempCompAvailable` needs a temperature at connect as well as
   a `:F<n>c#` answer: OnStepX turns a compensation request into off while the sensor reads NAN
   (`Focuser.cpp` `setTcfEnable()`, af1d26bf), so a probe-less focuser would accept `TempComp=true` and read false.
   The name is `OnStep Focuser` (decision 0024: no model string), the description names the focuser number.
   Auto-detect is the telescope's scan with the same `mountIndex`, at connect; a port a connected OnStep device
-  holds keeps its place without a probe, so the focuser lands on the telescope's link. Fake evidence only: no
-  OnStepX focuser on a rig; the ConformU Focuser check is tracked in the OnStep test plan, #2126. Tests:
+  holds keeps its place without a probe, so the focuser lands on the telescope's link. Rig evidence: a
+  DIY OnStepX controller (ESP32 on a CNC Shield V3, OnStepX 10.27m, `PINMAP CNC3`), one focuser; ConformU passed over USB and Wi-Fi, reports in `AlpacaCore/conformu/OnStep/DIY OnStepX CNC3 ESP32 Focuser/`. Tests:
   `test_onstep_focuser.cpp` (`[shared-link]`), the `[onstep][focuser][stress]` cases in
   `test_onstep_concurrency_stress.cpp` (over `onstep_controller.h`, whose controller model is `onstep_controller_model.h`, also the fake ConformU host of the focuser, #2078), the contract sweep entry `onstep_focuser`.
 
@@ -178,7 +184,7 @@ poll and loss rules, `onstep_rotator_driver.cpp`), and is OnStepX only. Commands
   at `PM_LOW`). `MechanicalPosition` is it wrapped into 0-360, and `Position` is `MechanicalPosition` plus the Sync
   offset. A move (`Move`, `MoveAbsolute`, `MoveMechanical`) turns its target into a mechanical angle, then into the
   firmware coordinate inside `:rI#`..`:rM#` that reaches it nearest the current one
-  (`detail::rotator_angle_within_travel()`); none inside is `InvalidValue` with nothing sent, so a move never asks the
+  (`util::rotator_angle_within_travel()`); none inside is `InvalidValue` with nothing sent, so a move never asks the
   firmware to leave its travel or wrap a cable. Then, holding the link's sequence lock, it reads `:rT#`: `D`
   (derotation on) is `InvalidOperation` ("turn derotation off on the controller"), since a goto there sets the axis
   rate the derotator then fights; otherwise `:rS<sDDD*MM:SS>#` (an optional sign, then `Convert::dmsToDouble`'s
@@ -194,9 +200,10 @@ poll and loss rules, `onstep_rotator_driver.cpp`), and is OnStepX only. Commands
 - **`Sync`** reads `:rG#` live, sets the offset (Position - MechanicalPosition) and saves it through
   `util::RotatorSyncOffsetStore` under the stored UniqueID; a save that fails throws `DriverException` and keeps the old
   offset. `Halt` sends `:rQ#` and writes not-moving through, a lost link refusing it only.
-- Fake evidence only: no OnStepX rotator on a rig, and `:rG#` reads whole arcminutes, so ConformU's position checks,
-  which use `StepSize` as their tolerance, may need a rotator whose step is at least one arcminute. The ConformU Rotator
-  check is tracked in the OnStep test plan, #2126. Tests: `test_onstep_rotator.cpp`, the `[onstep][rotator][stress]`
+- Rig evidence: a DIY OnStepX controller (ESP32 on a CNC Shield V3, OnStepX 10.27m, `PINMAP CNC3`), one rotator; ConformU passed
+  over USB and Wi-Fi, reports in `AlpacaCore/conformu/OnStep/DIY OnStepX CNC3 ESP32 Rotator/`. `:rG#` reads whole
+  arcminutes while `StepSize` there is 0.00312 degrees (finer than one arcminute), and ConformU's position checks still
+  passed on both links (ConformU's targets are whole degrees). Tests: `test_onstep_rotator.cpp`, the `[onstep][rotator][stress]`
   cases in `test_onstep_concurrency_stress.cpp`, the contract sweep entry `onstep_rotator`.
 
 #### Switch (#2222)
@@ -227,8 +234,9 @@ from `Constants.h`, at `af1d26bf`.
   0-7 id check, since the slots are read at connect.
 - **Descriptions** carry only what the connect read: "OnStepX auxiliary feature <n>: <purpose>". Power telemetry
   (volts, amps, fault flags), dew heater zero and span and the intervalometer settings are out of scope (#2214).
-- Fake evidence only: no OnStepX with auxiliary features on a rig; the ConformU Switch check is tracked in the OnStep
-  test plan, #2126. Tests: `test_onstep_switch.cpp`, the `[onstep][switch][stress]` cases in
+- Rig evidence: a DIY OnStepX controller (ESP32 on a CNC Shield V3, OnStepX 10.27m, `PINMAP CNC3`) with two auxiliary
+  features (an on/off switch and a PWM output); ConformU passed over USB and Wi-Fi, reports in
+  `AlpacaCore/conformu/OnStep/DIY OnStepX CNC3 ESP32 Switch/`. Tests: `test_onstep_switch.cpp`, the `[onstep][switch][stress]` cases in
   `test_onstep_concurrency_stress.cpp`, the contract sweep entry `onstep_switch`.
 
 #### OnStep 4.x and OnStepX
@@ -277,8 +285,8 @@ column is from the source, not from hardware.
   (`CE_MOUNT_IN_MOTION`); OnStepX does not start tracking while parked (no error, `Mount.command.cpp`).
   The client's `Tracking` write reads the reply, so a 4.x refusal during a GOTO throws (#1379).
 - **Tracking rates, rate offsets and the guide rate** (#2214): OnStepX only for `:TQ#`/`:TL#`/`:TS#`/`:TK#`, `:Te#`, `:GT#`,
-  `:SXTR`/`:SXTD` (the zeroing only, #3614) and `:GXTR#`/`:GXTD#` (OnStepX `Mount.command.cpp` at `af1d26bf`; OnStep 4.x `Command.ino` not read for
-  them, so it keeps `TrackingRates` sidereal, `CanSet*Rate` false (as on OnStepX, #3614) and `:ST60.164275#`). `:GX90#` is on both
+  `:SXTR`/`:SXTD` and `:GXTR#`/`:GXTD#` (OnStepX `Mount.command.cpp` at `af1d26bf`; OnStep 4.x `Command.ino` not read for
+  them, so it keeps `TrackingRates` sidereal, `CanSet*Rate` false and `:ST60.164275#`). The offset writes are gated on the firmware version (#3815, see "Rates": 10.30d and later). `:GX90#` is on both
   (OnStepX `Guide.command.cpp`, OnStep 4.x `Command.ino:922`), so the guide rate is not gated on the firmware.
 - **A GOTO during a GOTO** (#1379): both stop the running one and refuse the new one (OnStepX
   `Goto.cpp` `CE_SLEW_IN_SLEW`; OnStep 4.x `Goto.ino` `CE_GOTO_ERR_GOTO`, unless built with
@@ -324,9 +332,13 @@ command channel. Nothing scans the network; the host is typed in.
   with `DriverException` "OnStep response too long ...". It is one failed exchange, as a silent reply is:
   it counts toward the decision 0009 fault latch (three in a row latch it), and is not a lost link. Before each
   command the bytes already waiting are read with no wait and discarded (at most `kMaxDrainLen`, 64 KiB),
-  as `tcflush()` does over serial, so a late or overlong reply never answers the next command.
-- **Rig check**: not yet run on an OnStepX over Wi-Fi or Ethernet; it is tracked in the OnStep test plan,
-  #2126. Tests: the `OnStep network -` cases in `test_onstep_link_loss.cpp`, the TCP hangup cases in
+  as `tcflush()` does over serial, so a late or overlong reply that has arrived never answers the next command.
+  A late reply still on its way when `:GU#` is sent is read in its place: `get_status()` refuses a reply with the
+  shape of a coordinate or a rate (`is_status_frame()`), one failed exchange, because it has no `g` and would end a
+  running `MoveAxis` (#3811).
+- **Rig check**: the TeSeek HM-17 (OnStepX 10.23a) passed ConformU over Wi-Fi (Smart Web Server, port 9998) on
+  the 7.0 code (#3450, `AlpacaCore/conformu/OnStep/TeSeek HM-17/Linux-arm64-wifi.txt`). Ethernet is not rig-checked
+  yet; it is tracked in the OnStep test plan, #2126. Tests: the `OnStep network -` cases in `test_onstep_link_loss.cpp`, the TCP hangup cases in
   `test_onstep_telescope.cpp` and `test_mount_read_until_hangup.cpp`, and the catalog cases in
   `test_catalog_builtins.cpp`. The `[stress]` test and most of the telescope tests run over this link
   against a loopback `FakeMountServer` (`hang_up_on()` hangs up mid-exchange, `drop_connections()` at
@@ -446,7 +458,7 @@ command channel. Nothing scans the network; the host is typed in.
   the INDI driver's comments implied, and was the single biggest early bug in this driver).
   `H` = at home, `P`/`p` = parked/not parked, `I` = parking in progress, `F` = park failed,
   `h` = homing, `g` = a guide move is running (`guide.active()`: a `:Mn#/:Ms#/:Me#/:Mw#` move, so a `MoveAxis`, and also a home or spiral guide; not a pulse guide),
-  `G` = a pulse guide is running. `(` lunar, `O` solar, `k` King: the tracking rate (sidereal: no letter), written
+  `G` = a pulse guide is running. `(` lunar, `O` solar, `k` King: the tracking rate (sidereal: no letter; OnStepX never shows `k`, see `TrackingRate`), written
   only while tracking compensation is off (`mount.settings.rc == RC_NONE`, OnStepX `Status.command.cpp` at `af1d26bf`);
   with compensation on the frame has `r` (refraction) or `t` (OnTrack) instead and no rate letter, and the letters
   do not depend on Tracking being on (#2214). `N` covers a GOTO only: a `MoveAxis` never clears it. The mount type follows (`E` GEM, `K` fork, `A` alt-az, `L` alt-alt), then the
@@ -507,7 +519,7 @@ command channel. Nothing scans the network; the host is typed in.
   `DriverException` (if those stops fail too, the message says so and `Slewing` stays true; a
   newer `MoveAxis`, or an `AbortSlew`, GOTO, `Park`, `FindHome` or disconnect that ended the move
   meanwhile, owns the motion, so the refusal is reported as it came and nothing is stopped); the other axis keeps moving without a re-send until the next `MoveAxis`
-  (#1458). The test seam is `set_move_axis_resend_spawn_for_testing()`. Each axis is due 7 s after its `MoveAxis`, then 7 s after the end of each tick
+  (#1458). The test seam is `OnStepTelescopeSeams::move_axis_resend_spawn`. Each axis is due 7 s after its `MoveAxis`, then 7 s after the end of each tick
   that was due for it, whether that tick sent or skipped (OnStepX times each axis on its own), so a
   `MoveAxis` on the other axis, which replaces the body, never delays it, and `mutex_` is free
   between ticks. A skipped tick (a failed read, `G`, or near a limit) therefore puts the next
@@ -562,7 +574,8 @@ command channel. Nothing scans the network; the host is typed in.
 - **Tracking on/off**: on OnStepX the start is `:Te#` (#2214; `Mount.command.cpp` `af1d26bf`): `:ST60.164275#` sets the
   tracking rate to sidereal there, so using it would cancel a lunar, solar or King `TrackingRate` (ASCOM: turning
   Tracking on uses the last selected rate). Both the client's `Tracking` write and the driver's own restores (after a
-  GOTO, #1230) send `:Te#` on OnStepX; OnStep 4.x keeps `:ST60.164275#`, and stopping is `:ST0#` on both. The `:ST` pair was
+  GOTO, #1230) send `:Te#` on OnStepX; OnStep 4.x keeps `:ST60.164275#`, and stopping is `:ST0#` on both, which
+  the driver also sends after a slew that started untracked and ended tracked (OnStepX's first GOTO). The `:ST` pair was
   confirmed on real hardware (HM-17) to turn tracking on and off: `:ST60.164275#` (start — sets tracking
   rate to exact sidereal, `60.164275 = 60.0 × 1.00273790935`) / `:ST0#` (stop — any rate below
   0.1 Hz reads as `TrackingNone`). `:To#`/`:Tn#` (this driver's original guess, inferred from the
@@ -689,10 +702,33 @@ command channel. Nothing scans the network; the host is typed in.
   and the parked check, and before any target or GOTO command is sent (`check_equatorial_slew_locked()`). Tracking is read as the getter reads it, from the polled frame,
   so a `Tracking=false` just written counts as off. `SlewToAltAz(Async)` skips this check and has the opposite one
   (refused while Tracking is true, #1377, see below), then converts to RA/Dec and calls
-  `start_slew_locked()`. OnStepX turns tracking on at a GOTO only on the first GOTO after a
-  home reset (`firstGoto`) or one that starts from home (`Goto.cpp`; an HM-17 run on 2026-10-18 read `Tracking`
-  true after a GOTO, which fits one of these), otherwise it leaves tracking as it was, so the
-  refusal is the interface contract. `:GU#` keeps the tracking flag through a whole GOTO.
+  `start_slew_locked()`. OnStepX turns tracking on only for the first GOTO after a boot or a
+  home reset (`firstGoto`, `Goto.cpp`; the `isHome()` line there is in `requestSync`, not in a GOTO; an HM-17 run on
+  2026-10-18 read `Tracking` true after a GOTO), otherwise it leaves tracking as it was, so the
+  refusal is the interface contract. A slew that started untracked and ended tracked (that first GOTO) gets
+  `:ST0#` from the driver, once, so the mount does not track away from the Alt/Az it was sent to; a stop code or a
+  far miss does not cancel it. The `:ST0#` covers any GOTO sent untracked that ends tracked, since
+  `dispatch_goto_locked()` owes it: the `SideOfPier` flip and OnStep 4.x included. Tracking turned on from a hand
+  controller during such a GOTO is stopped too, which ITelescopeV4 allows. `:GU#` keeps the tracking flag through a whole GOTO.
+  That first GOTO also holds the RA converted when its `:MS#` went out, so on a long slew it ends 0.15 to 0.2 degrees
+  from the Alt/Az (a DIY OnStepX controller, 2026-12-18, 52 s slew). After a `:ST0#` the mount took, an Alt/Az slew
+  therefore gets ONE correcting GOTO (`send_alt_az_correction_locked()`, from `finish_slew_tracking_locked()`, so on the
+  poll tick and in the synchronous wait alike): a fresh `:GA#`/`:GZ#` read (not the polled frame, which can be a poll
+  old at the end of a GOTO); a landing within `kAltAzCorrectionSkipArcsec` (60 arcsec) on both axes, the azimuth on the sky (times cos of the requested altitude), is left alone (DEBUG
+  log); a failed read (link up) sends the correction without that check (WARN log); otherwise the request is converted again at the current time and sent as a GOTO that keeps the slew's claim, with
+  the hold window, the GOTO bound and the landing check started again (judged in hour angle, tracking being off). The
+  request (`alt_az_correction_`) is kept by `SlewToAltAz(Async)` only, and a new slew or sync, AbortSlew, a `Tracking`
+  write, Park, FindHome, Unpark, MoveAxis, PulseGuide, a far miss, a GOTO bound stop, a stop code that ends the GOTO and a disconnect or lost link
+  clear it; a second Alt/Az slew (no `firstGoto`) ends untracked, owes no `:ST0#` and gets no correction. The tick's
+  frame carries the correction itself (Slewing, tracking off), not a write-through, which the publish would drop
+  (decision 0010). A refused `:ST0#` sends none; a correction the mount refuses (the `:MS#` digit) or fails other than by a lost
+  link (an `:MS#` with no reply gets `:Q#`) is kept in `bound_error_` ("Alt/Az GOTO correction refused: ..." for a digit,
+  "... failed: ..." for the rest; "...; the mount is N arcsec from the requested Alt/Az"), so Slewing, and the synchronous call, raise it; a lost link is rethrown and the `:MS#` not sent again.
+  A `:ST0#` the mount refuses, or a
+  tracking stop or restore (#1230) that fails, is not retried: `keep_tracking_failure_locked()` keeps it in
+  `bound_error_`, so `Slewing` raises it (after an AbortSlew too) until the next motion command or a connect, a
+  synchronous slew throws it, and it is logged at INFO (#3806, decision 0007 rule 9). A lost link still throws
+  `NotConnected`.
 - **A slew while a GOTO runs is refused** (#1379): OnStepX answers a second `:MS#` by stopping the
   running GOTO and refusing the new one (`Goto.cpp` `request()`: `CE_SLEW_IN_SLEW` calls `abort()`,
   reply `5`; seen on the HM-17 2026-10-18, the first GOTO stopped about 1 degree short). So every slew
@@ -746,8 +782,13 @@ command channel. Nothing scans the network; the host is typed in.
     first time, as above); away from it, or with a position that cannot be read (a stop code is never read as a landing
     without the position that shows it), the mount stopped short: "<member> failed: OnStep stopped the GOTO at the
     horizon limit (:GU# general error 2)". A GOTO started with tracking off (the Alt/Az slews) holds its target's
-    hour angle on both firmwares (OnStepX `Goto.cpp` moves the target only while tracking; OnStep 4.x likewise), so its target RA is advanced by the sidereal
-    time since the command before the comparison: a slow Alt/Az slew that sits at the requested Alt/Az lands. A flip
+    hour angle on both firmwares (OnStepX `Goto.cpp` moves the target only while tracking; OnStep 4.x likewise), so when its end status still
+    shows no tracking its target RA is advanced by the sidereal time since the command before the comparison: a slow
+    Alt/Az slew that sits at the requested Alt/Az lands. One whose end status shows tracking held its RA (#3756: OnStepX
+    turns tracking on for the first GOTO after a boot or a home reset, `firstGoto`), so it is judged against the RA, and the driver then sends `:ST0#` and the Alt/Az correction, which is judged on its own against its corrected RA in hour angle. A client's `Tracking` write that
+    changes the tracking during a GOTO leaves its landing unjudged for a far miss (its target would hold the hour angle
+    and then the RA); a write that changes nothing keeps the check. The bound still runs, and no `:ST0#` follows either
+    write. A flip
     is judged against the position it slews back to and, when the frame reports a side, the requested pier side; the
     side alone is not enough, since OnStepX derives it from axis2 and a flip stopped part-way can already show it. 1 degree is generous on purpose (the driver had no
     landing tolerance; other drivers here use 3 to 600 arcseconds, and it is 4 minutes of a stopped mount's RA drift),
@@ -813,13 +854,13 @@ command channel. Nothing scans the network; the host is typed in.
     check, as any lost seed read does. The park and home bound runs on from the command: the outage is part
     of the park's time. No baseline code is kept: the end position decides a slew, so a 4.x code that changed or was
     cleared during the outage changes nothing.
-- **Motion fails closed: bounds and checked stops** (#2406, under the "motion fails closed" rule that #2395 and #2396 set for every telescope driver). A GOTO the mount still shows `kGotoTimeout` (120 s) after its `:MS#` is stopped with AbortSlew's stops: the status poll checks it each tick for an async slew (`check_motion_bounds_locked()`), and the synchronous slew's wait (whose 120 s runs from the start of the wait, a few exchanges after the `:MS#`), which used to throw with no stop, sends them before it throws. If the AbortSlew check then fails too, its text is appended to the bound's. A `:MS#` with no digit before its reply timeout is followed by `:Q#`, since the mount may have started it. A GOTO's bound is kept after a frame shows it ended, since the mount may start the GOTO only after that frame: a GOTO the mount shows at the deadline is stopped, and a frame with no GOTO at the deadline ends the bound; the next motion command or a connect ends it too, and a MoveAxis started during it keeps it. A poll tick whose `:GU#` fails still stops, once its deadline passes, a GOTO whose landing has not been judged, one no frame has seen run included (`check_goto_bound_unread_locked()`), so the bound does not depend on the poll succeeding. The first frame with no GOTO after a `:GU#` showed the GOTO running (the poll's, or the one the synchronous slew publishes when its wait ends) judges the landing (`judge_landing_locked()`); a frame from before the mount started the GOTO holds the position before the slew, so a GOTO never seen running is not judged and is left to the bound: a GOTO that ended more than `util::kLandingFarMissArcsec` (600 arcsec) from its target on either axis (`util::axis_miss_arcsec`) is stopped with AbortSlew's stops and stored, and the synchronous slew throws it. One frame is taken as still, without `util::LandingGate`'s pair of reads, which a rig has not checked yet. A sync after the first one since the Connect may move the pointing by `util::kMaxSyncOffsetDegrees` (5 degrees, on the sky) at most from the position the frame holds, else InvalidValue and no `:CM#` (`util::check_sync_bound`); the first sync of each session is exempt, since an OnStep mount has no reference at power-up and that sync sets it (the #2406 Decisions (2026-11-24); the handset mounts bound every sync). A `MoveAxis` runs at most `move_axis_time_limit()` (#2642: config key `moveAxisTimeLimitSeconds`, 5 to 300 s, default `util::kMaxMoveAxisDuration`, 60 s), from a cap slot of its own per axis (`util::MoveAxisCap`, `move_axis_cap_`, #2651, #3304), not the re-send body: each non-zero MoveAxis arms a `util::HoldWindow` and starts a body that waits on the task clock, then runs `util::run_motion_deadline()`: the axis's stops as `MoveAxis(axis, 0)` sends them (`stop_axis_locked()`, which drops that axis's re-send first), verified on that axis alone (`:GU#` reads as stopped while the other axis jogs; the position is the axis's own coordinate, azimuth and altitude on an alt-az mount, with the other field pinned) and sent up to 3 times in all. The cap therefore still fires on firmware without `g`, whose re-send body ends at once (#1461), after a lapsed move and once the re-send ended. A renewal, `MoveAxis(axis, 0)`, AbortSlew and every motion command that clears the manual motion cancel the body, which checks its stop reason under the driver's locks before it sends (decision 0006 rule 6), and a disconnect joins it. Two MoveAxis calls on one axis start their bodies after the locks are released, in either order: the module's start holds the axis's start lock and starts nothing for a ticket a newer move, a stop, AbortSlew or a disconnect has retired, so an older call never replaces the newer move's cap with its own earlier deadline. A start the slot refuses stops the axis (`stop_refused_cap()`, nothing when a newer command owns it) and MoveAxis throws "MoveAxis on axis N: the cap could not start (...)". Seams: `set_move_axis_cap_spawn_for_testing()`, `set_move_axis_send_hook_for_testing()`, `set_move_axis_cap_before_start_hook_for_testing()`. After AbortSlew, and after the stops a GOTO bound or a far miss sends, a stop check on its own slot (`abort_verify_`, #2698) runs the shared `util::run_verified_stop()`: the stop is verified when `:GU#` shows no GOTO, home search or guide move (a pulse guide is not motion) and two position reads `util::kStillSampleSpacing` (500 ms) apart agree within `util::kStillToleranceArcsec`; a round of `util::kStopVerifyBudget` / `util::kStopResendRounds` (1 s) that ends unverified sends AbortSlew's stops again, 3 stops in all, and one that never verifies appends `util::kStopNotVerifiedText` to the stored failure. A failed read is not "stopped". The stop notes its request under the lock and the check starts once the locks are released (AbortSlew, the poll tick, and the synchronous slews, whose wait can send the GOTO-bound stop); the next motion command cancels it, and a disconnect joins it after the status poll. Each of these failures is `bound_error_` (the MoveAxis cap is logged at INFO, since a client causes it, decision 0007 rule 9; a stop that failed at WARN), which Slewing raises as DriverException (and the synchronous wait throws) until the next motion command (slew, MoveAxis, AbortSlew, Park, FindHome) or a connect. `SiteLatitude`, `SiteLongitude` and `UTCDate` writes are refused with InvalidOperation while a motion of this driver runs: a GOTO until a frame shows it landed, a MoveAxis, or a Park or FindHome being started (`refuse_while_moving_locked()`, driver state only, so a `:GU#` it cannot parse refuses nothing and a hand-controller motion is not seen); a pulse guide does not count. `MoveAxis(axis, 0)` sends `:Qe#`/`:Qw#` or `:Qn#`/`:Qs#` before reporting InvalidWhileParked when the latest status is parked (#2078, #2435). An unread status never holds up a stop. A non-zero rate on a parked mount is refused before any motion command. The 120 s GOTO bound and the about 3 s AbortSlew check are fake-only so far: a slow build flipping 180 degrees, or a high slew rate's braking, may need more, which the #2406 hardware test plan checks. The MoveAxis cap and the sync bound are per-device settings (#2642, replacing the #2406 Decisions (2026-11-24) constants): `moveAxisTimeLimitSeconds` (5 to 300 s, default 60) and `maxSyncOffsetDegrees` (1 to 30 degrees, default 5). Tests: the `[goto-safety]` cases in `test_onstep_telescope.cpp`.
+- **Motion fails closed: bounds and checked stops** (#2406, under the "motion fails closed" rule that #2395 and #2396 set for every telescope driver). A GOTO the mount still shows its bound after its `:MS#` is stopped with AbortSlew's stops. The bound (#3755) is `kGotoTravelSeconds` (1080 s, half the park and home travel: one move of about 180 degrees per axis instead of two) divided by the base slew rate read at connect (`:GX93#`, `:GXE4#`, `seed_motion_bounds_locked()`), never under `kGotoBoundFloor` (120 s, which a mount whose rate does not read keeps) or over `kGotoBoundCap` (20 minutes, the park and home floor); each `:MS#` takes the session's bound (`goto_bound_taken_`), and the failure text names it: the status poll checks it each tick for an async slew (`check_motion_bounds_locked()`), and the synchronous slew's wait (whose bound runs from the start of the wait, a few exchanges after the `:MS#`, and restarts with each GOTO the call sends: it follows `goto_deadline_`, so an Alt/Az correction has its own), which used to throw with no stop, sends them before it throws. If the AbortSlew check then fails too, its text is appended to the bound's. A `:MS#` with no digit before its reply timeout is followed by `:Q#`, since the mount may have started it. A GOTO's bound is kept after a frame shows it ended, since the mount may start the GOTO only after that frame: a GOTO the mount shows at the deadline is stopped, and a frame with no GOTO at the deadline ends the bound; the next motion command or a connect ends it too, and a MoveAxis started during it keeps it. A poll tick whose `:GU#` fails still stops, once its deadline passes, a GOTO whose landing has not been judged, one no frame has seen run included (`check_goto_bound_unread_locked()`), so the bound does not depend on the poll succeeding. The first frame with no GOTO after a `:GU#` showed the GOTO running (the poll's, or the one the synchronous slew publishes when its wait ends) judges the landing (`judge_landing_locked()`); a frame from before the mount started the GOTO holds the position before the slew, so a GOTO never seen running is not judged and is left to the bound: a GOTO that ended more than `util::kLandingFarMissArcsec` (600 arcsec) from its target on either axis (`util::axis_miss_arcsec`) is stopped with AbortSlew's stops and stored, and the synchronous slew throws it. A GOTO sent with tracking off (an Alt/Az slew) whose end frame still shows no tracking held its target's hour angle, not its RA, so its target RA is first advanced by the sidereal time from the `:MS#` to the frame's sample (#3756); the #2296 watch judges a stop code's landing the same way. A tracked GOTO, and one whose end frame shows tracking, are judged against the RA: OnStepX turns tracking on for the first GOTO after a boot or a home reset (`Goto.cpp`, `firstGoto`), which a DIY OnStepX controller showed; the driver then stops that tracking with `:ST0#` (`finish_slew_tracking_locked()`). A client's `Tracking` write that changes the tracking during a GOTO leaves its landing unjudged for a far miss (`set_tracking()` drops the target); a write that changes nothing keeps the check, since the GOTO still holds what it held. The GOTO bound still runs, and no `:ST0#` follows either write, because the client owns the state. One frame is taken as still, without `util::LandingGate`'s pair of reads, which a rig has not checked yet. A sync after the first one since the Connect may move the pointing by `util::kMaxSyncOffsetDegrees` (5 degrees, on the sky) at most from the position the frame holds, else InvalidValue and no `:CM#` (`util::check_sync_bound`); the first sync of each session is exempt, since an OnStep mount has no reference at power-up and that sync sets it (the #2406 Decisions (2026-11-24); the handset mounts bound every sync). A `MoveAxis` runs at most `move_axis_time_limit()` (#2642: config key `moveAxisTimeLimitSeconds`, 5 to 300 s, default `util::kMaxMoveAxisDuration`, 60 s), from a cap slot of its own per axis (`util::MoveAxisCap`, `move_axis_cap_`, #2651, #3304), not the re-send body: each non-zero MoveAxis arms a `util::HoldWindow` and starts a body that waits on the task clock, then runs `util::run_motion_deadline()`: the axis's stops as `MoveAxis(axis, 0)` sends them (`stop_axis_locked()`, which drops that axis's re-send first), verified on that axis alone (`:GU#` reads as stopped while the other axis jogs; the position is the axis's own coordinate, azimuth and altitude on an alt-az mount, with the other field pinned) and sent up to 3 times in all. The cap therefore still fires on firmware without `g`, whose re-send body ends at once (#1461), after a lapsed move and once the re-send ended. A renewal, `MoveAxis(axis, 0)`, AbortSlew and every motion command that clears the manual motion cancel the body, which checks its stop reason under the driver's locks before it sends (decision 0006 rule 6), and a disconnect joins it. Two MoveAxis calls on one axis start their bodies after the locks are released, in either order: the module's start holds the axis's start lock and starts nothing for a ticket a newer move, a stop, AbortSlew or a disconnect has retired, so an older call never replaces the newer move's cap with its own earlier deadline. A start the slot refuses stops the axis (`stop_refused_cap()`, nothing when a newer command owns it) and MoveAxis throws "MoveAxis on axis N: the cap could not start (...)". Seams: `OnStepTelescopeSeams::move_axis_cap_spawn`, `OnStepTelescopeSeams::move_axis_send`, `OnStepTelescopeSeams::move_axis_cap_before_start`. After AbortSlew, and after the stops a GOTO bound or a far miss sends, a stop check on its own slot (`abort_verify_`, #2698) runs the shared `util::run_verified_stop()`: the stop is verified when `:GU#` shows no GOTO, home search or guide move (a pulse guide is not motion) and two position reads `util::kStillSampleSpacing` (500 ms) apart agree within `util::kStillToleranceArcsec`; a round of `util::kStopVerifyBudget` / `util::kStopResendRounds` (1 s) that ends unverified sends AbortSlew's stops again, 3 stops in all, and one that never verifies appends `util::kStopNotVerifiedText` to the stored failure. A failed read is not "stopped". The stop notes its request under the lock and the check starts once the locks are released (AbortSlew, the poll tick, and the synchronous slews, whose wait can send the GOTO-bound stop); the next motion command cancels it, and a disconnect joins it after the status poll. Each of these failures is `bound_error_` (the MoveAxis cap is logged at INFO, since a client causes it, decision 0007 rule 9; a stop that failed at WARN), which Slewing raises as DriverException (and the synchronous wait throws) until the next motion command (slew, MoveAxis, AbortSlew, Park, FindHome) or a connect. `SiteLatitude`, `SiteLongitude` and `UTCDate` writes are refused with InvalidOperation while a motion of this driver runs: a GOTO until a frame shows it landed, a MoveAxis, or a Park or FindHome being started (`refuse_while_moving_locked()`, driver state only, so a `:GU#` it cannot parse refuses nothing and a hand-controller motion is not seen); a pulse guide does not count. `MoveAxis(axis, 0)` sends `:Qe#`/`:Qw#` or `:Qn#`/`:Qs#` before reporting InvalidWhileParked when the latest status is parked (#2078, #2435). An unread status never holds up a stop. A non-zero rate on a parked mount is refused before any motion command. The about 3 s AbortSlew check is fake-only so far: a high slew rate's braking may need more, which the #2406 hardware test plan checks. The fixed 120 s GOTO bound failed a meridian flip on a DIY OnStepX controller at a 1.5 deg/s base (#3755), hence the scaled bound. The MoveAxis cap and the sync bound are per-device settings (#2642, replacing the #2406 Decisions (2026-11-24) constants): `moveAxisTimeLimitSeconds` (5 to 300 s, default 60) and `maxSyncOffsetDegrees` (1 to 30 degrees, default 5). Tests: the `[goto-safety]` cases in `test_onstep_telescope.cpp` and `test_onstep_telescope_goto_safety.cpp`.
 - **Refusals are read, not drained** (#1379): `Tracking` writes, `SetPark`, `Unpark` and the syncs
   used to send their command blind or ignore the reply, so a mount that refused them read as
   success. They now read it: a bare `0` from `:ST`/`:hQ#`/`:hR#` throws `InvalidOperation`
   ("<member> refused by the mount (<reason>)") with the `:GE#` reason, unless `:GE#` then says `00`
   or `25`, which is taken as accepted, as for `:hP#`. With no `:GE#` code (firmware without `:GE#`), the `:GU#` the driver has just re-read decides: an `Unpark` whose mount reads not parked, or a `Tracking` write the mount now shows, is taken; `SetPark` stays a refusal ("no reason given"), since no `:GU#` letter shows the park position; `Unpark` on a mount that is not parked (`11`)
-  stays ASCOM's no-op. A `:CM#` `E<n>` throws with the `:MS#` digit's reason, and a sync while a
+  stays ASCOM's no-op. An `Unpark` the mount took on OnStepX (a `1`, or a `0` with `:GE#` `00` or `25`) also writes `Tracking` true through (`:hR#` restores the park with tracking on, `Park.cpp` `Park::restore(true)`); code `11`, a `0` with no `:GE#` code (its `:GU#` re-read already holds the tracking) and OnStep 4.x write only the park, and the next poll reads the tracking. A `:CM#` `E<n>` throws with the `:MS#` digit's reason, and a sync while a
   GOTO runs is refused before anything is sent, as the slews are (OnStepX refuses it with reply
   `5`). `SyncToTarget` reports under its own name. The driver's own tracking restores after a
   slew stay blind, so AbortSlew's timing is unchanged.
@@ -847,7 +888,7 @@ command channel. Nothing scans the network; the host is typed in.
   `kSlowPollEvery`-th (2nd) tick `:GA#`/`:GZ#` and, while the site is not known, `:Gt#`/`:Gg#` (every
   `kSiteInfoRetryDelay` at most). The tick is the module's probe: it takes its token with
   `PolledState::begin_poll()` before it samples, publishes the frame itself with `PolledState::publish()` and
-  returns `std::nullopt`, so the status note takes only a frame whose publish took. A
+  returns `std::nullopt`, so the status note and the rate-offset model take only a frame whose publish took. A
   `PulseGuide` adds one tick, in a one-shot measurement slot of its own, that measures the pulse's end (see the
   pulse guiding bullet). The tick holds
   the operation lock for its exchanges, so it never lands inside a command's sequence, drops `mutex_`
@@ -858,7 +899,7 @@ command channel. Nothing scans the network; the host is typed in.
   included, so `IsPulseGuiding` could stay true about 1 s longer and Alt/Az be 2 s older). A tick ends at its first failed
   exchange of `:GU#` or the position, so a Disconnect waits for one reply timeout. Served from the
   frame, stale or not (`kSnapshotMaxAge` 3 s is the freshness bound; stale never refuses, decision 0010
-  rule 6): `RightAscension`, `Declination`,
+  rule 6): `RightAscension`, `Declination` (through the rate-offset model while an offset runs on 10.30d and later, see "Rates"),
   `Altitude`, `Azimuth`, `Tracking`, `AtPark`, `AtHome`,
   `Slewing` (with the driver's own MoveAxis flags, slew grace and pending Park/FindHome), `SideOfPier`
   (on an OnStepX German mount the frame's `:GU#` pier-side letter; otherwise, or when there is none, the hour-angle
@@ -888,8 +929,10 @@ command channel. Nothing scans the network; the host is typed in.
   is sent by the tick that first reads the GOTO ended in a frame sampled after the `:MS#` answer (not during a MoveAxis or
   while a Park or FindHome is pending), under the same operation lock as its `:GU#`. Test seams:
   `set_status_poll_paused_for_testing()`, `poll_status_now_for_testing()`,
-  `set_status_poll_after_sample_hook_for_testing()`, `status_poll_running_for_testing()`,
-  `pulse_measurement_running_for_testing()`, `set_pulse_guide_gap_hook_for_testing()`. Tests: `test_onstep_telescope_snapshot.cpp`.
+  `status_poll_running_for_testing()`, `pulse_measurement_running_for_testing()`, and the
+  `status_poll_after_sample` and `pulse_guide_gap` hooks of `OnStepTelescopeSeams`. Tests: `test_onstep_telescope_snapshot.cpp`,
+  `test_onstep_telescope_snapshot_failures.cpp`, `test_onstep_telescope_connect_reads.cpp` and
+  `test_onstep_telescope_hold_window.cpp`, on the rig in `onstep_telescope_rig.h`.
 - **Locks: getters never wait on the wire** ([decision 0016](../../docs/decisions/0016-getters-never-wait-on-device-io.md),
   #1449, the shape of Sky-Watcher's #1530). Order: `transition_mutex_` (`set_connected()` against
   `set_connected()`; no getter takes it) -> `io_mutex_` (the operation lock) -> the shared link's sequence
@@ -1047,50 +1090,100 @@ command channel. Nothing scans the network; the host is typed in.
   latched fault throws (decision 0009 rule 1):
   - **`TrackingRate` / `TrackingRates`**: OnStepX offers sidereal, lunar, solar and King (0-3); OnStep 4.x, and a
     driver that is not connected, `{0}`. The getter serves driver state (`tracking_rate_known_`), a mount setting kept
-    current by every `:GU#` status the driver sees from the rate letter (none is sidereal) while tracking
+    current by every `:GU#` status the driver sees from the rate letter (none is sidereal, unless the known rate is King, below) while tracking
     compensation is off. The letters are not written with compensation on (`r`/`t` in the frame, see the
     status table), so then the last known rate answers: the driver's own writes, the letter while it last
-    showed one, and `:GT#` (sidereal until one of those answers; read at connect, and on the slow tick only while compensation is on and the mount
-    tracks; `0`, or a rate not within 0.01 Hz of one of the four, keeps the last one). On OnStepX, with no `:GU#` answer
+    showed one, and `:GT#` (sidereal until one of those answers; read at connect, by a rate offset write before it judges, and on the slow tick while the mount tracks and compensation is on or the known rate is King and the frame shows no letter;
+    `0`, or a rate not within 0.01 Hz of one of the four, keeps the last one). OnStepX never shows the King
+    letter `k` (`Status.command.cpp` emits it only when `fequal(siderealToHz(trackingRate), 60.136F)`, and the float
+    converts back to 60.1359978 Hz, 3.8e-6 off, more than `fequal`'s 0.0000005; 10.23a and 10.30e alike), so a frame
+    with no letter is not proof of sidereal while the last known rate is King: that rate stays (compensation off or on) until a `:GT#` read (the slow tick's, or a rate offset setter's, which can end King at once)
+    answers a different rate (a hand controller change is seen then, not at once; `0` keeps King). Lunar and
+    solar letters replace King at once. On OnStepX, with no `:GU#` answer
     since the connect, `TrackingRate` (and the two offset getters built on it) throws `DriverException` as `Tracking` does
     (decision 0010 rule 8), never sidereal. Known limitation: with compensation on, after a home reset (it sets the rate
     back to the default) or a connect to a compensated mount that is not tracking, the driver serves its last known or
-    assumed rate until the mount tracks and a slow tick reads `:GT#` (it answers `0` while not tracking). OnStep 4.x always
+    assumed rate until the mount tracks and a slow tick (or a rate offset write) reads `:GT#` (it answers `0` while not tracking). OnStep 4.x always
     reads sidereal. The
     setter is `InvalidValue` for a value outside 0-3 (before the connection check), then connected, a latched fault,
     and `InvalidValue` for a rate the firmware does not offer (1-3 on 4.x; sidereal is accepted and sends nothing there).
     On OnStepX it sends `:TQ#`/`:TL#`/`:TS#`/`:TK#`, writes the rate through (the next read sees it before the next
-    poll) and reads the offsets again (#3614: the zeroing below is the only offset write). It does not change Tracking. A change of rate while either stored offset is
+    poll) and reads the offsets again. It does not change Tracking. A change of rate while either stored offset is
     non-zero first sends `:SXTR,0.000000#` and `:SXTD,0.000000#` (OnStepX keeps applying the offsets on a lunar, solar or
     King rate while the getters read 0 and writes are refused; as the Sky-Watcher driver, ITelescopeV4 does not require
     it); a refusal throws with the `:GE#` reason.
-  - **`RightAscensionRate` / `DeclinationRate`** are read-only (#3614): `CanSetRightAscensionRate` and
-    `CanSetDeclinationRate` are false on every firmware, and the setters throw `NotConnected` while disconnected, then
-    `PropertyNotImplemented`, with nothing sent (`util::check_rate_offset_arguments` is not called; the contract sweep
-    lists both as not implemented, like Celestron and SynScan). The getters report the mount's actual offsets in
-    arcseconds per sidereal second on OnStepX (`:GXTR#`/`:GXTD#`, RA divided by 15, Dec by 0.9972695663), read at
-    connect, after a `TrackingRate` write, and by the poll when the frame's rate, compensation, tracking, parked or
-    at-home flags differ from the previous frame's (OnStepX zeroes both on every home reset: a find home, the boot, the
-    unpark path; `Home.cpp` `reset()`). A read that does not parse keeps the previous values and does not fail the
-    tick. They return 0 unless `TrackingRate` (as served) is sidereal (ITelescopeV4), and always 0 on OnStep 4.x.
-  - **Why the offsets are read-only, and `RightAscension` / `Declination` serve the frame** (#3614, replacing the
-    #2241/#2285 rate-offset position model). OnStepX eases a tracking-rate change of 0.005x sidereal (about 0.075
-    arcsec/s) or less: each 1 s rate update moves 10% of the way, `trackingRate = (trackingRate*9 + target)/10`, and a
-    bigger change snaps (`src/telescope/mount/Mount.cpp` lines 392 and 397 at 10.23a, `1b6a020f`; the same code is in
-    `Mount::calculateTrackingRates()`, lines 616 and 621, at main `16ad58d8`). So the mount does not follow a small
-    client offset by the amount asked. Measured on the TeSeek HM-17 (OnStepX 10.23a) with ConformU's procedure (read,
-    set, wait 10 s, read), the mount covers about 41% of the expected motion at +/-0.05 arcsec/s, so ConformU's 5%
-    tolerance cannot be met honestly. The removed model passed those 0.05 cases only by over-reporting, RA -0.003 at HA
-    -3 was 91% off, and the +/-40 cases were 2.7-5.2% short (RA +40 at HA -9 an ISSUE; main `c9ef5a2e`, 2026-12-05,
-    ConformU 4.6.0-rc.1, USB). A workaround (cancelling the rate steps plus a 650 ms setter wait) passed on the rig but
-    depends on the firmware's tick phase and leaves little headroom under ConformU's 1 s write target, so it was not
-    adopted. An offset set at the handset is reported at the next read event (a rate, compensation, tracking, parked
-    or at-home flag change in the poll, or a connect); a `TrackingRate` change zeroes a non-zero offset first
-    (`:SXTR,0.000000#`/`:SXTD,0.000000#`, then `:GE#` on a refusal). `RightAscension`, `Declination` and `DeviceState`
-    always serve the polled frame, stale or not (decision 0010 rule 6); `DeviceState`'s `TimeStamp` is the
-    frame's `measured_at`. `util/rate_offset_model.h` stays: the remotealpaca telescope uses it. Tests:
-    `test_onstep_telescope_snapshot.cpp` (`[rates]`, the setters' `PropertyNotImplemented`) and the contract sweep's
-    exemption rows.
+  - **`RightAscensionRate` / `DeclinationRate`** (OnStepX 10.30d and later settable, #3815; read-only before):
+    the firmware's offsets in arcseconds per sidereal second, read at connect, after each write, after a
+    `TrackingRate` write, and by the poll when the frame's rate, compensation, tracking, parked or at-home flags differ
+    from the previous frame's (OnStepX zeroes both on every home reset: a find home, the boot, the unpark path;
+    `Home.cpp` `reset()`). A read that does not parse keeps the previous values and does not fail the tick. The getters
+    divide back (RA by 15, Dec by 0.9972695663) and return 0 unless `TrackingRate` (as served) is sidereal
+    (ITelescopeV4), and always 0 on OnStep 4.x. A mount that is older than the gate still reports the offsets it runs
+    (set at the handset).
+    The gate is `rate_offsets_settable_version()`, read from `:GVN#` at connect (`rate_offsets_settable_`): OnStepX
+    10.30 with a patch letter from `d` on, 10.31 and later, and 11 and later. OnStep 4.x and versions through 10.30c stay
+    read-only. The complete reply must contain numeric major and minor versions separated by a dot, with at most
+    one lowercase patch letter. Both `CanSetRightAscensionRate` and `CanSetDeclinationRate` require a live
+    connection and a version that passes the gate. The driver answers these properties
+    from driver state with no I/O. A write is `InvalidValue` when the value in the firmware's units is beyond +/-1800
+    (the firmware clamps there silently), before the connection check; then connected, `PropertyNotImplemented` on
+    firmware that is read-only (naming 10.30d), a latched fault, then a `:GT#` read (the frame never shows King, so a King
+    set at the handset or web page, or a King mount the bridge connected to while it was not tracking, reads as sidereal
+    there; a rate within 0.01 Hz replaces the known one, `0` and an unmatched value keep it, a lost link throws),
+    `InvalidOperation` when `TrackingRate` is then not sidereal, then `:SXTR,n.n#`/`:SXTD,n.n#` (six decimals) with the reply read: `0` throws `InvalidOperation` with
+    the `:GE#` reason (#1379), the reply and its `:GE#` inside one `hold_sequence()` (#2223). The write is read back
+    with `:GXTR#`/`:GXTD#`; a read-back that fails keeps the written value, a lost link throws. The argument
+    check applies on read-only firmware too. Both capabilities become false on link loss, before Disconnect.
+  - **Why the gate, and why the model comes back for 10.30d and later** (#3815; #3614 and #3734 removed both).
+    Before 10.30d OnStepX eased a small offset in: each 1 s rate update moved 10% of the way, `trackingRate =
+    (trackingRate*9 + target)/10`, and a bigger change snapped (`src/telescope/mount/Mount.cpp` lines 392 and 397 at
+    10.23a, `1b6a020f`; OnStepX#159). So the mount did not follow a small client offset by the amount asked, and
+    ConformU's 5% tolerance could not be met honestly (about 41% of the expected motion at +/-0.05 arcsec/s on the
+    TeSeek HM-17 at 10.23a). OnStepX `79d8e42de` makes `:SXTR`/`:SXTD` call `update()` and a changed offset skip the
+    easing. That commit sat for 10 minutes in builds still numbered 10.30c, the patch-level bump to 10.30d following;
+    those builds stay read-only, which is safe. Measured on 2026-12-19 on a DIY OnStepX controller at 10.30e:
+    offsets of 0.07 and 15 arcsec/s on both axes apply at once, the slopes are within 1% of the set rate and
+    `:GXTR#`/`:GXTD#` read each back. No OnStepX command reports the fix, so the version is the only signal. On
+    firmware before the gate nothing changes: the offsets are the mount's own, `RightAscension`, `Declination` and
+    `DeviceState` serve the polled frame, and the model never runs.
+  - **`RightAscension` / `Declination` while an offset runs** (#2241, decision 0010 OnStep row; 10.30d and later
+    only). The frame is up to one poll period old and moves in the mount's whole steps (0.487 arcsec on the DIY
+    controller, 0.5 on the HM-17, `:GXA1#`/`:GXA2#`), so at 40 arcsec/s it lags the mount by up to 40 arcsec, and at
+    0.05 arcsec/s about one step lands in ConformU's 10 s window by luck: its extended `RightAscensionRate`/
+    `DeclinationRate` tests read the position twice 10 s apart. The getters, and `DeviceState` with them, serve a
+    commanded model while an offset runs: an anchor (position, task-clock time) plus the offsets times the sidereal
+    seconds since it (`offset_model_position()`: SI seconds / 0.9972695663; RA offsets in RA-axis arcseconds, 54000
+    per hour), RA wrapped into [0, 24) and Dec clamped to +/-90. No traffic: the model is driver state under `mutex_`
+    built from the snapshot and the stored offsets. It runs only with `rate_offsets_settable_`, with a non-zero
+    offset at `TrackingRate` sidereal, while the frame says tracking and not slewing (`N` absent), pulse guiding
+    (`G`), moving an axis (`g`), homing (`h`), parking (`I`) or parked (`P`), and no MoveAxis, slew grace, pending
+    Park/FindHome or pulse of the driver's own runs (`offset_model_allowed_locked()`); otherwise the frame is served
+    as read. Each published frame is the guard (`adopt_offset_model_frame_locked()`): the first frame in such a state
+    anchors the model (not one sampled before a pulse's end plus 50 ms), one within 2 arcsec of the model at its
+    `:GRa#`/`:GDe#` read (`PolledFrame::position_at`) on both axes keeps the anchor, one beyond either re-anchors on
+    the measurement, and one 30 minutes (`kOffsetModelHold`) or more after the anchor re-anchors on it anyway. A
+    stalled axis therefore shows within one poll at 40 arcsec/s and within about 40 s at 0.05 arcsec/s. 2 arcsec is
+    four HM-17 steps; a mount with larger steps needs at least four of its own (reading `:GXA1#`/`:GXA2#` for it is a
+    possible follow-up). Before any stored offset changes, the model re-anchors under the old offsets
+    (`reanchor_offset_model_locked()`): a rate write before its send, each of the `TrackingRate` change's zeroing
+    writes, and an offset change the poll reads (`set_rate_offsets_locked()`); with both offsets zero the last anchor
+    holds until a frame measured after the change publishes, so the position does not jump back to an older frame. A
+    sync anchors at the synced position; a GOTO (including the SideOfPier flip), park, home, MoveAxis start, a
+    MoveAxis stop that ends a move or a pulse, a pulse guide, AbortSlew and a `Tracking` write drop the anchor. A frame
+    whose `:GRa#`/`:GDe#` read is older than the model's last driver-side change (a re-anchor, a sync or a drop, the
+    model's floor) changes nothing: a tick that sampled before the change and publishes after it (the poll publishes
+    under `mutex_` alone, so it can land inside a command's exchange) neither ends that hold nor anchors the model.
+    Extrapolation stops `kSnapshotMaxAge` (3 s) after the last publish: the stale frame is served as it is (decision
+    0010 rule 6), never refused. `DeviceState`'s `TimeStamp` stays the frame's `measured_at`. An offset changed at
+    the handset while the poll sees no flag change is not read again; the guard re-anchors on the measurement each
+    time the model drifts 2 arcsec from it. The model hides the mount's own tracking error until it re-anchors (at
+    most 30 minutes; the DIY controller drifted -0.0049 arcsec/s in RA with offsets at 0, about 9 arcsec). Tests:
+    the `[offset-model]` cases in `test_onstep_telescope_offset_model.cpp`, whose fake moves `:GRa#`/`:GDe#` with the
+    virtual clock in 0.5 arcsec steps at the `:SXTR`/`:SXTD` offsets (`ScriptedOnStep::offsets_move`), and the gate
+    cases (`[rates]`). On hardware, ConformU on the DIY controller at 10.30e passed on 2026-12-19. The
+    anchor, the extrapolation, the re-anchor, the drop and the floor are the shared `util::RateOffsetModel`
+    (`util/rate_offset_model.h`, #2923), which the remotealpaca telescope uses too; the 2 arcsec guard,
+    `kOffsetModelHold`, the allowed states and the unit conversion stay here.
   - **`GuideRate`** is the mount's pulse-guide rate: `:GX90#` (a multiple of sidereal) times 15.0410686 arcseconds per
     second, in degrees per second, on both axes. It is read at connect (any firmware) and again when the pulse-guide
     digit of `:GU#` changes. A mount that does not answer it, or answers something that is not a positive decimal,
@@ -1098,7 +1191,8 @@ command channel. Nothing scans the network; the host is typed in.
     non-volatile memory and take effect only in builds with `GUIDE_SEPARATE_PULSE_RATE`, so a client write could
     persist on the mount and not be detectable.
   - Test seam: none beyond the poll's (`set_status_poll_paused_for_testing()`, `poll_status_now_for_testing()`); the
-    cases are in `test_onstep_telescope_snapshot.cpp` (`[rates]`).
+    cases are in `test_onstep_telescope_rates.cpp`, `test_onstep_telescope_rate_offsets.cpp` and
+    `test_onstep_telescope_sync.cpp` (`[rates]`).
 - `CanSetPierSide` is true only on an OnStepX
   German mount with the flips on (#2179, the flip bullet above); the flip is `:MNe#`/`:MNw#`, a GOTO to the
   current position on the other side.
@@ -1149,12 +1243,13 @@ command channel. Nothing scans the network; the host is typed in.
   The TeSeek HM-17 (OnStepX 10.23a) answers `1`.
 - **The mount fake** (#2692, fake ConformU row of #2078): `FakeOnStepMount` (`AlpacaCore/tests/fake_onstep_mount.h`) answers the mount commands of this driver from `FakeMountMotionModel` behind a `FakeMountServer`, in its own header beside `onstep_controller_model.h` (`OnStepXController`, which keeps the focuser, rotator and auxiliary-feature commands and the other OnStep rows). A GOTO (`:MS#`) takes its travel time and is refused with the firmware's digit (1 below the horizon limit, 4 parked, 5 a GOTO running, 8 an axis moving), `:CM#` re-labels the position, `:Te#`/`:ST0#` follow the sky or let RA drift east, `:SXTR#`/`:SXTD#` move the position at the offset (arcseconds per sidereal second), a MoveAxis (`:RA#`/`:RE#` and `:Mn#`...) ends at the 10 s guide time limit unless it is re-sent, `:Mg#` pulses run at 0.5x sidereal, `:hP#`, `:hC#` and `:hR#` reach their positions or refuse with the firmware's `:GE#` code (a park of a parked mount 9, a home or `:CM#` of one 18), `:hQ#` is refused while parked or moving, and `:St#`/`:Sg#`/`:SL#`/`:SC#` keep the site and clock. It has no pier flip (`:GX96#` and `:GX94#` answer the unknown-command `0#`, so `CanSetPierSide` is false), no braking after a stop, and no limit-driven general error. A full Linux arm64 ConformU 4.6.0-rc.1 run passed both parked MoveAxis checks and reported zero errors, warnings and issues. AbortSlew exceeded its 1.000 s STANDARD timing target over TCP (1.003 s, #3062). Host: `conformu_telescope_factories.h`, row `onstep / telescope / fake_mount_server.h` of `scripts/conformu_fake_runs.tsv` (pending). Tests: `test_onstep_fake_motion_mode.cpp`.
 - **ConformU-validated on real hardware**: the TeSeek HM-17 (OnStepX 10.23a) on Linux arm64,
-  bare mount, ConformU 4.5.3 (build 56334), 2026-10-25: 0 errors, 0 warnings, 0 issues, all members
-  within their timing targets (`AlpacaCore/conformu/OnStep/TeSeek HM-17/Linux-arm64.txt`; its
-  earlier 4.5.2-rc.1 run was clean too).
+  bare mount, ConformU 4.6.0-rc.1 (build 56430), on the 7.0 code, 2026-12-17 (#3450), over USB and
+  over Wi-Fi: 0 errors, 0 warnings, 0 issues, all members within their timing targets
+  (`AlpacaCore/conformu/OnStep/TeSeek HM-17/Linux-arm64-usb.txt` and `Linux-arm64-wifi.txt`). The
+  earlier USB runs (ConformU 4.5.3, 2026-10-25, and 4.6.0-rc.1, 2026-11-07) were clean too; their
+  reports are in git history before the #3450 refresh.
   Older ConformU 4.5.0 runs had slow first FAST reads (see the notes above; one came from
   `get_side_of_pier()`'s live position round trip, since fixed), which is why they are documented.
-  The HM-17 report is the OnStep ConformU validation.
-  See `AlpacaCore/conformu/OnStep/TeSeek HM-17/Linux-arm64.txt`
-  and `SUPPORTED-DRIVERS.md`.
+  The HM-17 reports are the OnStep telescope ConformU validation.
+  See `AlpacaCore/conformu/OnStep/TeSeek HM-17/` and `SUPPORTED-DRIVERS.md`.
 - **`findhomeissensorsearch` action**: false (`goto_stored_home`); optional OnStepX home sensors are a build option the driver cannot read. Rule in [ascom-contract](ascom-contract.instructions.md#telescope-findhomeissensorsearch-action-every-telescope-driver).

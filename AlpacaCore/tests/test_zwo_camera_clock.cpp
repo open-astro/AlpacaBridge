@@ -26,6 +26,7 @@
 #include <memory>
 #include <mutex>
 #include <stdexcept>
+#include <string>
 #include <system_error>
 #include <thread>
 #include <vector>
@@ -42,6 +43,7 @@ using alpacacore::AlpacaException;
 using alpacacore::test::error_code_of;
 using alpacacore::test::FakeTaskClock;
 using alpacacore::test::FakeZWOSDK;
+using alpacacore::test::wait_until;
 using alpacacore::test::worker_code_of;
 using alpacacore::vendor::zwo::create_zwo_camera;
 namespace AlpacaError = alpacacore::AlpacaError;
@@ -124,14 +126,14 @@ TEST_CASE("ZWO camera clock - IsPulseGuiding ends at the task clock deadline", "
     clock.advance(milliseconds(299));
     CHECK(camera->get_is_pulse_guiding());
     clock.advance(milliseconds(1));
-    CHECK_FALSE(camera->get_is_pulse_guiding());
+    CHECK(wait_until([&] { return !camera->get_is_pulse_guiding(); }));
     REQUIRE(clock.wait_for_woken_settled(kRendezvous));
 }
 
-// Falsified by: zwo_camera_driver.cpp get_is_pulse_guiding() dropping its own end-time check, so the flag stays true
-// until the timer thread clears it. The turn-off is held on the wire, so the getter, not the timer, ends the window.
-TEST_CASE("ZWO camera clock - IsPulseGuiding ends at the deadline while the turn-off is still being sent",
-          "[zwo][camera][unit][clock]") {
+// Falsified by: zwo_camera_driver.cpp get_is_pulse_guiding() answering false once the deadline has passed. The turn-off
+// is held on the wire, so the guide output is still on (#3910).
+TEST_CASE("ZWO camera clock - IsPulseGuiding stays true until the turn-off has returned",
+          "[zwo][camera][unit][clock][issue3910]") {
     alpacacore::test::Latch turn_off;
     FakeZWOSDK sdk;
     sdk.before_call = [&](const std::string& call) {
@@ -142,13 +144,171 @@ TEST_CASE("ZWO camera clock - IsPulseGuiding ends at the deadline while the turn
     camera->set_connected(true);
     camera->pulse_guide(0, 300);
     REQUIRE(clock.wait_for_waiters(1, kRendezvous));
-    CHECK(camera->get_is_pulse_guiding());
     clock.advance(milliseconds(300));
-    REQUIRE(turn_off.wait_entered());  // the timer thread is inside the turn-off and has not cleared the flag
-    CHECK_FALSE(camera->get_is_pulse_guiding());
+    REQUIRE(turn_off.wait_entered());
+    clock.advance(milliseconds(5000));
+    CHECK(camera->get_is_pulse_guiding());
     turn_off.release();
-    REQUIRE(sdk.wait_for_call_count("pulse_guide_off", 1, kRendezvous));
+    CHECK(wait_until([&] { return !camera->get_is_pulse_guiding(); }));
+    CHECK(sdk.guide_offs() == std::vector<Direction>{Direction::North});
     camera->set_connected(false);
+}
+
+// Falsified by: zwo_camera_driver.cpp turn_off() ending the pulse on a refused turn-off (it returned true, so the
+// output stayed on with IsPulseGuiding false).
+TEST_CASE("ZWO camera clock - a refused turn-off is raised by IsPulseGuiding and sent again until it works",
+          "[zwo][camera][unit][clock][issue3910]") {
+    FakeZWOSDK sdk;
+    FakeTaskClock clock;
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk, clock);
+    camera->set_connected(true);
+    sdk.refuse_pulse_offs = 2;
+    camera->pulse_guide(3, 300);
+    REQUIRE(clock.wait_for_wait_count(1, kRendezvous));
+    clock.advance(milliseconds(300));
+    REQUIRE(clock.wait_for_wait_count(2, kRendezvous));  // refused once, waiting to send it again
+
+    std::string text;
+    CHECK(error_code_of([&] { (void)camera->get_is_pulse_guiding(); }, &text) == AlpacaError::DriverException);
+    CHECK(text.find("West") != std::string::npos);
+    // Fail closed: no new pulse while an output is stuck on.
+    CHECK(error_code_of([&] { camera->pulse_guide(0, 100); }) == AlpacaError::InvalidOperation);
+    CHECK(sdk.call_count("pulse_guide_on") == 1);
+
+    clock.advance(milliseconds(250));
+    REQUIRE(clock.wait_for_wait_count(3, kRendezvous));  // refused twice
+    CHECK(sdk.guide_offs().empty());
+    clock.advance(milliseconds(250));
+    REQUIRE(sdk.wait_for_call_count("pulse_guide_off", 3, kRendezvous));
+    CHECK(wait_until([&] {
+        bool guiding = true;
+        return error_code_of([&] { guiding = camera->get_is_pulse_guiding(); }) == 0 && !guiding;
+    }));
+    CHECK(sdk.guide_offs() == std::vector<Direction>{Direction::West});
+    camera->pulse_guide(0, 100);
+    CHECK(camera->get_is_pulse_guiding());
+    camera->set_connected(false);
+}
+
+// Falsified by: zwo_camera_driver.cpp finish_pulses() returning after the timer's own pass without
+// end_pulses_with_retries(), so the camera is closed with the guide output on and nothing said.
+TEST_CASE("ZWO camera clock - Disconnect sends a refused turn-off again before the close",
+          "[zwo][camera][unit][clock][issue3910]") {
+    FakeZWOSDK sdk;
+    FakeTaskClock clock;
+    clock.set_sleeps_advance(true);
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk, clock);
+    camera->set_connected(true);
+    sdk.refuse_pulse_offs = 2;
+    camera->pulse_guide(0, 1000);
+    REQUIRE(clock.wait_for_waiters(1, kRendezvous));
+
+    SECTION("Disconnect") {
+        CHECK(error_code_of([&] { camera->set_connected(false); }) == 0);
+    }
+    SECTION("the destructor") { camera.reset(); }
+
+    CHECK(sdk.guide_offs() == std::vector<Direction>{Direction::North});
+    CHECK(sdk.call_count("close_camera") == 1);
+}
+
+// Falsified by: zwo_camera_driver.cpp apply_connected(false) dropping the text finish_pulses() returns.
+TEST_CASE("ZWO camera clock - Disconnect reports a guide output it could not turn off",
+          "[zwo][camera][unit][clock][issue3910]") {
+    FakeZWOSDK sdk;
+    FakeTaskClock clock;
+    clock.set_sleeps_advance(true);
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk, clock);
+    camera->set_connected(true);
+    sdk.refuse_pulse_offs = 1000;
+    camera->pulse_guide(1, 1000);
+    REQUIRE(clock.wait_for_waiters(1, kRendezvous));
+
+    std::string text;
+    CHECK(error_code_of([&] { camera->set_connected(false); }, &text) == AlpacaError::DriverException);
+    CHECK(text.find("South") != std::string::npos);
+    CHECK_FALSE(camera->get_connected());
+    CHECK(sdk.call_count("close_camera") == 1);
+
+    // The next connection starts clean: the old output belongs to the closed one.
+    sdk.refuse_pulse_offs = 0;
+    camera->set_connected(true);
+    CHECK_FALSE(camera->get_is_pulse_guiding());
+    camera->set_connected(false);
+}
+
+// Falsified by: zwo_camera_driver.cpp turn_off() keeping a turn-off the camera answered NotConnected, or not calling
+// note_loss() for it.
+TEST_CASE("ZWO camera clock - a turn-off on a pulled camera drops the link and is not sent again",
+          "[zwo][camera][unit][clock][issue3910]") {
+    FakeZWOSDK sdk;
+    FakeTaskClock clock;
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk, clock);
+    camera->set_connected(true);
+    camera->pulse_guide(0, 300);
+    REQUIRE(clock.wait_for_waiters(1, kRendezvous));
+    sdk.pulled = true;
+    clock.advance(milliseconds(300));
+    CHECK(wait_until([&] { return !camera->get_connected(); }));
+    CHECK(error_code_of([&] { (void)camera->get_is_pulse_guiding(); }) == AlpacaError::NotConnected);
+    REQUIRE(sdk.wait_for_call_count("pulse_guide_off", 1, kRendezvous));
+    CHECK(error_code_of([&] { camera->set_connected(false); }) == 0);
+    CHECK(sdk.call_count("pulse_guide_off") == 1);
+}
+
+// Falsified by: zwo_camera_driver.cpp apply_connected(false) stopping the exposure before the pulse timer: the stop
+// holds this camera's calls back, so its own guide output stays on for the whole stop.
+TEST_CASE("ZWO camera clock - Disconnect turns the guide output off before it stops the exposure",
+          "[zwo][camera][unit][clock][issue3910]") {
+    FakeZWOSDK sdk;
+    FakeTaskClock clock;
+    std::atomic<int> offs_at_stop{-1};
+    sdk.inside_stop = [&](int) {
+        int unset = -1;
+        offs_at_stop.compare_exchange_strong(unset, static_cast<int>(sdk.guide_offs().size()));
+    };
+    sdk.exposure_clock = &clock;
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk, clock);
+    camera->set_connected(true);
+    camera->start_exposure(5.0, true);
+    REQUIRE(sdk.wait_for_call_count("start_exposure", 1, kRendezvous));
+    camera->pulse_guide(0, 1000);
+
+    SECTION("Disconnect") { camera->set_connected(false); }
+    SECTION("the destructor") { camera.reset(); }
+
+    CHECK(offs_at_stop == 1);
+}
+
+// Falsified by: shared_open_table.h call_exclusive() running its body with the table's mutex held. Two cameras: one in
+// a slow ASIStopExposure, a guide pulse ending on the other.
+TEST_CASE("ZWO camera clock - a slow stop on one camera does not delay another camera's turn-off",
+          "[zwo][camera][unit][clock][issue3910]") {
+    alpacacore::test::Latch stop;
+    FakeZWOSDK sdk;
+    sdk.set_units({{17, "SERIAL-A"}, {18, "SERIAL-B"}});
+    sdk.inside_stop = [&](int id) {
+        if (id == 17) stop.block();
+    };
+    FakeTaskClock clock;
+    sdk.exposure_clock = &clock;
+    auto imager = create_zwo_camera(0, 17, sdk, clock);
+    auto guider = create_zwo_camera(1, 18, sdk, clock);
+    imager->set_connected(true);
+    guider->set_connected(true);
+    guider->pulse_guide(0, 300);
+    imager->start_exposure(5.0, true);
+    REQUIRE(sdk.wait_for_call_count("get_exposure_status", 1, kRendezvous));
+    imager->abort_exposure();
+    REQUIRE(stop.wait_entered());
+
+    clock.advance(milliseconds(300));
+    CHECK(sdk.wait_for_call_count("pulse_guide_off", 1, kRendezvous));
+    CHECK(sdk.guide_offs() == std::vector<Direction>{Direction::North});
+    CHECK(wait_until([&] { return !guider->get_is_pulse_guiding(); }));
+    stop.release();
+    guider->set_connected(false);
+    imager->set_connected(false);
 }
 
 TEST_CASE("ZWO camera clock - pulse guide turns off after the duration on the task clock",
@@ -182,7 +342,7 @@ TEST_CASE("ZWO camera clock - Disconnect mid-pulse turns the guide off at once",
     camera->set_connected(false);
 
     CHECK(sdk.guide_offs() == std::vector<Direction>{Direction::North});
-    CHECK_FALSE(camera->get_is_pulse_guiding());
+    CHECK(error_code_of([&] { (void)camera->get_is_pulse_guiding(); }) == AlpacaError::NotConnected);
     CHECK(clock.waiter_count() == 0);  // no timer outlives the Disconnect
 }
 
@@ -247,7 +407,7 @@ TEST_CASE("ZWO camera clock - a pulse on another axis does not cut the running p
         clock.advance(milliseconds(1000));
         REQUIRE(sdk.wait_for_call_count("pulse_guide_off", 2, kRendezvous));
         CHECK(sdk.guide_offs() == std::vector<Direction>{Direction::East, Direction::North});
-        CHECK_FALSE(camera->get_is_pulse_guiding());
+        CHECK(wait_until([&] { return !camera->get_is_pulse_guiding(); }));
         return;
     }
     SECTION("the timer wakes at the shorter pulse deadline") {
@@ -263,7 +423,7 @@ TEST_CASE("ZWO camera clock - a pulse on another axis does not cut the running p
         clock.advance(milliseconds(1));
         REQUIRE(sdk.wait_for_call_count("pulse_guide_off", 2, kRendezvous));
         CHECK(sdk.guide_offs() == std::vector<Direction>{Direction::East, Direction::North});
-        CHECK_FALSE(camera->get_is_pulse_guiding());
+        CHECK(wait_until([&] { return !camera->get_is_pulse_guiding(); }));
     }
 }
 
@@ -291,7 +451,7 @@ TEST_CASE("ZWO camera clock - IsPulseGuiding stays true after a short pulse ends
     clock.advance(milliseconds(1));
     REQUIRE(sdk.wait_for_call_count("pulse_guide_off", 2, kRendezvous));
     CHECK(sdk.guide_offs() == std::vector<Direction>{Direction::East, Direction::North});
-    CHECK_FALSE(camera->get_is_pulse_guiding());
+    CHECK(wait_until([&] { return !camera->get_is_pulse_guiding(); }));
 }
 
 TEST_CASE("ZWO camera clock - exposure retries are paced by the task clock", "[zwo][camera][unit][clock]") {
@@ -728,6 +888,43 @@ TEST_CASE("ZWO camera clock - BinX, NumX and StartX after AbortExposure wait for
     }
 }
 
+// Issue #3840: Gain, Offset and FastReadout right after an AbortExposure wait for the aborted body's SDK stop, as the
+// geometry setters do, so a client that aborts and then changes the gain is not refused.
+TEST_CASE("ZWO camera clock - Gain, Offset and FastReadout after AbortExposure wait for the SDK stop",
+          "[zwo][camera][unit][clock][capture-session][issue3840]") {
+    struct Setter {
+        const char* name;
+        std::function<void(alpacacore::CameraDriver&)> write;
+        std::function<bool(alpacacore::CameraDriver&)> applied;
+    };
+    const std::vector<Setter> setters = {
+        {"Gain", [](alpacacore::CameraDriver& c) { c.set_gain(60); },
+         [](alpacacore::CameraDriver& c) { return c.get_gain() == 60; }},
+        {"Offset", [](alpacacore::CameraDriver& c) { c.set_offset(30); },
+         [](alpacacore::CameraDriver& c) { return c.get_offset() == 30; }},
+        {"FastReadout", [](alpacacore::CameraDriver& c) { c.set_fast_readout(true); },
+         [](alpacacore::CameraDriver& c) { return c.get_fast_readout(); }},
+        {"ReadoutMode", [](alpacacore::CameraDriver& c) { c.set_readout_mode(1); },
+         [](alpacacore::CameraDriver& c) { return c.get_readout_mode() == 1; }},
+    };
+    for (const auto& setter : setters) {
+        SECTION(setter.name) {
+            StopGate gate;
+            WorkingRig rig;
+            abort_into_held_stop(rig, gate);
+
+            auto written =
+                std::async(std::launch::async, [&] { return worker_code_of([&] { setter.write(*rig.camera); }); });
+            REQUIRE(rig.clock.wait_for_waiters(1, kRendezvous));  // waiting, not refused
+            rig.clock.advance(milliseconds(3500));
+            gate.open();
+            CHECK(written.get() == 0);
+            CHECK(setter.applied(*rig.camera));
+            rig.camera->set_connected(false);
+        }
+    }
+}
+
 // Falsified by: zwo_camera_driver.cpp letting a geometry write through while the aborted body is still in the SDK
 // after the 5 s bound, or changing the geometry before it refuses (#2831).
 TEST_CASE("ZWO camera clock - BinX during an SDK stop longer than 5 s is refused and changes nothing",
@@ -1020,18 +1217,17 @@ TEST_CASE("ZWO ASI camera - south and west pulses turn off the requested ST4 dir
     REQUIRE(sdk.wait_for_call_count("pulse_guide_off", 1, kRendezvous));
     camera->set_connected(false);
     CHECK(sdk.guide_offs() == std::vector<Direction>{Direction::West, Direction::South});
-    CHECK_FALSE(camera->get_is_pulse_guiding());
+    CHECK(error_code_of([&] { (void)camera->get_is_pulse_guiding(); }) == AlpacaError::NotConnected);
 }
 
 TEST_CASE("ZWO ASI camera - a refused ST4 timer start turns off the line already activated by the SDK",
           "[zwo][camera][clock][unit]") {
     FakeZWOSDK sdk;
     FakeTaskClock clock;
-    alpacacore::vendor::zwo::ZwoCameraTestHooks hooks;
-    hooks.pulse_spawn = [](std::function<void()>) -> std::thread {
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk, clock);
+    alpacacore::vendor::zwo::seams_for_testing(*camera).pulse_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
-    };
-    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk, clock, std::move(hooks));
+    });
     camera->set_connected(true);
     alpacacore::test::require_alpaca_error([&] { camera->pulse_guide(3, 1000); }, AlpacaError::DriverException);
     CHECK(sdk.call_count("pulse_guide_on") == 1);

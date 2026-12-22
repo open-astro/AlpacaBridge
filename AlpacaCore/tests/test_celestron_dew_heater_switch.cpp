@@ -39,6 +39,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -246,7 +247,7 @@ TEST_CASE("Celestron Dew Heater Switch Driver - Connect reads the live state", "
     CHECK(d.get_switch_value(6) == 1);
     CHECK(d.get_switch_value(7) == 1);
     CHECK(d.get_switch_value(8) == 0);
-    CHECK(d.get_switch_value(9) == -127);
+    require_alpaca_error([&] { (void)d.get_switch_value(9); }, AlpacaError::DriverException);  // no thermistor
     CHECK(d.get_switch_value(10) == 1);
     CHECK(d.get_switch_value(11) == Catch::Approx(23.123));
     CHECK(d.get_switch_value(12) == 75);
@@ -260,12 +261,13 @@ TEST_CASE("Celestron Dew Heater Switch Driver - Connect reads the live state", "
     CHECK(d.get_switch(0));
     CHECK(d.get_switch(4));
     CHECK_FALSE(d.get_switch(5));
-    CHECK_FALSE(d.get_switch(9));
+    require_alpaca_error([&] { (void)d.get_switch(9); }, AlpacaError::DriverException);
     for (int id = 0; id < 20; ++id) CHECK(d.get_state_change_complete(id));
 
-    // DeviceState: three members per switch and the TimeStamp, values as doubles.
+    // DeviceState: three members per switch and the TimeStamp, values as doubles; switch 9 has no reading
+    // and is left out.
     const auto state = d.get_device_state();
-    CHECK(state.size() == 20 * 3 + 1);
+    CHECK(state.size() == 19 * 3 + 1);
     for (const auto& entry : state) {
         if (entry.name.starts_with("GetSwitchValue")) CHECK(std::holds_alternative<double>(entry.value));
     }
@@ -611,23 +613,48 @@ TEST_CASE("Celestron Dew Heater Switch Driver - a shorted 12V port is logged onc
     CHECK(warnings.load() == 2);
 }
 
-TEST_CASE("Celestron Dew Heater Switch Driver - Sensor sentinels", "[celestron][dewheater][switch][fake]") {
+TEST_CASE(
+    "Celestron Dew Heater Switch Driver - a sensor that is not there raises and leaves DeviceState without its id",
+    "[celestron][dewheater][switch][fake]") {
     DewRig rig;
     REQUIRE(rig.fake().ok());
-    rig.fake().set_ambient_absent(true);
-    rig.fake().set_thermistor(0, false);
+    rig.fake().set_thermistor(1, true);
+    std::set<int> missing;
+    SECTION("no thermistor on heater 1") {
+        rig.fake().set_thermistor(0, false);
+        missing = {4};
+    }
+    SECTION("no ambient sensor: -50 C and 0 %") {
+        rig.fake().set_ambient_absent(true);
+        missing = {11, 12, 13};
+    }
+    SECTION("a real -50 C") { rig.fake().set_environment(-50.0, -60.0, 30); }
+    SECTION("a real 0 % humidity") { rig.fake().set_environment(20.0, -45.0, 0); }
+    SECTION("a dew point out of range") {
+        rig.fake().set_environment(20.0, -200.0, 50);
+        missing = {13};
+    }
     REQUIRE(rig.connect());
 
     auto& d = rig.driver();
-    CHECK(d.get_switch_value(11) == -50);
-    CHECK(d.get_switch_value(12) == 0);
-    CHECK(d.get_switch_value(4) == -127);
-    CHECK(d.get_switch_value(9) == -127);
+    const auto state = d.get_device_state();
+    const auto listed = [&](const std::string& name) {
+        return std::any_of(state.begin(), state.end(), [&](const auto& entry) { return entry.name == name; });
+    };
     for (int id = 0; id < 20; ++id) {
         INFO("switch " << id);
-        const double value = d.get_switch_value(id);
-        CHECK(value >= d.get_min_switch_value(id));
-        CHECK(value <= d.get_max_switch_value(id));
+        const bool absent = missing.count(id) != 0;
+        if (absent) {
+            require_alpaca_error([&] { (void)d.get_switch_value(id); }, AlpacaError::DriverException);
+            require_alpaca_error([&] { (void)d.get_switch(id); }, AlpacaError::DriverException);
+        } else {
+            const double value = d.get_switch_value(id);
+            CHECK(value >= d.get_min_switch_value(id));
+            CHECK(value <= d.get_max_switch_value(id));
+        }
+        for (const char* member : {"GetSwitchValue", "GetSwitch", "StateChangeComplete"}) {
+            CHECK(listed(member + std::to_string(id)) == !absent);
+        }
     }
 }
 
@@ -1178,6 +1205,28 @@ TEST_CASE("Celestron Dew Heater scan - a corrupt bus frame cannot hide a valid i
     CHECK(info.firmware == "1.1.1270");
 }
 
+// #3371: the 300 ms of one exchange is over before the first read (a busy host): the probe ends without a read.
+// Falsified by: celestron_dew_heater_scan.cpp probe_exchange() dropping `if (remaining.count() <= 0)` (the probe reads
+// the reply that waits on the port and lists the controller after its deadline).
+TEST_CASE("Celestron Dew Heater scan - a probe past its reply deadline reads nothing and finds no controller",
+          "[celestron][dewheater][autodetect][fake]") {
+    FakeCelestronDewHeater fake;
+    REQUIRE(fake.ok());
+    int clock_reads = 0;
+    celestron::CelestronDewHeaterScanHooks hooks;
+    // The first read of the clock sets the deadline. At the second one the request is answered and the deadline is now.
+    hooks.now = [&] {
+        if (++clock_reads == 2) REQUIRE(alpacacore::test::wait_until([&] { return !fake.requests().empty(); }, kBound));
+        return std::chrono::steady_clock::time_point{} + std::chrono::milliseconds(300) * (clock_reads - 1);
+    };
+    celestron::set_celestron_dew_heater_scan_hooks_for_testing(std::move(hooks));
+    DewScanReset reset;
+    celestron::CelestronDewHeaterInfo info;
+    CHECK_FALSE(celestron::probe_celestron_dew_heater_port(fake.slave_path(), info));
+    CHECK(clock_reads == 2);
+    CHECK(fake.requests().size() == 1);
+}
+
 TEST_CASE("Celestron Dew Heater scan - identity failures release the port",
           "[celestron][dewheater][autodetect][fake]") {
     FakeCelestronDewHeater fake;
@@ -1590,7 +1639,7 @@ TEST_CASE("Celestron Dew Heater Switch Driver - a heater without a thermistor ac
     DewRig rig;
     REQUIRE(rig.fake().ok());
     REQUIRE(rig.connect());
-    REQUIRE(rig.driver().get_switch_value(9) == -127);
+    require_alpaca_error([&] { (void)rig.driver().get_switch_value(9); }, AlpacaError::DriverException);
 
     rig.driver().set_switch_value(18, 1);
     CHECK(rig.driver().get_switch_value(18) == 1);

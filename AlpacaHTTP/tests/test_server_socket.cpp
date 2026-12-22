@@ -11,8 +11,8 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 // Socket-level tests for the Server request-read path (read_request) and the
-// keep-alive connection loop, which the Router-level test_routing.cpp cannot
-// reach because it feeds Router::route directly. Covers the header-size (431)
+// keep-alive connection loop, which the Router-level test_routing cases cannot
+// reach because they feed Router::route directly. Covers the header-size (431)
 // boundary fixed in #128 (the cap must be enforced on the recv chunk that
 // contains the \r\n\r\n terminator, not only on earlier chunks; see issue
 // #129), HTTP/1.1 persistence and its bounds, the framing gate that decides
@@ -1888,6 +1888,61 @@ int main() {
                                                                              kStraddleDevice);
     }
 
+    // Issue #3924: a request inside a remote camera's stalled download holds its worker, and stop() joins the workers.
+    {
+        // case: stop() ends a stalled image download and a new start allows downloads again
+        constexpr int kStalledCamera = 9551;
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        auto stalled = std::make_shared<route_table_stubs::StalledCameraStub>(kStalledCamera);
+        // A camera without the override: the interface's default changes nothing.
+        auto plain = std::make_shared<route_table_stubs::CameraStub>(kStalledCamera + 1);
+        EXPECT(registry.register_device(stalled));
+        EXPECT(registry.register_device(plain));
+        {
+            Watchdog watchdog(std::chrono::seconds(30), "stop during a stalled image download");
+            alpacahttp::Config stall_config;
+            stall_config.set_http_port(0);
+            stall_config.set_discovery_enabled(false);
+            stall_config.set_server_name("TestServerStalledImage");
+            alpacahttp::Server stall_server(stall_config);
+            stall_server.start_async();
+            const std::uint16_t stall_port = stall_server.is_running() ? wait_for_bound_port(stall_server, 2000) : 0;
+            EXPECT(stall_port != 0);
+            const int fd = connect_local(stall_port);
+            EXPECT(fd >= 0);
+            struct timeval tv = {};
+            tv.tv_sec = 10;
+            ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            send_all(fd, "GET /api/v1/camera/9551/imagearray HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+            for (int i = 0; i < 500 && stalled->readers.load() == 0; ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            EXPECT(stalled->readers.load() == 1);
+            const auto began = std::chrono::steady_clock::now();
+            stall_server.stop();
+            EXPECT(std::chrono::steady_clock::now() - began < std::chrono::seconds(4));
+            std::string carry;
+            EXPECT(read_one_response(fd, carry).find("\"ended\"") != std::string::npos);
+            ::close(fd);
+            EXPECT(!stalled->downloads_allowed());
+            stall_server.start_async();
+            EXPECT(stalled->downloads_allowed());
+            stall_server.stop();
+            EXPECT(!stalled->downloads_allowed());
+            // start() serves on its caller's thread.
+            std::thread runner([&] { stall_server.start(); });
+            for (int i = 0; i < 500 && !stalled->downloads_allowed(); ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            EXPECT(stalled->downloads_allowed());
+            EXPECT(wait_for_bound_port(stall_server, 2000) != 0);
+            stall_server.stop();
+            runner.join();
+        }
+        registry.unregister_device(alpacacore::DeviceType::Camera, kStalledCamera);
+        registry.unregister_device(alpacacore::DeviceType::Camera, kStalledCamera + 1);
+    }
+
     // The wake permit released at start for a worker that outlives a restart
     // is not reserved for it: while it is still busy, a new worker takes it,
     // finds the queue empty and waits again. When the old worker finishes, the
@@ -3070,28 +3125,38 @@ int main() {
             std::string parked_carry;
             send_all(parked, "GET /management/apiversions HTTP/1.1\r\nHost: localhost\r\n\r\n");
             EXPECT(is_ok(read_one_response(parked, parked_carry)));
-            // The one worker parks `parked` before it takes the next request,
-            // so once this one is answered `parked` belongs to the reactor.
+            // A second idle client that sends nothing at the last look: closed
+            // unanswered, never handed to the worker, which would wait on it.
+            const int quiet = connect_local(look_port);
+            EXPECT(quiet >= 0);
+            std::string quiet_carry;
+            send_all(quiet, "GET /management/apiversions HTTP/1.1\r\nHost: localhost\r\n\r\n");
+            EXPECT(is_ok(read_one_response(quiet, quiet_carry)));
+            // The one worker parks both before it takes the next request, so
+            // once this one is answered they belong to the reactor.
             EXPECT(is_ok(request_once(look_port, kApiVersionsRequest)));
             std::size_t idle_at_last_look = 0;
             {
                 alpacahttp::detail::ScopedReactorLastLookHookForTest hook([&](const std::vector<int>& idle_fds) {
                     idle_at_last_look = idle_fds.size();
                     send_all(parked, "GET /management/apiversions HTTP/1.1\r\nHost: localhost\r\n\r\n");
+                    std::vector<struct pollfd> pfds;
                     for (const int fd : idle_fds) {
-                        struct pollfd pfd = {fd, POLLIN, 0};
-                        EXPECT(::poll(&pfd, 1, 10000 * kSlowRunnerFactor) == 1);
+                        pfds.push_back({fd, POLLIN, 0});
                     }
+                    EXPECT(::poll(pfds.data(), pfds.size(), 10000 * kSlowRunnerFactor) == 1);  // only `parked`'s
                 });
                 look_server.stop();
             }
-            EXPECT(idle_at_last_look == 1);
+            EXPECT(idle_at_last_look == 2);
             std::string late = read_one_response(parked, parked_carry);
             EXPECT(is_ok(late));
             std::transform(late.begin(), late.end(), late.begin(),
                            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
             EXPECT(late.find("connection: close") != std::string::npos);
             ::close(parked);
+            EXPECT(peer_closed(quiet, 2000));
+            ::close(quiet);
         }
     }
 
@@ -3418,11 +3483,11 @@ int main() {
         Watchdog watchdog(std::chrono::seconds(20), "interrupted select");
         LogWaiter logs;
         std::atomic<bool> interrupt{false};
-        std::atomic<int> interrupted{0};
+        Gate interrupted;
         alpacahttp::Server::SystemCalls calls;
         calls.select = [&](int fd, fd_set* read_fds, fd_set* write_fds, fd_set* except_fds, timeval* timeout) {
             if (interrupt.exchange(false)) {
-                ++interrupted;
+                interrupted.open();
                 errno = EINTR;
                 return -1;
             }
@@ -3434,8 +3499,10 @@ int main() {
         EXPECT(eintr_port != 0);
         if (eintr_port != 0) {
             interrupt = true;
+            // The connection ends the running select, so the next one is interrupted. A worker can answer before that.
             EXPECT(is_ok(request_once(eintr_port, kApiVersionsRequest)));
-            EXPECT(interrupted.load() == 1);
+            EXPECT(interrupted.wait());
+            EXPECT(is_ok(request_once(eintr_port, kApiVersionsRequest)));
             EXPECT(logs.count("Server select error") == 0);
             EXPECT(eintr_server.is_running());
         }
@@ -4121,6 +4188,93 @@ int main() {
     }
 
     {
+        // case: a reactor poll that times out leaves an idle connection parked and the worker free
+        Watchdog watchdog(std::chrono::seconds(20), "reactor poll timeout");
+        LogWaiter logs;
+        std::atomic<bool> time_out{false};
+        Gate timed_out;
+        alpacahttp::Server::SystemCalls calls;
+        calls.poll = [&](pollfd* fds, nfds_t count, int timeout) {
+            // Only the reactor polls a set of two: the wake pipe and the silent client.
+            if (count > 1 && time_out.exchange(false)) {
+                timed_out.open();
+                return 0;
+            }
+            return ::poll(fds, count, timeout);
+        };
+        alpacahttp::Config timeout_config = lifecycle_config("TestServerReactorTimeout");
+        timeout_config.set_thread_pool_size(1);
+        alpacahttp::Server timeout_server(timeout_config, calls);
+        timeout_server.start_async();
+        const std::uint16_t timeout_port = logs.wait_listening_port(1);
+        EXPECT(timeout_port != 0);
+        if (timeout_port != 0) {
+            time_out = true;
+            const int silent = connect_local(timeout_port);
+            EXPECT(silent >= 0);
+            EXPECT(timed_out.wait());
+            // The only worker is not waiting on the silent client.
+            EXPECT(is_ok(request_once(timeout_port, kApiVersionsRequest)));
+            std::string carry;
+            send_all(silent, kApiVersionsRequest);
+            EXPECT(is_ok(read_one_response(silent, carry)));
+            ::close(silent);
+        }
+    }
+
+    {
+        // case: refusals over the per-address cap are logged once a minute with their count
+        Watchdog watchdog(std::chrono::seconds(20), "refusal log interval");
+        LogWaiter logs;
+        ManualClock clock;
+        clock.advance(std::chrono::minutes(1));  // the first refusal logs even on a host that has just booted
+        std::atomic<std::thread::id> accept_thread{};
+        std::atomic<int> passes{0};
+        alpacahttp::Server::SystemCalls calls;
+        calls.select = [&](alpacahttp::util::SocketHandle fd, fd_set* reads, fd_set* writes, fd_set* errors,
+                           timeval* timeout) {
+            accept_thread = std::this_thread::get_id();
+            ++passes;
+            return alpacahttp::util::socket_select(fd, reads, writes, errors, timeout);
+        };
+        // Only the accept loop's clock is moved: the held connection must not expire on the reactor.
+        calls.now = [&] {
+            return std::this_thread::get_id() == accept_thread.load() ? clock.now() : std::chrono::steady_clock::now();
+        };
+        alpacahttp::Config refusal_config = lifecycle_config("TestServerRefusalLog");
+        refusal_config.set_max_connections_per_ip(1);
+        alpacahttp::Server refusal_server(refusal_config, calls);
+        refusal_server.start_async();
+        const std::uint16_t refusal_port = logs.wait_listening_port(1);
+        EXPECT(refusal_port != 0);
+        if (refusal_port != 0) {
+            const int held = connect_local(refusal_port);
+            EXPECT(held >= 0);
+            std::string carry;
+            send_all(held, kGet11);
+            EXPECT(is_ok(read_one_response(held, carry)));  // counted against the cap of 1
+            const auto refused_once = [&] {
+                const int refused = connect_local(refusal_port);
+                EXPECT(refused >= 0);
+                EXPECT(peer_closed(refused, 5000));
+                ::close(refused);
+                // The next select() follows this refusal's log check.
+                for (const int seen = passes.load(); passes.load() == seen;) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+            };
+            refused_once();
+            EXPECT(logs.count("Refused 1 connection(s)") == 1);
+            refused_once();
+            EXPECT(logs.count("Refused ") == 1);  // inside the minute: counted, not logged
+            clock.advance(std::chrono::minutes(1));
+            refused_once();
+            EXPECT(logs.count("Refused 2 connection(s)") == 1);
+            ::close(held);
+        }
+    }
+
+    {
         // case: a connection idle past its deadline is closed without a response
         Watchdog watchdog(std::chrono::seconds(20), "idle connection expiry");
         LogWaiter logs;
@@ -4368,6 +4522,188 @@ int main() {
         }
         EXPECT(self_joins.load() == 0);
         EXPECT(orphan_joins.load() == 1);
+    }
+
+    // Issue #3918. A final stop against a restart from the web UI, in every order, with a worker busy in a driver call.
+    // Afterwards nothing listens, no restart runs, and the server holds no driver, so the registry's clear destroys it.
+    enum class FinalStop { BeforeRestart, DuringRestart, AfterRestart };
+    for (const FinalStop when : {FinalStop::BeforeRestart, FinalStop::DuringRestart, FinalStop::AfterRestart}) {
+        // case: a final stop ends a restart that is pending, running or done, and no later start serves
+        Watchdog watchdog(std::chrono::seconds(30), "final stop against a restart");
+        constexpr int kBusyDevice = 9560;
+        LogWaiter logs;
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        auto busy = std::make_shared<WatchdogStubTelescope>(kBusyDevice);
+        busy->slew_sleep_ms.store(1500);
+        EXPECT(registry.register_device(busy));
+        const std::weak_ptr<WatchdogStubTelescope> driver = busy;
+        alpacahttp::Server final_server(lifecycle_config("TestServerFinalStop"));
+        final_server.start_async();
+        std::uint16_t final_port = logs.wait_listening_port(1);
+        EXPECT(final_port != 0);
+        std::size_t listeners = 1;
+        if (when == FinalStop::AfterRestart) {
+            EXPECT(is_ok(request_once(final_port, kRestartRequest)));
+            final_port = logs.wait_listening_port(++listeners);
+            EXPECT(wait_for_restart_done(final_server, 10000));
+        }
+        const int slew = connect_local(final_port);
+        send_all(slew,
+                 "PUT /api/v1/telescope/9560/slewtocoordinatesasync HTTP/1.1\r\nHost: localhost\r\n"
+                 "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: 30\r\n\r\n"
+                 "RightAscension=1&Declination=1");
+        while (busy->slew_thread.load() == std::thread::id{}) {  // the Watchdog bounds it
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        if (when != FinalStop::AfterRestart) {
+            EXPECT(is_ok(request_once(final_port, kRestartRequest)));
+        }
+        if (when == FinalStop::DuringRestart) {
+            // The restart's own stop() waits for the busy worker.
+            EXPECT(logs.wait_for_count("Stopping HTTP server...", 1));
+        }
+        final_server.shut_down();
+        EXPECT(!final_server.is_running());
+        EXPECT(!final_server.restart_in_progress_for_test());
+        EXPECT(final_server.bound_port() == 0);
+        // The driver call's reply still went out.
+        std::string slew_carry;
+        EXPECT(is_ok(read_one_response(slew, slew_carry)));
+        ::close(slew);
+        busy.reset();
+        registry.unregister_device(alpacacore::DeviceType::Telescope, kBusyDevice);
+        EXPECT(driver.expired());
+        final_server.start_async();
+        // Long enough for a listener that either this start or a restart left behind would open.
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        EXPECT(logs.count("Server listening on port") == listeners);
+        final_server.start();  // returns at once; a start that serves would block here
+        EXPECT(!final_server.is_running());
+    }
+
+    {
+        // case: a stop cuts an image a slow client still takes and a request that never ends, not a short late reply
+        Watchdog watchdog(std::chrono::seconds(30), "stop during a slow send");
+        constexpr int kSlowImageCamera = 9561;
+        constexpr int kSlowSlewDevice = 9562;
+        LogWaiter logs;
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        auto camera = std::make_shared<route_table_stubs::CameraStub>(kSlowImageCamera);
+        camera->set_image_array({std::vector<std::int32_t>(std::size_t{1024} * 1024, 7), 1024, 1024, 2});
+        auto telescope = std::make_shared<WatchdogStubTelescope>(kSlowSlewDevice);
+        telescope->slew_sleep_ms.store(4000);  // past the stop's grace of 2 s
+        EXPECT(registry.register_device(camera));
+        EXPECT(registry.register_device(telescope));
+        alpacahttp::Server slow_server(lifecycle_config("TestServerSlowSend"));
+        // The send's own limits are too long to end the stop.
+        slow_server.set_send_limits_for_test(std::chrono::minutes(10), 4096, std::chrono::minutes(10));
+        // Nor may the header limit end the half request first: a sanitizer build can take that long to send the image.
+        slow_server.set_header_deadline_for_test(std::chrono::minutes(10));
+        slow_server.start_async();
+        const std::uint16_t slow_port = logs.wait_listening_port(1);
+        EXPECT(slow_port != 0);
+        const int slew = connect_local(slow_port);
+        send_all(slew,
+                 "PUT /api/v1/telescope/9562/slewtocoordinatesasync HTTP/1.1\r\nHost: localhost\r\n"
+                 "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: 30\r\n\r\n"
+                 "RightAscension=1&Declination=1");
+        const int half = connect_local(slow_port);
+        send_all(half, "GET /management/apiversions HTTP/1.1\r\nHost: loc");
+        const int image = connect_local(slow_port, 4096);
+        send_all(image,
+                 "GET /api/v1/camera/9561/imagearray HTTP/1.1\r\nHost: localhost\r\n"
+                 "Accept: application/imagebytes\r\n\r\n");
+        // The image is on its way; its client reads no further.
+        EXPECT(read_response_headers(image).rfind("HTTP/1.1 200 ", 0) == 0);
+        while (telescope->slew_thread.load() == std::thread::id{}) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        const auto began = std::chrono::steady_clock::now();
+        slow_server.stop();
+        EXPECT(std::chrono::steady_clock::now() - began < std::chrono::seconds(12) * kSlowRunnerFactor);
+        EXPECT(logs.count("Stopping: ended 2 request(s)") == 1);
+        std::string slew_carry;
+        EXPECT(is_ok(read_one_response(slew, slew_carry)));
+        EXPECT(peer_closed(half, 2000));
+        for (const int fd : {slew, half, image}) {
+            ::close(fd);
+        }
+        registry.unregister_device(alpacacore::DeviceType::Camera, kSlowImageCamera);
+        registry.unregister_device(alpacacore::DeviceType::Telescope, kSlowSlewDevice);
+    }
+
+    {
+        // case: a stop serves a queued AbortSlew, ends a queued slow image and half request, joins the timer last
+        Watchdog watchdog(std::chrono::seconds(30), "timer thread during a stop");
+        constexpr int kTimedDevice = 9563;
+        constexpr int kQueuedCamera = 9564;
+        LogWaiter logs;
+        std::atomic<int> workers_joined{0};
+        std::atomic<int> workers_joined_at_timer_join{-1};
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        auto telescope = std::make_shared<WatchdogStubTelescope>(kTimedDevice);
+        telescope->slew_sleep_ms.store(4000);  // past the grace, so the AbortSlew is read after the cut
+        EXPECT(registry.register_device(telescope));
+        auto camera = std::make_shared<route_table_stubs::CameraStub>(kQueuedCamera);
+        camera->set_image_array({std::vector<std::int32_t>(std::size_t{1024} * 1024, 7), 1024, 1024, 2});
+        EXPECT(registry.register_device(camera));
+        {
+            alpacahttp::detail::ScopedJoinHooksForTest hooks(
+                [&](std::thread& t, const char* context) {
+                    if (std::strcmp(context, "stop (rtc_probe_thread_)") == 0) {
+                        workers_joined_at_timer_join = workers_joined.load();
+                    }
+                    t.join();
+                    if (std::strcmp(context, "stop (worker_threads_)") == 0) {
+                        ++workers_joined;
+                    }
+                },
+                [](std::thread& t, const char*) { t.detach(); });
+            alpacahttp::Config timer_config = lifecycle_config("TestServerTimerLast");
+            timer_config.set_thread_pool_size(1);
+            alpacahttp::Server timer_server(timer_config);
+            // Neither limit ends the stop: only its grace does.
+            timer_server.set_send_limits_for_test(std::chrono::minutes(10), 4096, std::chrono::minutes(10));
+            timer_server.set_header_deadline_for_test(std::chrono::minutes(10));
+            timer_server.start_async();
+            const std::uint16_t timer_port = logs.wait_listening_port(1);
+            EXPECT(timer_port != 0);
+            const int slew = connect_local(timer_port);
+            send_all(slew,
+                     "PUT /api/v1/telescope/9563/slewtocoordinatesasync HTTP/1.1\r\nHost: localhost\r\n"
+                     "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: 30\r\n\r\n"
+                     "RightAscension=1&Declination=1");
+            while (telescope->slew_thread.load() == std::thread::id{}) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            const int abort = connect_local(timer_port);
+            send_all(abort,
+                     "PUT /api/v1/telescope/9563/abortslew HTTP/1.1\r\nHost: localhost\r\n"
+                     "Content-Length: 0\r\n\r\n");
+            const int half = connect_local(timer_port);
+            send_all(half, "GET /management/apiversions HTTP/1.1\r\nHost: loc");
+            const int image = connect_local(timer_port, 4096);
+            send_all(image,
+                     "GET /api/v1/camera/9564/imagearray HTTP/1.1\r\nHost: localhost\r\n"
+                     "Accept: application/imagebytes\r\n\r\n");
+            // The accept loop polls its listener: the connections are parked, and their requests seen, well within
+            // this.
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            const auto began = std::chrono::steady_clock::now();
+            timer_server.stop();
+            EXPECT(std::chrono::steady_clock::now() - began < std::chrono::seconds(12) * kSlowRunnerFactor);
+            std::string slew_carry;
+            std::string abort_carry;
+            EXPECT(is_ok(read_one_response(slew, slew_carry)));
+            EXPECT(is_ok(read_one_response(abort, abort_carry)));
+            for (const int fd : {slew, abort, half, image}) {
+                ::close(fd);
+            }
+        }
+        EXPECT(telescope->aborts.load() >= 1);
+        EXPECT(workers_joined_at_timer_join.load() == 1);
+        registry.unregister_device(alpacacore::DeviceType::Camera, kQueuedCamera);
+        registry.unregister_device(alpacacore::DeviceType::Telescope, kTimedDevice);
     }
 
     std::cout << "All server socket tests passed!\n";

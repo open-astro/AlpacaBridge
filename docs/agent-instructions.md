@@ -53,6 +53,8 @@ These hold the cross-vendor rules. Read every one the task touches.
 | WandererAstro covers, rotators, SFW wheels, boxes | [WandererAstro](../.github/instructions/wandererastro.instructions.md) |
 | WeeWX weather integration | [WeeWX](../.github/instructions/weewx.instructions.md) |
 | OpenWeather weather service | [OpenWeather](../.github/instructions/openweather.instructions.md) |
+| Allsky camera cloud cover (star count in the published allsky image) | [Allsky](../.github/instructions/allsky.instructions.md) |
+| Conditions safety monitor (rules over the bridge's ObservingConditions devices) | [Conditions](../.github/instructions/conditions.instructions.md) |
 | remotealpaca upstream Alpaca client and proxied devices (OmniSim) | [remotealpaca](../.github/instructions/remotealpaca.instructions.md) |
 | OnStep mounts, focusers, rotators and auxiliary switches | [OnStep](../.github/instructions/onstep.instructions.md) |
 | Rainbow Astro RST/MC mounts (HUBO-i controller) | [Rainbow Astro](../.github/instructions/rainbowastro.instructions.md) |

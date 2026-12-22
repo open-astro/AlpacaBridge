@@ -440,6 +440,30 @@ TEST_CASE("Jackery link - other units' and malformed adverts are skipped", "[jac
     link->detach();
 }
 
+// Adverts that keep arriving do not extend the scan: a spent window or open budget ends it at the next advert that is
+// not this unit's, although this unit's own advert waits behind it.
+TEST_CASE("Jackery link - adverts of other units do not keep a scan running past its window or the open budget",
+          "[jackery][link][unit]") {
+    Rig rig;
+    for (const char* address : {"AA:BB:CC:DD:EE:F1", "AA:BB:CC:DD:EE:F2", "AA:BB:CC:DD:EE:F3"}) {
+        rig.unit->add_advert(FakeJackeryUnit::advert_for("TESTJACKERY0002", address, 8, FakeJackeryUnit::kGuid, 50, 1));
+    }
+    std::string message;
+    SECTION("scan window") {
+        rig.timing.scan_window = 0ms;
+        CHECK(rig.code_of([&] { rig.acquire(); }, &message) == AlpacaError::NotConnected);
+        CHECK(message.starts_with("No Jackery with serial ...0001 answered a 0 s Bluetooth scan"));
+    }
+    SECTION("open budget") {
+        rig.timing.open_budget = 0ms;
+        CHECK(rig.code_of([&] { rig.acquire(); }, &message) == AlpacaError::NotConnected);
+        CHECK(message.starts_with("No Jackery with serial ...0001 answered a 30 s Bluetooth scan"));
+    }
+    CHECK(rig.unit->count("next_advert") == 1);
+    CHECK(rig.unit->count("stop_scan") == 1);
+    CHECK(rig.unit->count("connect") == 0);
+}
+
 TEST_CASE("Jackery link - a unit heard without service data is refused with the wireless-icon text",
           "[jackery][link][unit]") {
     // Rig 2026-12-10: with its wireless asleep the unit sent its serial but no 0xBDEE service data, so no key.
@@ -636,6 +660,71 @@ TEST_CASE("Jackery link - a waiter whose opener failed gets the same refusal", "
     // refused by the scan.
     CHECK(waiter_code == AlpacaError::NotConnected);
     CHECK(contains(waiter_message, "EE01 does not write without response") == (rig.unit->opens() == 1));
+}
+
+// #3371: the link the waiter waited for is closed again before the waiter attaches, so it opens its own.
+// Falsified by: jackery_protocol_wrapper.cpp attach() dropping `closed_ ||` (the waiter gets a link whose radio is
+// closed, and its first status query fails).
+TEST_CASE("Jackery link - a waiter whose link closes before it attaches opens the link itself",
+          "[jackery][link][unit]") {
+    Rig rig;
+    ConnectHoldGate gate;
+    rig.unit->hold_next_connect(5s);
+    std::shared_ptr<JackeryLink> opened;
+    std::thread opener([&] { opened = rig.acquire(); });
+    const bool opening = gate.wait_entered(5s);
+    std::atomic<int> waits{0};
+    set_jackery_waiter_hook_for_testing([&] {
+        if (waits++ != 0) return;
+        gate.release();
+        opener.join();
+        opened->detach();
+    });
+    std::shared_ptr<JackeryLink> waited;
+    const int code = test::worker_code_of([&] { waited = rig.acquire(); });
+    set_jackery_waiter_hook_for_testing({});
+    gate.release();
+    if (opener.joinable()) opener.join();
+    REQUIRE(opening);
+    REQUIRE(code == 0);
+    REQUIRE(waits == 1);
+    REQUIRE(waited);
+    CHECK(waited != opened);
+    CHECK(rig.unit->opens() == 2);
+    CHECK(waited->status(kT0).battery_percent == 75);
+    waited->detach();
+}
+
+// #3371: a waiter whose opener succeeds holds the same link, so the opener's detach leaves the radio open.
+// Falsified by: jackery_protocol_wrapper.cpp acquire() returning the waited link without `&& link->impl_->attach()`
+// (the opener's detach closes the radio under the waiter).
+TEST_CASE("Jackery link - a waiter whose opener succeeds shares the link and keeps it open", "[jackery][link][unit]") {
+    Rig rig;
+    ConnectHoldGate gate;
+    rig.unit->hold_next_connect(5s);
+    std::shared_ptr<JackeryLink> opened;
+    std::thread opener([&] { opened = rig.acquire(); });
+    const bool opening = gate.wait_entered(5s);
+    std::atomic<int> waits{0};
+    set_jackery_waiter_hook_for_testing([&] {
+        ++waits;
+        gate.release();
+    });
+    std::shared_ptr<JackeryLink> waited;
+    const int code = test::worker_code_of([&] { waited = rig.acquire(); });
+    set_jackery_waiter_hook_for_testing({});
+    gate.release();
+    opener.join();
+    REQUIRE(opening);
+    REQUIRE(code == 0);
+    REQUIRE(waits == 1);
+    REQUIRE(opened);
+    CHECK(waited == opened);
+    CHECK(rig.unit->opens() == 1);
+    opened->detach();
+    CHECK(waited->link_alive());
+    CHECK(waited->status(kT0).battery_percent == 75);
+    waited->detach();
 }
 
 TEST_CASE("Jackery link - a waiter racing the last detach always ends with a live attached link",

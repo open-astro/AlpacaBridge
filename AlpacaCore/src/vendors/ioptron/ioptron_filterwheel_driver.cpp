@@ -16,6 +16,7 @@
 #include <alpacacore/util/filterwheel_slots.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/stale_fault_loss.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/util/ttl_status_cache.h>
 #include <alpacacore/vendor/ioptron/ioptron_filterwheel_driver.h>
@@ -25,16 +26,27 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace alpacacore::vendor::ioptron {
 
+namespace {
+
+// A commanded move that has not reported its slot by then has failed (issue #3469, the SFW's rig finding): a wheel
+// that answers :WP# with another slot, or with -1, for this long is not going to arrive, and Position would otherwise
+// read -1 forever. The slowest moves seen are 3.5 s (iEFW-18) and 3.0 s (iEFW-15), ConformU's long moves.
+constexpr auto kMoveArrivalTimeout = std::chrono::seconds(30);
+
+}  // namespace
+
 // Shape and semantics follow the ZWO EFW driver (the project's canonical
-// filter wheel): names/offsets live in config, are sized to the slot count
+// filter wheel): names live in config, offsets in memory, both sized to the slot count
 // learned at connect, and single-token shorthand ("LRGB") expands per slot.
 class IefwFilterWheelDriver : public FilterWheelDriver, protected alpacacore::AsyncConnectable {
 public:
@@ -73,6 +85,9 @@ public:
         return link_lost_at_.consume();
     }
 
+    // The test seams, for seams_for_testing().
+    IefwFilterWheelSeams& seams() { return seams_; }
+
     // Name follows the user-selected model (config "model": iefw15 / iefw18),
     // fixed at construction. The slot count comes from the wheel's
     // :DeviceInfo# model code at connect (99 = 5 slots, 98 = 8 slots,
@@ -96,8 +111,14 @@ public:
     // Disconnect; a lost link hides it (the wrapper's lock-free latch), so the
     // web UI never shows firmware beside Connected false.
     std::optional<std::string> get_device_firmware() const override {
+        // The node check runs before mutex_, as it may release the port (issue #3481); the latch is re-read under it.
+        const bool alive = protocol_.link_alive();
         std::lock_guard<std::mutex> lock(mutex_);
-        if (firmware_.empty() || !protocol_.link_alive()) {
+        if (!alive || !protocol_.link_verdict_alive()) {
+            stamp_lost_link_locked();  // the node check can find a pull here, with no operation to stamp it
+            return std::nullopt;
+        }
+        if (firmware_.empty()) {
             return std::nullopt;
         }
         return firmware_;
@@ -106,9 +127,15 @@ public:
     int get_interface_version() const override { return 3; }
 
     // Connected follows the serial link (decision 0009 rule 2): once an exchange
-    // has seen the port gone the wrapper latches the loss and releases the port.
-    // Both reads are lock-free.
-    bool get_connected() const override { return connected_.load() && protocol_.link_alive(); }
+    // has seen the port gone, or the wrapper's node check finds the device node
+    // gone (issue #3481), the wrapper latches the loss and releases the port.
+    // Both reads are lock-free; only a lost link takes mutex_ (in stamp_lost_link()), to stamp the loss.
+    bool get_connected() const override {
+        if (!connected_.load()) return false;
+        if (protocol_.link_alive()) return true;
+        stamp_lost_link();
+        return false;
+    }
 
     // Decision 0009 rules 1 and 5: the loss reason, kept after the link is lost, else the Position fault latched by
     // the status cache (Connected stays true). Neither read waits on the wire: the wrapper's text mutex and the
@@ -221,6 +248,14 @@ public:
         int result = static_cast<int>(status.wire);
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            // A move that failed keeps its error until the next move or a reconnect (the ASCOM async rule).
+            if (!move_fault_.empty()) {
+                throw AlpacaException(move_fault_, AlpacaError::DriverException);
+            }
+            const bool arrived = status.wire >= 0 && status.move_seq == move_seq_ && status.wire == target_;
+            if (moving_ && !arrived && clock_.now() - move_started_at_ > kMoveArrivalTimeout) {
+                fail_move_locked(status.wire);
+            }
             if (status.wire < 0) {
                 result = -1;
             } else if (moving_) {
@@ -248,11 +283,13 @@ public:
             throw AlpacaException("Filter position out of range", AlpacaError::InvalidValue);
         }
         {
+            ensure_connected();  // the node check, before mutex_ (issue #3481)
+            seams_.move_check();
             std::lock_guard<std::mutex> lock(mutex_);
             // Under mutex_ (issue #2553): a Disconnect clears the slot count and connected_ together under this
             // lock, so a move racing one is NotConnected here, never a missing slot count. The connect publishes the
             // count before it sets connected_, so a connected wheel always has one.
-            ensure_connected();
+            ensure_connected_locked();
             if (position >= slots_.slot_count().value_or(0)) {
                 throw AlpacaException("Filter position out of range", AlpacaError::InvalidValue);
             }
@@ -275,12 +312,18 @@ public:
             }
             std::int32_t previous_target = 0;
             bool previous_moving = false;
+            util::TaskClock::clock::time_point previous_started_at{};
+            std::string previous_fault;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 previous_target = target_;
                 previous_moving = moving_;
+                previous_started_at = move_started_at_;
+                previous_fault = move_fault_;  // a copy: the clear below is what ends the old failure
                 target_ = position;
                 moving_ = true;
+                move_started_at_ = clock_.now();
+                move_fault_.clear();
                 ++move_seq_;
             }
             try {
@@ -289,6 +332,8 @@ public:
                 std::lock_guard<std::mutex> lock(mutex_);
                 target_ = previous_target;
                 moving_ = previous_moving;
+                move_started_at_ = previous_started_at;
+                move_fault_ = previous_fault;
                 throw;
             }
         } catch (...) {
@@ -326,24 +371,46 @@ private:
     // consumes, so a guard that loses that race never stamps a closed or relinked wheel.
     struct LossStamp {
         const IefwFilterWheelDriver& driver;
-        ~LossStamp() {
-            std::lock_guard<std::mutex> lock(driver.mutex_);
-            if (driver.connected_.load() && !driver.protocol_.link_alive()) {
-                driver.link_lost_at_.note(driver.clock_.now());
-            }
-        }
+        ~LossStamp() { driver.stamp_lost_link(); }
     };
+
+    // stamp_lost_link_locked() under mutex_, a short state lock never held across the connect handshake or an
+    // exchange; the caller holds no driver lock and has already run the node check (link_alive()).
+    void stamp_lost_link() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        stamp_lost_link_locked();
+    }
+
+    // Decision 0009 rule 3: stamp a lost link, first call wins. Caller holds mutex_, so a teardown that cleared
+    // connected_ is never stamped. Reads only the wrapper's latched verdict, never the node check, which may release
+    // the port and so runs before mutex_ (issue #3481): get_connected() and get_device_firmware() run it first, and
+    // an operation's ensure_connected() ran it before its LossStamp unwinds.
+    void stamp_lost_link_locked() const {
+        if (connected_.load() && !protocol_.link_verdict_alive()) {
+            link_lost_at_.note(clock_.now());
+        }
+    }
 
     // NotConnected while disconnected and once the wrapper has seen the port
     // gone (decision 0009 rule 3); lock-free, and checked before the status
-    // cache, so a frame from before the loss is never served.
+    // cache, so a frame from before the loss is never served. Runs the wrapper's
+    // node check (issue #3481), which may release the port: no caller holds mutex_.
     void ensure_connected() const {
         if (!connected_.load()) {
             throw AlpacaException("Filter wheel not connected", AlpacaError::NotConnected);
         }
         if (!protocol_.link_alive()) {
-            throw AlpacaException("Filter wheel link lost; Connect again once the wheel is back",
-                                  AlpacaError::NotConnected);
+            throw AlpacaException(kLinkLostText, AlpacaError::NotConnected);
+        }
+    }
+
+    // ensure_connected() under mutex_: the wrapper's latched verdict only. The caller ran ensure_connected() first.
+    void ensure_connected_locked() const {
+        if (!connected_.load()) {
+            throw AlpacaException("Filter wheel not connected", AlpacaError::NotConnected);
+        }
+        if (!protocol_.link_verdict_alive()) {
+            throw AlpacaException(kLinkLostText, AlpacaError::NotConnected);
         }
     }
 
@@ -354,14 +421,11 @@ private:
     // Checked under io_mutex_: a Connect since the failed read reset the cache in its teardown before it reopened
     // the port, so a fresh session is never lost on the old fault.
     void lose_link_if_fault_stale_locked() const {
-        // The text first: a stale fault was latched at least the bound ago, so it is already set here (a refill that
-        // finished its exchange before this took io_mutex_ can clear it or latch a fresh one, never a stale one).
-        const std::string fault = status_cache_.fault();
-        if (!status_cache_.fault_stale()) {
+        const auto fault = status_cache_.stale_fault();
+        if (!fault) {
             return;
         }
-        protocol_.lose_link("iEFW Position fault stood for " + std::to_string(util::kLinkStalenessBound.count()) +
-                            " s with no good reply: " + fault);
+        protocol_.lose_link(util::stale_fault_reason(kCacheLabel, *fault));
         ensure_connected();
     }
 
@@ -430,7 +494,7 @@ private:
         }
         std::string firmware = read_firmware_string(info);
         // Offsets stored on the wheel (set via iOptron's own software)
-        // seed FocusOffsets when the config supplies none; config
+        // seed FocusOffsets when no client has written any; a client's
         // values override and nothing is written back (Player One
         // convention).
         bool offsets_configured = false;
@@ -457,6 +521,7 @@ private:
         // won the lock before the teardown's connected_ flag was seen can still set it after the teardown, but
         // none can run once the handshake holds the lock. Position is not readable while disconnected.
         moving_ = false;
+        move_fault_.clear();  // the one clear on the connect path: Position is NotConnected until here
     }
 
     // A failed read stops the loop; the remaining slots stay 0. Fills the caller's vector, so no local of this
@@ -483,6 +548,8 @@ private:
     };
     static constexpr std::chrono::milliseconds kStatusTtl{100};
     static constexpr const char* kCacheLabel = "iOptron iEFW";  // the status cache's label, its fault text prefix
+    static constexpr const char* kLinkLostText = "Filter wheel link lost; Connect again once the wheel is back";
+    IefwFilterWheelSeams seams_;  // test seams; empty in production
 
     util::TaskClock& clock_;
     // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect.
@@ -500,7 +567,9 @@ private:
     // latch set + :WM + restore of a move against a :WP# refill and the connect/close. Nothing calls the
     // cache (reset/invalidate) while holding io_mutex_ or mutex_; fault() takes only the leaf fault_mutex_.
     // A lost link is latched inside an exchange (under io_mutex_ and the wrapper's mutex) and takes only the
-    // wrapper's leaf fault-text mutex, never a cache lock; link_alive() is lock-free (#1723). A stale fault is lost
+    // wrapper's leaf fault-text mutex, never a cache lock; link_alive() never waits (#1723), but its node check
+    // try-locks the wrapper's mutex to release the port (#3481), so it runs before mutex_ is taken and
+    // link_verdict_alive() (no lock, no port) re-reads the latch under mutex_. A stale fault is lost
     // under io_mutex_ by lose_link_if_fault_stale_locked(), which reads the cache's leaf fault mutex (never the
     // cache mutex) and then takes the wrapper's mutex.
     std::mutex transition_mutex_;
@@ -516,7 +585,23 @@ private:
     // target. moving_ is mutable so the arrival latch can run in const get_position().
     mutable bool moving_ = false;
     std::int32_t target_ = 0;
-    std::uint64_t move_seq_ = 0;  // bumped with each latch set, under io_mutex_ and mutex_
+    std::uint64_t move_seq_ = 0;                            // bumped with each latch set, under io_mutex_ and mutex_
+    util::TaskClock::clock::time_point move_started_at_{};  // when the latest move was sent, on clock_
+    // A move that did not arrive within kMoveArrivalTimeout (issue #3469): Position throws it until the next move or
+    // a reconnect. Mutable so the deadline check in const get_position() can latch it.
+    mutable std::string move_fault_;
+
+    // Latch a move that has not arrived within kMoveArrivalTimeout and throw it. Caller holds mutex_. @p wire is
+    // the slot the wheel reports (-1 while it says it is moving).
+    [[noreturn]] void fail_move_locked(std::int32_t wire) const {
+        moving_ = false;
+        move_fault_ = "Filter wheel move to position " + std::to_string(target_) + " did not arrive within " +
+                      std::to_string(kMoveArrivalTimeout.count()) + " s: the wheel still reports " +
+                      (wire >= 0 ? "position " + std::to_string(wire) : std::string("moving")) +
+                      " (check the wheel's power and that nothing blocks it)";
+        ALPACA_LOG_WARN("iOptron", move_fault_);
+        throw AlpacaException(move_fault_, AlpacaError::DriverException);
+    }
 
     mutable util::TtlStatusCache<Status> status_cache_;
 };
@@ -530,6 +615,10 @@ std::unique_ptr<FilterWheelDriver> create_iefw_filterwheel_by_index(int device_n
                                                                     const std::string& model, util::TaskClock& clock,
                                                                     const catalog::AttachedDeviceRoots& roots) {
     return std::make_unique<IefwFilterWheelDriver>(device_number, std::nullopt, wheel_index, model, clock, roots);
+}
+
+IefwFilterWheelSeams& seams_for_testing(FilterWheelDriver& driver) {
+    return dynamic_cast<IefwFilterWheelDriver&>(driver).seams();
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_iefw_link_lost_at_for_testing(FilterWheelDriver& driver) {

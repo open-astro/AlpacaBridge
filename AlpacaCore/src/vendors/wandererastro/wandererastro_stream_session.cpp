@@ -12,6 +12,7 @@
 
 #include "wandererastro_stream_session.h"
 
+#include <alpacacore/util/connection_resolver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/serial_io.h>
@@ -19,6 +20,9 @@
 #include <termios.h>
 
 #include <algorithm>
+#include <array>
+#include <string_view>
+#include <system_error>
 #include <utility>
 
 namespace alpacacore::vendor::wandererastro::detail {
@@ -29,6 +33,11 @@ namespace {
 // cadence the old VTIME=5 window gave them. The fd is non-blocking (SerialLink), so a retune to VMIN=1/VTIME=0 by
 // another program cannot park a read and hang Disconnect (#1202).
 constexpr int kReadWindowMs = 500;
+
+// Every WandererAstro model token starts with one of these. The rotator answers only when asked, so its token is not
+// expected on a passive listen; it is listed so that a late reply still names it.
+constexpr std::array<std::string_view, 4> kProductPrefixes{"WandererCover", "WSFW", "ZXWBPro", "WandererRotator"};
+constexpr std::size_t kMaxProductToken = 64;
 
 // 19200 8N1 raw. HUPCL is cleared so DTR stays asserted on close: the CH340 adapter asserts DTR on open, which pulses
 // the device's MCU reset line; keeping DTR high across close means a reopen does not reset the controller again.
@@ -46,7 +55,8 @@ StreamSession::StreamSession(util::TaskClock& clock, StreamDevice device) : cloc
 StreamSession::~StreamSession() { disconnect(); }
 
 StreamSession::Handshake StreamSession::handshake(const std::string& port, int timeout_ms,
-                                                  std::function<bool(char)> feed, const std::function<bool()>& ready) {
+                                                  std::function<bool(char)> feed, const std::function<bool()>& ready,
+                                                  const std::function<bool()>& seed) {
     {
         std::lock_guard<std::mutex> lock(io_mutex_);
         // While a session is live (or lost but not yet disconnected) the reader thread may still be joinable;
@@ -68,6 +78,8 @@ StreamSession::Handshake StreamSession::handshake(const std::string& port, int t
         port_ = port;
     }
     feed_ = std::move(feed);  // no reader runs before publish()
+    product_token_.clear();
+    other_product_.clear();
     {
         std::lock_guard<std::mutex> state_lock(state_mutex_);
         device_.clear();
@@ -76,6 +88,13 @@ StreamSession::Handshake StreamSession::handshake(const std::string& port, int t
     }
     link_lost_.store(false);
     (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
+
+    // An auto-detect scan's frame lands as a read one would; a seed that is not ready (an SFW frame with no firmware
+    // date) stays in the cache until a frame read here replaces it.
+    if (seed) {
+        std::lock_guard<std::mutex> state_lock(state_mutex_);
+        if (seed() && device_.land() && ready()) return Handshake::Ready;
+    }
 
     Handshake result = Handshake::TimedOut;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
@@ -88,6 +107,7 @@ StreamSession::Handshake StreamSession::handshake(const std::string& port, int t
             result = Handshake::HungUp;
             break;
         }
+        if (!other_product_.empty()) break;
         if (pass.landed) {
             std::lock_guard<std::mutex> state_lock(state_mutex_);
             if (ready()) return Handshake::Ready;
@@ -99,14 +119,44 @@ StreamSession::Handshake StreamSession::handshake(const std::string& port, int t
     }
     std::lock_guard<std::mutex> lock(io_mutex_);
     serial_link_.close();  // releases the port's claim with the fd
+    if (!other_product_.empty()) {
+        // Proof that a remembered port is stale, as in the rotator's handshake. Silence is not (issue #3605).
+        throw util::StaleEndpoint(
+            "No " + device_.name + " detected on " + port + " (device reported '" + other_product_ + "')",
+            AlpacaError::NotConnected);
+    }
     return result;
 }
 
+// Splits on 'A' itself, not in the device's feed: the cover's feed waits for a line ending, which a moving wheel does
+// not send. A CR or LF ends a token without completing it.
+void StreamSession::note_product(char ch) {
+    if (ch == 'A') {
+        const auto starts = [this](std::string_view prefix) { return product_token_.starts_with(prefix); };
+        if (!starts(device_.model_prefix) && std::any_of(kProductPrefixes.begin(), kProductPrefixes.end(), starts)) {
+            other_product_ = product_token_;
+        }
+        product_token_.clear();
+    } else if (ch == '\r' || ch == '\n' || product_token_.size() >= kMaxProductToken) {
+        product_token_.clear();
+    } else {
+        product_token_ += ch;
+    }
+}
+
 void StreamSession::publish() {
-    std::lock_guard<std::mutex> lock(io_mutex_);
-    connected_ = true;
+    std::unique_lock<std::mutex> lock(io_mutex_);
     running_.store(true);
-    reader_thread_ = std::thread([this] { reader_loop(); });
+    try {
+        reader_thread_ = reader_spawn_([this] { reader_loop(); });
+    } catch (const std::system_error& error) {
+        // No reader, no session: undo the handshake, or the port stays claimed and every later Connect is refused.
+        lock.unlock();
+        disconnect();
+        throw AlpacaException(device_.name + " could not start its reader thread: " + error.what(),
+                              AlpacaError::DriverException);
+    }
+    connected_ = true;
 }
 
 void StreamSession::disconnect() {
@@ -186,6 +236,7 @@ StreamSession::Pass StreamSession::read_pass(bool on_reader, int window_ms) {
     if (r == 1) {
         got = true;
         if (byte_hook_) byte_hook_(ch);
+        if (!on_reader) note_product(ch);
     } else if (r < 0) {
         const int err = errno;
         if (util::is_serial_loss_errno(err) &&

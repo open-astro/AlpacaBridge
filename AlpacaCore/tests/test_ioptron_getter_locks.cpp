@@ -325,7 +325,7 @@ TEST_CASE("iOptron telescope - a frame sampled inside the slew hold does not end
     mount.set_system_status(1);  // the firmware still reports tracking just after the GOTO went out
     ioptron::set_state_poll_paused_for_testing(*driver, true);
     clock.advance(milliseconds(250));
-    ioptron::poll_state_now_for_testing(*driver);  // a frame sampled 250 ms into the 5 s hold: stopped
+    ioptron::poll_state_now_for_testing(*driver);  // a frame sampled 250 ms into the 2 s hold: stopped
     CHECK(driver->get_slewing());                  // the hold
 
     // The hold closes with no poll in between: the frame on hand predates it.

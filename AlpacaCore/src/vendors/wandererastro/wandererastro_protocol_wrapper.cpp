@@ -120,6 +120,7 @@ bool probe_port(const std::string& port_path, WandererPortInfo& info) {
 
     WandererStatus status;
     bool found = false;
+    std::chrono::steady_clock::time_point read_at{};
     // One read_until per line: a CR or LF ends it (and is not part of it). A
     // line of MAX_LINE_LEN + 1 bytes without one is Overflow and is dropped.
     util::ReadSpec spec;
@@ -134,6 +135,7 @@ bool probe_port(const std::string& port_path, WandererPortInfo& info) {
         if (line.outcome == util::ReadOutcome::Terminator) {
             if (parse_status_line(line.bytes.substr(0, line.bytes.size() - 1), status)) {
                 found = true;
+                read_at = std::chrono::steady_clock::now();
                 break;
             }
         } else if (line.outcome == util::ReadOutcome::LinkDead ||
@@ -155,6 +157,8 @@ bool probe_port(const std::string& port_path, WandererPortInfo& info) {
     if (found) {
         info.model = status.model;
         info.firmware_version = status.firmware_version;
+        info.scan_frame = status;
+        info.scan_frame_at = read_at;
         return true;
     }
     return false;
@@ -174,9 +178,11 @@ public:
     explicit Impl(util::TaskClock& clock) : session_(clock, device()) {}
 
     std::string connect(const ConnectionConfig& config) {
-        // Any frame that parses identifies a cover: the parser accepts the WandererCover model prefix only.
-        const auto result =
-            session_.handshake(config.serial_port, config.serial_timeout_s * 1000, line_parser(), [] { return true; });
+        // Any frame that parses identifies a cover: the parser accepts the WandererCover model prefix only. A fresh
+        // frame from the auto-detect scan of this port stands for the first one.
+        const auto result = session_.handshake(
+            config.serial_port, config.serial_timeout_s * 1000, line_parser(), [] { return true; },
+            detail::scan_seed(config.scan_frame, config.scan_frame_at, pending_));
         if (result != detail::StreamSession::Handshake::Ready) {
             // No status stream (not a WandererCover, or the wrong port), or the port hung up.
             throw AlpacaException("No WandererCover status detected on " + config.serial_port,
@@ -241,6 +247,7 @@ private:
             .unit = "cover",
             .fault_note = "",
             .serial_owner = kSerialOwner,
+            .model_prefix = kModelPrefix,
             .terminator = '\n',
             .land = [this] { return land(); },
             .clear =

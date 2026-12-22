@@ -51,6 +51,11 @@ CelestronDewHeaterScanHooks& scan_hooks() {
     return hooks;
 }
 
+std::chrono::steady_clock::time_point probe_now() {
+    const auto& now = scan_hooks().now;
+    return now ? now() : std::chrono::steady_clock::now();
+}
+
 // One request to 0xBB and its reply payload, or nullopt for silence, a hangup or a reply that is not the one asked
 // for. Frames from other devices (bus traffic) are skipped until the deadline.
 std::optional<std::vector<std::uint8_t>> probe_exchange(util::SerialLink& link, dew::Cmd command) {
@@ -60,7 +65,7 @@ std::optional<std::vector<std::uint8_t>> probe_exchange(util::SerialLink& link, 
     if (!link.write_all(request.data(), request.size(), static_cast<int>(kProbeExchangeTimeout.count()))) {
         return std::nullopt;
     }
-    const auto deadline = std::chrono::steady_clock::now() + kProbeExchangeTimeout;
+    const auto deadline = probe_now() + kProbeExchangeTimeout;
     std::vector<std::uint8_t> buffer;
     while (true) {
         // Take every complete frame in the buffer.
@@ -85,8 +90,7 @@ std::optional<std::vector<std::uint8_t>> probe_exchange(util::SerialLink& link, 
                 return reply.payload;
             }
         }
-        const auto remaining =
-            std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+        const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - probe_now());
         if (remaining.count() <= 0) return std::nullopt;
         std::uint8_t bytes[64];
         const ssize_t got = link.read(bytes, sizeof(bytes), static_cast<int>(remaining.count()));

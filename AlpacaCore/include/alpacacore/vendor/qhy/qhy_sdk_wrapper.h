@@ -109,6 +109,10 @@ namespace guide_direction {
     constexpr uint32_t WEST  = 3;
 } // namespace guide_direction
 
+/// Asked once the call owns the camera, right before the SDK call starts; false never starts it. Empty: always wanted.
+/// It runs with the wrapper's call mutex held, so it takes no driver lock (issue #3910).
+using StillWanted = std::function<bool()>;
+
 /**
  * @brief Abstract interface over the QHYCCD SDK operations the drivers use.
  *
@@ -178,6 +182,17 @@ public:
      * @throws AlpacaException DriverException when the scan itself failed: a failed scan is no evidence.
      */
     virtual bool is_camera_listed(const std::string& camera_id) = 0;
+
+    /**
+     * @brief Whether a QHY USB device on the bus at this camera's open has since left it, replugged or not
+     * (issue #3688, decision 0009 point 2).
+     *
+     * The evidence a pull and replug leaves: the camera is listed again, but the kernel renumbered its device, so
+     * the open handle is dead. Reads only sysfs. False for a camera that is not open, and when sysfs cannot be read.
+     * Not matched to this camera alone: a replug of another QHY USB device reads the same. Ask only after a call
+     * failed.
+     */
+    virtual bool camera_replugged(const std::string& camera_id) = 0;
 
     /**
      * @brief Get the model name for a camera ID without opening it.
@@ -260,10 +275,18 @@ public:
      * @brief Blocking call that waits for a single frame and copies it into buffer.
      *
      * buffer must be pre-allocated to at least get_mem_length() bytes.
-     * @return true on success, false on failure
+     * @param still_wanted  see StillWanted: false never starts the read
+     * @return true on success, false on failure or when the read was not started
      */
     virtual bool get_single_frame(const std::string& camera_id, uint8_t* buffer, uint32_t& width, uint32_t& height,
-                                  uint32_t& bpp, uint32_t& channels) = 0;
+                                  uint32_t& bpp, uint32_t& channels, const StillWanted& still_wanted = nullptr) = 0;
+
+    /**
+     * @brief Bounds get_single_frame() in the SDK (SetQHYCCDSingleFrameTimeOut). Best effort.
+     *
+     * A camera that refuses the write keeps the SDK's 60 s default: logged, not thrown. A removed camera throws.
+     */
+    virtual void set_single_frame_timeout(const std::string& camera_id, uint32_t timeout_ms) = 0;
 
     /**
      * @brief Cancel the current exposure (and discard the frame).
@@ -279,8 +302,11 @@ public:
      *
      * @param qhy_direction  QHY direction: EAST=0, NORTH=1, SOUTH=2, WEST=3
      * @param duration_ms    Duration in milliseconds
+     * @param still_wanted   see StillWanted: false never starts the pulse
+     * @return false when the pulse was not started
      */
-    virtual void guide(const std::string& camera_id, uint32_t qhy_direction, uint16_t duration_ms) = 0;
+    virtual bool guide(const std::string& camera_id, uint32_t qhy_direction, uint16_t duration_ms,
+                       const StillWanted& still_wanted = nullptr) = 0;
 
     // ── Temperature ──────────────────────────────────────────────────────────
 
@@ -343,6 +369,7 @@ public:
 
     std::vector<QHYCameraInfo> enumerate_cameras() override;
     bool is_camera_listed(const std::string& camera_id) override;
+    bool camera_replugged(const std::string& camera_id) override;
     bool get_camera_model(const std::string& camera_id, std::string& model) override;
 
     void open_camera(const std::string& camera_id) override;
@@ -369,10 +396,12 @@ public:
     bool start_single_frame(const std::string& camera_id) override;
     uint32_t get_exposure_remaining(const std::string& camera_id) override;
     bool get_single_frame(const std::string& camera_id, uint8_t* buffer, uint32_t& width, uint32_t& height,
-                          uint32_t& bpp, uint32_t& channels) override;
+                          uint32_t& bpp, uint32_t& channels, const StillWanted& still_wanted = nullptr) override;
+    void set_single_frame_timeout(const std::string& camera_id, uint32_t timeout_ms) override;
     void cancel_exposure(const std::string& camera_id) override;
 
-    void guide(const std::string& camera_id, uint32_t qhy_direction, uint16_t duration_ms) override;
+    bool guide(const std::string& camera_id, uint32_t qhy_direction, uint16_t duration_ms,
+               const StillWanted& still_wanted = nullptr) override;
 
     void control_temp(const std::string& camera_id, double target_temp_c) override;
 

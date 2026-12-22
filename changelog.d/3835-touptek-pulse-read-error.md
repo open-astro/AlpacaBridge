@@ -1,0 +1,2 @@
+### Fixed
+- **ToupTek and Altair cameras: IsPulseGuiding no longer answers `false` when the read fails** (AlpacaCore, issue #3835): a failed read looked like a finished pulse, so a guiding client could go on while the camera was still pulsing. On a lost link it now raises `NotConnected` with the loss reason, and any other failed read raises `DriverException` with the SDK error text. Successful reads did not change.

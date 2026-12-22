@@ -15,13 +15,19 @@
 #include <alpacacore/vendor/playerone/playerone_filterwheel_driver.h>
 #include <alpacacore/version.h>
 
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+#include <alpacacore/vendor/remotealpaca/remotealpaca_filterwheel_driver.h>
+#endif
+
 #include <atomic>
 #include <chrono>
 #include <functional>
 #include <future>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <typeinfo>
 #include <variant>
 #include <vector>
 
@@ -484,7 +490,7 @@ TEST_CASE("Player One PW Filter Wheel Driver - a Position fault standing for the
     require_alpaca_error([&] { (void)driver->get_position(); }, AlpacaError::NotConnected);
     CHECK_FALSE(driver->get_connected());
     CHECK(driver->get_device_state().empty());
-    CHECK(driver->get_link_fault().find("did not answer for 30 s") != std::string::npos);
+    CHECK(driver->get_link_fault().find("gave no good status reply for 30 s") != std::string::npos);
     CHECK(fake.call_count("close_wheel") == closes + 1);  // the wheel may still be attached
     require_alpaca_error([&] { driver->set_position(1); }, AlpacaError::NotConnected);
     clock.advance(5s);
@@ -500,6 +506,70 @@ TEST_CASE("Player One PW Filter Wheel Driver - a Position fault standing for the
     CHECK(driver->get_link_fault().empty());
     CHECK(driver->get_position() == 0);
     driver->set_connected(false);
+}
+
+// Decision 0009 rule 2(a), issue #3644: the wrapper's USB presence check finds the wheel gone (NotConnected), and the
+// next Position read loses the link at once, not after the staleness bound, without another SDK read.
+// Falsified by: playerone_filterwheel_driver.cpp fetch_status() rethrowing a link loss without lose_link_locked() (the
+// read still says NotConnected, but Connected stays true and get_link_fault() is empty), or returning the frame open
+// rather than closed (the first read gives a slot, not NotConnected), or lose_link_locked() not closing the wheel
+// (close_wheel not called).
+TEST_CASE("Player One PW Filter Wheel Driver - a wheel gone from USB is lost at the next Position read",
+          "[playerone][filterwheel][unit][fake-sdk][position-cache][link]") {
+    namespace AlpacaError = alpacacore::AlpacaError;
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakePlayerOnePWSDK fake;
+    fake.set_identity(0, "FakePhoenixWheel", "fake-pw-0");  // 0 is a handle the loss must close too
+    auto driver = create_playerone_filterwheel(0, 0, fake, clock);
+    driver->set_connected(true);
+    CHECK(driver->get_position() == 0);
+    clock.advance(kPastTtl);
+    fake.set_removed(true);
+    const auto lost_at = clock.now();
+    const int closes = fake.call_count("close_wheel");
+    require_alpaca_error([&] { (void)driver->get_position(); }, AlpacaError::NotConnected);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_device_state().empty());
+    CHECK(driver->get_link_fault().find("Player One PW was removed") != std::string::npos);
+    CHECK(driver->get_link_fault().find("no longer on USB") != std::string::npos);
+    CHECK(fake.call_count("close_wheel") == closes + 1);
+    CHECK(fake.open_count() == 0);
+    const int reads = fake.call_count("get_position");
+    clock.advance(kPastTtl);
+    require_alpaca_error([&] { (void)driver->get_position(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->set_position(1); }, AlpacaError::NotConnected);
+    CHECK(fake.call_count("get_position") == reads);  // nothing reaches the removed wheel
+    CHECK(fake.call_count("goto_position") == 0);
+    CHECK(alpacacore::vendor::playerone::consume_link_lost_at_for_testing(*driver) == lost_at);
+
+    // Disconnect clears the reason (rule 5); the next Connect relinks (rule 4).
+    driver->set_connected(false);
+    CHECK(driver->get_link_fault().empty());
+    fake.set_removed(false);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_position() == 0);
+    driver->set_connected(false);
+}
+
+// Decision 0009 rule 2(a), issue #3644: a move refused because the wheel left USB loses the link at once.
+// Falsified by: playerone_filterwheel_driver.cpp set_position() rethrowing a link loss from goto_position() (Connected
+// stays true and the reason is empty).
+TEST_CASE("Player One PW Filter Wheel Driver - a move to a wheel gone from USB loses the link",
+          "[playerone][filterwheel][unit][fake-sdk][link]") {
+    namespace AlpacaError = alpacacore::AlpacaError;
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakePlayerOnePWSDK fake;
+    auto driver = create_playerone_filterwheel(0, 0, fake, clock);
+    driver->set_connected(true);
+    fake.set_removed(true);
+    const int closes = fake.call_count("close_wheel");
+    require_alpaca_error([&] { driver->set_position(2); }, AlpacaError::NotConnected);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault().find("Player One PW was removed") != std::string::npos);
+    CHECK(fake.call_count("close_wheel") == closes + 1);
+    require_alpaca_error([&] { (void)driver->get_position(); }, AlpacaError::NotConnected);
+    CHECK(fake.call_count("get_position") == 0);
 }
 
 // Falsified by: playerone_filterwheel_driver.cpp set_connected(false) returning early on a lost link (Connected
@@ -640,9 +710,10 @@ TEST_CASE("Player One PW Filter Wheel Driver - get_names does not wait behind a 
     driver->set_connected(false);
 }
 
-// A move command that throws leaves the cached frame untrusted.
-// Falsified by: playerone_filterwheel_driver.cpp set_position() skipping status_cache_.invalidate() when
-// goto_position throws (the read after the failed move is served from the old frame: no second SDK read).
+// A move command that throws leaves the cached frame untrusted, whether it throws an AlpacaException or not.
+// Falsified by: playerone_filterwheel_driver.cpp set_position() skipping status_cache_.invalidate() in either of its
+// catches when goto_position throws (the read after the failed move is served from the old frame: no second SDK
+// read).
 TEST_CASE("Player One PW Filter Wheel Driver - a failed set_position invalidates the cached Position",
           "[playerone][filterwheel][unit][fake-sdk][position-cache]") {
     alpacacore::test::FakePlayerOnePWSDK fake;
@@ -656,6 +727,14 @@ TEST_CASE("Player One PW Filter Wheel Driver - a failed set_position invalidates
     require_alpaca_error([&] { driver->set_position(3); }, alpacacore::AlpacaError::DriverException);
     CHECK(driver->get_position() == 0);
     CHECK(fake.call_count("get_position") == before + 1);
+
+    // A vendor failure that is not an AlpacaException passes through unchanged, and still drops the frame.
+    CHECK(driver->get_position() == 0);
+    REQUIRE(fake.call_count("get_position") == before + 1);
+    fake.fail_next_non_alpaca("goto_position");
+    CHECK_THROWS_AS(driver->set_position(3), std::runtime_error);
+    CHECK(driver->get_position() == 0);
+    CHECK(fake.call_count("get_position") == before + 2);
     driver->set_connected(false);
 }
 
@@ -866,8 +945,8 @@ TEST_CASE("Player One PW Filter Wheel Driver - a Disconnect between a move's che
     alpacacore::test::FakePlayerOnePWSDK fake;
     auto driver = create_playerone_filterwheel(0, 0, fake);
     driver->set_connected(true);
-    alpacacore::vendor::playerone::set_after_connected_check_for_testing(*driver,
-                                                                         [&] { driver->set_connected(false); });
+    alpacacore::vendor::playerone::seams_for_testing(*driver).after_connected_check.set(
+        [&] { driver->set_connected(false); });
     std::string message;
     CHECK(alpacacore::test::error_code_of([&] { driver->set_position(1); }, &message) ==
           alpacacore::AlpacaError::NotConnected);
@@ -887,8 +966,8 @@ TEST_CASE(
     auto driver = create_playerone_filterwheel(0, 0, fake);
     driver->set_connected(true);
     const int before = fake.call_count("get_position");
-    alpacacore::vendor::playerone::set_after_connected_check_for_testing(*driver,
-                                                                         [&] { driver->set_connected(false); });
+    alpacacore::vendor::playerone::seams_for_testing(*driver).after_connected_check.set(
+        [&] { driver->set_connected(false); });
     std::string message;
     CHECK(alpacacore::test::error_code_of([&] { (void)driver->get_position(); }, &message) ==
           alpacacore::AlpacaError::NotConnected);
@@ -975,3 +1054,14 @@ TEST_CASE("Player One PW Filter Wheel Driver - configured names and offsets are 
     CHECK(driver->get_focus_offsets() == std::vector<int>{1, 2, 3, 4, 5});
     driver->set_connected(false);
 }
+
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+TEST_CASE("Player One PW Filter Wheel Driver - the test seams refuse another vendor's driver",
+          "[playerone][filterwheel][unit][test-seams]") {
+    alpacacore::vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 11111;
+    auto other = alpacacore::vendor::remotealpaca::create_remotealpaca_filterwheel(0, config);
+    CHECK_THROWS_AS(alpacacore::vendor::playerone::seams_for_testing(*other), std::bad_cast);
+}
+#endif

@@ -15,12 +15,11 @@
 #include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/filterwheel_driver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 
-#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
-#include <thread>
 
 namespace alpacacore::vendor::wandererastro {
 
@@ -59,10 +58,19 @@ std::unique_ptr<FilterWheelDriver> create_wandererastro_filterwheel_by_index(
 /// come from the factories above (anything else throws std::bad_cast).
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FilterWheelDriver& driver);
 
-/// Test seam: the thread the connection task runs on (AsyncConnectable::set_connection_spawn_for_testing). A spawn
-/// that holds the task before it runs lets a case queue a Disconnect against a Connect still in flight. Set it before
-/// the first connect or disconnect. `driver` must come from the factories above (std::bad_cast otherwise).
-void set_connection_spawn_for_testing(FilterWheelDriver& driver,
-                                      std::function<std::thread(std::function<void()>)> spawn);
+/// Test seams of the WandererAstro SFW wheel (issue #3888). Empty in production.
+struct WandererFilterWheelSeams {
+    /// In a Position write, on the calling thread between its link check and its status read, with no driver lock
+    /// held, so a case can make the link fault in that window (#3371).
+    util::TestHook<void()> move_link_checked;
+    /// The thread a connect or disconnect task runs on. A spawn that holds the task before it runs lets a case queue a
+    /// Disconnect against a Connect still in flight. Set it before the first connect or disconnect.
+    util::TestSpawn connection_spawn;
+    /// The thread the wheel's reader runs on, so a case can refuse it. Set it before the first connect.
+    util::TestSpawn reader_spawn;
+};
+
+/// The seams of a driver from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+WandererFilterWheelSeams& seams_for_testing(FilterWheelDriver& driver);
 
 }  // namespace alpacacore::vendor::wandererastro
