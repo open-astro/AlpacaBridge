@@ -267,11 +267,14 @@ public:
         try {
             protocol_.stop_move();
         } catch (...) {
-            state_.write([](StateFrame&) {});
+            state_.write([](StateFrame& frame) { frame.commanded = true; });
             throw;
         }
         // Write-through (decision 0010, point 3): IsMoving reads false now, not after the next poll.
-        state_.write([](StateFrame& frame) { frame.moving = false; });
+        state_.write([](StateFrame& frame) {
+            frame.moving = false;
+            frame.commanded = true;
+        });
     }
 
     void move(int position) override {
@@ -288,12 +291,17 @@ public:
         try {
             protocol_.move_to(position);
         } catch (...) {
-            state_.write([](StateFrame&) {});  // the device may have moved; the next poll measures it
+            // The device may have moved; the next poll measures it.
+            state_.write([](StateFrame& frame) { frame.commanded = true; });
             throw;
         }
         // Write-through: IsMoving must read true right after a successful Move,
-        // not after the next poll. Position stays the measured one.
-        state_.write([position](StateFrame& frame) { frame.moving = frame.position != position; });
+        // not after the next poll. Position stays the measured one. It reads false only when the frame shows the motor
+        // at rest at the target with no command since (#3922).
+        state_.write([position](StateFrame& frame) {
+            frame.moving = frame.moving || frame.commanded || frame.position != position;
+            frame.commanded = true;
+        });
     }
 
 private:
@@ -301,6 +309,9 @@ private:
     struct StateFrame {
         int position = 0;
         bool moving = false;
+        // A Move, or a Halt that may have stopped the motor anywhere, went out since this frame was measured: the
+        // position is from before it and does not say where the motor is.
+        bool commanded = false;
         double temperature = 0.0;
     };
 

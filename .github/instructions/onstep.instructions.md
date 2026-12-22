@@ -150,7 +150,9 @@ standalone `OnStepProtocolWrapper` and calls `connect()`/`disconnect()` on it, a
   refuses them. `Move` clamps to `0..MaxStep`
   (the shared #2028 rule, not the `InvalidValue` #2214 first wrote) and sends `:F<n>s<p + min>#` on the caller's
   thread: one exchange answered at once, so a refusal throws from `Move` itself, and the motion is followed by the
-  poll (whose slot is the `AsyncOperation`); IsMoving is written through. `Halt` sends `:F<n>Q#` and writes
+  poll (whose slot is the `AsyncOperation`); IsMoving is written through: true unless the target is the position of a
+  poll that no `Move` or `Halt` has followed. After one, the position is out of date and `Move` reads moving until
+  the next poll (#3922, also the rotator). `Halt` sends `:F<n>Q#` and writes
   not-moving through; it is not refused for a fault. `TempCompAvailable` needs a temperature at connect as well as
   a `:F<n>c#` answer: OnStepX turns a compensation request into off while the sensor reads NAN
   (`Focuser.cpp` `setTcfEnable()`, af1d26bf), so a probe-less focuser would accept `TempComp=true` and read false.

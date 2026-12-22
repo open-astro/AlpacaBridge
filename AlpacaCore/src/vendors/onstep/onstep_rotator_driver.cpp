@@ -283,7 +283,10 @@ public:
         std::lock_guard<std::mutex> io(io_mutex_);
         live_link()->rotator_halt();
         // Write-through: IsMoving reads false right after Halt, not after the next poll.
-        state_.write([](Frame& frame) { frame.moving = false; });
+        state_.write([](Frame& frame) {
+            frame.moving = false;
+            frame.commanded = true;
+        });
     }
 
     // IRotator.Move: relative to the current Position, so relative to the current mechanical angle too.
@@ -371,6 +374,9 @@ private:
     struct Frame {
         double angle = 0.0;
         bool moving = false;
+        // A Move, or a Halt that may have stopped the motor anywhere, went out since this frame was measured: the
+        // angle is from before it and does not say where the motor is.
+        bool commanded = false;
         bool derotating = false;
     };
 
@@ -435,9 +441,13 @@ private:
             has_target_position_ = true;
         }
         // Write-through (decision 0010): IsMoving reads true right after a move that has somewhere to go; the angle
-        // stays the measured one until the next poll, which also drops any sample taken before the command.
+        // stays the measured one until the next poll, which also drops any sample taken before the command. It reads
+        // false only when the frame shows the rotator at rest at the target with no command since (#3922).
         const double to = *destination;
-        state_.write([to](Frame& f) { f.moving = std::fabs(f.angle - to) > kSameAngleDegrees; });
+        state_.write([to](Frame& f) {
+            f.moving = f.moving || f.commanded || std::fabs(f.angle - to) > kSameAngleDegrees;
+            f.commanded = true;
+        });
     }
 
     // The connect body. Caller holds transition_mutex_ and io_mutex_; no poll runs.

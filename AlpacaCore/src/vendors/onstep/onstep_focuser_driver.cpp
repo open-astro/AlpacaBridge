@@ -278,7 +278,10 @@ public:
         std::lock_guard<std::mutex> io(io_mutex_);
         live_link()->focuser_halt(focuser_number_);
         // Write-through: IsMoving reads false right after Halt, not after the next poll.
-        state_.write([](Frame& frame) { frame.moving = false; });
+        state_.write([](Frame& frame) {
+            frame.moving = false;
+            frame.commanded = true;
+        });
     }
 
     void move(int position) override {
@@ -313,8 +316,12 @@ public:
                                   AlpacaError::InvalidOperation);
         }
         // Write-through (decision 0010): IsMoving reads true right after a Move that has somewhere to go; Position
-        // stays the measured one until the next poll, which also drops any sample taken before the command.
-        state_.write([position](Frame& frame) { frame.moving = frame.position != position; });
+        // stays the measured one until the next poll, which also drops any sample taken before the command. It reads
+        // false only when the frame shows the motor at rest at the target with no command since (#3922).
+        state_.write([position](Frame& frame) {
+            frame.moving = frame.moving || frame.commanded || frame.position != position;
+            frame.commanded = true;
+        });
     }
 
     // Test seams.
@@ -330,6 +337,9 @@ private:
     struct Frame {
         int position = 0;
         bool moving = false;
+        // A Move, or a Halt that may have stopped the motor anywhere, went out since this frame was measured: the
+        // position is from before it and does not say where the motor is.
+        bool commanded = false;
         std::optional<double> temperature;  // the last :F<n>t# reading; nullopt when it read none
         bool temp_comp = false;             // the last :F<n>c# answer, or the driver's own write
     };

@@ -1373,6 +1373,50 @@ TEST_CASE("Astroasis Focuser Driver - a Move to the current position does not re
     CHECK_FALSE(rig.driver().get_is_moving());
 }
 
+// #3922: after a command, the frame's position is from before it, so it does not show that the motor is at the target.
+TEST_CASE("Astroasis Focuser Driver - a Move back to the last polled position reads moving until the next poll",
+          "[astroasis][focuser][snapshot][unit]") {
+    AstroasisRig rig;
+    const auto& state = rig.fake().state;
+    REQUIRE(rig.connect());
+    REQUIRE(rig.driver().get_position() == 1234);
+    SECTION("after a Move") { rig.driver().move(20000); }
+    SECTION("after a Move and a Halt") {
+        rig.driver().move(20000);
+        rig.driver().halt();
+        CHECK_FALSE(rig.driver().get_is_moving());
+    }
+    SECTION("after a Move whose reply was lost") {
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            state->fail_move = true;
+        }
+        CHECK_THROWS_AS(rig.driver().move(20000), alpacacore::AlpacaException);
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->fail_move = false;
+    }
+    SECTION("after a Move and a Halt whose reply was lost") {
+        rig.driver().move(20000);
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            state->fail_halt = true;
+        }
+        CHECK_THROWS_AS(rig.driver().halt(), alpacacore::AlpacaException);
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->fail_halt = false;
+    }
+    rig.driver().move(1234);
+    CHECK(rig.driver().get_is_moving());
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->moving = false;  // back at 1234
+    }
+    rig.tick();
+    CHECK_FALSE(rig.driver().get_is_moving());
+    rig.driver().move(1234);  // measured at rest there since the last command
+    CHECK_FALSE(rig.driver().get_is_moving());
+}
+
 // Falsified by: astroasis_focuser_driver.cpp:340 the frame temperature is assigned 42 (also
 // astroasis_protocol_wrapper.cpp:252 divide by 100 replaced with multiply).
 TEST_CASE("Astroasis Focuser Driver - Temperature serves the board sensor, or the probe when detected",

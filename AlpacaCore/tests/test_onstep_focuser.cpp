@@ -249,6 +249,37 @@ TEST_CASE("OnStep Focuser Driver - State machine", "[onstep][focuser][unit]") {
     require_alpaca_error([&] { (void)driver->get_is_moving(); }, AlpacaError::NotConnected);
 }
 
+// #3922: after a command, the frame's position is from before it, so it does not show that the motor is at the target.
+TEST_CASE("OnStep Focuser Driver - a Move back to the last polled position reads moving until the next poll",
+          "[onstep][focuser][unit]") {
+    Controller controller;
+    auto driver = controller.focuser();
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    onstep::set_onstep_focuser_poll_paused_for_testing(*driver, true);
+    REQUIRE(driver->get_position() == 1000);
+    driver->move(11000);
+    SECTION("after a Move") {}
+    SECTION("after a Move and a Halt") {
+        driver->halt();
+        CHECK_FALSE(driver->get_is_moving());
+    }
+    {
+        std::lock_guard<std::mutex> lock(controller.state->mutex);
+        controller.state->position = 8100;  // the motor has left the polled position
+    }
+    driver->move(1000);
+    CHECK(driver->get_position() == 1000);
+    CHECK(driver->get_is_moving());
+    onstep::poll_onstep_focuser_now_for_testing(*driver);
+    CHECK(driver->get_position() == 3000);
+    CHECK(driver->get_is_moving());
+    onstep::poll_onstep_focuser_now_for_testing(*driver);
+    CHECK_FALSE(driver->get_is_moving());
+    driver->move(1000);  // measured at rest there since the last command
+    CHECK_FALSE(driver->get_is_moving());
+}
+
 // A Move the controller refuses ('0') throws InvalidOperation with the :GE# reason, read right after it.
 // Falsified by: onstep_focuser_driver.cpp move() ignoring focuser_goto()'s false.
 TEST_CASE("OnStep Focuser Driver - a refused move reports the controller's reason", "[onstep][focuser][unit]") {
