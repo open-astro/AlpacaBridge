@@ -330,6 +330,31 @@ TEST_CASE("iOptron telescope - stopping a Dec MoveAxis sends :qD# and ends Slewi
     driver->set_connected(false);
 }
 
+// The mount parked under the jog, by its hand controller. The stop goes out before the parked check, and the Tracking
+// from before the jog does not come back on a parked mount.
+TEST_CASE("iOptron telescope - MoveAxis at rate 0 on a mount that parked stops the axis and starts no tracking (#3905)",
+          "[ioptron][telescope][unit][fake][moveaxis]") {
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    FakeTaskClock clock;
+    auto driver = connected_driver(mount, clock);
+    idle_move_axis_caps(*driver, clock);
+    age_past_connect_grace(clock);
+    driver->set_tracking(true);
+    int axis = 0;
+    SECTION("RA") { axis = 0; }
+    SECTION("Dec") { axis = 1; }
+    driver->move_axis(axis, driver->get_axis_rate_range(axis).first);
+    mount.set_system_status(6);  // parked
+    poll_tick_until_read(clock, mount);
+    REQUIRE(driver->get_at_park());
+    const int starts = mount.count(":ST1#");
+    require_alpaca_error([&] { driver->move_axis(axis, 0.0); }, AlpacaError::InvalidWhileParked);
+    CHECK(mount.count(axis == 0 ? ":qR#" : ":qD#") == 1);
+    CHECK(mount.count(":ST1#") == starts);
+    CHECK_FALSE(driver->get_slewing());
+    driver->set_connected(false);
+}
+
 // ── PulseGuide ───────────────────────────────────────────────────────────────────────────────────────────────────
 
 // The Dec polarity (dec_guide_inverted_, always true) swaps North and South on pier side 0, and pier side 1 swaps
