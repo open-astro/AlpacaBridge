@@ -12,6 +12,7 @@
 
 #include <alpacacore/async_connectable.h>
 #include <alpacacore/util/auto_detect.h>
+#include <alpacacore/util/commanded_value.h>
 #include <alpacacore/util/device_location_store.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
@@ -81,8 +82,7 @@ struct PdhSwitchInfo {
 };
 
 // Sensor ranges are generous bounds so live readings always sit inside
-// [Min, Max] (ConformU checks this): the -127 degC absent-sensor sentinel
-// and an unpowered 0 V rail are all in range.
+// [Min, Max] (ConformU checks this); an unpowered 0 V rail is in range.
 constexpr std::array<PdhSwitchInfo, kPdhSwitchCount> kSwitches{{
     {"USB A", "USB A power (USB 3.2 Gen1)", 0.0, 1.0, 1.0, true},
     {"USB B", "USB B power (USB 3.2 Gen1)", 0.0, 1.0, 1.0, true},
@@ -128,8 +128,10 @@ PdhDewMode mode_from_value(double value) {
 // COMMANDED-VALUE SEMANTICS for the writable switches (WandererBox / ETA
 // lesson): set commands are fire-and-forget and the status frame lags a write
 // by a poll period, but ConformU reads a value back microseconds after
-// writing it -- so writes record the commanded value and report it until
-// disconnect. Read-only telemetry always reports the live frame.
+// writing it -- so a write records the commanded value, which is served until
+// a frame that began after the write has landed (util::CommandedValue). From
+// then on the hub's own state is served. Read-only telemetry always reports
+// the live frame, and a reading the frame does not have raises DriverException.
 class GeminiPdhSwitchDriver : public SwitchDriver, protected alpacacore::AsyncConnectable {
 public:
     // Issue #358: hand the connect-failure reason to the router.
@@ -364,7 +366,8 @@ public:
         // Resolve the (mode-dependent) max under the write lock so the value
         // is computed, validated and sent against one mode.
         std::lock_guard<std::mutex> write_lock(write_mutex_);
-        set_switch_value_locked(id, state ? get_max_switch_value(id) : kSwitches[static_cast<std::size_t>(id)].min);
+        const double max = get_max_switch_value(id);
+        set_switch_value_locked(id, state ? max : kSwitches[static_cast<std::size_t>(id)].min, max);
     }
 
     void set_async(int id, bool /*state*/) override {
@@ -379,14 +382,20 @@ public:
         // Commanded values are gated too: with the hub unreachable, "what we
         // last asked for" is no more trustworthy than the stale frame (#237).
         ensure_link_up();
-        if (kSwitches[static_cast<std::size_t>(id)].writable) {
-            std::lock_guard<std::mutex> lock(state_mutex_);
-            const auto& commanded = commanded_[static_cast<std::size_t>(id)];
-            if (commanded.has_value()) {
-                return commanded.value();
-            }
+        const PdhState frame = protocol_.get_state();
+        std::optional<double> value;
+        if (id == kDew6Output || id == kDew7Output) {
+            value = dew_output_value(id, frame);
+        } else {
+            value = commanded_value(id, frame);
+            if (!value) value = live_value(id, frame);
         }
-        return live_value(id, protocol_.get_state());
+        if (!value) {
+            throw AlpacaException(
+                "The power hub reports no " + std::string(kSwitches[static_cast<std::size_t>(id)].name) + " reading",
+                AlpacaError::DriverException);
+        }
+        return *value;
     }
 
     void set_switch_value(int id, double value) override {
@@ -394,7 +403,7 @@ public:
         ensure_connected();
         ensure_link_up();
         std::lock_guard<std::mutex> write_lock(write_mutex_);
-        set_switch_value_locked(id, value);
+        set_switch_value_locked(id, value, get_max_switch_value(id));
     }
 
     void set_async_value(int id, double /*value*/) override {
@@ -437,13 +446,13 @@ public:
 
     // Vendor parity: a DEW output is a 0-100 % PWM in Manual mode but a plain
     // 0/1 on/off in Auto or Switch mode, so its Max follows the channel's
-    // effective mode (commanded this session, else firmware-reported).
+    // effective mode (see effective_dew_mode()).
     double get_max_switch_value(int id) const override {
         validate_switch_id(id);
         ensure_connected();
         if (id == kDew6Output || id == kDew7Output) {
             ensure_link_up();  // mode-dependent: needs a trustworthy frame
-            return effective_dew_mode(id == kDew6Output ? kDew6Mode : kDew7Mode) == PdhDewMode::Manual
+            return effective_dew_mode(id, protocol_.get_state()) == PdhDewMode::Manual
                        ? static_cast<double>(kPdhDewPwmMax)
                        : 1.0;
         }
@@ -493,27 +502,35 @@ private:
         }
     }
 
-    PdhDewMode effective_dew_mode(int mode_id) const {
-        {
-            std::lock_guard<std::mutex> lock(state_mutex_);
-            const auto& commanded = commanded_[static_cast<std::size_t>(mode_id)];
-            if (commanded.has_value()) {
-                return mode_from_value(commanded.value());
-            }
-        }
-        const PdhState s = protocol_.get_state();
-        return (mode_id == kDew6Mode) ? s.dew6.mode : s.dew7.mode;
+    // What a client last wrote to @p id, while it still stands beside @p frame.
+    std::optional<double> commanded_value(int id, const PdhState& frame) const {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        const auto& commanded = commanded_[static_cast<std::size_t>(id)];
+        if (commanded && commanded->stands(frame.frame_number)) return commanded->value;
+        return std::nullopt;
     }
 
-    static double dew_output_value(const PdhDewChannel& ch) {
-        if (ch.mode == PdhDewMode::Manual) {
-            return static_cast<double>(ch.manual_pwm);
+    // The mode of DEW output @p output_id: the one just commanded, else the frame's.
+    PdhDewMode effective_dew_mode(int output_id, const PdhState& frame) const {
+        const bool dew6 = output_id == kDew6Output;
+        if (const auto mode = commanded_value(dew6 ? kDew6Mode : kDew7Mode, frame)) return mode_from_value(*mode);
+        return dew6 ? frame.dew6.mode : frame.dew7.mode;
+    }
+
+    // A DEW output in the scale of its effective mode, whatever mode the frame or the write was in, so the value never
+    // leaves the range get_max_switch_value() reports.
+    double dew_output_value(int id, const PdhState& frame) const {
+        const PdhDewChannel& channel = id == kDew6Output ? frame.dew6 : frame.dew7;
+        const auto commanded = commanded_value(id, frame);
+        if (effective_dew_mode(id, frame) == PdhDewMode::Manual) {
+            return commanded.value_or(static_cast<double>(channel.manual_pwm));
         }
-        return ch.enabled ? 1.0 : 0.0;
+        return std::min(commanded.value_or(channel.enabled ? 1.0 : 0.0), 1.0);
     }
 
     // Read a switch value from the live status frame.
-    static double live_value(int id, const PdhState& s) {
+    // Empty when the frame has no reading for it. The DEW outputs go through dew_output_value().
+    static std::optional<double> live_value(int id, const PdhState& s) {
         switch (id) {
             case kUsbA:
             case kUsbB:
@@ -529,10 +546,6 @@ private:
             case kDc4:
             case kDc5:
                 return s.dc[static_cast<std::size_t>(id - kDc2)] ? 1.0 : 0.0;
-            case kDew6Output:
-                return dew_output_value(s.dew6);
-            case kDew7Output:
-                return dew_output_value(s.dew7);
             case kDew6Mode:
                 return static_cast<double>(static_cast<int>(s.dew6.mode));
             case kDew7Mode:
@@ -562,8 +575,9 @@ private:
     // so the DEW outputs' mode-dependent max (effective_dew_mode()) cannot
     // change between the range check and the commanded-value record: a
     // concurrent write to the matching mode switch waits for this one to
-    // finish (PR #236 review).
-    void set_switch_value_locked(int id, double value) {
+    // finish (PR #236 review). @p max is get_max_switch_value(), read once per
+    // write: a frame landing meanwhile can change a DEW output's mode.
+    void set_switch_value_locked(int id, double value, double max) {
         const auto& info = kSwitches[static_cast<std::size_t>(id)];
         if (!info.writable) {
             throw AlpacaException("Switch " + std::to_string(id) + " is read-only", AlpacaError::NotImplemented);
@@ -571,7 +585,6 @@ private:
         if (!std::isfinite(value)) {
             throw AlpacaException("Switch value must be a finite number", AlpacaError::InvalidValue);
         }
-        const double max = get_max_switch_value(id);
         if (value < info.min || value > max) {
             throw AlpacaException(
                 "Switch value out of range [" + std::to_string(info.min) + ", " + std::to_string(max) + "]",
@@ -581,13 +594,20 @@ private:
         // reported value is exactly what went on the wire.
         const double quantised =
             std::clamp(info.min + std::round((value - info.min) / info.step) * info.step, info.min, max);
-        dispatch_write(id, quantised);
+        dispatch_write(id, quantised, max);
+        // Quick writes each ask for a frame, so the answers to earlier ones can still be on their way.
+        const PdhState sent = protocol_.get_state();
+        const std::uint64_t earlier = std::max<std::uint64_t>(sent.frames_due, 1) - 1;  // without this write's own
+        const auto until = util::CommandedValue::first_frame_after(sent.frame_number, earlier);
         std::lock_guard<std::mutex> lock(state_mutex_);
-        commanded_[static_cast<std::size_t>(id)] = quantised;
+        commanded_[static_cast<std::size_t>(id)] = util::CommandedValue{quantised, until};
+        // A DEW output written in the old mode is in the old mode's scale.
+        if (id == kDew6Mode) commanded_[kDew6Output].reset();
+        if (id == kDew7Mode) commanded_[kDew7Output].reset();
     }
 
     // Send the command for a validated, quantised write.
-    void dispatch_write(int id, double value) {
+    void dispatch_write(int id, double value, double max) {
         const bool on = value > kSwitches[static_cast<std::size_t>(id)].min;
         switch (id) {
             case kUsbA:
@@ -605,7 +625,7 @@ private:
             case kDew6Output:
             case kDew7Output: {
                 const int channel = (id == kDew6Output) ? kPdhDewChannelFirst : kPdhDewChannelLast;
-                if (effective_dew_mode(id == kDew6Output ? kDew6Mode : kDew7Mode) == PdhDewMode::Manual) {
+                if (max > 1.0) {  // Manual mode: a PWM percent
                     protocol_.set_dew_manual_pwm(channel, static_cast<int>(std::lround(value)));
                 } else {
                     protocol_.set_dew_enabled(channel, on);
@@ -619,13 +639,12 @@ private:
                 if (mode == PdhDewMode::Auto) {
                     const PdhState s = protocol_.get_state();
                     if (!s.aht20_attached || !s.ds18b20_attached) {
-                        // Vendor behaviour: Auto (PID) needs both the ambient
-                        // and the lens sensor; the firmware falls back to
-                        // Manual on its own. Warn, don't refuse -- the
-                        // commanded mode is reported until the user changes it.
+                        // Auto (PID) needs both the ambient and the lens
+                        // sensor. Warn, don't refuse: the mode switch reports
+                        // the mode the hub's next frames say it runs.
                         ALPACA_LOG_WARN("Gemini", "DEW" + std::to_string(channel) +
                                                       " Auto mode requested without both the AHT20 and DS18B20 "
-                                                      "sensors attached; the hub will run Manual instead");
+                                                      "sensors attached; the hub may run Manual instead");
                     }
                 }
                 protocol_.set_dew_mode(channel, mode);
@@ -656,9 +675,9 @@ private:
     std::mutex write_mutex_;
 
     mutable std::mutex state_mutex_;  // guards commanded_
-    // Per-switch commanded value (writable switches only); unset until the
-    // first write of a session, in which case the live frame is reported.
-    std::array<std::optional<double>, kPdhSwitchCount> commanded_;
+    // Per-switch commanded value (writable switches only): the last write of
+    // the session, served while it stands (util::CommandedValue).
+    std::array<std::optional<util::CommandedValue>, kPdhSwitchCount> commanded_;
 
     std::mutex transition_mutex_;  // serializes set_connected() transitions
 };
