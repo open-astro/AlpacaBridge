@@ -169,8 +169,8 @@ A camera's "no image yet" answer (`ImageArray` before any exposure, or while one
 A camera that stops its thermal reads while an exposure runs (ToupTek, Altair and QHY: the SDK call can cost the frame)
 serves the last good reading for `util::kThermalReadingLimit` (10 s, `util/thermal_reading.h`), counted on the driver's
 task clock from that reading. After that `CCDTemperature`, and `CoolerPower` where the driver has it (QHY does not),
-raise `InvalidOperation` through `require_current_thermal_reading()`, so a failed cooler does not read as cold, and DeviceState omits the item (issue
-#3924). It is an `asked_too_early()` answer, because a client polls the temperature through a long exposure. Never add an
+raise `InvalidOperation` through `require_current_thermal_reading()`, so a failed cooler does not read as cold, and
+DeviceState omits the item (issue #3924). It is an `asked_too_early()` answer, because a client polls the temperature through a long exposure. Never add an
 SDK call during the exposure to renew the reading. The first reading after the exposure serves again.
 
 ### Telescope refraction, site elevation and DestinationSideOfPier (all telescope drivers)
