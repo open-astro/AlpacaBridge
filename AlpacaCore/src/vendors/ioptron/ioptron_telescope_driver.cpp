@@ -2110,12 +2110,6 @@ public:
         // succeeded, so a failed read never keeps the stop off the wire.
         const bool faulted = connected_ && !polled_.fault().empty();
         check_connected(/*allow_fault=*/true);
-        // open-astro#575: AbortSlew is a valid clearing command for a stored
-        // slew failure -- the client acted on the error, so the next Slewing
-        // read must answer normally again. Clear unconditionally (a
-        // soft-failed goto never set is_slewing).
-        motion_owner_.cancel_keep_jogs(util::MotionOwner::kBothAxes);
-        invalidate_slew_error_locked();
         end_fast_cache_grace_locked();
         // open-astro#768: the stop is sent even when the frame says the
         // mount is not slewing; that frame can lag a GOTO the mount accepted.
@@ -2123,12 +2117,22 @@ public:
         try {
             protocol.stop_slewing();
         } catch (const std::exception& e) {
+            // #3921: the motion goes on, so its claim (its deadline) and a stored error stay. An earlier stop's check
+            // was joined by the reap above: start it again.
+            if (stop_unverified_locked()) stop_verify_pending_.store(true);
             throw_if_link_lost();
             throw AlpacaException(std::string("AbortSlew failed: ") + e.what(),
                                   AlpacaError::DriverException);
         }
-        // #3905: only once the stop is out. A cap that woke meanwhile waits for the operation lock this call holds.
+        // #3905, #3921: only once the stop is out. A cap or a deadline that woke meanwhile waits for the operation lock
+        // this call holds.
+        motion_owner_.cancel_keep_jogs(util::MotionOwner::kBothAxes);
         move_axis_cap_.cancel_all();
+        // open-astro#575: AbortSlew is a valid clearing command for a stored
+        // slew failure -- the client acted on the error, so the next Slewing
+        // read must answer normally again. Clear unconditionally (a
+        // soft-failed goto never set is_slewing).
+        invalidate_slew_error_locked();
         const bool parked = !faulted && parked_per_successful_read_locked();
         // Issue #2000, ITelescopeV4 AbortSlew: an equatorial slew ends with Tracking on, and an aborted MoveAxis
         // returns Tracking to its state before the motion. The firmware reports tracking off for a whole GOTO and
