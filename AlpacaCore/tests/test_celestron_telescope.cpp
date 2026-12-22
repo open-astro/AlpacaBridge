@@ -3249,8 +3249,8 @@ TEST_CASE("Celestron Link - a Disconnect over a lost link keeps the stop owed fo
     driver.set_connected(false);
 }
 
-// #3738: a Disconnect over a live link records nothing, whatever moves: the client left the motion on a link it could
-// still command. The next Connect sends no relink stop.
+// #3738, #3904: a Disconnect over a live link stops the MoveAxis itself, and an answered stop is not owed. The next
+// Connect sends no relink stop.
 TEST_CASE("Celestron Link - a Disconnect over a live link with a MoveAxis running owes no relink stop",
           "[celestron][telescope][unit][fake][link-lost][goto-safety]") {
     SerialLinkRig rig;

@@ -567,7 +567,8 @@ public:
         // below ends the slew body, on a Connect or a Disconnect over the lost link, and it is kept in
         // relink_stop_ until the Connect that sent the :Q# completes: one that fails at any point leaves
         // it for the next one, although the session reset or the teardown has cleared the motion flags. A Disconnect
-        // over a live link records nothing (the client left the motion running on a link it could still command).
+        // over a live link records only a MoveAxis stop it could not send (stop_jogs_before_close_locked(), #3904): a
+        // GOTO the client left running goes on.
         if (connected_ && link_lost()) {
             StateLock state(lock_gate_, StateLock::Mode::State);
             // A stop that was not verified counts: the mount may not have obeyed it (#3348).
@@ -829,6 +830,7 @@ public:
         // The bodies were joined above. The state is cleared under mutex_, then the close runs under io_mutex_
         // with mutex_ released for it (decision 0016 item 4), so a member that gets a lock meanwhile reads
         // NotConnected and no exchange sees a closed port.
+        stop_jogs_before_close_locked();
         published_connected_ = false;
         connected_ = false;
         site_info_valid_ = false;
@@ -3123,6 +3125,25 @@ private:
             clear_jogs_locked();
             tracking_state_before_move_.reset();
         }
+    }
+
+    // #3904: a MoveAxis has no end of its own, so a Disconnect (and the destructor, through it) stops it before the
+    // close, with the per-axis stops: a GOTO runs on. After a failed write nothing more is sent, so a stalled link
+    // costs one write timeout. A stop that failed, or one sent to a mount whose poll is failing (the commands are
+    // blind), is owed by the next Connect.
+    void stop_jogs_before_close_locked() {
+        if (!axis_move_active_primary_ && !axis_move_active_secondary_) return;
+        std::string error = polled_.fault();
+        try {
+            for (int axis = 0; axis < 2; ++axis) {
+                if (axis_move_active_locked(axis)) wire().send_command_blind(axis == 0 ? ":qR#" : ":qD#");
+            }
+        } catch (const std::exception& e) {
+            error = e.what();
+        }
+        if (error.empty()) return;
+        ALPACA_LOG_WARN("iOptron", "Disconnect: stopping MoveAxis failed: " + error);
+        relink_stop_.note_link_lost(true);
     }
 
     void invalidate_slew_error_locked() { last_slew_error_.clear(); }

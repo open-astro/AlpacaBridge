@@ -1155,6 +1155,16 @@ TEST_CASE("OnStep link loss - a mount that stops answering latches a fault and a
         driver->set_connected(false);
         CHECK(driver->get_link_fault().empty());
     }
+    SECTION("a disconnect during the MoveAxis owes the next Connect its stop") {  // #3904
+        // The link itself is up, so no loss is stamped, and the blind stop went to a mount that hears nothing.
+        driver->set_connected(false);
+        CHECK(mount.received(":Qe#"));
+        CHECK_FALSE(mount.received(":Q#"));
+        mount.mute(false);
+        driver->set_connected(true);
+        REQUIRE(driver->get_connected());
+        CHECK(mount.received(":Q#"));
+    }
 
     driver->set_connected(false);
 }

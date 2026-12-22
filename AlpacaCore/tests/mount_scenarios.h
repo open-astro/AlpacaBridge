@@ -17,10 +17,12 @@
 // gets the same fake, link faults and per-step checks as the seeded sequences. A mount that cannot run one names it
 // in its skip list with the reason, and the case prints it.
 
+#include <alpacacore/device_registry.h>
 #include <alpacacore/util/motion_guards.h>
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <functional>
 #include <memory>
 #include <string>
@@ -54,6 +56,12 @@ enum class Scenario {
     JogOverHome,
     LostJogReply,
     StopOneOfTwoJogs,
+    DisconnectStopsJog,
+    RemovalStopsJog,
+    ShutdownStopsJog,
+    UnsentStopIsOwed,
+    SilentMountDisconnect,
+    DisconnectKeepsGoTo,
 };
 
 /// A scenario a mount does not run, and why.
@@ -150,6 +158,27 @@ private:
         REQUIRE(m.state().axis_moving[0]);
         REQUIRE(reports_motion(m));
         require_capped(m);
+    }
+
+    /// The mount comes to rest with nothing but what is already on its way: no clock step, no Connect.
+    static bool comes_to_rest(MountSequence& m) {
+        return wait_until([&] { return !MountSequence::moving(m.state()); }, MountSequence::kBound);
+    }
+
+    /// A MoveAxis runs while the server lets go of the device: its last reference is the registry's.
+    static void drop_device_while_jogging(MountSequence& m, bool shutdown) {
+        m.connect();
+        m.jog(0);
+        auto& registry = management::DeviceRegistry::instance();
+        REQUIRE(registry.register_device(m.release_driver()));
+        m.call([&] {
+            if (shutdown) {
+                registry.clear();
+            } else {
+                registry.unregister_device(DeviceType::Telescope, 0);
+            }
+        });
+        REQUIRE(comes_to_rest(m));
     }
 
     static std::vector<Entry> all() {
@@ -340,6 +369,56 @@ private:
                  REQUIRE(m.until([&] { return m.driver().get_slewing() == MountSequence::slewing(m.state()); }));
                  m.call([&] { m.driver().move_axis(1, 0.0); });
                  REQUIRE(m.until([&] { return stopped(m); }));
+             }},
+            {Scenario::DisconnectStopsJog, "A Disconnect during a MoveAxis stops the axis (#3904)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 for (int axis : {0, 1}) {
+                     m.connect();
+                     m.jog(axis);
+                     m.call([&] { m.driver().set_connected(false); });
+                     REQUIRE_FALSE(m.driver().get_connected());
+                     REQUIRE(comes_to_rest(m));
+                 }
+             }},
+            {Scenario::RemovalStopsJog, "Removing the device during a MoveAxis stops the axis (#3904)",
+             [](MountSequence& m, const ScenarioTable&) { drop_device_while_jogging(m, false); }},
+            {Scenario::ShutdownStopsJog, "A service shutdown during a MoveAxis stops the axis (#3904)",
+             [](MountSequence& m, const ScenarioTable&) { drop_device_while_jogging(m, true); }},
+            {Scenario::UnsentStopIsOwed,
+             "A Disconnect that cannot send the MoveAxis stop leaves it to the next Connect (#3904)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 m.connect();
+                 m.jog(0);
+                 m.lose_link();
+                 m.call([&] { m.driver().set_connected(false); });
+                 REQUIRE(MountSequence::moving(m.state()));
+                 m.connect();
+                 REQUIRE(m.until([&] { return stopped(m); }));
+             }},
+            {Scenario::SilentMountDisconnect,
+             "A Disconnect during a MoveAxis of a silent mount is bounded and owes the stop (#3904)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 m.connect();
+                 m.jog(0);
+                 m.go_silent(true);
+                 REQUIRE(m.until([&] { return !m.driver().get_link_fault().empty(); }));
+                 // Real time, as the reply timeouts are (decision 0005 rule 6).
+                 const auto start = std::chrono::steady_clock::now();
+                 m.call([&] { m.driver().set_connected(false); });
+                 CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(2));
+                 REQUIRE(MountSequence::moving(m.state()));
+                 m.go_silent(false);
+                 m.connect();
+                 REQUIRE(m.until([&] { return stopped(m); }));
+             }},
+            {Scenario::DisconnectKeepsGoTo, "A GOTO runs on to its target after a Disconnect (#3904)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 m.connect();
+                 m.go_to(m.state());  // from Dec -55 to -75
+                 m.call([&] { m.driver().set_connected(false); });
+                 REQUIRE(m.state().slewing);
+                 REQUIRE(m.until([&] { return !m.state().slewing; }, std::chrono::minutes(1)));
+                 REQUIRE(std::abs(m.state().dec_degrees + 75) < 0.1);
              }},
         };
     }
