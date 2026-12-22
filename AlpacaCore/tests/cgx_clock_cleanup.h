@@ -37,9 +37,8 @@ namespace alpacacore::test {
 // clock waiters, or that drives a clock through drain_cgx_clock_task, holds it; such a case reads a new frame only
 // through vendor::celestron::poll_state_now_for_testing(). Set before Connect.
 inline void hold_cgx_state_poll(TelescopeDriver& driver, FakeTaskClock* clock) {
-    vendor::celestron::set_state_poll_spawn_for_testing(driver, [clock](std::function<void()>) {
-        return clock != nullptr ? clock->spawn_without_body() : std::thread([] {});
-    });
+    vendor::celestron::cgx_seams_for_testing(driver).state_poll_spawn.set(
+        [clock](std::function<void()>) { return clock != nullptr ? clock->spawn_without_body() : std::thread([] {}); });
 }
 
 // create_celestron_cgx_telescope() with the state poll held.

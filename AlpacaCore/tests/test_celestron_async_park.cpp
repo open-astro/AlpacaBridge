@@ -226,16 +226,14 @@ TEST_CASE("Celestron FindHome - a home still running at the 300 s home-search bo
         cel::set_status_poll_paused_for_testing(*driver, true);
         driver->find_home();
         bool disconnected = false;
-        cel::set_failure_stop_hook_for_testing(
-            *driver,
-            [&] {
-                driver->set_connected(false);
-                disconnected = true;
-            },
-            cel::FailureStopStep::BeforePublish);
+        cel::nexstar_seams_for_testing(*driver).failure_stop.set([&](cel::FailureStopStep step) {
+            if (step != cel::FailureStopStep::BeforePublish) return;
+            driver->set_connected(false);
+            disconnected = true;
+        });
         clock.advance(300s);
         (void)cel::poll_status_now_for_testing(*driver);
-        cel::set_failure_stop_hook_for_testing(*driver, nullptr, cel::FailureStopStep::BeforePublish);
+        cel::nexstar_seams_for_testing(*driver).failure_stop.set(nullptr);
         CHECK(disconnected);
         CHECK_FALSE(driver->get_connected());
         CHECK(st->cancel_goto_count.load() >= 1);
@@ -246,8 +244,8 @@ TEST_CASE("Celestron FindHome - a home still running at the 300 s home-search bo
     }
     const bool verifier_refused = after_stop == AfterStop::RefuseVerifier;
     if (verifier_refused) {
-        alpacacore::vendor::celestron::set_stop_verify_spawn_for_testing(
-            *driver, [](std::function<void()>) -> std::thread {
+        alpacacore::vendor::celestron::nexstar_seams_for_testing(*driver).stop_verify_spawn.set(
+            [](std::function<void()>) -> std::thread {
                 throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
             });
     }
@@ -733,7 +731,7 @@ struct SupersedeRig {
     // returns is counted in bodies_done.
     void keep_first_body_thread_alive(int tail_ms) {
         auto spawns = std::make_shared<std::atomic<int>>(0);
-        cel::set_slew_spawn_for_testing(*driver, [this, spawns, tail_ms](std::function<void()> body) {
+        cel::nexstar_seams_for_testing(*driver).slew_spawn.set([this, spawns, tail_ms](std::function<void()> body) {
             const bool first = spawns->fetch_add(1) == 0;
             return std::thread([this, body = std::move(body), first, tail_ms, gate = tail] {
                 body();
@@ -875,15 +873,15 @@ TEST_CASE("Celestron GOTO - a new target during landing, tracking restore or the
     rig.keep_first_body_thread_alive(0);
     std::atomic<bool> took_over{false};
     std::atomic<int> reads_after_takeover{-1};
-    cel::set_slew_body_hook_for_testing(
-        *rig.driver,
-        [&](const auto&) {
-            if (took_over.exchange(true)) return;
-            rig.st->goto_never_ends = true;
-            rig.driver->slew_to_coordinates_async(6.5, 25.0);
-            reads_after_takeover = rig.st->position_reads.load();
-        },
-        phase);
+    const cel::SlewBodyHook take_over = [&](const auto&) {
+        if (took_over.exchange(true)) return;
+        rig.st->goto_never_ends = true;
+        rig.driver->slew_to_coordinates_async(6.5, 25.0);
+        reads_after_takeover = rig.st->position_reads.load();
+    };
+    cel::nexstar_seams_for_testing(*rig.driver).slew_body.set([take_over, phase](cel::SlewBodyStep step) {
+        return step == phase ? take_over : cel::SlewBodyHook{};
+    });
     rig.driver->slew_to_coordinates_async(5.5, 20.0);
     REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
     REQUIRE(advance_until(rig.clock, [&] { return took_over.load() && rig.bodies_done.load() == 1; }));
@@ -977,13 +975,16 @@ struct ReleaseOnExit {
 // once, so it cannot overwrite the result.
 void hold_slew_body(SupersedeRig& rig, const std::shared_ptr<HeldBody>& held) {
     auto entries = std::make_shared<std::atomic<int>>(0);
-    cel::set_slew_body_hook_for_testing(*rig.driver, [held, entries](const cel::SlewBodyStopReason& stop_reason) {
+    const cel::SlewBodyHook hold = [held, entries](const cel::SlewBodyStopReason& stop_reason) {
         if (entries->fetch_add(1) != 0) return;
         std::unique_lock<std::mutex> lock(held->m);
         held->entered = true;
         held->cv.notify_all();
         held->cv.wait(lock, [&] { return held->released; });
         held->reason.store(static_cast<int>(stop_reason()));
+    };
+    cel::nexstar_seams_for_testing(*rig.driver).slew_body.set([hold](cel::SlewBodyStep step) {
+        return step == cel::SlewBodyStep::Dispatched ? hold : cel::SlewBodyHook{};
     });
 }
 
@@ -1098,12 +1099,13 @@ void park_dispatch_held_then(const std::function<void(alpacacore::TelescopeDrive
     rig.keep_first_body_thread_alive(0);
     auto held = std::make_shared<HeldBody>();
     ReleaseOnExit release_on_exit{held};
-    cel::set_slew_dispatch_hook_for_testing(*rig.driver, [held] {
+    const std::function<void()> hold = [held] {
         std::unique_lock<std::mutex> lock(held->m);
         held->entered = true;
         held->cv.notify_all();
         held->cv.wait(lock, [&] { return held->released; });
-    });
+    };
+    cel::nexstar_seams_for_testing(*rig.driver).slew_dispatch.set([hold] { return hold; });
     rig.driver->park();
     REQUIRE(held->wait_entered(5000));
     std::atomic<bool> returned{false};
@@ -1292,7 +1294,7 @@ TEST_CASE("Celestron initiator supersede - AbortSlew over a Park body in its pie
         const int destination =
             rig.driver->get_destination_side_of_pier(rig.driver->get_right_ascension(), rig.driver->get_declination());
         rig.st->pier_side.store(destination == 0 ? 'W' : 'E');
-        cel::set_slew_spawn_for_testing(*rig.driver, [&](std::function<void()> body) {
+        cel::nexstar_seams_for_testing(*rig.driver).slew_spawn.set([&](std::function<void()> body) {
             rig.st->pier_side.store(side);
             rig.st->pier_hold_ms.store(kHoldMs);
             return std::thread([&rig, body = std::move(body)] {
@@ -1375,7 +1377,7 @@ TEST_CASE("Celestron initiator supersede - a refused start after a claim stops t
           "[celestron][telescope][initiator-supersede]") {
     SupersedeRig rig;
     auto spawns = std::make_shared<std::atomic<int>>(0);
-    cel::set_slew_spawn_for_testing(*rig.driver, [spawns](std::function<void()> body) -> std::thread {
+    cel::nexstar_seams_for_testing(*rig.driver).slew_spawn.set([spawns](std::function<void()> body) -> std::thread {
         if (spawns->fetch_add(1) == 0) return std::thread(std::move(body));
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
@@ -1517,13 +1519,14 @@ namespace {
 // The first pulse body started keeps its thread alive tail_ms after the body returned.
 void keep_first_pulse_thread_alive(SupersedeRig& rig, int tail_ms) {
     auto spawns = std::make_shared<std::atomic<int>>(0);
-    cel::set_pulse_spawn_for_testing(*rig.driver, [spawns, tail_ms, gate = rig.tail](std::function<void()> body) {
-        const bool first = spawns->fetch_add(1) == 0;
-        return std::thread([body = std::move(body), first, tail_ms, gate] {
-            body();
-            if (first) gate->wait(tail_ms);
+    cel::nexstar_seams_for_testing(*rig.driver)
+        .pulse_spawn.set([spawns, tail_ms, gate = rig.tail](std::function<void()> body) {
+            const bool first = spawns->fetch_add(1) == 0;
+            return std::thread([body = std::move(body), first, tail_ms, gate] {
+                body();
+                if (first) gate->wait(tail_ms);
+            });
         });
-    });
 }
 
 // Steps the clock `span` in 250 ms steps, each settled.
@@ -1676,7 +1679,7 @@ TEST_CASE("Celestron motion owner - PulseGuide is accepted again once the slew, 
         REQUIRE(cel::poll_status_now_for_testing(*rig.driver));  // MC_LEVEL_DONE answers done
         REQUIRE(rig.driver->get_at_home());
     } else if (leg == 3) {
-        cel::set_slew_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
+        cel::nexstar_seams_for_testing(*rig.driver).slew_spawn.set([](std::function<void()>) -> std::thread {
             throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
         });
         require_alpaca_error([&] { rig.driver->slew_to_coordinates_async(5.5, 20.0); },

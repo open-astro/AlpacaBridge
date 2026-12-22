@@ -842,7 +842,7 @@ TEST_CASE("Celestron CGX - while Unpark is pending, AtPark reads the park state 
     rig.driver->unpark();
     REQUIRE(wait_until([&] { return rig.slewing_raises(); }));
     rig.mount.set_stop_completion_reads(0);
-    cel::set_cgx_stop_spawn_for_testing(*rig.driver, alpacacore::test::spawn_held_by(latch));
+    cel::cgx_seams_for_testing(*rig.driver).stop_spawn.set(alpacacore::test::spawn_held_by(latch));
     rig.driver->unpark();
     CHECK(rig.driver->get_at_park());
     CHECK_NOTHROW(rig.driver->park());
@@ -890,8 +890,9 @@ TEST_CASE("Celestron CGX - a stop body the destructor cancels before it runs sen
           "[celestron][cgx][telescope][mutation]") {
     CbRig rig;
     rig.connect();
-    cel::set_stop_start_hook_for_testing(
-        *rig.driver, [](alpacacore::util::OperationContext& context) { CHECK_FALSE(context.wait_for(1h)); });
+    cel::cgx_seams_for_testing(*rig.driver).stop_start.set([](alpacacore::util::OperationContext& context) {
+        CHECK_FALSE(context.wait_for(1h));
+    });
     const int ra_stops = rig.mount.count_command(kRa, 0x24);
     const int dec_stops = rig.mount.count_command(kDec, 0x24);
     rig.driver->abort_slew();
@@ -909,14 +910,14 @@ TEST_CASE("Celestron CGX - site writes are refused until the stop worker returns
     alpacacore::test::ReleaseLatchOnExit release{latch};
     rig.connect();
     rig.home();
-    cel::set_stop_completion_hook_for_testing(*rig.driver, [&] { latch.block(); });
+    cel::cgx_seams_for_testing(*rig.driver).stop_completion.set([&] { latch.block(); });
     rig.driver->abort_slew();
     REQUIRE(latch.wait_entered());
     require_alpaca_error([&] { rig.driver->set_site_latitude(46.0); }, AlpacaError::InvalidOperation);
     CHECK(rig.driver->get_slewing());  // the stop is verified, its worker has not returned
     latch.release();
     REQUIRE(wait_until([&] { return rig.idle(); }));
-    cel::set_stop_completion_hook_for_testing(*rig.driver, nullptr);
+    cel::cgx_seams_for_testing(*rig.driver).stop_completion.set(nullptr);
     CHECK_NOTHROW(rig.driver->set_site_latitude(46.0));
 }
 
@@ -961,7 +962,7 @@ TEST_CASE("Celestron CGX - a stop verification keeps the first read failure, not
     rig.connect();
     rig.home();
     alpacacore::test::MotionWorker stop;
-    cel::set_cgx_stop_spawn_for_testing(*rig.driver, stop.spawn());
+    cel::cgx_seams_for_testing(*rig.driver).stop_spawn.set(stop.spawn());
     rig.mount.drop_next_reply(kRa, 0x13, true);
     rig.driver->abort_slew();
     REQUIRE(wait_until([&] { return stop.state->exited.load(); }, 5s));
@@ -1030,13 +1031,13 @@ TEST_CASE("Celestron CGX - a PulseGuide during a Tracking write's guide handoff 
     int code = -1;
     std::string message;
     bool ran = false;
-    cel::set_drain_hook_for_testing(*rig.driver, [&] {
+    cel::cgx_seams_for_testing(*rig.driver).drain.set([&] {
         if (ran) return;
         ran = true;
         code = error_code_of([&] { rig.driver->pulse_guide(0, 100); }, &message);
     });
     rig.driver->set_tracking(true);
-    cel::set_drain_hook_for_testing(*rig.driver, nullptr);
+    cel::cgx_seams_for_testing(*rig.driver).drain.set(nullptr);
     CHECK(code == AlpacaError::InvalidOperation);
     CHECK(contains(message, "changing motion ownership"));
 }
@@ -1046,13 +1047,13 @@ TEST_CASE("Celestron CGX - a guide handoff that throws leaves later commands acc
     CbRig rig;
     rig.connect_home_track();
     bool thrown = false;
-    cel::set_drain_hook_for_testing(*rig.driver, [&] {
+    cel::cgx_seams_for_testing(*rig.driver).drain.set([&] {
         if (thrown) return;
         thrown = true;
         throw std::runtime_error("handoff failed");
     });
     CHECK_THROWS(rig.driver->set_tracking(false));
-    cel::set_drain_hook_for_testing(*rig.driver, nullptr);
+    cel::cgx_seams_for_testing(*rig.driver).drain.set(nullptr);
     CHECK_NOTHROW(rig.driver->set_tracking(false));
 }
 
@@ -1062,16 +1063,16 @@ TEST_CASE("Celestron CGX - a guide handoff that throws after an AbortSlew keeps 
     CbRig rig;
     alpacacore::test::ReleaseLatchOnExit release{latch};
     rig.connect_home_track();
-    cel::set_cgx_stop_spawn_for_testing(*rig.driver, alpacacore::test::spawn_held_by(latch));
+    cel::cgx_seams_for_testing(*rig.driver).stop_spawn.set(alpacacore::test::spawn_held_by(latch));
     bool thrown = false;
-    cel::set_drain_hook_for_testing(*rig.driver, [&] {
+    cel::cgx_seams_for_testing(*rig.driver).drain.set([&] {
         if (thrown) return;
         thrown = true;
         rig.driver->abort_slew();
         throw std::runtime_error("handoff failed");
     });
     CHECK_THROWS(rig.driver->set_tracking(true));
-    cel::set_drain_hook_for_testing(*rig.driver, nullptr);
+    cel::cgx_seams_for_testing(*rig.driver).drain.set(nullptr);
     std::string message;
     CHECK(error_code_of([&] { rig.driver->pulse_guide(0, 100); }, &message) == AlpacaError::InvalidOperation);
     CHECK(contains(message, "changing motion ownership"));
@@ -1421,7 +1422,7 @@ TEST_CASE("Celestron CGX - a second AbortSlew while the first is pending starts 
     alpacacore::test::ReleaseLatchOnExit release{latch};
     rig.connect();
     rig.home();
-    cel::set_cgx_stop_spawn_for_testing(*rig.driver, [&](std::function<void()> body) {
+    cel::cgx_seams_for_testing(*rig.driver).stop_spawn.set([&](std::function<void()> body) {
         ++spawns;
         return alpacacore::test::spawn_held_by(latch)(std::move(body));
     });
@@ -1443,12 +1444,12 @@ TEST_CASE("Celestron CGX - AbortSlew during a Disconnect's join is refused as di
     rig.connect_home_track();
     rig.mount.set_auto_complete_motions(false);
     rig.mount.set_hold_guide_until_completed(true);
-    cel::set_pulse_poll_hook_for_testing(*rig.driver, [&] {
+    cel::cgx_seams_for_testing(*rig.driver).pulse_poll.set([&] {
         if (armed.exchange(false)) latch.block();
     });
     // An AbortSlew accepted before the Disconnect takes the axes must not run its worker first: that worker would take
     // the transition lock and wait for the held pulse, and the Disconnect would never start.
-    cel::set_cgx_stop_spawn_for_testing(*rig.driver, alpacacore::test::spawn_held_by(stop_latch));
+    cel::cgx_seams_for_testing(*rig.driver).stop_spawn.set(alpacacore::test::spawn_held_by(stop_latch));
     rig.driver->pulse_guide(0, 100);
     REQUIRE(latch.wait_entered());
     auto disconnect = std::async(std::launch::async, [&] { rig.driver->set_connected(false); });
@@ -1465,7 +1466,7 @@ TEST_CASE("Celestron CGX - AbortSlew during a Disconnect's join is refused as di
     latch.release();
     alpacacore::test::drain_cgx_clock_task(disconnect, rig.clock);
     disconnect.get();
-    cel::set_pulse_poll_hook_for_testing(*rig.driver, nullptr);
+    cel::cgx_seams_for_testing(*rig.driver).pulse_poll.set(nullptr);
 }
 
 TEST_CASE("Celestron CGX - a Connect over a link lost to silence ends the slew that was running",
@@ -1489,7 +1490,7 @@ TEST_CASE("Celestron CGX - a fifth RA pulse over four still running is refused b
     rig.connect_home_track();
     rig.mount.set_auto_complete_motions(false);
     rig.mount.set_hold_guide_until_completed(true);
-    cel::set_pulse_poll_hook_for_testing(*rig.driver, [&] { latch.block(); });
+    cel::cgx_seams_for_testing(*rig.driver).pulse_poll.set([&] { latch.block(); });
     for (int pulse = 0; pulse < 4; ++pulse) rig.driver->pulse_guide(2, 100);
     std::string message;
     auto fifth = std::async(std::launch::async, [&] {
@@ -1503,7 +1504,7 @@ TEST_CASE("Celestron CGX - a fifth RA pulse over four still running is refused b
     alpacacore::test::drain_cgx_clock_task(fifth, rig.clock);
     CHECK(fifth.get() == AlpacaError::InvalidOperation);
     CHECK(contains(message, "Celestron CGX pulse guide (RA)"));
-    cel::set_pulse_poll_hook_for_testing(*rig.driver, nullptr);
+    cel::cgx_seams_for_testing(*rig.driver).pulse_poll.set(nullptr);
     rig.mount.set_hold_guide_until_completed(false);
     rig.mount.complete_axis_guide(kRa);
     latch.release();
@@ -1589,7 +1590,7 @@ TEST_CASE("Celestron CGX - a cancelled pulse waits out a later chunk's whole pac
     }));
     // Tracking off cancels the pulse; its second packet still runs, and the body waits for it.
     REQUIRE(rig.clock.wait_for_waiters(1, 2s));
-    cel::set_drain_hook_for_testing(*rig.driver, [&] { cancelled.store(true); });
+    cel::cgx_seams_for_testing(*rig.driver).drain.set([&] { cancelled.store(true); });
     auto write = std::async(std::launch::async,
                             [&] { return alpacacore::test::worker_code_of([&] { rig.driver->set_tracking(false); }); });
     CHECK(wait_until([&] { return cancelled.load(); }));

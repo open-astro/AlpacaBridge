@@ -412,10 +412,10 @@ TEST_CASE("Celestron CGX TCP driver - a motor fault report costs the reference",
         const double dec = rig.driver->get_declination();
         const int ra_labels = rig.adapter.count(kRa, 0x04);
         const int dec_labels = rig.adapter.count(kDec, 0x04);
-        cgx::set_coordinate_read_hook_for_testing(*rig.driver, report_motor_fault);
+        cgx::cgx_seams_for_testing(*rig.driver).coordinate_read.set(report_motor_fault);
         auto sync = std::async(std::launch::async, [&] { rig.driver->sync_to_coordinates(ra, dec); });
         alpacacore::test::drain_cgx_clock_task(sync, rig.clock);
-        cgx::set_coordinate_read_hook_for_testing(*rig.driver, nullptr);
+        cgx::cgx_seams_for_testing(*rig.driver).coordinate_read.set(nullptr);
         try {
             sync.get();
             FAIL("Sync used coordinates from the old session");
