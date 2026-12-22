@@ -183,6 +183,7 @@ TEST_CASE("driver_rig - parse_timestamp reads the DeviceState TimeStamp format",
     CHECK(parse_timestamp("2026-11-10T21:46:30.000Z") - base == std::chrono::hours(24 * 31));
 }
 
+// [!shouldfail]: a malformed stamp aborts the test case, so the case passes only while parse_timestamp() refuses it.
 // Falsified by: parse_timestamp() accepting text that is not the TimeStamp format.
 TEST_CASE("driver_rig - parse_timestamp rejects a malformed stamp", "[driver_rig][!shouldfail]") {
     (void)parse_timestamp("not a timestamp");
@@ -388,6 +389,7 @@ TEST_CASE("driver_rig - PolledRig expect_error accepts the expected code", "[dri
     rig.expect_error(AlpacaError::NotConnected, [] { throw AlpacaException("x", AlpacaError::NotConnected); });
 }
 
+// [!shouldfail]: a wrong code aborts the test case, so the case passes only while expect_error() compares it.
 // Falsified by: PolledRig::expect_error() not comparing the code.
 TEST_CASE("driver_rig - PolledRig expect_error fails on the wrong code", "[driver_rig][!shouldfail]") {
     StubRig rig(kRigTiming, [](StubFake&, FakeTaskClock& c) { return std::make_unique<PollingStub>(c, false); });
