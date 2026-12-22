@@ -1290,10 +1290,10 @@ TEST_CASE("PrimaLuceLab - a Halt cancels a waiting move while another exchange h
     const bool cancelled = halting.wait_entered(std::chrono::seconds(5));
     held->release();
     halting.release();
-    reader.get();
-    halt.get();
     REQUIRE(busy);
     CHECK(cancelled);
+    reader.get();
+    halt.get();
     CHECK(fake.count("\"MOT_STOP\"") == 1);
 }
 

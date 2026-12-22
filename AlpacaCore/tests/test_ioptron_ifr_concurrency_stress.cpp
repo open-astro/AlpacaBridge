@@ -65,8 +65,10 @@ TEST_CASE("iFR focuser - concurrent connect/disconnect/operate stress", "[ioptro
     REQUIRE(fake.handshakes() >= 1);
 
     // A refused :FM (the fake refuses a move to the current position only when it is the target, which the
-    // driver answers as success) is never an error here, so only a racing disconnect is expected.
-    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected};
+    // driver answers as success) is never an error here.
+    // A Halt of one thread cancels another thread's move that was not sent yet (InvalidOperation).
+    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected,
+                                            alpacacore::AlpacaError::InvalidOperation};
     alpacacore::test::run_lifecycle_stress(
         *driver, [&guard](AlpacaDriver& d) { focuser_operate(guard, static_cast<alpacacore::FocuserDriver&>(d)); });
     CHECK(alpacacore::test::settle_connected(*driver, false));
@@ -146,7 +148,9 @@ TEST_CASE("iFR - the focuser's lifecycle storm while the rotator uses the same s
 
     // The rotator never disconnects here: every rotator call must succeed while the focuser comes and goes on
     // the session it shares, so NotConnected from the rotator would be a dropped holder and is counted.
-    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected};
+    // A Halt of one thread cancels another thread's move that was not sent yet (InvalidOperation).
+    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected,
+                                            alpacacore::AlpacaError::InvalidOperation};
     alpacacore::test::StressCallGuard rotator_guard{std::initializer_list<int>{}};
     alpacacore::test::run_lifecycle_stress(*focuser, [&](AlpacaDriver& d) {
         focuser_operate(guard, static_cast<alpacacore::FocuserDriver&>(d));
