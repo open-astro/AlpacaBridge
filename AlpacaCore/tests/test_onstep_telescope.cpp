@@ -3885,16 +3885,16 @@ TEST_CASE("OnStep Telescope Driver - a coordinate slew restores tracking only if
 
 namespace {
 
-// The scripted OnStepX, at home, counting the two connect reads the firmware version decides (#1216, #2232). Each case
-// sets the version it is about. A firmware without :GVC# writes nothing back (OnStepX sets CE_CMD_UNKNOWN for an
-// unknown :GV command), so that is what it gets unless the case scripts a description.
+// The scripted OnStepX, at home, counting the two connect reads the firmware version decides (#1216, #2232). A firmware
+// without :GVC# writes nothing back (OnStepX sets CE_CMD_UNKNOWN for an unknown :GV command), so that is what it gets
+// unless the case scripts a description.
 struct VersionedOnStep : ScriptedOnStep {
     std::atomic<int> gvc_queries{0};
     std::atomic<int> gxee_queries{0};
 
-    VersionedOnStep()
+    explicit VersionedOnStep(const std::string& firmware)
         : ScriptedOnStep({.product = "On-Step",
-                          .version = "10.23a",
+                          .version = firmware.c_str(),
                           .coordinate_mode = "1",
                           .status = "nNpEo180#",
                           .local_time = "10:20:30",
@@ -3973,36 +3973,30 @@ TEST_CASE("OnStep Telescope Driver - the firmware hook does not wait for the con
 // onstep_telescope_driver.cpp connect skipping the :GVC# read (every OnStepX is named "OnStep Telescope").
 TEST_CASE("OnStep Telescope Driver - the Name is OnStep and the OnStepX product description",
           "[onstep][telescope][unit]") {
-    auto fake = std::make_shared<VersionedOnStep>();
+    auto fake = std::make_shared<VersionedOnStep>("10.24a");
     fake->gxee = "1";
     std::string expected;
     SECTION("OnStepX with a product description") {
-        fake->version = "10.24a";
         fake->script(":GVC", "Example Mount 7#");
         expected = "OnStep Example Mount 7";
     }
     SECTION("a description that starts with the brand is not branded twice") {
-        fake->version = "10.24a";
         fake->script(":GVC", "OnStepX#");
         expected = "OnStepX";
     }
     SECTION("a description's qualifier and the text after a comma leave the name") {
-        fake->version = "10.24a";
         fake->script(":GVC", "EQ6 (belt mod), roof#");
         expected = "OnStep EQ6";
     }
     SECTION("a qualifier with no space before its bracket leaves the name") {
-        fake->version = "10.24a";
         fake->script(":GVC", "EQ6(belt)#");
         expected = "OnStep EQ6";
     }
     SECTION("an unclosed qualifier leaves the name with the rest of the description") {
-        fake->version = "10.24a";
         fake->script(":GVC", "EQ6 (belt mod#");
         expected = "OnStep EQ6";
     }
     SECTION("OnStepX that answers :GVC# with 0") {
-        fake->version = "10.24a";
         fake->script(":GVC", "0#");  // real firmware never sends it; the guard stays
         expected = "OnStep Telescope";
     }
@@ -4032,7 +4026,7 @@ TEST_CASE("OnStep Telescope Driver - the Name is OnStep and the OnStepX product 
 // returning true for 10.23a or 10.22 (the counts and the connect time fail), or false for 10.23b, 10.24a or 11.01.
 TEST_CASE("OnStep Telescope Driver - the connect asks :GVC# only where the firmware answers it",
           "[onstep][telescope][unit]") {
-    auto fake = std::make_shared<VersionedOnStep>();
+    auto fake = std::make_shared<VersionedOnStep>("10.24a");
     fake->gxee = "1";
     fake->script(":GVC", "Fake Mount#");  // answered only if asked; the default fake stays silent
     bool expect_asked = true;
@@ -4081,7 +4075,6 @@ TEST_CASE("OnStep Telescope Driver - the connect asks :GVC# only where the firmw
 }
 
 TEST_CASE("OnStep Telescope Driver - DoesRefraction follows the OnStepX coordinate mode", "[onstep][telescope][unit]") {
-    auto fake = std::make_shared<VersionedOnStep>();
     std::string version = "10.23a";
     std::string gxee = "1";
     bool expect_query = true;
@@ -4106,7 +4099,7 @@ TEST_CASE("OnStep Telescope Driver - DoesRefraction follows the OnStepX coordina
         from_firmware = false;
         expected = false;
     }
-    fake->version = version;
+    auto fake = std::make_shared<VersionedOnStep>(version);
     fake->gxee = gxee;
 
     alpacacore::test::FakeMountServer server(alpacacore::test::onstep_responder(fake));
@@ -5696,11 +5689,15 @@ TEST_CASE("OnStep Telescope Driver - a synchronous GOTO that ends far from its t
     BoundedOnStep rig;
     alpacacore::vendor::onstep::set_status_poll_paused_for_testing(*rig.driver, true);  // the wait reads :GU#
     // The wait sees the GOTO run for four reads, then end, still at 12h +45.
-    rig.mount->follow_goto = true;
-    rig.mount->first_goto_tracks = true;
     rig.mount->set_on_command([&](const std::string& command) {
-        if (command == ":MS#") goto_reads_left = 5;
-        if (command == ":GU#" && goto_reads_left.load() > 0 && --goto_reads_left == 0) rig.mount->end_goto();
+        if (command == ":MS#") {
+            goto_reads_left = 5;
+            rig.mount->set_status("pEW180#");  // a GOTO keeps the tracking flag
+        }
+        if (command == ":GU#" && goto_reads_left.load() > 0) {
+            --goto_reads_left;
+            if (goto_reads_left.load() == 0) rig.mount->end_goto();
+        }
     });
     bool failed = false;
     try {

@@ -72,10 +72,10 @@ struct PowerUpClockMount : alpacacore::test::ScriptedOnStep {
                           .local_time = "12:00:42",
                           .local_date = "01/01/17",
                           .utc_offset = "+00:00"}) {
-        follow_goto = true;
-        first_goto_tracks = true;  // a tracking mount keeps its tracking flag through a GOTO
         set_on_command([this](const std::string& command) {
-            if (command == ":MS#") goto_running = true;
+            if (command != ":MS#") return;
+            goto_running = true;
+            set_status("pEW180#");  // a GOTO keeps the tracking flag
         });
     }
 };

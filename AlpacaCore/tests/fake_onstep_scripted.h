@@ -24,8 +24,12 @@
 //     answers 25 after an accepted :hP#, where this fake answers 00 (#3884).
 //   - An accepted :hP#, :hC#, :hR# or MoveAxis (:Mn#...) changes nothing in :GU#, and neither does a tracking write or
 //     an accepted :MS# without `follow_goto`. The case sets the status the mount would show.
-//   - `follow_goto` shows tracking off for a GOTO unless `first_goto_tracks` is set, also on a mount that was tracking:
-//     the firmware keeps the tracking flag through a GOTO. A rig that tracks sets both.
+//   - `follow_goto` shows tracking off for a GOTO, also on a mount that was tracking, where the firmware keeps the
+//     tracking flag; `first_goto_tracks` holds for one :MS# only. A rig that tracks sets the status from its
+//     on_command hook instead.
+//   - The site, clock and target writes (:St#, :Sg#, :SL#, :SC#, :SG#, :Sr#, :Sd#) are accepted and change nothing the
+//     matching reads answer; a target counts only at the next :CM#.
+//   - :GA#/:GZ# do not follow the position: they answer fixed values, or what set_alt_az() or a :CM# sync pair says.
 //   - :GVC# answers the unknown-command "0#": a firmware without the command sends no reply at all.
 //   - The OnStepX-only reads (:GXEE#, :GX94#, :GXE9#...) are answered whatever `version` says; OnStep 4.x answers "0".
 //   - A refused :MS#, :CM# or setter leaves no code for :GE#.
@@ -122,12 +126,18 @@ static_assert(!std::is_default_constructible_v<OnStepScenario>);
 // An OnStepX that answers what the driver asks, in the state its scenario names, and counts every exchange.
 struct ScriptedOnStep {
     explicit ScriptedOnStep(OnStepScenario stated)
-        : scenario(std::move(stated)),
-          version(scenario.version.text),
-          gxee(scenario.coordinate_mode.text),
-          status(scenario.status.text) {}
+        : product(std::move(stated.product.text)),
+          local_time(std::move(stated.local_time.text)),
+          local_date(std::move(stated.local_date.text)),
+          utc_offset(std::move(stated.utc_offset.text)),
+          version(std::move(stated.version.text)),
+          gxee(std::move(stated.coordinate_mode.text)),
+          status(std::move(stated.status.text)) {}
 
-    const OnStepScenario scenario;  // as the rig stated it; a case changes `version`, `gxee` and `status` below
+    const std::string product;     // :GVP#
+    const std::string local_time;  // :GL#
+    const std::string local_date;  // :GC#
+    const std::string utc_offset;  // :GG#
     std::atomic<int> exchanges{0};
     std::atomic<int> latency_ms{0};
     std::atomic<bool> mute{false};
@@ -257,7 +267,9 @@ struct ScriptedOnStep {
         std::lock_guard<std::mutex> lock(mutex);
         on_command = std::move(hook);
     }
-    // Every command that starts with `prefix` gets `reply` (empty: none) until unscript(prefix).
+    // Every command that starts with `prefix` gets `reply` (empty: none) until unscript(prefix). The longest matching
+    // prefix wins. A scripted reply skips the table: its side effects (a :CM# sync, a followed GOTO) and its knobs.
+    // `mute`, `hash_acks` and `latency_ms` still apply.
     void script(const std::string& prefix, const std::string& reply) {
         std::lock_guard<std::mutex> lock(mutex);
         scripted[prefix] = reply;
@@ -266,7 +278,7 @@ struct ScriptedOnStep {
         std::lock_guard<std::mutex> lock(mutex);
         scripted.erase(prefix);
     }
-    // The mount answers the command '0', with `code` as the :GE# reason ("22#").
+    // The mount answers the command '0', with `code` as the :GE# reason ("22#"). unscript() does not undo the code.
     void refuse(const std::string& prefix, const std::string& code) {
         std::lock_guard<std::mutex> lock(mutex);
         scripted[prefix] = "0";
@@ -328,11 +340,12 @@ struct ScriptedOnStep {
     std::string answer(const std::string& chunk) {
         {
             std::lock_guard<std::mutex> lock(mutex);
-            for (const auto& [prefix, reply] : scripted) {
-                if (chunk.rfind(prefix, 0) == 0) return reply;
+            // Of two prefixes of one command the longer sorts last, so the longest match comes first in reverse.
+            for (auto it = scripted.rbegin(); it != scripted.rend(); ++it) {
+                if (chunk.rfind(it->first, 0) == 0) return it->second;
             }
         }
-        if (chunk.rfind(":GVP", 0) == 0) return scenario.product.text + "#";
+        if (chunk.rfind(":GVP", 0) == 0) return product + "#";
         if (chunk.rfind(":GVN", 0) == 0) {
             std::lock_guard<std::mutex> lock(mutex);
             return version + "#";
@@ -401,9 +414,9 @@ struct ScriptedOnStep {
             std::lock_guard<std::mutex> lock(mutex);
             return az_text.empty() ? "180*00:00#" : az_text;
         }
-        if (chunk.rfind(":GL", 0) == 0) return scenario.local_time.text + "#";
-        if (chunk.rfind(":GC", 0) == 0) return scenario.local_date.text + "#";
-        if (chunk.rfind(":GG", 0) == 0) return scenario.utc_offset.text + "#";
+        if (chunk.rfind(":GL", 0) == 0) return local_time + "#";
+        if (chunk.rfind(":GC", 0) == 0) return local_date + "#";
+        if (chunk.rfind(":GG", 0) == 0) return utc_offset + "#";
         if (chunk.rfind(":Gt", 0) == 0) return garble_site.load() ? "?#" : "+40*30#";
         if (chunk.rfind(":Gg", 0) == 0) return garble_site.load() ? "?#" : "+074*00#";
         if (chunk.rfind(":Gh", 0) == 0) return "-10*#";

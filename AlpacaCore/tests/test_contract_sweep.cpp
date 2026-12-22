@@ -5621,10 +5621,10 @@ Tier3Recipe tier3_recipe_bisque_telescope() {
 Tier3Recipe tier3_recipe_onstep_telescope() {
     auto started = std::make_shared<std::atomic<bool>>(false);
     auto mount = sweep_onstepx("NpEW180#");
-    mount->follow_goto = true;
-    mount->first_goto_tracks = true;  // a tracking mount keeps its tracking flag through a GOTO
-    mount->set_on_command([started](const std::string& command) {
-        if (command == ":MS#") started->store(true);
+    mount->set_on_command([started, m = mount.get()](const std::string& command) {
+        if (command != ":MS#") return;
+        started->store(true);
+        m->set_status("pEW180#");  // a GOTO keeps the tracking flag
     });
     return t3_on_clock_windows(tier3_mount_server_recipe(
         "onstep_telescope", "onstep", started, alpacacore::test::onstep_responder(mount), onstep_telescope_over));
