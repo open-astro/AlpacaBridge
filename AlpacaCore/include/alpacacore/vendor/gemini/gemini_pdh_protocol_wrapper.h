@@ -86,12 +86,14 @@ struct PdhDewChannel {
 /**
  * @brief Latest known hub state, parsed from a >G# status frame.
  *
- * Absent-sensor convention: when the AHT20 or DS18B20 flag is 0 the matching
- * temperature fields are -127 degC and humidity is 0 (same convention as the
- * WandererBox driver) so no NaN can reach the Alpaca JSON layer.
+ * A reading is empty when the frame has none: the AHT20 or DS18B20 flag is 0,
+ * or the field is not a finite number (so no NaN can reach the Alpaca JSON
+ * layer).
  */
 struct PdhState {
-    bool valid = false;  // true once a full frame has been parsed
+    bool valid = false;              // true once a full frame has been parsed
+    std::uint64_t frame_number = 0;  // frames landed in this session, this one included (util::CommandedValue)
+    std::uint64_t frames_due = 0;    // frames asked for with >G# and not landed yet
 
     std::array<bool, 6> usb{};  // USB A..F power
     std::array<bool, 4> dc{};   // DC2..DC5 (DC1 is always on and not in the frame)
@@ -102,14 +104,14 @@ struct PdhState {
     PdhDewChannel dew6;
     PdhDewChannel dew7;
 
-    double lens_temp = -127.0;     // DS18B20, degC
-    double ambient_temp = -127.0;  // AHT20, degC
-    double humidity = 0.0;         // AHT20, % RH
-    double dew_point = -127.0;     // firmware-computed, degC
+    std::optional<double> lens_temp;     // DS18B20, degC
+    std::optional<double> ambient_temp;  // AHT20, degC
+    std::optional<double> humidity;      // AHT20, % RH
+    std::optional<double> dew_point;     // firmware-computed, degC
 
-    double input_voltage = 0.0;   // V
-    double output_current = 0.0;  // A (DC12V output)
-    double output_power = 0.0;    // W (DC12V output)
+    std::optional<double> input_voltage;   // V
+    std::optional<double> output_current;  // A (DC12V output)
+    std::optional<double> output_power;    // W (DC12V output)
 };
 
 /**
@@ -200,8 +202,8 @@ bool is_pdh_handshake_reply(const std::string& reply);
  *   [16] DC12V output power, W
  *
  * Returns std::nullopt when the frame is not a "*G" frame or the two fixed
- * digit blocks are malformed. Numeric fields that fail to parse fall back to
- * 0 (the vendor driver uses TryParse for the same fields). Exposed for unit
+ * digit blocks are malformed. A sensor or power field that fails to parse is
+ * empty; a mode, enable or PWM field falls back to its default. Exposed for unit
  * tests; the wrapper's reader thread uses it for every frame it receives.
  */
 std::optional<PdhState> parse_pdh_status_frame(const std::string& frame);

@@ -1193,7 +1193,10 @@ The SynLink (RK3566, AraOS image `araos-skywatcher-synlink-rk3566`) is a Switch 
   and gives the `gpio` group the attributes; it checks the device-tree model for `SynLink` first.
 - **Sensors** (1 s `util::PolledState` poll): SARADC `fe720000.saradc` (`iio:device0`) channel 1 is the 12 V input
   (`raw x scale / 1000 x 16.0376`), channel 2 the NTC jack (port 13: 10 k, beta 3950, `R = 10000 x adc / (1024 - adc)`,
-  as the stock unigo agent). No probe reads ~895 and answers DriverException (above 880; below 30 is a short).
+  as the stock unigo agent). No probe reads ~895. A count of 880 or more answers
+  DriverException, and so does a probe colder than about -10.7 degC, which reads the same; 30 or less is a short. The
+  published range, -11 to 131 degC, is what the counts between them convert to (issue #3915); the probe's own limits
+  are not known.
   `thermal_zone0` (`cpu-thermal`) is the SoC; zone 1 is the GPU, unused.
 - The four DC outputs have no GPIO or regulator in the device tree: always on, not Switch channels.
 

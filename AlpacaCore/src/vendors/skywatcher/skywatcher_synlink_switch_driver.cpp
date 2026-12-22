@@ -53,6 +53,10 @@ constexpr double kAdcMax = 1024.0;
 // NTC jack: no probe reads a steady 895, a probe at room temperature ~550; a short reads near 0.
 constexpr int kNoProbeRaw = 880;
 constexpr int kShortedRaw = 30;
+// What the counts between those two convert to (-10.7 to 130.7 degC), to the next whole degree. The probe's own
+// limits are not known.
+constexpr double kProbeMinC = -11.0;
+constexpr double kProbeMaxC = 131.0;
 
 constexpr std::size_t kHeaterCount = 2;
 constexpr std::size_t kInputVoltage = static_cast<std::size_t>(SynlinkPort::InputVoltage);
@@ -316,8 +320,10 @@ private:
         frame.input_volts = synlink_input_volts(static_cast<int>(*input_raw), *scale);
         frame.ambient_c = synlink_ntc_celsius(static_cast<int>(*ntc_raw));
         if (!frame.ambient_c) {
-            frame.ambient_fault = *ntc_raw >= kNoProbeRaw ? "No temperature probe in the SynLink sensor port"
-                                                          : "The SynLink sensor port reads shorted";
+            frame.ambient_fault = *ntc_raw >= kNoProbeRaw
+                                      ? "The SynLink sensor port has no temperature probe, or one colder "
+                                        "than about -10 degC"
+                                      : "The SynLink sensor port reads shorted";
         }
         frame.soc_c = static_cast<double>(*soc) / 1000.0;
         return frame;
@@ -370,7 +376,7 @@ util::PowerPortProfile synlink_profile(const SynlinkSwitchConfig& config, util::
     };
     sensor("Input Voltage", "12 V input voltage (V, read-only)", {0.0, 30.0, 0.01});
     sensor("Ambient Temperature", "Temperature probe on the sensor port, 10k NTC (degC, read-only)",
-           {-40.0, 125.0, 0.01});
+           {kProbeMinC, kProbeMaxC, 0.01});
     sensor("SoC Temperature", "RK3566 SoC temperature (degC, read-only)", {-40.0, 125.0, 0.01});
     return profile;
 }
