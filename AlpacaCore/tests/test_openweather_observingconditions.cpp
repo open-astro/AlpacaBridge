@@ -143,8 +143,8 @@ TEST_CASE("OpenWeather current parsing", "[openweather]") {
 }
 
 // OpenWeather leaves out a block it has no data for: no wind, no clouds and no rain block (a dry hour) leave wind and
-// clouds unset and the rain rate 0; a rain block with only a 3 h total leaves it unset; an unreadable value is unset.
-// Falsified by: parse_openweather_current() leaving rain_rate_mmh NaN when the reply has no rain block (RainRate never
+// clouds unset and the rain rate 0; an unreadable value is unset.
+// Falsified by: precipitation_rate() answering NaN when the reply has no such block (RainRate never
 // becomes supported on a dry night).
 TEST_CASE("OpenWeather current parsing - blocks the reply leaves out", "[openweather]") {
     const auto dry = ow::parse_openweather_current(reply(""));
@@ -154,10 +154,6 @@ TEST_CASE("OpenWeather current parsing - blocks the reply leaves out", "[openwea
     CHECK(std::isnan(dry->wind_gust_ms));
     CHECK(std::isnan(dry->cloud_cover_pct));
     CHECK(dry->rain_rate_mmh == 0.0);
-
-    const auto three_hour = ow::parse_openweather_current(reply(R"("rain":{"3h":2.0},)"));
-    REQUIRE(three_hour.has_value());
-    CHECK(std::isnan(three_hour->rain_rate_mmh));
 
     const auto calm = ow::parse_openweather_current(reply(R"("wind":{"speed":0.4,"deg":null},)"));
     REQUIRE(calm.has_value());
@@ -172,6 +168,41 @@ TEST_CASE("OpenWeather current parsing - blocks the reply leaves out", "[openwea
     CHECK(std::isnan(no_dt->pressure_hpa));
     CHECK(std::isnan(no_dt->dewpoint_c));
     CHECK(std::isnan(no_dt->observed_epoch_s));
+}
+
+// #3916: RainRate is all precipitation in mm/h. Snow alone counts, sleet is rain plus snow, a 1 h figure is the rate
+// and a 3 h total is divided by 3. A block with no number leaves the rate unset, unless the other block has some
+// falling. Falsified by: parse_openweather_current() not adding the snow block (a snow-only reply reads 0).
+TEST_CASE("OpenWeather current parsing - RainRate is rain plus snow", "[openweather]") {
+    const auto rate = [](const std::string& blocks) {
+        const auto values = ow::parse_openweather_current(reply(blocks));
+        REQUIRE(values.has_value());
+        return values->rain_rate_mmh;
+    };
+    CHECK(near(rate(R"("snow":{"1h":0.6},)"), 0.6));
+    CHECK(near(rate(R"("rain":{"1h":0.8},"snow":{"1h":0.6},)"), 1.4));
+    CHECK(near(rate(R"("snow":{"3h":1.5},)"), 0.5));
+    CHECK(near(rate(R"("rain":{"3h":1.5},)"), 0.5));
+    CHECK(near(rate(R"("rain":{"1h":0.8,"3h":9.0},)"), 0.8));
+    CHECK(rate(R"("snow":{"1h":0},)") == 0.0);
+    CHECK(std::isnan(rate(R"("snow":{},)")));
+    CHECK(std::isnan(rate(R"("rain":{"1h":0},"snow":{"1h":null},)")));
+    CHECK(near(rate(R"("rain":{"1h":null},"snow":{"1h":0.6},)"), 0.6));
+    CHECK(near(rate(R"("rain":{"1h":0.8},"snow":{},)"), 0.8));
+}
+
+// #3922: ASCOM wants a WindDirection of 0 in calm air; the last vane reading or no reading at all does not matter.
+// Falsified by: parse_openweather_current() serving wind.deg whatever the speed (calm air reads 220).
+TEST_CASE("OpenWeather current parsing - the wind direction of calm air is 0", "[openweather]") {
+    for (const char* wind : {R"("wind":{"speed":0,"deg":220},)", R"("wind":{"speed":0.0},)"}) {
+        INFO(wind);
+        const auto calm = ow::parse_openweather_current(reply(wind));
+        REQUIRE(calm.has_value());
+        CHECK(calm->wind_direction_deg == 0.0);
+    }
+    const auto light = ow::parse_openweather_current(reply(R"("wind":{"speed":0.1,"deg":220},)"));
+    REQUIRE(light.has_value());
+    CHECK(near(light->wind_direction_deg, 220.0));
 }
 
 // The weather array's "main" is a string and comes before the main object, so the parser skips a key whose value is
@@ -345,7 +376,7 @@ TEST_CASE("OpenWeather ObservingConditions Driver - every member connected over 
     CHECK(driver->get_sensor_description("Temperature") == "Air temperature (OpenWeather main.temp)");
     CHECK(driver->get_sensor_description("Pressure") == "Pressure at ground level (OpenWeather main.grnd_level)");
     CHECK(driver->get_sensor_description("wind gust") == "Wind gust (OpenWeather wind.gust)");
-    CHECK(driver->get_sensor_description("RainRate") == "Rain in the last hour (OpenWeather rain.1h)");
+    CHECK(driver->get_sensor_description("RainRate") == "Rain and snow rate (OpenWeather rain and snow)");
     for (const char* unserved : {"SkyBrightness", "SkyQuality", "SkyTemperature", "StarFWHM"}) {
         INFO(unserved);
         CHECK(error_code_of([&] { (void)driver->get_sensor_description(unserved); }) == not_impl);
@@ -426,13 +457,13 @@ TEST_CASE("OpenWeather ObservingConditions Driver - an unusable observation time
     }
 }
 
-// A reply with no sensor value at all (an empty main object, a rain block with only a 3 h total) has no update time:
+// A reply with no sensor value at all (an empty main object, an empty rain block) has no update time:
 // TimeSinceLastUpdate("") is -1.
 // Falsified by: get_time_since_last_update("") returning 0 when no sensor has a time (a client takes the empty feed
 // for fresh).
 TEST_CASE("OpenWeather ObservingConditions Driver - no sensor value means no update time", "[openweather]") {
     alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
-    alpacacore::test::FakeHttpClient fake{[] { return std::string(R"({"main":{},"rain":{"3h":1.0},"dt":1})"); }};
+    alpacacore::test::FakeHttpClient fake{[] { return std::string(R"({"main":{},"rain":{},"dt":1})"); }};
     auto driver = make_driver(fake, clock);
     connect_parked(*driver, clock);
     CHECK(driver->get_time_since_last_update("") == -1.0);
@@ -982,3 +1013,40 @@ TEST_CASE("OpenWeather ObservingConditions Driver - the test seams refuse anothe
     CHECK_THROWS_AS(alpacacore::vendor::openweather::seams_for_testing(*other), std::bad_cast);
 }
 #endif
+
+// #3922: a Refresh whose fetch started before a poll's and ends after it serves nothing: the poll's newer reply stays,
+// and so does a fault latched since. The poll runs inside the Refresh's fetch, so the order is fixed.
+// Falsified by: openweather_observingconditions_driver.cpp commit_snapshot_locked() without its fetch_serial check (the
+// Refresh puts 10 C back over 20 C and clears the fault).
+TEST_CASE("OpenWeather ObservingConditions Driver - a slow Refresh never overwrites a newer poll", "[openweather]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
+    const auto at = [](int c) { return R"({"main":{"temp":)" + std::to_string(c) + "}}"; };
+    alpacacore::test::FakeHttpClient fake{[&] { return at(10); }};
+    auto driver = make_driver(fake, clock);
+    connect_parked(*driver, clock);
+
+    bool with_fault = false;
+    const auto slow_refresh = [&] {
+        std::atomic<bool> first{true};
+        fake.set_body_source([&] {
+            if (!first.exchange(false)) return at(20);  // the poll's fetch
+            poll_once(clock);
+            if (with_fault) {
+                fake.fail_next(3);
+                latch_fault(clock);
+            }
+            return at(10);
+        });
+        driver->refresh();
+        fake.set_body_source([&] { return at(20); });
+    };
+    slow_refresh();
+    CHECK(near(driver->get_temperature(), 20.0));
+
+    with_fault = true;
+    slow_refresh();
+    CHECK_FALSE(driver->get_link_fault().empty());
+    driver->refresh();  // one that starts now is newer than everything served
+    CHECK(driver->get_link_fault().empty());
+    driver->set_connected(false);
+}
