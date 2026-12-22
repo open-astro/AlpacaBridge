@@ -64,6 +64,7 @@ namespace {
 
 namespace AlpacaError = alpacacore::AlpacaError;
 namespace as = alpacacore::vendor::allsky;
+using alpacacore::test::allsky_tiny_jpeg_numbered;
 using alpacacore::test::error_code_of;
 using alpacacore::test::FakeHttpClient;
 using alpacacore::test::FakeTaskClock;
@@ -611,6 +612,38 @@ TEST_CASE("Allsky ObservingConditions Driver - overlay text and hot pixels that 
         rig.poll();
     }
     CHECK(rig.driver->get_cloud_cover() <= 30.0);  // a value still: the compare frame was kept
+    rig.driver->set_connected(false);
+}
+
+// The positions of at most 32 frames are held, 20 s apart or more: many Refreshes in a row take no memory and never
+// push out the frame 5 minutes older.
+TEST_CASE("Allsky ObservingConditions Driver - at most 32 frames are held, and Refreshes do not push them out",
+          "[allsky][observingconditions][unit]") {
+    auto config = camera_config(std::chrono::seconds(60));
+    config.clear_sky_stars = 1;
+    Rig rig(kNight, config);
+    rig.camera.set(allsky_tiny_jpeg_numbered(0));
+    rig.connect();
+    rig.clock.advance(std::chrono::seconds(10));
+    for (int i = 1; i <= 40; ++i) {
+        rig.camera.set(allsky_tiny_jpeg_numbered(i));
+        rig.driver->refresh();
+    }
+    rig.camera.set(allsky_tiny_jpeg_numbered(41));
+    rig.poll(std::chrono::seconds(290));
+    CHECK(rig.driver->get_cloud_cover() == 100.0);  // compared with the frame of the Connect, just 5 minutes old
+
+    // 32 frames of another size take the places of the first ones: the old size has nothing to compare with.
+    for (int i = 0; i < 32; ++i) {
+        rig.camera.set(star_field_jpeg(0, 30 + i));
+        rig.poll(std::chrono::seconds(60));
+    }
+    CHECK(rig.driver->get_cloud_cover() == 100.0);
+    rig.camera.set(allsky_tiny_jpeg_numbered(42));
+    rig.poll(std::chrono::seconds(60));
+    std::string message;
+    CHECK(rig.code([&] { (void)rig.driver->get_cloud_cover(); }, &message) == AlpacaError::ValueNotSet);
+    CHECK(message.find("5 minutes older") != std::string::npos);
     rig.driver->set_connected(false);
 }
 

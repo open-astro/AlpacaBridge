@@ -50,9 +50,15 @@ constexpr int kFailuresToLatch = 3;
 // The retry wait checks for a Disconnect at least this often (#3819).
 constexpr std::chrono::milliseconds kProbeRetrySlice{50};
 
-// How long star positions are kept: a frame is compared with the newest one kAllskyStaticCompareAge older, so this
-// only bounds the memory when frames come seldom.
+// How long star positions are kept: a frame is compared with the newest one kAllskyStaticCompareAge older.
 constexpr std::chrono::hours kStarHistory{2};
+
+// How many frames' positions are held at most, the oldest dropped first, and how far apart: a frame that a Refresh
+// brings sooner after the last held one is measured but not held. Together they always span more than
+// kAllskyStaticCompareAge, so dropping a frame never takes away the one to compare with.
+constexpr std::size_t kMaxHeldFrames = 32;
+constexpr std::chrono::seconds kHeldFrameSpacing{20};
+static_assert((kMaxHeldFrames - 2) * kHeldFrameSpacing > kAllskyStaticCompareAge);
 
 using TaskTime = util::TaskClock::clock::time_point;
 
@@ -531,8 +537,13 @@ private:
                      ? std::to_string(reading.moving) + " moved, cloud " + fixed(reading.cloud_cover, "%.0f") + " %"
                      : std::string("no frame 5 min older to compare yet")) +
                 ", sky median " + fixed(fetched.analysis.sky_median, "%.1f") + (night ? ", night" : ", day"));
-        history_.push_back(
-            FrameStars{reading.at, fetched.analysis.width, fetched.analysis.height, fetched.analysis.positions});
+        if (history_.empty() || reading.at - history_.back().at >= kHeldFrameSpacing) {
+            history_.push_back(
+                FrameStars{reading.at, fetched.analysis.width, fetched.analysis.height, fetched.analysis.positions});
+            if (history_.size() > kMaxHeldFrames) {
+                history_.pop_front();
+            }
+        }
         reading_ = reading;
     }
 

@@ -39,6 +39,9 @@ versions, and a mixed call aborts the decode.
 - A frame with more than `kAllskyMaxStars` (20,000) point sources is a pattern or noise, not a sky: its positions are
   dropped, CloudCover is `ValueNotSet`, and it is held as no reference (compared with no positions, every later
   detection would count as moved, toward "clear").
+- The positions of at most `kMaxHeldFrames` (32) frames are held, `kHeldFrameSpacing` (20 s) apart or more. A frame that
+  a `Refresh` brings sooner is measured but not held, so a client that refreshes often never pushes out the frame 5
+  minutes older.
 - CloudCover = 100 % minus the share of `clearSkyStars` (default 200) in the moved stars, clamped to 0-100 and rounded to whole percent.
 
 #### When CloudCover has a value
