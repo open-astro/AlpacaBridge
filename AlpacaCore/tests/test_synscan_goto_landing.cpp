@@ -1342,7 +1342,7 @@ TEST_CASE("SynScan GOTO landing - a hunt that wakes into a closing disconnect se
     REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
     alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
     std::atomic<std::thread::id> body{};
-    alpacacore::vendor::synscan::set_slew_spawn_for_testing(*driver, [&](std::function<void()> fn) {
+    alpacacore::vendor::synscan::seams_for_testing(*driver).slew_spawn.set([&](std::function<void()> fn) {
         return std::thread([&, fn = std::move(fn)] {
             body = std::this_thread::get_id();
             fn();
@@ -1356,7 +1356,7 @@ TEST_CASE("SynScan GOTO landing - a hunt that wakes into a closing disconnect se
     });
     observe.arm();
     alpacacore::test::Latch hold;
-    alpacacore::vendor::synscan::set_closing_hook_for_testing(*driver, [&] {
+    alpacacore::vendor::synscan::seams_for_testing(*driver).closing.set([&] {
         closing = true;
         hold.block();  // the teardown has not cancelled the slew body yet
     });
@@ -1387,7 +1387,7 @@ TEST_CASE("SynScan GOTO landing - a hunt that wakes into a closing disconnect se
     hold.release();
     release_until(clock, disconnected);
     closer.join();
-    alpacacore::vendor::synscan::set_closing_hook_for_testing(*driver, {});
+    alpacacore::vendor::synscan::seams_for_testing(*driver).closing.set({});
 }
 
 TEST_CASE("SynScan GOTO landing - AbortSlew during a refinement pass stops it (#880)",
@@ -1744,7 +1744,7 @@ TEST_CASE("SynScan GOTO landing - AbortSlew overtakes the Dec pier read or its q
     auto driver = make_driver(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, [&] {
+    alpacacore::vendor::synscan::seams_for_testing(*driver).wire_turn_wait.set([&] {
         if (!found_pier_read.load()) return;
         if (!during_pier_read && !queued_correction.exchange(true)) {
             correction.block();
@@ -1765,7 +1765,7 @@ TEST_CASE("SynScan GOTO landing - AbortSlew overtakes the Dec pier read or its q
     CAPTURE(during_pier_read, st->position_reads.load(), st->nudge_starts.load());
     REQUIRE(held());
     alpacacore::test::abort_slew_stepping(clock, *driver);
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});
+    alpacacore::vendor::synscan::seams_for_testing(*driver).wire_turn_wait.set({});
     CHECK_FALSE(driver->get_slewing());
     driver->set_connected(false);
     CHECK(st->nudge_starts.load() == 0);
@@ -1871,7 +1871,7 @@ TEST_CASE(
     // first, and the write would not be queued behind it.
     std::atomic<std::thread::id> writer_id{};
     std::atomic<bool> ticketed{false};
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, [&] {
+    alpacacore::vendor::synscan::seams_for_testing(*driver).wire_turn_wait.set([&] {
         if (std::this_thread::get_id() == writer_id.load()) ticketed.store(true);
     });
     std::thread writer([&] {
@@ -1885,7 +1885,7 @@ TEST_CASE(
         step_virtual(clock);
     }
     writer.join();
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});
+    alpacacore::vendor::synscan::seams_for_testing(*driver).wire_turn_wait.set({});
     REQUIRE(ticketed.load());  // else the write was never queued behind the move
     CHECK_FALSE(driver->get_slewing());
     const auto wire = st->wire_log();
@@ -2111,13 +2111,13 @@ TEST_CASE("SynScan hold window - a cancelled refinement still guards the axes un
     auto driver = make_driver(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     sc::set_status_poll_paused_for_testing(*driver, true);
-    sc::set_wire_turn_wait_hook_for_testing(*driver, [&] {
+    sc::seams_for_testing(*driver).wire_turn_wait.set([&] {
         if (st->goto_count.load() == 1) sc::cancel_motion_for_testing(*driver);
     });
     alpacacore::test::require_alpaca_error(
         [&] { run_virtual_on_own_thread(clock, [&] { driver->slew_to_coordinates(kTargetRa, kTargetDec); }); },
         alpacacore::AlpacaError::InvalidOperation);
-    sc::set_wire_turn_wait_hook_for_testing(*driver, {});
+    sc::seams_for_testing(*driver).wire_turn_wait.set({});
     REQUIRE(st->goto_count.load() == 1);
     sc::poll_status_now_for_testing(*driver);
     CHECK(driver->get_slewing());
@@ -2251,7 +2251,7 @@ TEST_CASE("SynScan GOTO landing - AbortSlew before or after a repeat dispatch pr
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     use_fast_guide_rate(*driver);
     alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, [&] {
+    alpacacore::vendor::synscan::seams_for_testing(*driver).wire_turn_wait.set([&] {
         if (st->goto_count.load() == 0) return;
         if (!first_repeat.exchange(true)) {
             st->goto_ms = 100000;  // once sent, the repeat stays in progress until AbortSlew
@@ -2275,7 +2275,7 @@ TEST_CASE("SynScan GOTO landing - AbortSlew before or after a repeat dispatch pr
     }
     REQUIRE(ready());
     alpacacore::test::abort_slew_stepping(clock, *driver);
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});
+    alpacacore::vendor::synscan::seams_for_testing(*driver).wire_turn_wait.set({});
     CHECK_FALSE(driver->get_slewing());
     driver->set_connected(false);  // join the older landing before inspecting its final commands
     CHECK(st->goto_count.load() == (before_dispatch ? 1 : 2));
@@ -2375,7 +2375,7 @@ TEST_CASE("SynScan hold window - a landing re-GOTO whose send fails after a newe
     SynScanSendFault fault(EHOSTUNREACH, [&](const std::string& command) {
         if (command.empty() || command[0] != 'r' || st->goto_count.load() != 1 || repeat_reached) return false;
         // On the older body's thread, inside the send of its repeat: the blocking slew arms its window and queues.
-        sc::set_wire_turn_wait_hook_for_testing(*driver, [&] { queued = true; });
+        sc::seams_for_testing(*driver).wire_turn_wait.set([&] { queued = true; });
         repeat_reached = true;
         newer = std::thread([&] {
             static_cast<void>(
@@ -2395,7 +2395,7 @@ TEST_CASE("SynScan hold window - a landing re-GOTO whose send fails after a newe
         clock.drain_until([&] { return newer_done.load(); }, std::chrono::milliseconds(50), std::chrono::seconds(120));
         newer.join();
     }
-    sc::set_wire_turn_wait_hook_for_testing(*driver, {});
+    sc::seams_for_testing(*driver).wire_turn_wait.set({});
     REQUIRE(sent);
     CHECK(took_over);
     CHECK(fault.failed() == 1);
@@ -3004,7 +3004,7 @@ struct HuntBehindHeldTick {
         REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
         namespace sc = alpacacore::vendor::synscan;
         sc::set_status_poll_paused_for_testing(*driver, true);  // only the held tick below samples
-        sc::set_status_poll_after_sample_hook_for_testing(*driver, [this] {
+        sc::seams_for_testing(*driver).status_poll_after_sample.set([this] {
             entered = true;
             (void)released.wait_for(std::chrono::seconds(10));
         });
@@ -3298,7 +3298,7 @@ TEST_CASE("SynScan PulseGuide - a refused RA pulse timer start drops the last kn
     const double moved_arcsec = true_ra_error_arcsec(*st, kTargetRa);
     REQUIRE(moved_arcsec > 8.0);
     REQUIRE(moved_arcsec < 22.0);
-    alpacacore::vendor::synscan::set_pulse_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+    alpacacore::vendor::synscan::seams_for_testing(*driver).pulse_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
     CHECK_THROWS_AS(driver->pulse_guide(2, 1000), alpacacore::AlpacaException);
@@ -3635,7 +3635,7 @@ TEST_CASE("SynScan GOTO landing - the hunt waits for a poll tick that is inside 
     // A tick parks after its exchanges with its sampling flag still up, as a slow link leaves it.
     std::atomic<bool> in_sample{false};
     std::atomic<bool> release{false};
-    alpacacore::vendor::synscan::set_status_poll_after_sample_hook_for_testing(*driver, [&] {
+    alpacacore::vendor::synscan::seams_for_testing(*driver).status_poll_after_sample.set([&] {
         in_sample.store(true);
         while (!release.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     });
@@ -3685,7 +3685,7 @@ TEST_CASE("SynScan GOTO landing - the hunt waits for a poll tick that is inside 
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     slew.join();
-    alpacacore::vendor::synscan::set_status_poll_after_sample_hook_for_testing(*driver, nullptr);
+    alpacacore::vendor::synscan::seams_for_testing(*driver).status_poll_after_sample.set(nullptr);
     driver->set_connected(false);
 }
 
@@ -3721,7 +3721,7 @@ std::chrono::nanoseconds virtual_slew_duration(bool poll_in_flight) {
                              cv.notify_all();
                          }};
     if (poll_in_flight) {
-        alpacacore::vendor::synscan::set_status_poll_after_sample_hook_for_testing(*driver, [&] {
+        alpacacore::vendor::synscan::seams_for_testing(*driver).status_poll_after_sample.set([&] {
             std::unique_lock<std::mutex> lock(mutex);
             entered = true;
             cv.notify_all();
@@ -3746,7 +3746,7 @@ std::chrono::nanoseconds virtual_slew_duration(bool poll_in_flight) {
         }
         cv.notify_all();
         poll.join();
-        alpacacore::vendor::synscan::set_status_poll_after_sample_hook_for_testing(*driver, nullptr);
+        alpacacore::vendor::synscan::seams_for_testing(*driver).status_poll_after_sample.set(nullptr);
     }
     driver->set_connected(false);
     return elapsed;
@@ -3789,7 +3789,7 @@ TEST_CASE("SynScan GOTO landing - an AbortSlew while the hunt waits for a poll t
                              }
                              cv.notify_all();
                          }};
-    alpacacore::vendor::synscan::set_status_poll_after_sample_hook_for_testing(*driver, [&] {
+    alpacacore::vendor::synscan::seams_for_testing(*driver).status_poll_after_sample.set([&] {
         std::unique_lock<std::mutex> lock(mutex);
         entered = true;
         cv.notify_all();
@@ -3836,7 +3836,7 @@ TEST_CASE("SynScan GOTO landing - an AbortSlew while the hunt waits for a poll t
     }
     cv.notify_all();
     poll.join();
-    alpacacore::vendor::synscan::set_status_poll_after_sample_hook_for_testing(*driver, nullptr);
+    alpacacore::vendor::synscan::seams_for_testing(*driver).status_poll_after_sample.set(nullptr);
     run_virtual(clock, [&] { driver->set_connected(false); });
     clock.set_before_block(nullptr);
 }
@@ -3898,12 +3898,12 @@ TEST_CASE("SynScan GOTO landing - an AbortSlew overtaking the tick hunt discards
           "[synscan][telescope][goto-landing]") {
     HuntOnTheLine h;
     std::atomic<bool> overtaken{false};
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*h.driver, [&] {
+    alpacacore::vendor::synscan::seams_for_testing(*h.driver).wire_turn_wait.set([&] {
         if (h.st->e_held.load()) overtaken = true;
         h.st->hold_e = false;
     });
     alpacacore::test::abort_slew_stepping(h.clock, *h.driver);
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*h.driver, {});
+    alpacacore::vendor::synscan::seams_for_testing(*h.driver).wire_turn_wait.set({});
     REQUIRE(overtaken.load());
     CHECK_FALSE(h.driver->get_slewing());
     CHECK(h.st->nudge_starts.load() == 0);
@@ -3980,12 +3980,12 @@ TEST_CASE("SynScan GOTO landing - MoveAxis takes over while the completed GOTO m
           "[synscan][telescope][goto-landing]") {
     HuntOnTheLine h(1);  // the slew-end position sample, before any landing hunt or correction
     std::atomic<bool> move_claimed{false};
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*h.driver, [&] {
+    alpacacore::vendor::synscan::seams_for_testing(*h.driver).wire_turn_wait.set([&] {
         if (h.st->e_held.load()) move_claimed = true;
         h.st->hold_e = false;
     });
     h.driver->move_axis(1, 1.0);
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*h.driver, {});
+    alpacacore::vendor::synscan::seams_for_testing(*h.driver).wire_turn_wait.set({});
     REQUIRE(move_claimed.load());
     CHECK(h.driver->get_slewing());
     const auto wire = h.st->wire_log();
@@ -4011,7 +4011,7 @@ TEST_CASE("SynScan GOTO landing - a slew-end sample that fails after a newer GOT
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
     std::atomic<int> bodies_done{0};
-    alpacacore::vendor::synscan::set_slew_spawn_for_testing(*driver, [&](std::function<void()> body) {
+    alpacacore::vendor::synscan::seams_for_testing(*driver).slew_spawn.set([&](std::function<void()> body) {
         return std::thread([&, body = std::move(body)] {
             body();
             ++bodies_done;
@@ -4086,7 +4086,7 @@ TEST_CASE("SynScan GOTO landing - a Disconnect ends a tick waiting on the hold o
     REQUIRE(h.clock.wait_for_waiters(parked + 1, std::chrono::seconds(2)));  // the probe, parked on the hold
     std::atomic<bool> ended_while_hunt_holds{false};
     std::atomic<bool> hook_done{false};
-    alpacacore::vendor::synscan::set_closing_hook_for_testing(*h.driver, [&] {
+    alpacacore::vendor::synscan::seams_for_testing(*h.driver).closing.set([&] {
         alpacacore::vendor::synscan::SynScanProtocolWrapper::instance().set_interrupt(false);
         ended_while_hunt_holds =
             alpacacore::test::wait_until([&] { return probe_ended.load(); }, std::chrono::seconds(3));
@@ -4104,7 +4104,7 @@ TEST_CASE("SynScan GOTO landing - a Disconnect ends a tick waiting on the hold o
     closer.join();
     release_until(h.clock, probe_ended);
     probe.join();
-    alpacacore::vendor::synscan::set_closing_hook_for_testing(*h.driver, {});
+    alpacacore::vendor::synscan::seams_for_testing(*h.driver).closing.set({});
 
     CHECK(hunt_held_throughout);
     CHECK(ended_while_hunt_holds.load());
@@ -4125,7 +4125,7 @@ TEST_CASE("SynScan GOTO landing - a status sample taken before the GOTO goes out
     alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
     std::atomic<bool> sampled{false};
     std::atomic<int> slewing_in_gap{-1};
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, [&] {
+    alpacacore::vendor::synscan::seams_for_testing(*driver).wire_turn_wait.set([&] {
         if (sampled.exchange(true)) return;
         alpacacore::vendor::synscan::poll_status_now_for_testing(*driver);  // L reads 0: the GOTO is not out yet
         slewing_in_gap = driver->get_slewing() ? 1 : 0;
@@ -4133,7 +4133,7 @@ TEST_CASE("SynScan GOTO landing - a status sample taken before the GOTO goes out
 
     REQUIRE_NOTHROW(run_virtual(clock, [&] { driver->slew_to_coordinates(kTargetRa, kTargetDec); }));
 
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});
+    alpacacore::vendor::synscan::seams_for_testing(*driver).wire_turn_wait.set({});
     CHECK(slewing_in_gap.load() == 1);
     driver->set_connected(false);
 }
@@ -4396,8 +4396,8 @@ TEST_CASE("SynScan GOTO landing - a correction drops a poll held across the prev
     ScopedJoin join{tick, [&] { sampled.release(); }};
     bool held = false;
     std::optional<double> before, after;
-    sc::set_status_poll_after_sample_hook_for_testing(*driver, [&] { sampled.block(); });
-    sc::set_wire_turn_wait_hook_for_testing(*driver, [&] {
+    sc::seams_for_testing(*driver).status_poll_after_sample.set([&] { sampled.block(); });
+    sc::seams_for_testing(*driver).wire_turn_wait.set([&] {
         if (!st->goto_count.load()) return;
         if (!before) {
             before = driver->get_declination();
@@ -4414,8 +4414,8 @@ TEST_CASE("SynScan GOTO landing - a correction drops a poll held across the prev
         }
     });
     run_virtual_on_own_thread(clock, [&] { driver->slew_to_coordinates(kTargetRa, kTargetDec); });
-    sc::set_wire_turn_wait_hook_for_testing(*driver, nullptr);
-    sc::set_status_poll_after_sample_hook_for_testing(*driver, nullptr);
+    sc::seams_for_testing(*driver).wire_turn_wait.set(nullptr);
+    sc::seams_for_testing(*driver).status_poll_after_sample.set(nullptr);
     REQUIRE(held);
     REQUIRE(st->nudge_starts.load() >= 2);
     REQUIRE(after.has_value());

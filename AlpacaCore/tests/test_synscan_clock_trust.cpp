@@ -269,7 +269,7 @@ struct Rig {
         conn.response_timeout_ms = 5000;
         driver = sc::create_synscan_telescope_with_site(0, conn, version, -33.5, 151.0, std::nullopt,
                                                         sync_time_on_connect, sc::SynScanAlignmentSetting::Auto, clock);
-        sc::set_clock_resync_done_hook_for_testing(*driver, [this](bool wrote) { done.record(wrote); });
+        sc::seams_for_testing(*driver).clock_resync_done.set([this](bool wrote) { done.record(wrote); });
     }
     ~Rig() {
         handset.release_site_read();
@@ -443,7 +443,7 @@ TEST_CASE("SynScan host clock - a refused re-sync worker logs the failure and th
     Rig rig(true);
     rig.connect();
     trust.set(true);
-    sc::set_clock_resync_spawn_for_testing(*rig.driver, [first = true](std::function<void()> body) mutable {
+    sc::seams_for_testing(*rig.driver).clock_resync_spawn.set([first = true](std::function<void()> body) mutable {
         if (std::exchange(first, false)) throw std::runtime_error("re-sync worker unavailable");
         return std::thread(std::move(body));
     });
@@ -610,7 +610,7 @@ TEST_CASE("SynScan host clock - a re-sync waits for a V3 GOTO's landing gate to 
     // Shared, so a body thread never outlives what it writes.
     const auto body_thread = std::make_shared<std::atomic<std::thread::id>>();
     Rig rig(true, sc::SynScanVersion::V3);
-    sc::set_slew_spawn_for_testing(*rig.driver, [body_thread](std::function<void()> body) {
+    sc::seams_for_testing(*rig.driver).slew_spawn.set([body_thread](std::function<void()> body) {
         return std::thread([body_thread, body = std::move(body)] {
             body_thread->store(std::this_thread::get_id());
             body();
@@ -657,7 +657,7 @@ TEST_CASE("SynScan PulseGuide - a keypad slew detected at the preceding wire tur
     rig.connect();
     sc::set_status_poll_paused_for_testing(*rig.driver, true);
     const int commands = rig.handset.count('P');
-    sc::set_wire_turn_wait_hook_for_testing(*rig.driver, [&] {
+    sc::seams_for_testing(*rig.driver).wire_turn_wait.set([&] {
         if (++tickets == 1) {
             clock_turn.block();
         } else {
@@ -670,7 +670,7 @@ TEST_CASE("SynScan PulseGuide - a keypad slew detected at the preceding wire tur
     REQUIRE(clock_turn.wait_entered());
     alpacacore::test::require_alpaca_error([&] { rig.driver->pulse_guide(0, 500); },
                                            alpacacore::AlpacaError::InvalidOperation);
-    sc::set_wire_turn_wait_hook_for_testing(*rig.driver, {});
+    sc::seams_for_testing(*rig.driver).wire_turn_wait.set({});
     CHECK(tickets.load() == 2);
     CHECK(rig.handset.count('P') == commands);
 }
@@ -691,9 +691,9 @@ TEST_CASE("SynScan host clock - a re-sync queued behind a PulseGuide's wire turn
     int queued = 0;
     struct ClearTurnHook {  // before the hook's captures die, on every path
         alpacacore::TelescopeDriver& driver;
-        ~ClearTurnHook() { sc::set_wire_turn_wait_hook_for_testing(driver, nullptr); }
+        ~ClearTurnHook() { sc::seams_for_testing(driver).wire_turn_wait.set(nullptr); }
     } clear_turn_hook{*rig.driver};
-    sc::set_wire_turn_wait_hook_for_testing(*rig.driver, [&] {
+    sc::seams_for_testing(*rig.driver).wire_turn_wait.set([&] {
         {
             std::lock_guard<std::mutex> lock(queued_mutex);
             ++queued;
@@ -729,7 +729,7 @@ TEST_CASE("SynScan host clock - a re-sync queued behind a PulseGuide's wire turn
         std::unique_lock<std::mutex> lock(queued_mutex);
         REQUIRE(queued_cv.wait_for(lock, kBound, [&] { return queued > queued_by_pulse; }));
     }
-    sc::set_wire_turn_wait_hook_for_testing(*rig.driver, nullptr);
+    sc::seams_for_testing(*rig.driver).wire_turn_wait.set(nullptr);
     rig.handset.release_pier_read();
     pulse.join();
     REQUIRE_FALSE(pulse_error);
@@ -771,7 +771,7 @@ TEST_CASE("SynScan host clock - a re-sync after a landed V3 GOTO writes the moun
         std::atomic<std::thread::id> thread{};
     };
     const auto slew_end = std::make_shared<SlewEnd>();
-    sc::set_slew_spawn_for_testing(*rig.driver, [slew_end](std::function<void()> body) {
+    sc::seams_for_testing(*rig.driver).slew_spawn.set([slew_end](std::function<void()> body) {
         return std::thread([slew_end, body = std::move(body)] {
             slew_end->thread.store(std::this_thread::get_id());
             body();
@@ -924,9 +924,9 @@ TEST_CASE("SynScan host clock - a handset GOTO that starts before the re-sync's 
     std::atomic<bool> armed{true};
     struct ClearTurnHook {  // before `armed` dies, on every path
         alpacacore::TelescopeDriver& driver;
-        ~ClearTurnHook() { sc::set_wire_turn_wait_hook_for_testing(driver, nullptr); }
+        ~ClearTurnHook() { sc::seams_for_testing(driver).wire_turn_wait.set(nullptr); }
     } clear_turn_hook{*rig.driver};
-    sc::set_wire_turn_wait_hook_for_testing(*rig.driver, [&] {
+    sc::seams_for_testing(*rig.driver).wire_turn_wait.set([&] {
         if (armed.exchange(false)) rig.handset.goto_in_progress.store(true);
     });
     const int slew_reads = rig.handset.count('L');
@@ -940,7 +940,7 @@ TEST_CASE("SynScan host clock - a handset GOTO that starts before the re-sync's 
     CHECK(rig.handset.count('H') == 1);
     CHECK(rig.done.size() == 0);
 
-    sc::set_wire_turn_wait_hook_for_testing(*rig.driver, nullptr);
+    sc::seams_for_testing(*rig.driver).wire_turn_wait.set(nullptr);
     rig.handset.goto_in_progress.store(false);  // the keypad GOTO lands
     rig.clock.advance(std::chrono::seconds(1));
     REQUIRE(rig.done.wait(1, kBound) == std::optional<bool>(true));
@@ -967,9 +967,9 @@ TEST_CASE("SynScan host clock - a reconnect drops a host clock change left pendi
     std::future<void> change;
     struct ClearConnectHook {  // before the hook's captures die, on every path
         alpacacore::TelescopeDriver& driver;
-        ~ClearConnectHook() { sc::set_connect_start_hook_for_testing(driver, nullptr); }
+        ~ClearConnectHook() { sc::seams_for_testing(driver).connect_start.set(nullptr); }
     } clear_connect_hook{*rig.driver};
-    sc::set_connect_start_hook_for_testing(*rig.driver, [&] {
+    sc::seams_for_testing(*rig.driver).connect_start.set([&] {
         ++hook_runs;
         // While this connect holds the transition lock: the call records the change and returns at once.
         change = std::async(std::launch::async, [&] {
@@ -1063,15 +1063,16 @@ TEST_CASE("SynScan host clock - a done hook that throws does not escape the re-s
     Rig rig(true);
     rig.connect();
     std::atomic<int> calls{0};
-    sc::set_clock_resync_done_hook_for_testing(*rig.driver, [&calls](bool) {
+    sc::seams_for_testing(*rig.driver).clock_resync_done.set([&calls](bool) {
         ++calls;
         throw std::runtime_error("done hook");
     });
     rig.driver->on_host_clock_changed(HostClockEvent{HostClockEvent::Kind::Stepped, milliseconds(5000)});
     REQUIRE(alpacacore::test::wait_until([&] { return calls.load() == 1; }, kBound));
     // The body ended normally: the next host clock change starts another one, which writes the clock again.
-    sc::set_clock_resync_done_hook_for_testing(*rig.driver,
-                                               [this_rig = &rig](bool wrote) { this_rig->done.record(wrote); });
+    sc::seams_for_testing(*rig.driver).clock_resync_done.set([this_rig = &rig](bool wrote) {
+        this_rig->done.record(wrote);
+    });
     rig.driver->on_host_clock_changed(HostClockEvent{HostClockEvent::Kind::Stepped, milliseconds(5000)});
     REQUIRE(rig.done.wait(1, kBound) == std::optional<bool>(true));
     CHECK(rig.handset.count('H') == 3);
@@ -1137,12 +1138,13 @@ TEST_CASE("SynScan host clock - a re-sync waits for a pulse stop body that outli
         }
         ~OpenGate() { open(); }
     } open_gate{gate};
-    sc::set_pulse_spawn_for_testing(*rig.driver, [future = gate->get_future().share()](std::function<void()> body) {
-        return std::thread([future, body = std::move(body)] {
-            future.wait();
-            body();
+    sc::seams_for_testing(*rig.driver)
+        .pulse_spawn.set([future = gate->get_future().share()](std::function<void()> body) {
+            return std::thread([future, body = std::move(body)] {
+                future.wait();
+                body();
+            });
         });
-    });
     rig.driver->pulse_guide(0, 500);
     rig.clock.advance(std::chrono::seconds(3));  // past the 500 ms pulse and its 1.5 s completion delay
     REQUIRE_FALSE(rig.driver->get_is_pulse_guiding());
