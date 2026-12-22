@@ -2817,7 +2817,7 @@ TEST_CASE("Remote Alpaca Telescope MoveAxis - an axis the emergency stop halted 
           "[remotealpaca][telescope][goto-safety]") {
     Rig rig;
     rig.connect();
-    remote::seams_for_testing(*rig.driver).move_axis_cap_spawn.set([](std::function<void()>) -> std::thread {
+    remote::seams_for_testing(*rig.driver).move_axis_cap_spawn.set([](const std::function<void()>&) -> std::thread {
         throw std::runtime_error("cap worker unavailable");
     });
     require_alpaca_error([&] { rig.driver->move_axis(0, 2.0); }, AlpacaError::DriverException);
