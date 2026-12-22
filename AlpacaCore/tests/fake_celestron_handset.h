@@ -50,9 +50,9 @@
 // - MTR_AUX_GUIDE (0x26) is acknowledged and moves nothing; MTR_IS_AUX_GUIDE_ACTIVE (0x27), the autoguide-rate,
 //   position, set-position, PEC and GPS pass-throughs get the unknown-command garbage byte.
 // - Rate moves (fixed 36/37, variable 6/7) are acknowledged and move nothing; they do not end a GOTO.
-// - The clock (h) answers the host's UTC (SiderealTime and the pier-side rules take it, #3378, so the cases'
-//   host-clock hour angles hold); the site (w) always answers 0/0; writes change neither.
-// - J (alignment) answers aligned unless `aligned` is false, held for j_hold_ms when set.
+// - The clock (h) answers the host's UTC plus clock_offset_s (SiderealTime and the pier-side rules take it, #3378, so
+//   the cases' host-clock hour angles hold); the site (w) always answers 0/0; writes change neither.
+// - The alignment (J) is a knob (aligned), not derived from a star alignment or a Sync.
 
 #include <alpacacore/util/task_clock.h>
 
@@ -71,6 +71,7 @@
 #include <vector>
 
 #include "celestron_landing_model.h"
+#include "connect_hold_gate.h"
 #include "fake_mount_motion_model.h"
 #include "fake_mount_server.h"
 #include "nexstar_hc_wire.h"
@@ -139,6 +140,8 @@ public:
     /// The `p` reply: 'W' (OTA west of the pier, normal pointing) or 'E' on a GEM; an Alt-Az HC answers an undefined
     /// byte (reference, "Pier Side"). ConformU mode answers from the hour angle instead.
     std::atomic<char> pier_side{'W'};
+    /// The `h` reply less the host's UTC, in seconds. ConformU mode: less the model's clock, and an H write sets it.
+    std::atomic<std::int64_t> clock_offset_s{0};
     /// ConformU mode: a GOTO stops the RA motor's tracking until the next `T` write (see the file comment).
     std::atomic<bool> goto_stops_tracking{true};
 
@@ -168,6 +171,12 @@ public:
     std::atomic<Clock::rep> stop_gate_left{0};
     /// false: J answers chr(0) (not aligned), so the slew-safety gate refuses a slew or Park until a Sync.
     std::atomic<bool> aligned{true};
+    /// J answers ASCII '1' / '0', not chr(1) / chr(0).
+    std::atomic<bool> j_ascii{false};
+    /// J answers a byte that is neither aligned nor not aligned.
+    std::atomic<bool> j_garbled{false};
+    /// J goes unanswered.
+    std::atomic<bool> j_mute{false};
     /// The (j_hold_skip+1)th J read is held j_hold_ms (real time); j_hold_ms < 0 means no hold.
     std::atomic<int> j_hold_ms{-1};
     std::atomic<int> j_hold_skip{0};
@@ -175,11 +184,16 @@ public:
     /// >0: the next p read is held this long (real time) before it is answered.
     std::atomic<int> pier_hold_ms{0};
     std::atomic<Clock::rep> pier_hold_entered{0};
+    /// The pier-side read (p) goes unanswered.
+    std::atomic<bool> p_mute{false};
     /// The site read (w) goes unanswered, so a connect leaves the site uncached (#3109).
     std::atomic<bool> w_unanswered{false};
     /// >0: the next site read (w) is held this long (real time) before it is answered.
     std::atomic<int> w_hold_ms{0};
     std::atomic<Clock::rep> w_hold_entered{0};
+    /// While set, a site read (w) blocks on w_latch before it is answered.
+    std::atomic<bool> w_hold{false};
+    Latch w_latch;
     /// >0: the next position read is held this long (real time) before it is answered.
     std::atomic<int> e_hold_ms{0};
     std::atomic<int> e_hold_skip{0};  // position replies allowed through before the armed hold
@@ -192,6 +206,8 @@ public:
     std::atomic<bool> reject_position_after_slew{false};
     /// The next T write goes unanswered.
     std::atomic<bool> reject_next_tracking_write{false};
+    /// Every time write (H, not the h read) goes unanswered.
+    std::atomic<bool> h_mute{false};
     /// The next L answers "01" (two characters).
     std::atomic<bool> malformed_next_slew_status{false};
     /// Every L answers "01" (1) or "0junk" (2); 0 is off.
@@ -226,6 +242,8 @@ public:
     /// assertions use (the issue's rule 6 forbids editing an assertion to rename it).
     std::atomic<int> requests{0};
     std::atomic<int>& transactions = requests;
+    /// The commands received that start with @p first_byte, answered or not, logged or not.
+    std::atomic<int>& received(char first_byte) { return received_[static_cast<unsigned char>(first_byte)]; }
     /// Every position query (e/E/z/Z).
     std::atomic<int> position_reads{0};
     /// GOTOs accepted (answered), HC and AUX.
@@ -406,6 +424,7 @@ private:
 
     std::string answer(const std::string& chunk) {
         requests.fetch_add(1);
+        received(chunk[0]).fetch_add(1);
         if (silent.load()) {
             // MoveAxis(0, 0)'s stop: the variable-rate move (0x06) at rate 0 on the RA motor (#2409).
             if (chunk.size() >= 6 && chunk[0] == 'P' && static_cast<unsigned char>(chunk[2]) == 0x10 &&
@@ -431,9 +450,11 @@ private:
                 return std::string(1, static_cast<char>(model_id.load())) + "#";
             case 'J':  // alignment complete: chr(1) '#' (the slew-safety gate requires it), chr(0) '#' when not
                 hold_j();
-                return std::string(aligned.load() ? "\x01#" : "\x00#", 2);
+                if (j_mute.load()) return "";
+                return j_garbled.load() ? "?#" : hc_wire::alignment_reply(aligned.load(), j_ascii.load());
             case 'p':  // pier side: 'W' or 'E' '#'
                 hold_for(pier_hold_ms, &pier_hold_entered, nullptr);
+                if (p_mute.load()) return "";
                 if (motion_ && model_id.load() != kCpcModel)
                     return std::string(1, motion_->pier_side() == 0 ? 'W' : 'E') + "#";  // 'W' = pierEast
                 return std::string(1, pier_side.load()) + "#";
@@ -514,14 +535,18 @@ private:
                 }
                 return "#";
             }
-            case 'h':  // time: eight binary bytes '#': the host's UTC, no DST
-                if (motion_) return hc_wire::time_bytes(*motion_, clock_offset_s_.load()) + "#";
-                return hc_wire::time_bytes(std::chrono::system_clock::now()) + "#";
+            case 'h':  // time: eight binary bytes '#': the host's UTC plus the offset, no DST
+                if (motion_) return hc_wire::time_bytes(*motion_, clock_offset_s.load()) + "#";
+                return hc_wire::time_bytes(std::chrono::system_clock::now() +
+                                           std::chrono::seconds(clock_offset_s.load())) +
+                       "#";
             case 'H':  // set time: '#'
-                if (motion_) hc_wire::apply_time(*motion_, chunk, clock_offset_s_);
+                if (h_mute.load()) return "";
+                if (motion_) hc_wire::apply_time(*motion_, chunk, clock_offset_s);
                 return "#";
             case 'w':  // site: eight binary bytes '#' (0/0 in the scripted default)
                 if (w_unanswered.load()) return "";
+                if (w_hold.load()) w_latch.block();
                 hold_for(w_hold_ms, &w_hold_entered, nullptr);
                 if (motion_) return hc_wire::site_bytes(*motion_) + "#";
                 return std::string(8, '\0') + "#";
@@ -595,7 +620,7 @@ private:
     std::string last_goto_text_;
     std::unique_ptr<FakeMountMotionModel> motion_;  // ConformU mode only
     std::atomic<int> tracking_mode_{0};             // ConformU mode: the mode `t` reads back, as last written
-    std::atomic<std::int64_t> clock_offset_s_{0};   // ConformU mode: handset clock less the model's, set by H
+    std::array<std::atomic<int>, 256> received_{};
 };
 
 }  // namespace alpacacore::test

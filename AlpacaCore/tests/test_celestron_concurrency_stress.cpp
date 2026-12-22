@@ -33,6 +33,7 @@
 
 #include "catch2_compat.h"
 #include "concurrency_stress.h"
+#include "fake_celestron_handset.h"
 #include "fake_mount_server.h"
 #include "telescope_settle_time_stress.h"
 
@@ -45,83 +46,21 @@ alpacacore::vendor::celestron::ConnectionInfo celestron_endpoint(int port) {
     info.type = alpacacore::vendor::celestron::ConnectionType::Network;
     info.host = "127.0.0.1";
     info.tcp_port = port;
-    info.response_timeout_ms = 200;  // the replies below end each read at once; a timeout means a missing answer
+    info.response_timeout_ms = 200;  // the fake ends each read at once; a timeout means a missing answer
     return info;
 }
 
 using Clock = std::chrono::steady_clock;
 
-// What the handset saw. A GOTO keeps the mount "slewing" for kGotoDuration of
-// real time after it, so the slew body is still polling when a Disconnect
-// lands; the driver runs on the default (real) task clock here.
-struct Handset {
-    static constexpr auto kGotoDuration = std::chrono::milliseconds(1500);
-    std::atomic<int> gotos{0};
-    std::atomic<Clock::rep> goto_at{0};
-    bool goto_in_progress() const {
-        return gotos.load() > 0 && Clock::now() - Clock::time_point(Clock::duration(goto_at.load())) < kGotoDuration;
-    }
-    void note_goto() {
-        goto_at.store(Clock::now().time_since_epoch().count());
-        gotos.fetch_add(1);
-    }
+// The shared hand controller, aligned and tracking EQ North, as a slew and a pulse guide need. A GOTO keeps the mount
+// "slewing" for kGotoDuration of real time after it, so the slew body is still polling when a Disconnect lands; the
+// driver runs on the default (real) task clock here.
+struct Handset : alpacacore::test::FakeCelestronHandset {
+    Handset()
+        : FakeCelestronHandset(alpacacore::util::default_task_clock(), alpacacore::test::CelestronTracking::EqNorth,
+                               "12AB0500,20000500#") {}
+    std::atomic<int>& gotos = goto_count;  // the name the assertions use
 };
-
-// The handset of test_celestron_async_park.cpp, cut down to what a slew and a
-// pulse guide need: aligned ('J'), tracking EQ North ('t'), a parseable
-// position, an acknowledged GOTO on both the HC and the AUX pass-through path,
-// and every AUX bus probe answered so the autoguider port is found. A reply
-// longer than the read it answers is left in the stream for the next read, so
-// each command gets a reply of its own length.
-alpacacore::test::FakeMountServer::Responder celestron_responder(std::shared_ptr<Handset> handset) {
-    return [handset](const std::string& chunk) -> std::string {
-        if (chunk.empty()) return "0#";
-        switch (chunk[0]) {
-            case 'e':
-            case 'E':
-            case 'z':
-            case 'Z':
-                return "12AB0500,20000500#";  // parseable 16/24-bit position pair
-            case 'r':
-            case 'R':
-            case 'b':
-            case 'B':
-                handset->note_goto();
-                return "#";
-            case 'L':  // GOTO in progress
-                return handset->goto_in_progress() ? "1#" : "0#";
-            case 'M':  // cancel GOTO
-                return "#";
-            case 'K':  // echo: the check after a reply timeout (#3710)
-                return chunk.substr(1, 1) + "#";
-            case 'J':  // alignment complete: the slew-safety gate
-                return "1#";
-            case 'w':  // site read: eight binary bytes (a short answer would wait out the response timeout)
-                return std::string(8, '\0') + "#";
-            case 'W':
-            case 'T':
-                return "#";
-            case 't':  // tracking mode EQ North: equatorial slews require Tracking
-                return std::string("\x02#");
-            case 'P': {  // AUX pass-through: P len dev op ...
-                const unsigned char op = chunk.size() > 3 ? static_cast<unsigned char>(chunk[3]) : 0;
-                if (op == 0xFE) {  // the binary firmware reply for each AUX bus probe
-                    return std::string("\x00\x00#", 3);
-                }
-                if (op == 0x02 || op == 0x17) {  // MC_GOTO_FAST / MC_GOTO_SLOW
-                    handset->note_goto();
-                    return "#";
-                }
-                if (op == 0x13) {  // MC_SLEW_DONE: 0x00 = still slewing, 0xFF = done
-                    return handset->goto_in_progress() ? std::string("\x00#", 2) : std::string("\xFF#");
-                }
-                return std::string("\xFF#");
-            }
-            default:
-                return "0#";
-        }
-    };
-}
 
 // Connects, then starts one pulse guide and one slew and requires that each
 // reached its slot body and the slew reached the handset. The pulse is longer
@@ -177,7 +116,7 @@ void telescope_operate(alpacacore::test::StressCallGuard& guard, AlpacaDriver& d
 
 TEST_CASE("Celestron telescope - concurrent connect/disconnect/slew/pulse stress", "[celestron][telescope][stress]") {
     auto handset = std::make_shared<Handset>();
-    alpacacore::test::FakeMountServer server(celestron_responder(handset));
+    alpacacore::test::FakeMountServer server(handset->responder());
     REQUIRE(server.ok());
     auto driver = alpacacore::vendor::celestron::create_celestron_telescope(0, celestron_endpoint(server.port()));
     alpacacore::test::SlotBodyTracker slews;
@@ -230,7 +169,8 @@ TEST_CASE("Celestron telescope - concurrent connect/disconnect/slew/pulse stress
 }
 
 TEST_CASE("Celestron telescope - destruction races an in-flight connect", "[celestron][telescope][stress]") {
-    alpacacore::test::FakeMountServer server(celestron_responder(std::make_shared<Handset>()));
+    Handset handset;
+    alpacacore::test::FakeMountServer server(handset.responder());
     REQUIRE(server.ok());
     const int port = server.port();
     alpacacore::test::run_destruction_during_connect_stress(
@@ -244,7 +184,7 @@ TEST_CASE("Celestron telescope - destruction races an in-flight connect", "[cele
 TEST_CASE("Celestron telescope - destruction mid-operation (slew/pulse threads live)",
           "[celestron][telescope][stress]") {
     auto handset = std::make_shared<Handset>();
-    alpacacore::test::FakeMountServer server(celestron_responder(handset));
+    alpacacore::test::FakeMountServer server(handset->responder());
     REQUIRE(server.ok());
 
     for (int i = 0; i < 10; ++i) {
