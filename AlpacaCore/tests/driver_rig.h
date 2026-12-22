@@ -192,6 +192,13 @@ inline int error_code_of(const std::function<void()>& fn, std::string* message =
     return 0;
 }
 
+// The code and message of the AlpacaException fn throws; {0, ""} when it returns.
+inline std::pair<int, std::string> thrown_by(const std::function<void()>& fn) {
+    std::string message;
+    const int code = error_code_of(fn, &message);
+    return {code, message};
+}
+
 // error_code_of for a thread other than the test thread, where an escaping exception ends the whole run
 // instead of failing one case: a non-Alpaca exception returns -1. Never call it on the test thread.
 inline int worker_code_of(const std::function<void()>& fn) {

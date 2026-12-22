@@ -7503,7 +7503,7 @@ std::unique_ptr<SnapshotRig> snapshot_rig_ioptron_telescope() {
 #endif
 
 #ifdef ALPACACORE_ENABLE_ONSTEP
-// Recipe of test_onstep_telescope_snapshot.cpp (Rig): paused poll, one direct tick for the loss.
+// Recipe of onstep_telescope_rig.h (Rig): paused poll, one direct tick for the loss.
 std::unique_ptr<SnapshotRig> snapshot_rig_onstep_telescope() {
     namespace ons = alpacacore::vendor::onstep;
     auto rig_owner = std::make_unique<SnapshotRig>();
