@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -43,6 +44,10 @@ constexpr auto kMoveHold = std::chrono::milliseconds(2000);
 // approach (ESATTO 2" LP: 216884, stopped, then 217418, the pause under 0.2 s). A stop short of the target is read as
 // that pause for this long before it counts as the end of the move (an end stop, a stall).
 constexpr auto kSettleHold = std::chrono::milliseconds(1500);
+// A move that ends further than this from its target has failed: IsMoving raises it. Nearer is logged only: 10 steps
+// is 0.34 microns on an ESATTO, far inside any focus zone.
+// TODO(primalucelab): how close a good move lands is not measured on a rig; ConformU's moves landed on the step.
+constexpr int kMissSteps = 10;
 // A SESTO SENSO 3 SC that takes a GOTO 14 ms after the frame showing it at the last target runs the whole move at
 // its final-approach creep speed (about 14 steps/s instead of 2500; fork rig 2026-12-12, #3600). A move that follows
 // an arrival goes out no sooner than this after it; a script's there-and-back a few hundred ms apart ran at full speed.
@@ -196,6 +201,8 @@ public:
         }
         const auto now = clock_.now();
         std::lock_guard<std::mutex> lock(mutex_);
+        // After the device read, so a unit unplugged after a missed move still becomes a lost link.
+        throw_if_move_failed_locked();
         if (status.moving) {
             move_hold_.clear();  // the motor started: the start hold has done its job
             settle_hold_.clear();
@@ -218,10 +225,13 @@ public:
             settle_armed_ = true;
         }
         if (settle_hold_.active(now)) return true;
-        ALPACA_LOG_WARN(kLog, "Focuser stopped at " + std::to_string(status.position) + ", " +
-                                  std::to_string(target_ - status.position) + " steps from the target " +
-                                  std::to_string(target_));
+        const int off = target_ - status.position;
+        const std::string miss = "Focuser stopped at " + std::to_string(status.position) + ", " + std::to_string(off) +
+                                 " steps from the target " + std::to_string(target_);
+        ALPACA_LOG_WARN(kLog, miss);
         end_move_locked();
+        if (std::abs(off) > kMissSteps) move_failure_ = miss;
+        throw_if_move_failed_locked();
         return false;
     }
 
@@ -286,6 +296,7 @@ public:
             std::lock_guard<std::mutex> lock(mutex_);
             const bool in_flight = has_target_ || halt_settling_;
             end_move_locked();
+            move_failure_.clear();
             if (in_flight) {
                 // A move of ours is stopped: wait for the position the motor really stopped at (#3599). Armed in
                 // the same lock that ends the move, before MOT_STOP goes out: a Move() after this point always ends
@@ -317,6 +328,7 @@ public:
             // Armed before the command goes out (decision 0022 rule 2's shape).
             std::lock_guard<std::mutex> lock(mutex_);
             end_move_locked();  // a move after a Halt ends the wait for the halted position
+            move_failure_.clear();
             target_ = position;
             has_target_ = true;
             move_hold_.arm(clock_.now(), kMoveHold);
@@ -412,6 +424,12 @@ private:
         if (rest > std::chrono::nanoseconds::zero()) clock_.sleep_for(rest);
     }
 
+    // Caller holds mutex_. The failed-async rule (ascom-contract.instructions.md, issue #3913): a move that ended off
+    // its target is raised by IsMoving until the next Move, Halt, Disconnect or Connect.
+    void throw_if_move_failed_locked() const {
+        if (!move_failure_.empty()) throw AlpacaException(move_failure_, AlpacaError::DriverException);
+    }
+
     void clear_hold() {
         std::lock_guard<std::mutex> lock(mutex_);
         end_move_locked();
@@ -471,7 +489,11 @@ private:
     // before the close, so a throwing close cannot trap the driver half-connected).
     void teardown_locked() {
         connected_.store(false);
-        clear_hold();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            end_move_locked();
+            move_failure_.clear();
+        }
         status_cache_.reset();
         temperature_cache_.reset();
         session_.close();
@@ -495,6 +517,7 @@ private:
     mutable util::HoldWindow settle_hold_;
     mutable bool settle_armed_ = false;  // the settle window was armed for this stop
     mutable bool has_target_ = false;    // a move of ours is in flight
+    mutable std::string move_failure_;   // the last move ended off its target; empty when none
     // When get_is_moving() last saw a move of ours arrive; the next move() waits out kArrivalQuiet from it.
     mutable std::optional<util::TaskClock::clock::time_point> arrived_at_;
     // After a Halt of a move of ours: waiting for the stopped position to hold (#3599).
