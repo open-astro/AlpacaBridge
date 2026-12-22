@@ -20,6 +20,7 @@
 #include <alpacacore/vendor/remotealpaca/remote_alpaca_client.h>
 
 #include <chrono>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <set>
@@ -446,4 +447,52 @@ TEST_CASE("Remote Alpaca client - a Value of the wrong kind is refused with its 
     CHECK(refusal("1e999", [&] {
               (void)rig.client.get_double("temperature");
           }).find("has a number Value, not a finite number") != std::string::npos);
+}
+
+TEST_CASE("Remote Alpaca client - upstream text in an error is cut to 1024 bytes between characters",
+          "[remotealpaca][client]") {
+    alpacacore::test::FakeHttpClient http;
+    alpacacore::util::HttpResponse reply;
+    http.set_responder([&reply](const alpacacore::test::FakeHttpClient::Request&) { return reply; });
+    RemoteAlpacaClient client{http.client(), upstream_at(11111), 1};
+    const auto message_of = [](const std::function<void()>& call) -> std::string {
+        try {
+            call();
+        } catch (const std::exception& e) {
+            return e.what();
+        }
+        return "";
+    };
+    const auto ends_with = [](const std::string& text, const std::string& end) {
+        return text.size() >= end.size() && text.compare(text.size() - end.size(), end.size(), end) == 0;
+    };
+    // The error of a JSON reply, and of an ImageBytes reply with ErrorNumber 1035.
+    const auto json_error = [&](const std::string& text) {
+        reply = {200, R"({"ErrorNumber":1035,"ErrorMessage":")" + text + "\"}", {}};
+        return message_of([&] { client.get_double("temperature"); });
+    };
+    const auto image_error = [&](const std::string& text) {
+        std::string body(44, '\0');
+        body[0] = 1;  // the metadata version
+        body[4] = 0x0B;
+        body[5] = 0x04;
+        body[16] = 44;  // DataStart
+        reply = {200, body + text, "application/imagebytes"};
+        return message_of([&] { client.get_image_array(1 << 20, std::chrono::seconds(1)); });
+    };
+    for (const auto& error_with : {std::function<std::string(const std::string&)>(json_error),
+                                   std::function<std::string(const std::string&)>(image_error)}) {
+        const std::string whole = std::string(1023, 'a') + "b";
+        CHECK(ends_with(error_with(whole), whole));
+        CHECK(ends_with(error_with(whole + "c"), "ab..."));
+        // Byte 1024 is the second one of a two-byte character, which goes as a whole.
+        const std::string split = std::string(1023, 'a') + "\xC3\xA9";
+        CHECK(ends_with(error_with(split), std::string(1023, 'a') + "..."));
+        CHECK(error_with(std::string(200000, 'x')).size() < 1200);
+    }
+
+    reply = {200, std::string(alpacacore::util::kHttpMaxResponseBytes + 1, ' '), "text/" + std::string(5000, 'x')};
+    const std::string wrong_type = message_of([&] { client.get_image_array(4 << 20, std::chrono::seconds(1)); });
+    CHECK(wrong_type.find("not ImageBytes") != std::string::npos);
+    CHECK(wrong_type.size() < 1300);
 }
