@@ -336,6 +336,7 @@ public:
     std::string last_guide_id;
     uint32_t last_guide_direction = 0;
     uint16_t last_guide_duration_ms = 0;
+    uint32_t last_single_frame_timeout_ms = 0;
     double last_temp_target = 0.0;
     /// How far control_temp() moves CURTEMP toward its target per call. The
     /// real ControlQHYCCDTemp is a PID that converges over many calls
@@ -679,7 +680,9 @@ public:
     }
 
     bool get_single_frame(const std::string& camera_id, uint8_t* buffer, uint32_t& width, uint32_t& height,
-                          uint32_t& bpp, uint32_t& channels) override {
+                          uint32_t& bpp, uint32_t& channels,
+                          const vendor::qhy::StillWanted& still_wanted = nullptr) override {
+        if (!wanted("wait for get_single_frame", still_wanted)) return false;
         hit("get_single_frame");
         require_open(camera_id);
         if (frame_throw) throw AlpacaException(*frame_throw, AlpacaError::NotConnected);
@@ -720,6 +723,12 @@ public:
         return frame_ok;
     }
 
+    void set_single_frame_timeout(const std::string& camera_id, uint32_t timeout_ms) override {
+        hit("set_single_frame_timeout");
+        require_open(camera_id);
+        last_single_frame_timeout_ms = timeout_ms;
+    }
+
     void cancel_exposure(const std::string& camera_id) override {
         hit("cancel_exposure");
         // Matches QHYSDKWrapper::cancel_exposure(): a missing/closed handle
@@ -733,7 +742,9 @@ public:
         static_cast<void>(camera_id);
     }
 
-    void guide(const std::string& camera_id, uint32_t qhy_direction, uint16_t duration_ms) override {
+    bool guide(const std::string& camera_id, uint32_t qhy_direction, uint16_t duration_ms,
+               const vendor::qhy::StillWanted& still_wanted = nullptr) override {
+        if (!wanted("wait for guide", still_wanted)) return false;
         hit("guide");
         require_open(camera_id);
         last_guide_id = camera_id;
@@ -741,6 +752,7 @@ public:
         last_guide_duration_ms = duration_ms;
         // The real call blocks for the full pulse; this does only on a timing clock (rule 1).
         timing_.block_for(std::chrono::milliseconds(duration_ms));
+        return true;
     }
 
     void control_temp(const std::string& camera_id, double target_temp_c) override {
@@ -905,6 +917,13 @@ private:
     bool pulled_now() {
         std::lock_guard<std::mutex> lock(sync_.calls_mutex);
         return sync_.pulled || sync_.replugged;
+    }
+
+    // The wrapper's wait for its call mutex, then its StillWanted check. before_call sees the wait under its own name,
+    // so a case can hold a call there; a call that is no longer wanted is not counted as made (#3910).
+    bool wanted(const char* wait, const vendor::qhy::StillWanted& still_wanted) {
+        if (before_call) before_call(wait);
+        return !still_wanted || still_wanted();
     }
 
     void hit(const char* fn) {
