@@ -7138,6 +7138,7 @@ TEST_CASE("QHY Camera Driver - a bare pull fails a guide pulse with the loss, un
     CHECK(text.find("no longer listed") != std::string::npos);
     CHECK_FALSE(driver->get_connected());
     CHECK(driver->get_link_fault() == text);
+    REQUIRE(wait_until([&] { return warns.load() > 0; }, std::chrono::seconds(5)));  // logged after the loss shows
     CHECK(warns.load() == 1);
 
     fake.set_pulled(false);
