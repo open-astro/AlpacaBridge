@@ -919,7 +919,7 @@ TEST_CASE("Bisque snapshot - a SlewToCoordinates that completes does not clear t
     bool retargeted = false;
     // The seam runs on the slewing thread after the completion answer and the position read, before the wait applies
     // Slewing false: the window a second client's retarget can land in.
-    bq::set_slew_complete_hook_for_testing(*rig.driver, [&] {
+    bq::seams_for_testing(*rig.driver).slew_complete.set([&] {
         if (retargeted) return;
         retargeted = true;
         rig.mount.slew_polls_needed = 100000;
@@ -938,7 +938,7 @@ TEST_CASE("Bisque snapshot - a SlewToCoordinates that completes does not clear t
     step_clock_until(rig.clock, done);  // the landing gate's 500 ms sleep (#2410)
     worker.join();
     CHECK_FALSE(threw.load());
-    bq::set_slew_complete_hook_for_testing(*rig.driver, {});
+    bq::seams_for_testing(*rig.driver).slew_complete.set({});
     REQUIRE(retargeted);
     REQUIRE(rig.mount.slew_commands.load() == 2);
     REQUIRE(rig.mount.slewing.load());

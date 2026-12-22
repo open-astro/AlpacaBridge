@@ -625,30 +625,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 1403,
-    "mutator": "cxx_remove_void_call",
-    "line": "motion_op_.set_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "Removing the motion_op_ spawn setter prevents the injected failure in 'Bisque FindHome whose body cannot start leaves no home running' and 'Bisque Park whose body cannot start leaves no park running'."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 1407,
-    "mutator": "cxx_remove_void_call",
-    "line": "pulse_guide_op_.set_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "Removing the pulse_guide_op_ spawn setter prevents the injected failure in 'Bisque PulseGuide whose body cannot start is not left guiding'."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 1411,
-    "mutator": "cxx_remove_void_call",
-    "line": "slew_stop_.set_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "Removing the slew_stop_ spawn setter prevents the injected failure in 'Bisque slew - an unconfirmed slew whose stop cannot start sends Abort once and Slewing raises it'."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
     "at": 1492,
     "mutator": "cxx_gt_to_ge",
     "line": "if (anchor->time_since_epoch().count() > 0 &&",
@@ -990,13 +966,5 @@
     "line": "util::run_motion_deadline(ctx, clock_, window, move_axis_cap_hooks(axis, ctx), expired);",
     "classification": "misreport",
     "reason": "Covered by 'Bisque MoveAxis - a move not renewed within 60 s is stopped, and Slewing raises it'. The hooks temporary gives a destructor artifact."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 2978,
-    "mutator": "cxx_remove_void_call",
-    "line": "bisque->set_move_axis_cap_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "The forwarder installs the refusing spawn in 'Bisque MoveAxis - a cap the slot cannot start stops the axis and fails the MoveAxis'. The IR variant removes the forwarder itself."
   }
 ]
