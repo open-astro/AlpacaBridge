@@ -4086,7 +4086,7 @@
     "mutator": "cxx_remove_void_call",
     "line": "drop_poll_in_flight_locked();",
     "classification": "skipped-gap",
-    "reason": "drop_poll_in_flight_locked() only voids a poll sample taken before the failure; seeing it needs a poll tick held between its sample and its publish (status_poll_after_sample_hook) while a blocking slew's failure lands, which no case here orders"
+    "reason": "drop_poll_in_flight_locked() only voids a poll sample taken before the failure; seeing it needs a poll tick held between its sample and its publish (status_poll_after_sample) while a blocking slew's failure lands, which no case here orders"
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
@@ -5237,7 +5237,7 @@
     "mutator": "cxx_remove_void_call",
     "line": "polled_.write([](PolledFrame&) {});",
     "classification": "skipped-gap",
-    "reason": "drop_poll_in_flight_locked() voids a poll sample taken before a command's own publish; seeing it needs a poll tick held between its sample and its publish (status_poll_after_sample_hook) across the command, which no case here orders"
+    "reason": "drop_poll_in_flight_locked() voids a poll sample taken before a command's own publish; seeing it needs a poll tick held between its sample and its publish (status_poll_after_sample) across the command, which no case here orders"
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",

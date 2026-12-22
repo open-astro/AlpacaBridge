@@ -205,11 +205,11 @@ A driver's callback hooks and spawn seams are fields of one plain struct in its 
 (`util/test_seams.h`), and a test reaches them through the driver's one access function:
 `seams_for_testing(driver).<field>.set(fn)`; an empty function clears a hook.
 
-- In a converted driver, a new callback hook or spawn seam is a field of that struct, never a new
+- A driver's new callback hook or spawn seam is a field of that struct, never a new
   `set_*_hook_for_testing()` or `set_*_spawn_for_testing()` free function. The field's comment says where the hook
-  runs and which driver locks are held there. #3888 tracks the drivers not converted yet.
+  runs and which driver locks are held there.
 - The driver binds each `TestSpawn` in its constructor; `set()` on an unbound one throws. The access function throws
-  on another vendor's driver, and one case per converted driver checks that.
+  on another vendor's driver, and a test checks that for every driver with seams.
 - A hook point in a destructor calls `run_noexcept()`.
 - Poll control, state queries and test actions (`poll_status_now_for_testing()`) keep their free functions.
 - The struct is a member (composition, [decision 0013](../../docs/decisions/0013-designs-to-avoid.md)): no base
