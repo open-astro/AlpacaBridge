@@ -183,13 +183,14 @@ TEST_CASE("SkyWatcher state - a goto whose axis a jog took before its body ran i
     CHECK(rig.mount.axis_running(1));  // the jog runs on
     rig.call([&] { rig.driver->move_axis(0, 0.0); });
     REQUIRE(rig.until([&] { return rig.idle(); }, 5s));
-    CHECK(rig.ra_tracks());
+    CHECK(rig.until([&] { return rig.ra_tracks(); }, 5s));  // the restore follows the end of Slewing
     rig.driver->set_connected(false);
 }
 
 // The home search goes on by phases, each with its own gotos. After a jog none follows, and FindHome says it failed.
 TEST_CASE("SkyWatcher state - an AutoHome that a jog interrupted sends no further phase (#3903)",
           "[skywatcher][async][moveaxis][homefailure][goto-safety]") {
+    const alpacacore::test::CaseLog log;
     Rig rig;
     rig.mount.jump_axis_degrees(2, 20.0);
     rig.driver->find_home();
@@ -203,6 +204,8 @@ TEST_CASE("SkyWatcher state - an AutoHome that a jog interrupted sends no furthe
     REQUIRE(rig.until([&] { return !rig.slewing_error().empty(); }, 10s));
     rig.run_for(15s);
     CHECK(rig.slewing_error().find("FindHome failed") != std::string::npos);
+    CHECK(log.count("FindHome failed", alpacacore::logging::LogLevel::Info) == 1);  // a client's jog is no fault
+    CHECK(log.count("FindHome failed", alpacacore::logging::LogLevel::Warn) == 0);
     CHECK(rig.mount.frames_seen('S') == targets);
     CHECK(rig.mount.start_count(2) == dec_starts);
     CHECK_FALSE(rig.mount.axis_running(1));
