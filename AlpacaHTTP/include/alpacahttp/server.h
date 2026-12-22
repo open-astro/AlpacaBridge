@@ -50,8 +50,15 @@ public:
     // Start the server in background thread
     void start_async();
 
-    // Stop the server
+    // Stop the server. A later start serves again, and so does a restart from the web UI that this call overlaps: a
+    // process that ends calls shut_down() instead.
     void stop();
+
+    // Stop the server for good, for a process that is about to end (issue #3918): waits for a restart in progress,
+    // lets no later one begin, and stop()s. From then on start() and start_async() do nothing. When it returns no
+    // request can reach a driver, so the caller can destroy the drivers, whose motor stops go out then. Call it from
+    // any thread but a server's own: a shutdown callback runs on the thread this call joins.
+    void shut_down();
 
     // Check if server is running. stop() clears running_ before it joins, so
     // a restart (stop then start on the Router's delayed thread) read false
@@ -178,6 +185,8 @@ private:
     Config config_;
     Router router_;
     std::atomic<bool> running_{false};
+    // Set by shut_down() and never cleared: no start follows it.
+    std::atomic<bool> final_stop_{false};
     // Set when the accept loop ended with running_ still set: a select error,
     // or a lost listener no rebind could replace. Nothing listens any more,
     // so is_running() reads false and the embedder exits 1 for systemd to
@@ -237,6 +246,10 @@ private:
         // it up closes it (gracefully, off the reactor thread) instead of
         // reading from it.
         bool close_only{false};
+        // What the worker that serves it is doing. SendingBounded is a response begun after stop() did, which ends
+        // within stop()'s grace by its own deadline. Guarded by queue_mutex_.
+        enum class Phase : std::uint8_t { Reading, Handling, Sending, SendingBounded };
+        Phase phase{Phase::Reading};
     };
     using ConnectionPtr = std::unique_ptr<Connection>;
 
@@ -256,6 +269,12 @@ private:
     // loops and acquires again.
     std::counting_semaphore<> ready_signal_{0};
     bool shutdown_workers_{false};
+    // The connections workers serve now, so stop() can end the ones a slow peer holds (cut_slow_connections()).
+    // serving_cut_ says it has: a read begun later gets only what has already arrived. All under queue_mutex_;
+    // serving_cv_ is notified when a phase or serving_ changes.
+    std::vector<const Connection*> serving_;
+    bool serving_cut_{false};
+    std::condition_variable serving_cv_;
     // Worker threads currently alive, including any that detached themselves
     // across a restart. Counted at SPAWN (before the thread has executed an
     // instruction), decremented by the thread on exit. stop() and each
@@ -354,6 +373,11 @@ private:
     void worker_thread(std::uint64_t generation);
     enum class ServeResult : std::uint8_t { KeepOpen, Close };
     ServeResult serve_one_request(Connection& conn);
+    bool send_response(Connection& conn, const Response& response);
+    void send_error(Connection& conn, int status, const char* reason, const char* body);
+    void set_phase(Connection& conn, Connection::Phase phase);
+    void end_serving(const Connection& conn);
+    void cut_slow_connections();
     void park_connection(ConnectionPtr conn);
     void enqueue_ready(ConnectionPtr conn);
     void close_connection(ConnectionPtr conn, bool graceful);
