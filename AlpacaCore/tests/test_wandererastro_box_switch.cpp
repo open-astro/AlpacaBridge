@@ -112,10 +112,12 @@ TEST_CASE("WandererAstro Box Switch Driver - Value range validation", "[wanderer
     require_alpaca_error([&]() { driver->get_min_switch_value(-1); }, alpacacore::AlpacaError::InvalidValue);
     require_alpaca_error([&]() { driver->get_max_switch_value(24); }, alpacacore::AlpacaError::InvalidValue);
     require_alpaca_error([&]() { driver->get_switch_step(24); }, alpacacore::AlpacaError::InvalidValue);
-    // Position value validation itself runs after the connection check, so a
-    // bad value on a disconnected driver reports NotConnected — same ordering
-    // as the other Wanderer switch drivers.
-    require_alpaca_error([&]() { driver->set_switch_value(4, 500.0); }, alpacacore::AlpacaError::NotConnected);
+    // The ranges are static, so a bad value precedes the connection check too, on a read-only id as well.
+    require_alpaca_error([&]() { driver->set_switch_value(4, 500.0); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&]() { driver->set_switch_value(3, 4.9); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&]() { driver->set_switch_value(14, 31.0); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&]() { driver->set_switch_value(4, std::nan("")); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&]() { driver->set_switch_value(4, 100.0); }, alpacacore::AlpacaError::NotConnected);
 }
 
 TEST_CASE("WandererAstro Box Switch Driver - Disconnected DeviceState", "[wandererastro][switch][unit]") {
@@ -259,7 +261,7 @@ TEST_CASE("WandererAstro Box Switch Driver - Silent link faults reads, frames re
     require_alpaca_error([&]() { (void)driver->get_switch_value(14); }, alpacacore::AlpacaError::DriverException);
     require_alpaca_error([&]() { (void)driver->get_switch(7); }, alpacacore::AlpacaError::DriverException);
     require_alpaca_error([&]() { driver->set_switch(7, false); }, alpacacore::AlpacaError::DriverException);
-    require_alpaca_error([&]() { driver->set_switch_value(10, 128.0); }, alpacacore::AlpacaError::DriverException);
+    require_alpaca_error([&]() { driver->set_switch_value(10, 1.0); }, alpacacore::AlpacaError::DriverException);
     // Nothing went on the wire while faulted.
     REQUIRE(box.wait_for_quiet(std::chrono::seconds(5)));  // the streamer has read whatever was written
     CHECK_FALSE(box.received("200"));
@@ -1790,4 +1792,41 @@ TEST_CASE("WandererAstro Box Switch Driver - the loss stamp is taken before the 
     clock.watch(nullptr);
     driver->set_connected(false);  // joins the reader, which notes the stamp
     CHECK(alpacacore::vendor::wandererastro::consume_link_lost_at_for_testing(*driver) == lost_at);
+}
+
+// Issue #3922. Falsified by: wandererastro_box_switch_driver.cpp set_switch_value() without its write_mutex_ lock.
+TEST_CASE("WandererAstro Box Switch Driver - of two concurrent writes the last one sent is the one reported",
+          "[wandererastro][switch][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(20));
+    auto driver = wanderer::create_wandererastro_box_switch(0, box.slave_path(), 19200, clock);
+    driver->set_connected(true);
+    box.set_muted(true);  // no frame ends the reported value
+    REQUIRE(alpacacore::test::wanderer::drain_after_mute(box, clock));
+    alpacacore::test::Latch latch;
+    std::atomic<bool> first{true};
+    wanderer::seams_for_testing(*driver).write_sent.set([&] {
+        if (first.exchange(false)) latch.block();
+    });
+
+    std::thread older([&] { driver->set_switch(7, true); });  // DC8-9 on
+    const alpacacore::test::ReleaseLatchOnExit release{latch};
+    const bool held = latch.wait_entered();
+    std::atomic<bool> newer_done{false};
+    std::thread newer([&] {
+        driver->set_switch(7, false);
+        newer_done = true;
+    });
+    // The newer write must wait for the held one: a write that overtakes it ends well within this bound.
+    const bool overtook = wait_until([&] { return newer_done.load(); }, std::chrono::milliseconds(200));
+    latch.release();
+    older.join();
+    newer.join();
+
+    REQUIRE(held);
+    CHECK_FALSE(overtook);
+    REQUIRE(wait_until([&] { return box.commands().size() == 2; }, std::chrono::seconds(5)));
+    CHECK(box.commands() == std::vector<std::string>{"201", "200"});
+    CHECK_FALSE(driver->get_switch(7));
+    driver->set_connected(false);
 }
