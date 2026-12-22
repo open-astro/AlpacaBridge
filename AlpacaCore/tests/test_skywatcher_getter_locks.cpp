@@ -272,8 +272,8 @@ TEST_CASE("SkyWatcher getters - a connect on the wire holds up no getter and rea
         CHECK_FALSE(driver->get_connected());
         require_alpaca_error([&] { (void)driver->get_right_ascension(); }, alpacacore::AlpacaError::NotConnected);
         require_alpaca_error([&] { (void)driver->get_slewing(); }, alpacacore::AlpacaError::NotConnected);
-        CHECK(driver->get_site_latitude() == kSiteLatitude);
-        CHECK(driver->get_site_longitude() == kSiteLongitude);
+        require_alpaca_error([&] { (void)driver->get_site_latitude(); }, alpacacore::AlpacaError::NotConnected);
+        require_alpaca_error([&] { (void)driver->get_site_longitude(); }, alpacacore::AlpacaError::NotConnected);
         CHECK(std::chrono::duration_cast<milliseconds>(steady_clock::now() - start) < kGetterBudget);
         ++sampled;
         std::this_thread::sleep_for(milliseconds(20));

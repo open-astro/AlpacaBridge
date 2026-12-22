@@ -1622,11 +1622,11 @@ TEST_CASE("Builtin catalog - the SkyWatcher factory passes the values through an
         REQUIRE_NOTHROW(allowed = catalog.create(kSkyWatcherKey, config, 12));
         REQUIRE(allowed != nullptr);
         CHECK(dynamic_cast<TelescopeDriver&>(*allowed).allow_raw_motion_commands());
-        // The site getters return the stored value under the mutex with no
-        // connection check (the #398 test_routing case relies on the same).
-        CHECK(telescope->get_site_latitude() == -33.87);
-        CHECK(telescope->get_site_longitude() == 151.21);
-        CHECK(telescope->get_site_elevation() == 42.0);
+        // The site getters are NotConnected while disconnected (#3921); the seam reads what the factory injected.
+        require_alpaca_error([&] { (void)telescope->get_site_latitude(); }, AlpacaError::NotConnected);
+        CHECK(alpacacore::vendor::skywatcher::site_for_testing(*telescope).latitude == -33.87);
+        CHECK(alpacacore::vendor::skywatcher::site_for_testing(*telescope).longitude == 151.21);
+        CHECK(alpacacore::vendor::skywatcher::site_for_testing(*telescope).elevation == 42.0);
         // The optics are ASCOM members, NotConnected while disconnected; the seam reads what the factory injected.
         require_alpaca_error([&] { (void)telescope->get_aperture_diameter(); }, AlpacaError::NotConnected);
         CHECK(alpacacore::vendor::skywatcher::optics_for_testing(*telescope) == std::pair{0.2, 1.0});
@@ -1697,9 +1697,9 @@ TEST_CASE("Builtin catalog - the SkyWatcher factory passes the values through an
         CHECK_FALSE(driver->get_connected());
         auto* telescope = dynamic_cast<TelescopeDriver*>(driver.get());
         REQUIRE(telescope != nullptr);
-        CHECK(telescope->get_site_latitude() == 51.477833);
-        CHECK(telescope->get_site_longitude() == -0.0015);
-        CHECK(telescope->get_site_elevation() == 42.0);
+        CHECK(alpacacore::vendor::skywatcher::site_for_testing(*telescope).latitude == 51.477833);
+        CHECK(alpacacore::vendor::skywatcher::site_for_testing(*telescope).longitude == -0.0015);
+        CHECK(alpacacore::vendor::skywatcher::site_for_testing(*telescope).elevation == 42.0);
     }
 }
 

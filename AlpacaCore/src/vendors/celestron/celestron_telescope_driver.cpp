@@ -865,6 +865,7 @@ public:
 
     double get_site_elevation() const override {
         std::lock_guard<std::mutex> lock(mutex_);
+        check_connected();
         if (!site_elevation_m_) {
             throw AlpacaException("SiteElevation has not been set", AlpacaError::InvalidOperation);
         }
@@ -896,6 +897,7 @@ public:
 
     double get_site_latitude() const override {
         std::lock_guard<std::mutex> lock(mutex_);
+        check_connected();
         throw_if_link_faulted();
         if (!site_info_valid_) {
             throw AlpacaException("SiteLatitude not available — location not set on mount",
@@ -921,6 +923,7 @@ public:
 
     double get_site_longitude() const override {
         std::lock_guard<std::mutex> lock(mutex_);
+        check_connected();
         throw_if_link_faulted();
         if (!site_info_valid_) {
             throw AlpacaException("SiteLongitude not available — location not set on mount",

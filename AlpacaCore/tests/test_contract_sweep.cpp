@@ -897,6 +897,12 @@ std::vector<Probe> not_connected_probes(AlpacaDriver& d, DeviceType type, const 
             p.push_back({"get_focal_length", [&] { (void)t.get_focal_length(); }});
             p.push_back({"get_slew_settle_time", [&] { (void)t.get_slew_settle_time(); }});
             p.push_back({"set_slew_settle_time(1)", [&] { t.set_slew_settle_time(1); }});
+            // #3921: the reads only. The site setters are config injection too (the catalogs set SiteElevation before
+            // a connect).
+            p.push_back({"get_site_latitude", [&] { (void)t.get_site_latitude(); }});
+            p.push_back({"get_site_longitude", [&] { (void)t.get_site_longitude(); }});
+            p.push_back({"get_site_elevation", [&] { (void)t.get_site_elevation(); }});
+            p.push_back({"get_sidereal_time", [&] { (void)t.get_sidereal_time(); }});
             break;
         }
         case DeviceType::Switch: {

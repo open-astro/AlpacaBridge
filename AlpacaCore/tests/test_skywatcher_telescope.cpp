@@ -158,13 +158,13 @@ TEST_CASE("SkyWatcher Telescope Driver - Target and site members while disconnec
     require_alpaca_error([&] { driver->set_target_declination(-30.25); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&] { driver->get_target_right_ascension(); }, alpacacore::AlpacaError::NotConnected);
 
-    // Site properties validate their documented ranges (disconnected OK).
+    // The site setters work disconnected (the catalog and the web UI write them then); the getters do not (#3921).
     driver->set_site_latitude(51.5);
-    CHECK(driver->get_site_latitude() == 51.5);
+    CHECK(alpacacore::vendor::skywatcher::site_for_testing(*driver).latitude == 51.5);
     driver->set_site_longitude(-0.12);
-    CHECK(driver->get_site_longitude() == -0.12);
+    CHECK(alpacacore::vendor::skywatcher::site_for_testing(*driver).longitude == -0.12);
     driver->set_site_elevation(35.0);
-    CHECK(driver->get_site_elevation() == 35.0);
+    CHECK(alpacacore::vendor::skywatcher::site_for_testing(*driver).elevation == 35.0);
 
     // SlewSettleTime is an ASCOM member: NotConnected while disconnected (the optics too).
     require_alpaca_error([&] { (void)driver->get_slew_settle_time(); }, alpacacore::AlpacaError::NotConnected);
@@ -237,15 +237,12 @@ TEST_CASE("SkyWatcher Telescope Driver - State machine", "[skywatcher][telescope
     require_alpaca_error([&] { (void)driver->get_declination_rate(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&] { (void)driver->get_right_ascension_rate(); }, alpacacore::AlpacaError::NotConnected);
 
-    // Sidereal time is computed host-side from the site longitude. With no
-    // site it is InvalidOperation (decision 0019); once the site is set it is
-    // a valid hour value even when disconnected.
-    require_alpaca_error([&] { (void)driver->get_sidereal_time(); }, alpacacore::AlpacaError::InvalidOperation);
+    // Sidereal time is computed host-side from the site longitude, but NotConnected comes first (#3921), with the
+    // site set or not. test_skywatcher_async.cpp checks it on a connected driver.
+    require_alpaca_error([&] { (void)driver->get_sidereal_time(); }, alpacacore::AlpacaError::NotConnected);
     driver->set_site_latitude(51.477833);
     driver->set_site_longitude(-0.0015);
-    double lst = driver->get_sidereal_time();
-    CHECK(lst >= 0.0);
-    CHECK(lst < 24.0);
+    require_alpaca_error([&] { (void)driver->get_sidereal_time(); }, alpacacore::AlpacaError::NotConnected);
 
     // The guide rate is mount configuration but still a property of a connected device (open-astro#1786). Its
     // default is checked on a connected driver in test_skywatcher_snapshot.cpp.
@@ -300,17 +297,17 @@ TEST_CASE("SkyWatcher Telescope Driver - non-finite site input is rejected",
     SECTION("SiteElevation") {
         driver->set_site_elevation(120.0);
         require_alpaca_error([&] { driver->set_site_elevation(nan); }, alpacacore::AlpacaError::InvalidValue);
-        CHECK(driver->get_site_elevation() == 120.0);
+        CHECK(alpacacore::vendor::skywatcher::site_for_testing(*driver).elevation == 120.0);
     }
     SECTION("SiteLatitude") {
         driver->set_site_latitude(35.0);
         require_alpaca_error([&] { driver->set_site_latitude(nan); }, alpacacore::AlpacaError::InvalidValue);
-        CHECK(driver->get_site_latitude() == 35.0);
+        CHECK(alpacacore::vendor::skywatcher::site_for_testing(*driver).latitude == 35.0);
     }
     SECTION("SiteLongitude") {
         driver->set_site_longitude(-106.0);
         require_alpaca_error([&] { driver->set_site_longitude(nan); }, alpacacore::AlpacaError::InvalidValue);
-        CHECK(driver->get_site_longitude() == -106.0);
+        CHECK(alpacacore::vendor::skywatcher::site_for_testing(*driver).longitude == -106.0);
     }
 }
 

@@ -12,6 +12,10 @@
 
 #include "test_routing_support.h"
 
+#ifdef ALPACACORE_ENABLE_SKYWATCHER
+#include <alpacacore/vendor/skywatcher/skywatcher_telescope_driver.h>
+#endif
+
 void run_persisted_config_validation(alpacahttp::Router& router) {
 #ifdef ALPACACORE_ENABLE_SKYWATCHER
     {
@@ -95,10 +99,9 @@ void run_persisted_config_validation(alpacahttp::Router& router) {
         // The assertion that matters is the CLEAR. Replacing the warn-and-skip
         // with `*field.out = value;` -- which restores the #398 bug for every
         // device already on disk, the larger population -- still registers the
-        // device, so registration alone proves nothing. SkyWatcher's site
-        // getters answer without a connection, and since decision 0019 a
-        // coordinate that was never set reads as InvalidOperation, so the clear
-        // is observable here: the cleared latitude is unset, not 200.
+        // device, so registration alone proves nothing. The site the driver
+        // holds is read through its test seam (the getters are NotConnected
+        // here, #3921): the cleared latitude is unset, not 200.
         const std::filesystem::path persisted = std::filesystem::path("config") / "registered_devices.json";
         std::string original;
         if (std::filesystem::exists(persisted)) {
@@ -121,10 +124,11 @@ void run_persisted_config_validation(alpacahttp::Router& router) {
         }
 
         alpacahttp::Router startup_router;
-        const auto lat_json = nlohmann::json::parse(
-            route_request(startup_router, "GET", "/api/v1/telescope/9633/sitelatitude").body(), nullptr, false);
-        const auto lon_json = nlohmann::json::parse(
-            route_request(startup_router, "GET", "/api/v1/telescope/9633/sitelongitude").body(), nullptr, false);
+        const auto device =
+            alpacacore::management::DeviceRegistry::instance().get_device(alpacacore::DeviceType::Telescope, 9633);
+        const auto* telescope = dynamic_cast<const alpacacore::TelescopeDriver*>(device.get());
+        const auto site = telescope != nullptr ? alpacacore::vendor::skywatcher::site_for_testing(*telescope)
+                                               : alpacacore::vendor::skywatcher::SiteForTesting{};
 
         const auto restore_original = [&] {
             std::ofstream restore(persisted, std::ios::trunc);
@@ -136,13 +140,10 @@ void run_persisted_config_validation(alpacahttp::Router& router) {
 
         // Registered despite the bad coordinate, and the bad coordinate did
         // NOT reach the driver: the latitude reads as never set.
-        EXPECT(!lat_json.is_discarded() &&
-               lat_json.value("ErrorNumber", -1) == static_cast<int>(alpacacore::AlpacaError::InvalidOperation));
-        EXPECT(lat_json.value("ErrorMessage", std::string()) == "SiteLatitude has not been set");
+        EXPECT(telescope != nullptr && !site.latitude.has_value());
         // The valid sibling on the same entry is still applied -- the skip is
         // per field, not per entry.
-        EXPECT(!lon_json.is_discarded() && lon_json.value("ErrorNumber", -1) == 0);
-        EXPECT(std::abs(lon_json["Value"].get<double>() - 172.6) < 1e-9);
+        EXPECT(site.longitude.has_value() && std::abs(*site.longitude - 172.6) < 1e-9);
     }
     {
         // issue #408 (second item): the startup WARN for a half-configured

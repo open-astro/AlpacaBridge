@@ -564,11 +564,8 @@ TEST_CASE("Bisque Telescope Driver - Target Coordinate Persistence", "[bisque][t
 }
 
 TEST_CASE("Bisque Telescope Driver - Site Property Validation", "[bisque][telescope][unit]") {
-    alpacacore::vendor::bisque::ConnectionInfo conn;
-    conn.host = "localhost";
-    conn.tcp_port = 3040;
-
-    auto driver = alpacacore::vendor::bisque::create_bisque_telescope(0, conn);
+    ConnectedFakeBisque mount;  // the site reads need a connection (#3921)
+    auto& driver = mount.driver;
 
     require_alpaca_error([&]() { driver->set_site_elevation(-300.1); }, alpacacore::AlpacaError::InvalidValue);
     require_alpaca_error([&]() { driver->set_site_elevation(10000.1); }, alpacacore::AlpacaError::InvalidValue);
@@ -709,19 +706,22 @@ TEST_CASE("Bisque Telescope Driver - non-finite input is rejected", "[bisque][te
                              alpacacore::AlpacaError::ValueNotSet);
     }
     SECTION("SiteElevation") {
-        driver->set_site_elevation(120.0);
-        require_alpaca_error([&]() { driver->set_site_elevation(nan); }, alpacacore::AlpacaError::InvalidValue);
-        CHECK(driver->get_site_elevation() == 120.0);
+        ConnectedFakeBisque mount;  // the site reads need a connection (#3921)
+        mount.driver->set_site_elevation(120.0);
+        require_alpaca_error([&]() { mount.driver->set_site_elevation(nan); }, alpacacore::AlpacaError::InvalidValue);
+        CHECK(mount.driver->get_site_elevation() == 120.0);
     }
     SECTION("SiteLatitude") {
-        driver->set_site_latitude(35.0);
-        require_alpaca_error([&]() { driver->set_site_latitude(nan); }, alpacacore::AlpacaError::InvalidValue);
-        CHECK(driver->get_site_latitude() == 35.0);
+        ConnectedFakeBisque mount;  // the site reads need a connection (#3921)
+        mount.driver->set_site_latitude(35.0);
+        require_alpaca_error([&]() { mount.driver->set_site_latitude(nan); }, alpacacore::AlpacaError::InvalidValue);
+        CHECK(mount.driver->get_site_latitude() == 35.0);
     }
     SECTION("SiteLongitude") {
-        driver->set_site_longitude(-106.0);
-        require_alpaca_error([&]() { driver->set_site_longitude(nan); }, alpacacore::AlpacaError::InvalidValue);
-        CHECK(driver->get_site_longitude() == -106.0);
+        ConnectedFakeBisque mount;  // the site reads need a connection (#3921)
+        mount.driver->set_site_longitude(-106.0);
+        require_alpaca_error([&]() { mount.driver->set_site_longitude(nan); }, alpacacore::AlpacaError::InvalidValue);
+        CHECK(mount.driver->get_site_longitude() == -106.0);
     }
     // Bisque's guide-rate setter has no range check at all, so infinity gets
     // through as well as NaN.
@@ -2650,14 +2650,11 @@ TEST_CASE("Bisque Telescope Driver - unsupported members check the connection be
 
 TEST_CASE("Bisque Telescope Driver spec audit - SiteElevation never set throws InvalidOperation",
           "[bisque][telescope][unit][spec-audit]") {
-    alpacacore::vendor::bisque::ConnectionInfo conn;
-    conn.host = "localhost";
-    conn.tcp_port = 3040;
-    auto driver = alpacacore::vendor::bisque::create_bisque_telescope(0, conn);
+    ConnectedFakeBisque rig;
     // ASCOM time-and-place FAQ (decision 0019): a site value never set reads as InvalidOperation, not 0 m.
-    require_alpaca_error([&] { (void)driver->get_site_elevation(); }, alpacacore::AlpacaError::InvalidOperation);
-    driver->set_site_elevation(42.0);
-    CHECK(driver->get_site_elevation() == 42.0);
+    require_alpaca_error([&] { (void)rig.driver->get_site_elevation(); }, alpacacore::AlpacaError::InvalidOperation);
+    rig.driver->set_site_elevation(42.0);
+    CHECK(rig.driver->get_site_elevation() == 42.0);
 }
 
 // #1838: park() sends Park and polls IsParked for up to 300 s before it sets parked_, so a slew in that window
@@ -7143,11 +7140,16 @@ TEST_CASE("Bisque catalog leaves the site elevation unset when none is configure
     DeviceCatalog catalog;
     register_builtin_schemas(catalog);
     register_builtin_factories(catalog);
+    alpacacore::test::FakeMountServer server([](const std::string&) { return std::string("1#"); });
+    REQUIRE(server.ok());
     DeviceConfig config;
+    config.set("host", std::string{"127.0.0.1"});
+    config.set("tcpPort", static_cast<std::int64_t>(server.port()));
 
     auto device = catalog.create({"bisque", DeviceType::Telescope}, config, 0);
     auto* telescope = dynamic_cast<alpacacore::TelescopeDriver*>(device.get());
     REQUIRE(telescope != nullptr);
+    telescope->set_connected(true);
     require_alpaca_error([&] { (void)telescope->get_site_elevation(); }, alpacacore::AlpacaError::InvalidOperation);
 }
 

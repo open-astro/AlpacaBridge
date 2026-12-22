@@ -928,6 +928,7 @@ public:
 
     double get_sidereal_time() const override {
         std::lock_guard<std::mutex> lock(mutex_);
+        check_connected();
         throw_if_link_lost_or_faulted();
         // No handset read here: the poll retries an unread site (decision 0010), so DeviceState costs no transaction.
         refuse_without_site_locked("SiderealTime");
@@ -936,6 +937,7 @@ public:
 
     double get_site_elevation() const override {
         std::lock_guard<std::mutex> lock(mutex_);
+        check_connected();
         if (!site_elevation_m_) {
             throw AlpacaException("SiteElevation has not been set", AlpacaError::InvalidOperation);
         }

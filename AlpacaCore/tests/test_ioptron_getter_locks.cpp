@@ -135,9 +135,11 @@ TEST_CASE("iOptron telescope - members that need no device access answer while a
     REQUIRE(driver->get_connecting());
     const auto sampled_from = steady_clock::now();
 
-    // Served from the driver: identity, limits, capabilities and client-held values.
+    // Served from the driver: identity, limits and capabilities. A client-held value is not connected yet (#3921).
     check_answers_at_once("Name", [&] { CHECK(driver->get_name() == "iOptron Telescope"); });
-    check_answers_at_once("SiteElevation", [&] { CHECK(driver->get_site_elevation() == 120.0); });
+    check_answers_at_once("SiteElevation", [&] {
+        alpacacore::test::require_alpaca_error([&] { driver->get_site_elevation(); }, AlpacaError::NotConnected);
+    });
     check_answers_at_once("CanPark", [&] { CHECK(driver->get_can_park()); });
     check_answers_at_once("AxisRates", [&] { CHECK_FALSE(driver->get_axis_rate_ranges(0).empty()); });
     check_answers_at_once("SupportedActions", [&] { CHECK(driver->get_supported_actions().empty()); });

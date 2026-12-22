@@ -1399,6 +1399,7 @@ public:
     }
     
     double get_site_elevation() const override {
+        check_connected_lock_free();
         StateLock lock(lock_gate_, StateLock::Mode::State);
         if (!site_elevation_m_) {
             throw AlpacaException("SiteElevation has not been set", AlpacaError::InvalidOperation);

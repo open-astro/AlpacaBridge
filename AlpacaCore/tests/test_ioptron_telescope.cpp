@@ -1820,10 +1820,10 @@ TEST_CASE("iOptron Telescope Driver - the UTCDate readback after a write moves b
 // iOptron setter that validates without a connection, so it is the one that
 // stored NaN on a disconnected driver; the others are covered while connected.
 TEST_CASE("iOptron Telescope Driver - non-finite site elevation is rejected", "[ioptron][telescope][unit][nonfinite]") {
-    alpacacore::vendor::ioptron::ConnectionInfo conn;
-    conn.type = alpacacore::vendor::ioptron::ConnectionType::Serial;
-    conn.port_path = "/dev/null";
-    auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope(0, conn);
+    alpacacore::test::FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope(0, loopback_endpoint(mount.port()));
+    driver->set_connected(true);
 
     driver->set_site_elevation(120.0);
     require_alpaca_error([&]() { driver->set_site_elevation(std::numeric_limits<double>::quiet_NaN()); },
@@ -4726,10 +4726,10 @@ TEST_CASE("iOptron Telescope Driver spec audit - connected DoesRefraction is not
 
 TEST_CASE("iOptron Telescope Driver spec audit - SiteElevation never set throws InvalidOperation",
           "[ioptron][telescope][unit][spec-audit]") {
-    alpacacore::vendor::ioptron::ConnectionInfo conn;
-    conn.type = alpacacore::vendor::ioptron::ConnectionType::Serial;
-    conn.port_path = "/dev/null";
-    auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope(0, conn);
+    alpacacore::test::FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope(0, loopback_endpoint(mount.port()));
+    driver->set_connected(true);
     // ASCOM time-and-place FAQ (decision 0019): a site value never set reads as InvalidOperation, not 0 m.
     require_alpaca_error([&] { (void)driver->get_site_elevation(); }, alpacacore::AlpacaError::InvalidOperation);
     driver->set_site_elevation(42.0);

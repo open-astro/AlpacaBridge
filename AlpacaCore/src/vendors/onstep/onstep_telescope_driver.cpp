@@ -1798,6 +1798,7 @@ public:
     // place (decision 0019, #1478). Lock-free: the protocol has no elevation
     // command, so this never waits on the mount.
     double get_site_elevation() const override {
+        check_connected_lock_free();
         const double elevation = site_elevation_m_.load();
         if (std::isnan(elevation)) {
             throw AlpacaException("SiteElevation has not been set", AlpacaError::InvalidOperation);

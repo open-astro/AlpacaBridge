@@ -222,8 +222,9 @@ TEST_CASE("iOptron telescope - CommandBool and CommandString send a motion comma
 // ── Range checks ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 TEST_CASE("iOptron telescope - SiteElevation accepts both ends of its range", "[ioptron][telescope][unit]") {
-    io::ConnectionInfo info = serial_endpoint("/dev/null");
-    auto driver = io::create_ioptron_telescope(0, info);
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    FakeTaskClock clock;
+    auto driver = connected_driver(mount, clock);  // the read needs a connection (#3921)
     REQUIRE_NOTHROW(driver->set_site_elevation(-300.0));
     CHECK(driver->get_site_elevation() == -300.0);
     REQUIRE_NOTHROW(driver->set_site_elevation(10000.0));

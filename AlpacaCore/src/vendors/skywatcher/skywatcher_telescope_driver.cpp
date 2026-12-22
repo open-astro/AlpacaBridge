@@ -1402,6 +1402,7 @@ public:
     // longitude are read together from one client-clock snapshot, so a UTCDate or SiteLongitude write
     // racing this read gives the old state or the new one, never a mix of the two.
     double get_sidereal_time() const override {
+        check_connected();
         require_site_locked();
         return local_sidereal_hours();
     }
@@ -1412,6 +1413,7 @@ public:
     // getters below. The setter writes the value before the flag; the acquire load
     // of the flag here orders the value read after it.
     double get_site_elevation() const override {
+        check_connected();
         if (!site_elevation_set_.load(std::memory_order_acquire)) {
             throw AlpacaException("SiteElevation has not been set", AlpacaError::InvalidOperation);
         }
@@ -1429,6 +1431,7 @@ public:
     // Lock-free (decision 0016 rule 1), like get_site_elevation(): the setter writes the value before the
     // flag, and the acquire load of the flag here orders the value read after it.
     double get_site_latitude() const override {
+        check_connected();
         if (!site_latitude_set_.load(std::memory_order_acquire)) {
             throw AlpacaException("SiteLatitude has not been set", AlpacaError::InvalidOperation);
         }
@@ -1530,6 +1533,7 @@ public:
 
     // Reads the client-clock snapshot, the one place the longitude is published (decision 0016 rule 1).
     double get_site_longitude() const override {
+        check_connected();
         std::lock_guard<std::mutex> lock(client_clock_mutex_);
         if (!client_clock_.site_longitude_set) {
             throw AlpacaException("SiteLongitude has not been set", AlpacaError::InvalidOperation);
@@ -7571,6 +7575,15 @@ public:
         return {aperture_diameter_m_.load(), focal_length_m_.load()};
     }
 
+    SiteForTesting site_for_testing() const {
+        SiteForTesting site;
+        if (site_latitude_set_.load()) site.latitude = site_latitude_.load();
+        if (site_elevation_set_.load()) site.elevation = site_elevation_m_.load();
+        std::lock_guard<std::mutex> lock(client_clock_mutex_);
+        if (client_clock_.site_longitude_set) site.longitude = client_clock_.site_longitude;
+        return site;
+    }
+
     void set_status_poll_paused_for_testing(bool paused) { status_poll_paused_for_testing_.store(paused); }
 
     bool limit_guard_live_for_testing() const { return limit_guard_.live(); }
@@ -8168,6 +8181,11 @@ bool pulse_hold_active_for_testing(TelescopeDriver& driver, int axis) {
 std::pair<double, double> optics_for_testing(const TelescopeDriver& driver) {
     const auto* sw = dynamic_cast<const SkyWatcherTelescopeDriver*>(&driver);
     return sw != nullptr ? sw->optics_for_testing() : std::pair<double, double>{-1.0, -1.0};
+}
+
+SiteForTesting site_for_testing(const TelescopeDriver& driver) {
+    const auto* sw = dynamic_cast<const SkyWatcherTelescopeDriver*>(&driver);
+    return sw != nullptr ? sw->site_for_testing() : SiteForTesting{};
 }
 
 bool limit_guard_live_for_testing(const TelescopeDriver& driver) {

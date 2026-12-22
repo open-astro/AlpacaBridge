@@ -577,17 +577,21 @@ TEST_CASE("OnStep Telescope Driver - UTCDate throws InvalidOperation when the mo
 
 TEST_CASE("OnStep Telescope Driver - SiteElevation throws InvalidOperation until it is set",
           "[onstep][telescope][unit]") {
-    alpacacore::vendor::onstep::ConnectionInfo conn;
-    conn.type = alpacacore::vendor::onstep::ConnectionType::Network;
-    conn.host = "127.0.0.1";
-    conn.tcp_port = 1;
-    auto unset = alpacacore::vendor::onstep::create_onstep_telescope(0, conn);
+    ConnectedRig rig;  // the read needs a connection (#3921)
+    auto& unset = rig.driver;
     require_alpaca_error([&] { (void)unset->get_site_elevation(); }, alpacacore::AlpacaError::InvalidOperation);
     unset->set_site_elevation(250.0);
     CHECK(unset->get_site_elevation() == 250.0);
+    unset->set_connected(false);
 
+    alpacacore::vendor::onstep::ConnectionInfo conn;
+    conn.type = alpacacore::vendor::onstep::ConnectionType::Network;
+    conn.host = "127.0.0.1";
+    conn.tcp_port = rig.server.port();
+    conn.response_timeout_ms = 50;
     auto configured = alpacacore::vendor::onstep::create_onstep_telescope_with_site(0, conn, std::nullopt, std::nullopt,
                                                                                     0.0, std::nullopt);
+    REQUIRE(alpacacore::test::settle_connected(*configured, true, std::chrono::seconds(5)));
     CHECK(configured->get_site_elevation() == 0.0);  // a configured 0 m is a real place
 }
 
