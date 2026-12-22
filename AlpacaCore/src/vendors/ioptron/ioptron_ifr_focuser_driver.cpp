@@ -192,7 +192,8 @@ public:
     void halt() override {
         const detail::IfrSessionHolder::LossStamp loss_stamp{session_};
         const auto link = connected_link();
-        lose_link_if_fault_stale(*link);
+        // Only for a stale fault: losing the link takes the I/O lock, and the stop below must be the next turn on it.
+        if (status_cache_.fault_stale()) lose_link_if_fault_stale(*link);
         {
             std::lock_guard<std::mutex> lock(mutex_);
             move_hold_.clear();

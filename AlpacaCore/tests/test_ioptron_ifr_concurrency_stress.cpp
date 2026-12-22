@@ -81,7 +81,9 @@ TEST_CASE("iFR rotator - concurrent connect/disconnect/operate stress", "[ioptro
     auto driver = alpacacore::vendor::ioptron::create_ifr_rotator(0, fake.slave_path());
     REQUIRE(alpacacore::test::settle_connected(*driver, true));
 
-    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected};
+    // A Halt of one thread cancels another thread's move that was not sent yet (InvalidOperation).
+    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected,
+                                            alpacacore::AlpacaError::InvalidOperation};
     alpacacore::test::run_lifecycle_stress(
         *driver, [&guard](AlpacaDriver& d) { rotator_operate(guard, static_cast<alpacacore::RotatorDriver&>(d)); });
     CHECK(alpacacore::test::settle_connected(*driver, false));
@@ -171,7 +173,9 @@ TEST_CASE("iFR - the rotator's lifecycle storm while the focuser uses the same s
     REQUIRE(alpacacore::test::settle_connected(*focuser, true));
     REQUIRE(alpacacore::test::settle_connected(*rotator, true));
 
-    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected};
+    // A Halt of one thread cancels another thread's move that was not sent yet (InvalidOperation).
+    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected,
+                                            alpacacore::AlpacaError::InvalidOperation};
     alpacacore::test::StressCallGuard focuser_guard{std::initializer_list<int>{}};
     alpacacore::test::run_lifecycle_stress(*rotator, [&](AlpacaDriver& d) {
         rotator_operate(guard, static_cast<alpacacore::RotatorDriver&>(d));
