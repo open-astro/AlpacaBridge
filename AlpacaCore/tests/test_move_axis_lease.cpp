@@ -98,7 +98,9 @@ TEST_CASE("MoveAxisLeaseBook - clearing a lease drops its entries and the book i
     CHECK_FALSE(book.set_lease("one-too-many", 1));
     CHECK(book.set_lease("client-0", 30));  // a client already in the book may change its lease
     CHECK(book.lease_seconds("client-0") == 30);
+    CHECK(book.leased_clients().size() == MoveAxisLeaseBook::kMaxLeasedClients);
     book.clear();
+    CHECK(book.leased_clients().empty());
     CHECK(book.lease_seconds("client-0") == 0);
     CHECK_FALSE(book.move_axis_running());
 }

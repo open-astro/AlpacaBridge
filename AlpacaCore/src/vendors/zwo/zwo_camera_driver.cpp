@@ -1494,10 +1494,10 @@ private:
 
     // Decision 0020 rules 5 and 9: a frame setting is refused while a start is reserved, while an exposure exposes or
     // downloads, and while a cancelled or failed body is still returning (it may still be in the SDK) after the
-    // setter's kStopWait wait (session_.wait_until_idle(), taken before mutex_). A geometry write drops a Ready frame
-    // (session_.discard_image(), which keeps LastExposure*); a Gain, Offset or FastReadout write keeps it. Called by
-    // the geometry setters and set_frame_control_or_throw() (Gain, Offset, FastReadout, ReadoutMode); the cooler
-    // setters stay writable (#3840). Caller holds mutex_.
+    // setter's kStopWait wait (session_.wait_until_idle(), taken before mutex_). A write keeps a Ready frame: a
+    // geometry write is the next exposure's frame (#3839), and a Gain, Offset or FastReadout write does not touch it.
+    // Called by the geometry setters and set_frame_control_or_throw() (Gain, Offset, FastReadout, ReadoutMode); the
+    // cooler setters stay writable (#3840). Caller holds mutex_.
     void ensure_frame_settings_mutable_locked() const { session_.ensure_settings_unlocked(); }
 
     // The SDK's ROI and start readback must match the exposure's frame. Takes no driver lock (the body calls it).
@@ -1911,7 +1911,6 @@ private:
         roi_crop_y_ = 0;
         start_x_ = 0;
         start_y_ = 0;
-        session_.discard_image();
     }
 
     // width/height (or sx/sy) of std::nullopt means "leave that axis unchanged",
@@ -1933,7 +1932,6 @@ private:
         apply_roi_if_valid_locked(active_camera_id, width, height, start_x_, start_y_, true);
         num_x_ = width;
         num_y_ = height;
-        session_.discard_image();
     }
 
     void set_start_pos_locked(std::optional<int> start_x_opt, std::optional<int> start_y_opt) {
@@ -1951,7 +1949,6 @@ private:
         apply_roi_if_valid_locked(active_camera_id, num_x_, num_y_, start_x, start_y, false);
         start_x_ = start_x;
         start_y_ = start_y;
-        session_.discard_image();
     }
 
     void apply_roi_if_valid_locked(int camera_id, int width, int height, int start_x, int start_y, bool size_changed) {

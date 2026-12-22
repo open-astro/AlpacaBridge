@@ -47,7 +47,7 @@
 namespace alpacacore::catalog {
 
 enum class Source : std::uint8_t { Api, Persisted };
-enum class Role : std::uint8_t { Plain, EnumerationIndex, DeviceId, PortPath, Host, Secret, Discriminator };
+enum class Role : std::uint8_t { Plain, EnumerationIndex, DeviceId, PortPath, Host, Secret, Discriminator, Url };
 
 // open-astro#2292 (ADR 0007 rule 4): normalize refuses a Role::Host string
 // longer than a DNS name can be, and a Role::PortPath string longer than a
@@ -55,6 +55,12 @@ enum class Role : std::uint8_t { Plain, EnumerationIndex, DeviceId, PortPath, Ho
 // warning, so its connect refuses it rather than fall back to a search.
 inline constexpr std::size_t kMaxHostBytes = 253;
 inline constexpr std::size_t kMaxPortPathBytes = 4095;
+
+// The same rule for a Role::Url string (ADR 0007 rule 5): from the API it is at
+// most kMaxUrlBytes long, past which web servers refuse a request line, and
+// names no scheme but http or https. A URL with no scheme is an http one, as
+// curl reads it. A saved one is kept with a warning, and HttpClient refuses it.
+inline constexpr std::size_t kMaxUrlBytes = 8192;
 
 // open-astro#2292: the TCP or UDP port of a network device. A vendor normalize
 // checks it for a network entry only (a serial entry's port is unused), with

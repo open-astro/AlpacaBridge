@@ -84,7 +84,10 @@ The one call a client needs for its WiFi UI state.
 ### GET /management/v1/wifi/scan
 
 Triggers a scan (best-effort; ~1.5 s) and returns visible networks, strongest
-first, deduplicated by SSID, hidden SSIDs omitted:
+first, deduplicated by SSID, hidden SSIDs omitted. One scan runs at a time. A
+request that arrives during a scan does not wait for it: it gets the list of the
+last scan, or the list NetworkManager holds when no scan has ended yet. Every
+other Wi-Fi request is answered during a scan too:
 
 ```json
 [ { "Ssid": "HomeNet", "SsidHex": "486f6d654e6574", "FrequencyMhz": 5200, "SignalPercent": 71,

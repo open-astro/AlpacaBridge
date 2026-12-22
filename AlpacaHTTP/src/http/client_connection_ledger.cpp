@@ -12,6 +12,9 @@
 
 #include "client_connection_ledger.h"
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+
 #include <algorithm>
 #include <utility>
 
@@ -22,6 +25,21 @@ namespace {
 // #163), so such clients still take part in refcounting rather than tearing
 // the device link down for everyone.
 constexpr std::string_view kAnonymousClientKey = "<anonymous>";
+
+// The address, or the /64 network of an IPv6 one.
+std::string network_of(const std::string& address) {
+    struct in6_addr v6 {};
+    return inet_pton(AF_INET6, address.c_str(), &v6) == 1 ? std::string(reinterpret_cast<const char*>(v6.s6_addr), 8)
+                                                          : address;
+}
+
+// What kMaxClientsPerAddress counts by: the network_of() the peer address inside a client_key(). No string local:
+// its exception cleanup would sit on the closing brace, a line no input reaches (#2897).
+std::string address_group(const std::string& client_key) {
+    std::size_t digits = 0;
+    const std::size_t length = std::stoul(client_key, &digits);
+    return network_of(client_key.substr(digits + 1, length));
+}
 }  // namespace
 
 ClientConnectionLedger::ClientConnectionLedger(Clock clock)
@@ -51,8 +69,14 @@ std::optional<std::size_t> ClientConnectionLedger::register_client(const void* d
     auto& clients = clients_[device];
     const auto now = clock_();
     expire_stale(clients, now);
-    if (clients.size() >= kMaxClientsPerDevice && clients.find(client) == clients.end()) {
-        return std::nullopt;
+    if (clients.find(client) == clients.end()) {
+        const std::string group = address_group(client);
+        const auto same_address = std::count_if(clients.begin(), clients.end(), [&group](const auto& entry) {
+            return address_group(entry.first) == group;
+        });
+        if (clients.size() >= kMaxClientsPerDevice || static_cast<std::size_t>(same_address) >= kMaxClientsPerAddress) {
+            return std::nullopt;
+        }
     }
     clients[client] = now;
     return clients.size();
@@ -85,6 +109,16 @@ bool ClientConnectionLedger::is_registered(const void* device, const std::string
     }
     client_it->second = clock_();
     return true;
+}
+
+bool ClientConnectionLedger::is_active(const void* device, const std::string& client) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = clients_.find(device);
+    if (it == clients_.end()) {
+        return false;
+    }
+    const auto client_it = it->second.find(client);
+    return client_it != it->second.end() && client_it->second >= clock_() - kStaleAfter;
 }
 
 void ClientConnectionLedger::touch(const void* device, const std::string& client) {

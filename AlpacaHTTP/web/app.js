@@ -1415,7 +1415,6 @@ function setEditMode(isEditing) {
             });
             delete form.dataset.originalDeviceType;
             delete form.dataset.originalDeviceNumber;
-            delete form.dataset.originalVendor;
             delete form.dataset.originalUniqueId;
             const deviceNumberInput = document.getElementById('device-number');
             if (deviceNumberInput) {
@@ -1717,7 +1716,6 @@ async function startEditDevice(device) {
     if (form) {
         form.dataset.originalDeviceType = deviceType;
         form.dataset.originalDeviceNumber = String(device.DeviceNumber);
-        form.dataset.originalVendor = vendor;
         // Decision 0018: an edit removes the entry and adds it again, so it sends
         // the device's stored ID back to keep its UniqueID (and a rotator's offset).
         form.dataset.originalUniqueId = typeof config.uniqueId === 'string' ? config.uniqueId : '';
@@ -5126,35 +5124,14 @@ document.getElementById('device-form').addEventListener('submit', async function
             deviceData.uniqueId = this.dataset.originalUniqueId;
         }
         if (isEditing) {
-            const originalDeviceType = this.dataset.originalDeviceType || deviceData.deviceType;
+            // One request replaces the device, which also may get another type
+            // or number: a refused edit leaves the saved device as it was.
             const originalDeviceNumber = Number.parseInt(this.dataset.originalDeviceNumber, 10);
-            const originalVendor = this.dataset.originalVendor || deviceData.vendor;
-
             if (!Number.isNaN(originalDeviceNumber)) {
-                const removeResponse = await fetch(API_BASE + '/management/v1/removedevice', {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                    },
-                    // Issue #3195: the device is added again below, so its stored secrets are kept for it.
-                    body: JSON.stringify({
-                        deviceType: originalDeviceType,
-                        deviceNumber: originalDeviceNumber,
-                        vendor: originalVendor,
-                        keepSecrets: true
-                    })
-                });
-
-                const removeResult = await removeResponse.json();
-                if (removeResult.ErrorNumber !== 0) {
-                    const message = removeResult.ErrorMessage || '';
-                    if (!message.toLowerCase().includes('device not found')) {
-                        messageDiv.style.display = 'block';
-                        messageDiv.className = 'message error';
-                        messageDiv.textContent = `Error updating device: ${message}`;
-                        return;
-                    }
-                }
+                deviceData.replaces = {
+                    deviceType: this.dataset.originalDeviceType || deviceData.deviceType,
+                    deviceNumber: originalDeviceNumber
+                };
             }
         }
 

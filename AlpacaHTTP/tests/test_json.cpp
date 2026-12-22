@@ -125,6 +125,21 @@ int main() {
     }
 
     {
+        // case: request JSON nested past 64 levels is refused and brackets in strings do not count
+        const auto nested = [](std::size_t depth) { return std::string(depth, '[') + std::string(depth, ']'); };
+        std::string error;
+        EXPECT(parse_json(nested(kMaxJsonDepth), &error).has_value() && error.empty());
+        EXPECT(!parse_json(nested(kMaxJsonDepth + 1), &error).has_value());
+        EXPECT(error == "nested deeper than 64 levels");
+        EXPECT(!parse_json(nested(30000)).has_value());
+        // Many arrays side by side are not deep, nor are brackets inside a string.
+        EXPECT(
+            parse_json(R"({"a":[[],[],[]],"b":"\"[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[["})")
+                .has_value());
+        EXPECT(!parse_json("]{", &error).has_value() && error.find("parse error") != std::string::npos);
+    }
+
+    {
         // case: Alpaca errors retain their standard numbers and messages
         namespace AE = alpacacore::AlpacaError;
         using util::exception_to_error_code;
