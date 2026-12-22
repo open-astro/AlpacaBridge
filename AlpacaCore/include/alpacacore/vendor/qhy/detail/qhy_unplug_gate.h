@@ -87,7 +87,7 @@ public:
     void add(const std::shared_ptr<Open>& open) {
         std::lock_guard<std::mutex> lock(mutex_);
         std::erase_if(opens_, [](const auto& known) { return known.expired(); });
-        if (open->address && std::ranges::find(leaving_, *open->address) != leaving_.end()) {
+        if (std::ranges::any_of(leaving_, [&](const auto& address) { return open->address == address; })) {
             open->left = true;  // unplugged while it was being opened
         }
         opens_.push_back(open);
@@ -212,7 +212,8 @@ struct LibusbCalls {
     }
 
     [[nodiscard]] UsbAddress address_of(libusb_device* device) const {
-        return {get_bus_number(device), get_device_address(device)};
+        // Only for a complete() table: the callback that calls this is registered with nothing less.
+        return {get_bus_number(device), get_device_address(device)};  // NOLINT(clang-analyzer-core.CallAndMessage)
     }
 };
 

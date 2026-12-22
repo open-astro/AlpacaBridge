@@ -322,7 +322,7 @@ public:
     // Issue #3878: a wheel call on a camera that left USB is refused before it reaches the SDK. libqhyccd 26.07.28.10
     // crashed the server (SIGSEGV in GetQHYCCDCFWStatus -> vendRXD_Ex) when a pull landed during a wheel status read
     // (rig, miniCam8M, 2 of 2 pulls), and its calls on a pulled camera answer only the generic error, never the
-    // removal code. Reads only sysfs. Narrows the window, cannot close it: a pull during the call is not seen. Asks
+    // removal code. Reads the gate and sysfs only. A pull during the call is not seen here: the gate holds it off. Asks
     // for every recorded device: no call failed here, so another QHY camera's replug must not refuse this wheel, and a
     // shared reopen keeps the first open's snapshot, so it would refuse it until the paired camera disconnected too.
     bool left_usb(const std::string& camera_id) const {
