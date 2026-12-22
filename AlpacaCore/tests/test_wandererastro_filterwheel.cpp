@@ -649,6 +649,8 @@ TEST_CASE("WandererAstro FilterWheel Driver - a refused reader thread fails the 
     spawn.set([](std::function<void()> body) { return std::thread(std::move(body)); });
     driver->set_connected(true);
     CHECK(driver->get_position() == 2);
+    CHECK_NOTHROW(driver->set_connected(true));  // already connected: nothing to do
+    CHECK(driver->get_connected());
     driver->set_connected(false);
 }
 
