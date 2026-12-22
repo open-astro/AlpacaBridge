@@ -344,6 +344,26 @@ TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A stop waiting for its ans
     CHECK(code.load() == AlpacaError::DriverException);
 }
 
+// Falsified by: primalucelab_alto_driver.cpp teardown_locked() unpublishing the unit without command_mutex_.
+TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A Disconnect waits for a stop in flight",
+          "[primalucelab][covercalibrator][fake]") {
+    Rig rig;
+    REQUIRE(rig.connect());
+    rig.driver->open_cover();
+    rig.tick();
+    rig.alto.ignore("\"MOT_STOP\"", 2);  // the first two stops wait out their reply timeouts, the third is answered
+    std::atomic<int> code{-1};
+    std::jthread halter([&] { code.store(alpacacore::test::error_code_of([&] { rig.driver->halt_cover(); })); });
+    REQUIRE(alpacacore::test::wait_until([&] { return rig.alto.count("\"MOT_STOP\"") >= 1; }, kBound));
+    std::jthread disconnecter([&] { rig.driver->set_connected(false); });
+    REQUIRE(alpacacore::test::wait_until([&] { return !rig.driver->get_connected(); }, kSilentBound));
+    CHECK(rig.alto.count("\"MOT_STOP\"") == 3);  // Connected read true until the stop had its answer
+    disconnecter.join();
+    halter.join();
+    CHECK(code.load() == 0);
+    CHECK_FALSE(rig.alto.moving());
+}
+
 // Falsified by: primalucelab_alto_driver.cpp halt_cover() refusing on a latched fault before it sends the stop.
 TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - The stop is sent while the status poll is faulted",
           "[primalucelab][covercalibrator][fake]") {
