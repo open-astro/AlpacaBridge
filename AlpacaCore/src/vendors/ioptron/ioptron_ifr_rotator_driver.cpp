@@ -285,6 +285,7 @@ public:
             if (!reversed) {
                 ack = link->rotator_sync(target);
             } else {
+                const ServeReversed served{*link};
                 if (link->rotator_set_reverse(false) == IfrAck::Refused) {
                     throw AlpacaException("The iFR rotator refused the direction change Sync needs",
                                           AlpacaError::DriverException);
@@ -380,10 +381,25 @@ private:
         throw_if_faulted();
     }
 
-    void restore_reverse(IfrLink& link) {
-        if (link.rotator_set_reverse(true) != IfrAck::Accepted) {
-            ALPACA_LOG_ERROR("iOptron", "iFR rotator: Reverse could not be restored after Sync; check it");
-        }
+    // On for the exchanges of a reversed Sync: no getter sees the normal frame the unit is in between them. It ends
+    // with the Sync, so a unit left in the normal direction then reads as it is.
+    struct ServeReversed {
+        IfrLink& link;
+        explicit ServeReversed(IfrLink& l) : link(l) { link.rotator_serve_reversed(true); }
+        ~ServeReversed() { link.rotator_serve_reversed(false); }
+        ServeReversed(const ServeReversed&) = delete;
+        ServeReversed& operator=(const ServeReversed&) = delete;
+    };
+
+    // The end of a reversed Sync. Throws when the unit is not back in the reversed direction: every later angle would
+    // be the mirrored one. A missing ack is settled by a frame.
+    static void restore_reverse(IfrLink& link) {
+        const IfrAck ack = link.rotator_set_reverse(true);
+        if (ack == IfrAck::Accepted) return;
+        link.rotator_serve_reversed(false);  // the check below needs the unit's own direction
+        if (ack == IfrAck::Silent && link.rotator_status().reversed) return;
+        throw AlpacaException("The iFR rotator did not go back to Reverse after the Sync; set Reverse again",
+                              AlpacaError::DriverException);
     }
 
     // Every move: @p target_position reads what it needs from a live frame and returns the Position to turn to. The

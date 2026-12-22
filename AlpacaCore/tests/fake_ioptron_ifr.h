@@ -108,6 +108,11 @@ public:
         override_reply_ = reply;
         override_remaining_ = count;
     }
+    /// One shot: the next command starting with @p prefix is carried out and its answer lost on the wire.
+    void lose_reply_to(const std::string& prefix) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        lost_prefix_ = prefix;
+    }
     /// While true every command is recorded and left unanswered, as a hung firmware with the port open.
     void set_silent(bool silent) { silent_.store(silent); }
     /// A USB unplug: every driver write fails with EIO from here on. Not reversible.
@@ -246,6 +251,10 @@ private:
             } else {
                 reply = reply_locked(cmd);
             }
+            if (!lost_prefix_.empty() && cmd.rfind(lost_prefix_, 0) == 0) {
+                reply.clear();
+                lost_prefix_.clear();
+            }
         }
         if (!reply.empty()) pty_write_bounded(pty_.master_fd(), reply, stop_);
     }
@@ -377,6 +386,7 @@ private:
     std::vector<std::string> commands_;
     std::string latch_prefix_;  // hold_reply_to()
     std::shared_ptr<Latch> latch_;
+    std::string lost_prefix_;      // lose_reply_to()
     std::string override_prefix_;  // override_reply()
     std::string override_reply_;
     int override_remaining_ = 0;
