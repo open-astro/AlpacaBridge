@@ -58,7 +58,7 @@ Symbol: `TaskClock`
 | PrimaLuceLab GIOTTO flat panel | `AlpacaCore/src/vendors/primalucelab/primalucelab_giotto_driver.cpp`, `AlpacaCore/src/vendors/primalucelab/primalucelab_unit.h` | adopted |  | on the clock from its first slot: state poll, the decision 0009 staleness bound (`PolledState`) and the link-loss stamp (decision 0009 rule 3) |
 | ZWO EAF focuser | `AlpacaCore/src/vendors/zwo/zwo_focuser_driver.cpp` | adopted | #1666 | status cache age and its fault stamp (the decision 0009 staleness bound) |
 | ZWO dew heater switch | `AlpacaCore/src/vendors/zwo/zwo_switch_driver.cpp` | adopted | #1667 | heater read cache age and its fault stamp (the decision 0009 staleness bound) |
-| ZWO EFW filter wheel | `AlpacaCore/src/vendors/zwo/zwo_filterwheel_driver.cpp` | adopted | #1668 | Position cache age and its fault stamp (the decision 0009 staleness bound) |
+| ZWO EFW filter wheel | `AlpacaCore/src/vendors/zwo/zwo_filterwheel_driver.cpp` | adopted | #1668 | Position cache age and its fault stamp (the decision 0009 staleness bound), and the 30 s move deadline (#3920) |
 | ZWO CAA rotator | `AlpacaCore/src/vendors/zwo/zwo_rotator_driver.cpp` | adopted | #1668 | status cache age and its fault stamp (the decision 0009 staleness bound) |
 | WeeWX observing conditions | `AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp` | adopted | #2085, #1984 | feed poll interval wait (#2085) and its fault stamp (the decision 0009 staleness bound, #1984) |
 | OpenWeather observing conditions | `AlpacaCore/src/vendors/openweather/openweather_observingconditions_driver.cpp` | adopted | #3195 | reply poll interval wait and its fault stamp (the decision 0009 staleness bound), as WeeWX |

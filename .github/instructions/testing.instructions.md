@@ -253,9 +253,10 @@ than one that drops a frame.
 
 ### Filter wheel move model: one case set over ZWO EFW and QHY CFW3 (#1629)
 
-`AlpacaCore/tests/test_filterwheel_move_model.cpp` runs six case bodies unchanged over the ZWO EFW driver and the QHY CFW3 driver: `Position` is -1 while moving then the target, a valid write returns without waiting, an out-of-range write is `InvalidValue`, `InvalidValue` precedes `NotConnected`, a cache primed at connect needs no device read, and transit slots (including the pre-move slot) never reach `Position` (failure 0001). The bodies are templates over a rig struct; a rig only builds the driver, scripts a slow move and counts device reads. The QHY CFW3 passes all six. The ZWO EFW diverges on the last two: `set_connected(true)` only resets the TTL frame, so the first `Position` is an SDK read, and the driver has no pending target, so it passes only the SDK's own -1 through. Those two ZWO cases carry `[!shouldfail]`, so CI fails when the driver starts to pass them; remove the tag in the PR that fixes the driver.
+`AlpacaCore/tests/test_filterwheel_move_model.cpp` runs six case bodies unchanged over the ZWO EFW driver and the QHY CFW3 driver: `Position` is -1 while moving then the target, a valid write returns without waiting, an out-of-range write is `InvalidValue`, `InvalidValue` precedes `NotConnected`, a cache primed at connect needs no device read, and transit slots (including the pre-move slot) never reach `Position` (failure 0001). The bodies are templates over a rig struct; a rig only builds the driver, scripts a slow move and counts device reads. Both drivers pass all six (the ZWO EFW since #3920: a cache seeded at connect and a kept move target).
 
-- No shared filter wheel move-model module is extracted while a case diverges on a driver it would serve. The ZWO driver gets a pending target and a cache seeded at connect first.
+- No shared filter wheel move-model module is extracted while a case diverges on a driver it would serve.
+- A `[!shouldfail]` case anywhere says next to it why it must fail; one that waits for hardware also names the reading that settles it.
 - A wheel driver that joins the test adds a rig and the `TEST_CASE` pair; it does not edit or copy a case body.
 - The ZWO upper slot bound (`set_position`) is not proven by the out-of-range case: the SDK fake also refuses the slot. The QHY transit rig only calls `slow_moves()`, so its transit case is the same evidence as the moving case.
 
