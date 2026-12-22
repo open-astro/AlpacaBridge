@@ -23,6 +23,9 @@
 #include <alpacacore/vendor/ioptron/ioptron_filterwheel_driver.h>
 #include <alpacacore/vendor/ioptron/ioptron_iefw_protocol_wrapper.h>
 #include <alpacacore/version.h>
+#ifdef ALPACACORE_ENABLE_ZWO
+#include <alpacacore/vendor/zwo/zwo_filterwheel_driver.h>
+#endif
 #include <fcntl.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
@@ -39,6 +42,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <typeinfo>
 #include <variant>
 #include <vector>
 
@@ -648,7 +652,7 @@ TEST_CASE("iOptron iEFW Filter Wheel Driver - a Disconnect between a move's two 
     ConnectedIefw wheel;
     REQUIRE(wheel.driver->get_connected());
     int hooks = 0;
-    alpacacore::vendor::ioptron::set_iefw_move_check_hook_for_testing(*wheel.driver, [&] {
+    alpacacore::vendor::ioptron::seams_for_testing(*wheel.driver).move_check.set([&] {
         ++hooks;
         wheel.driver->set_connected(false);  // no driver lock is held at the seam
     });
@@ -657,7 +661,7 @@ TEST_CASE("iOptron iEFW Filter Wheel Driver - a Disconnect between a move's two 
           static_cast<int>(alpacacore::AlpacaError::NotConnected));
     CHECK(message == "Filter wheel not connected");
     CHECK(hooks == 1);
-    alpacacore::vendor::ioptron::set_iefw_move_check_hook_for_testing(*wheel.driver, nullptr);
+    alpacacore::vendor::ioptron::seams_for_testing(*wheel.driver).move_check.set(nullptr);
     CHECK_FALSE(wheel.driver->get_connected());
     CHECK(wheel.fake.count(":WM") == 0);
 }
@@ -1323,7 +1327,7 @@ TEST_CASE("iEFW Link - a pull between a move's two connection checks is NotConne
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
     int hooks = 0;
-    alpacacore::vendor::ioptron::set_iefw_move_check_hook_for_testing(*driver, [&] {
+    alpacacore::vendor::ioptron::seams_for_testing(*driver).move_check.set([&] {
         ++hooks;
         fake.unplug();
         // Another caller's node check latches the loss in the window (once the kernel has removed the node).
@@ -1332,7 +1336,7 @@ TEST_CASE("iEFW Link - a pull between a move's two connection checks is NotConne
 
     CHECK(alpaca_what_of([&] { driver->set_position(7); }) == kLostCall);
     CHECK(hooks == 1);
-    alpacacore::vendor::ioptron::set_iefw_move_check_hook_for_testing(*driver, nullptr);
+    alpacacore::vendor::ioptron::seams_for_testing(*driver).move_check.set(nullptr);
     require_alpaca_error([&] { driver->set_position(7); }, kNotConnected);
     CHECK(fake.count(":WM") == 0);
     REQUIRE_NOTHROW(driver->set_connected(false));
@@ -2419,3 +2423,11 @@ TEST_CASE("iOptron iEFW - a Position call during teardown cannot stamp the old l
     CHECK(read.get() == kNotConnected);
     disconnect.get();
 }
+
+#ifdef ALPACACORE_ENABLE_ZWO
+TEST_CASE("iOptron iEFW Filter Wheel Driver - the test seams refuse another vendor's driver",
+          "[ioptron][filterwheel][unit][test-seams]") {
+    auto other = alpacacore::vendor::zwo::create_zwo_efw_filterwheel_by_index(0, 0);
+    CHECK_THROWS_AS(alpacacore::vendor::ioptron::seams_for_testing(*other), std::bad_cast);
+}
+#endif

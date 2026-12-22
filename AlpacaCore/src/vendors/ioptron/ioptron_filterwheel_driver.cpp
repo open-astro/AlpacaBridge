@@ -85,7 +85,8 @@ public:
         return link_lost_at_.consume();
     }
 
-    void set_move_check_hook_for_testing(std::function<void()> hook) { move_check_hook_ = std::move(hook); }
+    // The test seams, for seams_for_testing().
+    IefwFilterWheelSeams& seams() { return seams_; }
 
     // Name follows the user-selected model (config "model": iefw15 / iefw18),
     // fixed at construction. The slot count comes from the wheel's
@@ -283,7 +284,7 @@ public:
         }
         {
             ensure_connected();  // the node check, before mutex_ (issue #3481)
-            if (move_check_hook_) move_check_hook_();
+            seams_.move_check();
             std::lock_guard<std::mutex> lock(mutex_);
             // Under mutex_ (issue #2553): a Disconnect clears the slot count and connected_ together under this
             // lock, so a move racing one is NotConnected here, never a missing slot count. The connect publishes the
@@ -548,8 +549,7 @@ private:
     static constexpr std::chrono::milliseconds kStatusTtl{100};
     static constexpr const char* kCacheLabel = "iOptron iEFW";  // the status cache's label, its fault text prefix
     static constexpr const char* kLinkLostText = "Filter wheel link lost; Connect again once the wheel is back";
-    // set_iefw_move_check_hook_for_testing(): null outside tests; set only with no move in flight.
-    std::function<void()> move_check_hook_;
+    IefwFilterWheelSeams seams_;  // test seams; empty in production
 
     util::TaskClock& clock_;
     // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect.
@@ -617,12 +617,12 @@ std::unique_ptr<FilterWheelDriver> create_iefw_filterwheel_by_index(int device_n
     return std::make_unique<IefwFilterWheelDriver>(device_number, std::nullopt, wheel_index, model, clock, roots);
 }
 
-std::optional<util::TaskClock::clock::time_point> consume_iefw_link_lost_at_for_testing(FilterWheelDriver& driver) {
-    return dynamic_cast<IefwFilterWheelDriver&>(driver).consume_link_lost_at_for_testing();
+IefwFilterWheelSeams& seams_for_testing(FilterWheelDriver& driver) {
+    return dynamic_cast<IefwFilterWheelDriver&>(driver).seams();
 }
 
-void set_iefw_move_check_hook_for_testing(FilterWheelDriver& driver, std::function<void()> hook) {
-    dynamic_cast<IefwFilterWheelDriver&>(driver).set_move_check_hook_for_testing(std::move(hook));
+std::optional<util::TaskClock::clock::time_point> consume_iefw_link_lost_at_for_testing(FilterWheelDriver& driver) {
+    return dynamic_cast<IefwFilterWheelDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 }  // namespace alpacacore::vendor::ioptron

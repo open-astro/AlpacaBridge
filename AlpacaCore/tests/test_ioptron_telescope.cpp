@@ -45,6 +45,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <typeinfo>
 #include <vector>
 
 #include "catch2_compat.h"
@@ -82,6 +83,12 @@ TEST_CASE("iOptron mount settings and active-operation queries ignore a telescop
     CHECK_FALSE(ioptron::clock_sync_running_for_testing(*other));
     CHECK_FALSE(ioptron::clock_sync_failure_for_testing(*other).has_value());
     CHECK_FALSE(other->get_connected());
+}
+
+TEST_CASE("iOptron Telescope Driver - the test seams refuse another vendor's driver",
+          "[ioptron][telescope][unit][test-seams]") {
+    auto other = alpacacore::vendor::bisque::create_bisque_telescope(0, {});
+    CHECK_THROWS_AS(alpacacore::vendor::ioptron::seams_for_testing(*other), std::bad_cast);
 }
 #endif
 
@@ -1741,7 +1748,7 @@ TEST_CASE("iOptron Telescope Driver - configured UTC sync publishes only a succe
     // that kept reading would latch as a fault.
     alpacacore::vendor::ioptron::set_state_poll_paused_for_testing(*driver, true);
     if (fail_write) {
-        alpacacore::vendor::ioptron::set_clock_sync_hook_for_testing(*driver, [] {
+        alpacacore::vendor::ioptron::seams_for_testing(*driver).clock_sync_body.set([] {
             // A closed transport makes the blind write throw; silence alone is permitted by this protocol.
             alpacacore::vendor::ioptron::iOptronProtocolWrapper::instance().disconnect();
         });
@@ -3450,7 +3457,7 @@ TEST_CASE("iOptron zero search - an initiator's status read does not send :MSH# 
 struct WatchdogThread {
     std::shared_ptr<std::atomic<std::thread::id>> id = std::make_shared<std::atomic<std::thread::id>>();
     void install(alpacacore::TelescopeDriver& driver) {
-        io::set_zero_search_watchdog_spawn_for_testing(driver, [id = id](std::function<void()> body) {
+        io::seams_for_testing(driver).zero_search_watchdog_spawn.set([id = id](std::function<void()> body) {
             std::thread thread(std::move(body));
             id->store(thread.get_id());
             return thread;
@@ -3664,7 +3671,7 @@ TEST_CASE("iOptron zero search - AbortSlew and a reconnect end the search before
     std::thread::id verifier_thread;
     std::atomic<bool> verified{false};
     auto driver = hold_driver(mount, clock);
-    io::set_stop_verify_spawn_for_testing(*driver, [&](std::function<void()> body) {
+    io::seams_for_testing(*driver).stop_verify_spawn.set([&](std::function<void()> body) {
         std::thread thread([&, body = std::move(body)] {
             body();
             verified.store(true);
@@ -3779,7 +3786,7 @@ TEST_CASE("iOptron zero search - the bound stops a search that no client polls",
     age_past_connect_grace(clock);
     // The watchdog's thread, from the slot's spawn seam: start() spawns it on this thread, inside find_home().
     std::thread::id watchdog_thread;
-    io::set_zero_search_watchdog_spawn_for_testing(*driver, [&watchdog_thread](std::function<void()> body) {
+    io::seams_for_testing(*driver).zero_search_watchdog_spawn.set([&watchdog_thread](std::function<void()> body) {
         std::thread thread(std::move(body));
         watchdog_thread = thread.get_id();
         return thread;
@@ -3852,7 +3859,7 @@ TEST_CASE("iOptron zero search - a FindHome whose bound cannot start stops the s
     FakeTaskClock clock;
     auto driver = hold_driver(mount, clock);
     age_past_connect_grace(clock);
-    io::set_zero_search_watchdog_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+    io::seams_for_testing(*driver).zero_search_watchdog_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
 
@@ -3884,7 +3891,8 @@ TEST_CASE("iOptron zero search - the poll's status read past the bound stops the
     });
     auto driver = hold_driver(mount, clock);
     HeldSlewBody watchdog;  // released before the driver joins its slot
-    io::set_zero_search_watchdog_spawn_for_testing(*driver, [gate = watchdog.gate, refuse_worker_lock](auto body) {
+    io::seams_for_testing(*driver).zero_search_watchdog_spawn.set([gate = watchdog.gate,
+                                                                   refuse_worker_lock](auto body) {
         return std::thread([body = std::move(body), gate, refuse_worker_lock] {
             if (refuse_worker_lock) {
                 // Decision 0016 rule 6 refuses the ninth gate on this thread. The state poll on its own thread
@@ -4365,7 +4373,7 @@ TEST_CASE("iOptron slot - a refused slew thread throws and Slewing still reports
     REQUIRE(wait_for_slewing_error(*driver, earlier));
     const int gotos_before = mount.count(":MS1#");
 
-    alpacacore::vendor::ioptron::set_slew_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+    alpacacore::vendor::ioptron::seams_for_testing(*driver).slew_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
     require_alpaca_error([&] { driver->slew_to_coordinates_async(6.5, 25.0); },
@@ -5149,8 +5157,8 @@ struct MotionBoundThread {
             id = thread.get_id();
             return thread;
         };
-        io::set_motion_bound_watchdog_spawn_for_testing(driver, spawn);
-        io::set_move_axis_cap_spawn_for_testing(driver, spawn);
+        io::seams_for_testing(driver).motion_bound_watchdog_spawn.set(spawn);
+        io::seams_for_testing(driver).move_axis_cap_spawn.set(spawn);
     }
     std::thread::id current() {
         std::lock_guard<std::mutex> lock(mutex);
@@ -5237,13 +5245,13 @@ TEST_CASE("iOptron AbortSlew keeps a refused stop verifier visible to Slewing un
     std::string reason;
     SECTION("the OS refuses a worker") {
         reason = "could not start a background thread";
-        io::set_stop_verify_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+        io::seams_for_testing(*driver).stop_verify_spawn.set([](std::function<void()>) -> std::thread {
             throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
         });
     }
     SECTION("the worker factory reports an unknown failure") {
         reason = "unknown exception";
-        io::set_stop_verify_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread { throw 7; });
+        io::seams_for_testing(*driver).stop_verify_spawn.set([](std::function<void()>) -> std::thread { throw 7; });
     }
     driver->abort_slew();
     CHECK(mount.count(":Q#") == 1);
@@ -5528,7 +5536,7 @@ TEST_CASE("iOptron motion bound - a MoveAxis whose cap cannot start is stopped a
     FakeTaskClock clock;
     auto driver = hold_driver(mount, clock);
     age_past_connect_grace(clock);
-    io::set_move_axis_cap_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+    io::seams_for_testing(*driver).move_axis_cap_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
 
@@ -5547,8 +5555,8 @@ TEST_CASE("iOptron refuses to confirm an emergency MoveAxis stop that never reac
     mount.set_system_status(1);
     FakeTaskClock clock;
     auto driver = hold_driver(mount, clock);
-    io::set_move_axis_cap_spawn_for_testing(
-        *driver, [](std::function<void()>) -> std::thread { throw std::runtime_error("cap worker unavailable"); });
+    io::seams_for_testing(*driver).move_axis_cap_spawn.set(
+        [](std::function<void()>) -> std::thread { throw std::runtime_error("cap worker unavailable"); });
     alpacacore::test::SendFaultGuard<io::iOptronProtocolWrapper> fault(
         EHOSTUNREACH, [](const std::string& command) { return command == ":qR#"; });
     fault.arm();
@@ -6143,7 +6151,7 @@ TEST_CASE("iOptron async landing gate - a mount that never settles is stopped at
     auto driver = hold_driver(mount, clock);
     age_past_connect_grace(clock);
     // Refused: the case is about the gate's own bound, read by a client poll, not the watchdog's status read.
-    io::set_motion_bound_watchdog_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+    io::seams_for_testing(*driver).motion_bound_watchdog_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
 
@@ -6176,9 +6184,9 @@ TEST_CASE("iOptron async landing gate - a deadline stop the mount ignored once i
     FakeTaskClock clock;
     auto driver = hold_driver(mount, clock);
     alpacacore::test::MotionWorker check;
-    io::set_stop_verify_spawn_for_testing(*driver, check.spawn());
+    io::seams_for_testing(*driver).stop_verify_spawn.set(check.spawn());
     age_past_connect_grace(clock);
-    io::set_motion_bound_watchdog_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+    io::seams_for_testing(*driver).motion_bound_watchdog_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
 
@@ -6261,7 +6269,7 @@ TEST_CASE("iOptron settle gate - a HAE29C GOTO whose position never settles is s
     auto driver = hold_driver(mount, clock);
     age_past_connect_grace(clock);
     // Refused: the case is about the gate's own bound, run by the state poll, not the watchdog's status read.
-    io::set_motion_bound_watchdog_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+    io::seams_for_testing(*driver).motion_bound_watchdog_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
 
@@ -6604,7 +6612,7 @@ TEST_CASE("iOptron replays the relink stop after the RA deadline verifier loses 
     auto driver = link_driver(serial_endpoint(port.path()), clock);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
-    io::set_move_axis_cap_spawn_for_testing(*driver, [&](std::function<void()> body) {
+    io::seams_for_testing(*driver).move_axis_cap_spawn.set([&](std::function<void()> body) {
         std::thread worker([&finished, body = std::move(body)] {
             body();
             finished = true;
@@ -6641,7 +6649,7 @@ TEST_CASE("iOptron landing deadline replays a stop lost on the serial cable befo
     io::set_state_poll_paused_for_testing(*driver, true);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
-    io::set_motion_bound_watchdog_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+    io::seams_for_testing(*driver).motion_bound_watchdog_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
     driver->slew_to_coordinates_async(12.0, 20.0);
@@ -6707,7 +6715,7 @@ TEST_CASE("iOptron motion bound - a Park still moving at the 300 s slew budget i
     FakeTaskClock clock;
     auto driver = hold_driver(mount, clock);
     alpacacore::test::MotionWorker check;
-    io::set_stop_verify_spawn_for_testing(*driver, check.spawn());
+    io::seams_for_testing(*driver).stop_verify_spawn.set(check.spawn());
     age_past_connect_grace(clock);
     MotionBoundThread watchdog;
     watchdog.attach(*driver);
@@ -6760,7 +6768,7 @@ TEST_CASE("iOptron Park deadline distinguishes a refused stop from a cable pulle
         FakeIoptronMount mount("0012", 0.0);
         auto driver = hold_driver(mount, clock);
         HeldSlewBody verifier;
-        io::set_stop_verify_spawn_for_testing(*driver, [gate = verifier.gate](std::function<void()> body) {
+        io::seams_for_testing(*driver).stop_verify_spawn.set([gate = verifier.gate](std::function<void()> body) {
             return std::thread([gate, body = std::move(body)] {
                 gate.wait();
                 body();
@@ -6824,7 +6832,7 @@ TEST_CASE("iOptron motion bound - a :MH# FindHome still moving at the 300 s home
     FakeTaskClock clock;
     auto driver = hold_driver(mount, clock);
     alpacacore::test::MotionWorker check;
-    io::set_stop_verify_spawn_for_testing(*driver, check.spawn());
+    io::seams_for_testing(*driver).stop_verify_spawn.set(check.spawn());
     age_past_connect_grace(clock);
     MotionBoundThread watchdog;
     watchdog.attach(*driver);
@@ -6924,7 +6932,7 @@ TEST_CASE("iOptron motion bound - a deadline stop the mount ignored once is sent
     FakeTaskClock clock;
     auto driver = hold_driver(mount, clock);
     alpacacore::test::MotionWorker check;
-    io::set_stop_verify_spawn_for_testing(*driver, check.spawn());
+    io::seams_for_testing(*driver).stop_verify_spawn.set(check.spawn());
     age_past_connect_grace(clock);
     MotionBoundThread watchdog;
     watchdog.attach(*driver);
@@ -6970,7 +6978,7 @@ TEST_CASE("iOptron motion bound - a Tracking write before the deadline stop veri
     FakeTaskClock clock;
     auto driver = hold_driver(mount, clock);
     alpacacore::test::MotionWorker check;
-    io::set_stop_verify_spawn_for_testing(*driver, check.spawn());
+    io::seams_for_testing(*driver).stop_verify_spawn.set(check.spawn());
     age_past_connect_grace(clock);
     MotionBoundThread watchdog;
     watchdog.attach(*driver);
@@ -7002,7 +7010,7 @@ TEST_CASE("iOptron motion bound - a slew-bound stop of an equatorial GOTO leaves
     FakeTaskClock clock;
     auto driver = hold_driver(mount, clock);
     alpacacore::test::MotionWorker check;
-    io::set_stop_verify_spawn_for_testing(*driver, check.spawn());
+    io::seams_for_testing(*driver).stop_verify_spawn.set(check.spawn());
     age_past_connect_grace(clock);
     MotionBoundThread watchdog;
     watchdog.attach(*driver);
@@ -7032,7 +7040,7 @@ TEST_CASE("iOptron keeps a verified deadline stop and its failed Tracking restor
     FakeTaskClock clock;
     auto driver = hold_driver(mount, clock);
     alpacacore::test::MotionWorker check;
-    io::set_stop_verify_spawn_for_testing(*driver, check.spawn());
+    io::seams_for_testing(*driver).stop_verify_spawn.set(check.spawn());
     age_past_connect_grace(clock);
     MotionBoundThread watchdog;
     watchdog.attach(*driver);
@@ -7631,7 +7639,7 @@ TEST_CASE("iOptron Connect releases the mount when the state poll thread cannot 
     auto driver = io::create_ioptron_telescope(0, loopback_endpoint(mount.port()), clock);
     const bool unexpected_failure = GENERATE(false, true);
     bool refuse = true;
-    io::set_state_poll_spawn_for_testing(*driver, [&](std::function<void()> body) {
+    io::seams_for_testing(*driver).state_poll_spawn.set([&](std::function<void()> body) {
         if (std::exchange(refuse, false)) {
             if (unexpected_failure) throw 7;
             throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
@@ -8829,7 +8837,7 @@ TEST_CASE("iOptron MoveAxis - a cap body superseded before its floor check leave
     cap.attach(*driver);
     alpacacore::test::Latch held;
     std::atomic<bool> armed{false};
-    io::set_jog_floor_check_hook_for_testing(*driver, [&] {
+    io::seams_for_testing(*driver).jog_floor_check.set([&] {
         if (armed.exchange(false)) held.block();
     });
     const double rate = -driver->get_axis_rate_range(1).second;  // Dec falls: the altitude falls
@@ -9029,7 +9037,7 @@ TEST_CASE("iOptron AbortSlew - a GOTO that starts just before the stop check's r
     const alpacacore::test::ReleaseLatchOnExit release{hold.latch};
     io::set_state_poll_paused_for_testing(*driver, true);
     alpacacore::test::MotionWorker check;
-    io::set_stop_verify_spawn_for_testing(*driver, check.spawn());
+    io::seams_for_testing(*driver).stop_verify_spawn.set(check.spawn());
     mount.ignore_stops(1);  // the first stop is missed, so the round ends in a resend
     driver->slew_to_coordinates_async(13.0, 20.0);
     REQUIRE(wait_for_goto_dispatch(mount));
@@ -9116,7 +9124,7 @@ TEST_CASE("iOptron Park - a Disconnect before the park's bound watchdog starts l
     auto driver = hold_driver(mount, clock);
     MotionBoundThread watchdog;
     watchdog.attach(*driver);
-    io::set_motion_bound_watchdog_before_start_hook_for_testing(*driver, [&] { driver->set_connected(false); });
+    io::seams_for_testing(*driver).motion_bound_watchdog_before_start.set([&] { driver->set_connected(false); });
     REQUIRE_NOTHROW(driver->park());
     REQUIRE(watchdog.current() != std::thread::id{});  // the body did start, after the Disconnect
     CHECK(wait_until([&] { return !io::motion_bound_watchdog_running_for_testing(*driver); }, std::chrono::seconds(5)));
@@ -9149,7 +9157,7 @@ TEST_CASE("iOptron MoveAxis - a floor check after the link was lost leaves the j
     MotionBoundThread cap;
     cap.attach(*driver);
     std::atomic<bool> armed{false};
-    io::set_jog_floor_check_hook_for_testing(*driver, [&] {
+    io::seams_for_testing(*driver).jog_floor_check.set([&] {
         if (armed.exchange(false)) held.block();
     });
     const double rate = -driver->get_axis_rate_range(1).second;  // Dec falls: the altitude falls
@@ -9191,7 +9199,7 @@ TEST_CASE("iOptron Disconnect - a GOTO whose body was told to stop before it ran
     alpacacore::test::Latch body;
     auto driver = hold_driver(mount, clock);
     const alpacacore::test::ReleaseLatchOnExit release{body};
-    io::set_slew_spawn_for_testing(*driver, alpacacore::test::spawn_held_by(body));
+    io::seams_for_testing(*driver).slew_spawn.set(alpacacore::test::spawn_held_by(body));
     driver->slew_to_coordinates_async(13.0, 20.0);
     REQUIRE(body.wait_entered());
     auto disconnect = std::async(std::launch::async, [&] { driver->set_connected(false); });
@@ -9216,7 +9224,7 @@ TEST_CASE("iOptron zero search - an AbortSlew before the watchdog runs leaves no
     const alpacacore::test::ReleaseLatchOnExit release{body};
     age_past_connect_grace(clock);
     alpacacore::test::MotionWorker watchdog;
-    io::set_zero_search_watchdog_spawn_for_testing(*driver, [&](std::function<void()> run) {
+    io::seams_for_testing(*driver).zero_search_watchdog_spawn.set([&](std::function<void()> run) {
         return watchdog.spawn()([&body, run = std::move(run)] {
             body.block();
             run();
@@ -9251,7 +9259,7 @@ TEST_CASE("iOptron zero search - a watchdog superseded before it runs leaves the
     age_past_connect_grace(clock);
     io::set_state_poll_paused_for_testing(*driver, true);  // the poll stops an overdue search too
     alpacacore::test::MotionWorker first;
-    io::set_zero_search_watchdog_spawn_for_testing(*driver, [&, held = false](std::function<void()> run) mutable {
+    io::seams_for_testing(*driver).zero_search_watchdog_spawn.set([&, held = false](std::function<void()> run) mutable {
         if (std::exchange(held, true)) return alpacacore::test::spawn_held_by(newer)(std::move(run));
         return first.spawn()([&older, run = std::move(run)] {
             older.block();
@@ -9284,7 +9292,7 @@ TEST_CASE("iOptron GOTO - the bound of a replaced GOTO does not stop the synchro
     FakeTaskClock clock;
     auto driver = hold_driver(mount, clock);
     alpacacore::test::MotionWorker watchdog;
-    io::set_motion_bound_watchdog_spawn_for_testing(*driver, watchdog.spawn());
+    io::seams_for_testing(*driver).motion_bound_watchdog_spawn.set(watchdog.spawn());
     driver->slew_to_coordinates_async(13.0, 20.0);
     REQUIRE(wait_for_goto_dispatch(mount));
     REQUIRE(watchdog.parked(clock));

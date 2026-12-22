@@ -153,15 +153,13 @@ public:
           device_number_(device_number),
           configured_path_(std::move(device_path)),
           session_("iGuider", clock, kExposureGrace),
-          stream_("iGuider stream", stream_generation_, clock) {}
-
-    void set_stream_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        stream_.set_spawn_for_testing(std::move(spawn));
+          stream_("iGuider stream", stream_generation_, clock) {
+        seams_.stream_spawn.bind(stream_);
+        seams_.exposure_spawn.bind(session_);
     }
 
-    void set_exposure_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        session_.set_spawn_for_testing(std::move(spawn));
-    }
+    // The test seams, for seams_for_testing().
+    IGuiderCameraSeams& seams() { return seams_; }
 
     ~IGuiderCameraDriver() override {
         // Blocks new connection tasks, then joins the in-flight one: MUST be
@@ -543,6 +541,8 @@ private:
     std::shared_ptr<const ImageArray> handed_;
     std::condition_variable handoff_cv_;
 
+    IGuiderCameraSeams seams_;  // test seams, bound in the constructor; empty in production
+
     // The exposure: state, kept failure and LastExposure (decision 0020). Before the stream slot, which uses it.
     util::CaptureSession session_;
 
@@ -919,14 +919,8 @@ std::unique_ptr<CameraDriver> create_iguider_camera(int device_number, const std
     return std::make_unique<IGuiderCameraDriver>(device_number, device_path, v4l2, clock);
 }
 
-void set_iguider_stream_spawn_for_testing(CameraDriver& camera,
-                                          std::function<std::thread(std::function<void()>)> spawn) {
-    dynamic_cast<IGuiderCameraDriver&>(camera).set_stream_spawn_for_testing(std::move(spawn));
-}
-
-void set_iguider_exposure_spawn_for_testing(CameraDriver& camera,
-                                            std::function<std::thread(std::function<void()>)> spawn) {
-    dynamic_cast<IGuiderCameraDriver&>(camera).set_exposure_spawn_for_testing(std::move(spawn));
+IGuiderCameraSeams& seams_for_testing(CameraDriver& camera) {
+    return dynamic_cast<IGuiderCameraDriver&>(camera).seams();
 }
 
 CameraState iguider_session_state_for_testing(CameraDriver& camera) {

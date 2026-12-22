@@ -20,6 +20,9 @@
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/vendor/ioptron/ioptron_iguider_camera_driver.h>
 #include <alpacacore/version.h>
+#ifdef ALPACACORE_ENABLE_ZWO
+#include <alpacacore/vendor/zwo/zwo_camera_driver.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -38,6 +41,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <typeinfo>
 #include <utility>
 #include <vector>
 
@@ -1224,7 +1228,7 @@ TEST_CASE("iOptron iGuider closes the streaming handle when its worker cannot st
           "[ioptron][iguider][camera][unit]") {
     Rig rig;
     bool refuse = true;
-    alpacacore::vendor::ioptron::set_iguider_stream_spawn_for_testing(*rig.camera, [&](std::function<void()> body) {
+    alpacacore::vendor::ioptron::seams_for_testing(*rig.camera).stream_spawn.set([&](std::function<void()> body) {
         if (std::exchange(refuse, false))
             throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
         return std::thread(std::move(body));
@@ -1281,7 +1285,7 @@ TEST_CASE("iOptron iGuider Camera Driver - an exposure whose body cannot start l
     auto& c = *rig.camera;
     c.set_connected(true);
     bool refuse = true;
-    alpacacore::vendor::ioptron::set_iguider_exposure_spawn_for_testing(c, [&](std::function<void()> body) {
+    alpacacore::vendor::ioptron::seams_for_testing(c).exposure_spawn.set([&](std::function<void()> body) {
         if (std::exchange(refuse, false))
             throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
         return std::thread(std::move(body));
@@ -1307,8 +1311,8 @@ TEST_CASE("iOptron iGuider Camera Driver - an AbortExposure during a waiting Sta
     const alpacacore::test::ReleaseLatchOnExit release{first_body};
     auto& c = *rig.camera;
     c.set_connected(true);
-    alpacacore::vendor::ioptron::set_iguider_exposure_spawn_for_testing(
-        c, [&, held = false](std::function<void()> body) mutable {
+    alpacacore::vendor::ioptron::seams_for_testing(c).exposure_spawn.set(
+        [&, held = false](std::function<void()> body) mutable {
             if (std::exchange(held, true)) return std::thread(std::move(body));
             return alpacacore::test::spawn_held_by(first_body)(std::move(body));
         });
@@ -1412,3 +1416,11 @@ TEST_CASE(
     REQUIRE(c.get_connected());
     CHECK_FALSE(ioptron::consume_iguider_link_lost_at_for_testing(c).has_value());
 }
+
+#ifdef ALPACACORE_ENABLE_ZWO
+TEST_CASE("iOptron iGuider Camera Driver - the test seams refuse another vendor's driver",
+          "[ioptron][camera][unit][test-seams]") {
+    auto other = alpacacore::vendor::zwo::create_zwo_camera_by_index(0, 0);
+    CHECK_THROWS_AS(alpacacore::vendor::ioptron::seams_for_testing(*other), std::bad_cast);
+}
+#endif

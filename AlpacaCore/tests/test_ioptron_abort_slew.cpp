@@ -375,8 +375,8 @@ struct RunningMount {
         driver = alpacacore::vendor::ioptron::create_ioptron_telescope(0, endpoint(mount.port()), clock);
         namespace io = alpacacore::vendor::ioptron;
         alpacacore::test::MotionWorker watchdog;
-        io::set_motion_bound_watchdog_spawn_for_testing(*driver, watchdog.spawn());
-        io::set_stop_verify_spawn_for_testing(*driver, check.spawn());
+        io::seams_for_testing(*driver).motion_bound_watchdog_spawn.set(watchdog.spawn());
+        io::seams_for_testing(*driver).stop_verify_spawn.set(check.spawn());
         driver->set_connected(true);
         REQUIRE(driver->get_connected());
         driver->slew_to_coordinates_async(6.0, 45.0);

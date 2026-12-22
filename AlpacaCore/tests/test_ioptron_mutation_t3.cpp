@@ -139,8 +139,8 @@ struct MotionBoundThread {
             id = thread.get_id();
             return thread;
         };
-        io::set_motion_bound_watchdog_spawn_for_testing(driver, spawn);
-        io::set_move_axis_cap_spawn_for_testing(driver, spawn);
+        io::seams_for_testing(driver).motion_bound_watchdog_spawn.set(spawn);
+        io::seams_for_testing(driver).move_axis_cap_spawn.set(spawn);
     }
     std::thread::id current() {
         std::lock_guard<std::mutex> lock(mutex);
@@ -535,7 +535,7 @@ TEST_CASE("iOptron telescope - clock_sync_running_for_testing reads true while t
     auto driver = io::create_ioptron_telescope(0, endpoint(mount.port()), clock);
     io::set_state_poll_paused_for_testing(*driver, true);
     alpacacore::test::Latch held;
-    io::set_clock_sync_hook_for_testing(*driver, [&] { held.block(); });
+    io::seams_for_testing(*driver).clock_sync_body.set([&] { held.block(); });
     driver->set_connected(true);
     REQUIRE(clock.wait_for_waiters(2, std::chrono::seconds(5)));
     clock.advance(250ms);
@@ -574,7 +574,7 @@ TEST_CASE("iOptron telescope - a refused slew thread with no earlier failure lea
     REQUIRE(mount.ok());
     FakeTaskClock clock;
     auto driver = hold_driver(mount, clock);
-    io::set_slew_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+    io::seams_for_testing(*driver).slew_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
     require_alpaca_error([&] { driver->slew_to_coordinates_async(12.0, 20.0); }, AlpacaError::DriverException);
@@ -634,7 +634,7 @@ TEST_CASE("iOptron telescope - a GOTO bound stop whose Tracking restore fails jo
     FakeTaskClock clock;
     auto driver = hold_driver(mount, clock);
     alpacacore::test::MotionWorker check;
-    io::set_stop_verify_spawn_for_testing(*driver, check.spawn());
+    io::seams_for_testing(*driver).stop_verify_spawn.set(check.spawn());
     age_past_connect_grace(clock);
     MotionBoundThread watchdog;
     watchdog.attach(*driver);
@@ -1042,7 +1042,7 @@ struct SyncRig {
         io::set_state_poll_paused_for_testing(*driver, true);
         io::set_host_utc_source_for_testing(
             *driver, [this] { return std::chrono::system_clock::time_point(std::chrono::seconds(host_s.load())); });
-        io::set_clock_sync_utc_hook_for_testing(*driver, [this](bool after_send) {
+        io::seams_for_testing(*driver).clock_sync_utc.set([this](bool after_send) {
             if (after_send) ++passes;
         });
     }
@@ -1060,11 +1060,11 @@ struct SyncRig {
         start();
         REQUIRE(wait_until([&] { return passes.load() == 1; }));
         REQUIRE(wait_until([&] { return !io::clock_sync_running_for_testing(*driver); }));
-        io::set_motion_bound_watchdog_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+        io::seams_for_testing(*driver).motion_bound_watchdog_spawn.set([](std::function<void()>) -> std::thread {
             throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
         });
-        io::set_move_axis_cap_spawn_for_testing(*driver,
-                                                [this](std::function<void()>) { return clock.spawn_without_body(); });
+        io::seams_for_testing(*driver).move_axis_cap_spawn.set(
+            [this](std::function<void()>) { return clock.spawn_without_body(); });
     }
     void set_host(std::chrono::system_clock::time_point utc) {
         host_s.store(std::chrono::duration_cast<std::chrono::seconds>(utc.time_since_epoch()).count());
@@ -1188,7 +1188,7 @@ TEST_CASE("iOptron telescope - a host clock change during a disconnect starts no
     SyncRig rig;
     rig.connect();
     alpacacore::test::Latch held;
-    io::set_connected_entry_hook_for_testing(*rig.driver, [&] { held.block(); });
+    io::seams_for_testing(*rig.driver).connected_entry.set([&] { held.block(); });
     std::thread client([&] { rig.driver->set_connected(false); });
     REQUIRE(held.wait_entered());
     rig.set_host(kRealHost);
@@ -1196,7 +1196,7 @@ TEST_CASE("iOptron telescope - a host clock change during a disconnect starts no
     rig.driver->on_host_clock_changed(kStepped);  // the lock is held: the change is left pending
     held.release();
     client.join();
-    io::set_connected_entry_hook_for_testing(*rig.driver, {});
+    io::seams_for_testing(*rig.driver).connected_entry.set({});
     REQUIRE_FALSE(rig.driver->get_connected());
     CHECK_FALSE(rig.clock.wait_for_waiters(1, 300ms));
     CHECK_FALSE(io::clock_sync_running_for_testing(*rig.driver));
@@ -1237,7 +1237,7 @@ TEST_CASE("iOptron telescope - a re-sync that sends no :SUT does not read the mo
     SyncRig rig;
     rig.connect();
     std::atomic<bool> wrote{false};
-    io::set_clock_sync_before_utc_exchange_hook_for_testing(*rig.driver, [&] {
+    io::seams_for_testing(*rig.driver).clock_sync_before_utc_exchange.set([&] {
         if (!wrote.exchange(true)) rig.driver->set_utc_date(kRealHost + std::chrono::hours(1));
     });
     rig.set_host(kRealHost);
@@ -1261,11 +1261,11 @@ TEST_CASE("iOptron telescope - a re-sync superseded just before its clock write 
     alpacacore::test::MotionWorker first;
     SyncRig rig;
     rig.connect();
-    io::set_clock_sync_spawn_for_testing(*rig.driver, [&, held = false](std::function<void()> body) mutable {
+    io::seams_for_testing(*rig.driver).clock_sync_spawn.set([&, held = false](std::function<void()> body) mutable {
         return std::exchange(held, true) ? std::thread(std::move(body)) : first.spawn()(std::move(body));
     });
     std::atomic<bool> superseded{false};
-    io::set_clock_sync_before_utc_exchange_hook_for_testing(*rig.driver, [&] {
+    io::seams_for_testing(*rig.driver).clock_sync_before_utc_exchange.set([&] {
         if (superseded.exchange(true)) return;
         std::async(std::launch::async, [&] { rig.driver->on_host_clock_changed(kStepped); }).get();
     });
@@ -1304,7 +1304,7 @@ TEST_CASE("iOptron telescope - a re-sync that gives up inside a write ends with 
     SyncRig rig;
     rig.connect();
     std::atomic<bool> moved{false};
-    io::set_clock_sync_resync_hook_for_testing(*rig.driver, [&] {
+    io::seams_for_testing(*rig.driver).clock_sync_resync.set([&] {
         if (!moved.exchange(true)) rig.driver->move_axis(0, rig.driver->get_axis_rate_range(0).first);
     });
     rig.set_host(kRealHost);
@@ -1334,11 +1334,11 @@ TEST_CASE("iOptron telescope - a re-sync superseded after its motion wait does n
     alpacacore::test::MotionWorker first;
     SyncRig rig;
     rig.connect();
-    io::set_clock_sync_spawn_for_testing(*rig.driver, [&, held = false](std::function<void()> body) mutable {
+    io::seams_for_testing(*rig.driver).clock_sync_spawn.set([&, held = false](std::function<void()> body) mutable {
         return std::exchange(held, true) ? std::thread(std::move(body)) : first.spawn()(std::move(body));
     });
     std::atomic<bool> superseded{false};
-    io::set_clock_sync_resync_hook_for_testing(*rig.driver, [&] {
+    io::seams_for_testing(*rig.driver).clock_sync_resync.set([&] {
         if (superseded.exchange(true)) return;
         std::async(std::launch::async, [&] { rig.driver->on_host_clock_changed(kStepped); }).get();
     });
@@ -1363,7 +1363,7 @@ TEST_CASE("iOptron telescope - a re-sync that gives up in its first motion wait 
     SyncRig rig;
     rig.connect();
     std::atomic<int> hooks{0};
-    io::set_clock_sync_resync_hook_for_testing(*rig.driver, [&] { ++hooks; });
+    io::seams_for_testing(*rig.driver).clock_sync_resync.set([&] { ++hooks; });
     rig.driver->move_axis(0, rig.driver->get_axis_rate_range(0).first);
     rig.set_host(kRealHost);
     alpacacore::util::HostClockTrust::mark_set("test step");
@@ -1425,7 +1425,7 @@ TEST_CASE("iOptron telescope - after a verified GOTO bound stop the held frame r
     FakeTaskClock clock;
     auto driver = hold_driver(mount, clock);
     alpacacore::test::MotionWorker check;
-    io::set_stop_verify_spawn_for_testing(*driver, check.spawn());
+    io::seams_for_testing(*driver).stop_verify_spawn.set(check.spawn());
     age_past_connect_grace(clock);
     MotionBoundThread watchdog;
     watchdog.attach(*driver);

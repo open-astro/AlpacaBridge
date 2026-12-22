@@ -318,7 +318,7 @@ TEST_CASE("iOptron AbortSlew - the stop check holds its resend while FindHomes w
     auto driver = io::create_ioptron_telescope(0, info, clock);
     std::mutex check_mutex;
     std::thread::id check_thread;
-    io::set_stop_verify_spawn_for_testing(*driver, [&](std::function<void()> body) {
+    io::seams_for_testing(*driver).stop_verify_spawn.set([&](std::function<void()> body) {
         std::thread thread(std::move(body));
         std::lock_guard<std::mutex> lock(check_mutex);
         check_thread = thread.get_id();
@@ -406,7 +406,7 @@ TEST_CASE("iOptron GOTO deadline - a reconnect with an unusable :GSR# reply drop
     // The deadline watchdog waits for its deadline less the time it read: a step before it parks pushes the deadline
     // back by that step (#3730).
     alpacacore::test::MotionWorker bound;
-    io::set_motion_bound_watchdog_spawn_for_testing(*driver, bound.spawn());
+    io::seams_for_testing(*driver).motion_bound_watchdog_spawn.set(bound.spawn());
     const int stops = mount.count(":Q#");
     driver->slew_to_coordinates_async(5.5, 10.0);  // 73 s at 6 degree/s from RA 0 h, Dec 0
     REQUIRE(wait_for_goto_dispatch(mount));
@@ -437,9 +437,9 @@ TEST_CASE("iOptron host clock re-sync - a change while disconnected is not owed 
     auto driver = io::create_ioptron_telescope_with_site(0, tcp_endpoint(mount.port()), std::nullopt, std::nullopt,
                                                          std::nullopt, /*sync_time_on_connect=*/true, clock);
     std::atomic<int> busy{0};
-    io::set_host_clock_busy_hook_for_testing(*driver, [&] { ++busy; });
+    io::seams_for_testing(*driver).host_clock_busy.set([&] { ++busy; });
     std::atomic<int> delivered{0};
-    io::set_connected_entry_hook_for_testing(*driver, [&] {
+    io::seams_for_testing(*driver).connected_entry.set([&] {
         ++delivered;
         std::thread timer([&] { driver->on_host_clock_changed(stepped); });  // transition_mutex_ is held here
         timer.join();
@@ -449,10 +449,10 @@ TEST_CASE("iOptron host clock re-sync - a change while disconnected is not owed 
     CHECK(busy.load() == 0);
     CHECK(mount.commands().empty());
 
-    io::set_connected_entry_hook_for_testing(*driver, {});
+    io::seams_for_testing(*driver).connected_entry.set({});
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
-    io::set_connected_entry_hook_for_testing(*driver, [&] {
+    io::seams_for_testing(*driver).connected_entry.set([&] {
         ++delivered;
         std::thread timer([&] { driver->on_host_clock_changed(stepped); });
         timer.join();
@@ -460,8 +460,8 @@ TEST_CASE("iOptron host clock re-sync - a change while disconnected is not owed 
     driver->set_connected(true);  // a redundant Connected=true: connected, the change is owed and the lock tried
     CHECK(delivered.load() == 2);
     CHECK(busy.load() == 1);
-    io::set_connected_entry_hook_for_testing(*driver, {});
-    io::set_host_clock_busy_hook_for_testing(*driver, {});
+    io::seams_for_testing(*driver).connected_entry.set({});
+    io::seams_for_testing(*driver).host_clock_busy.set({});
     driver->set_connected(false);
 }
 
