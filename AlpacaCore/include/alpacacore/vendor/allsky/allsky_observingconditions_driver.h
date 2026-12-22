@@ -49,8 +49,8 @@ struct AllskyCameraConfig {
 /// between two good frames (#3819). A second 404 fails the Connect.
 inline constexpr std::chrono::seconds kAllskyProbeRetryDelay{2};
 
-/// The wall clock the sun's altitude is computed from, read once per Connect; the time since then comes from the
-/// task clock. Tests pass a fixed one.
+/// The wall clock the sun's altitude is computed from, read at Connect and again at each poll, so a host clock step
+/// while connected counts from the next poll (#3970); the time in between comes from the task clock.
 using AllskyWallClock = std::function<std::chrono::system_clock::time_point()>;
 
 /// A frame that has not changed for this long is a stalled camera: CloudCover has no value (ValueNotSet). Allsky
@@ -73,8 +73,9 @@ inline constexpr std::chrono::minutes kAllskyStaleAfter{15};
  * @param http The image requests (decision 0023; a test seam, it must be thread-safe: the connect thread and
  *             the poll call it)
  * @param clock The poll's wait, the reading ages, the 5-minute compare, the link-fault stamp and the time since
- *              Connect the sun check adds to the wall clock (decision 0005; the clock must outlive the driver)
- * @param wall The wall time at Connect (system_clock::now when empty)
+ *              the last wall clock read, which the sun check adds to it (decision 0005; the clock must outlive the
+ *              driver)
+ * @param wall The wall time, read at Connect and at each poll (system_clock::now when empty)
  */
 std::unique_ptr<ObservingConditionsDriver> create_allsky_observingconditions(int device_number,
                                                                              const AllskyCameraConfig& config,

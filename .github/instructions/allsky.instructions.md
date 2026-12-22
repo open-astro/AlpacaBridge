@@ -48,9 +48,11 @@ versions, and a mixed call aborts the decode.
 
 `ValueNotSet` (never a guess) while the sun is at or above -6 degrees, when no frame was analysed yet, when no frame 5 minutes older exists, when the reading is
 older than `max(kAllskyStaleAfter (15 min), 3 x poll_interval)` (a camera that stopped publishing). The sun
-(`sun_altitude_deg`, NOAA low-precision) is checked when CloudCover is read, on wall time read once at Connect and
-advanced by the task clock (decision 0005), not on the frame's time: a 304 keeps the frame, and its own time would leave
-a night frame "night" past sunrise.
+(`sun_altitude_deg`, NOAA low-precision) is checked when CloudCover is read, on wall time read at Connect and again at
+each poll and advanced by the task clock in between (decision 0005), not on the frame's time: a 304 keeps the frame,
+and its own time would leave a night frame "night" past sunrise. The read at each poll carries a host clock step while
+connected to the next poll (#3970): a board with no battery-backed clock can boot hours behind, connect, and be
+stepped by NTP later, and a Conditions Safety monitor never reconnects it.
 
 The sun is checked before the other reasons, and daylight is thrown as `CloudCoverDaylight`
 (`observingconditions_driver.h`), a `ValueNotSet` with its own type: the `conditions` monitor has no cloud rule by day
