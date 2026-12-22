@@ -183,6 +183,15 @@ or a reconnect clears it. Never log the failure and report done, and never answe
 read that invents a value. Clear the kept error in the connect/teardown path as well, and test each clear
 site on its own. Precedent: the QHY CFW3 `Position` (`move_failure_`), the Gemini flat panel.
 
+### A cover is reported as it is (CoverCalibrator drivers)
+
+`HaltCover` on a cover with no stop command checks the connection, then throws `MethodNotImplemented` and changes
+nothing: `CoverMoving` stays true until the motor stops. The pinned ConformU accepts that. With a stop command it is
+sent on a faulted link too, sent again when unanswered (bounded, with no getter waiting on it), and throws with the
+move still reported when the device never accepts it. `CoverMoving` and `CalibratorChanging` throw `DriverException`
+after a failed operation and while the link is faulted, where `CoverState` and `CalibratorState` read `Error` or
+`Unknown`; a member of a part that is not present stays false. The reasons are in [decision 0030](../../docs/decisions/0030-cover-move-truth.md).
+
 ### UniqueID is the router's stored ID (all drivers)
 
 A driver does not build its `UniqueID`. The router assigns each configured device the ID stored
