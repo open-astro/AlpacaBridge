@@ -269,7 +269,6 @@ public:
         }
         if (same_action(action_name, kActionAbortCalibration)) {
             ensure_connected();
-            resync_if_needed();
             abort_calibration_if_running();
             return "";
         }
@@ -346,10 +345,9 @@ public:
         // Never refused for a link fault: Halt is the safety stop. A link left
         // desynchronized by an earlier timeout is resynchronized first (no
         // reopen); this sends a stop, never a repeat of the motion that timed out.
-        resync_if_needed();
         // During a calibration the stop is its abort (INDI); 0x24 is not.
         if (!abort_calibration_if_running()) {
-            exchange(kMovePositive, {0x00});
+            command_exchange(kMovePositive, {0x00});
         }
         state_.write([](StateFrame& frame) { frame.moving = false; });
     }
@@ -367,9 +365,8 @@ public:
         const std::uint32_t raw = limits.high - static_cast<std::uint32_t>(position);
         // A lost poll reply must not fail this Move until the next poll; the
         // resync only flushes, so a timed-out GOTO is still never resent.
-        resync_if_needed();
-        exchange(kGotoFast, {static_cast<std::uint8_t>(raw >> 16), static_cast<std::uint8_t>(raw >> 8),
-                             static_cast<std::uint8_t>(raw)});
+        command_exchange(kGotoFast, {static_cast<std::uint8_t>(raw >> 16), static_cast<std::uint8_t>(raw >> 8),
+                                     static_cast<std::uint8_t>(raw)});
         // Write-through: IsMoving reads true right after a successful Move.
         state_.write([](StateFrame& frame) { frame.moving = true; });
     }
@@ -406,6 +403,15 @@ private:
                 AuxFrame{.source = kApp, .destination = kFocuser, .command = command, .payload = std::move(payload)},
                 kExchangeTimeout)
             .payload;
+    }
+
+    // A stop or a GOTO. The resync and the command go out in one hold of the link: a poll exchange that
+    // times out while the command waits for the link would otherwise refuse it with nothing sent, a Halt included
+    // (#3922).
+    void command_exchange(std::uint8_t command, std::vector<std::uint8_t> payload) {
+        (void)protocol_.resync_and_exchange(
+            AuxFrame{.source = kApp, .destination = kFocuser, .command = command, .payload = std::move(payload)},
+            kExchangeTimeout);
     }
 
     // A timed-out exchange leaves the AUX stream desynchronized; resync()
@@ -474,6 +480,8 @@ private:
             throw AlpacaException("Celestron focus motor is moving; Halt it before calibrating",
                                   AlpacaError::InvalidOperation);
         }
+        // Not command_exchange(): a poll that times out while this waits for the link refuses the start with nothing
+        // sent, so a start never goes out in a session other than the one published below.
         resync_if_needed();
         seams_.calibration_start(FocuserCalibrationStartStep::BeforeCommandLock);
         std::lock_guard<std::mutex> command(calibration_command_mutex_);
@@ -542,7 +550,7 @@ private:
             std::lock_guard<std::mutex> lock(calibration_mutex_);
             if (!calibration_.running) return false;
         }
-        exchange(kCalibrationEnable, {0x00});
+        command_exchange(kCalibrationEnable, {0x00});
         {
             std::lock_guard<std::mutex> lock(calibration_mutex_);
             calibration_.running = false;
