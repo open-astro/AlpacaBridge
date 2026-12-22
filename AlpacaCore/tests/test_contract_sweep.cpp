@@ -6542,6 +6542,18 @@ TEST_CASE("Contract sweep - every Name is brand and model while disconnected", "
     INFO("entries in this build: " << seen);  // vendors-off sweeps none; "registry is not vacuous" guards the rest
 }
 
+// ASCOM: "The description length must be a maximum of 64 characters", on every device interface (issue #3922).
+TEST_CASE("Contract sweep - every Description fits in 64 characters while disconnected", "[contract][tier1][name]") {
+    for (const auto& e : alpacacore::test::contract::contract_entries()) {
+        auto d = e.make(0);
+        REQUIRE(d != nullptr);
+        const std::string description = d->get_description();
+        INFO(e.id << " Description \"" << description << "\"");
+        CHECK_FALSE(description.empty());
+        CHECK(description.size() <= 64);
+    }
+}
+
 TEST_CASE("Contract sweep - filter wheels - names and offsets while disconnected", "[contract][tier1][filterwheel]") {
     int seen = 0;
     for (const auto& e : alpacacore::test::contract::contract_entries()) {

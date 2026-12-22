@@ -113,8 +113,7 @@ TEST_CASE("PrimaLuceLab Focuser Driver - Device specifics once connected", "[pri
     CHECK(driver->get_temp_comp() == false);
     CHECK(driver->get_position() == 1000);
     CHECK(driver->get_device_firmware() == std::optional<std::string>("3.05.28"));
-    CHECK(contains(driver->get_description(), fake.slave_path()));
-    CHECK(contains(driver->get_description(), "SN ESA01234"));
+    CHECK(driver->get_description() == "PrimaLuceLab focuser on " + fake.slave_path() + ", SN ESA01234");
 
     const auto state = driver->get_device_state();
     bool has_position = false;

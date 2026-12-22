@@ -55,7 +55,7 @@ namespace alpacacore::vendor::jackery {
 namespace {
 
 constexpr const char* kLogTag = "Jackery switch";
-constexpr const char* kDescriptionLead = "Jackery Explorer power station gauges over Bluetooth LE, serial ";
+constexpr const char* kDescriptionLead = "Jackery power station, serial ";
 
 // What a gauge reads from the status JSON, and how.
 enum class Source : std::uint8_t {
@@ -267,6 +267,9 @@ public:
         if (!std::isfinite(value)) {
             throw AlpacaException("Switch value must be a finite number", AlpacaError::InvalidValue);
         }
+        if (value < gauge(id).min || value > gauge(id).max) {
+            throw AlpacaException("Switch value out of range", AlpacaError::InvalidValue);
+        }
         refuse_write(id);
     }
 
@@ -415,11 +418,11 @@ private:
 
     void clear_connect_state() { clamp_logged_.store(false); }
 
-    // "; unit reports fault code N" while the last frame carries a fault code, else empty.
+    // "; fault code N" while the last frame carries a fault code, else empty.
     std::string fault_code_note() const {
         const auto reading = state_.read();
         if (!reading || reading->value.error_code == 0) return {};
-        return "; unit reports fault code " + std::to_string(reading->value.error_code);
+        return "; fault code " + std::to_string(reading->value.error_code);
     }
 
     std::string first_poll_fault() const {

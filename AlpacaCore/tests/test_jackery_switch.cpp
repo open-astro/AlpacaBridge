@@ -216,7 +216,7 @@ TEST_CASE("Jackery Switch Driver - Defaults", "[jackery][switch][unit]") {
 TEST_CASE("Jackery Switch Driver - Device metadata", "[jackery][switch][unit]") {
     Rig rig(3, config_of("testjackery0001"));
     CHECK(rig.driver->get_device_number() == 3);
-    const std::string description = "Jackery Explorer power station gauges over Bluetooth LE, serial ...0001";
+    const std::string description = "Jackery power station, serial ...0001";
     CHECK(rig.driver->get_description() == description);
     CHECK(rig.driver->get_driver_info() ==
           "AlpacaCore Jackery Switch driver (read-only gauges, Bluetooth LE through BlueZ)");
@@ -231,7 +231,7 @@ TEST_CASE("Jackery Switch Driver - Device metadata", "[jackery][switch][unit]") 
     // A fault code the unit reports shows in the Description, never the full serial (decision 0028 rule 11).
     rig.unit->set_status(status_json({{"rb", 75}, {"ec", 7}}));
     rig.poll();
-    CHECK(rig.driver->get_description() == description + "; unit reports fault code 7");
+    CHECK(rig.driver->get_description() == description + "; fault code 7");
     CHECK_FALSE(contains(rig.driver->get_description(), kSerial));
     rig.driver->set_connected(false);
     CHECK(rig.driver->get_description() == description);
@@ -337,6 +337,10 @@ TEST_CASE("Jackery Switch Driver - Value range validation", "[jackery][switch][u
         require_alpaca_error([&] { sw.set_switch_value(0, bad); }, AlpacaError::InvalidValue);
         require_alpaca_error([&] { sw.set_async_value(0, bad); }, AlpacaError::InvalidValue);
     }
+    // So is a value outside the gauge's fixed range; one inside it gets the connection check.
+    require_alpaca_error([&] { sw.set_switch_value(0, 101.0); }, AlpacaError::InvalidValue);
+    require_alpaca_error([&] { sw.set_switch_value(3, -41.0); }, AlpacaError::InvalidValue);
+    require_alpaca_error([&] { sw.set_switch_value(3, -40.0); }, AlpacaError::NotConnected);
     rig.connect();
     for (const int id : {-1, 6}) {
         CAPTURE(id);
