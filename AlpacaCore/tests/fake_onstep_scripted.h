@@ -17,7 +17,7 @@
 // FakeOnStepMount (fake_onstep_mount.h) is the fake whose motion is modelled. The replies follow
 // .github/instructions/onstep.instructions.md ("Commands this driver sends"); a command it does not know answers "0#".
 //
-// Serve it through FakeMountServer::hash_terminated(), so answer() and the log see one command per call.
+// onstep_responder() serves it, framing the wire so that answer() and the log see one command per call.
 //
 // KNOWN PARITY GAPS (what the firmware does and this fake does not):
 //   - :GE# answers one fixed code until the case changes it: the firmware replaces it with every command, and
@@ -40,13 +40,16 @@
 #include <cstdlib>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
+#include "fake_mount_server.h"
 #include "fake_task_clock.h"
 
 namespace alpacacore::test {
@@ -97,8 +100,33 @@ inline double parse_dec_reply(const std::string& text) {
     return sign == '-' ? -value : value;
 }
 
-// An OnStepX that answers what the driver asks, idle and tracking unless told otherwise, and counts every exchange.
-struct SnapshotMount {
+// A reply every rig states. It has no default constructor, so a scenario that leaves one out does not compile.
+struct StatedReply {
+    std::string text;
+    StatedReply(const char* reply) : text(reply) {}
+};
+
+// The controller a rig starts from: the replies whose value decides what a case tests. No '#', except in `status`.
+struct OnStepScenario {
+    StatedReply product;          // :GVP#, "OnStep" or "On-Step"
+    StatedReply version;          // :GVN#, "10.23a"; a major below 10 is OnStep 4.x
+    StatedReply coordinate_mode;  // :GXEE#, a bare digit; empty: no reply
+    StatedReply status;           // :GU#, with its '#'
+    StatedReply local_time;       // :GL#
+    StatedReply local_date;       // :GC#
+    StatedReply utc_offset;       // :GG#
+};
+static_assert(!std::is_default_constructible_v<OnStepScenario>);
+
+// An OnStepX that answers what the driver asks, in the state its scenario names, and counts every exchange.
+struct ScriptedOnStep {
+    explicit ScriptedOnStep(OnStepScenario stated)
+        : scenario(std::move(stated)),
+          version(scenario.version.text),
+          gxee(scenario.coordinate_mode.text),
+          status(scenario.status.text) {}
+
+    const OnStepScenario scenario;  // as the rig stated it; a case changes `version`, `gxee` and `status` below
     std::atomic<int> exchanges{0};
     std::atomic<int> latency_ms{0};
     std::atomic<bool> mute{false};
@@ -134,8 +162,8 @@ struct SnapshotMount {
     std::string sync_alt_text;
     std::string sync_az_text;
     // The pier-side settings (#2179), under `mutex`. An empty reply is answered like an unknown command ("0#").
-    std::string version = "10.23a";  // :GVN#
-    std::string gxee = "1";          // :GXEE# coordinate mode, a bare digit
+    std::string version;             // :GVN#
+    std::string gxee;                // :GXEE# coordinate mode, a bare digit
     std::string sg_reply = "1";      // :Sg# site longitude write, a bare digit
     std::string gx96;                // :GX96# preferred side, E/W/B/A; empty: not answered
     std::string gx94 = "2";          // :GX94# flips switch, "<n>" on, "<n> N" off
@@ -158,7 +186,7 @@ struct SnapshotMount {
     std::string gx93;                 // :GX93# base slew period, us/step (empty: "0#")
     std::string gxe4;                 // :GXE4# axis 1 steps per degree (empty: "0#")
     std::string dec_text;             // :GDe# when not empty
-    std::string status = "NpEW180#";  // tracking, no GOTO, not parked (under `mutex`)
+    std::string status;               // :GU# (under `mutex`)
     std::vector<std::string> log;     // under `mutex`
     // Runs on the server thread for each command before it is answered (under `mutex` to set, called outside it).
     std::function<void(const std::string&)> on_command;
@@ -279,7 +307,7 @@ struct SnapshotMount {
     }
 
     std::string answer(const std::string& chunk) {
-        if (chunk.rfind(":GVP", 0) == 0) return "OnStep#";
+        if (chunk.rfind(":GVP", 0) == 0) return scenario.product.text + "#";
         if (chunk.rfind(":GVN", 0) == 0) {
             std::lock_guard<std::mutex> lock(mutex);
             return version + "#";
@@ -348,9 +376,9 @@ struct SnapshotMount {
             std::lock_guard<std::mutex> lock(mutex);
             return az_text.empty() ? "180*00:00#" : az_text;
         }
-        if (chunk.rfind(":GL", 0) == 0) return "10:20:30#";
-        if (chunk.rfind(":GC", 0) == 0) return "10/28/26#";
-        if (chunk.rfind(":GG", 0) == 0) return "+00:00#";
+        if (chunk.rfind(":GL", 0) == 0) return scenario.local_time.text + "#";
+        if (chunk.rfind(":GC", 0) == 0) return scenario.local_date.text + "#";
+        if (chunk.rfind(":GG", 0) == 0) return scenario.utc_offset.text + "#";
         if (chunk.rfind(":Gt", 0) == 0) return garble_site.load() ? "?#" : "+40*30#";
         if (chunk.rfind(":Gg", 0) == 0) return garble_site.load() ? "?#" : "+074*00#";
         if (chunk.rfind(":Gh", 0) == 0) return "-10*#";
@@ -466,5 +494,11 @@ struct SnapshotMount {
         return r;
     }
 };
+
+/// The function a FakeMountServer hands each received chunk to. It keeps `mount` alive.
+inline FakeMountServer::Responder onstep_responder(std::shared_ptr<ScriptedOnStep> mount) {
+    return FakeMountServer::hash_terminated(
+        [mount = std::move(mount)](const std::string& command) { return mount->reply(command); });
+}
 
 }  // namespace alpacacore::test

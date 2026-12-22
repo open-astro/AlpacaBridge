@@ -61,17 +61,27 @@ using alpacacore::test::FakeTaskClock;
 using alpacacore::test::kRaAxisArcsecPerHour;
 using alpacacore::test::kSiSecondsPerSiderealSecond;
 using alpacacore::test::kStepArcsec;
-using alpacacore::test::SnapshotMount;
+using alpacacore::test::ScriptedOnStep;
 using std::chrono::milliseconds;
 using std::chrono::seconds;
 
 constexpr auto kLatency = milliseconds(100);
 
+// An OnStepX, tracking, no GOTO, not parked.
+std::shared_ptr<ScriptedOnStep> tracking_onstepx() {
+    return std::make_shared<ScriptedOnStep>(alpacacore::test::OnStepScenario{.product = "OnStep",
+                                                                             .version = "10.23a",
+                                                                             .coordinate_mode = "1",
+                                                                             .status = "NpEW180#",
+                                                                             .local_time = "10:20:30",
+                                                                             .local_date = "10/28/26",
+                                                                             .utc_offset = "+00:00"});
+}
+
 struct Rig {
-    std::shared_ptr<SnapshotMount> mount = std::make_shared<SnapshotMount>();
+    std::shared_ptr<ScriptedOnStep> mount = tracking_onstepx();
     FakeTaskClock clock;
-    alpacacore::test::FakeMountServer server{alpacacore::test::FakeMountServer::hash_terminated(
-        [m = mount](const std::string& command) { return m->reply(command); })};
+    alpacacore::test::FakeMountServer server{alpacacore::test::onstep_responder(mount)};
     std::unique_ptr<alpacacore::TelescopeDriver> driver;
     onstep::ConnectionInfo info;
 
@@ -453,7 +463,7 @@ bool tick_until(Rig& rig, const std::atomic<bool>& fired, int ticks = 6) {
 }
 
 // Every :GU# reads a tracking state the last one did not, so every tick has rate offsets to read (rate_watch_of()).
-void flip_tracking_on_status(SnapshotMount& mount, const std::string& command, std::atomic<bool>& tracking) {
+void flip_tracking_on_status(ScriptedOnStep& mount, const std::string& command, std::atomic<bool>& tracking) {
     if (command.rfind(":GU", 0) == 0) {
         tracking = !tracking.load();
         mount.set_status(tracking.load() ? "NpEW180#" : "nNpEW180#");
@@ -5233,9 +5243,8 @@ namespace {
 
 // #2495: the fake OnStepX of this file behind its loopback server, for alpacacore::test::PolledRig.
 struct PolledOnStep {
-    std::shared_ptr<SnapshotMount> mount = std::make_shared<SnapshotMount>();
-    alpacacore::test::FakeMountServer server{alpacacore::test::FakeMountServer::hash_terminated(
-        [m = mount](const std::string& command) { return m->reply(command); })};
+    std::shared_ptr<ScriptedOnStep> mount = tracking_onstepx();
+    alpacacore::test::FakeMountServer server{alpacacore::test::onstep_responder(mount)};
 };
 
 // The OnStep telescope on the PolledRig: 1 s poll, a site in the config, replies bounded at 300 ms.
@@ -6188,7 +6197,7 @@ std::pair<double, double> mount_target(Rig& rig) {
     return {rig.mount->target_ra, rig.mount->target_dec};
 }
 
-// A rig that follows the firmware's GOTO (SnapshotMount::follow_goto), connected with Tracking off. `first` makes the
+// A rig that follows the firmware's GOTO (ScriptedOnStep::follow_goto), connected with Tracking off. `first` makes the
 // next GOTO the first after a boot (OnStepX turns tracking on for it). The mount's Alt/Az start where a GOTO that held
 // its RA ends: 660 arcsec low and 540 arcsec east of Alt 40, Az 0.
 void altaz_rig(Rig& rig, bool first = true) {
