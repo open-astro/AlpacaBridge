@@ -62,6 +62,9 @@ enum class Scenario {
     UnsentStopIsOwed,
     SilentMountDisconnect,
     DisconnectKeepsGoTo,
+    SecondEntryLeavesFirst,
+    LostEntryLeavesOther,
+    LostEntryKeepsOwedStop,
 };
 
 /// A scenario a mount does not run, and why.
@@ -72,10 +75,12 @@ struct ScenarioSkip {
 
 /// What a mount declares to the scenarios: those it skips, and its answer where a scenario allows two.
 struct ScenarioTable {
-    std::vector<ScenarioSkip> skips;
+    std::vector<ScenarioSkip> skips{};
     /// A Connect whose stop never verifies fails, where other mounts connect and Slewing raises the failed stop
     /// (#3348). SynScan's Connect checks the stop before it returns.
     bool relink_stop_fails_connect = false;
+    /// The bridge drives one mount of this vendor at a time: a second entry's Connect is refused (#3906).
+    bool one_mount_per_bridge = false;
 };
 
 class MountScenarios {
@@ -85,7 +90,7 @@ public:
     /// Runs every scenario on a new mount from `make`, each in its own section, except those `table` skips.
     static void run(const Make& make, const ScenarioTable& table) {
         const auto& skips = table.skips;
-        for (const auto& [scenario, name, body] : all()) {
+        for (const auto& [scenario, name, body] : all(make)) {
             DYNAMIC_SECTION(name) {
                 const auto skip = std::find_if(skips.begin(), skips.end(),
                                                [&](const ScenarioSkip& s) { return s.scenario == scenario; });
@@ -181,7 +186,24 @@ private:
         REQUIRE(comes_to_rest(m));
     }
 
-    static std::vector<Entry> all() {
+    /// A Connect of `m` while another entry's mount is connected, with the answer the vendor gives.
+    static void connect_beside_another(MountSequence& m, const ScenarioTable& table) {
+        std::string refusal;
+        const int code = error_code_of([&] { m.call([&] { m.driver().set_connected(true); }); }, &refusal);
+        INFO("Connect answered " << code << " " << refusal);
+        REQUIRE((code != 0) == table.one_mount_per_bridge);
+        REQUIRE(m.driver().get_connected() != table.one_mount_per_bridge);
+    }
+
+    /// Every client command that reaches a mount, to an entry that may refuse it.
+    static void send_every_stop(MountSequence& m) {
+        (void)error_code_of([&] { m.call([&] { m.driver().abort_slew(); }); });
+        (void)error_code_of([&] { m.call([&] { m.driver().move_axis(0, 0.0); }); });
+        (void)error_code_of([&] { m.call([&] { m.driver().move_axis(1, m.jog_rate()); }); });
+        (void)error_code_of([&] { m.call([&] { m.driver().set_tracking(false); }); });
+    }
+
+    static std::vector<Entry> all(const Make& make) {
         return {
             {Scenario::PulseDuringGoTo, "PulseGuide during a GOTO is refused (#2504, #2459)",
              [](MountSequence& m, const ScenarioTable&) {
@@ -419,6 +441,80 @@ private:
                  REQUIRE(m.state().slewing);
                  REQUIRE(m.until([&] { return !m.state().slewing; }, std::chrono::minutes(1)));
                  REQUIRE(std::abs(m.state().dec_degrees + 75) < 0.1);
+             }},
+            // Two entries, each with its own mount and its own clock: a mount's poll runs only while its clock steps,
+            // so a command that mount gets in between came from the other entry.
+            {Scenario::SecondEntryLeavesFirst, "A second entry's Connect and commands leave the first mount's (#3906)",
+             [make](MountSequence& m, const ScenarioTable& table) {
+                 m.connect();
+                 m.jog(0);
+                 m.poll();
+                 const auto other = make();
+                 (void)m.take_commands();
+                 for (int n = 0; n < 2; ++n) {  // a client tries again
+                     connect_beside_another(*other, table);
+                     send_every_stop(*other);
+                     other->call([&] { other->driver().set_connected(false); });
+                 }
+                 REQUIRE(m.take_commands() == std::vector<std::string>{});
+                 REQUIRE(m.driver().get_connected());
+                 REQUIRE(m.state().axis_moving[0]);
+                 REQUIRE(m.driver().get_slewing());
+                 m.abort(false);
+                 if (!m.driver().get_tracking()) m.call([&] { m.driver().set_tracking(true); });
+                 m.go_to(m.state());
+                 m.abort(false);
+             }},
+            {Scenario::LostEntryLeavesOther,
+             "An entry that lost its link leaves the mount another entry connected since (#3906)",
+             [make](MountSequence& m, const ScenarioTable& table) {
+                 const auto lost = make();
+                 lost->connect();
+                 lost->jog(0);
+                 lost->drop_link();
+                 m.connect();
+                 m.jog(0);
+                 m.poll();
+                 (void)m.take_commands();
+                 const auto untouched = [&] {
+                     REQUIRE(m.take_commands() == std::vector<std::string>{});
+                     REQUIRE(m.driver().get_connected());
+                     REQUIRE(m.state().axis_moving[0]);
+                 };
+                 REQUIRE_FALSE(lost->driver().get_connected());
+                 send_every_stop(*lost);
+                 untouched();
+                 connect_beside_another(*lost, table);
+                 untouched();
+                 lost->call([&] { lost->driver().set_connected(false); });
+                 untouched();
+                 lost->call([&] { lost->release_driver().reset(); });
+                 untouched();
+                 REQUIRE(m.driver().get_slewing());
+                 m.abort(false);
+             }},
+            {Scenario::LostEntryKeepsOwedStop,
+             "A stop owed to a lost entry waits for its own mount while another entry is connected (#3906)",
+             [make](MountSequence& m, const ScenarioTable& table) {
+                 m.connect();
+                 m.jog(0);
+                 m.drop_link();
+                 {
+                     const auto other = make();
+                     other->connect();
+                     other->jog(0);
+                     other->poll();
+                     (void)other->take_commands();
+                     m.call([&] { m.driver().set_connected(false); });
+                     connect_beside_another(m, table);
+                     REQUIRE(other->take_commands() == std::vector<std::string>{});
+                     REQUIRE(other->state().axis_moving[0]);
+                     if (table.one_mount_per_bridge) REQUIRE(m.state().axis_moving[0]);
+                     other->abort(false);
+                     other->call([&] { other->driver().set_connected(false); });
+                 }
+                 if (table.one_mount_per_bridge) m.connect();
+                 REQUIRE(m.until([&] { return stopped(m); }));
              }},
         };
     }

@@ -238,6 +238,8 @@ protected:
     virtual void lose_jog_reply() { no_such_step("lose_jog_reply"); }
     /// While on, the mount obeys its stops and answers no status read.
     virtual void lose_status_reads(bool /*on*/) { no_such_step("lose_status_reads"); }
+    /// The commands the mount's end of the link got since the last call. Empty from a mount that keeps no record.
+    virtual std::vector<std::string> take_commands() { return {}; }
     /// Runs a driver call that may wait on the mount's clock.
     virtual void call(const std::function<void()>& fn) { fn(); }
     /// Lets the mount run until `done` holds, for at most `limit` of the mount's time.
@@ -370,6 +372,11 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         passed_ = std::move(texts);
     }
+    /// Every command that came in since the last call.
+    std::vector<std::string> take_commands() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return std::exchange(commands_, {});
+    }
 
 private:
     struct Armed {
@@ -382,6 +389,7 @@ private:
         std::optional<Armed> armed;
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            commands_.push_back(command);
             const auto holds = [&](const std::string& text) { return command.find(text) != std::string::npos; };
             if (std::any_of(swallowed_.begin(), swallowed_.end(), holds)) return swallow_reply_;
             if (!passed_.empty() && std::none_of(passed_.begin(), passed_.end(), holds)) return {};
@@ -405,6 +413,7 @@ private:
     std::vector<std::string> swallowed_;
     std::string swallow_reply_;
     std::vector<std::string> passed_;
+    std::vector<std::string> commands_;
     bool delivered_ = false;
     FakeMountServer server_;  // last: its threads use the members above
 };
@@ -646,6 +655,8 @@ protected:
         wire_.arm(Fault::Lost, mount_.jog_start, {});
     }
     void lose_status_reads(bool on) override { wire_.pass_only(on ? mount_.stops : std::vector<std::string>{}); }
+
+    std::vector<std::string> take_commands() override { return wire_.take_commands(); }
 
     void lose_link() override { REQUIRE(wire_.server().drop_connections()); }
     void go_silent(bool on) override {
