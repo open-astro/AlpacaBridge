@@ -432,9 +432,9 @@ TEST_CASE("iOptron telescope - a Dec pulse with no Declination read since Connec
     driver->set_connected(false);
 }
 
-// The client read RA and Dec, then the mount moved and the poll sampled it. An RA pulse holds Dec at the Dec the
-// client read and predicts RA from the RA it read, not from the newer frame.
-TEST_CASE("iOptron telescope - an RA pulse starts from the position the client last read",
+// #3921: the client read RA and Dec, then the mount moved (a slew, say) and the poll sampled it. A pulse starts from
+// the polled position, on both axes, not from the one the client read before the move.
+TEST_CASE("iOptron telescope - a pulse starts from the polled position, not the one the client last read",
           "[ioptron][telescope][unit][fake][pulse-guide]") {
     FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
     mount.set_position(6.0, 10.0);
@@ -446,9 +446,18 @@ TEST_CASE("iOptron telescope - an RA pulse starts from the position the client l
 
     mount.set_position(6.5, 11.0);
     advance_polling(clock, seconds(1));  // the poll samples the move
-    driver->pulse_guide(2, 1000);        // East
-    CHECK(driver->get_right_ascension() == Catch::Approx(6.0 + kHalfGuideRate / 15.0).margin(1e-9));
-    CHECK(driver->get_declination() == Catch::Approx(10.0).margin(1e-9));
+    double ra = 6.5;
+    double dec = 11.0;
+    SECTION("East") {
+        driver->pulse_guide(2, 1000);
+        ra += kHalfGuideRate / 15.0;
+    }
+    SECTION("North") {
+        driver->pulse_guide(0, 1000);
+        dec += kHalfGuideRate;
+    }
+    CHECK(driver->get_right_ascension() == Catch::Approx(ra).margin(1e-9));
+    CHECK(driver->get_declination() == Catch::Approx(dec).margin(1e-9));
     driver->set_connected(false);
 }
 

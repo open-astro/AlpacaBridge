@@ -728,15 +728,11 @@ public:
             driver_motion_ = DriverMotion::None;
             utc_query_supported_ = true;
             pulse_guiding_hold_ra_hours_ = 0.0;
-            last_ra_read_valid_ = false;
-            last_ra_read_hours_ = 0.0;
             pulse_guiding_ra_baseline_hours_ = 0.0;
             pulse_guiding_ra_expected_delta_hours_ = 0.0;
             pulse_guiding_dec_baseline_degrees_ = 0.0;
             pulse_guiding_dec_expected_delta_degrees_ = 0.0;
             pulse_guiding_hold_dec_degrees_ = 0.0;
-            last_dec_read_valid_ = false;
-            last_dec_read_degrees_ = 0.0;
             target_ra_set_ = false;
             target_dec_set_ = false;
             target_ra_hours_ = 0.0;
@@ -874,15 +870,11 @@ public:
         note_unlanded_zero_search_locked();
         driver_motion_ = DriverMotion::None;
         pulse_guiding_hold_ra_hours_ = 0.0;
-        last_ra_read_valid_ = false;
-        last_ra_read_hours_ = 0.0;
         pulse_guiding_ra_baseline_hours_ = 0.0;
         pulse_guiding_ra_expected_delta_hours_ = 0.0;
         pulse_guiding_dec_baseline_degrees_ = 0.0;
         pulse_guiding_dec_expected_delta_degrees_ = 0.0;
         pulse_guiding_hold_dec_degrees_ = 0.0;
-        last_dec_read_valid_ = false;
-        last_dec_read_degrees_ = 0.0;
         target_ra_set_ = false;
         target_dec_set_ = false;
         target_ra_hours_ = 0.0;
@@ -1144,8 +1136,6 @@ public:
             dec_value = pulse_guiding_dec_baseline_degrees_ + pulse_guiding_dec_expected_delta_degrees_;
         }
         pulse_position_correction_[kDecAxis].clear();
-        last_dec_read_degrees_ = dec_value;
-        last_dec_read_valid_ = true;
         // The Sync offset model adds a constant, so at the pole it would report past +-90 (Dec 90.71 at the
         // HAE29C's home after a plate-solve Sync, 2026-11-22). Declination is -90 to 90 (ASCOM); a slew target
         // past the pole is already clamped where the wrapper writes :Sd (set_target_dec()).
@@ -1293,8 +1283,6 @@ public:
             ra_value = util::wrap_hours(pulse_guiding_ra_baseline_hours_ + pulse_guiding_ra_expected_delta_hours_);
         }
         pulse_position_correction_[kRaAxis].clear();
-        last_ra_read_hours_ = ra_value;
-        last_ra_read_valid_ = true;
         return util::wrap_hours(ra_value + sync_offset_ra_hours_);
     }
 
@@ -2197,7 +2185,8 @@ public:
         motion_owner_.check_pulse_axis(is_dec ? 1 : 0);
 
         const Wire protocol = wire();
-        // The pulse's baselines come from the frame the poll holds (0 when it holds no position yet).
+        // The pulse's baselines come from the frame the poll holds (0 when it holds no position yet), never from what a
+        // client last read: a slew may have moved the mount since (#3921).
         const PolledFrame held_frame = held_frame_locked();
         int calibrated_direction = direction;
         if (is_dec) {
@@ -2213,11 +2202,7 @@ public:
         const auto now = clock_.now();
         const auto pulse = std::chrono::milliseconds(duration);
         if (duration > 0 && is_dec) {
-            if (last_ra_read_valid_) {
-                pulse_guiding_hold_ra_hours_ = last_ra_read_hours_;
-            } else {
-                pulse_guiding_hold_ra_hours_ = held_frame.position_known ? held_frame.ra_hours : 0.0;
-            }
+            pulse_guiding_hold_ra_hours_ = held_frame.ra_hours;
             pulse_position_hold_[kRaAxis].arm(now, pulse + kPulseGuideCompletionDelay + kPulseGuideHoldGrace);
             pulse_position_hold_[kDecAxis].clear();
             GuideRate guide_rate;
@@ -2232,19 +2217,11 @@ public:
                 expected_delta_degrees = -expected_delta_degrees;
             }
             pulse_guiding_dec_expected_delta_degrees_ = expected_delta_degrees;
-            if (last_dec_read_valid_) {
-                pulse_guiding_dec_baseline_degrees_ = last_dec_read_degrees_;
-            } else {
-                pulse_guiding_dec_baseline_degrees_ = held_frame.position_known ? held_frame.dec_degrees : 0.0;
-            }
+            pulse_guiding_dec_baseline_degrees_ = held_frame.dec_degrees;
             pulse_position_correction_[kDecAxis].arm(now,
                                                      pulse + kPulseGuideCompletionDelay + kPulseGuideCorrectionGrace);
         } else if (duration > 0 && is_ra) {
-            if (last_dec_read_valid_) {
-                pulse_guiding_hold_dec_degrees_ = last_dec_read_degrees_;
-            } else {
-                pulse_guiding_hold_dec_degrees_ = held_frame.position_known ? held_frame.dec_degrees : 0.0;
-            }
+            pulse_guiding_hold_dec_degrees_ = held_frame.dec_degrees;
             pulse_position_hold_[kDecAxis].arm(now, pulse + kPulseGuideCompletionDelay + kPulseGuideHoldGrace);
             pulse_position_hold_[kRaAxis].clear();
             GuideRate guide_rate;
@@ -2259,11 +2236,7 @@ public:
                 expected_delta_hours = -expected_delta_hours;
             }
             pulse_guiding_ra_expected_delta_hours_ = expected_delta_hours;
-            if (last_ra_read_valid_) {
-                pulse_guiding_ra_baseline_hours_ = last_ra_read_hours_;
-            } else {
-                pulse_guiding_ra_baseline_hours_ = held_frame.position_known ? held_frame.ra_hours : 0.0;
-            }
+            pulse_guiding_ra_baseline_hours_ = held_frame.ra_hours;
             pulse_position_correction_[kRaAxis].arm(now,
                                                     pulse + kPulseGuideCompletionDelay + kPulseGuideCorrectionGrace);
         } else {
@@ -5148,16 +5121,12 @@ private:
     mutable std::array<util::HoldWindow, 2> pulse_position_hold_{};
     mutable std::array<util::HoldWindow, 2> pulse_position_correction_{};
     mutable double pulse_guiding_hold_ra_hours_ = 0.0;
-    mutable bool last_ra_read_valid_ = false;
-    mutable double last_ra_read_hours_ = 0.0;
     mutable double pulse_guiding_ra_baseline_hours_ = 0.0;
     mutable double pulse_guiding_ra_expected_delta_hours_ = 0.0;
     mutable double pulse_guiding_dec_baseline_degrees_ = 0.0;
     mutable double pulse_guiding_dec_expected_delta_degrees_ = 0.0;
     mutable double pulse_guiding_hold_dec_degrees_ = 0.0;
-    mutable bool last_dec_read_valid_ = false;
-    mutable double last_dec_read_degrees_ = 0.0;
-    
+
     // Cached mount information
     mutable double site_latitude_cached_;
     mutable double site_longitude_cached_;
