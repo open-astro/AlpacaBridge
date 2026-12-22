@@ -829,3 +829,26 @@ TEST_CASE("ZWO shared open table - A loss code from an exclusive call retires th
     CHECK(waiting == AlpacaError::NotConnected);
     CHECK(units.closes.load() == 1);
 }
+
+// Falsified by: shared_open_table.h close_retired_locked() not returning while an exclusive call runs: a download lost
+// on another id then closes its handle under the running stop.
+TEST_CASE("ZWO shared open table - A download lost during an exclusive call is closed when that call returns",
+          "[zwo][link][issue3910]") {
+    CountingUnits units;
+    SharedOpenTable table(units.ops());
+    const auto a = table.open(3);
+    const auto b = table.open(4);
+    HeldExclusive stop(table, 3, a.link);
+    REQUIRE(stop.latch.wait_entered());
+    {
+        HeldDownload download(table, 4, b.link, AlpacaError::NotConnected);
+        REQUIRE(wait_until([&] { return download.inside.load(); }));
+        download.release = true;
+        download.thread.join();
+        CHECK(download.code.load() == AlpacaError::NotConnected);
+    }
+    CHECK(units.closes.load() == 0);
+    CHECK(stop.finish() == 0);
+    CHECK(units.closes.load() == 1);
+    CHECK(call_reaches(table, 3, a.link));
+}
