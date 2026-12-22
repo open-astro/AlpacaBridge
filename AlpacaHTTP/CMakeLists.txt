@@ -323,6 +323,7 @@ set(ALPACAHTTP_SOURCES
     src/http/persisted_config_store.cpp
     src/http/secret_store.cpp
     src/http/image_payload.cpp
+    src/http/request_collector.cpp
     src/http/server.cpp
     src/http/thread_join.cpp
     src/util/logging_adapter.cpp
@@ -617,6 +618,10 @@ if(ALPACAHTTP_BUILD_TESTS)
     target_include_directories(test_secret_store PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     add_test(NAME test_secret_store COMMAND test_secret_store)
 
+    add_executable(test_request_collector tests/test_request_collector.cpp)
+    target_link_libraries(test_request_collector alpacahttp)
+    add_test(NAME test_request_collector COMMAND test_request_collector)
+
     # open-astro#2521: the per-client Connected bookkeeping on its own, over a
     # test clock (src/http/client_connection_ledger.h is an internal seam,
     # hence src/ on the include path): no Router, no devices.
@@ -625,7 +630,7 @@ if(ALPACAHTTP_BUILD_TESTS)
     target_include_directories(test_client_connection_ledger PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     add_test(NAME test_client_connection_ledger COMMAND test_client_connection_ledger)
     
-    # Socket-level tests for the Server request-read path (read_request), which
+    # Socket-level tests for the Server request-read path (RequestCollector), which
     # test_routing.cpp bypasses. Covers the header-size (431) boundary (#129).
     # Both this target and test_thread_join need src/ on the include path
     # because http/thread_join.h is an internal seam, not public API under

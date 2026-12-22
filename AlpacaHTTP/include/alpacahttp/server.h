@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "config.h"
+#include "request_collector.h"
 #include "router.h"
 
 namespace alpacahttp {
@@ -120,6 +121,9 @@ public:
     void set_header_deadline_for_test(std::chrono::milliseconds deadline) { header_deadline_ = deadline; }
     // Test-only: as above for the body-phase deadline (30 s, kBodyDeadlineSeconds).
     void set_body_deadline_for_test(std::chrono::milliseconds deadline) { body_deadline_ = deadline; }
+    // Test-only: lower the memory that all large requests may hold together
+    // while they arrive (16 MiB, kMaxCollectedBytes). Set before start().
+    void set_collected_limit_for_test(std::size_t bytes) { collected_limit_ = bytes; }
 #endif
 
     // Wait for server to stop
@@ -160,7 +164,7 @@ public:
         std::function<int(int, sockaddr*, socklen_t*)> accept = ::accept;
         std::function<bool(util::SocketHandle, int)> set_timeouts = util::socket_set_timeouts;
         std::function<int(pollfd*, nfds_t, int)> poll = ::poll;
-        std::function<int(util::SocketHandle, char*, int)> recv = util::socket_recv;
+        std::function<int(util::SocketHandle, char*, int)> recv = util::socket_recv_nowait;
         std::function<ssize_t(int, const void*, std::size_t)> write = ::write;
         std::function<std::chrono::steady_clock::time_point()> now = std::chrono::steady_clock::now;
         std::function<void(std::chrono::milliseconds)> sleep_for = [](std::chrono::milliseconds duration) {
@@ -216,9 +220,9 @@ private:
     std::uint64_t server_thread_generation_{0};
 
     // One client connection. Owned by exactly one party at a time: the accept
-    // loop (briefly, until it is parked), the reactor (while idle, waiting for
-    // the peer's next request), the ready queue, or a worker (while a request
-    // is being served). Ownership moves with the unique_ptr, so a connection
+    // loop (briefly, until it is parked), the reactor (while idle, and while a
+    // request arrives), the ready queue, or a worker (while a request is being
+    // served). Ownership moves with the unique_ptr, so a connection
     // can never be polled and served at the same time.
     struct Connection {
         util::SocketHandle fd{util::kInvalidSocket};
@@ -227,16 +231,17 @@ private:
         // The limits per client count it too, since one IPv6 host can use any
         // number of addresses of its network.
         std::string remote_network;
-        // Bytes read past the end of the last request (a pipelining client).
-        // A connection with buffered bytes is never parked: the worker keeps
-        // serving until it is empty, since the reactor polls the socket and
-        // would not see them.
-        std::string carried;
+        // The request that is arriving, and any bytes past its end (a
+        // pipelining client). A connection with a complete request here is
+        // never parked: the reactor polls the socket and would not see it.
+        RequestCollector request;
+        // What `request` adds to collected_bytes_.
+        std::size_t charged{0};
         std::uint64_t requests_served{0};
         std::chrono::steady_clock::time_point opened_at;
-        // When the reactor gives up waiting on this connection: the first
-        // request's slowloris bound, then the keep-alive idle gap, and never
-        // past the connection lifetime cap.
+        // When the reactor gives up waiting on this connection: for the first
+        // byte of the first request, for that of the next one (the keep-alive
+        // idle gap), or for the rest of the headers or body once begun.
         std::chrono::steady_clock::time_point deadline;
         // Set by the reactor when the deadline passed: the worker that picks
         // it up closes it (gracefully, off the reactor thread) instead of
@@ -294,8 +299,8 @@ private:
     // clears shutdown_workers_ again. Guarded by queue_mutex_.
     std::uint64_t worker_generation_{0};
 
-    // Reactor: one thread parks idle connections on a poll set and hands them
-    // to the ready queue when their next request arrives. Woken through a
+    // Reactor: one thread parks connections on a poll set, collects their
+    // requests, and hands them to the ready queue once a request is complete. Woken through a
     // self-pipe when a worker parks a connection or stop() begins.
     std::thread reactor_thread_;
     // open-astro#314: the hardware-RTC probe refresh. Its own thread rather
@@ -342,6 +347,11 @@ private:
     // the bound the accept loop pauses and new clients wait in the listen
     // backlog.
     std::atomic<std::size_t> live_connections_{0};
+    // Memory that requests hold past the free allowance of their connection
+    // while they arrive or wait for a worker, over all connections.
+    std::atomic<std::size_t> collected_bytes_{0};
+    // Limit override for it; zero means kMaxCollectedBytes (server.cpp).
+    std::size_t collected_limit_{0};
     // Open connections per peer address (Config::max_connections_per_ip) and
     // per IPv6 network (kNetworkConnectionFactor times that).
     // Incremented at accept and decremented in close_connection(), the single
@@ -374,6 +384,17 @@ private:
     void worker_thread(std::uint64_t generation);
     enum class ServeResult : std::uint8_t { KeepOpen, Close };
     ServeResult serve_one_request(Connection& conn);
+    static bool is_servable(const Connection& conn);
+    void arm_request_deadline(Connection& conn) const;
+    bool charge_collected(Connection& conn);
+    enum class Collected : std::uint8_t {
+        Nothing,   // no byte was there
+        Some,      // bytes, and the request is not complete
+        Ready,     // the request is complete, or refused
+        PeerGone,  // the peer closed or reset the connection
+    };
+    Collected collect_request(Connection& conn);
+    void expire_request(Connection& conn);
     void park_connection(ConnectionPtr conn);
     void enqueue_ready(ConnectionPtr conn);
     bool may_serve_locked(const Connection& conn) const;

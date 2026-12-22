@@ -186,7 +186,7 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
   (`Server::serve_one_request` serves one; the reactor, below, holds the
   connection between them) (RFC 7230 §6.3: HTTP/1.1 persists unless the client sends
   `Connection: close`, HTTP/1.0 closes unless it sends `Connection: keep-alive`),
-  carries pipelined surplus bytes into the next `read_request`, marks the
+  carries pipelined surplus bytes into the next request, marks the
   response `Connection: keep-alive`, respects a handler-set `Connection`
   header, and drops an idle connection after `kKeepAliveIdleSeconds` (15 s,
   well under the per-request slowloris bound) so idle clients cannot pin the
@@ -294,7 +294,7 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
   the check, 1 ms after.
   With the reactor (below) no worker is ever parked, so `stop()` no longer
   waits out an idle gap at all: a request in flight is answered with
-  `Connection: close`, a request already on the wire at the reactor's final
+  `Connection: close`, a request that has arrived in full at the reactor's final
   zero-timeout poll is handed to the draining workers and answered the same
   way, and idle connections are all sent FIN at once, given one shared
   100 ms window, drained and closed (measured: 114 ms with three parked
@@ -312,30 +312,34 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
   default-`close` check match case-insensitively. No handler sets a
   `Connection` header today; the override exists precisely for the day one
   does. Test: the `Response` case at the end of `test_routing.cpp`.
-- **A connection with carried (pipelined) bytes is never parked** (issue
-  #234). The reactor polls the *socket*, so bytes already read into
-  `Connection::carried` would be invisible to it; the worker keeps serving
-  until `carried` is empty (after stripping a lone trailing CRLF, which is
-  padding, not a request). This also settles the per-request timeout
-  question that two review rounds on #233 got wrong in different ways: a
-  worker only ever reads a connection whose request has already begun
-  arriving, so there is no idle timeout to restore. Tests:
-  the slow-body and pre-carried-headers cases in `test_server_socket.cpp`
-  (16 s gap inside request 2's body, in its own write and pre-carried).
-  **The header phase has its own deadline** (issue #1694): the request line
-  and headers of every request, keep-alive ones included, must arrive within
-  `kHeaderDeadlineSeconds` (10 s) of the worker starting to read them; each
-  header recv waits (`poll()`) only for the time left, and expiry is a 408 and
-  a close. Without it a peer trickling one header byte at a time reset the
-  30 s recv bound with every byte and held the worker about 150 s, and the
-  per-address connection cap is no defence (its default equals the pool size). Test: the
-  header-deadline case in `test_server_socket.cpp`, shortened through
-  `Server::set_header_deadline_for_test()`.
-  **The body phase has one too**: the whole body (at most 64 KiB) must arrive
-  within `kBodyDeadlineSeconds` (30 s) of the end of the headers, with the same
-  `poll()` before each recv and the same 408. Never check a deadline only after
-  a blocking recv returned. Test: the body-deadline case, shortened through
-  `Server::set_body_deadline_for_test()`.
+- **A worker gets only requests that have arrived in full.** The reactor
+  collects the headers and the body with `RequestCollector`
+  (`request_collector.h`: framing only, no I/O, never waits) and queues a
+  connection once its request is complete or refused. So clients that never
+  finish a request, from any number of addresses, cost a connection each and no
+  worker: a per-address limit alone did not help, since ten addresses filled
+  the pool. Never read a client socket in a worker. Rules this earns:
+  - A connection that holds a complete pipelined request is never parked (issue
+    #234): the reactor polls the *socket* and would not see it, so the worker
+    serves it at once. One that holds only the beginning of a request goes back
+    to the reactor, which collects the rest.
+  - Each phase has its own deadline, set when the phase begins and enforced by
+    the reactor (`arm_request_deadline()`): 15 s for the first byte of the next
+    request (`kKeepAliveIdleSeconds`; 30 s, `kSocketTimeoutSeconds`, for the
+    first request), 10 s from there to the end of the headers
+    (`kHeaderDeadlineSeconds`, issue #1694), 30 s from there to the end of the
+    body (`kBodyDeadlineSeconds`). An idle connection is closed with no answer,
+    a request in progress is answered 408. A received byte never moves the
+    deadline. A stray CRLF between requests is padding, not a request.
+  - Requests in progress hold at most 16 KiB each plus 16 MiB together
+    (`kFreeCollectedBytes`, `kMaxCollectedBytes`); a larger request over that is
+    answered 503. The count ends when a worker takes the request.
+  - Workers take complete requests before refused and expired connections, whose
+    graceful close can hold a worker for 400 ms: a crowd of slow clients expires
+    at the same time.
+  Tests: `test_request_collector.cpp`; the slow-body, pre-carried-headers,
+  header-deadline, body-deadline, 300-connection, expired-crowd and memory cases
+  in `test_server_socket.cpp`.
 - **Persistence is opt-in: a connection may only stay open for an exchange we
   framed correctly** (2026-09-08, PR #233 review). Keep-alive turned every
   latent framing gap into a stream desync, because leftover or mis-framed
@@ -351,7 +355,7 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
   in `test_server_socket.cpp`, and the `Content-Length` default case in
   `test_routing.cpp` (every `Response::to_string()` emits exactly one).
 - **`Transfer-Encoding` is rejected with 501, not ignored** (same review; listed as a deliberate departure in [the LAN surface threat model](../../docs/decisions/0007-lan-surface-threat-model.md)).
-  `read_request` frames bodies from `Content-Length` only, so a chunked body
+  `RequestCollector` frames bodies from `Content-Length` only, so a chunked body
   read as zero-length left its chunk framing on the wire to be parsed as the
   next request — request-smuggling-shaped behind any intermediary that does
   understand chunked. If chunked support is ever added, it must be added to
@@ -366,10 +370,10 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
   a bare `util::socket_close`, on a **client** socket. The drain budget is
   deliberately short (100 ms x 4) so it cannot become the worker-pinning
   problem it sits next to. `Server::close_connection` is the single
-  client-close site (it also keeps `live_connections_` honest); the one
-  non-graceful call, from the reactor at `stop()`, is safe because a socket
-  that was not readable at the last poll has nothing queued, so `close()`
-  sends FIN. The listener closed by `stop()` is not a client connection. Test: the
+  client-close site (it also keeps `live_connections_` honest). The two
+  non-graceful calls, both from the reactor, are safe because nothing is
+  queued, so `close()` sends FIN: at `stop()` for a socket it has just drained,
+  and when a recv reported that the peer closed or reset the connection. The listener closed by `stop()` is not a client connection. Test: the
   graceful-close case in `test_server_socket.cpp` (a `Connection: close`
   request with 10 KB of trailing bytes the server never reads; on Linux a
   bare `close()` still delivered the queued response but ended the
@@ -377,15 +381,15 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
   queued response outright).
 - **Idle connections live on the reactor, never on a worker; `thread_pool_size`
   bounds concurrent REQUESTS** (2026-09-08, issue #234, replaces the #233
-  reserve stopgap). `Server::reactor_loop` (one thread) parks every idle
-  connection on a `poll()` set with a self-pipe for wakeups; when a
-  connection becomes readable it goes to `ready_queue_`, a worker serves
-  exactly one request (`serve_one_request`), keeps going only while it holds
-  carried bytes, then hands the connection back (`park_connection`). A
-  `Connection` (fd, remote address, carried bytes, request count, open time,
+  reserve stopgap). `Server::reactor_loop` (one thread) parks every
+  connection without a complete request on a `poll()` set with a self-pipe for
+  wakeups; when a request is complete it goes to `ready_queue_`, a worker serves
+  exactly one request (`serve_one_request`), keeps going only while the next
+  one is complete, then hands the connection back (`park_connection`). A
+  `Connection` (fd, remote address, collected bytes, request count, open time,
   deadline) has exactly one owner at a time and moves by `unique_ptr`. Rules
   this earns:
-  - Never block in the reactor. Expired connections are handed to a worker
+  - Never block in the reactor; it receives with `MSG_DONTWAIT`. Expired connections are handed to a worker
     marked `close_only` so the graceful drain happens off the poll thread,
     and the hardware-RTC probe (#314), which can sit on a wedged I2C bus for
     about a second, runs on its own low-frequency timer thread rather than
@@ -451,9 +455,7 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
     can still touch `this` (the wake pipe included) after `~Server()`
     returns. `close_wake_pipe()` racing a detached worker's `wake_reactor()`
     is the concrete consequence; nothing currently guards it.
-  - The reactor enforces only the idle gap (`kKeepAliveIdleSeconds`) and the
-    first-request slowloris bound (`kSocketTimeoutSeconds`, so a client that
-    connects and never sends costs no worker). Caps that should end with a
+  - The reactor enforces the arrival deadlines above and nothing else. Caps that should end with a
     `Connection: close` response (request count, lifetime) belong in
     `serve_one_request`, see the lifetime note above.
   - `Config::max_connections` (512 default; `RLIMIT_NOFILE` is 1024 on a
