@@ -17,6 +17,7 @@
 #include <alpacacore/rotator_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/rotator_sync_offset_store.h>
+#include <alpacacore/util/rotator_travel.h>
 #include <alpacacore/util/unique_id.h>
 #include <alpacacore/vendor/onstep/onstep_protocol_wrapper.h>
 #include <alpacacore/vendor/onstep/onstep_rotator_driver.h>
@@ -119,10 +120,10 @@ TEST_CASE("OnStep Rotator Driver - a non-finite position is InvalidValue while d
 }
 
 // The move target is the angle inside the travel that reaches the requested one, nearest where the rotator is.
-// Falsified by: onstep_rotator_driver.cpp rotator_angle_within_travel() returning `mechanical` without trying the
+// Falsified by: util/rotator_travel.h rotator_angle_within_travel() returning `mechanical` without trying the
 // turns k (no -10 for 350 in -180..180).
 TEST_CASE("OnStep Rotator Driver - a mechanical angle maps into the firmware's travel", "[onstep][rotator][unit]") {
-    using onstep::detail::rotator_angle_within_travel;
+    using alpacacore::util::rotator_angle_within_travel;
     CHECK(rotator_angle_within_travel(90.0, 0.0, -180.0, 180.0) == std::optional<double>(90.0));
     CHECK(rotator_angle_within_travel(350.0, 0.0, -180.0, 180.0) == std::optional<double>(-10.0));
     CHECK(rotator_angle_within_travel(180.0, 0.0, -180.0, 180.0).has_value());

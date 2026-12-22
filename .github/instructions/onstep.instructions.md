@@ -178,7 +178,7 @@ poll and loss rules, `onstep_rotator_driver.cpp`), and is OnStepX only. Commands
   at `PM_LOW`). `MechanicalPosition` is it wrapped into 0-360, and `Position` is `MechanicalPosition` plus the Sync
   offset. A move (`Move`, `MoveAbsolute`, `MoveMechanical`) turns its target into a mechanical angle, then into the
   firmware coordinate inside `:rI#`..`:rM#` that reaches it nearest the current one
-  (`detail::rotator_angle_within_travel()`); none inside is `InvalidValue` with nothing sent, so a move never asks the
+  (`util::rotator_angle_within_travel()`); none inside is `InvalidValue` with nothing sent, so a move never asks the
   firmware to leave its travel or wrap a cable. Then, holding the link's sequence lock, it reads `:rT#`: `D`
   (derotation on) is `InvalidOperation` ("turn derotation off on the controller"), since a goto there sets the axis
   rate the derotator then fights; otherwise `:rS<sDDD*MM:SS>#` (an optional sign, then `Convert::dmsToDouble`'s

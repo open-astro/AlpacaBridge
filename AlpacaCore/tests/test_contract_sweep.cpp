@@ -2031,6 +2031,18 @@ const std::map<std::string, StateType>* ascom_device_state_types(DeviceType type
     alpacacore::test::require_last_exposure_unset(dynamic_cast<alpacacore::CameraDriver&>(*hosted.driver));
 }
 
+// #3911, camera rows only: SensorName is the sensor's part, or empty when it is not known (ICameraV4). The camera's
+// model is neither, so a name that is part of Name (brand and model) is refused.
+[[maybe_unused]] void case_t2_sensor_name_is_not_the_model(const Tier2Host& h) {
+    REQUIRE(h.type == DeviceType::Camera);
+    INFO(h.id << " over " << h.fake_header);
+    Hosted hosted = connected_host(h);
+    const std::string sensor = dynamic_cast<alpacacore::CameraDriver&>(*hosted.driver).get_sensor_name();
+    const std::string name = hosted.driver->get_name();
+    CAPTURE(sensor, name);
+    CHECK((sensor.empty() || name.find(sensor) == std::string::npos));
+}
+
 // #3839, camera rows only: geometry is the next exposure's setting. After an exposure, a Bin, NumX, NumY, StartX or
 // StartY write leaves ImageReady, ImageArray (at the dimensions it was taken with) and LastExposure* as they were.
 [[maybe_unused]] void case_t2_geometry_keeps_the_image(const Tier2Host& h) {
@@ -3816,7 +3828,7 @@ Tier2Host tier2_host_weewx_observingconditions() {
     auto make = [](bool hold, bool refuse) {
         auto http = std::make_shared<alpacacore::test::FakeHttpClient>([] {
             const long long now = static_cast<long long>(std::time(nullptr));
-            return R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0},"outHumidity":{"value":40.0},)"
+            return R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0,"units":"\u00b0F"},"outHumidity":{"value":40.0},)"
                    R"("dateTime":{"value":)" +
                    std::to_string(now) + "}}}}";
         });
@@ -4194,6 +4206,7 @@ struct ToupTekSdkHold {
     alpacacore::test::LockedToupTekSDK sdk{fake};
     ToupTekSdkHold() {
         fake.cameras.push_back(alpacacore::test::FakeToupTekSDK::default_camera("fake-cam-0", "FakeCam One"));
+        fake.cameras.back().model_name = "FakeCam One";  // as on real cameras: the name and the model are one string
     }
 };
 
@@ -6608,6 +6621,12 @@ TEST_CASE("Contract sweep - filter wheels - names and offsets while disconnected
 #define CS2_KEEPIMAGE_TEL(id)
 #define CS2_KEEPIMAGE_PRB(id)
 #define CS2_KEEPIMAGE_NPR(id)
+// SensorName is the sensor's part or empty (#3911): cameras only.
+#define CS2_SENSORNAME(id, kind) CS2_SENSORNAME_##kind(id)
+#define CS2_SENSORNAME_CAM(id) CS2_CASE(id, "SensorName is not the camera model", case_t2_sensor_name_is_not_the_model)
+#define CS2_SENSORNAME_TEL(id)
+#define CS2_SENSORNAME_PRB(id)
+#define CS2_SENSORNAME_NPR(id)
 
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_CONNECTING)
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_TARGETS)
@@ -6618,6 +6637,7 @@ CONTRACT_SWEEP_TIER2_HOSTS(CS2_IMAGE)
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_EXPOSING)
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_LASTEXP)
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_KEEPIMAGE)
+CONTRACT_SWEEP_TIER2_HOSTS(CS2_SENSORNAME)
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_HOOKS)
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_DISCONNECT)
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_INITIATORS)

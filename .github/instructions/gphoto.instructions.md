@@ -64,8 +64,12 @@ no prebuilt binary under `external/`, so Step 4's SDK cleanup checklist does not
   `mutex_`, decodes it, populates geometry, and writes the cache entry — so the cost (one shutter
   actuation, one ~4-6s download+decode for a 24MP frame) is paid at most once ever per model, not
   per Connect, not per reboot, not per additional camera of the same model. Best-effort: if
-  priming fails for any reason, geometry simply falls back to the pre-fix behavior (unknown,
-  `InvalidOperation`, until the caller's own first real exposure) rather than failing Connect.
+  priming fails for any reason, or is skipped (mirror lock-up on or unreadable), the geometry stays unknown
+  until the caller's own first real exposure rather than failing Connect. Until then `CameraXSize`/`CameraYSize`,
+  `NumX`/`NumY`, `StartX`/`StartY`, `BayerOffsetX`/`BayerOffsetY`, `MaxADU` and `SensorType` raise `InvalidOperation`
+  (`NotConnected` first while disconnected), never a placeholder (issue #3911). A subframe side the client has set reads
+  back its value and survives the first frame; an unset side then covers the rest of the sensor. That first exposure
+  cannot check the subframe against the sensor, so the crop is clamped to the frame.
   See `prime_sensor_geometry_and_cache`/`set_geometry_locked`/the cache helpers in
   `gphoto_camera_driver.cpp`.
 - **`connected_` is published only after the priming capture finishes, never before it** (review

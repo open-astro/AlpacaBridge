@@ -66,6 +66,8 @@ struct WandererFilterWheelSeams {
     /// The thread a connect or disconnect task runs on. A spawn that holds the task before it runs lets a case queue a
     /// Disconnect against a Connect still in flight. Set it before the first connect or disconnect.
     util::TestSpawn connection_spawn;
+    /// The thread the wheel's reader runs on, so a case can refuse it. Set it before the first connect.
+    util::TestSpawn reader_spawn;
 };
 
 /// The seams of a driver from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.

@@ -86,8 +86,9 @@ struct Frame {
 
 using Proxy = detail::UpstreamProxy<Frame>;
 
-// What the Connect reads once: the sensor and its limits. ElectronsPerADU and FullWellCapacity follow the gain and the
-// readout mode, so a write of either reads them again.
+// What the Connect reads: the sensor and its limits. ElectronsPerADU and FullWellCapacity follow the gain, so a Gain
+// write reads them again. A ReadoutMode, FastReadout or bin write can change any limit of the frame, the gain and the
+// exposure, so it reads those again (kModeInts, kModeDoubles, kModeLists).
 struct Sensor {
     Answer<int> bayer_offset_x;
     Answer<int> bayer_offset_y;
@@ -140,6 +141,40 @@ struct Settings {
     Answer<double> sub_exposure_duration;
 };
 
+// A member read again after a write: its path, where the answer goes, and the first ICamera version that has it.
+template <class Owner, class T>
+struct ReadBack {
+    const char* member;
+    Answer<T> Owner::*field;
+    int first_version;
+};
+
+constexpr ReadBack<Settings, int> kModeSettings[] = {{"binx", &Settings::bin_x, 1},
+                                                     {"biny", &Settings::bin_y, 1},
+                                                     {"numx", &Settings::num_x, 1},
+                                                     {"numy", &Settings::num_y, 1},
+                                                     {"startx", &Settings::start_x, 1},
+                                                     {"starty", &Settings::start_y, 1},
+                                                     {"gain", &Settings::gain, kFirstVersionV2},
+                                                     {"offset", &Settings::offset, kFirstVersionV3}};
+constexpr ReadBack<Sensor, int> kModeInts[] = {{"cameraxsize", &Sensor::camera_x_size, 1},
+                                               {"cameraysize", &Sensor::camera_y_size, 1},
+                                               {"maxadu", &Sensor::max_adu, 1},
+                                               {"maxbinx", &Sensor::max_bin_x, 1},
+                                               {"maxbiny", &Sensor::max_bin_y, 1},
+                                               {"gainmax", &Sensor::gain_max, kFirstVersionV2},
+                                               {"gainmin", &Sensor::gain_min, kFirstVersionV2},
+                                               {"offsetmax", &Sensor::offset_max, kFirstVersionV3},
+                                               {"offsetmin", &Sensor::offset_min, kFirstVersionV3}};
+constexpr ReadBack<Sensor, double> kGainFigures[] = {{"electronsperadu", &Sensor::electrons_per_adu, 1},
+                                                     {"fullwellcapacity", &Sensor::full_well_capacity, 1}};
+constexpr ReadBack<Sensor, double> kModeDoubles[] = {
+    {"exposuremax", &Sensor::exposure_max, kFirstVersionV2},
+    {"exposuremin", &Sensor::exposure_min, kFirstVersionV2},
+    {"exposureresolution", &Sensor::exposure_resolution, kFirstVersionV2}};
+constexpr ReadBack<Sensor, std::vector<std::string>> kModeLists[] = {{"gains", &Sensor::gains, kFirstVersionV2},
+                                                                     {"offsets", &Sensor::offsets, kFirstVersionV3}};
+
 // Which telemetry members the poll asks: the Connect asked each once, and an upstream NotImplemented (0x400) leaves
 // it out of the poll, its getter answering that error unchanged.
 struct Polled {
@@ -157,6 +192,12 @@ struct Held {
     Frame missing;  // the telemetry answers of the members the poll leaves out
     ImageFetchBounds bounds;
 };
+
+// A Color sensor's image is three planes; an upstream that did not say (ICameraV1) may send them too.
+ImageFetchBounds fetch_bounds(const Sensor& s) {
+    const bool color = !s.sensor_type.value || *s.sensor_type.value == static_cast<int>(SensorType::Color);
+    return image_fetch_bounds(s.camera_x_size.value.value_or(0), s.camera_y_size.value.value_or(0), color ? 3 : 1);
+}
 
 template <class T>
 bool answered_not_implemented(const Answer<T>& answer) {
@@ -460,7 +501,9 @@ public:
 
     // The upstream judges the range (GainMin to GainMax, or an index into Gains). ElectronsPerADU and
     // FullWellCapacity follow the gain: read again after the write.
-    void set_gain(int gain) override { write_int("gain", "Gain", gain, &Settings::gain, kFirstVersionV2, true); }
+    void set_gain(int gain) override {
+        write_int("gain", "Gain", gain, &Settings::gain, kFirstVersionV2, &RemoteAlpacaCameraDriver::read_gain_figures);
+    }
     void set_offset(int offset) override { write_int("offset", "Offset", offset, &Settings::offset, kFirstVersionV3); }
 
     // An index into ReadoutModes: below 0 is invalid whatever the camera is, past the list the Connect read is
@@ -477,7 +520,8 @@ public:
                                       AlpacaError::InvalidValue);
             }
         });
-        write_int("readoutmode", "ReadoutMode", mode, &Settings::readout_mode, kFirstVersionV2, true);
+        write_int("readoutmode", "ReadoutMode", mode, &Settings::readout_mode, kFirstVersionV2,
+                  &RemoteAlpacaCameraDriver::read_mode_limits);
     }
 
     void set_fast_readout(bool fast) override {
@@ -488,6 +532,7 @@ public:
             seams_.command();
             proxy_.client().put("fastreadout", {{"FastReadout", bool_text(fast)}});
             write_held(ctx, [fast](Held& held) { held.settings.fast_readout = {fast, 0, {}}; });
+            read_mode_limits(ctx);
         });
     }
 
@@ -609,8 +654,7 @@ private:
     }
 
     // BinX or BinY: (1) 0 or less, (2) the connection, (3) above the MaxBin the Connect read. The upstream may change
-    // the other bin (a camera without asymmetric binning) and the frame with it, so they are read back after the PUT;
-    // a read with no usable reply keeps the value held and ends the read-back.
+    // the other bin (a camera without asymmetric binning), the frame and its limits with it: read_mode_limits().
     void set_bin(const char* member, const char* parameter, int bin, Answer<int> Sensor::*max,
                  Answer<int> Settings::*field) {
         util::check_bin(bin, kTexts);
@@ -623,38 +667,24 @@ private:
         require_frame();
         run([this, member, parameter, bin, field](util::OperationContext& ctx) {
             seams_.command();
-            RemoteAlpacaClient& client = proxy_.client();
-            client.put(member, {{parameter, std::to_string(bin)}});
+            proxy_.client().put(member, {{parameter, std::to_string(bin)}});
             write_held(ctx, [bin, field](Held& held) { held.settings.*field = {bin, 0, {}}; });
-            static constexpr std::pair<const char*, Answer<int> Settings::*> kGeometry[] = {
-                {"binx", &Settings::bin_x}, {"biny", &Settings::bin_y},     {"numx", &Settings::num_x},
-                {"numy", &Settings::num_y}, {"startx", &Settings::start_x}, {"starty", &Settings::start_y}};
-            for (const auto& [name, other] : kGeometry) {
-                if (other == field) continue;
-                Answer<int> read;
-                try {
-                    read = answer_of([&client, name = name] { return client.get_int(name); });
-                } catch (const RemoteTransportError&) {
-                    return;  // the rest keep their values
-                }
-                write_held(ctx, [&read, other = other](Held& held) { held.settings.*other = read; });
-            }
+            read_mode_limits(ctx);
         });
     }
 
     // An int setting the upstream judges: the connection, the version, refused while faulted, forwarded and written
-    // through; `follows_gain` reads ElectronsPerADU and FullWellCapacity again after it.
+    // through; `read_back` reads what follows it again.
     void write_int(const char* member, const char* parameter, int value, Answer<int> Settings::*field, int first,
-                   bool follows_gain = false) {
+                   void (RemoteAlpacaCameraDriver::*read_back)(util::OperationContext&) = nullptr) {
         proxy_.require_connected();
         require_version(first, parameter);
         require_frame();
-        run([this, member, parameter, value, field, follows_gain](util::OperationContext& ctx) {
+        run([this, member, parameter, value, field, read_back](util::OperationContext& ctx) {
             seams_.command();
-            RemoteAlpacaClient& client = proxy_.client();
-            client.put(member, {{parameter, std::to_string(value)}});
+            proxy_.client().put(member, {{parameter, std::to_string(value)}});
             write_held(ctx, [value, field](Held& held) { held.settings.*field = {value, 0, {}}; });
-            if (follows_gain) read_gain_figures(ctx);
+            if (read_back != nullptr) (this->*read_back)(ctx);
         });
     }
 
@@ -670,16 +700,37 @@ private:
         });
     }
 
-    // After a gain or readout mode write: the upstream's figures for the new one. A read with no usable reply keeps
-    // the figures held and does not fail the write the upstream took.
+    // After a Gain write: the upstream's figures for the new gain. A read with no usable reply ends the read-back: the
+    // values held stay, and the write the upstream took does not fail.
     void read_gain_figures(util::OperationContext& ctx) {
-        RemoteAlpacaClient& client = proxy_.client();
         try {
-            const Answer<double> electrons = answer_of([&] { return client.get_double("electronsperadu"); });
-            write_held(ctx, [&electrons](Held& held) { held.sensor.electrons_per_adu = electrons; });
-            const Answer<double> full_well = answer_of([&] { return client.get_double("fullwellcapacity"); });
-            write_held(ctx, [&full_well](Held& held) { held.sensor.full_well_capacity = full_well; });
+            read_back(ctx, &Held::sensor, kGainFigures, &RemoteAlpacaClient::get_double);
         } catch (const RemoteTransportError&) {  // NOLINT(bugprone-empty-catch): kept until the next Connect
+        }
+    }
+
+    // After a ReadoutMode, FastReadout or bin write: the frame, the gain and offset, and the limits the upstream has
+    // now. The same rule for a read with no usable reply.
+    void read_mode_limits(util::OperationContext& ctx) {
+        try {
+            read_back(ctx, &Held::settings, kModeSettings, &RemoteAlpacaClient::get_int);
+            read_back(ctx, &Held::sensor, kModeInts, &RemoteAlpacaClient::get_int);
+            read_back(ctx, &Held::sensor, kGainFigures, &RemoteAlpacaClient::get_double);
+            read_back(ctx, &Held::sensor, kModeDoubles, &RemoteAlpacaClient::get_double);
+            read_back(ctx, &Held::sensor, kModeLists, &RemoteAlpacaClient::get_string_list);
+        } catch (const RemoteTransportError&) {  // NOLINT(bugprone-empty-catch): kept until the next Connect
+        }
+        write_held(ctx, [](Held& held) { held.bounds = fetch_bounds(held.sensor); });
+    }
+
+    template <class Owner, class T, std::size_t N, class Get>
+    void read_back(util::OperationContext& ctx, Owner Held::*owner, const ReadBack<Owner, T> (&members)[N], Get get) {
+        RemoteAlpacaClient& client = proxy_.client();
+        const int version = proxy_.upstream_interface_version();
+        for (const auto& m : members) {
+            if (version < m.first_version) continue;  // never called on an older upstream (require_version())
+            const Answer<T> answer = answer_of([&] { return (client.*get)(m.member, {}); });
+            write_held(ctx, [&](Held& held) { (held.*owner).*(m.field) = answer; });
         }
     }
 
@@ -842,10 +893,7 @@ private:
         held.polled.heat_sink_temperature = !answered_not_implemented(m.heat_sink_temperature);
         held.polled.is_pulse_guiding = !answered_not_implemented(m.is_pulse_guiding);
 
-        // A Color sensor's image is three planes; an upstream that did not say (ICameraV1) may send them too.
-        const bool color = !s.sensor_type.value || *s.sensor_type.value == static_cast<int>(SensorType::Color);
-        held.bounds =
-            image_fetch_bounds(s.camera_x_size.value.value_or(0), s.camera_y_size.value.value_or(0), color ? 3 : 1);
+        held.bounds = fetch_bounds(s);
         read_ = std::move(held);
         return [this] {
             held_ = std::move(read_);
