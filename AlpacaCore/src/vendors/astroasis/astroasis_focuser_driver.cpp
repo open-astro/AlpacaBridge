@@ -111,6 +111,8 @@ public:
         return link_lost_at_.consume();
     }
 
+    AstroasisFocuserSeams& seams_for_testing() { return seams_; }
+
     void set_connected(bool connected) override {
         // Serializes whole transitions against each other (AsyncConnectable
         // obligations 4/5): this driver's disconnect() calls set_connected
@@ -174,7 +176,6 @@ public:
             if (!state_.start()) {
                 state_.stop_and_join();
                 state_.reset();
-                max_step_.store(0);
                 protocol_.disconnect();
                 throw AlpacaException("Astroasis focuser did not answer the first state poll",
                                       AlpacaError::DriverException);
@@ -194,11 +195,11 @@ public:
         // checklist): a throwing close must not leave the driver
         // half-connected.
         connected_.store(false);
-        max_step_.store(0);
         // Join the poll before the transport closes; its body takes no lock
         // this thread holds.
         state_.stop_and_join();
         state_.reset();
+        seams_.teardown_before_close();
         protocol_.disconnect();
     }
 
@@ -276,6 +277,7 @@ public:
     void move(int position) override {
         // No transition_mutex_: see halt().
         (void)served_frame();  // refused while the link is faulted or lost
+        seams_.move_checked();
         const int max_step = max_step_.load();
         // ConformU requires graceful clamping, not exceptions.
         if (position < 0) {
@@ -368,6 +370,7 @@ private:
         return frame;
     }
 
+    AstroasisFocuserSeams seams_;
     util::TaskClock& clock_;
     // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect.
     util::LinkLostStamp link_lost_at_;
@@ -380,7 +383,9 @@ private:
     bool connection_resolved_ = false;
     std::atomic<bool> connected_;
     AstroasisProtocolWrapper protocol_;
-    std::atomic<int> max_step_{0};  // read at connect, cleared at disconnect
+    // Read at each connect and kept across a disconnect: a Move past its connection check clamps to it, and a cleared
+    // limit would send that Move to position 0. Every reader checks the connection first.
+    std::atomic<int> max_step_{0};
     util::OperationGeneration state_poll_generation_;
     // Position, motion and temperature served to the getters (open-astro#1327).
     // Declared after clock_ and protocol_: it is destroyed first and joins its
@@ -409,6 +414,10 @@ std::unique_ptr<FocuserDriver> create_astroasis_focuser(int device_number, const
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FocuserDriver& driver) {
     return dynamic_cast<AstroasisFocuserDriver&>(driver).consume_link_lost_at_for_testing();
+}
+
+AstroasisFocuserSeams& seams_for_testing(FocuserDriver& driver) {
+    return dynamic_cast<AstroasisFocuserDriver&>(driver).seams_for_testing();
 }
 
 std::unique_ptr<FocuserDriver> create_astroasis_focuser_deferred(int device_number,

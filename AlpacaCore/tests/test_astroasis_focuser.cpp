@@ -17,6 +17,9 @@
 #include <alpacacore/vendor/astroasis/astroasis_hid_transport.h>
 #include <alpacacore/vendor/astroasis/astroasis_protocol_wrapper.h>
 #include <alpacacore/version.h>
+#ifdef ALPACACORE_ENABLE_GEMINI
+#include <alpacacore/vendor/gemini/gemini_focuser_driver.h>
+#endif
 #include <hidapi/hidapi.h>
 
 #include <algorithm>
@@ -37,6 +40,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <typeinfo>
 #include <variant>
 #include <vector>
 
@@ -1312,6 +1316,40 @@ TEST_CASE("Astroasis Focuser Driver - Halt on a closed driver or a lost link is 
     std::lock_guard<std::mutex> lock(state->mutex);
     CHECK(state->halts == halts_before);
 }
+
+// A Move that has passed its connection check races a Disconnect that has cleared the driver state and not yet closed
+// the device (#3922): the target sent is the one the client asked for, never 0.
+TEST_CASE("Astroasis Focuser Driver - a Move racing a Disconnect is never sent to position 0",
+          "[astroasis][focuser][unit][test-seams]") {
+    AstroasisRig rig;
+    const auto& state = rig.fake().state;
+    REQUIRE(rig.connect());
+    auto& seams = alpacacore::vendor::astroasis::seams_for_testing(rig.driver());
+    alpacacore::test::Latch before_close;
+    seams.teardown_before_close.set([&] { before_close.block(); });
+    std::thread disconnect;
+    seams.move_checked.set([&] {
+        disconnect = std::thread([&] { rig.driver().set_connected(false); });
+        CHECK(before_close.wait_entered());
+    });
+    rig.driver().move(30000);
+    seams.move_checked.set({});
+    before_close.release();
+    disconnect.join();
+    seams.teardown_before_close.set({});
+    CHECK_FALSE(rig.driver().get_connected());
+    std::lock_guard<std::mutex> lock(state->mutex);
+    CHECK(state->moves == 1);
+    CHECK(state->move_target == 30000);
+}
+
+#ifdef ALPACACORE_ENABLE_GEMINI
+TEST_CASE("Astroasis Focuser Driver - the test seams refuse another vendor's driver",
+          "[astroasis][focuser][unit][test-seams]") {
+    auto other = alpacacore::vendor::gemini::create_gemini_focuser(0, "/dev/null");
+    CHECK_THROWS_AS(alpacacore::vendor::astroasis::seams_for_testing(*other), std::bad_cast);
+}
+#endif
 
 // Falsified by: astroasis_focuser_driver.cpp:273 the upper clamp assigns 42 instead of max_step.
 TEST_CASE("Astroasis Focuser Driver - a Move above MaxStep sends MaxStep", "[astroasis][focuser][unit]") {
