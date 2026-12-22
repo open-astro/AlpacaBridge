@@ -154,6 +154,7 @@ public:
           proxy_({"switch", "Switch", kSwitchV3, [this] { return sample(); }}, config, std::move(http), std::move(self),
                  clock) {
         proxy_.set_command_waiting_hook([this] { seams_.command_waiting(); });
+        proxy_.set_disconnect_hook([this] { seams_.disconnect(); });
     }
 
     ~RemoteAlpacaSwitchDriver() override {
@@ -270,7 +271,7 @@ public:
             RemoteParams params = id_param(id);
             params.emplace_back("State", state ? "True" : "False");
             seams_.command();
-            proxy_.client().put("setswitch", params);
+            proxy_.checked_put("setswitch", params);
             write_through(ctx, [id, state, &i](Frame& frame) {
                 frame.edit(id, [state, &i](SwitchReading& r) {
                     r.on = {state, 0, {}};
@@ -291,7 +292,7 @@ public:
             RemoteParams params = id_param(id);
             params.emplace_back("Value", number_text(value));
             seams_.command();
-            proxy_.client().put("setswitchvalue", params);
+            proxy_.checked_put("setswitchvalue", params);
             // The value the device takes, on its step (snapped()), not the value as sent.
             const double taken = snapped(i, value);
             write_through(ctx, [id, taken, &i](Frame& frame) {
@@ -312,7 +313,7 @@ public:
             RemoteParams params = id_param(id);
             params.emplace_back("State", state ? "True" : "False");
             seams_.command();
-            proxy_.client().put("setasync", params);
+            proxy_.checked_put("setasync", params);
             started_through(ctx, id, i);
         });
     }
@@ -324,7 +325,7 @@ public:
             RemoteParams params = id_param(id);
             params.emplace_back("Value", number_text(value));
             seams_.command();
-            proxy_.client().put("setasyncvalue", params);
+            proxy_.checked_put("setasyncvalue", params);
             started_through(ctx, id, i);
         });
     }
@@ -351,7 +352,7 @@ public:
             RemoteParams params = id_param(id);
             params.emplace_back("Name", name);
             seams_.command();
-            proxy_.client().put("setswitchname", params);
+            proxy_.checked_put("setswitchname", params);
             proxy_.with_state([this, &ctx, id, &name](Proxy::State&) {
                 if (ctx.stop_reason() == util::StopReason::Superseded || !get_connected()) return;
                 if (static_cast<std::size_t>(id) < limits_.switches.size()) {

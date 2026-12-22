@@ -92,6 +92,7 @@ public:
           proxy_({"rotator", "Rotator", 4, [this] { return sample(); }}, config, std::move(http), std::move(self),
                  clock) {
         proxy_.set_command_waiting_hook([this] { seams_.command_waiting(); });
+        proxy_.set_disconnect_hook([this] { seams_.disconnect(); });
     }
 
     ~RemoteAlpacaRotatorDriver() override {
@@ -198,7 +199,7 @@ public:
         require_frame();
         run([this, reverse](util::OperationContext& ctx) {
             seams_.command();
-            proxy_.client().put("reverse", {{"Reverse", reverse ? "True" : "False"}});
+            proxy_.checked_put("reverse", {{"Reverse", reverse ? "True" : "False"}});
             write_through(ctx, [reverse](Frame& frame) { frame.reverse = {reverse, 0, {}}; });
         });
     }
@@ -247,7 +248,7 @@ public:
         require_frame();
         run([this, position](util::OperationContext& ctx) {
             seams_.command();
-            proxy_.client().put("sync", {{"Position", number_text(position)}});
+            proxy_.checked_put("sync", {{"Position", number_text(position)}});
             write_through(ctx, [position](Frame& frame) { frame.position = {util::wrap_degrees(position), 0, {}}; });
         });
     }
@@ -290,7 +291,7 @@ private:
         run([this, member, position, moves](util::OperationContext& ctx) {
             seams_.command();
             RemoteAlpacaClient& client = proxy_.client();
-            client.put(member, {{"Position", number_text(position)}});
+            proxy_.checked_put(member, {{"Position", number_text(position)}});
             std::optional<Answer<double>> target;
             try {
                 target = answer_of([&] { return client.get_double("targetposition"); });
