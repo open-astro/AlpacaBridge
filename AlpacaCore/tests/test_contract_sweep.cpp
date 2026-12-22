@@ -6597,7 +6597,7 @@ TEST_CASE("Contract sweep - filter wheels - names and offsets while disconnected
 #define CS2_IMAGE_PRB(id)
 #define CS2_IMAGE_NPR(id)
 // LastExposure* before any image: cameras only. Every camera id is named here, so a new camera host fails to
-// compile until it says whether it takes the case. The #1397 hold still applies to ToupTek/Altair cooler work.
+// compile until it says whether it takes the case.
 #define CS2_LASTEXP(id, kind) CS2_LASTEXP_##kind(id)
 #define CS2_LASTEXP_TEL(id)
 #define CS2_LASTEXP_PRB(id)
