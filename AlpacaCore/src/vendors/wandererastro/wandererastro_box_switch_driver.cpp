@@ -122,6 +122,8 @@ public:
           resolver_(std::move(resolver)),
           connected_(false),
           protocol_(clock) {
+        seams_.connection_spawn.bind_sink(
+            [this](util::TestSpawn::Spawn spawn) { set_connection_spawn_for_testing(std::move(spawn)); });
         for (int i = 0; i < kBoxSwitchCount; ++i) {
             switch_names_[static_cast<std::size_t>(i)] = kSwitches[static_cast<std::size_t>(i)].name;
         }
@@ -184,9 +186,8 @@ public:
         return protocol_.consume_link_lost_at();
     }
 
-    void set_connection_spawn(std::function<std::thread(std::function<void()>)> spawn) {
-        set_connection_spawn_for_testing(std::move(spawn));
-    }
+    // The test seams, for seams_for_testing().
+    WandererBoxSwitchSeams& seams() { return seams_; }
 
     void set_connected(bool connected) override {
         // Serialize the whole connect/disconnect transition (see the cover
@@ -515,6 +516,7 @@ private:
     }
 
     int device_number_;
+    WandererBoxSwitchSeams seams_;  // test seams, bound in the constructor; empty in production
     BoxConnectionConfig config_;
     util::ConnectionResolver<BoxConnectionConfig> resolver_;
     bool resolved_ = false;
@@ -555,8 +557,8 @@ std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testi
     return dynamic_cast<WandererBoxSwitchDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
-void set_connection_spawn_for_testing(SwitchDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
-    dynamic_cast<WandererBoxSwitchDriver&>(driver).set_connection_spawn(std::move(spawn));
+WandererBoxSwitchSeams& seams_for_testing(SwitchDriver& driver) {
+    return dynamic_cast<WandererBoxSwitchDriver&>(driver).seams();
 }
 
 }  // namespace alpacacore::vendor::wandererastro

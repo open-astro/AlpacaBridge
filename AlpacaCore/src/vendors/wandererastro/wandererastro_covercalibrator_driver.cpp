@@ -58,7 +58,10 @@ public:
           resolver_(std::move(resolver)),
           connected_(false),
           protocol_(clock),
-          clock_(clock) {}
+          clock_(clock) {
+        seams_.connection_spawn.bind_sink(
+            [this](util::TestSpawn::Spawn spawn) { set_connection_spawn_for_testing(std::move(spawn)); });
+    }
 
     ~WandererCoverCalibratorDriver() override {
         // Blocks new connection tasks, then joins the in-flight one — MUST be
@@ -123,9 +126,8 @@ public:
         return protocol_.consume_link_lost_at();
     }
 
-    void set_connection_spawn(std::function<std::thread(std::function<void()>)> spawn) {
-        set_connection_spawn_for_testing(std::move(spawn));
-    }
+    // The test seams, for seams_for_testing().
+    WandererCoverCalibratorSeams& seams() { return seams_; }
 
     void set_connected(bool connected) override {
         // Serialize the whole connect/disconnect transition. Without this, two
@@ -484,6 +486,7 @@ private:
     }
 
     int device_number_;
+    WandererCoverCalibratorSeams seams_;  // test seams, bound in the constructor; empty in production
     ConnectionConfig config_;
     util::ConnectionResolver<ConnectionConfig> resolver_;
     bool resolved_ = false;
@@ -528,9 +531,8 @@ std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testi
     return dynamic_cast<WandererCoverCalibratorDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
-void set_connection_spawn_for_testing(CoverCalibratorDriver& driver,
-                                      std::function<std::thread(std::function<void()>)> spawn) {
-    dynamic_cast<WandererCoverCalibratorDriver&>(driver).set_connection_spawn(std::move(spawn));
+WandererCoverCalibratorSeams& seams_for_testing(CoverCalibratorDriver& driver) {
+    return dynamic_cast<WandererCoverCalibratorDriver&>(driver).seams();
 }
 
 }  // namespace alpacacore::vendor::wandererastro

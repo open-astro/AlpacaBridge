@@ -29,6 +29,10 @@
 #include <alpacacore/vendor/jackery/jackery_switch_driver.h>
 #include <alpacacore/version.h>
 
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+#include <alpacacore/vendor/remotealpaca/remotealpaca_safetymonitor_driver.h>
+#endif
+
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -38,6 +42,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <typeinfo>
 #include <variant>
 
 #include "../src/vendors/jackery/jackery_session.h"
@@ -516,7 +521,7 @@ TEST_CASE("Jackery SafetyMonitor Driver - a Disconnect queued against a relink o
     REQUIRE_FALSE(sm.get_connected());
     REQUIRE_FALSE(sm.get_link_fault().empty());
 
-    jackery::set_connection_spawn_for_testing(sm, [&go](std::function<void()> task) {
+    jackery::seams_for_testing(sm).connection_spawn.set([&go](std::function<void()> task) {
         return std::thread([&go, task = std::move(task)] {
             alpacacore::test::hold_until(go);
             task();
@@ -638,3 +643,14 @@ TEST_CASE("Jackery SafetyMonitor Driver - a lost link is stamped once on the tas
     sibling->set_connected(false);
     sibling.reset();
 }
+
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+TEST_CASE("Jackery SafetyMonitor Driver - the test seams refuse another vendor's driver",
+          "[jackery][safetymonitor][unit][test-seams]") {
+    alpacacore::vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 11111;
+    auto other = alpacacore::vendor::remotealpaca::create_remotealpaca_safetymonitor(0, config);
+    CHECK_THROWS_AS(alpacacore::vendor::jackery::seams_for_testing(*other), std::bad_cast);
+}
+#endif

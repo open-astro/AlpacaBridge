@@ -16,6 +16,10 @@
 #include <alpacacore/vendor/touptek/touptek_focuser_driver.h>
 #include <alpacacore/version.h>
 
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+#include <alpacacore/vendor/remotealpaca/remotealpaca_focuser_driver.h>
+#endif
+
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -24,6 +28,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <typeinfo>
 #include <variant>
 #include <vector>
 
@@ -686,7 +691,7 @@ TEST_CASE("ToupTek AAF Focuser Driver - a stale fault met after a relink in the 
     auto driver = make_connected_on(fake, clock);
     bool relinked = false;
     int closes = 0;
-    alpacacore::vendor::touptek::set_read_gap_hook_for_testing(*driver, [&] {
+    alpacacore::vendor::touptek::seams_for_testing(*driver).read_gap.set([&] {
         if (relinked) return;  // the new session's own failed reads below pass through here too
         relinked = true;
         fake.throw_from.clear();
@@ -710,7 +715,7 @@ TEST_CASE("ToupTek AAF Focuser Driver - a stale fault met after a relink in the 
     CHECK(driver->get_link_fault().find("gave no good status reply") == std::string::npos);
     CHECK(fake.call_count("close_focuser") == closes);  // the new session's focuser stays open
     CHECK_FALSE(alpacacore::vendor::touptek::consume_link_lost_at_for_testing(*driver).has_value());
-    alpacacore::vendor::touptek::set_read_gap_hook_for_testing(*driver, nullptr);
+    alpacacore::vendor::touptek::seams_for_testing(*driver).read_gap.set(nullptr);
     fake.throw_from.clear();
     CHECK(driver->get_position() == 0);
     driver->set_connected(false);
@@ -989,3 +994,14 @@ TEST_CASE("ToupTek AAF Focuser Driver - Temperature is the AAF reading in tenths
     CHECK(driver->get_temperature() == 23.5);  // 235 / 10.0 is exact in binary floating point
     driver->set_connected(false);
 }
+
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+TEST_CASE("ToupTek AAF Focuser Driver - the test seams refuse another vendor's driver",
+          "[touptek][focuser][unit][test-seams]") {
+    alpacacore::vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 11111;
+    auto other = alpacacore::vendor::remotealpaca::create_remotealpaca_focuser(0, config);
+    CHECK_THROWS_AS(alpacacore::vendor::touptek::seams_for_testing(*other), std::bad_cast);
+}
+#endif

@@ -28,6 +28,12 @@
 #include <alpacacore/vendor/remotealpaca/self_loop.h>
 #include <alpacacore/version.h>
 
+#ifdef ALPACACORE_ENABLE_ZWO
+#include <alpacacore/vendor/zwo/zwo_camera_driver.h>
+
+#include "fake_zwo_sdk.h"
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -39,6 +45,7 @@
 #include <string>
 #include <thread>
 #include <tuple>
+#include <typeinfo>
 #include <variant>
 #include <vector>
 
@@ -200,8 +207,8 @@ TEST_CASE("Remote Alpaca Camera Driver - commands queued before Disconnect canno
     auto& camera = *rig.driver;
     const auto during_reconnect = [&](std::function<void()> call) {
         // Hold the earlier command until the second caller has checked the connection and waits for the slot.
-        remote::set_command_hook_for_testing(camera, [&] { first.block(); });
-        remote::set_command_waiting_hook_for_testing(camera, [&] { queued.block(); });
+        remote::seams_for_testing(camera).command.set([&] { first.block(); });
+        remote::seams_for_testing(camera).command_waiting.set([&] { queued.block(); });
         earlier = std::async(std::launch::async, [&] { camera.set_cooler_on(false); });
         REQUIRE(first.wait_entered());
         command = std::async(std::launch::async, std::move(call));
@@ -211,7 +218,7 @@ TEST_CASE("Remote Alpaca Camera Driver - commands queued before Disconnect canno
         REQUIRE(waiting);
         camera.set_connected(false);
         // The seed is published when the poll starts, but Connected is still false. Finish the old command here.
-        remote::set_poll_spawn_for_testing(camera, [&](std::function<void()> poll) {
+        remote::seams_for_testing(camera).poll_spawn.set([&](std::function<void()> poll) {
             queued.release();
             finished = command.wait_for(kRendezvous) == std::future_status::ready;
             return std::thread(std::move(poll));
@@ -625,7 +632,7 @@ TEST_CASE("Remote Alpaca Camera Driver - a second ImageArray reader takes the im
     std::thread reader([&] { first_code = alpacacore::test::worker_code_of([&] { first = c.get_image_array(); }); });
     CHECK(download.wait_entered());  // CHECK, not REQUIRE: the threads are joined below either way
     alpacacore::test::Latch second_waits;
-    remote::set_command_waiting_hook_for_testing(c, [&] { second_waits.block(); });
+    remote::seams_for_testing(c).command_waiting.set([&] { second_waits.block(); });
     std::thread other([&] { second_code = alpacacore::test::worker_code_of([&] { second = c.get_image_array(); }); });
     CHECK(second_waits.wait_entered());
     second_waits.release();
@@ -714,14 +721,14 @@ TEST_CASE("Remote Alpaca Camera Driver - an AbortExposure sent during a StartExp
     rig.connect();
     alpacacore::test::Latch start_body;
     std::atomic<bool> held{false};  // only the first body (the start's) holds
-    remote::set_command_hook_for_testing(*rig.driver, [&] {
+    remote::seams_for_testing(*rig.driver).command.set([&] {
         if (!held.exchange(true)) start_body.block();
     });
     std::thread starter([&] { rig.driver->start_exposure(10.0, true); });
     REQUIRE(start_body.wait_entered());
     // The abort's caller finds the start's command running and waits for it: the hook marks the moment.
     alpacacore::test::Latch abort_waits;
-    remote::set_command_waiting_hook_for_testing(*rig.driver, [&] { abort_waits.block(); });
+    remote::seams_for_testing(*rig.driver).command_waiting.set([&] { abort_waits.block(); });
     std::thread aborter([&] { rig.driver->abort_exposure(); });
     CHECK(abort_waits.wait_entered());  // CHECK, not REQUIRE: the threads are joined below either way
     CHECK(rig.upstream.calls("abortexposure") == 0);
@@ -1573,9 +1580,9 @@ TEST_CASE("Remote Alpaca Camera Driver - a held image is read without waiting fo
     check_image(c.get_image_array(), 8, 6);
     REQUIRE(rig.upstream.calls("imagearray") == 1);
     alpacacore::test::Latch body;
-    remote::set_command_hook_for_testing(c, [&] { body.block(); });
+    remote::seams_for_testing(c).command.set([&] { body.block(); });
     std::atomic<bool> queued{false};
-    remote::set_command_waiting_hook_for_testing(c, [&] { queued = true; });
+    remote::seams_for_testing(c).command_waiting.set([&] { queued = true; });
     std::thread writer([&] { c.set_gain(5); });
     const bool entered = body.wait_entered();
     std::atomic<bool> read{false};
@@ -1639,7 +1646,7 @@ TEST_CASE(
     alpacacore::test::Latch start_body;
     alpacacore::test::Latch reader_body;
     std::atomic<int> bodies{0};
-    remote::set_command_hook_for_testing(c, [&] {
+    remote::seams_for_testing(c).command.set([&] {
         const int n = ++bodies;
         if (n == 1) start_body.block();
         if (n == 2) reader_body.block();
@@ -1647,7 +1654,7 @@ TEST_CASE(
     std::thread starter([&] { c.start_exposure(1.0, true); });
     const bool start_entered = start_body.wait_entered();
     alpacacore::test::Latch reader_waits;
-    remote::set_command_waiting_hook_for_testing(c, [&] { reader_waits.block(); });
+    remote::seams_for_testing(c).command_waiting.set([&] { reader_waits.block(); });
     // The reader captures the exposure count while the served frame is ready and no image is held, then queues.
     std::thread reader([&] { (void)alpacacore::test::worker_code_of([&] { (void)c.get_image_array(); }); });
     const bool queued = reader_waits.wait_entered();
@@ -1993,3 +2000,12 @@ TEST_CASE("Remote Alpaca Camera Driver - a command with no reply is a DriverExce
         CHECK(state() == before);
     }
 }
+
+#ifdef ALPACACORE_ENABLE_ZWO
+TEST_CASE("Remote Alpaca Camera Driver - the test seams refuse another vendor's driver",
+          "[remotealpaca][camera][unit][test-seams]") {
+    alpacacore::test::FakeZWOSDK sdk;
+    auto other = alpacacore::vendor::zwo::create_zwo_camera_by_index(0, 0, sdk);
+    CHECK_THROWS_AS(alpacacore::vendor::remotealpaca::seams_for_testing(*other), std::bad_cast);
+}
+#endif

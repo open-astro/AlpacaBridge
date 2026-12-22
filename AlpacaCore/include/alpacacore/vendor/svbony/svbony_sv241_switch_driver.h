@@ -16,12 +16,11 @@
 #include <alpacacore/switch_driver.h>
 #include <alpacacore/util/connection_resolver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 
-#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
-#include <thread>
 #include <vector>
 
 namespace alpacacore::vendor::svbony {
@@ -78,7 +77,13 @@ std::unique_ptr<SwitchDriver> create_svbony_sv241_switch_by_index(int device_num
 /// Test seam: reads and clears the loss stamp (decision 0009 rule 3). `driver` must come from the factories above.
 std::optional<util::TaskClock::clock::time_point> consume_sv241_link_lost_at_for_testing(SwitchDriver& driver);
 
-/// Test seam: how the poll's thread is started (decision 0006), so a test can run the poll on a FakeTaskClock.
-void set_sv241_poll_spawn_for_testing(SwitchDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
+/// Test seams of the SV241 (issue #3888): each field replaces one slot's thread factory.
+struct Sv241SwitchSeams {
+    /// The poll slot (decision 0006), so a case can make the poll's start fail. Set it while no Connect is in flight.
+    util::TestSpawn poll_spawn;
+};
+
+/// The seams of a driver from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+Sv241SwitchSeams& seams_for_testing(SwitchDriver& driver);
 
 }  // namespace alpacacore::vendor::svbony

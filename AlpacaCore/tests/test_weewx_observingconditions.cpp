@@ -1328,7 +1328,7 @@ TEST_CASE("WeeWX ObservingConditions Driver - a refused poll thread fails the Co
     alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
     alpacacore::test::FakeHttpClient fake{canned_feed};
     auto driver = make_fake_driver(fake, clock);
-    alpacacore::vendor::weewx::set_poll_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+    alpacacore::vendor::weewx::seams_for_testing(*driver).poll_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
     CHECK(error_code_of([&] { driver->set_connected(true); }) == alpacacore::AlpacaError::DriverException);
@@ -1336,8 +1336,8 @@ TEST_CASE("WeeWX ObservingConditions Driver - a refused poll thread fails the Co
     CHECK(error_code_of([&] { (void)driver->get_temperature(); }) == alpacacore::AlpacaError::NotConnected);
     CHECK(clock.waiter_count() == 0);
 
-    alpacacore::vendor::weewx::set_poll_spawn_for_testing(
-        *driver, [](std::function<void()> body) { return std::thread(std::move(body)); });
+    alpacacore::vendor::weewx::seams_for_testing(*driver).poll_spawn.set(
+        [](std::function<void()> body) { return std::thread(std::move(body)); });
     connect_parked(*driver, clock);
     CHECK(std::abs(driver->get_temperature() - 10.0) < 1e-6);
     driver->set_connected(false);
@@ -1638,7 +1638,7 @@ TEST_CASE("WeeWX ObservingConditions Driver - a Disconnect before the async Conn
     alpacacore::test::FakeHttpClient fake{canned_feed};
     alpacacore::test::Latch held;  // before the driver: its task blocks on it
     auto driver = make_fake_driver(fake, clock);
-    alpacacore::vendor::weewx::set_connection_spawn_for_testing(*driver, held_spawn(held));
+    alpacacore::vendor::weewx::seams_for_testing(*driver).connection_spawn.set(held_spawn(held));
     driver->connect();
     REQUIRE(held.wait_entered());  // the injected spawn runs the task, not the base's own thread
     driver->set_connected(false);
@@ -1657,7 +1657,7 @@ TEST_CASE("WeeWX ObservingConditions Driver - a Disconnect during a held no-op C
     alpacacore::test::FakeHttpClient fake{canned_feed};
     alpacacore::test::Latch held;  // before the driver: its task blocks on it
     auto driver = make_fake_driver(fake, clock);
-    alpacacore::vendor::weewx::set_connection_spawn_for_testing(*driver, held_spawn(held));
+    alpacacore::vendor::weewx::seams_for_testing(*driver).connection_spawn.set(held_spawn(held));
     connect_parked(*driver, clock);
     driver->connect();
     REQUIRE(driver->get_connecting());
@@ -1684,7 +1684,7 @@ TEST_CASE("WeeWX ObservingConditions Driver - a Disconnect recorded against a re
 
     fake.fail_next(0);
     const auto calls = fake.calls();
-    alpacacore::vendor::weewx::set_connection_spawn_for_testing(*driver, held_spawn(held));
+    alpacacore::vendor::weewx::seams_for_testing(*driver).connection_spawn.set(held_spawn(held));
     driver->connect();
     REQUIRE(driver->get_connecting());
     driver->set_connected(false);
@@ -1697,11 +1697,9 @@ TEST_CASE("WeeWX ObservingConditions Driver - a Disconnect recorded against a re
 }
 
 // The seam documents std::bad_cast for a driver the factories did not build (Mull run 50470332417).
-// Falsified by: weewx_observingconditions_driver.cpp:799 set_connection_spawn_for_testing() dropping the reference
-// cast's bad_cast throw, so it calls set_connection_spawn() through a null driver.
+// Falsified by: weewx_observingconditions_driver.cpp seams_for_testing() dropping the reference cast's bad_cast throw,
+// so it reaches seams() through a null driver.
 TEST_CASE("WeeWX ObservingConditions Driver - the connection spawn seam refuses another driver", "[weewx]") {
     alpacacore::test::FakeObservingConditionsSource foreign;
-    CHECK_THROWS_AS(alpacacore::vendor::weewx::set_connection_spawn_for_testing(
-                        foreign, [](std::function<void()>) -> std::thread { return {}; }),
-                    std::bad_cast);
+    CHECK_THROWS_AS(alpacacore::vendor::weewx::seams_for_testing(foreign), std::bad_cast);
 }

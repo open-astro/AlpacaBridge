@@ -141,6 +141,8 @@ public:
           config_(std::move(config)),
           connected_(false),
           protocol_(clock) {
+        seams_.connection_spawn.bind_sink(
+            [this](util::TestSpawn::Spawn spawn) { set_connection_spawn_for_testing(std::move(spawn)); });
         for (int i = 0; i < kPdhSwitchCount; ++i) {
             switch_names_[static_cast<std::size_t>(i)] = kSwitches[static_cast<std::size_t>(i)].name;
         }
@@ -213,9 +215,8 @@ public:
         return protocol_.consume_link_lost_at();
     }
 
-    void set_connection_spawn(std::function<std::thread(std::function<void()>)> spawn) {
-        set_connection_spawn_for_testing(std::move(spawn));
-    }
+    // The test seams, for seams_for_testing().
+    GeminiPdhSwitchSeams& seams() { return seams_; }
 
     void set_connected(bool connected) override {
         std::lock_guard<std::mutex> transition(transition_mutex_);
@@ -641,6 +642,7 @@ private:
     }
 
     int device_number_;
+    GeminiPdhSwitchSeams seams_;  // test seams, bound in the constructor; empty in production
     PdhConnectionConfig config_;
     std::atomic<bool> connected_;
     GeminiPdhProtocolWrapper protocol_;
@@ -682,8 +684,8 @@ std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testi
     return dynamic_cast<GeminiPdhSwitchDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
-void set_connection_spawn_for_testing(SwitchDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
-    dynamic_cast<GeminiPdhSwitchDriver&>(driver).set_connection_spawn(std::move(spawn));
+GeminiPdhSwitchSeams& seams_for_testing(SwitchDriver& driver) {
+    return dynamic_cast<GeminiPdhSwitchDriver&>(driver).seams();
 }
 
 }  // namespace alpacacore::vendor::gemini

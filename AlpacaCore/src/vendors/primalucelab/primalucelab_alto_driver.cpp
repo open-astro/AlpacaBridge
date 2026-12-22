@@ -64,7 +64,10 @@ public:
         : AsyncConnectable("PrimaLuceLab"),
           clock_(clock),
           device_number_(device_number),
-          unit_(detail::kAltoNames, std::move(config), std::move(resolver), clock, [this] { return poll_frame(); }) {}
+          unit_(detail::kAltoNames, std::move(config), std::move(resolver), clock, [this] { return poll_frame(); }) {
+        seams_.connection_spawn.bind_sink(
+            [this](util::TestSpawn::Spawn spawn) { set_connection_spawn_for_testing(std::move(spawn)); });
+    }
 
     ~PrimaLuceAltoDriver() override {
         // Blocks new connection tasks, then joins the in-flight one: first, before members it touches die.
@@ -173,9 +176,8 @@ public:
 
     void set_brightness(int brightness) override { calibrator_on(brightness); }
 
-    void set_connect_task_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        AsyncConnectable::set_connection_spawn_for_testing(std::move(spawn));
-    }
+    // The test seams, for alto_seams_for_testing().
+    PrimaLuceAltoSeams& seams() { return seams_; }
 
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
         return unit_.consume_link_lost_at();
@@ -311,6 +313,7 @@ private:
 
     util::TaskClock& clock_;
     int device_number_;
+    PrimaLuceAltoSeams seams_;  // test seams, bound in the constructor; empty in production
 
     // Lock order: transition_mutex_ -> command_mutex_ (an I/O-level lock: the command's wire exchange and its state
     // commit) -> mutex_ (short state leaf). Getters take mutex_ only.
@@ -337,11 +340,8 @@ std::unique_ptr<CoverCalibratorDriver> create_primalucelab_alto_deferred(
                                                              clock);
 }
 
-void set_connection_spawn_for_testing(CoverCalibratorDriver& driver,
-                                      std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* alto = dynamic_cast<PrimaLuceAltoDriver*>(&driver)) {
-        alto->set_connect_task_spawn_for_testing(std::move(spawn));
-    }
+PrimaLuceAltoSeams& alto_seams_for_testing(CoverCalibratorDriver& driver) {
+    return dynamic_cast<PrimaLuceAltoDriver&>(driver).seams();
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_primalucelab_alto_link_lost_at_for_testing(

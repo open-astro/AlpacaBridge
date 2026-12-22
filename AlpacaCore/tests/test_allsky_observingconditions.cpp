@@ -22,6 +22,10 @@
 #include <alpacacore/vendor/allsky/allsky_observingconditions_driver.h>
 #include <alpacacore/version.h>
 
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+#include <alpacacore/vendor/remotealpaca/remotealpaca_observingconditions_driver.h>
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -37,6 +41,7 @@
 #include <string>
 #include <system_error>
 #include <thread>
+#include <typeinfo>
 #include <vector>
 
 #define STB_IMAGE_WRITE_STATIC
@@ -816,9 +821,20 @@ TEST_CASE("Allsky ObservingConditions Driver - a Refresh whose camera is disconn
 TEST_CASE("Allsky ObservingConditions Driver - a refused poll thread fails the Connect",
           "[allsky][observingconditions][unit]") {
     Rig rig;
-    as::set_poll_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
+    as::seams_for_testing(*rig.driver).poll_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
     CHECK_THROWS(rig.driver->set_connected(true));
     CHECK_FALSE(rig.driver->get_connected());
 }
+
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+TEST_CASE("Allsky ObservingConditions Driver - the test seams refuse another vendor's driver",
+          "[allsky][observingconditions][unit][test-seams]") {
+    alpacacore::vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 11111;
+    auto other = alpacacore::vendor::remotealpaca::create_remotealpaca_observingconditions(0, config);
+    CHECK_THROWS_AS(alpacacore::vendor::allsky::seams_for_testing(*other), std::bad_cast);
+}
+#endif

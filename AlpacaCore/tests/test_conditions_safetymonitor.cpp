@@ -20,6 +20,10 @@
 #include <alpacacore/vendor/conditions/conditions_safetymonitor_driver.h>
 #include <alpacacore/version.h>
 
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+#include <alpacacore/vendor/remotealpaca/remotealpaca_safetymonitor_driver.h>
+#endif
+
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -30,6 +34,7 @@
 #include <string>
 #include <system_error>
 #include <thread>
+#include <typeinfo>
 #include <utility>
 
 #include "catch2_compat.h"
@@ -430,7 +435,7 @@ TEST_CASE("Conditions SafetyMonitor Driver - a refused poll thread fails the Con
           "[conditions][safetymonitor][unit]") {
     Site site;
     auto d = cs::create_conditions_safetymonitor(0, no_hold_off(), site.source(), site.clock);
-    cs::set_poll_spawn_for_testing(*d, [](std::function<void()>) -> std::thread {
+    cs::seams_for_testing(*d).poll_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
     CHECK(alpacacore::test::error_code_of([&] { d->set_connected(true); }) == AlpacaError::DriverException);
@@ -439,7 +444,7 @@ TEST_CASE("Conditions SafetyMonitor Driver - a refused poll thread fails the Con
     require_alpaca_error([&] { (void)status(*d); }, AlpacaError::NotConnected);
     CHECK(site.clock.waiter_count() == 0);  // no poll parked on the clock
 
-    cs::set_poll_spawn_for_testing(*d, [](std::function<void()> body) { return std::thread(std::move(body)); });
+    cs::seams_for_testing(*d).poll_spawn.set([](std::function<void()> body) { return std::thread(std::move(body)); });
     REQUIRE(alpacacore::test::connect_and_park(*d, site.clock, kBound));
     CHECK(d->get_is_safe());
     d->set_connected(false);
@@ -485,3 +490,14 @@ TEST_CASE("Conditions SafetyMonitor Driver - the default source is the device re
     registry.unregister_device(alpacacore::DeviceType::ObservingConditions, n);
     CHECK(cs::registered_observingconditions(n) == nullptr);
 }
+
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+TEST_CASE("Conditions SafetyMonitor Driver - the test seams refuse another vendor's driver",
+          "[conditions][safetymonitor][unit][test-seams]") {
+    alpacacore::vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 11111;
+    auto other = alpacacore::vendor::remotealpaca::create_remotealpaca_safetymonitor(0, config);
+    CHECK_THROWS_AS(alpacacore::vendor::conditions::seams_for_testing(*other), std::bad_cast);
+}
+#endif

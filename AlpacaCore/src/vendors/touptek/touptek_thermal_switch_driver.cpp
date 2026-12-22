@@ -311,34 +311,18 @@ public:
         }
     }
 
-    // Test seam: runs in a write after the connected/handle check, holding only io_mutex_, so a test can
-    // land a Disconnect in the gap before the element check. Empty (a no-op) in production.
-    void set_after_connected_check_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        after_connected_check_hook_ = std::move(hook);
-    }
-
-    void run_after_connected_check_hook() {
-        std::function<void()> hook;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            hook = after_connected_check_hook_;
-        }
-        if (hook) hook();
-    }
-
     // Writes value_long to the element's SDK control under the I/O lock, which a disconnect takes before
     // it closes the shared handle (no use-after-close). `element` is the copy value_long was resolved
     // against; if a reconnect to another model replaced the element since, the write is refused rather
     // than sent to a different control.
     void write_element_value(int id, const ThermalElement& element, long value_long) {
-        if (write_gap_hook_) write_gap_hook_();  // test seam: set_write_gap_hook_for_testing(), no lock held
+        seams_.write_gap();  // test seam: no lock held
         {
             std::lock_guard<std::mutex> io(io_mutex_);
             if (!link_.is_open() || !handle_) {
                 throw_closed("Camera handle not available");
             }
-            run_after_connected_check_hook();
+            seams_.after_connected_check();  // test seam: only io_mutex_ held
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 const auto index = static_cast<std::size_t>(id);
@@ -442,8 +426,8 @@ public:
         return link_.consume_lost_at();
     }
 
-    void set_write_gap_hook_for_testing(std::function<void()> hook) { write_gap_hook_ = std::move(hook); }
-    void set_read_gap_hook_for_testing(std::function<void()> hook) { read_gap_hook_ = std::move(hook); }
+    // The test seams, for seams_for_testing().
+    ToupTekThermalSwitchSeams& seams() { return seams_; }
 
 private:
     // One refill reads every element's live value; every getter reads one of them. 100 ms as the other
@@ -467,7 +451,7 @@ private:
         try {
             status = fetch_status();
         } catch (const std::exception&) {
-            if (read_gap_hook_) read_gap_hook_();  // test seam: set_read_gap_hook_for_testing(), no lock held
+            seams_.read_gap();  // test seam: no lock held
             // Decision 0009 rule 2(b), issue #3253: a fault that has stood past the staleness bound is a lost link,
             // found here by the next failed read (the driver has no poll of its own).
             {
@@ -648,6 +632,7 @@ private:
     ToupTekSDK& sdk_;
     util::TaskClock& clock_;
     int device_number_;
+    ToupTekThermalSwitchSeams seams_;  // test seams; empty in production
     int camera_index_;
     std::string camera_id_;
     std::string serial_number_;
@@ -670,11 +655,7 @@ private:
     std::mutex transition_mutex_;
     mutable std::mutex io_mutex_;
     mutable std::mutex mutex_;
-    // Guarded by mutex_. Test seam (set_after_connected_check_hook_for_testing); empty in production.
-    std::function<void()> after_connected_check_hook_;
     mutable util::TtlStatusCache<Status> status_cache_;
-    std::function<void()> write_gap_hook_;  // set by a test before any concurrent call; null in production
-    std::function<void()> read_gap_hook_;   // set by a test before any concurrent call; null in production
 };
 
 std::unique_ptr<SwitchDriver> create_touptek_thermal_switch(int device_number, int camera_index) {
@@ -691,18 +672,8 @@ std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testi
     return dynamic_cast<ToupTekThermalSwitchDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
-void set_write_gap_hook_for_testing(SwitchDriver& driver, std::function<void()> hook) {
-    dynamic_cast<ToupTekThermalSwitchDriver&>(driver).set_write_gap_hook_for_testing(std::move(hook));
-}
-
-void set_read_gap_hook_for_testing(SwitchDriver& driver, std::function<void()> hook) {
-    dynamic_cast<ToupTekThermalSwitchDriver&>(driver).set_read_gap_hook_for_testing(std::move(hook));
-}
-
-void set_after_connected_check_hook_for_testing(SwitchDriver& driver, std::function<void()> hook) {
-    if (auto* sw = dynamic_cast<ToupTekThermalSwitchDriver*>(&driver)) {
-        sw->set_after_connected_check_hook_for_testing(std::move(hook));
-    }
+ToupTekThermalSwitchSeams& seams_for_testing(SwitchDriver& driver) {
+    return dynamic_cast<ToupTekThermalSwitchDriver&>(driver).seams();
 }
 
 std::vector<util::ThermalCameraCandidate> list_touptek_thermal_cameras(ToupTekSDK& sdk) {

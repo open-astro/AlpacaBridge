@@ -14,9 +14,9 @@
 
 #include <alpacacore/switch_driver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 #include <alpacacore/util/thermal_camera_choice.h>
 
-#include <functional>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -54,19 +54,21 @@ std::unique_ptr<SwitchDriver> create_touptek_thermal_switch(int device_number, i
 /// thermal switch is a bad_cast.
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(SwitchDriver& driver);
 
-/// Test seam (#3502): runs `hook` in a switch write after the element and value are resolved and before the I/O lock,
-/// with no driver lock held, so a case can reconnect the switch there; null clears it. Set it before any concurrent
-/// call. A driver that is not a ToupTek thermal switch is a bad_cast.
-void set_write_gap_hook_for_testing(SwitchDriver& driver, std::function<void()> hook);
+/// Test seams of the ToupTek thermal switch (issue #3888). Empty in production.
+struct ToupTekThermalSwitchSeams {
+    /// In a switch write after the element and value are resolved and before the I/O lock, with no driver lock held,
+    /// so a case can reconnect the switch there (#3502).
+    util::TestHook<void()> write_gap;
+    /// In a status read whose refill failed, before the staleness check, with no driver lock held, so a case can
+    /// reconnect there (#3253).
+    util::TestHook<void()> read_gap;
+    /// In a write after its connected/handle check and before the element check, with only the I/O lock held, so a
+    /// case can land a Disconnect in that gap.
+    util::TestHook<void()> after_connected_check;
+};
 
-/// Test seam (#3253): runs `hook` in a status read whose refill failed, before the staleness check, with no driver
-/// lock held, so a case can reconnect there; null clears it. Set it before any concurrent call. A driver that is not a
-/// ToupTek thermal switch is a bad_cast.
-void set_read_gap_hook_for_testing(SwitchDriver& driver, std::function<void()> hook);
-
-// Test seam: `hook` runs in a write after its connected/handle check, holding only the I/O lock. Ignored for any
-// other driver. Not for production use.
-void set_after_connected_check_hook_for_testing(SwitchDriver& driver, std::function<void()> hook);
+/// The seams of a switch from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+ToupTekThermalSwitchSeams& seams_for_testing(SwitchDriver& driver);
 
 /**
  * @brief Every attached ToupTek camera for a thermal switch's camera picker:

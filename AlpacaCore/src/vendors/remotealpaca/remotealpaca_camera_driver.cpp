@@ -176,7 +176,11 @@ public:
           device_number_(device_number),
           // ICameraV4 is the first Camera with Connect; an older upstream gets Connected=true.
           proxy_({"camera", "Camera", 4, [this] { return sample(); }}, config, std::move(http), std::move(self),
-                 clock) {}
+                 clock) {
+        proxy_.set_command_waiting_hook([this] { seams_.command_waiting(); });
+        seams_.poll_spawn.bind_sink(
+            [this](util::TestSpawn::Spawn spawn) { proxy_.set_poll_spawn_for_testing(std::move(spawn)); });
+    }
 
     ~RemoteAlpacaCameraDriver() override {
         // Blocks new connection tasks, then joins the in-flight one: first, before members the task touches die.
@@ -337,7 +341,7 @@ public:
             // ImageArray is const in the interface; the download is a command that changes only the held image.
             auto& self = const_cast<RemoteAlpacaCameraDriver&>(*this);
             self.run([&self, serial, &fetched](util::OperationContext& ctx) {
-                if (self.command_hook_) self.command_hook_();
+                self.seams_.command();
                 // A reader queued behind another's download of the same exposure takes the image it held.
                 const ImageFetchBounds bounds = self.proxy_.with_state([&self, serial, &fetched](Proxy::State& state) {
                     const bool ready = state.served().value.image_ready.value.value_or(false);
@@ -389,7 +393,7 @@ public:
         });
         require_frame();
         run([this, seconds, light](util::OperationContext& ctx) {
-            if (command_hook_) command_hook_();
+            seams_.command();
             proxy_.client().put("startexposure", {{"Duration", number_text(seconds)}, {"Light", bool_text(light)}});
             proxy_.with_state([this, &ctx](Proxy::State& state) {
                 if (ctx.stop_reason() == util::StopReason::Superseded || !get_connected()) return;
@@ -424,7 +428,7 @@ public:
         proxy_.require_connected();
         require_frame();
         run([this, direction, duration](util::OperationContext& ctx) {
-            if (command_hook_) command_hook_();
+            seams_.command();
             proxy_.client().put("pulseguide",
                                 {{"Direction", std::to_string(direction)}, {"Duration", std::to_string(duration)}});
             write_frame(ctx, [](Frame& frame) { frame.is_pulse_guiding = {true, 0, {}}; });
@@ -481,7 +485,7 @@ public:
         require_version(kFirstVersionV2, "FastReadout");
         require_frame();
         run([this, fast](util::OperationContext& ctx) {
-            if (command_hook_) command_hook_();
+            seams_.command();
             proxy_.client().put("fastreadout", {{"FastReadout", bool_text(fast)}});
             write_held(ctx, [fast](Held& held) { held.settings.fast_readout = {fast, 0, {}}; });
         });
@@ -491,7 +495,7 @@ public:
         proxy_.require_connected();
         require_frame();
         run([this, on](util::OperationContext& ctx) {
-            if (command_hook_) command_hook_();
+            seams_.command();
             proxy_.client().put("cooleron", {{"CoolerOn", bool_text(on)}});
             write_held(ctx, [on](Held& held) { held.settings.cooler_on = {on, 0, {}}; });
         });
@@ -512,17 +516,10 @@ public:
                      kFirstVersionV3);
     }
 
-    void set_poll_spawn(std::function<std::thread(std::function<void()>)>&& spawn) {
-        proxy_.set_poll_spawn_for_testing(std::move(spawn));
-    }
-
     void set_poll_paused(bool paused) { proxy_.set_poll_paused(paused); }
 
-    // Set while no command runs; a command body calls it first, before its call.
-    void set_command_hook(std::function<void()> hook) { command_hook_ = std::move(hook); }
-
-    // Set while no command runs; a caller that waits for an earlier command calls it first.
-    void set_command_waiting_hook(std::function<void()> hook) { proxy_.set_command_waiting_hook(std::move(hook)); }
+    // The test seams, for seams_for_testing().
+    RemoteAlpacaCameraSeams& seams() { return seams_; }
 
 protected:
     // DeviceState's TimeStamp is when the served frame was measured, not the request time (decision 0010).
@@ -599,7 +596,7 @@ private:
     void stop_or_abort(const char* member) {
         proxy_.require_connected();
         run([this, member](util::OperationContext& ctx) {
-            if (command_hook_) command_hook_();
+            seams_.command();
             RemoteAlpacaClient& client = proxy_.client();
             client.put(member);
             std::optional<Answer<int>> state;
@@ -625,7 +622,7 @@ private:
         });
         require_frame();
         run([this, member, parameter, bin, field](util::OperationContext& ctx) {
-            if (command_hook_) command_hook_();
+            seams_.command();
             RemoteAlpacaClient& client = proxy_.client();
             client.put(member, {{parameter, std::to_string(bin)}});
             write_held(ctx, [bin, field](Held& held) { held.settings.*field = {bin, 0, {}}; });
@@ -653,7 +650,7 @@ private:
         require_version(first, parameter);
         require_frame();
         run([this, member, parameter, value, field, follows_gain](util::OperationContext& ctx) {
-            if (command_hook_) command_hook_();
+            seams_.command();
             RemoteAlpacaClient& client = proxy_.client();
             client.put(member, {{parameter, std::to_string(value)}});
             write_held(ctx, [value, field](Held& held) { held.settings.*field = {value, 0, {}}; });
@@ -667,7 +664,7 @@ private:
         require_version(first, parameter);
         require_frame();
         run([this, member, parameter, value, field](util::OperationContext& ctx) {
-            if (command_hook_) command_hook_();
+            seams_.command();
             proxy_.client().put(member, {{parameter, number_text(value)}});
             write_held(ctx, [value, field](Held& held) { held.settings.*field = {value, 0, {}}; });
         });
@@ -857,8 +854,7 @@ private:
     }
 
     const int device_number_;
-
-    std::function<void()> command_hook_;  // test seam: set_command_hook_for_testing()
+    RemoteAlpacaCameraSeams seams_;  // test seams, bound in the constructor; empty in production
 
     // Under the proxy's state lock (with_connected(), with_state(), the Connect's store): what the Connect read and
     // the commands wrote through, the downloaded image and the count of exposures it belongs to (a StartExposure, and a
@@ -914,20 +910,8 @@ void set_poll_paused_for_testing(CameraDriver& driver, bool paused) {
     }
 }
 
-void set_poll_spawn_for_testing(CameraDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
-    dynamic_cast<RemoteAlpacaCameraDriver&>(driver).set_poll_spawn(std::move(spawn));
-}
-
-void set_command_hook_for_testing(CameraDriver& driver, std::function<void()> hook) {
-    if (auto* remote = dynamic_cast<RemoteAlpacaCameraDriver*>(&driver)) {
-        remote->set_command_hook(std::move(hook));
-    }
-}
-
-void set_command_waiting_hook_for_testing(CameraDriver& driver, std::function<void()> hook) {
-    if (auto* remote = dynamic_cast<RemoteAlpacaCameraDriver*>(&driver)) {
-        remote->set_command_waiting_hook(std::move(hook));
-    }
+RemoteAlpacaCameraSeams& seams_for_testing(CameraDriver& driver) {
+    return dynamic_cast<RemoteAlpacaCameraDriver&>(driver).seams();
 }
 
 }  // namespace alpacacore::vendor::remotealpaca

@@ -581,22 +581,6 @@
     ]
   },
   {
-    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
-    "at": 1877,
-    "mutator": "cxx_remove_void_call",
-    "line": "dynamic_cast<PlayerOneCameraDriver&>(driver).set_pulse_gap_for_testing(std::move(gap));",
-    "classification": "misreport",
-    "reason": "the same edit by hand fails the pulse gap case: its hook must run (FAIL at test_playerone_camera.cpp:3695) (#3577)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
-    "at": 1882,
-    "mutator": "cxx_remove_void_call",
-    "line": "dynamic_cast<PlayerOneCameraDriver&>(driver).set_disconnect_stop_gaps_for_testing(std::move(before_stop),",
-    "classification": "misreport",
-    "reason": "the same edit by hand fails the disconnect stop gap case, CHECK(download_started) at test_playerone_camera.cpp:740 (#3577)"
-  },
-  {
     "file": "AlpacaCore/src/vendors/playerone/playerone_catalog.cpp",
     "at": 36,
     "mutator": "cxx_replace_scalar_call_nz",
@@ -754,14 +738,6 @@
       28,
       "-2"
     ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/playerone/playerone_filterwheel_driver.cpp",
-    "at": 513,
-    "mutator": "cxx_remove_void_call",
-    "line": "dynamic_cast<PlayerOnePWFilterWheelDriver&>(driver).set_after_connected_check_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "the same edit by hand fails 2 wheel cases that run the hook, CHECK at test_playerone_filterwheel.cpp:947 (#3577)"
   },
   {
     "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
@@ -1056,13 +1032,5 @@
       34,
       "(void)(elements_)"
     ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/playerone/playerone_switch_driver.cpp",
-    "at": 692,
-    "mutator": "cxx_remove_void_call",
-    "line": "dynamic_cast<PlayerOneSwitchDriver&>(driver).set_read_gap_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "the same edit by hand fails the read gap case, REQUIRE(relinked) at test_playerone_switch.cpp:692 (#3577)"
   }
 ]

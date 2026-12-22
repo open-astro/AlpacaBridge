@@ -19,6 +19,10 @@
 #include <alpacacore/vendor/svbony/svbony_camera_driver.h>
 #include <alpacacore/version.h>
 
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+#include <alpacacore/vendor/remotealpaca/remotealpaca_camera_driver.h>
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -34,6 +38,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <typeinfo>
 #include <utility>
 #include <vector>
 
@@ -2139,14 +2144,14 @@ TEST_CASE("SVBONY Camera Driver - a PulseGuide whose drain cannot start changes 
           "[svbony][camera][unit][fake-sdk][issue2735]") {
     alpacacore::test::FakeSVBSDK sdk;
     auto camera = svbony_connected_camera(sdk);
-    alpacacore::vendor::svbony::set_pulse_spawn_for_testing(*camera, [](std::function<void()>) -> std::thread {
+    alpacacore::vendor::svbony::seams_for_testing(*camera).pulse_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
     CHECK(error_of([&] { camera->pulse_guide(0, 10); }).first == alpacacore::AlpacaError::DriverException);
     CHECK_FALSE(camera->get_is_pulse_guiding());
 
-    alpacacore::vendor::svbony::set_pulse_spawn_for_testing(
-        *camera, [](std::function<void()> fn) { return std::thread(std::move(fn)); });
+    alpacacore::vendor::svbony::seams_for_testing(*camera).pulse_spawn.set(
+        [](std::function<void()> fn) { return std::thread(std::move(fn)); });
     camera->pulse_guide(1, 10);
     REQUIRE(wait_until([&] { return !camera->get_is_pulse_guiding(); }));
     const auto pulses = sdk.pulses();
@@ -2949,3 +2954,14 @@ TEST_CASE("SVBONY Camera Driver - Gain and Offset take the ends of their ranges"
     camera->set_offset(0);
     CHECK(camera->get_offset() == 0);
 }
+
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+TEST_CASE("SVBONY Camera Driver - the test seams refuse another vendor's driver",
+          "[svbony][camera][unit][test-seams]") {
+    alpacacore::vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 11111;
+    auto other = alpacacore::vendor::remotealpaca::create_remotealpaca_camera(0, config);
+    CHECK_THROWS_AS(alpacacore::vendor::svbony::seams_for_testing(*other), std::bad_cast);
+}
+#endif

@@ -51,7 +51,10 @@ public:
         : AsyncConnectable("PrimaLuceLab"),
           clock_(clock),
           device_number_(device_number),
-          unit_(detail::kGiottoNames, std::move(config), std::move(resolver), clock, [this] { return poll_frame(); }) {}
+          unit_(detail::kGiottoNames, std::move(config), std::move(resolver), clock, [this] { return poll_frame(); }) {
+        seams_.connection_spawn.bind_sink(
+            [this](util::TestSpawn::Spawn spawn) { set_connection_spawn_for_testing(std::move(spawn)); });
+    }
 
     ~PrimaLuceGiottoDriver() override {
         // Blocks new connection tasks, then joins the in-flight one: first, before members it touches die.
@@ -246,9 +249,8 @@ public:
 
     // No per-vendor get_device_state(): the CoverCalibratorDriver base builds it from these getters.
 
-    void set_connect_task_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        AsyncConnectable::set_connection_spawn_for_testing(std::move(spawn));
-    }
+    // The test seams, for giotto_seams_for_testing().
+    PrimaLuceGiottoSeams& seams() { return seams_; }
 
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
         return unit_.consume_link_lost_at();
@@ -283,6 +285,7 @@ private:
 
     util::TaskClock& clock_;
     int device_number_;
+    PrimaLuceGiottoSeams seams_;  // test seams, bound in the constructor; empty in production
     std::atomic<int> max_brightness_{0};
 
     // Lock order: transition_mutex_ -> command_mutex_ (an I/O-level lock: the command's wire exchanges and its state
@@ -305,11 +308,8 @@ std::unique_ptr<CoverCalibratorDriver> create_primalucelab_giotto_deferred(
                                                                clock);
 }
 
-void set_giotto_connection_spawn_for_testing(CoverCalibratorDriver& driver,
-                                             std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* giotto = dynamic_cast<PrimaLuceGiottoDriver*>(&driver)) {
-        giotto->set_connect_task_spawn_for_testing(std::move(spawn));
-    }
+PrimaLuceGiottoSeams& giotto_seams_for_testing(CoverCalibratorDriver& driver) {
+    return dynamic_cast<PrimaLuceGiottoDriver&>(driver).seams();
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_primalucelab_giotto_link_lost_at_for_testing(

@@ -309,6 +309,9 @@ public:
           clock_(clock),
           connected_(false),
           poll_op_("WeeWX poll", poll_generation_, clock) {
+        seams_.poll_spawn.bind(poll_op_);
+        seams_.connection_spawn.bind_sink(
+            [this](util::TestSpawn::Spawn spawn) { set_connection_spawn_for_testing(std::move(spawn)); });
         if (config_.url.empty()) {
             throw AlpacaException("WeeWX URL is required", AlpacaError::InvalidValue);
         }
@@ -560,13 +563,8 @@ public:
         return link_lost_at_.consume();
     }
 
-    void set_poll_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        poll_op_.set_spawn_for_testing(std::move(spawn));
-    }
-
-    void set_connection_spawn(std::function<std::thread(std::function<void()>)> spawn) {
-        set_connection_spawn_for_testing(std::move(spawn));
-    }
+    // The test seams, for seams_for_testing().
+    WeeWxObservingConditionsSeams& seams() { return seams_; }
 
 private:
     // NotConnected before a NotImplemented answer (ASCOM contract precedence).
@@ -751,6 +749,7 @@ private:
     }
 
     int device_number_;
+    WeeWxObservingConditionsSeams seams_;  // test seams, bound in the constructor; empty in production
     WeeWxHttpConfig config_;
     std::shared_ptr<util::HttpClient> http_;
     // The fault stamp and the loss bound (decision 0005); the poll waits on it through poll_op_.
@@ -787,16 +786,8 @@ std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testi
     return dynamic_cast<WeeWxObservingConditionsDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
-void set_poll_spawn_for_testing(ObservingConditionsDriver& driver,
-                                std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* weewx = dynamic_cast<WeeWxObservingConditionsDriver*>(&driver)) {
-        weewx->set_poll_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_connection_spawn_for_testing(ObservingConditionsDriver& driver,
-                                      std::function<std::thread(std::function<void()>)> spawn) {
-    dynamic_cast<WeeWxObservingConditionsDriver&>(driver).set_connection_spawn(std::move(spawn));
+WeeWxObservingConditionsSeams& seams_for_testing(ObservingConditionsDriver& driver) {
+    return dynamic_cast<WeeWxObservingConditionsDriver&>(driver).seams();
 }
 
 std::chrono::system_clock::time_point parse_weewx_timestamp_for_testing(std::string_view payload,

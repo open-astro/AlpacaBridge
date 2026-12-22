@@ -162,6 +162,7 @@ public:
           clock_(clock),
           pulse_slot_("PlayerOne pulse guide", pulse_generation_, clock_),
           session_("PlayerOne", clock_, completion_grace_) {
+        seams_.pulse_spawn.bind(pulse_slot_);
         preload_camera_info();
     }
 
@@ -252,9 +253,9 @@ public:
             // leaves the exposure running: fail() keeps the error for ImageReady, nothing is joined and the
             // camera stays connected.
             // A body failure the SDK stop causes is dropped, not kept (#1745): stop_sdk_exposure() marks it.
-            if (disconnect_stop_gaps_for_testing_.first) disconnect_stop_gaps_for_testing_.first();
+            seams_.before_disconnect_stop();
             exposure_stop_error = stop_sdk_exposure();
-            if (disconnect_stop_gaps_for_testing_.second) disconnect_stop_gaps_for_testing_.second();
+            seams_.after_disconnect_stop();
             if (!exposure_stop_error.empty()) {
                 session_.fail(exposure_stop_error);
             } else {
@@ -1009,7 +1010,7 @@ public:
                                   AlpacaError::InvalidValue);
         }
         ensure_connected();
-        if (pulse_gap_for_testing_) pulse_gap_for_testing_();
+        seams_.pulse_gap();
         if (!get_can_pulse_guide()) {
             throw AlpacaException("Pulse guide not supported", AlpacaError::NotImplemented);
         }
@@ -1420,18 +1421,12 @@ public:
                               AlpacaError::MethodNotImplemented);
     }
 
-    void set_pulse_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        pulse_slot_.set_spawn_for_testing(std::move(spawn));
-    }
-
-    void set_pulse_gap_for_testing(std::function<void()> gap) { pulse_gap_for_testing_ = std::move(gap); }
-
-    void set_disconnect_stop_gaps_for_testing(std::function<void()> before_stop, std::function<void()> after_stop) {
-        disconnect_stop_gaps_for_testing_ = {std::move(before_stop), std::move(after_stop)};
-    }
+    // The test seams, for seams_for_testing().
+    PlayerOneCameraSeams& seams() { return seams_; }
 
 private:
     int device_number_;
+    PlayerOneCameraSeams seams_;  // test seams, bound in the constructor; empty in production
     int camera_index_;
     PlayerOneSDK& sdk_;
     const std::chrono::steady_clock::duration completion_grace_;
@@ -1470,10 +1465,6 @@ private:
 
     // An SDK exposure is running that the SDK has not yet been told to stop.
     bool sdk_exposure_started_{false};
-
-    // Run by a disconnect just before and just after its SDK stop (issue #3571).
-    std::pair<std::function<void()>, std::function<void()>> disconnect_stop_gaps_for_testing_;
-    std::function<void()> pulse_gap_for_testing_;  // set before the first PulseGuide; see the free function
 
     mutable std::atomic<bool> pulse_guiding_{false};
     std::string pulse_guide_failure_;
@@ -1907,24 +1898,12 @@ private:
     }
 };
 
-void set_pulse_spawn_for_testing(CameraDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* playerone = dynamic_cast<PlayerOneCameraDriver*>(&driver)) {
-        playerone->set_pulse_spawn_for_testing(std::move(spawn));
-    }
+PlayerOneCameraSeams& seams_for_testing(CameraDriver& driver) {
+    return dynamic_cast<PlayerOneCameraDriver&>(driver).seams();
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CameraDriver& driver) {
     return dynamic_cast<PlayerOneCameraDriver&>(driver).consume_link_lost_at_for_testing();
-}
-
-void set_pulse_gap_for_testing(CameraDriver& driver, std::function<void()> gap) {
-    dynamic_cast<PlayerOneCameraDriver&>(driver).set_pulse_gap_for_testing(std::move(gap));
-}
-
-void set_disconnect_stop_gaps_for_testing(CameraDriver& driver, std::function<void()> before_stop,
-                                          std::function<void()> after_stop) {
-    dynamic_cast<PlayerOneCameraDriver&>(driver).set_disconnect_stop_gaps_for_testing(std::move(before_stop),
-                                                                                      std::move(after_stop));
 }
 
 std::unique_ptr<CameraDriver> create_playerone_camera(int device_number, int camera_index) {

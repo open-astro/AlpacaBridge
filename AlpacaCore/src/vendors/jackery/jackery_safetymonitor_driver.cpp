@@ -67,7 +67,10 @@ public:
           session_(std::move(link), clock),
           state_(
               clock_, state_poll_generation_, detail::poll_config<Frame>(kLogTag), [this] { return probe(); },
-              [this] { lose_shared_link(); }) {}
+              [this] { lose_shared_link(); }) {
+        seams_.connection_spawn.bind_sink(
+            [this](util::TestSpawn::Spawn spawn) { set_connection_spawn_for_testing(std::move(spawn)); });
+    }
 
     ~JackerySafetyMonitorDriver() override {
         // Blocks new connection tasks, then joins the in-flight one: first, before members the task touches die.
@@ -167,9 +170,8 @@ public:
     // Test seams (jackery_safetymonitor_driver.h).
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at() { return session_.consume_link_lost_at(); }
     void set_poll_paused(bool paused) { state_.pause_for_testing(paused); }
-    void set_connection_spawn(std::function<std::thread(std::function<void()>)> spawn) {
-        set_connection_spawn_for_testing(std::move(spawn));
-    }
+    // The test seams, for seams_for_testing().
+    JackerySafetyMonitorSeams& seams() { return seams_; }
 
 private:
     // One verdict per frame: the charge, and whether it reads safe given the previous verdict.
@@ -258,6 +260,7 @@ private:
 
     util::TaskClock& clock_;
     const int device_number_;
+    JackerySafetyMonitorSeams seams_;  // test seams, bound in the constructor; empty in production
     const JackeryConfig config_;
     std::atomic<bool> connected_{false};
     std::atomic<bool> identified_{false};  // a Connect has identified the unit: the Name carries the model
@@ -293,9 +296,8 @@ void set_poll_paused_for_testing(SafetyMonitorDriver& driver, bool paused) {
     dynamic_cast<JackerySafetyMonitorDriver&>(driver).set_poll_paused(paused);
 }
 
-void set_connection_spawn_for_testing(SafetyMonitorDriver& driver,
-                                      std::function<std::thread(std::function<void()>)> spawn) {
-    dynamic_cast<JackerySafetyMonitorDriver&>(driver).set_connection_spawn(std::move(spawn));
+JackerySafetyMonitorSeams& seams_for_testing(SafetyMonitorDriver& driver) {
+    return dynamic_cast<JackerySafetyMonitorDriver&>(driver).seams();
 }
 
 }  // namespace alpacacore::vendor::jackery

@@ -19,6 +19,10 @@
 #include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/gphoto/gphoto_camera_driver.h>
 
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+#include <alpacacore/vendor/remotealpaca/remotealpaca_camera_driver.h>
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -36,6 +40,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <typeinfo>
 #include <utility>
 #include <vector>
 
@@ -1706,19 +1711,18 @@ TEST_CASE("GPhoto camera fake - a release that finds the camera gone inside the 
     auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder, clock);
     driver->set_connected(true);
     REQUIRE(driver->get_connected() == true);
-    alpacacore::vendor::gphoto::set_capture_seams_for_testing(
-        *driver,
-        [&] {
-            body_ended.block();
-            std::lock_guard<std::mutex> lock(body_ended.mutex);
-            ended_in_gap.store(body_ended.open);
-        },
-        [&](std::function<void()> run) {
-            return std::thread([run = std::move(run), &body_ended] {
-                run();
-                body_ended.release();
-            });
+    auto& seams = alpacacore::vendor::gphoto::seams_for_testing(*driver);
+    seams.cancel_gap.set([&] {
+        body_ended.block();
+        std::lock_guard<std::mutex> lock(body_ended.mutex);
+        ended_in_gap.store(body_ended.open);
+    });
+    seams.exposure_spawn.set([&](std::function<void()> run) {
+        return std::thread([run = std::move(run), &body_ended] {
+            run();
+            body_ended.release();
         });
+    });
 
     std::atomic<int> choice_writes{0};
     fake.before_call = [&](const std::string& name) {
@@ -4273,3 +4277,14 @@ TEST_CASE("GPhoto camera fake - a software ROI clamps to a frame smaller than th
     CHECK(image.data == c.data);
     driver->set_connected(false);
 }
+
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+TEST_CASE("GPhoto Camera Driver - the test seams refuse another vendor's driver",
+          "[gphoto][camera][unit][test-seams]") {
+    alpacacore::vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 11111;
+    auto other = alpacacore::vendor::remotealpaca::create_remotealpaca_camera(0, config);
+    CHECK_THROWS_AS(alpacacore::vendor::gphoto::seams_for_testing(*other), std::bad_cast);
+}
+#endif

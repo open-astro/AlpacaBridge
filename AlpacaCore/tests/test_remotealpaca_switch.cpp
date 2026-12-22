@@ -26,6 +26,10 @@
 #include <alpacacore/vendor/remotealpaca/self_loop.h>
 #include <alpacacore/version.h>
 
+#ifdef ALPACACORE_ENABLE_WANDERERASTRO
+#include <alpacacore/vendor/wandererastro/wandererastro_box_switch_driver.h>
+#endif
+
 #include <atomic>
 #include <chrono>
 #include <limits>
@@ -34,6 +38,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <typeinfo>
 #include <variant>
 #include <vector>
 
@@ -574,13 +579,13 @@ TEST_CASE("Remote Alpaca Switch Driver - two writes to one switch reach the upst
     rig.connect();
     alpacacore::test::Latch first_body;
     std::atomic<bool> held{false};  // only the first body holds
-    remote::set_command_hook_for_testing(*rig.driver, [&] {
+    remote::seams_for_testing(*rig.driver).command.set([&] {
         if (!held.exchange(true)) first_body.block();
     });
     std::thread first([&] { rig.driver->set_switch(0, false); });
     REQUIRE(first_body.wait_entered());
     alpacacore::test::Latch second_waits;
-    remote::set_command_waiting_hook_for_testing(*rig.driver, [&] { second_waits.block(); });
+    remote::seams_for_testing(*rig.driver).command_waiting.set([&] { second_waits.block(); });
     std::thread second([&] { rig.driver->set_switch(0, true); });
     CHECK(second_waits.wait_entered());           // CHECK, not REQUIRE: the threads are joined below either way
     CHECK(rig.upstream.calls("setswitch") == 0);  // the first is held before its PUT, and the second waits for it
@@ -588,8 +593,8 @@ TEST_CASE("Remote Alpaca Switch Driver - two writes to one switch reach the upst
     first_body.release();
     first.join();
     second.join();
-    remote::set_command_hook_for_testing(*rig.driver, {});
-    remote::set_command_waiting_hook_for_testing(*rig.driver, {});
+    remote::seams_for_testing(*rig.driver).command.set({});
+    remote::seams_for_testing(*rig.driver).command_waiting.set({});
     CHECK(rig.upstream.calls("setswitch") == 2);
     // The upstream took the later write last, and the write-through is what that write set.
     CHECK(rig.driver->get_switch(0));
@@ -1217,10 +1222,10 @@ RaceOutcome write_during_a_connect(bool rename) {
     });
     rig.connect();
     auto& s = *rig.driver;
-    remote::set_command_hook_for_testing(s, [&] {
+    remote::seams_for_testing(s).command.set([&] {
         if (!a_held.exchange(true)) first_held.block();
     });
-    remote::set_command_waiting_hook_for_testing(s, [&] { waiting.block(); });
+    remote::seams_for_testing(s).command_waiting.set([&] { waiting.block(); });
     std::thread a([&] { s.set_switch(0, false); });  // holds the command order
     REQUIRE(first_held.wait_entered());
     std::thread b([&] {
@@ -1274,3 +1279,11 @@ TEST_CASE("Remote Alpaca Switch Driver - a write checked before a Disconnect cha
         CHECK(inside);
     }
 }
+
+#ifdef ALPACACORE_ENABLE_WANDERERASTRO
+TEST_CASE("Remote Alpaca Switch Driver - the test seams refuse another vendor's driver",
+          "[remotealpaca][switch][unit][test-seams]") {
+    auto other = alpacacore::vendor::wandererastro::create_wandererastro_box_switch(0, "/dev/null");
+    CHECK_THROWS_AS(alpacacore::vendor::remotealpaca::seams_for_testing(*other), std::bad_cast);
+}
+#endif

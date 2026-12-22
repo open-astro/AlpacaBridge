@@ -17,6 +17,10 @@
 #include <alpacacore/vendor/openweather/openweather_observingconditions_driver.h>
 #include <alpacacore/version.h>
 
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+#include <alpacacore/vendor/remotealpaca/remotealpaca_observingconditions_driver.h>
+#endif
+
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -30,6 +34,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <typeinfo>
 #include <utility>
 #include <vector>
 
@@ -799,14 +804,15 @@ TEST_CASE("OpenWeather ObservingConditions Driver - a refused poll thread fails 
     alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
     alpacacore::test::FakeHttpClient fake{[] { return full_reply(); }};
     auto driver = make_driver(fake, clock);
-    ow::set_poll_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+    ow::seams_for_testing(*driver).poll_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
     CHECK(error_code_of([&] { driver->set_connected(true); }) == AlpacaError::DriverException);
     CHECK_FALSE(driver->get_connected());
     CHECK(clock.waiter_count() == 0);
 
-    ow::set_poll_spawn_for_testing(*driver, [](std::function<void()> body) { return std::thread(std::move(body)); });
+    ow::seams_for_testing(*driver).poll_spawn.set(
+        [](std::function<void()> body) { return std::thread(std::move(body)); });
     connect_parked(*driver, clock);
     CHECK(near(driver->get_temperature(), 10.0));
     driver->set_connected(false);
@@ -949,7 +955,7 @@ TEST_CASE("OpenWeather ObservingConditions Driver - a Disconnect recorded agains
 
     fake.fail_next(0);
     const auto calls = fake.calls();
-    ow::set_connection_spawn_for_testing(*driver, [&held](std::function<void()> body) {
+    ow::seams_for_testing(*driver).connection_spawn.set([&held](std::function<void()> body) {
         return std::thread([&held, body = std::move(body)] {
             held.block();
             body();
@@ -965,3 +971,14 @@ TEST_CASE("OpenWeather ObservingConditions Driver - a Disconnect recorded agains
     CHECK(driver->get_link_fault().empty());
     CHECK(fake.calls() == calls);
 }
+
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+TEST_CASE("OpenWeather ObservingConditions Driver - the test seams refuse another vendor's driver",
+          "[openweather][observingconditions][unit][test-seams]") {
+    alpacacore::vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 11111;
+    auto other = alpacacore::vendor::remotealpaca::create_remotealpaca_observingconditions(0, config);
+    CHECK_THROWS_AS(alpacacore::vendor::openweather::seams_for_testing(*other), std::bad_cast);
+}
+#endif

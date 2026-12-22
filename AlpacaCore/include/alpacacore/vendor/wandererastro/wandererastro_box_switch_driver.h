@@ -15,12 +15,11 @@
 #include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/switch_driver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 
-#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
-#include <thread>
 
 namespace alpacacore::vendor::wandererastro {
 
@@ -63,9 +62,14 @@ std::unique_ptr<SwitchDriver> create_wandererastro_box_switch_by_index(int devic
 /// come from the factories above (anything else throws std::bad_cast).
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(SwitchDriver& driver);
 
-/// Test seam: the thread the connection task runs on (AsyncConnectable::set_connection_spawn_for_testing). A spawn
-/// that holds the task before it runs lets a case queue a Disconnect against a Connect still in flight. Set it before
-/// the first connect or disconnect. `driver` must come from the factories above (std::bad_cast otherwise).
-void set_connection_spawn_for_testing(SwitchDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
+/// Test seams of the WandererBox (issue #3888).
+struct WandererBoxSwitchSeams {
+    /// The thread a connect or disconnect task runs on. A spawn that holds the task before it runs lets a case queue a
+    /// Disconnect against a Connect still in flight. Set it before the first connect or disconnect.
+    util::TestSpawn connection_spawn;
+};
+
+/// The seams of a driver from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+WandererBoxSwitchSeams& seams_for_testing(SwitchDriver& driver);
 
 }  // namespace alpacacore::vendor::wandererastro
