@@ -1641,7 +1641,8 @@ TEST_CASE("OnStep Telescope Driver - AbortSlew reports a stop it could not send"
             log->clear();
         }
         REQUIRE_NOTHROW(driver->abort_slew());
-        CHECK_FALSE(driver->get_slewing());
+        // #3907: true until a :GU# read since the stops shows no motion.
+        CHECK(alpacacore::test::wait_until([&] { return !driver->get_slewing(); }, std::chrono::seconds(10)));
         std::lock_guard<std::mutex> lock(*log_mutex);
         const auto count = [&](const char* needle) {
             return std::count_if(log->begin(), log->end(),

@@ -1059,7 +1059,6 @@ public:
             status_read_since_move_ = false;
             begin_motion_command_locked();  // no stored motion failure or stop check outlives a session (#2406)
             if (relink_stops_sent) {        // checked and sent again, as AbortSlew's (#3348)
-                relink_stop_check_ = true;
                 request_abort_verify_locked();
             }
             synced_this_session_ = false;   // the first sync of a session is not bounded (#2406)
@@ -2599,6 +2598,11 @@ public:
             manual_axis_resend_[0] = false;
             manual_axis_resend_[1] = false;
             throw AlpacaException("AbortSlew stop failed: " + stop_error, AlpacaError::DriverException);
+        }
+        // #3907: a :GU# from before the stops may be from before the motion too, so it does not show what they left
+        // moving.
+        if (manual_axis_slewing_[0] || manual_axis_slewing_[1] || slew_hold_.active(clock_.now())) {
+            status_read_since_move_ = false;
         }
         slew_hold_.clear();
         finish_slew_claim_locked();  // #2522: the stops went out, so PulseGuide is accepted again
@@ -4438,8 +4442,9 @@ private:
         // cleared the window and written the status; a reading from before the answer is never published over
         // the dispatch's write-through (decision 0010 token).
         const MountStatus status = served_status_locked();
-        // A MoveAxis the lost link left running is a guide move, which is_slewing does not show (#3348).
-        return status.is_slewing || (relink_stop_check_ && shows_motion(status));
+        // A MoveAxis is a guide move, which is_slewing does not show. One that a reconnect's or AbortSlew's stops have
+        // not verifiably ended still counts, and so does one no :GU# since the stops has answered for (#3348, #3907).
+        return status.is_slewing || (stop_unverified_ && (!status_read_since_move_ || shows_motion(status)));
     }
 
     static bool shows_motion(const MountStatus& status) {
@@ -5337,14 +5342,17 @@ private:
     // only notes the request; the caller starts the check with no driver lock held (AbortVerifyStarter, decision
     // 0006 rule 4). The next motion command, a disconnect or a lost link ends it.
 
-    void request_abort_verify_locked() const { abort_verify_pending_.store(true); }
+    void request_abort_verify_locked() const {
+        stop_unverified_ = true;
+        abort_verify_pending_.store(true);
+    }
 
     // Every motion command (and a connect) ends the check of an older stop (begin_motion_command_locked()): the epoch
     // a body owns moves on, so a body started late, or one cancelled while it waited for the lock, owns nothing.
     // cancel() never blocks, so mutex_ may be held (rule 10).
     void end_abort_verify_locked() const {
         abort_verify_pending_.store(false);
-        relink_stop_check_ = false;
+        stop_unverified_ = false;
         ++abort_verify_epoch_;
         abort_verify_.cancel();
     }
@@ -5426,7 +5434,7 @@ private:
                         }})) {
                 ALPACA_LOG_DEBUG("OnStep", "AbortSlew: the stop is verified");
                 StateLock lock(lock_gate_, StateLock::Mode::State);
-                if (owns_locked()) relink_stop_check_ = false;
+                if (owns_locked()) stop_unverified_ = false;
             }
         } catch (const AlpacaException& ex) {
             StateLock lock(lock_gate_, StateLock::Mode::State);
@@ -5887,7 +5895,7 @@ private:
     std::chrono::steady_clock::time_point manual_axis_resend_due_[2]{};
     // :GU# has shown 'g' since this connect, so its absence ends a MoveAxis (#1378).
     mutable bool firmware_reports_guide_move_ = false;
-    // A real :GU# read has landed since the last MoveAxis start (#1378).
+    // A real :GU# read has landed since the last MoveAxis start (#1378) or the last stops with a check (#3907).
     mutable bool status_read_since_move_ = false;
     // Set only by a coordinate slew; consumed when that slew completes (#1218).
     mutable bool tracking_before_slew_ = false;
@@ -5930,8 +5938,8 @@ private:
     mutable std::atomic<bool> abort_verify_pending_{false};
     // #2698: the motion epoch a stop check owns; every motion command and a connect move it on. Under mutex_.
     mutable std::uint64_t abort_verify_epoch_ = 0;
-    // #3348: the check follows a reconnect's stops, and has not verified them. Under mutex_.
-    mutable bool relink_stop_check_ = false;
+    // Stops went out and their check has not verified them (#3348, #3907). Under mutex_.
+    mutable bool stop_unverified_ = false;
 
     bool does_refraction_ = false;
     // From :GXEE# at connect on OnStepX; empty when unknown or disconnected.
