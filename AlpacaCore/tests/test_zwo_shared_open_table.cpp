@@ -695,3 +695,137 @@ TEST_CASE("ZWO shared open table - Another unit behind an id an unserialised cal
     CHECK(fresh.link != y.link);
     table.close(3, fresh.link);
 }
+
+namespace {
+
+// A call_exclusive() on its own thread, held inside its body until release().
+struct HeldExclusive {
+    HeldExclusive(SharedOpenTable& table, int id, std::uint64_t link, std::function<void()> then = [] {}) {
+        thread = std::thread([this, &table, id, link, then] {
+            code = worker_code_of([&] {
+                table.with_link(id, link, [&] {
+                    table.call_exclusive(id, [&] {
+                        latch.block();
+                        then();
+                    });
+                });
+            });
+        });
+    }
+    ~HeldExclusive() { finish(); }
+    HeldExclusive(const HeldExclusive&) = delete;
+    HeldExclusive& operator=(const HeldExclusive&) = delete;
+    int finish() {
+        latch.release();
+        if (thread.joinable()) thread.join();
+        return code;
+    }
+    alpacacore::test::Latch latch;
+    std::atomic<int> code{0};
+    std::thread thread;
+};
+
+constexpr std::chrono::milliseconds kStaysBlocked{50};  // real time: a blocked thread must not get through
+
+}  // namespace
+
+// Falsified by: shared_open_table.h call_exclusive() running its body with the mutex held (another id's call then waits
+// for it), or wait_turn() not waiting while the entry is exclusive (a second call on the same handle).
+TEST_CASE("ZWO shared open table - An exclusive call holds back its own id only", "[zwo][link][issue3910]") {
+    CountingUnits units;
+    SharedOpenTable table(units.ops());
+    const auto a = table.open(3);
+    const auto b = table.open(4);
+    HeldExclusive stop(table, 3, a.link);
+    REQUIRE(stop.latch.wait_entered());
+
+    std::atomic<bool> other{false};
+    std::thread other_id([&] { other = call_reaches(table, 4, b.link); });
+    CHECK(wait_until([&] { return other.load(); }));
+
+    std::atomic<bool> same{false};
+    std::thread same_id([&] { same = call_reaches(table, 3, a.link); });
+    CHECK_FALSE(wait_until([&] { return same.load(); }, kStaysBlocked));
+
+    CHECK(stop.finish() == 0);
+    other_id.join();
+    same_id.join();
+    CHECK(same);
+}
+
+// Falsified by: shared_open_table.h close() (or open()) taking the mutex without waiting for the exclusive calls: the
+// handle is closed under a running stop.
+TEST_CASE("ZWO shared open table - A close, an open and the enumeration wait for an exclusive call",
+          "[zwo][link][issue3910]") {
+    CountingUnits units;
+    SharedOpenTable table(units.ops());
+    const auto a = table.open(3);
+    HeldExclusive stop(table, 3, a.link);
+    REQUIRE(stop.latch.wait_entered());
+
+    std::atomic<bool> done{false};
+    std::function<void()> work;
+    SECTION("close") {
+        work = [&] { table.close(3, a.link); };
+    }
+    SECTION("open") {
+        work = [&] { (void)table.open(4); };
+    }
+    SECTION("open_candidate") {
+        work = [&] { (void)table.open_candidate(4); };
+    }
+    SECTION("enumeration") {
+        work = [&] { table.unchecked([] {}); };
+    }
+    std::thread worker([&] {
+        work();
+        done = true;
+    });
+    CHECK_FALSE(wait_until([&] { return done.load(); }, kStaysBlocked));
+    CHECK(units.closes.load() == 0);
+    CHECK(units.opens.load() == 1);
+    CHECK(stop.finish() == 0);
+    worker.join();
+    CHECK(done);
+}
+
+// Falsified by: shared_open_table.h retire() closing at once while an exclusive call runs, or ExclusiveEnd not closing
+// the retired entry.
+TEST_CASE("ZWO shared open table - A loss on another id during an exclusive call closes it when that call returns",
+          "[zwo][link][issue3910]") {
+    CountingUnits units;
+    SharedOpenTable table(units.ops());
+    const auto a = table.open(3);
+    const auto b = table.open(4);
+    HeldExclusive stop(table, 3, a.link);
+    REQUIRE(stop.latch.wait_entered());
+
+    CHECK(error_code_of([&] {
+              table.with_link(4, b.link, [&] {
+                  table.call(4, [] { throw AlpacaException("ASI_ERROR_CAMERA_REMOVED", AlpacaError::NotConnected); });
+              });
+          }) == AlpacaError::NotConnected);
+    CHECK(error_code_of([&] { call_reaches(table, 4, b.link); }) == AlpacaError::NotConnected);
+    CHECK(units.closes.load() == 0);
+    CHECK(stop.finish() == 0);
+    CHECK(units.closes.load() == 1);
+    CHECK(call_reaches(table, 3, a.link));
+}
+
+// Falsified by: shared_open_table.h call_exclusive() rethrowing its body's error without run_locked(), so a loss code
+// leaves the dead handle open.
+TEST_CASE("ZWO shared open table - A loss code from an exclusive call retires the open", "[zwo][link][issue3910]") {
+    CountingUnits units;
+    SharedOpenTable table(units.ops());
+    const auto a = table.open(3);
+    HeldExclusive stop(table, 3, a.link,
+                       [] { throw AlpacaException("ASI_ERROR_CAMERA_REMOVED", AlpacaError::NotConnected); });
+    REQUIRE(stop.latch.wait_entered());
+    // A call that waits for the stop finds the link gone, and never reaches the camera.
+    std::atomic<int> waiting{0};
+    std::thread waiter([&] { waiting = worker_code_of([&] { call_reaches(table, 3, a.link); }); });
+    CHECK(stop.finish() == AlpacaError::NotConnected);
+    waiter.join();
+    CHECK(waiting == AlpacaError::NotConnected);
+    CHECK(units.closes.load() == 1);
+}
