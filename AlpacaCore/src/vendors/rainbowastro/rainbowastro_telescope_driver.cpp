@@ -1486,7 +1486,7 @@ private:
                     if (const auto offset = optional_read(kReadDecAxisOffset, tick, [&] {
                             return w.call([](RainbowAstroProtocolWrapper& p) { return p.read_dec_axis_offset(); });
                         })) {
-                        dec_axis_offset_ = *offset;
+                        dec_axis_offset_ = offset;
                         ALPACA_LOG_INFO(kLogTag,
                                         "The mount reported its Dec-axis offset (:CG3#); SideOfPier and the Dec guide "
                                         "direction come from the Dec-axis angle (:CY#) again");
@@ -2908,7 +2908,7 @@ private:
             return;  // AbortSlew, a newer command or a disconnect owns the mount now
         }
         motion_error_ = KeptMotionError{family, text};
-        const bool moved = goto_watch_->moved;  // watch_is_locked(): the watch is there
+        const bool moved = goto_watch_.has_value() && goto_watch_->moved;
         drop_goto_watch_locked();
         if (moved) {
             repredict_pier_side_locked();  // a slew that failed on the way may have changed the side
