@@ -53,6 +53,7 @@
 #pragma GCC diagnostic pop
 #endif
 
+#include "allsky_tiny_jpeg.h"
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_http_client.h"
@@ -303,6 +304,30 @@ TEST_CASE("Allsky image analysis - a truncated frame and one over the pixel cap 
     const std::string headers = whole.substr(0, whole.find(std::string("\xFF\xDA", 2))) + "\xFF\xD9";
     CHECK(error_code_of([&] { (void)as::decode_allsky_jpeg(headers); }, &message) == AlpacaError::DriverException);
     CHECK(message.find("Allsky image is not a readable JPEG: ") == 0);
+}
+
+// Each scan makes the decoder walk the whole picture, so a small file with many of them would hold a core for minutes
+// and Disconnect with it. A frame at the limits still decodes.
+TEST_CASE("Allsky image analysis - a frame with too many scans is refused before decoding",
+          "[allsky][observingconditions][unit]") {
+    const auto with_scans = [](const std::string& jpeg, int scans) {
+        const std::size_t scan = jpeg.find("\xFF\xDA");
+        REQUIRE(scan != std::string::npos);
+        const std::string one = jpeg.substr(scan, jpeg.size() - 2 - scan);
+        std::string out = jpeg.substr(0, scan);
+        for (int i = 0; i < scans; ++i) out += one;
+        return out + "\xFF\xD9";
+    };
+    const std::string tiny = alpacacore::test::allsky_tiny_jpeg();
+    CHECK(as::decode_allsky_jpeg(with_scans(tiny, 64)).width == 32);
+    std::string message;
+    CHECK(error_code_of([&] { (void)as::decode_allsky_jpeg(with_scans(tiny, 65)); }, &message) ==
+          AlpacaError::DriverException);
+    CHECK(message == "Allsky image has 65 scans for 64x64 pixels, more than the driver decodes");
+    // The largest frame may have 16 scans: these headers claim 25 MP over the data of a small picture.
+    CHECK(error_code_of([&] { (void)as::decode_allsky_jpeg(with_scans(jpeg_claiming(5000, 5000), 17)); }, &message) ==
+          AlpacaError::DriverException);
+    CHECK(message == "Allsky image has 17 scans for 5000x5000 pixels, more than the driver decodes");
 }
 
 TEST_CASE("Allsky ObservingConditions Driver - metadata, and a driver needs a URL and a client",

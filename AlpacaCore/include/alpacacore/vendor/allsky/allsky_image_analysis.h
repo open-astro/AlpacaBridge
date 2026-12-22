@@ -56,9 +56,18 @@ struct AllskyAnalysis {
 /// holds about ten bytes a pixel, so a 25 MP frame needs some 250 MB. Allsky cameras give 2 to 12 MP.
 inline constexpr long long kAllskyMaxPixels = 25'000'000;
 
+/// The most scans a frame may have, counted before decoding: the decoder walks the whole picture once per scan, even
+/// for a scan of a few bytes, so a small file with many scans would hold a core for minutes. A progressive JPEG as
+/// encoders write it has about 10.
+inline constexpr long long kAllskyMaxScans = 64;
+
+/// The most pixels the decoder may walk over all scans (width x height x scans): 16 scans of the largest frame.
+inline constexpr long long kAllskyMaxScannedPixels = 16 * kAllskyMaxPixels;
+
 /// Decode a JPEG to grayscale and halve it (each pixel the mean of a 2x2 block: a 2028x1520 frame becomes
 /// 1014x760). Throws AlpacaException (DriverException) for data that is not a whole JPEG (no end marker: caught
-/// mid-write) and for a frame over kAllskyMaxPixels, which is refused before it is decoded.
+/// mid-write) and for a frame over kAllskyMaxPixels, kAllskyMaxScans or kAllskyMaxScannedPixels, which is refused
+/// before it is decoded.
 GrayImage decode_allsky_jpeg(const std::string& jpeg_bytes);
 
 /// Count stars: smooth (Gaussian, sigma 1 px) to drop single-pixel noise and hot pixels,

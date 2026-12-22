@@ -18,6 +18,9 @@ versions, and a mixed call aborts the decode.
 
 - A frame over `kAllskyMaxImageBytes` (16 MiB) is refused by the HTTP client; one over `kAllskyMaxPixels` (25 MP) is
   refused from its header (`stbi_info_from_memory`) before any pixel is decoded.
+- The decoder walks the whole picture once per scan, so a frame with more than `kAllskyMaxScans` (64) scans, or more
+  than `kAllskyMaxScannedPixels` (16 scans of 25 MP) over all of them, is refused before it is decoded: a 1 KB file
+  with 100 empty scans held a core for 13 s, and Disconnect waits for the decode.
 - A frame without its JPEG EOI marker (fetched while the camera writes it) is refused, never decoded: the decoder
   would fill the rest grey, a starless "cloudy" sky. The held reading stays.
 - `fuzz_allsky_image` runs the decode and the star count on arbitrary bytes (corpus in `fuzz/corpus/allsky_image/`).
