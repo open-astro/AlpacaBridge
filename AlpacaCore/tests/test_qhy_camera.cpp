@@ -6030,19 +6030,21 @@ TEST_CASE("QHY Camera Driver - AbortExposure in the pre-download settle cancels 
 }
 
 TEST_CASE("QHY Camera Driver - an exposure-remaining poll that throws falls through to the frame call",
-          "[qhy][camera][unit]") {
+          "[qhy][camera][unit][taskclock]") {
+    FakeTaskClock clock;  // never advanced, so the exposure cannot end before the first poll
     auto fake = make_fake();
     fake.read_directly = true;
     fake.fail_from("get_exposure_remaining");
     LockedQHYSDK sdk(fake);
-    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
+    TeardownGuard teardown{clock, driver};
     driver->set_connected(true);
 
     driver->start_exposure(0.001, true);
     CHECK(wait_until([&] { return driver->get_image_ready(); }));
-    CHECK(fake.call_count("get_exposure_remaining") >= 1);
+    CHECK(fake.call_count("get_exposure_remaining") == 1);
     fake.clear_fail_from();
-    driver->set_connected(false);
+    disconnect_stepping(clock, *driver);
 }
 
 TEST_CASE("QHY Camera Driver - an exposure the watchdog took before its slow-mode extension is cancelled, not read",
