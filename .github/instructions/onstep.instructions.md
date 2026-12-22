@@ -1171,7 +1171,7 @@ command channel. Nothing scans the network; the host is typed in.
     time the model drifts 2 arcsec from it. The model hides the mount's own tracking error until it re-anchors (at
     most 30 minutes; the DIY controller drifted -0.0049 arcsec/s in RA with offsets at 0, about 9 arcsec). Tests:
     the `[offset-model]` cases in `test_onstep_telescope_snapshot.cpp`, whose fake moves `:GRa#`/`:GDe#` with the
-    virtual clock in 0.5 arcsec steps at the `:SXTR`/`:SXTD` offsets (`SnapshotMount::offsets_move`), and the gate
+    virtual clock in 0.5 arcsec steps at the `:SXTR`/`:SXTD` offsets (`ScriptedOnStep::offsets_move`), and the gate
     cases (`[rates]`). On hardware, ConformU on the DIY controller at 10.30e passed on 2026-12-19. The
     anchor, the extrapolation, the re-anchor, the drop and the floor are the shared `util::RateOffsetModel`
     (`util/rate_offset_model.h`, #2923), which the remotealpaca telescope uses too; the 2 arcsec guard,
