@@ -17,6 +17,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -185,10 +186,22 @@ public:
      *
      * The evidence a pull and replug leaves: the camera is listed again, but the kernel renumbered its device, so
      * the open handle is dead. Reads only sysfs. False for a camera that is not open, and when sysfs cannot be read.
-     * Not matched to this camera alone: a replug of another QHY USB device reads the same. Ask only after a call
-     * failed.
+     * Not matched to this camera alone: a replug of another QHY USB device reads the same, so it is asked only after a
+     * call failed.
      */
     virtual bool camera_replugged(const std::string& camera_id) = 0;
+
+    /**
+     * @brief Whether this camera has certainly left USB since its open: every QHY USB device on the bus then has gone
+     * or been renumbered (issues #3526, #3878).
+     *
+     * For a check with no failed call behind it: a replug of another QHY device (a guide camera) never answers true.
+     * With another QHY device still on the bus a pull of this camera answers false too, and only a failed call finds
+     * it. Reads only sysfs and never waits behind an open or an SDK call. False for a camera that is not open, and when
+     * sysfs cannot be read. The integrated wheel asks it from an idle Position read, at most once a second; move_cfw()
+     * and get_cfw_position() ask it before they reach the SDK and throw NotConnected when it answers true.
+     */
+    virtual bool camera_left_usb(const std::string& camera_id) = 0;
 
     /**
      * @brief Get the model name for a camera ID without opening it.
@@ -355,6 +368,9 @@ public:
     std::vector<QHYCameraInfo> enumerate_cameras() override;
     bool is_camera_listed(const std::string& camera_id) override;
     bool camera_replugged(const std::string& camera_id) override;
+    bool camera_left_usb(const std::string& camera_id) override;
+    /// Test-only: read the USB snapshots under @p root instead of /sys, for opens from now on (#3878).
+    void set_sysfs_root_for_testing(const std::filesystem::path& root);
     bool get_camera_model(const std::string& camera_id, std::string& model) override;
 
     void open_camera(const std::string& camera_id) override;
