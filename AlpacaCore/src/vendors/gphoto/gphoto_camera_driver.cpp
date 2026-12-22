@@ -423,6 +423,8 @@ public:
           clock_(clock),
           options_(options),
           session_(kLogTag, clock_, kWatchdogMargin, kBodyStopWait) {
+        seams_.exposure_spawn.bind(session_);
+        session_.set_cancel_gap_for_testing([this] { seams_.cancel_gap(); });
         preload_camera_info_locked();
     }
 
@@ -490,11 +492,9 @@ public:
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
         return link_.consume_lost_at();
     }
-    void set_capture_seams_for_testing(std::function<void()> cancel_gap,
-                                       std::function<std::thread(std::function<void()>)> spawn) {
-        session_.set_cancel_gap_for_testing(std::move(cancel_gap));
-        session_.set_spawn_for_testing(std::move(spawn));
-    }
+    // The test seams, for seams_for_testing().
+    GPhotoCameraSeams& seams() { return seams_; }
+
     ALPACA_ASYNC_CONNECT_FORWARDERS()
 
     void set_connected(bool connected) override {
@@ -1096,6 +1096,7 @@ public:
 
 private:
     int device_number_;
+    GPhotoCameraSeams seams_;  // test seams, bound in the constructor; empty in production
     int camera_index_;
     int handle_{-1};
     GPhotoSDK& sdk_;
@@ -1879,9 +1880,6 @@ std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testi
     return dynamic_cast<GPhotoCameraDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
-void set_capture_seams_for_testing(CameraDriver& driver, std::function<void()> cancel_gap,
-                                   std::function<std::thread(std::function<void()>)> spawn) {
-    dynamic_cast<GPhotoCameraDriver&>(driver).set_capture_seams_for_testing(std::move(cancel_gap), std::move(spawn));
-}
+GPhotoCameraSeams& seams_for_testing(CameraDriver& driver) { return dynamic_cast<GPhotoCameraDriver&>(driver).seams(); }
 
 }  // namespace alpacacore::vendor::gphoto

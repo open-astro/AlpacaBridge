@@ -28,6 +28,10 @@
 #include <alpacacore/vendor/remotealpaca/self_loop.h>
 #include <alpacacore/version.h>
 
+#ifdef ALPACACORE_ENABLE_WANDERERASTRO
+#include <alpacacore/vendor/wandererastro/wandererastro_filterwheel_driver.h>
+#endif
+
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -35,6 +39,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <typeinfo>
 #include <variant>
 #include <vector>
 
@@ -282,14 +287,14 @@ TEST_CASE("Remote Alpaca FilterWheel Driver - two Position writes reach the upst
     rig.connect();
     alpacacore::test::Latch first_body;
     std::atomic<bool> held{false};  // only the first body holds
-    remote::set_command_hook_for_testing(*rig.driver, [&] {
+    remote::seams_for_testing(*rig.driver).command.set([&] {
         if (!held.exchange(true)) first_body.block();
     });
     std::thread first([&] { rig.driver->set_position(2); });
     REQUIRE(first_body.wait_entered());
     // The second write's caller finds the first write's command running and waits for it: the hook marks the moment.
     alpacacore::test::Latch second_waits;
-    remote::set_command_waiting_hook_for_testing(*rig.driver, [&] { second_waits.block(); });
+    remote::seams_for_testing(*rig.driver).command_waiting.set([&] { second_waits.block(); });
     std::thread second([&] { rig.driver->set_position(1); });
     CHECK(second_waits.wait_entered());  // CHECK, not REQUIRE: the threads are joined below either way
     CHECK(rig.upstream.last_position_put().empty());
@@ -633,10 +638,10 @@ PositionRaceOutcome write_during_a_connect() {
     });
     rig.connect();
     auto& w = *rig.driver;
-    remote::set_command_hook_for_testing(w, [&] {
+    remote::seams_for_testing(w).command.set([&] {
         if (!a_held.exchange(true)) first_held.block();
     });
-    remote::set_command_waiting_hook_for_testing(w, [&] { waiting.block(); });
+    remote::seams_for_testing(w).command_waiting.set([&] { waiting.block(); });
     std::thread a([&] { w.set_position(1); });  // holds the command order
     REQUIRE(first_held.wait_entered());
     std::thread b([&] {
@@ -676,3 +681,11 @@ TEST_CASE("Remote Alpaca FilterWheel Driver - a write checked before a Disconnec
     }
     CHECK(inside);
 }
+
+#ifdef ALPACACORE_ENABLE_WANDERERASTRO
+TEST_CASE("Remote Alpaca FilterWheel Driver - the test seams refuse another vendor's driver",
+          "[remotealpaca][filterwheel][unit][test-seams]") {
+    auto other = alpacacore::vendor::wandererastro::create_wandererastro_filterwheel(0, "/dev/null");
+    CHECK_THROWS_AS(alpacacore::vendor::remotealpaca::seams_for_testing(*other), std::bad_cast);
+}
+#endif

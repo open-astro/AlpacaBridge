@@ -82,7 +82,10 @@ public:
           device_number_(device_number),
           config_(std::move(config)),
           connected_(false),
-          protocol_(clock) {}
+          protocol_(clock) {
+        seams_.connection_spawn.bind_sink(
+            [this](util::TestSpawn::Spawn spawn) { set_connection_spawn_for_testing(std::move(spawn)); });
+    }
 
     ~GeminiFlatPanelDriver() override {
         // Blocks new connection tasks, then joins the in-flight one — MUST be
@@ -143,9 +146,8 @@ public:
         return protocol_.consume_link_lost_at();
     }
 
-    void set_connection_spawn(std::function<std::thread(std::function<void()>)> spawn) {
-        set_connection_spawn_for_testing(std::move(spawn));
-    }
+    // The test seams, for flatpanel_lite_seams_for_testing().
+    GeminiFlatPanelLiteSeams& seams() { return seams_; }
 
     void set_connected(bool connected) override {
         std::lock_guard<std::mutex> transition(transition_mutex_);
@@ -400,6 +402,7 @@ private:
     }
 
     int device_number_;
+    GeminiFlatPanelLiteSeams seams_;  // test seams, bound in the constructor; empty in production
     FlatPanelConnectionConfig config_;
     std::atomic<bool> connected_;
     GeminiFlatPanelProtocolWrapper protocol_;
@@ -445,32 +448,6 @@ std::unique_ptr<CoverCalibratorDriver> create_gemini_flatpanel_by_index(int devi
 
 // --- Astro Automatic FlatPanel v2 (Rev2, motorized cover) ---
 
-namespace {
-using SlotSpawn = std::function<std::thread(std::string_view, std::function<void()>)>;
-std::mutex g_slot_spawn_mutex;
-SlotSpawn g_slot_spawn;  // set_gemini_flatpanel_slot_spawn_for_testing(); guarded by g_slot_spawn_mutex
-std::function<void()> g_calibrator_queued_hook;  // set_gemini_flatpanel_calibrator_queued_hook_for_testing(); same
-
-void run_calibrator_queued_hook() {
-    std::function<void()> hook;
-    {
-        std::lock_guard<std::mutex> lock(g_slot_spawn_mutex);
-        hook = g_calibrator_queued_hook;
-    }
-    if (hook) hook();
-}
-}  // namespace
-
-void set_gemini_flatpanel_calibrator_queued_hook_for_testing(std::function<void()> hook) {
-    std::lock_guard<std::mutex> lock(g_slot_spawn_mutex);
-    g_calibrator_queued_hook = std::move(hook);
-}
-
-void set_gemini_flatpanel_slot_spawn_for_testing(SlotSpawn spawn) {
-    std::lock_guard<std::mutex> lock(g_slot_spawn_mutex);
-    g_slot_spawn = std::move(spawn);
-}
-
 class GeminiFlatPanelV2Driver : public CoverCalibratorDriver, protected alpacacore::AsyncConnectable {
 public:
     // Issue #358: hand the connect-failure reason to the router.
@@ -484,17 +461,10 @@ public:
           config_(std::move(config)),
           connected_(false),
           protocol_(clock) {
-        SlotSpawn spawn;
-        {
-            std::lock_guard<std::mutex> lock(g_slot_spawn_mutex);
-            spawn = g_slot_spawn;
-        }
-        if (spawn) {
-            cover_op_.set_spawn_for_testing(
-                [spawn](std::function<void()> body) { return spawn("cover", std::move(body)); });
-            calibrator_op_.set_spawn_for_testing(
-                [spawn](std::function<void()> body) { return spawn("calibrator", std::move(body)); });
-        }
+        seams_.connection_spawn.bind_sink(
+            [this](util::TestSpawn::Spawn spawn) { set_connection_spawn_for_testing(std::move(spawn)); });
+        seams_.cover_spawn.bind(cover_op_);
+        seams_.calibrator_spawn.bind(calibrator_op_);
     }
 
     ~GeminiFlatPanelV2Driver() override {
@@ -574,9 +544,8 @@ public:
         return protocol_.consume_link_lost_at();
     }
 
-    void set_connection_spawn(std::function<std::thread(std::function<void()>)> spawn) {
-        set_connection_spawn_for_testing(std::move(spawn));
-    }
+    // The test seams, for flatpanel_motorized_seams_for_testing().
+    GeminiFlatPanelMotorizedSeams& seams() { return seams_; }
 
     void set_connected(bool connected) override {
         std::lock_guard<std::mutex> transition(transition_mutex_);
@@ -1178,7 +1147,7 @@ private:
             calibrator_queue_.push_back({id, on, brightness});
             calibrator_pending_count_.fetch_add(1);
         }
-        run_calibrator_queued_hook();
+        seams_.calibrator_queued();
         try {
             calibrator_op_.start([this](util::OperationContext& ctx) { drain_calibrator_queue(ctx); });
         } catch (...) {
@@ -1219,6 +1188,7 @@ private:
 
     util::TaskClock& clock_;
     int device_number_;
+    GeminiFlatPanelMotorizedSeams seams_;  // test seams, bound in the constructor; empty in production
     FlatPanelConnectionConfig config_;
     std::atomic<bool> connected_;
     mutable GeminiFlatPanelProtocolWrapper protocol_;  // mutable: get_cover_state() is const but does live I/O
@@ -1348,10 +1318,12 @@ std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testi
     return dynamic_cast<GeminiFlatPanelV2Driver&>(driver).consume_link_lost_at_for_testing();
 }
 
-void set_connection_spawn_for_testing(CoverCalibratorDriver& driver,
-                                      std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* lite = dynamic_cast<GeminiFlatPanelDriver*>(&driver)) return lite->set_connection_spawn(std::move(spawn));
-    dynamic_cast<GeminiFlatPanelV2Driver&>(driver).set_connection_spawn(std::move(spawn));
+GeminiFlatPanelLiteSeams& flatpanel_lite_seams_for_testing(CoverCalibratorDriver& driver) {
+    return dynamic_cast<GeminiFlatPanelDriver&>(driver).seams();
+}
+
+GeminiFlatPanelMotorizedSeams& flatpanel_motorized_seams_for_testing(CoverCalibratorDriver& driver) {
+    return dynamic_cast<GeminiFlatPanelV2Driver&>(driver).seams();
 }
 
 }  // namespace alpacacore::vendor::gemini

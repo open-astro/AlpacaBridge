@@ -18,6 +18,10 @@
 #include <alpacacore/vendor/qhy/qhy_cfw3_protocol_wrapper.h>
 #include <alpacacore/vendor/qhy/qhy_filterwheel_driver.h>
 #include <alpacacore/version.h>
+
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+#include <alpacacore/vendor/remotealpaca/remotealpaca_filterwheel_driver.h>
+#endif
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/ioctl.h>
@@ -36,6 +40,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <typeinfo>
 #include <utility>
 #include <vector>
 
@@ -570,18 +575,18 @@ TEST_CASE("QHY CFW3 Filter Wheel Driver - A disconnect between Position's check 
     driver->set_connected(true);
     REQUIRE(driver->get_position() >= 0);
 
-    alpacacore::vendor::qhy::set_position_read_gap_hook_for_testing(*driver, [&driver] {
-        alpacacore::vendor::qhy::set_position_read_gap_hook_for_testing(*driver, {});
+    alpacacore::vendor::qhy::seams_for_testing(*driver).position_read_gap.set([&driver] {
+        alpacacore::vendor::qhy::seams_for_testing(*driver).position_read_gap.set({});
         driver->set_connected(false);
     });
     require_alpaca_error([&]() { driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
     CHECK_FALSE(driver->get_connected());
 
     bool entered_read_path = false;
-    alpacacore::vendor::qhy::set_position_read_gap_hook_for_testing(*driver, [&] { entered_read_path = true; });
+    alpacacore::vendor::qhy::seams_for_testing(*driver).position_read_gap.set([&] { entered_read_path = true; });
     require_alpaca_error([&]() { driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
     CHECK_FALSE(entered_read_path);
-    alpacacore::vendor::qhy::set_position_read_gap_hook_for_testing(*driver, {});
+    alpacacore::vendor::qhy::seams_for_testing(*driver).position_read_gap.set({});
 }
 
 TEST_CASE("QHY CFW3 Filter Wheel Driver - reconnecting a held port logs only real disconnects",
@@ -1761,7 +1766,7 @@ TEST_CASE("QHY CFW3 Filter Wheel Driver - a refused move thread keeps Position a
           "[qhy][filterwheel][cfw3][unit]") {
     FakeQhyCfw3 fake(7);
     auto driver = make_driver(fake);
-    alpacacore::vendor::qhy::set_move_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+    alpacacore::vendor::qhy::seams_for_testing(*driver).move_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
     driver->set_connected(true);
@@ -1780,7 +1785,7 @@ TEST_CASE("QHY CFW3 Filter Wheel Driver - a disconnected move refuses before wai
     alpacacore::test::Latch starting_move;
     FakeQhyCfw3 fake(7);
     auto driver = make_driver(fake);
-    alpacacore::vendor::qhy::set_move_spawn_for_testing(*driver, [&](std::function<void()>) -> std::thread {
+    alpacacore::vendor::qhy::seams_for_testing(*driver).move_spawn.set([&](std::function<void()>) -> std::thread {
         starting_move.block();
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
@@ -1849,11 +1854,19 @@ TEST_CASE("QHY CFW3 Filter Wheel Driver - the test seams leave a driver of anoth
           "[qhy][filterwheel][cfw3][unit]") {
     auto sdk = alpacacore::test::FakeQHYSDK::with_one_camera();
     auto integrated = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk);
-    bool hook_ran = false;
-    alpacacore::vendor::qhy::set_position_read_gap_hook_for_testing(*integrated, [&] { hook_ran = true; });
-    alpacacore::vendor::qhy::set_move_spawn_for_testing(*integrated, nullptr);
+    CHECK_THROWS_AS(alpacacore::vendor::qhy::seams_for_testing(*integrated), std::bad_cast);
 
     CHECK_FALSE(alpacacore::vendor::qhy::consume_link_lost_at_for_testing(*integrated).has_value());
     require_alpaca_error([&]() { integrated->get_position(); }, alpacacore::AlpacaError::NotConnected);
-    CHECK_FALSE(hook_ran);
 }
+
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+TEST_CASE("QHY CFW3 Filter Wheel Driver - the test seams refuse another vendor's driver",
+          "[qhy][filterwheel][cfw3][unit][test-seams]") {
+    alpacacore::vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 11111;
+    auto other = alpacacore::vendor::remotealpaca::create_remotealpaca_filterwheel(0, config);
+    CHECK_THROWS_AS(alpacacore::vendor::qhy::seams_for_testing(*other), std::bad_cast);
+}
+#endif

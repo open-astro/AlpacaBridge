@@ -224,6 +224,12 @@ public:
                 std::make_unique<util::AsyncOperation>("remotealpaca MoveAxis cap " + std::to_string(axis),
                                                        cap_generation_[static_cast<std::size_t>(axis)], clock);
         }
+        proxy_.set_command_waiting_hook([this] { seams_.command_waiting(); });
+        seams_.command_spawn.bind_sink(
+            [this](util::TestSpawn::Spawn spawn) { proxy_.set_command_spawn_for_testing(std::move(spawn)); });
+        seams_.move_axis_cap_spawn.bind_sink([this](const util::TestSpawn::Spawn& spawn) {
+            for (auto& cap : move_axis_cap_) cap->set_spawn_for_testing(spawn);
+        });
     }
 
     ~RemoteAlpacaTelescopeDriver() override {
@@ -801,19 +807,8 @@ public:
 
     void set_poll_paused(bool paused) { proxy_.set_poll_paused(paused); }
 
-    // Set while no command runs; a command body calls it first, before its first upstream call.
-    void set_command_hook(std::function<void()> hook) { command_hook_ = std::move(hook); }
-
-    // Set while no command runs; a caller that waits for an earlier command calls it first.
-    void set_command_waiting_hook(std::function<void()> hook) { proxy_.set_command_waiting_hook(std::move(hook)); }
-
-    void set_command_spawn(std::function<std::thread(std::function<void()>)> spawn) {
-        proxy_.set_command_spawn_for_testing(std::move(spawn));
-    }
-
-    void set_move_axis_cap_spawn(const std::function<std::thread(std::function<void()>)>& spawn) {
-        for (auto& cap : move_axis_cap_) cap->set_spawn_for_testing(spawn);
-    }
+    // The test seams, for seams_for_testing().
+    RemoteAlpacaTelescopeSeams& seams() { return seams_; }
 
 protected:
     // DeviceState's TimeStamp is when the served frame was measured, not the request time (decision 0010).
@@ -1006,7 +1001,7 @@ private:
             throw AlpacaException("Device not connected: a Disconnect is in progress", AlpacaError::NotConnected);
         }
         proxy_.run_command([this, body = std::move(body)](util::OperationContext& ctx) {
-            if (command_hook_) command_hook_();
+            seams_.command();
             body(ctx);
         });
     }
@@ -1421,8 +1416,7 @@ private:
     }
 
     const int device_number_;
-
-    std::function<void()> command_hook_;  // test seam: set_command_hook_for_testing()
+    RemoteAlpacaTelescopeSeams seams_;  // test seams, bound in the constructor; empty in production
 
     // Under the proxy's state lock (with_connected(), with_state(), the Connect's store).
     Settings settings_;
@@ -1472,29 +1466,8 @@ void set_poll_paused_for_testing(TelescopeDriver& driver, bool paused) {
     }
 }
 
-void set_command_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* remote = dynamic_cast<RemoteAlpacaTelescopeDriver*>(&driver)) {
-        remote->set_command_hook(std::move(hook));
-    }
-}
-
-void set_command_waiting_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* remote = dynamic_cast<RemoteAlpacaTelescopeDriver*>(&driver)) {
-        remote->set_command_waiting_hook(std::move(hook));
-    }
-}
-
-void set_command_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* remote = dynamic_cast<RemoteAlpacaTelescopeDriver*>(&driver)) {
-        remote->set_command_spawn(std::move(spawn));
-    }
-}
-
-void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
-                                         const std::function<std::thread(std::function<void()>)>& spawn) {
-    if (auto* remote = dynamic_cast<RemoteAlpacaTelescopeDriver*>(&driver)) {
-        remote->set_move_axis_cap_spawn(spawn);
-    }
+RemoteAlpacaTelescopeSeams& seams_for_testing(TelescopeDriver& driver) {
+    return dynamic_cast<RemoteAlpacaTelescopeDriver&>(driver).seams();
 }
 
 }  // namespace alpacacore::vendor::remotealpaca

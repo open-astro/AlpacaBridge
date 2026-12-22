@@ -54,6 +54,8 @@ public:
           connected_(false),
           clock_(clock),
           protocol_(clock) {
+        seams_.connection_spawn.bind_sink(
+            [this](util::TestSpawn::Spawn spawn) { set_connection_spawn_for_testing(std::move(spawn)); });
         // The whole Wanderer lineup is 8-slot, so the count is published at
         // construction and never cleared: names and offsets are length-checked
         // even while disconnected (unlike SDK-enumerated wheels, issue #1991).
@@ -127,11 +129,8 @@ public:
         return protocol_.consume_link_lost_at();
     }
 
-    void set_connection_spawn(std::function<std::thread(std::function<void()>)> spawn) {
-        set_connection_spawn_for_testing(std::move(spawn));
-    }
-
-    void set_move_link_checked_hook(std::function<void()> hook) { move_link_checked_hook_ = std::move(hook); }
+    // The test seams, for seams_for_testing().
+    WandererFilterWheelSeams& seams() { return seams_; }
 
     void set_connected(bool connected) override {
         // Serialize the whole connect/disconnect transition (see the cover
@@ -245,7 +244,7 @@ public:
         }
         ensure_connected();
         ensure_link_up();
-        if (move_link_checked_hook_) move_link_checked_hook_();
+        seams_.move_link_checked();
         const int target = position + 1;  // Alpaca 0-based -> wire 1-based
         const FilterWheelStatus s = protocol_.get_status();
         // Hold state_mutex_ across the write so the move target and the command
@@ -356,6 +355,7 @@ private:
     }
 
     int device_number_;
+    WandererFilterWheelSeams seams_;  // test seams, bound in the constructor; empty in production
     FilterWheelConnectionConfig config_;
     util::ConnectionResolver<FilterWheelConnectionConfig> resolver_;
     bool resolved_ = false;
@@ -376,8 +376,7 @@ private:
     mutable std::string move_fault_;
     util::FilterWheelSlots slots_;  // names and offsets; guarded by state_mutex_
 
-    std::mutex transition_mutex_;                   // serializes set_connected() connect/disconnect transitions
-    std::function<void()> move_link_checked_hook_;  // test seam, see set_move_link_checked_hook_for_testing()
+    std::mutex transition_mutex_;  // serializes set_connected() connect/disconnect transitions
 };
 
 std::unique_ptr<FilterWheelDriver> create_wandererastro_filterwheel(int device_number, const std::string& serial_port,
@@ -402,13 +401,8 @@ std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testi
     return dynamic_cast<WandererFilterWheelDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
-void set_connection_spawn_for_testing(FilterWheelDriver& driver,
-                                      std::function<std::thread(std::function<void()>)> spawn) {
-    dynamic_cast<WandererFilterWheelDriver&>(driver).set_connection_spawn(std::move(spawn));
-}
-
-void set_move_link_checked_hook_for_testing(FilterWheelDriver& driver, std::function<void()> hook) {
-    dynamic_cast<WandererFilterWheelDriver&>(driver).set_move_link_checked_hook(std::move(hook));
+WandererFilterWheelSeams& seams_for_testing(FilterWheelDriver& driver) {
+    return dynamic_cast<WandererFilterWheelDriver&>(driver).seams();
 }
 
 }  // namespace alpacacore::vendor::wandererastro

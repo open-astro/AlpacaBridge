@@ -41,7 +41,10 @@ public:
           config_(std::move(config)),
           resolver_(std::move(resolver)),
           connected_(false),
-          protocol_(clock) {}
+          protocol_(clock) {
+        seams_.connection_spawn.bind_sink(
+            [this](util::TestSpawn::Spawn spawn) { set_connection_spawn_for_testing(std::move(spawn)); });
+    }
 
     ~WandererRotatorDriver() override {
         // Blocks new connection tasks, then joins the in-flight one — MUST be
@@ -116,9 +119,8 @@ public:
         return protocol_.consume_link_lost_at();
     }
 
-    void set_connection_spawn(std::function<std::thread(std::function<void()>)> spawn) {
-        set_connection_spawn_for_testing(std::move(spawn));
-    }
+    // The test seams, for seams_for_testing().
+    WandererRotatorSeams& seams() { return seams_; }
 
     void set_connected(bool connected) override {
         // Serialize the whole connect/disconnect transition (see the cover
@@ -360,6 +362,7 @@ private:
     }
 
     int device_number_;
+    WandererRotatorSeams seams_;  // test seams, bound in the constructor; empty in production
     RotatorConnectionConfig config_;
     util::ConnectionResolver<RotatorConnectionConfig> resolver_;
     bool resolved_ = false;
@@ -401,8 +404,8 @@ std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testi
     return dynamic_cast<WandererRotatorDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
-void set_connection_spawn_for_testing(RotatorDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
-    dynamic_cast<WandererRotatorDriver&>(driver).set_connection_spawn(std::move(spawn));
+WandererRotatorSeams& seams_for_testing(RotatorDriver& driver) {
+    return dynamic_cast<WandererRotatorDriver&>(driver).seams();
 }
 
 }  // namespace alpacacore::vendor::wandererastro

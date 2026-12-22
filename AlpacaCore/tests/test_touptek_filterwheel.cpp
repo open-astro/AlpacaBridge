@@ -16,6 +16,10 @@
 #include <alpacacore/vendor/touptek/touptek_filterwheel_driver.h>
 #include <alpacacore/version.h>
 
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+#include <alpacacore/vendor/remotealpaca/remotealpaca_filterwheel_driver.h>
+#endif
+
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -25,6 +29,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <typeinfo>
 #include <variant>
 #include <vector>
 
@@ -489,7 +494,7 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - a stale fault met by a read from be
     wheel.fake.before_call = [&](const std::string& fn) {  // the read holds the cache and I/O locks until released
         if (fn == kPositionCall) (void)alpacacore::test::wait_until([&] { return release_read.load(); });
     };
-    alpacacore::vendor::touptek::set_after_link_closed_hook_for_testing(*wheel.driver, [&] {
+    alpacacore::vendor::touptek::seams_for_testing(*wheel.driver).after_link_closed.set([&] {
         link_closed.store(true);
         (void)alpacacore::test::wait_until([&] { return release_disconnect.load(); });
     });
@@ -507,7 +512,7 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - a stale fault met by a read from be
     REQUIRE(in_call);
     REQUIRE(closed);
     wheel.fake.before_call = nullptr;
-    alpacacore::vendor::touptek::set_after_link_closed_hook_for_testing(*wheel.driver, nullptr);
+    alpacacore::vendor::touptek::seams_for_testing(*wheel.driver).after_link_closed.set(nullptr);
     wheel.fake.throw_from.erase(kPositionCall);
     wheel.connect();
     CHECK(wheel.driver->get_connected());
@@ -1042,7 +1047,7 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - a move that waits out a disconnect 
     // The seam runs after the move passed its checks under the state lock and before it takes the I/O lock: a
     // whole disconnect lands there, so the move must find the wheel closed under the I/O lock (#2037).
     int disconnects = 0;
-    alpacacore::vendor::touptek::set_move_io_wait_hook_for_testing(*driver, [&] {
+    alpacacore::vendor::touptek::seams_for_testing(*driver).move_io_wait.set([&] {
         if (disconnects++ == 0) driver->set_connected(false);
     });
     std::string message;
@@ -1225,3 +1230,14 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - Position refuses at once while the 
     CHECK(driver->get_connected());
     driver->set_connected(false);
 }
+
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+TEST_CASE("ToupTek AFW Filter Wheel Driver - the test seams refuse another vendor's driver",
+          "[touptek][filterwheel][unit][test-seams]") {
+    alpacacore::vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 11111;
+    auto other = alpacacore::vendor::remotealpaca::create_remotealpaca_filterwheel(0, config);
+    CHECK_THROWS_AS(alpacacore::vendor::touptek::seams_for_testing(*other), std::bad_cast);
+}
+#endif

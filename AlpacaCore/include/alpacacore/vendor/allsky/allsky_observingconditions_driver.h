@@ -15,6 +15,7 @@
 #include <alpacacore/observingconditions_driver.h>
 #include <alpacacore/util/http_client.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 #include <alpacacore/vendor/allsky/allsky_image_analysis.h>
 
 #include <chrono>
@@ -23,7 +24,6 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <thread>
 
 namespace alpacacore::vendor::allsky {
 
@@ -85,10 +85,15 @@ std::unique_ptr<ObservingConditionsDriver> create_allsky_observingconditions(int
 std::unique_ptr<ObservingConditionsDriver> create_allsky_observingconditions(int device_number,
                                                                              const AllskyCameraConfig& config);
 
-/// Test seam: replaces the thread factory of the driver's poll slot, so a case can make the poll's start at the end
-/// of a Connect fail. Call only while no Connect is in flight. A driver not from the factories above is ignored.
-void set_poll_spawn_for_testing(ObservingConditionsDriver& driver,
-                                std::function<std::thread(std::function<void()>)> spawn);
+/// Test seams of the allsky driver (issue #3888): each field replaces one slot's thread factory.
+struct AllskyObservingConditionsSeams {
+    /// The poll slot, so a case can make the poll's start at the end of a Connect fail. Set it while no Connect is in
+    /// flight.
+    util::TestSpawn poll_spawn;
+};
+
+/// The seams of a driver from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+AllskyObservingConditionsSeams& seams_for_testing(ObservingConditionsDriver& driver);
 
 /// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
 /// come from the factories above (anything else throws std::bad_cast).

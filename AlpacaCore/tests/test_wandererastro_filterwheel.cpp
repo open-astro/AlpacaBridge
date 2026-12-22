@@ -1233,11 +1233,11 @@ TEST_CASE("WandererAstro FilterWheel Driver - a move to the last known slot is s
     wheel.set_muted(true);
     REQUIRE(drain_after_mute(wheel, clock));
     bool faulted = false;
-    wanderer::set_move_link_checked_hook_for_testing(*driver, [&] {
+    wanderer::seams_for_testing(*driver).move_link_checked.set([&] {
         faulted = advance_one_pass(clock, std::chrono::milliseconds(10001)) && !driver->get_link_fault().empty();
     });
     REQUIRE_NOTHROW(driver->set_position(2));
-    wanderer::set_move_link_checked_hook_for_testing(*driver, {});
+    wanderer::seams_for_testing(*driver).move_link_checked.set({});
     REQUIRE(faulted);
     CHECK(wait_until_sfw([&] { return wheel.received("2003"); }, std::chrono::seconds(5)));
     driver->set_connected(false);

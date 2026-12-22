@@ -385,43 +385,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 424,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Test-seam call command_hook_() in the PulseGuide body. The hook is empty in production, and no test installs a hook and then pulse-guides (the only camera use, test_remotealpaca_camera.cpp:555, does start and abort). Same verdict as the other drivers' command_hook_ mutants."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 424,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Test seam: command_hook_ is empty in production (set only via set_command_hook, cpp:515), so the condition is already false there. The only camera case that installs the hook ('an AbortExposure sent during a StartExposure', test_remotealpaca_camera.cpp:549-575) never calls pulse_guide. Same verdict as the other drivers' command_hook_ mutants."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
     "at": 464,
     "mutator": "cxx_remove_void_call",
     "line": "require_version(kFirstVersionV2, \"ReadoutMode\");",
     "classification": "equivalent",
     "reason": "Redundant. write_int (:473) calls require_version(kFirstVersionV2, \"ReadoutMode\") (:645) with the same version and member, throwing the identical NotImplemented text (:587-589). Between them only the with_connected range check (:465-472) runs; for an upstream below V2 the Connect stores readout_modes as lacks<> (:810, :583-584) with value nullopt, so `modes` is false and that check cannot throw first. require_connected (:463) guarantees a completed Connect, so held_ matches forwarded_version_."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 481,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Test-seam call command_hook_() in the PulseGuide body. The hook is empty in production, and no test installs a hook and then pulse-guides (the only camera use, test_remotealpaca_camera.cpp:555, does start and abort). Same verdict as the other drivers' command_hook_ mutants."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 481,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Test seam: command_hook_ is empty in production (set only via set_command_hook, cpp:515), so the condition is already false there. The only camera case that installs the hook ('an AbortExposure sent during a StartExposure', test_remotealpaca_camera.cpp:549-575) never calls pulse_guide. Same verdict as the other drivers' command_hook_ mutants."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
@@ -433,43 +401,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 491,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Test-seam call command_hook_() in the PulseGuide body. The hook is empty in production, and no test installs a hook and then pulse-guides (the only camera use, test_remotealpaca_camera.cpp:555, does start and abort). Same verdict as the other drivers' command_hook_ mutants."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 491,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Test seam: command_hook_ is empty in production (set only via set_command_hook, cpp:515), so the condition is already false there. The only camera case that installs the hook ('an AbortExposure sent during a StartExposure', test_remotealpaca_camera.cpp:549-575) never calls pulse_guide. Same verdict as the other drivers' command_hook_ mutants."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
     "at": 555,
     "mutator": "cxx_replace_scalar_call_zr",
     "line": "return e.error_code() == AlpacaError::InvalidOperation && !e.is_asked_too_early();",
     "classification": "equivalent",
     "reason": "The mutant makes refused_too_early true for every InvalidOperation, including ones already flagged asked-too-early. Its callers are asked_too_early_if_refused (563, for LastExposureDuration/StartTime 313/316) and get_image_array's catch (357). For a flagged exception, AlpacaException::asked_too_early(e.what()) (error_handling.h:52-55) builds an exception with the same message (runtime_error what()), the same InvalidOperation code and the same flag that `throw;` would have rethrown. No remotealpaca code throws a derived AlpacaException that slicing could lose (grep of ': public AlpacaException' finds none under remotealpaca). So the client sees the same error either way."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 595,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Test-seam call command_hook_() in the PulseGuide body. The hook is empty in production, and no test installs a hook and then pulse-guides (the only camera use, test_remotealpaca_camera.cpp:555, does start and abort). Same verdict as the other drivers' command_hook_ mutants."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 595,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Test seam: command_hook_ is empty in production (set only via set_command_hook, cpp:515), so the condition is already false there. The only camera case that installs the hook ('an AbortExposure sent during a StartExposure', test_remotealpaca_camera.cpp:549-575) never calls pulse_guide. Same verdict as the other drivers' command_hook_ mutants."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
@@ -486,22 +422,6 @@
     "line": "proxy_.require_connected();",
     "classification": "equivalent",
     "reason": "The next statement, proxy_.with_connected(...) at :326, calls require_connected() first (upstream_proxy.h:241-242). Between the two calls there is only the local 'serial = 0', so a disconnected or lost link throws the same NotConnected either way."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 621,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Test-seam call command_hook_() in the PulseGuide body. The hook is empty in production, and no test installs a hook and then pulse-guides (the only camera use, test_remotealpaca_camera.cpp:555, does start and abort). Same verdict as the other drivers' command_hook_ mutants."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 621,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Test seam: command_hook_ is empty in production (set only via set_command_hook, cpp:515), so the condition is already false there. The only camera case that installs the hook ('an AbortExposure sent during a StartExposure', test_remotealpaca_camera.cpp:549-575) never calls pulse_guide. Same verdict as the other drivers' command_hook_ mutants."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
@@ -567,22 +487,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp",
-    "at": 183,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Same as :183:17: the only installed hook (test_remotealpaca_covercalibrator.cpp:400) is a no-op on every call after OpenCover's, and it is null in production."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp",
-    "at": 183,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "command_hook_ is a test seam that is null in production. Among the alpacacore_tests cases that drive this driver, only test_remotealpaca_covercalibrator.cpp:400 installs it, and that hook blocks only on its first call (held.exchange). OpenCover's body makes that first call, so the Halt body's call returns at once, and skipping it is indistinguishable."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp",
     "at": 185,
     "mutator": "cxx_remove_void_call",
     "line": "client.put(\"haltcover\");",
@@ -591,35 +495,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp",
-    "at": 254,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Same as :183:17: the only installed hook (test_remotealpaca_covercalibrator.cpp:400) is a no-op on every call after OpenCover's, and it is null in production."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp",
     "at": 256,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "const bool changing_members = has_changing_members();",
     "classification": "equivalent",
     "reason": "For a V2 upstream, has_changing_members() is already true. For a V1 upstream, the extra frame.calibrator_changing write (:259) is never read. get_calibrator_changing refuses V1 in require_changing_members (:212-214) before it touches the frame. CoverCalibratorDriver::get_device_state reads it only through that getter (covercalibrator_driver.h:88), and sample() (:400-404) neither reads it nor asks for it for V1."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp",
-    "at": 272,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Same as :183:17: the only installed hook (test_remotealpaca_covercalibrator.cpp:400) is a no-op on every call after OpenCover's, and it is null in production."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp",
-    "at": 272,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "command_hook_ is a test seam that is null in production. Among the alpacacore_tests cases that drive this driver, only test_remotealpaca_covercalibrator.cpp:400 installs it, and that hook blocks only on its first call (held.exchange). OpenCover's body makes that first call, so the Halt body's call returns at once, and skipping it is indistinguishable."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp",
@@ -663,22 +543,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_dome_driver.cpp",
-    "at": 250,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Same as 250:17. The hook call in AbortSlew's body is a pass-through in every test that installs it, and the hook is empty in production."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_dome_driver.cpp",
-    "at": 250,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "This is the test seam command_hook_, empty in production. The tests that install it (test_remotealpaca_dome.cpp:419, 449) block only the first body, the slew's. AbortSlew's body passes straight through the hook in 'an AbortSlew sent during a slew', so skipping it changes nothing observable."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_dome_driver.cpp",
     "at": 251,
     "mutator": "cxx_remove_void_call",
     "line": "proxy_.client().put(\"abortslew\");",
@@ -716,38 +580,6 @@
     "line": "shutdown_connection();",
     "classification": "misreport",
     "reason": "Without shutdown_connection() (focuser_driver.cpp:83), destroying the driver after an async connect() leaves connection_thread_ joinable, so std::terminate runs. These cases do exactly that: 'Contract sweep tier 2 - remotealpaca_focuser - Connecting semantics' and '...Disconnect during a connect...' (case_t2_connecting / case_t2_disconnect_during_connect, test_contract_sweep.cpp:1485/:1542, host :3273), and test_remotealpaca_concurrency_stress.cpp:916 'Remote Alpaca focuser - destruction races an in-flight connect'. Destructor invoke-removal pattern, not applied in this run."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_focuser_driver.cpp",
-    "at": 176,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "command_hook_ is a test-only seam, null outside tests, so the call at :176 never runs in the product. The only case that installs a hook (test_remotealpaca_focuser.cpp:337) never calls set_temp_comp."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_focuser_driver.cpp",
-    "at": 176,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "command_hook_ is a test-only seam (:225, :276) and is null outside tests, so 'if (command_hook_)' at :176 is false either way. The only case that installs a hook ('a Halt sent during a move', test_remotealpaca_focuser.cpp:337) never calls set_temp_comp. Skipping the hook therefore changes no product behaviour."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_focuser_driver.cpp",
-    "at": 188,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "command_hook_ is a test-only seam, null outside tests, so the call at :176 never runs in the product. The only case that installs a hook (test_remotealpaca_focuser.cpp:337) never calls set_temp_comp."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_focuser_driver.cpp",
-    "at": 188,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "command_hook_ is a test-only seam (:225, :276) and is null outside tests, so 'if (command_hook_)' at :176 is false either way. The only case that installs a hook ('a Halt sent during a move', test_remotealpaca_focuser.cpp:337) never calls set_temp_comp. Skipping the hook therefore changes no product behaviour."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_focuser_driver.cpp",
@@ -831,43 +663,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_rotator_driver.cpp",
-    "at": 198,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Test seam command_hook_ call, empty in production."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_rotator_driver.cpp",
-    "at": 198,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Test seam command_hook_, empty in production; only a test installing a hook on SetReverse would see it."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_rotator_driver.cpp",
     "at": 210,
     "mutator": "cxx_remove_void_call",
     "line": "proxy_.client().put(\"halt\");",
     "classification": "equivalent",
     "reason": "Skips the destructor of put()'s default empty parameter vector (LLVM IR check); the real put(\"halt\") is asserted. No behaviour change."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_rotator_driver.cpp",
-    "at": 247,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Test seam command_hook_ call, empty in production."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_rotator_driver.cpp",
-    "at": 247,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "Test seam command_hook_, empty in production; only a test installing a hook on SetReverse would see it."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_safetymonitor_driver.cpp",
@@ -908,38 +708,6 @@
     "line": "shutdown_connection();",
     "classification": "misreport",
     "reason": "Without shutdown_connection() in ~RemoteAlpacaSwitchDriver (:159), the joinable connection_thread_ reaches ~std::thread and std::terminate runs. 'Contract sweep tier 2 - remotealpaca_switch - Connecting semantics' (test_contract_sweep.cpp:1485, host :3207) calls connect() async and then destroys the driver, so it would abort. The removal survived because a call inside a noexcept destructor is an invoke, which Mull did not apply (the playerone/touptek destructor precedent). The [stress] case 'Remote Alpaca switch - destruction races an in-flight connect' covers it as well."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_switch_driver.cpp",
-    "at": 291,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "With zr, `if (command_hook_)` is always false. command_hook_ is a test seam that stays empty in production (switch_driver.cpp:535). The only switch case that sets it ('two writes ... in caller order', test_remotealpaca_switch.cpp:456) calls set_switch, not set_switch_value, so skipping the empty hook changes nothing."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_switch_driver.cpp",
-    "at": 312,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "With zr, `if (command_hook_)` is always false. command_hook_ is a test seam that stays empty in production (switch_driver.cpp:535). The only switch case that sets it ('two writes ... in caller order', test_remotealpaca_switch.cpp:456) calls set_switch, not set_switch_value, so skipping the empty hook changes nothing."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_switch_driver.cpp",
-    "at": 324,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "With zr, `if (command_hook_)` is always false. command_hook_ is a test seam that stays empty in production (switch_driver.cpp:535). The only switch case that sets it ('two writes ... in caller order', test_remotealpaca_switch.cpp:456) calls set_switch, not set_switch_value, so skipping the empty hook changes nothing."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_switch_driver.cpp",
-    "at": 337,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "With zr, `if (command_hook_)` is always false. command_hook_ is a test seam that stays empty in production (switch_driver.cpp:535). The only switch case that sets it ('two writes ... in caller order', test_remotealpaca_switch.cpp:456) calls set_switch, not set_switch_value, so skipping the empty hook changes nothing."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_switch_driver.cpp",
@@ -1412,43 +1180,5 @@
     "line": "connected_.store(false);",
     "classification": "equivalent",
     "reason": "connect() stores false at :274 before anything can throw, and connected_.store(true) at :320 is the last statement of the try, so nothing after it throws. Other writers only store false: lose_link :525, on_lost :515. Connect is serialized by transition_mutex_. So connected_ is already false whenever the catch at :321 runs."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp",
-    "at": 254,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "identity": [
-      2,
-      17,
-      0,
-      30,
-      "((void)(command_hook_), false)"
-    ],
-    "classification": "equivalent",
-    "reason": "command_hook_ is a test seam that is null in production. Among the alpacacore_tests cases that drive this driver, only test_remotealpaca_covercalibrator.cpp:400 installs it, and that hook blocks only on its first call (held.exchange). OpenCover's body makes that first call, so CalibratorOn's call returns at once, and skipping it is indistinguishable. Replayed by hand: the 23 'Remote Alpaca CoverCalibrator' cases pass with the call skipped."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_switch_driver.cpp",
-    "at": 338,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "command_hook_ is a test seam, empty in production (set only by set_command_hook_for_testing). No case installs a hook and then calls set_async_value, so skipping it changes nothing the driver does. Same verdict as the other command_hook_ mutants."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_switch_driver.cpp",
-    "at": 351,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "command_hook_ is a test seam, empty in production (set only by set_command_hook_for_testing). No case installs a hook and then calls cancel_async, so skipping it changes nothing the driver does. Same verdict as the other command_hook_ mutants.",
-    "identity": [
-      6,
-      17,
-      0,
-      30,
-      "((void)(command_hook_), false)"
-    ]
   }
 ]

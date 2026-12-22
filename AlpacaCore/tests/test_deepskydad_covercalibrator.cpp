@@ -21,6 +21,10 @@
 #include <alpacacore/vendor/deepskydad/deepskydad_flatpanel_protocol_wrapper.h>
 #include <alpacacore/version.h>
 
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+#include <alpacacore/vendor/remotealpaca/remotealpaca_covercalibrator_driver.h>
+#endif
+
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -30,6 +34,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <typeinfo>
 #include <vector>
 
 #include "catch2_compat.h"
@@ -735,7 +740,7 @@ TEST_CASE("Deep Sky Dad CoverCalibrator Driver - A synchronous Disconnect before
     FakeDeepSkyDadFlatPanel panel;
     auto held = std::make_shared<alpacacore::test::Latch>();
     auto driver = dsd::create_deepskydad_covercalibrator(0, panel.slave_path());
-    dsd::set_connection_spawn_for_testing(*driver, [held](std::function<void()> body) {
+    dsd::seams_for_testing(*driver).connection_spawn.set([held](std::function<void()> body) {
         return std::thread([held, body = std::move(body)] {
             held->block();
             body();
@@ -750,3 +755,14 @@ TEST_CASE("Deep Sky Dad CoverCalibrator Driver - A synchronous Disconnect before
     CHECK_FALSE(driver->get_connected());
     CHECK(panel.commands().empty());  // the Connect never opened the port
 }
+
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+TEST_CASE("Deep Sky Dad CoverCalibrator Driver - the test seams refuse another vendor's driver",
+          "[deepskydad][covercalibrator][unit][test-seams]") {
+    alpacacore::vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 11111;
+    auto other = alpacacore::vendor::remotealpaca::create_remotealpaca_covercalibrator(0, config);
+    CHECK_THROWS_AS(alpacacore::vendor::deepskydad::seams_for_testing(*other), std::bad_cast);
+}
+#endif

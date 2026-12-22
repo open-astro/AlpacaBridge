@@ -121,6 +121,7 @@ public:
           clock_(clock),
           wall_(wall ? std::move(wall) : AllskyWallClock([] { return std::chrono::system_clock::now(); })),
           poll_op_("Allsky poll", poll_generation_, clock) {
+        seams_.poll_spawn.bind(poll_op_);
         if (config_.image_url.empty()) {
             throw AlpacaException("Allsky imageUrl is required", AlpacaError::InvalidValue);
         }
@@ -324,9 +325,8 @@ public:
 
     std::optional<TaskTime> consume_link_lost_at_for_testing() { return link_lost_at_.consume(); }
 
-    void set_poll_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        poll_op_.set_spawn_for_testing(std::move(spawn));
-    }
+    // The test seams, for seams_for_testing().
+    AllskyObservingConditionsSeams& seams() { return seams_; }
 
 private:
     // NotConnected before a NotImplemented answer (ASCOM contract precedence).
@@ -605,6 +605,7 @@ private:
     }
 
     int device_number_;
+    AllskyObservingConditionsSeams seams_;  // test seams, bound in the constructor; empty in production
     AllskyCameraConfig config_;
     std::shared_ptr<util::HttpClient> http_;
     // The poll's wait, the reading ages, the 5-minute compare and the fault stamp (decision 0005).
@@ -655,11 +656,8 @@ std::unique_ptr<ObservingConditionsDriver> create_allsky_observingconditions(int
         device_number, config, util::make_curl_http_client("AlpacaBridge-Allsky/1.0"), util::default_task_clock());
 }
 
-void set_poll_spawn_for_testing(ObservingConditionsDriver& driver,
-                                std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* allsky = dynamic_cast<AllskyObservingConditionsDriver*>(&driver)) {
-        allsky->set_poll_spawn_for_testing(std::move(spawn));
-    }
+AllskyObservingConditionsSeams& seams_for_testing(ObservingConditionsDriver& driver) {
+    return dynamic_cast<AllskyObservingConditionsDriver&>(driver).seams();
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(ObservingConditionsDriver& driver) {

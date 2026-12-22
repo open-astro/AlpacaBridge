@@ -15,6 +15,10 @@
 #include <alpacacore/vendor/playerone/playerone_switch_driver.h>
 #include <alpacacore/version.h>
 
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+#include <alpacacore/vendor/remotealpaca/remotealpaca_switch_driver.h>
+#endif
+
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -24,6 +28,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <typeinfo>
 #include <vector>
 
 #include "catch2_compat.h"
@@ -671,7 +676,7 @@ TEST_CASE("Player One Switch Driver - a stale fault met after a relink in the re
     driver->set_connected(true);
     bool relinked = false;
     int closes = 0;
-    alpacacore::vendor::playerone::set_read_gap_hook_for_testing(*driver, [&] {
+    alpacacore::vendor::playerone::seams_for_testing(*driver).read_gap.set([&] {
         if (relinked) return;  // the new session's own failed reads below pass through here too
         relinked = true;
         sdk.fail_reads = false;
@@ -695,7 +700,7 @@ TEST_CASE("Player One Switch Driver - a stale fault met after a relink in the re
     CHECK(driver->get_link_fault().find("gave no good status reply") == std::string::npos);
     CHECK(sdk.closes == closes);  // the new session's camera stays open
     CHECK_FALSE(alpacacore::vendor::playerone::consume_link_lost_at_for_testing(*driver).has_value());
-    alpacacore::vendor::playerone::set_read_gap_hook_for_testing(*driver, nullptr);
+    alpacacore::vendor::playerone::seams_for_testing(*driver).read_gap.set(nullptr);
     sdk.fail_reads = false;
     CHECK(driver->get_switch_value(0) == 40.0);
     driver->set_connected(false);
@@ -1364,3 +1369,14 @@ TEST_CASE("Player One Switch Driver - a pulled camera is found through the camer
     CHECK(sdk.open_refs(0) == 0);  // the switch closed its own open
     CHECK_FALSE(sdk.operation_after_close());
 }
+
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+TEST_CASE("Player One Switch Driver - the test seams refuse another vendor's driver",
+          "[playerone][switch][unit][test-seams]") {
+    alpacacore::vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 11111;
+    auto other = alpacacore::vendor::remotealpaca::create_remotealpaca_switch(0, config);
+    CHECK_THROWS_AS(alpacacore::vendor::playerone::seams_for_testing(*other), std::bad_cast);
+}
+#endif

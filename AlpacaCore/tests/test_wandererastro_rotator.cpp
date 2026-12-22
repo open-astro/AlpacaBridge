@@ -2446,7 +2446,8 @@ TEST_CASE("WandererAstro Rotator Driver - a Disconnect recorded against a reconn
     REQUIRE_FALSE(driver->get_connected());
     REQUIRE_FALSE(driver->get_link_fault().empty());
 
-    alpacacore::vendor::wandererastro::set_connection_spawn_for_testing(*driver, [&held](std::function<void()> body) {
+    alpacacore::vendor::wandererastro::seams_for_testing(*driver).connection_spawn.set([&held](
+                                                                                           std::function<void()> body) {
         return std::thread([&held, body = std::move(body)] {
             held.block();
             body();

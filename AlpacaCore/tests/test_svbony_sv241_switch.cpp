@@ -21,6 +21,10 @@
 #include <alpacacore/vendor/svbony/svbony_sv241_protocol_wrapper.h>
 #include <alpacacore/vendor/svbony/svbony_sv241_switch_driver.h>
 #include <alpacacore/version.h>
+
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+#include <alpacacore/vendor/remotealpaca/remotealpaca_switch_driver.h>
+#endif
 #include <unistd.h>
 
 #include <algorithm>
@@ -35,6 +39,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <typeinfo>
 #include <vector>
 
 #include "catch2_compat.h"
@@ -760,7 +765,7 @@ TEST_CASE("SVBONY SV241 Switch Driver - a refused poll thread fails the Connect"
     FakeTaskClock clock;
     auto driver = sv::create_svbony_sv241_switch(0, fake.slave_path(), clock);
     pace_on_clock(clock, fake);
-    sv::set_sv241_poll_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+    sv::seams_for_testing(*driver).poll_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
     CHECK_THROWS(driver->set_connected(true));
@@ -1166,3 +1171,14 @@ TEST_CASE("SVBONY SV241 Switch Driver - Connected = false while a connect task i
     CHECK_FALSE(rig.driver().get_connected());
     CHECK(rig.fake().requests().empty());
 }
+
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+TEST_CASE("SVBONY SV241 Switch Driver - the test seams refuse another vendor's driver",
+          "[svbony][sv241][switch][unit][test-seams]") {
+    alpacacore::vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 11111;
+    auto other = alpacacore::vendor::remotealpaca::create_remotealpaca_switch(0, config);
+    CHECK_THROWS_AS(alpacacore::vendor::svbony::seams_for_testing(*other), std::bad_cast);
+}
+#endif

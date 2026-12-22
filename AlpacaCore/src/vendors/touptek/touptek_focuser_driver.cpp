@@ -305,7 +305,8 @@ public:
         return link_.consume_lost_at();
     }
 
-    void set_read_gap_hook_for_testing(std::function<void()> hook) { read_gap_hook_ = std::move(hook); }
+    // The test seams, for seams_for_testing().
+    ToupTekFocuserSeams& seams() { return seams_; }
 
 private:
     // The SetZero action: the current position becomes 0 and nothing moves (AAF SETZERO). The moving check and the
@@ -360,7 +361,7 @@ private:
         try {
             status = fetch_status();
         } catch (const std::exception&) {
-            if (read_gap_hook_) read_gap_hook_();  // test seam: set_read_gap_hook_for_testing(), no lock held
+            seams_.read_gap();  // test seam: no lock held
             // Decision 0009 rule 2(b), issue #3253: a fault that has stood past the staleness bound is a lost link,
             // found here by the next failed read (the driver has no poll of its own).
             {
@@ -473,6 +474,7 @@ private:
     ToupTekSDK& sdk_;
     util::TaskClock& clock_;
     int device_number_;
+    ToupTekFocuserSeams seams_;  // test seams; empty in production
     std::optional<int> focuser_index_;
     std::optional<std::string> focuser_id_;
 
@@ -494,7 +496,6 @@ private:
     mutable std::mutex io_mutex_;
     mutable std::mutex mutex_;
     mutable util::TtlStatusCache<Status> status_cache_;
-    std::function<void()> read_gap_hook_;  // set by a test before any concurrent call; null in production
 };
 
 std::unique_ptr<FocuserDriver> create_touptek_focuser_by_index(int device_number,
@@ -523,8 +524,8 @@ std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testi
     return dynamic_cast<ToupTekFocuserDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
-void set_read_gap_hook_for_testing(FocuserDriver& driver, std::function<void()> hook) {
-    dynamic_cast<ToupTekFocuserDriver&>(driver).set_read_gap_hook_for_testing(std::move(hook));
+ToupTekFocuserSeams& seams_for_testing(FocuserDriver& driver) {
+    return dynamic_cast<ToupTekFocuserDriver&>(driver).seams();
 }
 
 }  // namespace alpacacore::vendor::touptek

@@ -176,6 +176,9 @@ public:
           clock_(clock),
           connected_(false),
           poll_op_("OpenWeather poll", poll_generation_, clock) {
+        seams_.poll_spawn.bind(poll_op_);
+        seams_.connection_spawn.bind_sink(
+            [this](util::TestSpawn::Spawn spawn) { set_connection_spawn_for_testing(std::move(spawn)); });
         if (config_.api_key.empty()) {
             throw AlpacaException("OpenWeather API key is required", AlpacaError::InvalidValue);
         }
@@ -356,13 +359,8 @@ public:
         return link_lost_at_.consume();
     }
 
-    void set_poll_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        poll_op_.set_spawn_for_testing(std::move(spawn));
-    }
-
-    void set_connection_spawn(std::function<std::thread(std::function<void()>)> spawn) {
-        set_connection_spawn_for_testing(std::move(spawn));
-    }
+    // The test seams, for seams_for_testing().
+    OpenWeatherObservingConditionsSeams& seams() { return seams_; }
 
 private:
     // NotConnected before a NotImplemented answer (ASCOM contract precedence).
@@ -555,6 +553,7 @@ private:
     }
 
     int device_number_;
+    OpenWeatherObservingConditionsSeams seams_;  // test seams, bound in the constructor; empty in production
     OpenWeatherConfig config_;
     std::shared_ptr<util::HttpClient> http_;
     util::TaskClock& clock_;  // the fault stamp and the loss bound (decision 0005); the poll waits on it
@@ -582,16 +581,8 @@ std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testi
     return dynamic_cast<OpenWeatherObservingConditionsDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
-void set_poll_spawn_for_testing(ObservingConditionsDriver& driver,
-                                std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* openweather = dynamic_cast<OpenWeatherObservingConditionsDriver*>(&driver)) {
-        openweather->set_poll_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_connection_spawn_for_testing(ObservingConditionsDriver& driver,
-                                      std::function<std::thread(std::function<void()>)> spawn) {
-    dynamic_cast<OpenWeatherObservingConditionsDriver&>(driver).set_connection_spawn(std::move(spawn));
+OpenWeatherObservingConditionsSeams& seams_for_testing(ObservingConditionsDriver& driver) {
+    return dynamic_cast<OpenWeatherObservingConditionsDriver&>(driver).seams();
 }
 
 double openweather_dew_point(double temperature_c, double humidity_pct) {

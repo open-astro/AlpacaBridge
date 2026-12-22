@@ -101,7 +101,9 @@ public:
           config_(config),
           source_(source ? std::move(source) : ConditionsSource(registered_observingconditions)),
           clock_(clock),
-          poll_op_("Conditions safety poll", poll_generation_, clock) {}
+          poll_op_("Conditions safety poll", poll_generation_, clock) {
+        seams_.poll_spawn.bind(poll_op_);
+    }
 
     ~ConditionsSafetyMonitorDriver() override {
         shutdown_connection();  // first: joins the connection task before the members it touches go
@@ -211,9 +213,8 @@ public:
         throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
     }
 
-    void set_poll_spawn(std::function<std::thread(std::function<void()>)> spawn) {
-        poll_op_.set_spawn_for_testing(std::move(spawn));
-    }
+    // The test seams, for seams_for_testing().
+    ConditionsSafetyMonitorSeams& seams() { return seams_; }
 
 private:
     // Connects source @p n when it is not connected, on the client's Connect of this monitor only. A missing or failing
@@ -376,6 +377,7 @@ private:
     }
 
     int device_number_;
+    ConditionsSafetyMonitorSeams seams_;  // test seams, bound in the constructor; empty in production
     ConditionsSafetyConfig config_;
     ConditionsSource source_;
     util::TaskClock& clock_;  // the hold-off; the poll waits on it through poll_op_
@@ -412,8 +414,8 @@ std::unique_ptr<SafetyMonitorDriver> create_conditions_safetymonitor(int device_
     return std::make_unique<ConditionsSafetyMonitorDriver>(device_number, config, std::move(source), clock);
 }
 
-void set_poll_spawn_for_testing(SafetyMonitorDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
-    dynamic_cast<ConditionsSafetyMonitorDriver&>(driver).set_poll_spawn(std::move(spawn));
+ConditionsSafetyMonitorSeams& seams_for_testing(SafetyMonitorDriver& driver) {
+    return dynamic_cast<ConditionsSafetyMonitorDriver&>(driver).seams();
 }
 
 }  // namespace alpacacore::vendor::conditions

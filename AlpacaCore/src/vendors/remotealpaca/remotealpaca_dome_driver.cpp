@@ -129,7 +129,9 @@ public:
         : AsyncConnectable(detail::kComponent),
           device_number_(device_number),
           // IDomeV3 is the first Dome with Connect; an older upstream gets Connected=true.
-          proxy_({"dome", "Dome", 3, [this] { return sample(); }}, config, std::move(http), std::move(self), clock) {}
+          proxy_({"dome", "Dome", 3, [this] { return sample(); }}, config, std::move(http), std::move(self), clock) {
+        proxy_.set_command_waiting_hook([this] { seams_.command_waiting(); });
+    }
 
     ~RemoteAlpacaDomeDriver() override {
         // Blocks new connection tasks, then joins the in-flight one: first, before members the task touches die.
@@ -187,7 +189,7 @@ public:
             ~ClearDisconnecting() { flag.store(false); }
         } clear_disconnecting{disconnecting_};
         disconnecting_.store(true);
-        if (disconnect_hook_) disconnect_hook_();
+        seams_.disconnect();
         proxy_.disconnect();
     }
 
@@ -247,7 +249,7 @@ public:
     void abort_slew() override {
         proxy_.require_connected();
         run([this](util::OperationContext&) {
-            if (command_hook_) command_hook_();
+            seams_.command();
             proxy_.client().put("abortslew");
         });
     }
@@ -307,14 +309,8 @@ public:
 
     void set_poll_paused(bool paused) { proxy_.set_poll_paused(paused); }
 
-    // Set while no command runs; a command body calls it first, before its PUT.
-    void set_command_hook(std::function<void()> hook) { command_hook_ = std::move(hook); }
-
-    // Set while no command runs; a caller that waits for an earlier command calls it first.
-    void set_command_waiting_hook(std::function<void()> hook) { proxy_.set_command_waiting_hook(std::move(hook)); }
-
-    // Set while no Disconnect runs; a Disconnect calls it once no command can send, before it joins the slot.
-    void set_disconnect_hook(std::function<void()> hook) { disconnect_hook_ = std::move(hook); }
+    // The test seams, for seams_for_testing().
+    RemoteAlpacaDomeSeams& seams() { return seams_; }
 
 protected:
     // DeviceState's TimeStamp is when the served frame was measured, not the request time (decision 0010).
@@ -373,7 +369,7 @@ private:
     // Every command PUT but AbortSlew's, in its body: NotConnected once a Disconnect has begun or ended, so a body
     // queued behind another, or one whose caller passed its check before the Disconnect, sends nothing after it.
     void checked_put(const char* member, const RemoteParams& params) {
-        if (command_hook_) command_hook_();
+        seams_.command();
         if (disconnecting_.load()) {
             throw AlpacaException("Device not connected: a Disconnect is in progress", AlpacaError::NotConnected);
         }
@@ -442,9 +438,8 @@ private:
     }
 
     const int device_number_;
+    RemoteAlpacaDomeSeams seams_;  // test seams, bound in the constructor; empty in production
 
-    std::function<void()> command_hook_;     // test seam: set_command_hook_for_testing()
-    std::function<void()> disconnect_hook_;  // test seam: set_disconnect_hook_for_testing()
     // Set by set_connected(false) for the length of the Disconnect: no command but AbortSlew sends (checked_put()).
     std::atomic<bool> disconnecting_{false};
 
@@ -479,22 +474,8 @@ void set_poll_paused_for_testing(DomeDriver& driver, bool paused) {
     }
 }
 
-void set_command_hook_for_testing(DomeDriver& driver, std::function<void()> hook) {
-    if (auto* remote = dynamic_cast<RemoteAlpacaDomeDriver*>(&driver)) {
-        remote->set_command_hook(std::move(hook));
-    }
-}
-
-void set_command_waiting_hook_for_testing(DomeDriver& driver, std::function<void()> hook) {
-    if (auto* remote = dynamic_cast<RemoteAlpacaDomeDriver*>(&driver)) {
-        remote->set_command_waiting_hook(std::move(hook));
-    }
-}
-
-void set_disconnect_hook_for_testing(DomeDriver& driver, std::function<void()> hook) {
-    if (auto* remote = dynamic_cast<RemoteAlpacaDomeDriver*>(&driver)) {
-        remote->set_disconnect_hook(std::move(hook));
-    }
+RemoteAlpacaDomeSeams& seams_for_testing(DomeDriver& driver) {
+    return dynamic_cast<RemoteAlpacaDomeDriver&>(driver).seams();
 }
 
 }  // namespace alpacacore::vendor::remotealpaca

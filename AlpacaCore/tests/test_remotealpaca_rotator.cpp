@@ -27,6 +27,10 @@
 #include <alpacacore/vendor/remotealpaca/self_loop.h>
 #include <alpacacore/version.h>
 
+#ifdef ALPACACORE_ENABLE_WANDERERASTRO
+#include <alpacacore/vendor/wandererastro/wandererastro_rotator_driver.h>
+#endif
+
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -36,6 +40,7 @@
 #include <string_view>
 #include <thread>
 #include <tuple>
+#include <typeinfo>
 #include <variant>
 #include <vector>
 
@@ -383,14 +388,14 @@ TEST_CASE("Remote Alpaca Rotator Driver - a Halt sent during a move reaches the 
     rig.connect();
     alpacacore::test::Latch move_body;
     std::atomic<bool> held{false};  // only the first body (the move's) holds
-    remote::set_command_hook_for_testing(*rig.driver, [&] {
+    remote::seams_for_testing(*rig.driver).command.set([&] {
         if (!held.exchange(true)) move_body.block();
     });
     std::thread mover([&] { rig.driver->move_absolute(200.0); });
     REQUIRE(move_body.wait_entered());
     // The Halt's caller finds the move's command running and waits for it: the hook marks the moment.
     alpacacore::test::Latch halt_waits;
-    remote::set_command_waiting_hook_for_testing(*rig.driver, [&] { halt_waits.block(); });
+    remote::seams_for_testing(*rig.driver).command_waiting.set([&] { halt_waits.block(); });
     std::thread halter([&] { rig.driver->halt(); });
     CHECK(halt_waits.wait_entered());  // CHECK, not REQUIRE: the threads are joined below either way
     CHECK(rig.upstream.calls("halt") == 0);
@@ -416,7 +421,7 @@ TEST_CASE("Remote Alpaca Rotator Driver - a Disconnect waits for a running comma
     Rig rig;
     rig.connect();
     alpacacore::test::Latch halt_body;
-    remote::set_command_hook_for_testing(*rig.driver, [&] { halt_body.block(); });
+    remote::seams_for_testing(*rig.driver).command.set([&] { halt_body.block(); });
     std::thread halter([&] { rig.driver->halt(); });
     REQUIRE(halt_body.wait_entered());
     std::atomic<bool> returned{false};
@@ -748,10 +753,10 @@ HaltRaceOutcome write_during_a_connect() {
     });
     rig.connect();
     auto& r = *rig.driver;
-    remote::set_command_hook_for_testing(r, [&] {
+    remote::seams_for_testing(r).command.set([&] {
         if (!a_held.exchange(true)) first_held.block();
     });
-    remote::set_command_waiting_hook_for_testing(r, [&] { waiting.block(); });
+    remote::seams_for_testing(r).command_waiting.set([&] { waiting.block(); });
     std::thread a([&] { r.move_absolute(50.0); });  // holds the command order
     REQUIRE(first_held.wait_entered());
     std::thread b([&] {
@@ -859,3 +864,11 @@ TEST_CASE("Remote Alpaca Rotator Driver - a command with no reply is a DriverExc
         CHECK(state() == before);
     }
 }
+
+#ifdef ALPACACORE_ENABLE_WANDERERASTRO
+TEST_CASE("Remote Alpaca Rotator Driver - the test seams refuse another vendor's driver",
+          "[remotealpaca][rotator][unit][test-seams]") {
+    auto other = alpacacore::vendor::wandererastro::create_wandererastro_rotator(0, "/dev/null");
+    CHECK_THROWS_AS(alpacacore::vendor::remotealpaca::seams_for_testing(*other), std::bad_cast);
+}
+#endif

@@ -2000,14 +2000,6 @@
     "reason": "Read only after the connected_ check, and overwritten by the next connect"
   },
   {
-    "file": "AlpacaCore/src/vendors/touptek/touptek_focuser_driver.cpp",
-    "at": 540,
-    "mutator": "cxx_remove_void_call",
-    "line": "dynamic_cast<ToupTekFocuserDriver&>(driver).set_read_gap_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "By hand, 'ToupTek AAF Focuser Driver - a stale fault met after a relink in the read's gap keeps the new link' fails at REQUIRE(relinked)"
-  },
-  {
     "file": "AlpacaCore/src/vendors/touptek/touptek_schema.cpp",
     "at": 50,
     "mutator": "cxx_replace_scalar_call_zr",
@@ -2274,21 +2266,5 @@
       42,
       "((void)(link_), false)"
     ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
-    "at": 708,
-    "mutator": "cxx_remove_void_call",
-    "line": "dynamic_cast<ToupTekThermalSwitchDriver&>(driver).set_write_gap_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "By hand, 'ToupTek Thermal Switch Driver - a write whose element a reconnect replaced is refused and sends nothing' fails (no NotConnected)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
-    "at": 712,
-    "mutator": "cxx_remove_void_call",
-    "line": "dynamic_cast<ToupTekThermalSwitchDriver&>(driver).set_read_gap_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "By hand, 'ToupTek Thermal Switch Driver - a stale fault met after a relink in the read's gap keeps the new link' fails"
   }
 ]

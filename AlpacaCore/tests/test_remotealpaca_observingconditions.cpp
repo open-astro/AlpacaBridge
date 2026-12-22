@@ -23,6 +23,10 @@
 #include <alpacacore/vendor/remotealpaca/remotealpaca_observingconditions_driver.h>
 #include <alpacacore/vendor/remotealpaca/self_loop.h>
 #include <alpacacore/version.h>
+
+#ifdef ALPACACORE_ENABLE_PRIMALUCELAB
+#include <alpacacore/vendor/primalucelab/primalucelab_ecco_driver.h>
+#endif
 #include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <netinet/in.h>
@@ -39,6 +43,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <typeinfo>
 #include <utility>
 #include <vector>
 
@@ -549,13 +554,13 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - a second AveragePeriod wri
     // The first write's body holds after its PUT, before its write-through.
     alpacacore::test::Latch first_body;
     std::atomic<bool> held{false};  // only the first body holds
-    remote::set_command_hook_for_testing(*rig.driver, [&] {
+    remote::seams_for_testing(*rig.driver).command.set([&] {
         if (!held.exchange(true)) first_body.block();
     });
     std::thread first([&] { rig.driver->set_average_period(5.0); });
     REQUIRE(first_body.wait_entered());
     alpacacore::test::Latch second_waits;
-    remote::set_command_waiting_hook_for_testing(*rig.driver, [&] { second_waits.block(); });
+    remote::seams_for_testing(*rig.driver).command_waiting.set([&] { second_waits.block(); });
     std::thread second([&] { rig.driver->set_average_period(0.0); });
     CHECK(second_waits.wait_entered());  // CHECK, not REQUIRE: the threads are joined below either way
     CHECK(puts_of(rig.http, "/averageperiod") == 1);
@@ -575,13 +580,13 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - a second Refresh waits for
     // The first Refresh body holds after its PUT, before it measures.
     alpacacore::test::Latch first_body;
     std::atomic<bool> held{false};  // only the first body holds
-    remote::set_command_hook_for_testing(*rig.driver, [&] {
+    remote::seams_for_testing(*rig.driver).command.set([&] {
         if (!held.exchange(true)) first_body.block();
     });
     std::thread first([&] { rig.driver->refresh(); });
     REQUIRE(first_body.wait_entered());
     alpacacore::test::Latch second_waits;
-    remote::set_command_waiting_hook_for_testing(*rig.driver, [&] { second_waits.block(); });
+    remote::seams_for_testing(*rig.driver).command_waiting.set([&] { second_waits.block(); });
     std::thread second([&] { rig.driver->refresh(); });
     CHECK(second_waits.wait_entered());  // CHECK, not REQUIRE: the threads are joined below either way
     CHECK(rig.upstream.calls("refresh") == 1);
@@ -614,7 +619,7 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - a write sent during a Refr
     std::atomic<bool> triggered{false};
     std::atomic<bool> write_waited{false};
     alpacacore::test::Latch second_waits;
-    remote::set_command_waiting_hook_for_testing(*rig.driver, [&] { second_waits.block(); });
+    remote::seams_for_testing(*rig.driver).command_waiting.set([&] { second_waits.block(); });
     std::thread second;
     rig.http.set_responder([&](const alpacacore::test::FakeHttpClient::Request& request) {
         if (request.method == "GET" && rig.upstream.calls("refresh") == 2 && !triggered.exchange(true)) {
@@ -763,8 +768,8 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - a write racing a reconnect
     alpacacore::test::Latch body;
     std::atomic<bool> armed{false};
     std::atomic<bool> writer_done{false};
-    remote::set_caller_hook_for_testing(*rig.driver, [&] { caller.block(); });
-    remote::set_command_hook_for_testing(*rig.driver, [&] { body.block(); });
+    remote::seams_for_testing(*rig.driver).caller.set([&] { caller.block(); });
+    remote::seams_for_testing(*rig.driver).command.set([&] { body.block(); });
     rig.http.set_responder([&](const alpacacore::test::FakeHttpClient::Request& request) {
         // Only the sample asks TimeSinceLastUpdate, after the Connect's begin_poll().
         if (request.url.find("timesincelastupdate") != std::string::npos && armed.exchange(false)) {
@@ -809,7 +814,7 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - a refused Refresh racing a
     // caller answers. The refusal belongs to the link it was sent on: it must not drop the new one, and the caller
     // answers NotConnected, never the bare DriverException.
     bool reconnected = false;
-    remote::set_command_done_hook_for_testing(*rig.driver, [&] {
+    remote::seams_for_testing(*rig.driver).command_done.set([&] {
         if (std::exchange(reconnected, true)) return;
         rig.driver->set_connected(false);
         rig.connect();
@@ -861,7 +866,7 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - Connect gives up on an ups
 TEST_CASE("Remote Alpaca ObservingConditions Driver - a state poll that cannot start fails the Connect",
           "[remotealpaca][observingconditions][unit]") {
     Rig rig;
-    remote::set_poll_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
+    remote::seams_for_testing(*rig.driver).poll_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
     const std::string text =
@@ -871,8 +876,9 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - a state poll that cannot s
     CHECK(rig.upstream.calls("disconnect") == 1);
     CHECK_FALSE(rig.upstream.upstream_connected());
     // A poll thread again: the next Connect works.
-    remote::set_poll_spawn_for_testing(*rig.driver,
-                                       [](std::function<void()> body) { return std::thread(std::move(body)); });
+    remote::seams_for_testing(*rig.driver).poll_spawn.set([](std::function<void()> body) {
+        return std::thread(std::move(body));
+    });
     rig.connect();
 }
 
@@ -1080,3 +1086,11 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - a Refresh whose last-updat
     rig.driver->refresh();
     CHECK(rig.driver->get_temperature() == before + 5.0);
 }
+
+#ifdef ALPACACORE_ENABLE_PRIMALUCELAB
+TEST_CASE("Remote Alpaca ObservingConditions Driver - the test seams refuse another vendor's driver",
+          "[remotealpaca][observingconditions][unit][test-seams]") {
+    auto other = alpacacore::vendor::primalucelab::create_primalucelab_ecco(0, "/dev/null");
+    CHECK_THROWS_AS(alpacacore::vendor::remotealpaca::seams_for_testing(*other), std::bad_cast);
+}
+#endif

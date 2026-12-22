@@ -200,14 +200,6 @@
     "reason": "exactly -273.15f cannot come from an unsigned SHORT tag or libraw's default"
   },
   {
-    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
-    "at": 1881,
-    "mutator": "cxx_remove_void_call",
-    "line": "dynamic_cast<GPhotoCameraDriver&>(driver).set_capture_seams_for_testing(std::move(cancel_gap), std::move(spawn));",
-    "classification": "misreport",
-    "reason": "the same edit by hand fails the cancel-gap seam case, CHECK(ended_in_gap) in test_gphoto_fake_sdk.cpp (#3577)"
-  },
-  {
     "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
     "at": 50,
     "mutator": "cxx_le_to_lt",

@@ -156,6 +156,7 @@ public:
           stream_clean_(false),
           pulse_guiding_(false),
           session_(branding_.label, clock_, kWatchdogMargin) {
+        seams_.pulse_spawn.bind(pulse_slot_);
         preload_camera_info();
     }
 
@@ -165,14 +166,12 @@ public:
         shutdown_connection();
         // The SDK stop first, then the join: the body must be gone before the camera closes (decision 0020 rule 5).
         session_.set_stopping(true);  // the broken frame wait is not kept as a failure
-        std::function<void()> gap_hook;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             closing_ = true;
             stop_unclean_stream_locked();
-            gap_hook = disconnect_gap_hook_;
         }
-        if (gap_hook) gap_hook();  // test seam: the window closing_ guards
+        seams_.disconnect_gap.run_noexcept();  // test seam: the window closing_ guards
         session_.disconnect_and_join();
         stop_thermal_poller();
         pulse_slot_.cancel_all_and_join();
@@ -274,7 +273,6 @@ public:
             // session: it raises NotConnected and runs no body. The join runs
             // without mutex_ (the body takes mutex_).
             session_.set_stopping(true);
-            std::function<void()> gap_hook;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 closing_ = true;  // set with the stop: no StartExposure parks a body after it
@@ -282,9 +280,8 @@ public:
                     format_dirty_ = true;
                     roi_dirty_ = true;
                 }
-                gap_hook = disconnect_gap_hook_;
             }
-            if (gap_hook) gap_hook();  // test seam: the window closing_ guards
+            seams_.disconnect_gap();  // test seam: the window closing_ guards
             session_.disconnect_and_join();
             // The poller takes mutex_ on every tick, so stop and join its slot
             // out here too -- before mutex_ is taken and the handle closed.
@@ -1527,7 +1524,7 @@ public:
                 if (dirty_roi && !roi_applied) roi_dirty_ = true;
             }
             if (published) {
-                if (frame_published_hook_) frame_published_hook_();  // test seam: the body returns after the frame
+                seams_.frame_published();  // test seam: the body returns after the frame
                 return;
             }
             const bool stopped_by_driver = stop_own_stream();
@@ -1605,16 +1602,8 @@ public:
         }
     }
 
-    void set_disconnect_gap_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        disconnect_gap_hook_ = std::move(hook);
-    }
-
-    void set_frame_published_hook_for_testing(std::function<void()> hook) { frame_published_hook_ = std::move(hook); }
-
-    void set_pulse_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        pulse_slot_.set_spawn_for_testing(std::move(spawn));
-    }
+    // The test seams, for seams_for_testing().
+    ToupTekCameraSeams& seams() { return seams_; }
 
 private:
     // Injected SDK seam (issue #104): production passes the singleton
@@ -1626,6 +1615,7 @@ private:
     ToupTekSDK& sdk_;
     util::TaskClock& clock_;
     int device_number_;
+    ToupTekCameraSeams seams_;  // test seams, bound in the constructor; empty in production
     int camera_index_;
     HToupcam handle_;
     ToupCameraInfo camera_info_;
@@ -1688,11 +1678,6 @@ private:
     // would otherwise run a body that triggers on a camera being closed (decision
     // 0020 rule 5).
     bool closing_{false};
-    // Guarded by mutex_. Test seam (set_disconnect_gap_hook_for_testing): runs on the
-    // disconnecting thread after closing_ is set and before disconnect_and_join(),
-    // with no driver lock held; empty in production.
-    std::function<void()> disconnect_gap_hook_;
-    std::function<void()> frame_published_hook_;  // set by a test before any exposure; empty in production
 
     // Thermal cache fed by thermal_poll_loop (all guarded by mutex_).
     static constexpr std::chrono::milliseconds kThermalPollInterval{1000};
@@ -2067,26 +2052,12 @@ std::unique_ptr<CameraDriver> create_toupcam_family_camera(int device_number, in
     return std::make_unique<ToupTekCameraDriver>(device_number, camera_index, sdk, std::move(branding), clock);
 }
 
-void set_disconnect_gap_hook_for_testing(CameraDriver& driver, std::function<void()> hook) {
-    if (auto* camera = dynamic_cast<ToupTekCameraDriver*>(&driver)) {
-        camera->set_disconnect_gap_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_frame_published_hook_for_testing(CameraDriver& driver, std::function<void()> hook) {
-    if (auto* camera = dynamic_cast<ToupTekCameraDriver*>(&driver)) {
-        camera->set_frame_published_hook_for_testing(std::move(hook));
-    }
+ToupTekCameraSeams& seams_for_testing(CameraDriver& driver) {
+    return dynamic_cast<ToupTekCameraDriver&>(driver).seams();
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CameraDriver& driver) {
     return dynamic_cast<ToupTekCameraDriver&>(driver).consume_link_lost_at_for_testing();
-}
-
-void set_pulse_spawn_for_testing(CameraDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* camera = dynamic_cast<ToupTekCameraDriver*>(&driver)) {
-        camera->set_pulse_spawn_for_testing(std::move(spawn));
-    }
 }
 
 } // namespace alpacacore::vendor::touptek

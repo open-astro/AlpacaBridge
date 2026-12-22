@@ -294,6 +294,7 @@ public:
           resolver_(std::move(resolver)),
           clock_(clock),
           poll_op_("SV241 poll", poll_generation_, clock) {
+        seams_.poll_spawn.bind(poll_op_);
         for (std::size_t i = 0; i < kSwitches.size(); ++i) switch_names_[i] = kSwitches[i].name;
     }
 
@@ -439,9 +440,8 @@ public:
         return link_lost_at_.consume();
     }
 
-    void set_poll_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        poll_op_.set_spawn_for_testing(std::move(spawn));
-    }
+    // The test seams, for seams_for_testing().
+    Sv241SwitchSeams& seams() { return seams_; }
 
 private:
     static const SwitchInfo& info(int id) {
@@ -965,6 +965,7 @@ private:
     }
 
     int device_number_;
+    Sv241SwitchSeams seams_;        // test seams, bound in the constructor; empty in production
     Sv241ConnectionConfig config_;  // under transition_mutex_
     util::ConnectionResolver<Sv241ConnectionConfig> resolver_;
     bool resolved_ = false;  // under transition_mutex_
@@ -1028,8 +1029,6 @@ std::optional<util::TaskClock::clock::time_point> consume_sv241_link_lost_at_for
     return dynamic_cast<Sv241SwitchDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
-void set_sv241_poll_spawn_for_testing(SwitchDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
-    dynamic_cast<Sv241SwitchDriver&>(driver).set_poll_spawn_for_testing(std::move(spawn));
-}
+Sv241SwitchSeams& seams_for_testing(SwitchDriver& driver) { return dynamic_cast<Sv241SwitchDriver&>(driver).seams(); }
 
 }  // namespace alpacacore::vendor::svbony

@@ -15,6 +15,10 @@
 #include <alpacacore/vendor/touptek/touptek_camera_driver.h>
 #include <alpacacore/version.h>
 
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+#include <alpacacore/vendor/remotealpaca/remotealpaca_camera_driver.h>
+#endif
+
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -29,6 +33,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <typeinfo>
 #include <vector>
 
 #include "camera_pulse_guide_checks.h"
@@ -1278,7 +1283,7 @@ TEST_CASE("ToupTek Camera Driver - a StartExposure during a disconnect is refuse
     const int triggers = fake.call_count("trigger");
     std::atomic<int> gap_calls{0};
     std::atomic<int> start_error{-1};
-    alpacacore::vendor::touptek::set_disconnect_gap_hook_for_testing(*driver, [&] {
+    alpacacore::vendor::touptek::seams_for_testing(*driver).disconnect_gap.set([&] {
         if (gap_calls.fetch_add(1) != 0) return;
         start_error = error_code_of([&] { driver->start_exposure(0.1, true); });
     });
@@ -1310,7 +1315,7 @@ TEST_CASE("ToupTek Camera Driver - a StartExposure during the destructor's disco
     std::atomic<int> gap_calls{0};
     std::atomic<int> start_error{-1};
     // The destructor runs the hook, then its set_connected(false) runs it again; only the first one starts.
-    alpacacore::vendor::touptek::set_disconnect_gap_hook_for_testing(*driver, [&] {
+    alpacacore::vendor::touptek::seams_for_testing(*driver).disconnect_gap.set([&] {
         if (gap_calls.fetch_add(1) != 0) return;
         start_error = error_code_of([&] { raw->start_exposure(0.1, true); });
     });
@@ -1707,7 +1712,7 @@ TEST_CASE("ToupTek Camera Driver - a refused pulse timer thread fails PulseGuide
     auto fake = make_fake_camera(true);
     fake.guiding = true;  // the SDK would report the pulse as running
     auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
-    alpacacore::vendor::touptek::set_pulse_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+    alpacacore::vendor::touptek::seams_for_testing(*driver).pulse_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
     driver->set_connected(true);
@@ -2460,7 +2465,7 @@ TEST_CASE("ToupTek Camera Driver - a StartExposure while the last frame's body i
     fake.deliver_frame = true;
     alpacacore::test::Latch published;
     auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
-    alpacacore::vendor::touptek::set_frame_published_hook_for_testing(*driver, [&] { published.block(); });
+    alpacacore::vendor::touptek::seams_for_testing(*driver).frame_published.set([&] { published.block(); });
     driver->set_connected(true);
     driver->start_exposure(0.01, true);
     alpacacore::test::ReleaseLatchOnExit release{published};
@@ -2714,11 +2719,11 @@ TEST_CASE("ToupTek Camera Driver - a loss during a Disconnect's teardown still c
     auto fake = make_fake_camera();
     auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
     driver->set_connected(true);
-    alpacacore::vendor::touptek::set_disconnect_gap_hook_for_testing(
-        *driver, [&] { fake.raise_event(alpacacore::vendor::touptek::kToupEventDisconnected); });
+    alpacacore::vendor::touptek::seams_for_testing(*driver).disconnect_gap.set(
+        [&] { fake.raise_event(alpacacore::vendor::touptek::kToupEventDisconnected); });
 
     driver->set_connected(false);
-    alpacacore::vendor::touptek::set_disconnect_gap_hook_for_testing(*driver, nullptr);
+    alpacacore::vendor::touptek::seams_for_testing(*driver).disconnect_gap.set(nullptr);
     CHECK_FALSE(driver->get_connected());
     CHECK(driver->get_link_fault().empty());
     CHECK(fake.call_count("close_camera") == 1);
@@ -2840,3 +2845,14 @@ TEST_CASE("ToupTek Camera Driver - an SDK disconnected event during Connect is a
     driver->set_connected(false);
     CHECK(fake.call_count("open_camera_by_id") == fake.call_count("close_camera"));
 }
+
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+TEST_CASE("ToupTek Camera Driver - the test seams refuse another vendor's driver",
+          "[touptek][camera][unit][test-seams]") {
+    alpacacore::vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 11111;
+    auto other = alpacacore::vendor::remotealpaca::create_remotealpaca_camera(0, config);
+    CHECK_THROWS_AS(alpacacore::vendor::touptek::seams_for_testing(*other), std::bad_cast);
+}
+#endif

@@ -2314,7 +2314,7 @@ TEST_CASE("Gemini PDH Switch Driver - A Disconnect recorded against a reconnect 
     REQUIRE(wait_until([&] { return !driver->get_connected(); }, std::chrono::milliseconds(1000)));
     REQUIRE_FALSE(driver->get_link_fault().empty());
 
-    alpacacore::vendor::gemini::set_connection_spawn_for_testing(*driver, [&held](std::function<void()> body) {
+    alpacacore::vendor::gemini::seams_for_testing(*driver).connection_spawn.set([&held](std::function<void()> body) {
         return std::thread([&held, body = std::move(body)] {
             held.block();
             body();
@@ -2331,11 +2331,9 @@ TEST_CASE("Gemini PDH Switch Driver - A Disconnect recorded against a reconnect 
 }
 
 // The seam documents std::bad_cast for a driver the factories did not build (Mull run 50470332417).
-// Falsified by: gemini_pdh_switch_driver.cpp:686 set_connection_spawn_for_testing() dropping the reference cast's
-// bad_cast throw, so it calls set_connection_spawn() through a null driver.
+// Falsified by: gemini_pdh_switch_driver.cpp seams_for_testing() dropping the reference cast's bad_cast throw, so it
+// reaches seams() through a null driver.
 TEST_CASE("Gemini PDH Switch Driver - the connection spawn seam refuses another driver", "[gemini][switch][unit]") {
     alpacacore::test::ForeignSwitch foreign;
-    CHECK_THROWS_AS(alpacacore::vendor::gemini::set_connection_spawn_for_testing(
-                        foreign, [](std::function<void()>) -> std::thread { return {}; }),
-                    std::bad_cast);
+    CHECK_THROWS_AS(alpacacore::vendor::gemini::seams_for_testing(foreign), std::bad_cast);
 }

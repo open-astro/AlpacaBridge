@@ -32,6 +32,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <typeinfo>
 #include <utility>
 #include <vector>
 
@@ -42,6 +43,7 @@
 #include "fake_primalucelab_giotto.h"
 #include "fake_task_clock.h"
 #include "fake_usb_serial_tree.h"
+#include "foreign_driver_stubs.h"
 
 namespace {
 
@@ -93,7 +95,7 @@ struct Alto {
     static constexpr auto resolve_by_index = pll::resolve_primalucelab_alto_by_index;
     static constexpr auto enumerate = pll::enumerate_primalucelab_alto_ports;
     static constexpr auto is_model = pll::primalucelab_is_alto;
-    static constexpr auto set_spawn = pll::set_connection_spawn_for_testing;
+    static constexpr auto seams = pll::alto_seams_for_testing;
     static constexpr auto consume_lost_at = pll::consume_primalucelab_alto_link_lost_at_for_testing;
 
     static void prepare(Fake&) {}
@@ -135,7 +137,7 @@ struct Giotto {
     static constexpr auto resolve_by_index = pll::resolve_primalucelab_giotto_by_index;
     static constexpr auto enumerate = pll::enumerate_primalucelab_giotto_ports;
     static constexpr auto is_model = pll::primalucelab_is_giotto;
-    static constexpr auto set_spawn = pll::set_giotto_connection_spawn_for_testing;
+    static constexpr auto seams = pll::giotto_seams_for_testing;
     static constexpr auto consume_lost_at = pll::consume_primalucelab_giotto_link_lost_at_for_testing;
 
     static void prepare(Fake& fake) { fake.set_max_brightness(4095); }  // not the fake's default
@@ -495,7 +497,7 @@ TEMPLATE_TEST_CASE("PrimaLuceLab unit driver - A synchronous Disconnect before a
     typename TestType::Fake fake;
     auto held = std::make_shared<alpacacore::test::Latch>();
     auto driver = TestType::create(0, fake.slave_path());
-    TestType::set_spawn(*driver, [held](std::function<void()> body) {
+    TestType::seams(*driver).connection_spawn.set([held](std::function<void()> body) {
         return std::thread([held, body = std::move(body)] {
             held->block();
             body();
@@ -509,4 +511,20 @@ TEMPLATE_TEST_CASE("PrimaLuceLab unit driver - A synchronous Disconnect before a
     REQUIRE(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }, std::chrono::seconds(5)));
     CHECK_FALSE(driver->get_connected());
     CHECK(fake.requests().empty());  // the Connect never opened the port
+}
+
+TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - the test seams refuse another vendor's driver",
+          "[primalucelab][covercalibrator][unit][test-seams]") {
+    alpacacore::test::ForeignCoverCalibrator other;  // this executable links no other vendor
+    CHECK_THROWS_AS(alpacacore::vendor::primalucelab::alto_seams_for_testing(other), std::bad_cast);
+    const auto giotto = pll::create_primalucelab_giotto(0, "/dev/null");
+    CHECK_THROWS_AS(pll::alto_seams_for_testing(*giotto), std::bad_cast);
+}
+
+TEST_CASE("PrimaLuceLab GIOTTO CoverCalibrator Driver - the test seams refuse another vendor's driver",
+          "[primalucelab][covercalibrator][unit][test-seams]") {
+    alpacacore::test::ForeignCoverCalibrator other;  // this executable links no other vendor
+    CHECK_THROWS_AS(alpacacore::vendor::primalucelab::giotto_seams_for_testing(other), std::bad_cast);
+    const auto alto = pll::create_primalucelab_alto(0, "/dev/null");
+    CHECK_THROWS_AS(pll::giotto_seams_for_testing(*alto), std::bad_cast);
 }

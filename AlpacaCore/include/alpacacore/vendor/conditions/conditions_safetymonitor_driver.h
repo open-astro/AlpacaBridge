@@ -15,11 +15,11 @@
 #include <alpacacore/observingconditions_driver.h>
 #include <alpacacore/safetymonitor_driver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 
 #include <chrono>
 #include <functional>
 #include <memory>
-#include <thread>
 
 namespace alpacacore::vendor::conditions {
 
@@ -71,8 +71,14 @@ std::unique_ptr<SafetyMonitorDriver> create_conditions_safetymonitor(int device_
                                                                      const ConditionsSafetyConfig& config,
                                                                      ConditionsSource source, util::TaskClock& clock);
 
-/// Test seam: replaces the thread factory of the driver's poll slot, so a case can make the poll's start in Connect
-/// fail. Call only while no Connect is in flight, on a driver from the factories above.
-void set_poll_spawn_for_testing(SafetyMonitorDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
+/// Test seams of the conditions safety monitor (issue #3888): each field replaces one slot's thread factory.
+struct ConditionsSafetyMonitorSeams {
+    /// The poll slot, so a case can make the poll's start at the end of a Connect fail. Set it while no Connect is in
+    /// flight.
+    util::TestSpawn poll_spawn;
+};
+
+/// The seams of a driver from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+ConditionsSafetyMonitorSeams& seams_for_testing(SafetyMonitorDriver& driver);
 
 }  // namespace alpacacore::vendor::conditions
