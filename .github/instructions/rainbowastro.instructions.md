@@ -86,10 +86,12 @@ every second: `:GR# :GD# :CL# :AT#` each tick (a missing `GR`/`GD` fails the pol
 `:CT#` are diagnostics: logged on change, never published (DeviceState has the base member set only). A client
 exchange waits for at most the one poll exchange on the wire: the poll yields the I/O lock between exchanges while a
 client waits (the #2165 shape). Each exchange is logged at TRACE (`CMD :GR# RESP :GR...# in N ms`,
-`CMD :CtL# (blind)`, `CMD :Sr... ack in N ms`). ConformU runs from a macOS client marked a few members at 0.10 to
-0.13 s (FAST) at random, constant ones such as `CanMoveAxis` and `Connected` included; in each the TRACE log shows the
-request answered with no exchange waiting and the next request arriving about 100 ms later, so the time is outside
-the driver (protocol section 9 item 37). The committed report run had none. What stale means per getter:
+`CMD :CtL# (blind)`, `CMD :Sr... ack in N ms`). ConformU runs from a macOS client marked its second
+`Tracking Write` at 0.10 to 0.13 s (FAST) in nearly every run. That line times the first `TrackingRates` read
+(ConformU 4.5.3 labels it wrongly), and in the runs of 2026-12-22 that request reached the server about 110 ms after
+ConformU started its timer and was answered within a few ms. `CanMoveAxis`, `Connected` and `Description` were marked
+once each. The time is outside the driver (protocol section 9 item 37). The committed report run had none. What
+stale means per getter:
 
 - `RightAscension`, `Declination`, `Altitude`, `Azimuth`, `Tracking`: the last reading; a frame older than 3 s
   refuses with the fault text once three polls failed, and the link is lost after `util::kLinkStalenessBound`
@@ -99,20 +101,21 @@ the driver (protocol section 9 item 37). The committed report run had none. What
 - `SideOfPier`: mechanical, from the Dec axis angle `:CY#` minus the `:CG3#` offset (over 90 is `pierWest`).
   `:CY#` is re-read at every landing and verified stop check; when that re-read fails the stale angle is dropped, not
   served, until the next slow tick reads it. A `:CG3#` the connect missed is asked again in the slow poll tier (every
-  fifth poll, every 60th after three misses) until it answers, and a Sync whose `:CG3#` re-read fails drops the
-  pre-sync offset the same way. While either is missing the side is predicted from the hour angle
-  (`past_pole_locked()`: the DestinationSideOfPier rule on the served RA, the mount clock and the site), with one WARN
-  per connection (a reconnect logs it again); `pierUnknown` only when the site or the mount clock is missing too. The
-  prediction is latched (`pier_side_latch_`, under `mutex_`, no I/O): taken when the fallback first applies (the
-  connect's first frame, or the first frame after a reading was dropped), predicted again only at a driver-commanded
-  GOTO, Park or FindHome landing (a flip the mount chose included) and at a Sync, from the RA held then (Park and an
-  Alt/Az GOTO: the RA the poll last read during the slew). The RST tracks past the meridian up to its handset limit
-  and keeps its side, so a prediction made on every read would flip SideOfPier and the Dec guide sense at hour angle
-  0 with no axis move. MoveAxis and PulseGuide do not re-latch. A slew the driver did not command (the handset's) can
-  leave the latch wrong until the next driver landing, Sync or axis reading. A `:CY#`/`:CG3#` reading always wins and
-  ends the latch; `clear_session_state_locked()` clears it (disconnect, connect, abandoned connect). The same helper
+  fifth poll, every 60th after three misses) until it answers, and a Sync drops whichever of the two it could not
+  re-read (`:CG3#` moves with a Sync). While either is missing the side is the one last read (`pier_side_latch_`,
+  under `mutex_`, no I/O). When none was read this session it is predicted from the hour angle (`past_pole_locked()`:
+  the DestinationSideOfPier rule on the served RA, the mount clock and the site), once, when the fallback first
+  applies, with one WARN per connection (a reconnect logs it again); `pierUnknown` only when the site or the mount
+  clock is missing too. Without a reading the side is predicted again only when a GOTO, Park or FindHome ends
+  (`repredict_pier_side_locked()`): landed (a flip the mount chose included), or failed or stopped after the mount was
+  seen moving (`GotoWatch::moved`), from the RA held then (Park, an Alt/Az GOTO and a failure: the RA the poll last
+  read). The RST tracks past the meridian up to its handset limit and keeps its side, so a prediction made on every
+  read would flip SideOfPier and the Dec guide sense at hour angle 0 with no axis move. A Sync moves no axis, and
+  MoveAxis and PulseGuide keep the side too. A slew the driver did not command (the handset's) can leave the side
+  wrong until the next driver slew or axis reading. A `:CY#`/`:CG3#` reading always wins;
+  `clear_session_state_locked()` forgets the side (disconnect, connect, abandoned connect). The same helper
   decides the Dec wire direction (Motion, below), so the two agree. `Action("motionsafety")` reports
-  `pier_side_source` `mechanical` only while the reading is held, `ha_model` while the side is predicted or unknown
+  `pier_side_source` `mechanical` only while the reading is held, `ha_model` while the side is remembered, predicted or unknown
   (`pier_side_mechanical_locked()`, from the held frame).
   `TODO(rainbowastro-hw):` `:CY#`/`:CG3#` were seen on the RST-135 only (protocol section 9 item 16), and which ASCOM
   label goes with which branch awaits ConformU's extended SideOfPier read tests (item 11).
@@ -149,11 +152,10 @@ the driver (protocol section 9 item 37). The committed report run had none. What
   sent `:Ms#` for every North pulse); the vendor (always `:Ms#`) and INDI (always `:Mn#`) are each right on one side.
   MoveAxis is sky-referenced (a positive axis-1 rate raises Dec on both sides), as for Sky-Watcher and iOptron
   ([ascom-contract](ascom-contract.instructions.md#rainbow-astro-moveaxis-signs-pr-3622)). Without `:CY#`/`:CG3#` the
-  branch is the hour-angle prediction (SideOfPier, above). Only while the side is unknown even from the hour angle (no
+  branch is the side last read or predicted (SideOfPier, above). Only while the side is unknown even from the hour angle (no
   site or no mount clock as well), a Dec pulse or an axis-1 MoveAxis is refused `DriverException` naming
-  `:CY#`/`:CG3#` before anything is sent; RA motion still runs. Under the hour-angle prediction the branch is the
-  latched one (SideOfPier, above), so a guide session keeps its Dec sense while the mount tracks across the
-  meridian. The fake moves Dec by the same rule (`FakeRainbowAstroMount::set_pier_side_override()` pins a branch).
+  `:CY#`/`:CG3#` before anything is sent; RA motion still runs. That branch holds
+  while the mount tracks across the meridian and through a Sync, so a guide session keeps its Dec sense. The fake moves Dec by the same rule (`FakeRainbowAstroMount::set_pier_side_override()` pins a branch).
   `TODO(rainbowastro-hw):` PulseGuide North/South and MoveAxis axis 1 are unverified south of the equator (protocol
   section 9 item 11). The northern rule is applied there; the connect logs one WARN when the mount reports a negative
   latitude, and a client's negative SiteLatitude write logs one INFO (decision 0007 rule 9; the next connect reads
@@ -173,7 +175,7 @@ the driver (protocol section 9 item 37). The committed report run had none. What
   bounded by `util::kMaxHomeSearchDuration`, never retried. `TODO(rainbowastro-hw):` `:AH#`/`:GH#` behaviour and
   `:Ch#` on the MC models (protocol section 9 item 12).
 - Sync (`:Ck`) has no reply: it is confirmed by reading the position back, and `:CG3#` is re-read after it (a
-  failed re-read drops the offset, see SideOfPier); a Sync re-latches the predicted pier side from its read-back RA.
+  failed re-read drops the offset, see SideOfPier); a Sync never changes a remembered or predicted pier side.
   `CanSetPierSide` is false. `DestinationSideOfPier` validates its arguments, then predicts with the hour-angle rule
   (`util::pier_side_for_hour_angle`): a target east of the meridian lands `pierWest`, one on or west of it `pierEast`,
   from the local sidereal time of the mount clock (`utc_offset_`) and the mount's site. Without the site or the mount

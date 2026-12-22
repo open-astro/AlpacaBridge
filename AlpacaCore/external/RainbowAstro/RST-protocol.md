@@ -156,11 +156,12 @@ Model quirks to keep in mind:
   15 ms. Two are slow: `:Gt#` read back after a `:St` write took 85 to 95 ms, and `:GC#` 136 to
   142 ms on the first clock read of a connect or after a clock write (15 ms otherwise). So a set
   command does slow the next read of that value.
-- ConformU (macOS client) marked a few members at 0.10 to 0.13 s (FAST) at random: a `Tracking`
-  write in three runs, and the constant `CanMoveAxis` and `Connected` once each [H]. The TRACE
-  log shows the driver answering each with no exchange to wait for (a `Tracking` write sends
-  its blind `:Ct` within 2 ms) and the next request arriving about 100 ms later, so the time is
-  outside the driver (§9 item 37). The committed report run had none.
+- ConformU 4.5.3 (macOS client) marked its second `Tracking Write` line at 0.10 to 0.13 s (FAST)
+  in nearly every run [H]. That line is mislabelled: it times the first `TrackingRates` read,
+  about 1 s after the tracking restore. In the three runs of 2026-12-22 the request reached the
+  server 109 to 113 ms after ConformU started its timer and was answered within a few ms, with no
+  exchange waiting. `CanMoveAxis`, `Connected` and `Description` were marked once each. The time
+  is outside the driver (§9 item 37). The committed report run had none.
 - A per-command reply deadline of 250 to 500 ms is reasonable. INDIGO uses 0.2 s per frame and
   INDI 3 s [X].
 - Vendor pacing [V]: 20 ms between connect-time setup commands. In polling, 50 ms after every
@@ -383,17 +384,17 @@ Recommended AlpacaBridge poll:
     Tracking turns only the RA axis, so it never changes the branch; a GoTo, a flip or a Dec
     move past the pole does.
   - AlpacaBridge: while the mount has not answered `:CY#` or `:CG3#` (an MC model may never
-    answer them, §9 item 16; a `:CY#` re-read after a move failed; a `:CG3#` re-read after a
-    sync failed), the side and the Dec sense are predicted from the hour angle of the served RA
-    on the mount clock and site (the DestinationSideOfPier rule), with one WARN per connection.
-    The prediction is **latched**: taken when the fallback first applies (at the connect, or
-    when a reading is dropped), and predicted again only at a driver-commanded GoTo, Park or
-    FindHome landing (a flip the mount chose itself included) and at a sync, from the RA held
-    then. Tracking past the meridian therefore keeps the side, as the mount does; a prediction
-    made again on every read would flip SideOfPier and the Dec guide sense at hour angle 0.
-    MoveAxis and pulse guiding do not re-latch. A slew the driver did not command (the
-    handset's) can leave the latch wrong until the next driver landing, sync or reading. A
-    `:CY#`/`:CG3#` reading always wins and ends the latch; a disconnect clears it. With no site
+    answer them, §9 item 16; a re-read after a move or a sync failed), the side and the Dec
+    sense are the ones **last read**. When none was read this session they are predicted from
+    the hour angle of the served RA on the mount clock and site (the DestinationSideOfPier
+    rule), with one WARN per connection. Without a reading they are predicted again only when a
+    GoTo, Park or FindHome ends: landed (a flip the mount chose itself included), or failed or
+    stopped after the mount was seen moving, from the RA held then. Tracking past the meridian
+    therefore keeps the side, as the mount does; a prediction made again on every read would
+    flip SideOfPier and the Dec guide sense at hour angle 0. A sync moves no axis, and MoveAxis
+    and pulse guiding keep the side too. A slew the driver did not command (the handset's) can
+    leave the side wrong until the next driver slew or reading. A `:CY#`/`:CG3#` reading always
+    wins; a disconnect forgets the side. With no site
     or no mount clock either, SideOfPier is unknown (−1) and Dec motion is refused. The
     `motionsafety` action reports `pier_side_source` `mechanical` only while the reading is
     held, `ha_model` otherwise. A `:CG3#` the connect missed is asked again in the slow poll
@@ -443,8 +444,8 @@ Recommended AlpacaBridge poll:
   AlpacaBridge should use `:Ck` for SyncToCoordinates.
 - Changelog V2.0.10 says the sync or alignment model shifts the `CG3` offset, so re-read `:CG3#`
   after a sync. AlpacaBridge drops the pre-sync offset when that re-read fails (no reply or a
-  bad frame; a lost link fails the sync), so the side is the hour-angle prediction, latched from
-  the sync's read-back RA, until the slow poll tier reads `:CG3#` again (§5).
+  bad frame; a lost link fails the sync), and the pre-sync `:CY#` angle when that one does. The
+  side stays as it was before the sync until the poll reads the missing value again (§5).
 
 ### Abort
 
@@ -556,8 +557,8 @@ later, use the per-axis stops for MoveAxis(0) and to end pulses, and keep `:Q#` 
   PulseGuide North/South and MoveAxis on the Dec axis are unverified south of the equator.
   AlpacaBridge applies the same rule there and logs one WARN at connect when the mount reports
   a southern site, and one INFO when a client writes a southern SiteLatitude (§9 item 11).
-  Without the `:CY#`/`:CG3#` reading, the side that picks the direction is the latched
-  hour-angle prediction (§5), so a pulse after tracking past the meridian keeps its sense.
+  Without the `:CY#`/`:CG3#` reading, the side that picks the direction is the one last read
+  or predicted (§5), so a pulse after tracking past the meridian keeps its sense.
 - The vendor times each pulse on its own thread by spinning on the millisecond tick counter,
   so on Windows the pulse length is quantised to the scheduler tick [I]. An out-of-range
   Direction (≥ 4) sends `:RG#`, starts no stop thread, and leaves IsPulseGuiding stuck true [V].
@@ -585,8 +586,8 @@ later, use the per-axis stops for MoveAxis(0) and to end pulses, and keep `:Q#` 
 
 ### Pier side and forced flip
 
-- SideOfPier get: from `:CY#` and `:CG3#`, as described in §5; without them, AlpacaBridge's
-  latched hour-angle prediction (§5).
+- SideOfPier get: from `:CY#` and `:CG3#`, as described in §5; without them, the side
+  AlpacaBridge last read or predicted (§5).
 - The vendor's SideOfPier set acts only when pierEast is requested while the mount is West. It
   then sends `:Af1#` if the RA-axis angle > −90, else `:Af0#`, and re-slews to the current
   RA/Dec. Requesting pierWest is a silent no-op [V].
@@ -726,10 +727,10 @@ Run all motion checks on a bare mount only.
     temperature of 10 to 29.9 °C really get switched to solar or lunar tracking?
 15. Real formats of `:Cv#`, `:CP#` and `:GY#` (char 1 of `GY`), and which models answer them.
 16. Confirm `:CY#` and `:CG3#` on models other than the RST-135 (fw 220406 and 260319); a
-    model that never answers them gets the latched hour-angle prediction for SideOfPier and the
-    Dec sense (§5), right after a driver GoTo and wrong after a handset slew to the other side
-    until the next driver GoTo, Park, FindHome or sync. Find the meaning and persistence of `:Af1#`/`:Af0#`, and the flag state after a
-    power cycle.
+    model that never answers them gets the hour-angle prediction for SideOfPier and the Dec
+    sense (§5), right after a driver GoTo and wrong after a handset slew to the other side
+    until the next driver GoTo, Park or FindHome. Find the meaning and persistence of
+    `:Af1#`/`:Af0#`, and the flag state after a power cycle.
 17. Under what conditions does the mount report RA outside [0, 24) or |Dec| > 90?
 18. Seconds width of `:GR`, `:GD`, `:GA`, `:GZ`, `:Gt` and `:Gg` on older firmware.
 19. Do `:Cu1=` to `:Cu3=` writes persist in flash and overwrite the handset speeds?
@@ -763,6 +764,8 @@ Run all motion checks on a bare mount only.
     meridian limit keep the current side (like OnStepX "Best") or flip? What is the side after a
     GoTo with `:Af1#` set? Run ConformU with the extended SideOfPier read tests on a bare mount.
 37. Answered by the TRACE runs of 2026-12-21 (§3 Timeouts and timing): `:AT#` takes 15 ms, a
-    read-back after a set command up to 142 ms. ConformU's 0.10 to 0.13 s marks (`Tracking` write,
-    `CanMoveAxis`, `Connected`) had no exchange waiting in the driver; the time is between the
-    server and a macOS ConformU client, and a run on the board would show whether it remains.
+    read-back after a set command up to 142 ms. ConformU's 0.10 to 0.13 s marks (its second
+    `Tracking Write` line, which times the first `TrackingRates` read, in nearly every run;
+    `CanMoveAxis`, `Connected` and `Description` once each) had no exchange waiting in the
+    driver. The time is in a macOS ConformU client or the network, the logs cannot say which;
+    a run on the board would show whether it remains.

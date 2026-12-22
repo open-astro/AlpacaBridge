@@ -264,6 +264,7 @@ struct GotoWatch {
     std::uint64_t dispatch_seq = 0;  // the :MS#/:MA#/:Ch# write; 0 until it went out
     bool cl_seen = false;            // a CL1 read after the dispatch
     bool cl_ended = false;           // a CL0 read after that CL1
+    bool moved = false;              // the mount was seen moving (this motion, or one it superseded)
     std::optional<GotoEnd> goto_end;
     std::optional<HomeEnd> home_end;
 };
@@ -1432,7 +1433,7 @@ private:
         apply_events_locked(wire_->take_events());
         if (polled_.publish(token, frame)) {
             note_frame_published_locked(frame);
-            (void)past_pole_of_locked(frame);  // latches the hour-angle prediction when the fallback first applies
+            (void)past_pole_of_locked(frame);  // records the side read, or predicts it when none was ever read
         }
     }
 
@@ -2361,6 +2362,7 @@ public:
         }
         const bool tracking_before = tracking_before_stop_locked();
         const bool moving = motion_active_locked();
+        const bool slew_moved = slew_moved_locked();
         end_all_motion_locked();
         clear_kept_errors_locked();
         if (!moving) {
@@ -2372,7 +2374,7 @@ public:
             keep_tracking_after_stop_locked(tracking_before, "AbortSlew");
             return;
         }
-        const StopCheck check = arm_stop_check_locked("AbortSlew", tracking_before);
+        const StopCheck check = arm_stop_check_locked("AbortSlew", tracking_before, slew_moved);
         ALPACA_LOG_INFO(kLogTag, "AbortSlew: the mount was told to stop (:Q#)");
         io.unlock();
         start_stop_check(check);
@@ -2467,10 +2469,11 @@ public:
                 }
                 throw_reply_failure_locked(sent, "Unpark");
             }
+            const bool slew_moved = slew_moved_locked();
             end_all_motion_locked();
             at_park_ = false;
             clear_kept_errors_locked();
-            const StopCheck check = arm_stop_check_locked("Unpark", /*tracking_before=*/false);
+            const StopCheck check = arm_stop_check_locked("Unpark", /*tracking_before=*/false, slew_moved);
             ALPACA_LOG_INFO(kLogTag, "Unpark: the park in flight was stopped");
             io.unlock();
             start_stop_check(check);
@@ -2714,25 +2717,26 @@ private:
 
     // The one source of truth for the pier side, under mutex_ (a State lock): SideOfPier and the Dec wire direction
     // both read it, so they always agree. True past the pole (pierWest), false short of it (pierEast).
-    //  1. The mount's axis reading (dec_axis_past_pole()). It always wins, and it ends the latch below.
+    //  1. The mount's axis reading (dec_axis_past_pole()). It always wins, and pier_side_latch_ remembers it.
     //  2. While the mount has not answered :CY# or :CG3# (an MC model may never answer them, RST-protocol.md section 9
-    //     item 16; a :CY# re-read after a move failed): the hour-angle rule DestinationSideOfPier uses, on the served
-    //     RA and the mount-clock sidereal time, latched (pier_side_latch_) when the fallback first applies. A GEM keeps
-    //     its side while it tracks past the meridian (the RST tracks up to its handset limit), so a prediction made
-    //     again on every call would flip SideOfPier and the Dec guide sense at hour angle 0 with no axis move. The
-    //     latch is predicted again only where the driver knows the side may have changed: a GOTO, Park or FindHome
-    //     landing (a flip the mount chose included) and a Sync (relatch_pier_side_locked()). MoveAxis and PulseGuide
-    //     do not re-latch. A slew the driver did not command (the handset's) can leave it wrong until the next driver
-    //     landing, Sync or axis reading. One WARN per connection says the side is predicted; a reconnect logs
-    //     it again, once (decision 0007 rule 9: a client can repeat it only by reconnecting).
+    //     item 16; a re-read after a move or a Sync failed): pier_side_latch_, the side last read, or, when none was,
+    //     the hour-angle rule DestinationSideOfPier uses, on the served RA and the mount-clock sidereal time, taken
+    //     when the fallback first applies. A GEM keeps its side while it tracks past the meridian (the RST tracks up to
+    //     its handset limit), so a prediction made again on every call would flip SideOfPier and the Dec guide sense at
+    //     hour angle 0 with no axis move. The side is predicted again only where a slew may have changed it: a GOTO,
+    //     Park or FindHome that landed (a flip the mount chose included), or that failed or was stopped after the mount
+    //     was seen moving (repredict_pier_side_locked()). A Sync moves no axis, and MoveAxis and PulseGuide keep the
+    //     side too. A slew the driver did not command (the handset's) can leave it wrong until the next driver slew or
+    //     axis reading. One WARN per connection says the side is predicted; a reconnect logs it again, once (decision
+    //     0007 rule 9: a client can repeat it only by reconnecting).
     //  3. nullopt when neither is known (no site or no mount clock, decision 0019).
     std::optional<bool> past_pole_locked() const { return past_pole_of_locked(served_frame_locked()); }
 
     // past_pole_locked() on @p frame: the served one, or the one just published (publish_frame_locked(), so the latch
-    // is taken when the fallback first applies, not at the first client read). No I/O, never throws but for logging.
+    // is set as each frame arrives, not at the first client read). No I/O, never throws but for logging.
     std::optional<bool> past_pole_of_locked(const PolledFrame& frame) const {
         if (const auto past = dec_axis_past_pole(frame, dec_axis_offset_)) {
-            pier_side_latch_.reset();
+            pier_side_latch_ = past;  // kept if the reading is lost later
             return past;
         }
         if (!pier_side_latch_) {
@@ -2754,15 +2758,15 @@ private:
             ALPACA_LOG_WARN(kLogTag,
                             "The mount's Dec-axis angle is unavailable (:CY#/:CG3#); SideOfPier and the North/South "
                             "sense of PulseGuide and MoveAxis on axis 1 are predicted from the hour angle at the last "
-                            "GOTO, Park, FindHome or Sync (or the connect), which is wrong after a handset slew");
+                            "GOTO, Park or FindHome (or the connect), which is wrong after a handset slew");
         }
         pier_side_latch_ = predicted_past_pole(*lst, ra_hours);
     }
 
-    // Under mutex_, after a driver-commanded GOTO, Park or FindHome landing or a Sync wrote the held frame: the latch
-    // is predicted again from the RA held now (the landing or Sync read-back RA; Park and an Alt/Az GOTO keep the RA
-    // the poll last read during the slew). An axis reading in that frame wins and leaves no latch.
-    void relatch_pier_side_locked() {
+    // Under mutex_, after a GOTO, Park or FindHome ended (landed, failed or stopped): the side is predicted again from
+    // the RA held now (the read-back RA of a landing or a stop; Park, an Alt/Az GOTO and a failure keep the RA the poll
+    // last read). An axis reading in the held frame wins.
+    void repredict_pier_side_locked() {
         const auto held = polled_.read();
         if (!held) return;
         pier_side_latch_.reset();
@@ -2872,6 +2876,16 @@ private:
         return frame.has_value() && frame->value.mount_slewing;
     }
 
+    // Whether the slew running now was seen moving the mount: the driver's own (GotoWatch::moved), or a GOTO the mount
+    // reports. A stop before that leaves the pier side as it was. Under mutex_.
+    bool slew_moved_locked() const {
+        if (goto_watch_ && goto_watch_->moved) {
+            return true;
+        }
+        const auto frame = polled_.read();
+        return frame.has_value() && frame->value.mount_slewing;
+    }
+
     // GOTO while GOTO is refused (DECISIONS): the driver's own, or one the mount runs that the driver did not start
     // (a stop check of the driver's own is not one). Under mutex_.
     void refuse_while_goto_locked(const char* who) const {
@@ -2907,7 +2921,11 @@ private:
             return;  // AbortSlew, a newer command or a disconnect owns the mount now
         }
         motion_error_ = KeptMotionError{family, text};
+        const bool moved = goto_watch_->moved;  // watch_is_locked(): the watch is there
         drop_goto_watch_locked();
+        if (moved) {
+            repredict_pier_side_locked();  // a slew that failed on the way may have changed the side
+        }
         slew_hold_.clear();
         parking_ = false;
         if (client_caused) {
@@ -3140,6 +3158,7 @@ private:
     // Under mutex_: the claim of a GOTO, Park or FindHome (both axes; supersedes everything on them), its watch and
     // its start grace. Slewing reads true from here (decision 0022 rule 2).
     util::MotionClaim begin_motion_claim_locked(const MotionPlan& plan) {
+        const bool moved = slew_moved_locked();  // Park over a running GOTO: that GOTO's move still counts
         drop_goto_watch_locked();
         const util::MotionClaim claim = motion_owner_.claim(util::MotionCommand::Slew);
         end_stop_check_locked();
@@ -3153,6 +3172,7 @@ private:
         watch.family = plan.family;
         watch.target = plan.target;
         watch.alt_az = plan.alt_az;
+        watch.moved = moved;
         goto_watch_ = watch;
         slew_hold_.arm(clock_.now(), plan.family == MotionFamily::Home ? kHomeStartGrace : kSlewStartGrace);
         return claim;
@@ -3484,6 +3504,7 @@ private:
             progress.ended = true;
         }
         progress.started = progress.started || progress.ended || goto_watch_->cl_seen;
+        goto_watch_->moved = goto_watch_->moved || progress.started;
         const auto now = clock_.now();
         if (progress.ended) {
             if (!progress.landing) {
@@ -3515,6 +3536,7 @@ private:
         if (stationary && plan.start &&
             util::axis_miss_arcsec(stationary->position, *plan.start) > kStartMoveToleranceArcsec) {
             progress.started = true;
+            if (goto_watch_) goto_watch_->moved = true;  // the read above dropped mutex_
             return {};
         }
         if (now - plan.dispatched_at < kSlewStartGrace) {
@@ -3589,6 +3611,7 @@ private:
                            util::axis_miss_arcsec(position->position, *plan.start) > kStartMoveToleranceArcsec;
         const bool result_changed = result.ok() && plan.home_before && result.value != *plan.home_before;
         progress.started = progress.started || progress.homing_seen || goto_watch_->cl_seen || moved || result_changed;
+        goto_watch_->moved = goto_watch_->moved || progress.started;
         if (progress.homing_seen && homing.ok() && !homing.value) {
             // The search flag fell and no CH frame came: :GH# decides.
             if (result.ok() && result.value == HomeEnd::Found) {
@@ -3691,7 +3714,7 @@ private:
                 frame.tracking = *tracking_now;
             }
         });
-        relatch_pier_side_locked();  // the landing may be on the other side (a flip the mount chose included)
+        repredict_pier_side_locked();  // the landing may be on the other side (a flip the mount chose included)
         drop_goto_watch_locked();
         slew_hold_.clear();
         switch (plan.family) {
@@ -3716,16 +3739,18 @@ private:
         std::uint64_t epoch = 0;
         util::MotionClaim observed;
         bool tracking_before = false;
+        bool slew_moved = false;  // the stop ended a slew that was moving: the pier side may have changed
         std::string who;
     };
 
     // Under mutex_, after the caller's :Q# went out: a stop check of its own epoch and its own hold (never the shared
     // slew_hold_). Any newer claim ends it (end_stop_check_locked()).
-    StopCheck arm_stop_check_locked(const char* who, bool tracking_before) {
+    StopCheck arm_stop_check_locked(const char* who, bool tracking_before, bool slew_moved) {
         end_stop_check_locked();
         stop_hold_.arm(clock_.now(), kStopHold);
         stop_check_epoch_ = stop_epoch_;
-        return StopCheck{stop_epoch_, motion_owner_.observe(util::MotionOwner::kBothAxes), tracking_before, who};
+        return StopCheck{stop_epoch_, motion_owner_.observe(util::MotionOwner::kBothAxes), tracking_before, slew_moved,
+                         who};
     }
 
     // With no driver lock held, so the StateLock below cannot find this thread's lock table full (its only throw). A
@@ -3843,13 +3868,16 @@ private:
                 if (angles.ok()) {
                     frame.axis_angles = angles.value;
                 } else {
-                    frame.axis_angles.reset();  // as the landing: never a pre-move branch after a move
+                    frame.axis_angles.reset();  // as the landing: never a pre-move angle after a move
                 }
                 frame.mount_slewing = false;
                 if (tracking_now) {
                     frame.tracking = *tracking_now;
                 }
             });
+            if (check.slew_moved) {
+                repredict_pier_side_locked();  // a stopped MoveAxis keeps the side, a stopped slew may not have
+            }
             stop_hold_.clear();
             if (expected_mme_ > 0) {
                 expected_mme_window_.arm(clock_.now(), kExpectedMmeWindow);
@@ -4063,10 +4091,11 @@ private:
                 }
                 throw_reply_failure_locked(sent, "MoveAxis stop");
             }
+            const bool slew_moved = slew_moved_locked();
             end_all_motion_locked();
             clear_kept_errors_locked();
             ALPACA_LOG_INFO(kLogTag, "MoveAxis stop ended the driver's GOTO (:Q#)");
-            return arm_stop_check_locked("MoveAxis", tracking_before);
+            return arm_stop_check_locked("MoveAxis", tracking_before, slew_moved);
         }
         motion_owner_.cancel(bit);
         move_axis_cap_.cancel(axis);
@@ -4446,8 +4475,8 @@ private:
                 AlpacaError::DriverException);
         }
         // A sync can move the Dec-axis zero the mount reports (:CG3#). A failed read drops the pre-sync value rather
-        // than keep a zero the sync may have moved: the poll's slow tier asks again (sample_locked()), and the
-        // hour-angle prediction re-latched below covers the gap.
+        // than keep a zero the sync may have moved: the poll's slow tier asks again (sample_locked()), and
+        // pier_side_latch_ keeps the side until then: a sync moves no axis.
         const auto offset =
             w.call([](RainbowAstroProtocolWrapper& protocol) { return protocol.read_dec_axis_offset(); });
         if (offset.ok()) {
@@ -4466,9 +4495,10 @@ private:
             held.dec_degrees = dec_read;
             if (angles.ok()) {
                 held.axis_angles = angles.value;
+            } else {
+                held.axis_angles.reset();  // the pre-sync angle does not go with the re-read :CG3# zero
             }
         });
-        relatch_pier_side_locked();
         ALPACA_LOG_INFO(kLogTag, std::string(who) + " to " + format_position(ra, dec));
     }
 
@@ -4695,8 +4725,8 @@ private:
     std::optional<int> mount_utc_offset_east_;
     bool client_utc_warned_ = false;
     mutable bool pier_side_fallback_warned_ = false;  // past_pole_locked()'s WARN, once per connection
-    // past_pole_locked()'s hour-angle prediction, latched (true: pierWest): set when the fallback first applies,
-    // re-predicted at a driver landing or a Sync (relatch_pier_side_locked()), dropped by an axis reading.
+    // The side past_pole_locked() answers without an axis reading (true: pierWest): the side last read, else the
+    // hour-angle prediction. Predicted again when a slew ends (repredict_pier_side_locked()), never by a Sync.
     mutable std::optional<bool> pier_side_latch_;
     std::atomic<std::uint64_t> utc_write_generation_{0};
     std::optional<std::pair<double, double>> axis_rate_range_;

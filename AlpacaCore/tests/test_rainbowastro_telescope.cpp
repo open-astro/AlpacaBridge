@@ -1137,8 +1137,8 @@ TEST_CASE("Rainbow Astro Telescope Driver - without :CY#/:CG3# the pier side is 
     jog_dec_expecting(rig, 20.0 * kSidereal, ":Ms#");
     CHECK(warns.count() == 1);  // once per connection, however often the fallback runs
 
-    // A slew the driver did not command (the handset's) is not seen: the latch holds until a landing, a Sync or a
-    // reconnect (documented). The reconnect predicts again.
+    // A slew the driver did not command (the handset's) is not seen: the side holds until a driver slew, a
+    // reading or a reconnect (documented). The reconnect predicts again.
     place_at_hour_angle(rig, 2.0, -60.0);
     rig.poll(1);
     CHECK(d.get_side_of_pier() == 1);
@@ -1151,12 +1151,12 @@ TEST_CASE("Rainbow Astro Telescope Driver - without :CY#/:CG3# the pier side is 
 
 // A mount that never answers :CG3# tracks across the meridian and keeps its side (counterweight up, as the RST does
 // up to its handset limit): the latched prediction holds, where predicting again would flip SideOfPier and the Dec
-// guide sense at hour angle 0. A Sync and a GOTO landing predict again; a :CY#/:CG3# reading always wins.
+// guide sense at hour angle 0. A Sync moves no axis, so it keeps the side too; a GOTO landing predicts again; a
+// :CY#/:CG3# reading always wins.
 // Falsified by: rainbowastro_telescope_driver.cpp past_pole_of_locked() predicting on every call (`if
 // (!pier_side_latch_)` made always true: the side reads 0 and North goes out as :Mn# at hour angle +0.5),
-// relatch_pier_side_locked() not called in land_motion() (the side stays 1 after the landing at +2) or in sync_to()
-// (it stays 1 after the Sync), or past_pole_of_locked() answering the latch before the axis reading (the side stays 0
-// once :CG3# answers).
+// sync_to() calling repredict_pier_side_locked() (the side reads 0 after the Sync), or past_pole_of_locked() answering
+// the latch before the axis reading (the side stays 1 once :CG3# answers).
 TEST_CASE("Rainbow Astro Telescope Driver - the predicted pier side holds while the mount tracks across the meridian",
           "[rainbowastro][telescope][unit]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(180));
@@ -1186,13 +1186,17 @@ TEST_CASE("Rainbow Astro Telescope Driver - the predicted pier side holds while 
     pulse_expecting(rig, 0, ":Ms#");
     CHECK(rig.mount.count(":Mn#") == north_before);
 
-    // A Sync predicts again, from its read-back RA (the hour angle +0.5 now).
+    // A re-centring Sync there keeps the side: no axis moved.
     rig.call_stepping([&] { d.sync_to_coordinates(ra, 30.0); });
+    CHECK(d.get_side_of_pier() == 1);
+    pulse_expecting(rig, 0, ":Ms#");
+    CHECK(rig.mount.count(":Mn#") == north_before);
+
+    // A GOTO landing predicts again: over to pierEast, then back.
+    rig.mount.set_pier_side_override(std::nullopt);
+    goto_hour_angle(rig, 2.0, 30.0);
     CHECK(d.get_side_of_pier() == 0);
     pulse_expecting(rig, 0, ":Mn#");
-
-    // A GOTO landing on the other side predicts again.
-    rig.mount.set_pier_side_override(std::nullopt);
     goto_hour_angle(rig, -2.0, 30.0);
     CHECK(d.get_side_of_pier() == 1);
     pulse_expecting(rig, 0, ":Ms#");
@@ -1208,9 +1212,9 @@ TEST_CASE("Rainbow Astro Telescope Driver - the predicted pier side holds while 
 
 // A Sync can move the :CG3# zero (the vendor V2.0.10 changelog; the fake shifts it by 100 degrees here). When the
 // re-read after the Sync fails, the pre-sync offset is dropped, not kept: kept, the new :CY# angle less the old offset
-// reads pierWest at hour angle +2. The hour-angle prediction covers the gap and the slow tier reads :CG3# again.
+// reads pierWest at hour angle +2. The side read before the Sync covers the gap and the slow tier reads :CG3# again.
 // Falsified by: rainbowastro_telescope_driver.cpp sync_to() keeping dec_axis_offset_ when its :CG3# read fails (the
-// `dec_axis_offset_.reset();` after "the hour-angle prediction re-latched below covers the gap" removed): the side
+// `dec_axis_offset_.reset();` after "pier_side_latch_ keeps the side until then" removed): the side
 // reads 1 and North goes out as :Ms#.
 TEST_CASE("Rainbow Astro Telescope Driver - a Sync whose :CG3# re-read fails drops the stale offset",
           "[rainbowastro][telescope][unit]") {
@@ -1228,7 +1232,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - a Sync whose :CG3# re-read fails dro
     const int cg3_before = rig.mount.count(":CG3#");
     rig.call_stepping([&] { d.sync_to_coordinates(d.get_right_ascension(), d.get_declination()); });
     REQUIRE(rig.mount.count(":CG3#") == cg3_before + 1);  // the Sync asked, and got no reply
-    CHECK(d.get_side_of_pier() == 0);                     // predicted, not :CY# 130 less the stale 0
+    CHECK(d.get_side_of_pier() == 0);                     // kept, not :CY# 130 less the stale 0
     CHECK(d.action("motionsafety", "") == util::format_motion_safety(true, util::PierSideSource::HaModel, false));
     pulse_expecting(rig, 0, ":Mn#");
 
@@ -1236,6 +1240,110 @@ TEST_CASE("Rainbow Astro Telescope Driver - a Sync whose :CG3# re-read fails dro
     CHECK(rig.mount.count(":CG3#") == cg3_before + 2);
     CHECK(d.get_side_of_pier() == 0);
     CHECK(d.action("motionsafety", "") == util::format_motion_safety(true, util::PierSideSource::Mechanical, false));
+    CHECK(rig.mount.protocol_violations().empty());
+}
+
+// A reading replaces the predicted side, and the side it gave stays when the reading is lost: the mount is on
+// pierWest at hour angle +2 (it tracked past the meridian), so the connect's prediction (pierEast) and a fresh one are
+// both wrong. A Sync shifts the :CG3# zero here, so the pre-sync :CY# angle does not go with the new zero either.
+// Falsified by: rainbowastro_telescope_driver.cpp past_pole_of_locked() not recording the reading (`pier_side_latch_ =
+// past;` removed: the connect's 0 comes back after the first Sync), or sync_to() keeping the held :CY# angle when its
+// re-read fails (`held.axis_angles.reset();` removed: 150 less the new zero 100 reads pierEast after the second Sync).
+TEST_CASE("Rainbow Astro Telescope Driver - a lost axis reading keeps the pier side it gave",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.mount.go_silent(":CY#");
+    rig.mount.set_pier_side_override(1);
+    place_at_hour_angle(rig, 2.0, 30.0);
+    rig.connect_paused();
+    d.set_tracking(true);
+    REQUIRE(d.get_side_of_pier() == 0);  // predicted: wrong, and nothing tells the driver so
+
+    const auto read_axis_again = [&] {
+        rig.mount.go_silent(":CY#", 0);
+        rig.mount.go_silent(":CG3#", 0);
+        rig.poll(5);
+        REQUIRE(d.get_side_of_pier() == 1);
+    };
+    read_axis_again();
+
+    // The :CG3# re-read after a Sync fails.
+    rig.mount.go_silent(":CG3#");
+    rig.call_stepping([&] { d.sync_to_coordinates(d.get_right_ascension(), d.get_declination()); });
+    CHECK(d.get_side_of_pier() == 1);
+    pulse_expecting(rig, 0, ":Ms#");
+    read_axis_again();
+
+    // The :CY# re-read after a Sync fails, with the zero moved by the Sync.
+    rig.mount.set_sync_cg3_shift(100.0);
+    rig.mount.go_silent(":CY#");
+    rig.call_stepping([&] { d.sync_to_coordinates(d.get_right_ascension(), d.get_declination()); });
+    CHECK(d.get_side_of_pier() == 1);
+    pulse_expecting(rig, 0, ":Ms#");
+    CHECK(rig.mount.protocol_violations().empty());
+}
+
+// Without :CY# a slew that ended short of its target may have changed the side, so it is predicted again; a stopped
+// MoveAxis and a GOTO the mount refused changed nothing, so the side stays. place_at_hour_angle() then stands for
+// tracking across the meridian (or the handset): the held side and a fresh prediction differ.
+// Falsified by: rainbowastro_telescope_driver.cpp run_stop_check() not calling repredict_pier_side_locked() (1 after
+// the aborted GOTO), or calling it whatever was stopped (`if (check.slew_moved)` made always true: 1 after the
+// aborted MoveAxis); keep_motion_failure_locked() not calling it (1 after the cancelled GOTO), or calling it for a
+// refused target (`if (moved)` made always true: 1 after the refused GOTO).
+TEST_CASE(
+    "Rainbow Astro Telescope Driver - a slew that ended early predicts the pier side again, a stopped jog keeps it",
+    "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.mount.go_silent(":CY#");
+    const auto hour_angle = [&] {
+        return std::remainder(rig.mount.motion().lst_hours() - rig.mount.motion().ra_hours(), 24.0);
+    };
+    const auto start_goto = [&](double ha) {
+        const int sent = rig.mount.count(":MS#");
+        d.slew_to_coordinates_async(std::fmod(rig.mount.motion().lst_hours() - ha + 48.0, 24.0), -30.0);
+        REQUIRE(rig.sent(":MS#", sent + 1));
+    };
+
+    SECTION("a GOTO that ended early") {
+        place_at_hour_angle(rig, -2.0, -30.0);
+        rig.connect_paused();
+        d.set_tracking(true);
+        REQUIRE(d.get_side_of_pier() == 1);
+        start_goto(4.0);
+        REQUIRE(rig.step_until([&] { return hour_angle() > 1.0; }));
+        REQUIRE(rig.mount.goto_active());
+        SECTION("stopped by AbortSlew") { rig.abort_slew_stepping(); }
+        SECTION("cancelled at the hand controller") {
+            rig.poll(1);  // the RA the poll last read is what the failure predicts from
+            rig.mount.end_goto_with('E');
+            REQUIRE(rig.step_until([&] { return throws([&] { return d.get_slewing(); }); }));
+        }
+        CHECK(d.get_side_of_pier() == 0);
+    }
+    SECTION("nothing that can change the side moved") {
+        place_at_hour_angle(rig, 2.0, -30.0);
+        rig.connect_paused();
+        d.set_tracking(true);
+        REQUIRE(d.get_side_of_pier() == 0);
+        place_at_hour_angle(rig, -1.0, -30.0);
+        rig.poll(1);
+        REQUIRE(d.get_side_of_pier() == 0);
+        SECTION("a MoveAxis stopped by AbortSlew") {
+            d.move_axis(0, 20.0 * kSidereal);
+            REQUIRE(rig.sent(":Me#"));
+            rig.abort_slew_stepping();
+        }
+        SECTION("a GOTO refused at the altitude limits") {
+            rig.mount.set_altitude_limits(89.0, 91.0);
+            start_goto(-1.5);
+            REQUIRE(rig.step_until([&] { return throws([&] { return d.get_slewing(); }); }));
+        }
+        CHECK(d.get_side_of_pier() == 0);
+    }
     CHECK(rig.mount.protocol_violations().empty());
 }
 
@@ -1277,13 +1385,15 @@ TEST_CASE("Rainbow Astro Telescope Driver - a :CG3# the connect missed is asked 
     CHECK(rig.mount.protocol_violations().empty());
 }
 
-// A failed :CY# re-read after a move drops the pre-move axis reading: until the next slow-tick :CY# answers, the side
-// and the Dec sense are the hour-angle prediction of where the move ended (pierEast at hour angle +2), not the stale
-// pierWest. The fake is pinned pierWest throughout, so the restored reading is pierWest again.
+// A failed :CY# re-read after a move drops the pre-move axis reading until the next slow-tick :CY# answers. After a
+// GOTO the side and the Dec sense are the hour-angle prediction of where it ended (pierEast at hour angle +2), not the
+// stale pierWest; after a stopped MoveAxis they stay as last read. The fake is pinned pierWest throughout, so the
+// restored reading is pierWest again.
 // Falsified by: rainbowastro_telescope_driver.cpp land_motion() keeping the stale angle when :CY# fails
 // (`frame.axis_angles.reset();` removed after "A failed read leaves the branch unknown"), or run_stop_check() doing
 // the same after AbortSlew (`frame.axis_angles.reset();  // as the landing` removed): SideOfPier would read 1 and
-// North go out as :Ms#.
+// North go out as :Ms# after the GOTO, and the motionsafety action would report the stale angle as mechanical after the
+// MoveAxis.
 TEST_CASE("Rainbow Astro Telescope Driver - a failed :CY# re-read after a move drops the stale pier side",
           "[rainbowastro][telescope][unit]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
@@ -1321,8 +1431,10 @@ TEST_CASE("Rainbow Astro Telescope Driver - a failed :CY# re-read after a move d
     const int cy_before_stop = rig.mount.count(":CY#");
     rig.abort_slew_stepping();
     REQUIRE(rig.mount.count(":CY#") > cy_before_stop);  // the stop check asked
-    CHECK(d.get_side_of_pier() == 0);
-    pulse_expecting(rig, 0, ":Mn#");
+    CHECK(d.action("motionsafety", "") ==
+          alpacacore::util::format_motion_safety(true, alpacacore::util::PierSideSource::HaModel, false));
+    CHECK(d.get_side_of_pier() == 1);
+    pulse_expecting(rig, 0, ":Ms#");
 
     rig.mount.go_silent(":CY#", 0);
     rig.poll(10);
