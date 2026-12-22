@@ -302,8 +302,7 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
   padding, not a request). This also settles the per-request timeout
   question that two review rounds on #233 got wrong in different ways: a
   worker only ever reads a connection whose request has already begun
-  arriving, so every body recv runs under the plain 30 s `kSocketTimeoutSeconds`
-  bound set at accept time and there is no idle timeout to restore. Tests:
+  arriving, so there is no idle timeout to restore. Tests:
   the slow-body and pre-carried-headers cases in `test_server_socket.cpp`
   (16 s gap inside request 2's body, in its own write and pre-carried).
   **The header phase has its own deadline** (issue #1694): the request line
@@ -315,6 +314,11 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
   per-address cap is no defence (its default equals the pool size). Test: the
   header-deadline case in `test_server_socket.cpp`, shortened through
   `Server::set_header_deadline_for_test()`.
+  **The body phase has one too**: the whole body (at most 64 KiB) must arrive
+  within `kBodyDeadlineSeconds` (30 s) of the end of the headers, with the same
+  `poll()` before each recv and the same 408. Never check a deadline only after
+  a blocking recv returned. Test: the body-deadline case, shortened through
+  `Server::set_body_deadline_for_test()`.
 - **Persistence is opt-in: a connection may only stay open for an exchange we
   framed correctly** (2026-09-08, PR #233 review). Keep-alive turned every
   latent framing gap into a stream desync, because leftover or mis-framed

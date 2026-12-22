@@ -1246,6 +1246,64 @@ int main() {
         trickle_server.stop();
     }
 
+    // A client that trickles its request body, or sends none, cannot hold a
+    // worker past the body deadline either. Before it, only a recv that timed
+    // out after 30 s of silence or a check made after a recv returned ended the
+    // body phase. The deadline is shortened to 500 ms; the trickle (one byte
+    // every 50 ms) would take 20 s to finish the body.
+    {
+        // case: body deadline answers 408 to a trickling or silent client and frees the worker
+        Watchdog watchdog(std::chrono::seconds(60), "body deadline on a trickling client");
+        alpacahttp::Config body_config;
+        body_config.set_http_port(0);
+        body_config.set_discovery_enabled(false);
+        body_config.set_thread_pool_size(1);
+        alpacahttp::Server body_server(body_config);
+        body_server.set_body_deadline_for_test(std::chrono::milliseconds(500));
+        body_server.start_async();
+        const auto body_port = wait_for_bound_port(body_server, 2000);
+        EXPECT(body_port != 0);
+
+        timeval five_seconds{};
+        five_seconds.tv_sec = 5;
+        for (const bool silent : {false, true}) {
+            int fd = connect_local(body_port);
+            EXPECT(fd >= 0);
+            EXPECT(setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &five_seconds, sizeof(five_seconds)) == 0);
+            send_all(fd, "PUT /management/apiversions HTTP/1.1\r\nHost: localhost\r\nContent-Length: 400\r\n\r\n");
+            std::atomic<bool> stop_trickle{silent};
+            const auto started = std::chrono::steady_clock::now();
+            std::thread trickler([&] {
+                for (int i = 0; i < 400 && !stop_trickle.load(); ++i) {
+                    if (::send(fd, "a", 1, MSG_NOSIGNAL) != 1) {
+                        return;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                }
+            });
+            std::string carry;
+            const std::string answer = read_one_response(fd, carry);
+            const auto waited = std::chrono::steady_clock::now() - started;
+            stop_trickle = true;
+            trickler.join();
+            EXPECT(answer.rfind("HTTP/1.1 408 ", 0) == 0);
+            EXPECT(answer.find("\r\n\r\nRequest body took too long to arrive") != std::string::npos);
+            EXPECT(waited >= std::chrono::milliseconds(400));
+            EXPECT(waited < std::chrono::seconds(3));
+            ::close(fd);
+
+            // The only worker is free again.
+            int next_fd = connect_local(body_port);
+            EXPECT(next_fd >= 0);
+            EXPECT(setsockopt(next_fd, SOL_SOCKET, SO_RCVTIMEO, &five_seconds, sizeof(five_seconds)) == 0);
+            std::string next_carry;
+            send_all(next_fd, kGet11);
+            EXPECT(read_one_response(next_fd, next_carry).rfind("HTTP/1.1 200 ", 0) == 0);
+            ::close(next_fd);
+        }
+        body_server.stop();
+    }
+
     // A connection is force-closed after kMaxRequestsPerConnection requests,
     // even though every one of them individually asked to keep the
     // connection alive -- the worker-pinning mitigation added in response to

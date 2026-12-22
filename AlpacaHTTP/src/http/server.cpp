@@ -917,6 +917,14 @@ constexpr int kRequestDeadlineSeconds = 120;
 // equals the pool size. A real client sends its headers in one write.
 constexpr int kHeaderDeadlineSeconds = 10;
 
+// Upper bound on how long the body of one request may take to arrive once its
+// headers are in. Like the header wait, each body recv waits only for the time
+// this leaves, so a peer that trickles a body, or sends none, cannot hold a
+// worker for the whole request deadline plus a final 30 s recv. A body is at
+// most 64 KiB (Request::kMaxBodyBytes), so this asks for about 2 KiB/s; a pause
+// a slow link needs still fits.
+constexpr int kBodyDeadlineSeconds = 30;
+
 // Finite whole-response allowance: the greater of 120 s and the serialized
 // header/body bytes at 64 KiB/s, rounded up by util::send_budget. Large images
 // receive more time on slow links; a peer that stops making progress still
@@ -1082,15 +1090,16 @@ bool wait_readable_until(util::SocketHandle socket_fd, std::chrono::steady_clock
 // timed-out socket nothing can be sent); the caller closes the connection.
 //
 // The header phase ends at `header_budget` from entry (kHeaderDeadlineSeconds
-// in production): each header recv waits only for the time that leaves, and
-// the deadline is answered 408. Every body recv runs under the per-request
-// kSocketTimeoutSeconds bound set at accept time. The wait BETWEEN requests
+// in production) and the body phase at `body_budget` from the end of the headers
+// (kBodyDeadlineSeconds): each recv waits only for the time that leaves, and
+// either deadline is answered 408. The wait BETWEEN requests
 // never happens in this function: a worker only reads a connection the reactor
 // has already seen become readable (or one with carried bytes), so by the time
 // we get here the request has begun arriving and deserves the same budget as
 // request 1.
 bool read_request(util::SocketHandle socket_fd, std::string& raw_request, std::string& surplus,
-                  std::chrono::milliseconds header_budget, const Server::SystemCalls& calls) {
+                  std::chrono::milliseconds header_budget, std::chrono::milliseconds body_budget,
+                  const Server::SystemCalls& calls) {
     char buffer[8192];
 
     // Total-request wall-clock deadline. SO_RCVTIMEO bounds each individual
@@ -1225,9 +1234,14 @@ bool read_request(util::SocketHandle socket_fd, std::string& raw_request, std::s
 
     // Read exactly Content-Length body bytes
     const std::size_t expected_total = header_end + 4 + content_length;
+    const auto body_deadline = calls.now() + body_budget;
     while (raw_request.size() < expected_total) {
         std::size_t remaining = expected_total - raw_request.size();
         int chunk = static_cast<int>(std::min(remaining, sizeof(buffer)));
+        if (!wait_readable_until(socket_fd, body_deadline, calls)) {
+            send_error(socket_fd, 408, "Request Timeout", "Request body took too long to arrive");
+            return false;
+        }
         int bytes_read = calls.recv(socket_fd, buffer, chunk);
         if (bytes_read <= 0) {
             return false;
@@ -1265,6 +1279,9 @@ Server::ServeResult Server::serve_one_request(Connection& conn) {
                       header_deadline_.count() > 0
                           ? header_deadline_
                           : std::chrono::milliseconds(std::chrono::seconds(kHeaderDeadlineSeconds)),
+                      body_deadline_.count() > 0
+                          ? body_deadline_
+                          : std::chrono::milliseconds(std::chrono::seconds(kBodyDeadlineSeconds)),
                       calls_)) {
         return ServeResult::Close;
     }

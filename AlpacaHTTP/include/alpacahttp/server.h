@@ -118,6 +118,8 @@ public:
     // it without waiting out the production bound (issue #1694). Set before
     // start().
     void set_header_deadline_for_test(std::chrono::milliseconds deadline) { header_deadline_ = deadline; }
+    // Test-only: as above for the body-phase deadline (30 s, kBodyDeadlineSeconds).
+    void set_body_deadline_for_test(std::chrono::milliseconds deadline) { body_deadline_ = deadline; }
 #endif
 
     // Wait for server to stop
@@ -342,6 +344,8 @@ private:
     // Header-phase deadline override; zero means kHeaderDeadlineSeconds
     // (server.cpp). Only the test hook sets it.
     std::chrono::milliseconds header_deadline_{0};
+    // Body-phase deadline override; zero means kBodyDeadlineSeconds.
+    std::chrono::milliseconds body_deadline_{0};
 
 #ifdef ALPACAHTTP_ENABLE_TEST_HOOKS
     std::function<void()> before_stopped_reap_;
