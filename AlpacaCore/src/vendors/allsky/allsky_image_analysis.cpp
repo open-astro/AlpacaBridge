@@ -136,6 +136,17 @@ double median_of(std::vector<float> v) {
     return *mid;
 }
 
+// The scans of a JPEG, never fewer than the decoder meets: every start-of-scan marker in the bytes. Inside a scan's
+// data an 0xFF is followed by 0x00 or a restart marker, so only a segment such as an embedded thumbnail adds to it.
+long long count_scans(const std::string& jpeg_bytes) {
+    long long scans = 0;
+    for (std::size_t at = jpeg_bytes.find("\xFF\xDA"); at != std::string::npos;
+         at = jpeg_bytes.find("\xFF\xDA", at + 2)) {
+        ++scans;
+    }
+    return scans;
+}
+
 }  // namespace
 
 GrayImage decode_allsky_jpeg(const std::string& jpeg_bytes) {
@@ -163,6 +174,12 @@ GrayImage decode_allsky_jpeg(const std::string& jpeg_bytes) {
     if (static_cast<long long>(w) * h > kAllskyMaxPixels) {
         throw AlpacaException("Allsky image is " + std::to_string(w) + "x" + std::to_string(h) + ", over the " +
                                   std::to_string(kAllskyMaxPixels / 1'000'000) + " MP the driver decodes",
+                              AlpacaError::DriverException);
+    }
+    const long long scans = count_scans(jpeg_bytes);
+    if (scans > kAllskyMaxScans || scans * w * h > kAllskyMaxScannedPixels) {
+        throw AlpacaException("Allsky image has " + std::to_string(scans) + " scans for " + std::to_string(w) + "x" +
+                                  std::to_string(h) + " pixels, more than the driver decodes",
                               AlpacaError::DriverException);
     }
     std::unique_ptr<stbi_uc, void (*)(void*)> full(
@@ -242,12 +259,13 @@ AllskyAnalysis analyse_allsky_image(const GrayImage& image, const AllskyRoi& roi
     for (std::size_t i : roi_index) {
         if (sat_grown[i] > 0.0f) continue;
         if (th[i] > threshold && th[i] >= local_max[i]) {
-            ++stars;
+            if (++stars > kAllskyMaxStars) continue;  // counted, but not kept
             result.positions.push_back(AllskyPoint{static_cast<int>(i % static_cast<std::size_t>(w)),
                                                    static_cast<int>(i / static_cast<std::size_t>(w))});
         }
     }
     result.stars = stars;
+    if (result.crowded()) result.positions = {};
     result.width = w;
     result.height = h;
     result.sky_median = median_of(roi_sky);

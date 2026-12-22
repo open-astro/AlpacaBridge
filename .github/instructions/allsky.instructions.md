@@ -18,6 +18,9 @@ versions, and a mixed call aborts the decode.
 
 - A frame over `kAllskyMaxImageBytes` (16 MiB) is refused by the HTTP client; one over `kAllskyMaxPixels` (25 MP) is
   refused from its header (`stbi_info_from_memory`) before any pixel is decoded.
+- The decoder walks the whole picture once per scan, so a frame with more than `kAllskyMaxScans` (64) scans, or more
+  than `kAllskyMaxScannedPixels` (16 scans of 25 MP) over all of them, is refused before it is decoded: a 1 KB file
+  with 100 empty scans held a core for 13 s, and Disconnect waits for the decode.
 - A frame without its JPEG EOI marker (fetched while the camera writes it) is refused, never decoded: the decoder
   would fill the rest grey, a starless "cloudy" sky. The held reading stays.
 - `fuzz_allsky_image` runs the decode and the star count on arbitrary bytes (corpus in `fuzz/corpus/allsky_image/`).
@@ -33,6 +36,12 @@ versions, and a mixed call aborts the decode.
   of one there stands still and is no star: overlay text, a logo, a frame edge or a hot pixel. Counting them errs
   toward "clear", the unsafe side, so CloudCover is `ValueNotSet` until such a frame exists. Five minutes move a star
   1.25 degrees at the celestial equator; stars near the pole move less and drop out, which errs toward cloudy.
+- A frame with more than `kAllskyMaxStars` (20,000) point sources is a pattern or noise, not a sky: its positions are
+  dropped, CloudCover is `ValueNotSet`, and it is held as no reference (compared with no positions, every later
+  detection would count as moved, toward "clear").
+- The positions of at most `kMaxHeldFrames` (32) frames are held, `kHeldFrameSpacing` (20 s) apart or more. A frame that
+  a `Refresh` brings sooner is measured but not held, so a client that refreshes often never pushes out the frame 5
+  minutes older.
 - CloudCover = 100 % minus the share of `clearSkyStars` (default 200) in the moved stars, clamped to 0-100 and rounded to whole percent.
 
 #### When CloudCover has a value

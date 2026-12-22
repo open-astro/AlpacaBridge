@@ -50,9 +50,15 @@ constexpr int kFailuresToLatch = 3;
 // The retry wait checks for a Disconnect at least this often (#3819).
 constexpr std::chrono::milliseconds kProbeRetrySlice{50};
 
-// How long star positions are kept: a frame is compared with the newest one kAllskyStaticCompareAge older, so this
-// only bounds the memory when frames come seldom.
+// How long star positions are kept: a frame is compared with the newest one kAllskyStaticCompareAge older.
 constexpr std::chrono::hours kStarHistory{2};
+
+// How many frames' positions are held at most, the oldest dropped first, and how far apart: a frame that a Refresh
+// brings sooner after the last held one is measured but not held. Together they always span more than
+// kAllskyStaticCompareAge, so dropping a frame never takes away the one to compare with.
+constexpr std::size_t kMaxHeldFrames = 32;
+constexpr std::chrono::seconds kHeldFrameSpacing{20};
+static_assert((kMaxHeldFrames - 2) * kHeldFrameSpacing > kAllskyStaticCompareAge);
 
 using TaskTime = util::TaskClock::clock::time_point;
 
@@ -103,6 +109,7 @@ struct Reading {
     std::size_t image_hash = 0;
     int stars = 0;
     int moving = -1;  // stars that moved since a frame kAllskyStaticCompareAge older; -1: no such frame yet
+    bool crowded = false;  // over kAllskyMaxStars point sources: no sky was measured, and `moving` stays -1
     double cloud_cover = 0.0;
     TaskTime at{};  // when this frame first arrived, on the task clock: an unchanged frame keeps it
 };
@@ -235,6 +242,11 @@ public:
         require_not_faulted_locked();
         if (!reading_) {
             throw AlpacaException("No allsky frame measured yet", AlpacaError::ValueNotSet);
+        }
+        if (reading_->crowded) {
+            throw AlpacaException("The allsky frame shows " + std::to_string(reading_->stars) +
+                                      " point sources, more than a sky has: no cloud cover is measured from it",
+                                  AlpacaError::ValueNotSet);
         }
         if (reading_->moving < 0) {
             throw AlpacaException(
@@ -488,6 +500,15 @@ private:
         reading.image_hash = fetched.image_hash;
         reading.stars = fetched.analysis.stars;
         reading.at = clock_.now();
+        reading.crowded = fetched.analysis.crowded();
+        if (reading.crowded) {
+            // Held as no reference either: compared with its missing positions, every later detection would count as
+            // moved and read the sky clearer than it is.
+            ALPACA_LOG_DEBUG(kDriverComponent, "Image: " + std::to_string(reading.stars) +
+                                                   " point sources, more than a sky has: not measured");
+            reading_ = reading;
+            return;
+        }
         // Only what moved since a frame at least kAllskyStaticCompareAge older counts: overlay text, a logo, a frame
         // edge or a hot pixel inside the sky circle would count as stars and read the sky clearer than it is.
         // Frames older than kStarHistory go before the compare: they can stand from before a long Disconnect (#3865),
@@ -516,8 +537,13 @@ private:
                      ? std::to_string(reading.moving) + " moved, cloud " + fixed(reading.cloud_cover, "%.0f") + " %"
                      : std::string("no frame 5 min older to compare yet")) +
                 ", sky median " + fixed(fetched.analysis.sky_median, "%.1f") + (night ? ", night" : ", day"));
-        history_.push_back(
-            FrameStars{reading.at, fetched.analysis.width, fetched.analysis.height, fetched.analysis.positions});
+        if (history_.empty() || reading.at - history_.back().at >= kHeldFrameSpacing) {
+            history_.push_back(
+                FrameStars{reading.at, fetched.analysis.width, fetched.analysis.height, fetched.analysis.positions});
+            if (history_.size() > kMaxHeldFrames) {
+                history_.pop_front();
+            }
+        }
         reading_ = reading;
     }
 

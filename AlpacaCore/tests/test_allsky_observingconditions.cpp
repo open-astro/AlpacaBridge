@@ -58,6 +58,7 @@
 #pragma GCC diagnostic pop
 #endif
 
+#include "allsky_tiny_jpeg.h"
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_http_client.h"
@@ -68,6 +69,7 @@ namespace {
 
 namespace AlpacaError = alpacacore::AlpacaError;
 namespace as = alpacacore::vendor::allsky;
+using alpacacore::test::allsky_tiny_jpeg_numbered;
 using alpacacore::test::error_code_of;
 using alpacacore::test::FakeHttpClient;
 using alpacacore::test::FakeTaskClock;
@@ -75,7 +77,7 @@ using alpacacore::test::require_alpaca_error;
 using Catch::Approx;
 using SysClock = std::chrono::system_clock;
 
-constexpr std::chrono::milliseconds kRendezvous{5000};
+constexpr std::chrono::milliseconds kRendezvous{30000};  // a bound: a big frame takes seconds without optimization
 
 // 2026-11-24 22:00 UTC: night at the Isartalsternwarte (47.83 N, 11.46 E), the sun far below -6 degrees.
 const SysClock::time_point kNight = SysClock::time_point(std::chrono::seconds(1795557600));
@@ -127,6 +129,19 @@ std::string star_field_jpeg(int stars, int background = 30, unsigned seed = 7, b
     }
     std::vector<unsigned char> gray(img.size());
     for (std::size_t i = 0; i < img.size(); ++i) gray[i] = static_cast<unsigned char>(std::clamp(img[i], 0.0f, 255.0f));
+    std::string bytes;
+    stbi_write_jpg_to_func(
+        [](void* ctx, void* data, int size) { static_cast<std::string*>(ctx)->append(static_cast<char*>(data), size); },
+        &bytes, w, h, 1, gray.data(), 95);
+    return bytes;
+}
+
+// A plain grey picture, with a bright vertical line every @p line_every px (0: none).
+std::string grey_jpeg(int w, int h, int line_every = 0) {
+    std::vector<unsigned char> gray(static_cast<std::size_t>(w) * h, 30);
+    for (std::size_t i = 0; line_every > 0 && i < gray.size(); ++i) {
+        if (static_cast<int>(i % static_cast<std::size_t>(w)) % line_every < 2) gray[i] = 200;
+    }
     std::string bytes;
     stbi_write_jpg_to_func(
         [](void* ctx, void* data, int size) { static_cast<std::string*>(ctx)->append(static_cast<char*>(data), size); },
@@ -308,6 +323,39 @@ TEST_CASE("Allsky image analysis - a truncated frame and one over the pixel cap 
     const std::string headers = whole.substr(0, whole.find(std::string("\xFF\xDA", 2))) + "\xFF\xD9";
     CHECK(error_code_of([&] { (void)as::decode_allsky_jpeg(headers); }, &message) == AlpacaError::DriverException);
     CHECK(message.find("Allsky image is not a readable JPEG: ") == 0);
+}
+
+// A pattern gives hundreds of thousands of point sources. They are counted, but no position is kept.
+TEST_CASE("Allsky image analysis - a frame with more point sources than a sky keeps no positions",
+          "[allsky][observingconditions][unit]") {
+    const auto crowded = as::analyse_allsky_image(as::decode_allsky_jpeg(grey_jpeg(2000, 2000, 24)));
+    CHECK(crowded.stars > as::kAllskyMaxStars);
+    CHECK(crowded.crowded());
+    CHECK(crowded.positions.empty());
+}
+
+// Each scan makes the decoder walk the whole picture, so a small file with many of them would hold a core for minutes
+// and Disconnect with it. A frame at the limits still decodes.
+TEST_CASE("Allsky image analysis - a frame with too many scans is refused before decoding",
+          "[allsky][observingconditions][unit]") {
+    const auto with_scans = [](const std::string& jpeg, int scans) {
+        const std::size_t scan = jpeg.find("\xFF\xDA");
+        REQUIRE(scan != std::string::npos);
+        const std::string one = jpeg.substr(scan, jpeg.size() - 2 - scan);
+        std::string out = jpeg.substr(0, scan);
+        for (int i = 0; i < scans; ++i) out += one;
+        return out + "\xFF\xD9";
+    };
+    const std::string tiny = alpacacore::test::allsky_tiny_jpeg();
+    CHECK(as::decode_allsky_jpeg(with_scans(tiny, 64)).width == 32);
+    std::string message;
+    CHECK(error_code_of([&] { (void)as::decode_allsky_jpeg(with_scans(tiny, 65)); }, &message) ==
+          AlpacaError::DriverException);
+    CHECK(message == "Allsky image has 65 scans for 64x64 pixels, more than the driver decodes");
+    // The largest frame may have 16 scans: these headers claim 25 MP over the data of a small picture.
+    CHECK(error_code_of([&] { (void)as::decode_allsky_jpeg(with_scans(jpeg_claiming(5000, 5000), 17)); }, &message) ==
+          AlpacaError::DriverException);
+    CHECK(message == "Allsky image has 17 scans for 5000x5000 pixels, more than the driver decodes");
 }
 
 TEST_CASE("Allsky ObservingConditions Driver - metadata, and a driver needs a URL and a client",
@@ -569,6 +617,59 @@ TEST_CASE("Allsky ObservingConditions Driver - overlay text and hot pixels that 
         rig.poll();
     }
     CHECK(rig.driver->get_cloud_cover() <= 30.0);  // a value still: the compare frame was kept
+    rig.driver->set_connected(false);
+}
+
+// The positions of at most 32 frames are held, 20 s apart or more: many Refreshes in a row take no memory and never
+// push out the frame 5 minutes older.
+TEST_CASE("Allsky ObservingConditions Driver - at most 32 frames are held, and Refreshes do not push them out",
+          "[allsky][observingconditions][unit]") {
+    auto config = camera_config(std::chrono::seconds(60));
+    config.clear_sky_stars = 1;
+    Rig rig(kNight, config);
+    rig.camera.set(allsky_tiny_jpeg_numbered(0));
+    rig.connect();
+    rig.clock.advance(std::chrono::seconds(10));
+    for (int i = 1; i <= 40; ++i) {
+        rig.camera.set(allsky_tiny_jpeg_numbered(i));
+        rig.driver->refresh();
+    }
+    rig.camera.set(allsky_tiny_jpeg_numbered(41));
+    rig.poll(std::chrono::seconds(290));
+    CHECK(rig.driver->get_cloud_cover() == 100.0);  // compared with the frame of the Connect, just 5 minutes old
+
+    // 32 frames of another size take the places of the first ones: the old size has nothing to compare with.
+    for (int i = 0; i < 32; ++i) {
+        rig.camera.set(star_field_jpeg(0, 30 + i));
+        rig.poll(std::chrono::seconds(60));
+    }
+    CHECK(rig.driver->get_cloud_cover() == 100.0);
+    rig.camera.set(allsky_tiny_jpeg_numbered(42));
+    rig.poll(std::chrono::seconds(60));
+    std::string message;
+    CHECK(rig.code([&] { (void)rig.driver->get_cloud_cover(); }, &message) == AlpacaError::ValueNotSet);
+    CHECK(message.find("5 minutes older") != std::string::npos);
+    rig.driver->set_connected(false);
+}
+
+// A pattern is no sky: no cloud cover comes from it, and no later frame is compared with it.
+TEST_CASE("Allsky ObservingConditions Driver - a frame with more point sources than a sky gives no CloudCover",
+          "[allsky][observingconditions][unit]") {
+    Rig rig;
+    rig.camera.set(grey_jpeg(1600, 1600));
+    rig.connect();
+    rig.camera.set(grey_jpeg(1600, 1600, 24));
+    rig.poll();
+    std::string message;
+    CHECK(rig.code([&] { (void)rig.driver->get_cloud_cover(); }, &message) == AlpacaError::ValueNotSet);
+    CHECK(message.find("more than a sky has") != std::string::npos);
+    // Two hours and one poll later the plain frame before it is gone, and the crowded one is no reference.
+    rig.driver->set_connected(false);
+    rig.clock.advance(std::chrono::minutes(117));
+    rig.camera.set(grey_jpeg(1600, 1600));
+    rig.connect();
+    CHECK(rig.code([&] { (void)rig.driver->get_cloud_cover(); }, &message) == AlpacaError::ValueNotSet);
+    CHECK(message.find("5 minutes older") != std::string::npos);
     rig.driver->set_connected(false);
 }
 

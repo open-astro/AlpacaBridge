@@ -42,23 +42,39 @@ struct AllskyPoint {
     int y = 0;
 };
 
+/// The most star positions kept for one frame. A clear night gives a few hundred, a very sensitive camera a few
+/// thousand; a line pattern gives hundreds of thousands.
+inline constexpr int kAllskyMaxStars = 20'000;
+
 struct AllskyAnalysis {
     int stars = 0;                       ///< point sources found in the circle
-    std::vector<AllskyPoint> positions;  ///< where they are (stars of them)
+    std::vector<AllskyPoint> positions;  ///< where they are (stars of them), or none of them when crowded()
     int width = 0;                       ///< the analysed image's size, which the positions belong to
     int height = 0;
     double sky_median = 0.0;  ///< median sky level in the circle, 0..255 (after the 2x reduction)
     double noise = 0.0;       ///< robust noise of the background-subtracted circle
     double saturated = 0.0;   ///< fraction of the circle that is saturated (moon glare, daylight)
+
+    /// More point sources than a sky shows (over kAllskyMaxStars): a pattern or noise, which measures no sky.
+    bool crowded() const { return stars > kAllskyMaxStars; }
 };
 
 /// The largest frame decoded, in pixels (width x height), checked from the JPEG header before decoding: the analysis
 /// holds about ten bytes a pixel, so a 25 MP frame needs some 250 MB. Allsky cameras give 2 to 12 MP.
 inline constexpr long long kAllskyMaxPixels = 25'000'000;
 
+/// The most scans a frame may have, counted before decoding: the decoder walks the whole picture once per scan, even
+/// for a scan of a few bytes, so a small file with many scans would hold a core for minutes. A progressive JPEG as
+/// encoders write it has about 10.
+inline constexpr long long kAllskyMaxScans = 64;
+
+/// The most pixels the decoder may walk over all scans (width x height x scans): 16 scans of the largest frame.
+inline constexpr long long kAllskyMaxScannedPixels = 16 * kAllskyMaxPixels;
+
 /// Decode a JPEG to grayscale and halve it (each pixel the mean of a 2x2 block: a 2028x1520 frame becomes
 /// 1014x760). Throws AlpacaException (DriverException) for data that is not a whole JPEG (no end marker: caught
-/// mid-write) and for a frame over kAllskyMaxPixels, which is refused before it is decoded.
+/// mid-write) and for a frame over kAllskyMaxPixels, kAllskyMaxScans or kAllskyMaxScannedPixels, which is refused
+/// before it is decoded.
 GrayImage decode_allsky_jpeg(const std::string& jpeg_bytes);
 
 /// Count stars: smooth (Gaussian, sigma 1 px) to drop single-pixel noise and hot pixels,
