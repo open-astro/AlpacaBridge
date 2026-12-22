@@ -958,6 +958,88 @@ int main() {
     }
 
     {
+        // case: the password in a device address is masked for clients and kept through an edit
+        static const catalog::Field<std::string> kFeed{.key = "feed", .default_value = "", .role = catalog::Role::Url};
+        static const std::vector<catalog::FieldRef> fields{kCount.ref(), kFeed.ref()};
+        auto seen = std::make_shared<std::vector<std::string>>();  // the address each bind received
+        const auto extend = [seen](catalog::DeviceCatalog& c) {
+            catalog::Schema schema = uuu_schema(DeviceType::Focuser);
+            schema.fields = fields;
+            c.add(std::move(schema));
+            catalog::Factory factory;
+            factory.key = {"uuu", DeviceType::Focuser};
+            factory.bind = [seen](const catalog::DeviceConfig& config, int n, const catalog::BindContext&) {
+                seen->push_back(config.get(kFeed));
+                if (config.get(kCount) == 13) throw std::runtime_error("factory refused");
+                catalog::BindResult result;
+                result.driver = std::make_unique<ProbeDriver>(DeviceType::Focuser, n);
+                return result;
+            };
+            c.add(std::move(factory));
+        };
+        const ScratchCwd cwd("url-password");
+        const CaseSink sink;
+        const std::string kPassword = "hunter2-p@ss";
+        const std::string kStored = "http://joe:" + kPassword + "@feed.test/a.json";
+        const std::string kMasked = "http://joe:********@feed.test/a.json";
+        const auto shown = [&](alpacahttp::Router& router, const char* path) {
+            const auto response = route(router, "GET", path);
+            EXPECT(response.body().find("hunter2") == std::string::npos);
+            const nlohmann::json listed = json_of(response);
+            for (const auto& device : listed["Value"]) {
+                if (device.value("DeviceNumber", -1) == 9745) return device["Config"];
+            }
+            return nlohmann::json();
+        };
+        const auto configure = [](alpacahttp::Router& router, const std::string& feed, const std::string& more) {
+            return route(
+                router, "POST", "/management/v1/configuredevice",
+                R"({"vendor":"uuu","deviceType":"focuser","deviceNumber":9745,"feed":")" + feed + '"' + more + "}");
+        };
+        {
+            alpacahttp::Router router(extend);
+            // A mask with nothing stored is not a password.
+            EXPECT(error_number(configure(router, kMasked, "")) == 0x401);
+            EXPECT(error_number(configure(router, kStored, "")) == 0);
+            const nlohmann::json config = shown(router, "/management/v1/configureddevices");
+            EXPECT(config["feed"] == kMasked);
+            const std::string edit = R"(,"replaces":{"deviceType":"focuser","deviceNumber":9745},"uniqueId":")" +
+                                     config.value("uniqueId", "") + '"';
+
+            // The edit form sends back what it was shown, here with another path.
+            EXPECT(error_number(configure(router, "http://joe:********@feed.test/b.json", edit + R"(,"count":2)")) ==
+                   0);
+            EXPECT(seen->back() == "http://joe:" + kPassword + "@feed.test/b.json");
+            EXPECT(read_text("config/registered_devices.json").find("********") == std::string::npos);
+            // Not to another host, and not into a device of another ID.
+            const auto elsewhere = configure(router, "http://joe:********@evil.test/a.json", edit);
+            EXPECT(error_number(elsewhere) == 0x401);
+            EXPECT(
+                error_message(elsewhere) ==
+                "Enter the password in feed again: the server keeps a password only for the address it was saved with");
+            EXPECT(error_number(configure(router, kMasked, R"(,"uniqueId":"6f1c2b9e-0000-4000-8000-000000001818")")) ==
+                   0x401);
+            // A new password replaces it, and an address without one drops it.
+            EXPECT(error_number(configure(router, "http://joe:other@feed.test/", edit)) == 0);
+            EXPECT(seen->back() == "http://joe:other@feed.test/");
+            EXPECT(error_number(configure(router, "http://feed.test/", edit)) == 0);
+            EXPECT(seen->back() == "http://feed.test/");
+            // Saved for the next part: a device whose factory refuses it at the next start.
+            EXPECT(error_number(configure(router, kStored, edit)) == 0);
+            std::string text = read_text("config/registered_devices.json");
+            const std::string feed_key = "\"feed\"";
+            text.insert(text.find(feed_key), "\"count\": 13, ");
+            std::ofstream("config/registered_devices.json") << text;
+            unregister(DeviceType::Focuser, 9745);
+        }
+        {
+            alpacahttp::Router router(extend);
+            EXPECT(shown(router, "/management/v1/faileddevices")["feed"] == kMasked);
+        }
+        EXPECT(!sink.any_contains("hunter2"));
+    }
+
+    {
         // case: a Secret field is kept in config/secrets.json (0600) and never returned
         // Issue #3195, decision 0004 rule 5: no management or config response, no log line and registered_devices.json
         // holds it; an edit that sends it empty keeps it, a new value replaces it, a device moved to another number has

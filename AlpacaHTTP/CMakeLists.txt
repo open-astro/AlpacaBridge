@@ -331,6 +331,7 @@ set(ALPACAHTTP_SOURCES
     src/util/host_timezone.cpp
     src/util/wifi_manager.cpp
     src/util/software_update.cpp
+    src/util/url_password.cpp
     src/discovery/discovery.cpp
 )
 
@@ -676,6 +677,10 @@ if(ALPACAHTTP_BUILD_TESTS)
         file(MAKE_DIRECTORY ${TEST_GPIO_CONFIG_PIN_DIR})
         add_test(NAME test_gpio_config_pin COMMAND test_gpio_config_pin WORKING_DIRECTORY ${TEST_GPIO_CONFIG_PIN_DIR})
     endif()
+
+    add_executable(test_url_password tests/test_url_password.cpp)
+    target_link_libraries(test_url_password alpacahttp)
+    add_test(NAME test_url_password COMMAND test_url_password)
 
     add_executable(test_json tests/test_json.cpp)
     target_link_libraries(test_json alpacahttp)

@@ -35,6 +35,7 @@
 #include <alpacahttp/util/host_timezone.h>
 #include <alpacahttp/util/log_text.h>
 #include <alpacahttp/util/logging_adapter.h>
+#include <alpacahttp/util/url_password.h>
 #include <alpacahttp/util/yaml_comment.h>
 #include <alpacahttp/version.h>
 #include <arpa/inet.h>
@@ -2134,9 +2135,10 @@ Response Router::handle_configured_devices(const Request& request, std::uint32_t
 
             if (const auto* config = find_config(device["DeviceType"].get<std::string>(), cap.device_number)) {
                 device["Vendor"] = config->value("vendor", "");
-                device["Config"] = *config;  // a persisted entry: it holds no Secret field (decision 0004 rule 5)
+                device["Config"] = with_masked_passwords(
+                    *config);  // a persisted entry: it holds no Secret field (decision 0004 rule 5)
                 // Issue #3195: which Secret fields have a stored value, so the web form can say "set"; never a value.
-                if (const auto keys = secret_field_keys(*config); !keys.empty()) {
+                if (const auto keys = field_keys(*config, alpacacore::catalog::Role::Secret); !keys.empty()) {
                     const nlohmann::json stored =
                         secret_store_->get(stored_unique_id(*config), catalog_json::get_string(*config, "deviceType"),
                                            catalog_json::get_int(*config, "deviceNumber", -1));
@@ -2272,7 +2274,7 @@ Response Router::handle_failed_devices(const Request& request, std::uint32_t ser
                 device["DeviceNumber"] = pnum;
                 device["UniqueID"] = stored_unique_id(entry);  // decision 0018
                 device["Vendor"] = entry.value("vendor", "");
-                device["Config"] = entry;
+                device["Config"] = with_masked_passwords(entry);
                 device["LoadError"] = true;
                 devices.push_back(device);
             }
@@ -3550,6 +3552,11 @@ Response Router::handle_configure_device(const Request& request, std::uint32_t s
 
         // Issue #3195: a Secret field the form leaves empty keeps the stored value (the web UI never shows it).
         fill_stored_secrets(config);
+        if (const std::string key = fill_stored_url_passwords(config); !key.empty()) {
+            return call.error(util::ErrorCode::INVALID_VALUE,
+                              "Enter the password in " + key +
+                                  " again: the server keeps a password only for the address it was saved with");
+        }
 
         std::optional<DeviceBeingReplaced> old_device;
         if (replaces) old_device.emplace(*this, *replaces);
@@ -4708,30 +4715,30 @@ nlohmann::json Router::sanitize_device_config(const nlohmann::json& raw_config) 
     return sanitized;
 }
 
-std::vector<std::string> Router::secret_field_keys(const nlohmann::json& config) const {
-    // An unknown device type declares no Secret field; the registration names the problem. Only the type lookup is
+std::vector<std::string> Router::field_keys(const nlohmann::json& config, alpacacore::catalog::Role role) const {
+    // An unknown device type declares no field; the registration names the problem. Only the type lookup is
     // guarded, as in register_device_from_config().
     const std::string device_type_str = catalog_json::get_string(config, "deviceType");
     std::optional<alpacacore::DeviceType> device_type;
     try {
         device_type = string_to_device_type(device_type_str);
     } catch (const std::exception& ex) {
-        util::log_debug("secret_field_keys: device type \"" + util::escape_for_log(device_type_str) +
-                        "\" is not catalog-recognized (" + log_what(ex) + "); it has no Secret field");
+        util::log_debug("field_keys: device type \"" + util::escape_for_log(device_type_str) +
+                        "\" is not catalog-recognized (" + log_what(ex) + "); it declares no field");
     }
     std::vector<std::string> keys;
     if (!device_type) return keys;
     const alpacacore::catalog::DeviceKey key{catalog_json::get_string(config, "vendor"), *device_type};
     if (auto view = catalog_.describe(key)) {
         for (const auto& f : view->fields) {
-            if (f.role == alpacacore::catalog::Role::Secret) keys.emplace_back(f.key);
+            if (f.role == role) keys.emplace_back(f.key);
         }
     }
     return keys;
 }
 
 void Router::fill_stored_secrets(nlohmann::json& config) const {
-    const std::vector<std::string> keys = secret_field_keys(config);
+    const std::vector<std::string> keys = field_keys(config, alpacacore::catalog::Role::Secret);
     if (keys.empty()) return;
     const nlohmann::json stored =
         secret_store_->get(stored_unique_id(config), catalog_json::get_string(config, "deviceType"),
@@ -4747,9 +4754,37 @@ void Router::fill_stored_secrets(nlohmann::json& config) const {
     }
 }
 
+nlohmann::json Router::with_masked_passwords(nlohmann::json config) const {
+    for (const std::string& key : field_keys(config, alpacacore::catalog::Role::Url)) {
+        const auto url = config.find(key);
+        if (url != config.end() && url->is_string()) *url = util::mask_url_password(url->get<std::string>());
+    }
+    return config;
+}
+
+std::string Router::fill_stored_url_passwords(nlohmann::json& config) const {
+    const std::string unique_id = stored_unique_id(config);
+    for (const std::string& key : field_keys(config, alpacacore::catalog::Role::Url)) {
+        const auto sent = config.find(key);
+        if (sent == config.end() || !sent->is_string()) continue;
+        const std::string url = sent->get<std::string>();
+        if (!util::has_masked_url_password(url)) continue;
+        std::optional<std::string> filled;
+        for (const auto& entry : persisted_store_->snapshot()) {
+            const auto stored = entry.find(key);
+            if (stored_unique_id(entry) == unique_id && stored != entry.end() && stored->is_string()) {
+                filled = util::with_stored_url_password(url, stored->get<std::string>());
+            }
+        }
+        if (!filled) return key;
+        *sent = *filled;
+    }
+    return {};
+}
+
 bool Router::store_secrets(const nlohmann::json& config) {
     nlohmann::json secrets = nlohmann::json::object();
-    for (const std::string& key : secret_field_keys(config)) {
+    for (const std::string& key : field_keys(config, alpacacore::catalog::Role::Secret)) {
         const auto value = config.find(key);
         if (value != config.end() && value->is_string() && !value->get<std::string>().empty()) secrets[key] = *value;
     }
