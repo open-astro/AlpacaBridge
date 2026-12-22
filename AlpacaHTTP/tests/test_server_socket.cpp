@@ -4597,6 +4597,8 @@ int main() {
         alpacahttp::Server slow_server(lifecycle_config("TestServerSlowSend"));
         // The send's own limits are too long to end the stop.
         slow_server.set_send_limits_for_test(std::chrono::minutes(10), 4096, std::chrono::minutes(10));
+        // Nor may the header limit end the half request first: a sanitizer build can take that long to send the image.
+        slow_server.set_header_deadline_for_test(std::chrono::minutes(10));
         slow_server.start_async();
         const std::uint16_t slow_port = logs.wait_listening_port(1);
         EXPECT(slow_port != 0);
