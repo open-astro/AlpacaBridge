@@ -254,14 +254,16 @@ TEST_CASE("PrimaLuceLab Focuser Driver - State machine", "[primalucelab][focuser
         CHECK(driver->get_position() == 4000);
     }
 
-    SECTION("a move that never starts ends after the start hold and the settle window") {
+    // Falsified by: get_is_moving() returning false at the end of the settle window instead of raising the miss
+    // (#3913).
+    SECTION("a move that never starts fails after the start hold and the settle window") {
         fake.set_start_delay_polls(1 << 20);
         driver->move(4000);
         CHECK(driver->get_is_moving() == true);
         clock.advance(std::chrono::milliseconds(2100));
         CHECK(driver->get_is_moving() == true);  // stopped short: settling
         clock.advance(std::chrono::milliseconds(1600));
-        CHECK(driver->get_is_moving() == false);
+        require_alpaca_error([&] { (void)driver->get_is_moving(); }, AlpacaError::DriverException);
         CHECK(driver->get_position() == 3000);
     }
 
@@ -284,7 +286,7 @@ TEST_CASE("PrimaLuceLab Focuser Driver - State machine", "[primalucelab][focuser
         CHECK(driver->get_position() == 5000);
     }
 
-    SECTION("a stop short of the target ends the move after the settle window") {
+    SECTION("a stop short of the target fails the move after the settle window") {
         fake.set_focuser_pause(534, 1 << 20);
         driver->move(5000);
         next_poll(clock);
@@ -292,7 +294,7 @@ TEST_CASE("PrimaLuceLab Focuser Driver - State machine", "[primalucelab][focuser
         clock.advance(std::chrono::milliseconds(2100));  // past the start hold: the settle window arms
         CHECK(driver->get_is_moving() == true);
         clock.advance(std::chrono::milliseconds(1600));
-        CHECK(driver->get_is_moving() == false);
+        require_alpaca_error([&] { (void)driver->get_is_moving(); }, AlpacaError::DriverException);
         CHECK(driver->get_position() == 4466);
     }
 
@@ -343,6 +345,93 @@ TEST_CASE("PrimaLuceLab Focuser Driver - State machine", "[primalucelab][focuser
         clock.advance(std::chrono::milliseconds(600));
         CHECK(driver->get_is_moving() == false);
         CHECK(driver->get_position() == at_halt);
+    }
+}
+
+// Issue #3913: a move that stopped off its target read IsMoving false, so an autofocus run measured there.
+// Falsified by: primalucelab_focuser_driver.cpp get_is_moving() not keeping move_failure_ (the second read is false),
+// or halt(), move() or teardown_locked() not clearing it (that section still raises), or kMissSteps raised or lowered.
+TEST_CASE("PrimaLuceLab Focuser Driver - IsMoving raises a missed target until the next Move, Halt or reconnect",
+          "[primalucelab][focuser][unit][missed-target]") {
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    clock.set_sleeps_advance(true);
+    fake.set_focuser_polls(1);
+    auto driver = connected_focuser(fake, clock);
+    // A move to @p target that ends @p short_by steps before it, polled to just past the settle window.
+    const auto run_short = [&](int target, int short_by) {
+        fake.set_focuser_pause(short_by, 1 << 20);
+        driver->move(target);
+        clock.advance(std::chrono::milliseconds(2100));
+        CHECK(driver->get_is_moving() == true);  // stopped short: the settle window opens
+        clock.advance(std::chrono::milliseconds(1600));
+    };
+    const auto miss = [&] {
+        std::string message;
+        CHECK(alpacacore::test::error_code_of([&] { (void)driver->get_is_moving(); }, &message) ==
+              AlpacaError::DriverException);
+        return message;
+    };
+
+    SECTION("ten steps off is logged, not raised") {
+        run_short(5000, 10);
+        CHECK(driver->get_is_moving() == false);
+        CHECK(driver->get_position() == 4990);
+    }
+    SECTION("eleven steps off is raised") {
+        run_short(5000, 11);
+        CHECK(contains(miss(), "4989"));
+    }
+    SECTION("kept, then cleared") {
+        run_short(5000, 534);
+        CHECK(miss() == "Focuser stopped at 4466, 534 steps from the target 5000");
+        clock.advance(std::chrono::seconds(60));
+        CHECK(miss() == "Focuser stopped at 4466, 534 steps from the target 5000");
+        CHECK(driver->get_position() == 4466);
+        CHECK(driver->get_connected());
+        CHECK(driver->get_link_fault().empty());
+
+        SECTION("by a Move") {
+            driver->move(6000);
+            next_poll(clock);
+            CHECK(driver->get_is_moving() == false);
+            CHECK(driver->get_position() == 6000);
+        }
+        SECTION("by a Halt") {
+            driver->halt();
+            CHECK(driver->get_is_moving() == false);
+        }
+        SECTION("by a reconnect") {
+            driver->set_connected(false);
+            driver->set_connected(true);
+            CHECK(driver->get_is_moving() == false);
+        }
+    }
+    SECTION("a Halt, a superseding Move and a Disconnect are not misses") {
+        fake.set_start_delay_polls(1 << 20);  // the motor never gets anywhere near the target
+        driver->move(5000);
+        SECTION("Halt") { driver->halt(); }
+        SECTION("Move") {
+            fake.set_start_delay_polls(0);
+            driver->move(7000);
+        }
+        SECTION("Disconnect") {
+            driver->set_connected(false);
+            driver->set_connected(true);
+        }
+        for (int i = 0; i < 40; ++i) {
+            next_poll(clock);
+            REQUIRE_NOTHROW(driver->get_is_moving());
+        }
+        CHECK(driver->get_is_moving() == false);
+    }
+    SECTION("a unit unplugged after a miss still becomes a lost link") {
+        run_short(5000, 534);
+        REQUIRE_FALSE(miss().empty());
+        fake.unplug();
+        next_poll(clock);
+        require_alpaca_error([&] { (void)driver->get_is_moving(); }, AlpacaError::NotConnected);
+        CHECK_FALSE(driver->get_connected());
     }
 }
 

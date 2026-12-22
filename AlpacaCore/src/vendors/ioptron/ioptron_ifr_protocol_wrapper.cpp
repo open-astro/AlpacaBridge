@@ -25,9 +25,11 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -270,7 +272,8 @@ public:
     }
 
     IfrFocuserStatus focuser_status() {
-        std::lock_guard<std::mutex> lock(io_mutex_);
+        std::unique_lock<std::mutex> lock(io_mutex_);
+        yield_to_stops(lock);
         ensure_open_locked();
         const std::string r = strip_hash(query_locked(":FI#", kReplyTimeoutMs));
         const auto pos = fixed_field(r, 0, 7);
@@ -289,7 +292,8 @@ public:
     }
 
     IfrRotatorStatus rotator_status() {
-        std::lock_guard<std::mutex> lock(io_mutex_);
+        std::unique_lock<std::mutex> lock(io_mutex_);
+        yield_to_stops(lock);
         ensure_open_locked();
         const std::string r = strip_hash(query_locked(":RI#", kReplyTimeoutMs));
         const auto offset = fixed_field(r, 0, 10);
@@ -309,13 +313,36 @@ public:
         return s;
     }
 
-    IfrAck command(const std::string& cmd) {
+    // @p before_send runs with the I/O lock held, right before the command goes out; its throw sends nothing.
+    IfrAck command(const std::string& cmd, const std::function<void()>& before_send = {}) {
+        std::unique_lock<std::mutex> lock(io_mutex_);
+        yield_to_stops(lock);
+        ensure_open_locked();
+        if (before_send) before_send();
+        return ack_locked(cmd);
+    }
+
+    // A stop takes the next wire turn. std::mutex is not fair: without this a caller that sends one exchange after
+    // another (a reversed Sync) could take the I/O lock again and again ahead of a waiting Halt.
+    IfrAck stop(const std::string& cmd) {
+        stops_waiting_.fetch_add(1);
         std::lock_guard<std::mutex> lock(io_mutex_);
+        // Counted down with the lock held, so a waiter in yield_to_stops() cannot check the count and miss the wake.
+        stops_waiting_.fetch_sub(1);
+        stop_served_.notify_all();  // the woken wait for the I/O lock, so they send after this stop
         ensure_open_locked();
         return ack_locked(cmd);
     }
 
+    bool stop_waiting() const noexcept { return stops_waiting_.load() > 0; }
+
 private:
+    // Called with the I/O lock just taken, before every exchange that is not a stop: each stop already waiting goes
+    // first.
+    void yield_to_stops(std::unique_lock<std::mutex>& lock) {
+        stop_served_.wait(lock, [this] { return stops_waiting_.load() == 0; });
+    }
+
     bool link_open_locked() const { return static_cast<bool>(link_); }
 
     void ensure_open_locked() {
@@ -444,6 +471,8 @@ private:
 
     // The per-link I/O lock: every exchange, the open and the close run under it.
     std::mutex io_mutex_;
+    std::atomic<int> stops_waiting_{0};    // stops that wait for the I/O lock; see stop()
+    std::condition_variable stop_served_;  // with io_mutex_
     std::string port_;
     bool opened_ = false;  // guarded by io_mutex_; true once open() has succeeded
     // Set by latch_lost() under fault_mutex_ and never cleared: a lost session is replaced by the next acquire().
@@ -519,17 +548,19 @@ IfrAck IfrLink::focuser_move(std::int32_t position) {
     return impl_->command(cmd);
 }
 
-IfrAck IfrLink::focuser_halt() { return impl_->command(":FQ#"); }
+IfrAck IfrLink::focuser_halt() { return impl_->stop(":FQ#"); }
 
 IfrRotatorStatus IfrLink::rotator_status() { return impl_->rotator_status(); }
 
-IfrAck IfrLink::rotator_move(double position_deg) {
+IfrAck IfrLink::rotator_move(double position_deg, const std::function<void()>& before_send) {
     char cmd[24];
     std::snprintf(cmd, sizeof(cmd), ":RM%09ld#", rotator_units(position_deg));
-    return impl_->command(cmd);
+    return impl_->command(cmd, before_send);
 }
 
-IfrAck IfrLink::rotator_halt() { return impl_->command(":RQ#"); }
+IfrAck IfrLink::rotator_halt() { return impl_->stop(":RQ#"); }
+
+bool IfrLink::stop_waiting() const noexcept { return impl_->stop_waiting(); }
 
 IfrAck IfrLink::rotator_sync(double position_deg) {
     char cmd[24];

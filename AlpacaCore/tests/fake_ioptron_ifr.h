@@ -42,9 +42,11 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "connect_hold_gate.h"
@@ -91,6 +93,12 @@ public:
     void set_model(int model) { model_.store(model); }
     /// One shot: the reply to the next command handled is held for @p delay (makes Connecting observable).
     void hold_next_reply(std::chrono::milliseconds delay) { hold_ms_.store(static_cast<int>(delay.count())); }
+    /// One shot: the reply to the next command starting with @p prefix is held until @p latch opens.
+    void hold_reply_to(const std::string& prefix, std::shared_ptr<Latch> latch) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        latch_prefix_ = prefix;
+        latch_ = std::move(latch);
+    }
     /// Answer the next @p count commands starting with @p prefix with @p reply verbatim (no '#'
     /// added) in place of the normal answer, without changing device state. For a reply shape the unit rarely sends: a
     /// garbled ack byte, an unparsable frame, or a reply too long for the wrapper's buffer.
@@ -223,6 +231,12 @@ private:
         if (const int hold = hold_ms_.exchange(0); hold > 0) {
             alpacacore::test::connect_hold(std::chrono::milliseconds(hold));  // connect_hold_gate.h
         }
+        std::shared_ptr<Latch> latch;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (latch_ && cmd.rfind(latch_prefix_, 0) == 0) latch.swap(latch_);
+        }
+        if (latch) latch->block();
         std::string reply;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -361,6 +375,8 @@ private:
 
     mutable std::mutex mutex_;
     std::vector<std::string> commands_;
+    std::string latch_prefix_;  // hold_reply_to()
+    std::shared_ptr<Latch> latch_;
     std::string override_prefix_;  // override_reply()
     std::string override_reply_;
     int override_remaining_ = 0;

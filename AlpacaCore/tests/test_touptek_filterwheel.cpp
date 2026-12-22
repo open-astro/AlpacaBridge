@@ -183,8 +183,8 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - homing poll sleeps on the task cloc
 
 // --- Position served through util::TtlStatusCache (issue #1072) ---
 // The cache TTL is 100 ms and reads the driver's task clock (decision 0005): kPastTtl is a FakeTaskClock
-// advance(), never a sleep. The connect polls for a slot on that clock, so connect() steps it until the connect
-// returns, and every case counts get_filter_wheel_position from after the connect.
+// advance(), never a sleep. The connect polls for a slot on that clock (see connect()), and every case counts
+// get_filter_wheel_position from after the connect.
 
 namespace {
 
@@ -209,12 +209,12 @@ struct ConnectedAfw {
         driver = alpacacore::vendor::touptek::create_touptek_filterwheel_by_id(0, "fake-afw-0", fake, clock);
         connect();
     }
-    // Connect, stepping the slot polls (100 ms each) on the fake clock until the connect returns, then step past
-    // the open settle (#3420) unless @p in_open_settle, so a move is sent at once.
+    // Connect, each slot poll's sleep (100 ms) stepping the fake clock itself, so the connect takes the same clock time
+    // on a loaded machine. Then step past the open settle (#3420) unless @p in_open_settle, so a move is sent at once.
     void connect(bool in_open_settle = false) {
-        auto done = std::async(std::launch::async, [this] { driver->set_connected(true); });
-        while (done.wait_for(1ms) != std::future_status::ready) clock.advance(100ms);
-        done.get();
+        clock.set_sleeps_advance(true);
+        driver->set_connected(true);
+        clock.set_sleeps_advance(false);
         if (!in_open_settle) clock.advance(6s);
         base = fake.call_count(kPositionCall);
     }
@@ -591,7 +591,7 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - a move inside the open settle is he
         wheel.connect(true);
         CHECK(wheel.clock.now() - before < 1s);
         const int sends = wheel.fake.call_count("set_filter_wheel_position");
-        CHECK(wheel.driver->get_position() >= 0);  // no move held: the wheel's slot
+        CHECK(wheel.driver->get_position() == -1);  // no move held: the open settle itself (#3913)
         wheel.driver->set_position(target);
         CHECK(wheel.fake.call_count("set_filter_wheel_position") == sends);
         wheel.clock.advance(kPastTtl);
@@ -603,6 +603,47 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - a move inside the open settle is he
         CHECK(wheel.driver->get_position() == -1);  // landed: the move settle
         wheel.clock.advance(kMoveSettle);
         CHECK(wheel.driver->get_position() == target);
+    }
+}
+
+// Issue #3913: right after an open the SDK reads slot 0 wherever the wheel sits, and Position passed that on.
+// Falsified by: touptek_filterwheel_driver.cpp fetch_status() reporting the read made inside the open settle (Position
+// reads 0), sampling the settle after the read instead of before it (the read that straddles its end reads 0), or
+// get_position() caching the -1 (the first Position after the settle is still -1).
+TEST_CASE("ToupTek AFW Filter Wheel Driver - Position reads -1 inside the open settle, then the slot of a new read",
+          "[touptek][filterwheel][unit][open-settle]") {
+    ConnectedAfw wheel;
+    wheel.driver->set_connected(false);
+    wheel.connect(true);
+    wheel.fake.wheel_position_script = {0};
+    CHECK(wheel.driver->get_position() == -1);
+    wheel.clock.advance(5500ms);
+    CHECK(wheel.driver->get_position() == -1);
+    CHECK(wheel.reads() == 2);  // the wheel is still read: a lost one is found inside the settle too
+
+    SECTION("a read after the settle is the slot") {
+        wheel.clock.advance(500ms);
+        wheel.fake.wheel_position_script = {3};
+        CHECK(wheel.driver->get_position() == 3);  // at once, not a TTL later
+        CHECK(wheel.reads() == 3);
+    }
+    SECTION("a read that starts inside the settle and ends after it is not the slot") {
+        std::atomic<bool> armed{true};
+        wheel.fake.before_call = [&](const std::string& fn) {
+            if (fn == kPositionCall && armed.exchange(false)) wheel.clock.advance(1s);
+        };
+        wheel.clock.advance(kPastTtl);
+        CHECK(wheel.driver->get_position() == -1);
+        wheel.fake.before_call = nullptr;
+        wheel.fake.wheel_position_script = {3};
+        CHECK(wheel.driver->get_position() == 3);
+    }
+    SECTION("a reconnect starts a new settle") {
+        wheel.clock.advance(1s);
+        CHECK(wheel.driver->get_position() == 0);
+        wheel.driver->set_connected(false);
+        wheel.connect(true);
+        CHECK(wheel.driver->get_position() == -1);
     }
 }
 

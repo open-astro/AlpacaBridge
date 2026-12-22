@@ -190,38 +190,40 @@ public:
         ensure_link_healthy(*link);
         std::lock_guard<std::mutex> lock(mutex_);
         reverse_ = reverse;
-        move_hold_.clear();
-        settle_hold_.clear();
-        saw_moving_ = false;
     }
 
     bool get_is_moving() const override {
         const PrimaLuceRotatorStatus status = read_status();
         const auto now = clock_.now();
         std::lock_guard<std::mutex> lock(mutex_);
-        const double position = wrap(mechanical_of(status.device_degrees, reverse_) + sync_offset_);
-        const bool at_target =
-            has_target_position_ && std::fabs(angle_between(position, target_position_)) <= kArrivalToleranceDegrees;
+        // After the device read, so a unit unplugged after a missed move still becomes a lost link.
+        throw_if_move_failed_locked();
         if (status.moving) {
             move_hold_.clear();
             settle_hold_.clear();
-            saw_moving_ = true;
+            settle_armed_ = false;
             return true;
         }
-        if (move_hold_.active(now)) {
-            if (!at_target) return true;  // the motor has not started yet
-            move_hold_.clear();
+        if (!move_in_flight_) return false;
+        // Judged in the ARCO's own frame: a Sync, a Reverse change or a TargetPosition write during the move turns
+        // nothing, so it does not make the move miss.
+        const double off = angle_between(status.device_degrees, move_target_device_);
+        if (std::fabs(off) <= kArrivalToleranceDegrees) {
+            end_move_locked();
+            return false;
         }
-        if (saw_moving_ && settle_on_target_ && !at_target) {
-            // Stopped off the target: INDI gives the ARCO up to 3 s to settle.
-            if (settle_hold_.until() == util::HoldWindow::mono::min()) settle_hold_.arm(now, kSettleHold);
-            if (settle_hold_.active(now)) return true;
-            ALPACA_LOG_WARN(kLog, "ARCO stopped " + std::to_string(angle_between(position, target_position_)) +
-                                      " deg from the target " + std::to_string(target_position_));
+        if (move_hold_.active(now)) return true;  // the motor has not started yet
+        // Stopped off the target, or never started: INDI gives the ARCO up to 3 s to settle.
+        if (!settle_armed_) {
+            settle_hold_.arm(now, kSettleHold);
+            settle_armed_ = true;
         }
-        saw_moving_ = false;
-        settle_hold_.clear();
-        return false;
+        if (settle_hold_.active(now)) return true;
+        end_move_locked();
+        move_failure_ = "ARCO stopped " + std::to_string(off) + " deg from the angle it was sent to (" +
+                        std::to_string(move_target_device_) + " deg in its own frame)";
+        ALPACA_LOG_WARN(kLog, move_failure_);
+        throw AlpacaException(move_failure_, AlpacaError::DriverException);
     }
 
     double get_mechanical_position() const override {
@@ -261,10 +263,8 @@ public:
         lose_link_if_fault_stale(*link);
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            move_hold_.clear();
-            settle_hold_.clear();
-            saw_moving_ = false;
-            settle_on_target_ = false;  // a halted move does not settle; TargetPosition stays the last target
+            end_move_locked();  // a halted move does not settle; TargetPosition stays the last target
+            move_failure_.clear();
         }
         // Sent even while a fault stands: a stop is never withheld. A latched fault still fails the call below.
         try {
@@ -392,9 +392,10 @@ private:
             device_target = device_for_mechanical(wrap(target - sync_offset_), reverse_);
             target_position_ = target;
             has_target_position_ = true;
-            settle_on_target_ = true;
-            saw_moving_ = false;
-            settle_hold_.clear();
+            end_move_locked();
+            move_failure_.clear();
+            move_target_device_ = device_target;
+            move_in_flight_ = true;
             move_hold_.arm(clock_.now(), kMoveHold);
         }
         PrimaLuceAck ack = PrimaLuceAck::Silent;
@@ -414,22 +415,31 @@ private:
         // Silent: the answer had no "done" (logged by the link); the move is watched through the status frame.
     }
 
-    void clear_holds() {
-        std::lock_guard<std::mutex> lock(mutex_);
+    // Caller holds mutex_. The failed-async rule (ascom-contract.instructions.md, issue #3913): a move that ended off
+    // its target is raised by IsMoving until the next Move, Halt, Disconnect or Connect.
+    void throw_if_move_failed_locked() const {
+        if (!move_failure_.empty()) throw AlpacaException(move_failure_, AlpacaError::DriverException);
+    }
+
+    // Caller holds mutex_. The move is over (arrived, missed, halted, refused, torn down).
+    void end_move_locked() const {
         move_hold_.clear();
         settle_hold_.clear();
-        saw_moving_ = false;
-        settle_on_target_ = false;
+        settle_armed_ = false;
+        move_in_flight_ = false;
+    }
+
+    void clear_holds() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        end_move_locked();
     }
 
     void teardown_locked() {
         connected_.store(false);
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            move_hold_.clear();
-            settle_hold_.clear();
-            saw_moving_ = false;
-            settle_on_target_ = false;
+            end_move_locked();
+            move_failure_.clear();
             has_target_position_ = false;
             target_position_ = 0.0;
         }
@@ -450,12 +460,14 @@ private:
     mutable std::mutex mutex_;
     mutable util::HoldWindow move_hold_;
     mutable util::HoldWindow settle_hold_;
-    mutable bool saw_moving_ = false;
+    mutable bool settle_armed_ = false;    // the settle window was armed for this stop
+    mutable bool move_in_flight_ = false;  // a move of ours is under way to move_target_device_
+    double move_target_device_ = 0.0;      // the angle last sent, in the ARCO's own frame
+    mutable std::string move_failure_;     // the last move ended off its target; empty when none
     double target_position_ = 0.0;
     bool has_target_position_ = false;
-    bool settle_on_target_ = false;  // a move is under way to target_position_; Halt and a failed move clear it
-    bool reverse_ = false;           // the client's Reverse; kept across a reconnect, not across a restart
-    double sync_offset_ = 0.0;       // Position - MechanicalPosition; persisted by RotatorSyncOffsetStore
+    bool reverse_ = false;      // the client's Reverse; kept across a reconnect, not across a restart
+    double sync_offset_ = 0.0;  // Position - MechanicalPosition; persisted by RotatorSyncOffsetStore
     mutable util::TtlStatusCache<PrimaLuceRotatorStatus> status_cache_;
 };
 

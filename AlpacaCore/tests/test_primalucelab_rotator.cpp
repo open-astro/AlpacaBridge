@@ -166,14 +166,16 @@ TEST_CASE("PrimaLuceLab ARCO Rotator Driver - State machine", "[primalucelab][ro
         CHECK(driver->get_position() == Catch::Approx(150.0));
     }
 
-    SECTION("a move that never settles ends after the settle window") {
+    // Falsified by: get_is_moving() returning false at the end of the settle window instead of raising the miss
+    // (#3913).
+    SECTION("a move that never settles fails after the settle window") {
         fake.set_rotator_stop_short(0.5, 1 << 20);
         driver->move_absolute(150.0);
         CHECK(driver->get_is_moving() == true);
         next_poll(clock);
         CHECK(driver->get_is_moving() == true);  // stopped short: the settle window opens
         clock.advance(std::chrono::milliseconds(3100));
-        CHECK(driver->get_is_moving() == false);
+        require_alpaca_error([&] { (void)driver->get_is_moving(); }, AlpacaError::DriverException);
         CHECK(driver->get_position() == Catch::Approx(149.5));
     }
 
@@ -186,6 +188,121 @@ TEST_CASE("PrimaLuceLab ARCO Rotator Driver - State machine", "[primalucelab][ro
         CHECK(fake.count("{\"req\":{\"cmd\":{\"MOT2\":{\"MOT_STOP\":\"\"}}}}") == 1);
         CHECK(driver->get_is_moving() == false);
     }
+}
+
+// Issue #3913: a move that stopped off its target read IsMoving false.
+// Falsified by: primalucelab_rotator_driver.cpp get_is_moving() not keeping move_failure_ (the second read is false),
+// or halt(), start_move() or teardown_locked() not clearing it (that section still raises), or a move that never starts
+// reading as complete once the start hold ends.
+TEST_CASE("PrimaLuceLab ARCO Rotator Driver - IsMoving raises a missed target until the next Move, Halt or reconnect",
+          "[primalucelab][rotator][unit][missed-target]") {
+    TempSyncOffsetDir dir;
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    fake.set_rotator_polls(1);
+    auto driver = connected_rotator(fake, clock);
+    const auto miss = [&] {
+        std::string message;
+        CHECK(alpacacore::test::error_code_of([&] { (void)driver->get_is_moving(); }, &message) ==
+              AlpacaError::DriverException);
+        return message;
+    };
+
+    SECTION("kept, then cleared") {
+        fake.set_rotator_stop_short(0.5, 1 << 20);
+        driver->move_absolute(150.0);
+        clock.advance(std::chrono::milliseconds(2100));
+        CHECK(driver->get_is_moving() == true);  // stopped short: the settle window opens
+        clock.advance(std::chrono::milliseconds(3100));
+        CHECK(miss().rfind("ARCO stopped -0.5", 0) == 0);
+        clock.advance(std::chrono::seconds(60));
+        CHECK(miss().rfind("ARCO stopped -0.5", 0) == 0);
+        CHECK(driver->get_position() == Catch::Approx(149.5));
+        CHECK(driver->get_target_position() == Catch::Approx(150.0));
+        CHECK(driver->get_link_fault().empty());
+
+        SECTION("by a Move") {
+            driver->move_absolute(100.0);
+            next_poll(clock);
+            CHECK(driver->get_is_moving() == false);
+            CHECK(driver->get_position() == Catch::Approx(100.0));
+        }
+        SECTION("by a Halt") {
+            driver->halt();
+            CHECK(driver->get_is_moving() == false);
+        }
+        SECTION("by a reconnect") {
+            driver->set_connected(false);
+            driver->set_connected(true);
+            CHECK(driver->get_is_moving() == false);
+        }
+    }
+    SECTION("a move that never starts is a miss") {
+        fake.set_start_delay_polls(1 << 20);
+        driver->move_absolute(150.0);
+        clock.advance(std::chrono::milliseconds(1900));
+        CHECK(driver->get_is_moving() == true);
+        clock.advance(std::chrono::milliseconds(200));
+        CHECK(driver->get_is_moving() == true);
+        clock.advance(std::chrono::milliseconds(3100));
+        CHECK(miss().rfind("ARCO stopped -140", 0) == 0);
+    }
+    SECTION("a Halt, a superseding Move and a Disconnect are not misses") {
+        fake.set_start_delay_polls(1 << 20);
+        driver->move_absolute(150.0);
+        SECTION("Halt") { driver->halt(); }
+        SECTION("Move") {
+            fake.set_start_delay_polls(0);
+            driver->move_absolute(60.0);
+        }
+        SECTION("Disconnect") {
+            driver->set_connected(false);
+            driver->set_connected(true);
+        }
+        for (int i = 0; i < 40; ++i) {
+            next_poll(clock);
+            REQUIRE_NOTHROW(driver->get_is_moving());
+        }
+        CHECK(driver->get_is_moving() == false);
+    }
+}
+
+// Falsified by: primalucelab_rotator_driver.cpp get_is_moving() judging the arrival by Position against TargetPosition
+// (each section then raises a miss for a move that landed), or set_reverse() ending the move it finds under way.
+TEST_CASE("PrimaLuceLab ARCO Rotator Driver - a frame change during a move does not make it miss",
+          "[primalucelab][rotator][unit][missed-target]") {
+    TempSyncOffsetDir dir;
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    fake.set_rotator_polls(4);
+    auto driver = connected_rotator(fake, clock);
+    driver->move_absolute(150.0);
+    CHECK(driver->get_is_moving() == true);
+    SECTION("Reverse") { driver->set_reverse(true); }
+    SECTION("Sync") { driver->sync(20.0); }
+    SECTION("a TargetPosition write") { driver->set_target_position(33.0); }
+    for (int i = 0; i < 40; ++i) {
+        next_poll(clock);
+        REQUIRE_NOTHROW(driver->get_is_moving());
+    }
+    CHECK(driver->get_is_moving() == false);
+    CHECK(fake.rotator_angle() == Catch::Approx(150.0));
+}
+
+// Falsified by: primalucelab_rotator_driver.cpp set_reverse() ending the move it finds under way (IsMoving reads false
+// with the motor not yet started).
+TEST_CASE("PrimaLuceLab ARCO Rotator Driver - a Reverse change keeps the start hold of a move under way",
+          "[primalucelab][rotator][unit][missed-target]") {
+    TempSyncOffsetDir dir;
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    fake.set_start_delay_polls(3);
+    auto driver = connected_rotator(fake, clock);
+    driver->move_absolute(150.0);
+    driver->set_reverse(true);
+    CHECK(driver->get_is_moving() == true);
+    settle(*driver, clock);
+    CHECK(fake.rotator_angle() == Catch::Approx(150.0));
 }
 
 TEST_CASE("PrimaLuceLab ARCO Rotator Driver - Sync is a stored offset, never sent to the ARCO",

@@ -22,6 +22,7 @@
 #include <cmath>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <thread>
@@ -309,25 +310,114 @@ TEST_CASE("ZWO CAA Rotator Driver - Move applies the Sync offset", "[zwo][rotato
     CHECK(sdk.last_move_absolute == 40.0);
     CHECK(driver->get_target_position() == 60.0);
 
-    driver->move_absolute(370.0);  // wraps at max_degree
+    driver->move_absolute(370.0);  // wraps at 360
     CHECK(driver->get_target_position() == 10.0);
     require_alpaca_error([&]() { driver->move_absolute(std::nan("")); }, alpacacore::AlpacaError::InvalidValue);
 }
 
-// ASCOM Rotator: 0 <= x < wrap. A target a hair below zero must not round up to
-// exactly the wrap (360, or max_degree on a limited rotator).
+// ASCOM Rotator: 0 <= x < 360, whatever the rotator's limit. A target a hair below zero must not round up to exactly
+// 360.
 TEST_CASE("ZWO CAA Rotator Driver - A tiny negative target stays below the wrap", "[zwo][rotator][unit][fake-sdk]") {
-    for (const double wrap : {360.0, 270.0}) {
+    for (const double limit : {360.0, 270.0}) {
         alpacacore::test::TempSyncOffsetDir dir;
         FakeCAASDK sdk;
-        sdk.max_degree = wrap;
+        sdk.max_degree = limit;
         auto driver = alpacacore::vendor::zwo::create_zwo_caa_rotator(0, sdk.id, sdk);
         driver->set_connected(true);
 
         driver->set_target_position(-1e-15);
-        CHECK(driver->get_target_position() < wrap);
+        CHECK(driver->get_target_position() < 360.0);
         CHECK(driver->get_target_position() >= 0.0);
     }
+}
+
+// Issue #3913: angles wrapped modulo the limit, so on a rotator with a 270 degree limit MoveAbsolute(300) turned it to
+// 30 and reported success.
+namespace {
+struct LimitedCaa {
+    alpacacore::test::TempSyncOffsetDir dir;
+    FakeCAASDK sdk;
+    std::unique_ptr<alpacacore::RotatorDriver> driver;
+
+    explicit LimitedCaa(double at = 10.0, bool reversed = false) {
+        sdk.max_degree = 270.0;
+        sdk.degree = at;
+        sdk.reverse = reversed;
+        driver = alpacacore::vendor::zwo::create_zwo_caa_rotator(0, sdk.id, sdk);
+        driver->set_connected(true);
+        driver->set_target_position(5.0);
+    }
+
+    // InvalidValue, no SDK move, and TargetPosition still the value from before.
+    void require_refused(const std::function<void()>& move) {
+        const int moves = sdk.move_calls;
+        const double target = driver->get_target_position();
+        require_alpaca_error(move, alpacacore::AlpacaError::InvalidValue);
+        CHECK(sdk.move_calls == moves);
+        CHECK(driver->get_target_position() == target);
+        CHECK_FALSE(driver->get_is_moving());
+    }
+};
+}  // namespace
+
+// Falsified by: zwo_rotator_driver.cpp move_mechanical() dropping refuse_past_limit(), send_move_absolute() dropping
+// its first refuse_past_limit(), or normalize_angle() wrapping modulo max_degree_ (300 turns the rotator to 30).
+TEST_CASE("ZWO CAA Rotator Driver - a target past the rotator's limit is refused and nothing moves",
+          "[zwo][rotator][unit][fake-sdk]") {
+    LimitedCaa rig;
+    rig.require_refused([&] { rig.driver->move_absolute(300.0); });
+    rig.require_refused([&] { rig.driver->move_absolute(-60.0); });
+    rig.require_refused([&] { rig.driver->move_mechanical(300.0); });
+    rig.require_refused([&] { rig.driver->move_mechanical(660.0); });
+    rig.require_refused([&] { rig.driver->move(-20.0); });  // from 10, across 0 into the range past the limit
+
+    // The limit itself is reachable, and an angle past a turn still wraps modulo 360.
+    rig.driver->move_absolute(270.0);
+    CHECK(rig.sdk.last_move_absolute == 270.0);
+    CHECK(rig.driver->get_target_position() == 270.0);
+    rig.driver->move_absolute(400.0);
+    CHECK(rig.sdk.last_move_absolute == 40.0);
+    rig.driver->move_mechanical(-100.0);
+    CHECK(rig.sdk.last_move_mechanical == 260.0);
+}
+
+// Falsified by: zwo_rotator_driver.cpp send_move_absolute() checking the Position asked for instead of the angle less
+// the Sync offset (300 is refused, 200 is sent), or normalize_angle() wrapping modulo max_degree_ (Position after the
+// Sync reads 40).
+TEST_CASE("ZWO CAA Rotator Driver - after a Sync the limit is on the mechanical angle, not on Position",
+          "[zwo][rotator][unit][fake-sdk]") {
+    LimitedCaa rig;
+    rig.driver->sync(310.0);  // moves nothing; offset 300
+    CHECK(rig.sdk.move_calls == 0);
+    CHECK(rig.driver->get_position() == 310.0);
+    CHECK(rig.driver->get_mechanical_position() == 10.0);
+
+    rig.driver->move_absolute(300.0);  // mechanical 0
+    CHECK(rig.sdk.last_move_absolute == 0.0);
+    CHECK(rig.driver->get_position() == 300.0);
+    rig.require_refused([&] { rig.driver->move_absolute(240.0); });  // mechanical 300
+}
+
+// Falsified by: zwo_rotator_driver.cpp send_move_absolute() dropping its reversed refuse_past_limit() (60 is sent,
+// which is mechanical 300).
+TEST_CASE("ZWO CAA Rotator Driver - with Reverse on a target past the limit is refused in either frame",
+          "[zwo][rotator][unit][fake-sdk]") {
+    LimitedCaa rig(200.0, true);
+    CHECK(rig.driver->get_mechanical_position() == 160.0);
+    rig.require_refused([&] { rig.driver->move_absolute(60.0); });   // mechanical 300
+    rig.require_refused([&] { rig.driver->move_absolute(300.0); });  // mechanical 60, but the SDK is sent 300
+    rig.require_refused([&] { rig.driver->move_mechanical(300.0); });
+    rig.require_refused([&] { rig.driver->move(-140.0); });
+
+    rig.driver->move_absolute(100.0);  // mechanical 260
+    CHECK(rig.sdk.last_move_absolute == 100.0);
+    rig.driver->move_mechanical(250.0);
+    CHECK(rig.sdk.last_move_mechanical == 250.0);
+    CHECK(rig.driver->get_target_position() == 110.0);
+
+    rig.driver->set_reverse(false);  // the SDK now reads the same angle as mechanical
+    rig.driver->move_absolute(60.0);
+    CHECK(rig.sdk.last_move_absolute == 60.0);
 }
 
 // Falsified by: zwo_rotator_driver.cpp set_connected() dropping the

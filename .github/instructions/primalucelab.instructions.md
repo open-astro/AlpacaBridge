@@ -59,6 +59,9 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
   the first stopped frame sends that get (its value unused: on a SESTO SENSO 3 `ABS_POS` is in encoder units), and
   IsMoving stays true until stopped frames show one position for 500 ms (5 s at most). `Position` is `POSITION_STEP`;
   the SESTO SENSO 3 and SC report the same in both keys.
+  A move that stops more than 10 steps from its target (`kMissSteps`; 0.34 microns on an ESATTO), or never starts, is a
+  failed move once the 1.5 s settle window ends: IsMoving raises `DriverException` until the next Move, Halt or
+  reconnect (#3913). A smaller miss is logged only. How close a good move lands is not measured on a rig.
 - **ARCO**: the refusal for a disabled ARCO port (`ARCO` 0) is the rotator's; INDI enables it, this driver does not.
   `POSITION_DEG` is the ARCO's own frame, -180..+180, positive counter-clockwise from behind; `MechanicalPosition` is
   it wrapped to 0..360. **The ARCO's frame is never moved**: `SYNC_POS` is not sent (Sync is a decision 0008 offset
@@ -69,7 +72,9 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
 - **ARCO moves**: the ARCO answers `MOVE_ABS {"DEG":d}` with `{"MOT2":{"DEG":"done"}}`, one level short of the
   request; the transport's late-reply filter takes a reply that leaves out a level as this request's (#3598). IsMoving is held for 2 s after `MOVE_ABS` until a frame shows the motor running or at the target
   (INDI's start grace), and a move that stops more than 0.01 deg off target reads moving for up to 3 s more while it
-  settles (INDI's settle window); past that the driver logs how far off it stopped and reports it stopped.
+  settles (INDI's settle window); past that, or when the motor never started, the move has failed and IsMoving raises
+  `DriverException` until the next move, Halt or reconnect (#3913). The arrival is judged in the ARCO's own frame, against
+  the angle that was sent, so a Sync, a Reverse change or a `TargetPosition` write during a move does not make it miss.
   Halt keeps `TargetPosition` (the halted move's target) and opens no settle window.
 - **Auto-detect**: the ESATTO's USB-UART bridge is a Silicon Labs CP210x (the vendor package ships its driver); the
   scan takes CP210x and PrimaLuceLab-named by-id links and raw `ttyUSB*`/`ttyACM*` nodes and probes each with
