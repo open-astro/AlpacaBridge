@@ -164,6 +164,40 @@ TEST_CASE("SkyWatcher state - an RA jog refused for its time limit leaves Tracki
     rig.driver->set_connected(false);
 }
 
+// AbortSlew has stopped the axes, and the cancelled body has not ended yet: nothing drives RA any more, so
+// Tracking=true starts it now, and the body's late end leaves it running.
+TEST_CASE("SkyWatcher state - Tracking=true right after AbortSlew starts the drive (#3903)",
+          "[skywatcher][async][abort][goto-safety]") {
+    alpacacore::test::Latch body;  // before the driver, which joins the held body
+    const std::string motion = GENERATE("goto", "Park", "FindHome");
+    CAPTURE(motion);
+    Rig rig(FakeMountProfile::eqm35_pro());
+    const alpacacore::test::ReleaseLatchOnExit release{body};
+    rig.mount.jump_axis_degrees(1, 40.0);
+    rig.mount.jump_axis_degrees(2, 20.0);
+    if (motion == "goto") {
+        rig.start_tracking_goto();
+        rig.driver->set_tracking(false);  // or AbortSlew would restart the drive itself
+    } else {
+        motion == "Park" ? rig.driver->park() : rig.driver->find_home();
+        REQUIRE(rig.until([&] { return rig.mount.axis_in_goto(1); }));
+        rig.run_for(500ms);
+    }
+    sw::seams_for_testing(*rig.driver).stopped_body_wake.set([&body] { body.block(); });
+    rig.call([&] { rig.driver->abort_slew(); });
+    REQUIRE(body.wait_entered());
+    rig.call([&] { rig.driver->set_tracking(true); });
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.ra_tracks());
+    body.release();
+    rig.run_for(5s);
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.ra_tracks());
+    CHECK_FALSE(rig.mount.axis_running(2));
+    CHECK(rig.idle());
+    rig.driver->set_connected(false);
+}
+
 // The jog arrives after the goto's start and before its body runs: the body finds its axes taken and sends nothing.
 TEST_CASE("SkyWatcher state - a goto whose axis a jog took before its body ran is never sent (#3903)",
           "[skywatcher][async][moveaxis][goto-safety]") {
