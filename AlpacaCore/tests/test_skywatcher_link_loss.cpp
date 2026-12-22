@@ -31,6 +31,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <functional>
 #include <future>
 #include <memory>
@@ -727,6 +728,20 @@ TEST_CASE("SkyWatcher link loss - MoveAxis(axis, 0) sends its stop while the lin
 TEST_CASE("SkyWatcher link loss - Tracking=false sends its stop while the link fault is latched",
           "[skywatcher][linkloss][serial][stop-while-faulted]") {
     RestartedBoardRig r;
+    latch_fault_then_unmute(r);
+    const std::size_t from = r.board.frames().size();
+    CHECK_NOTHROW(r.driver->set_tracking(false));
+    CHECK(r.frames_since(from, "K") >= 1);
+}
+
+// A Tracking write during a goto waits for the landing (open-astro#3903), but a stop on a faulted link does not wait.
+TEST_CASE("SkyWatcher link loss - Tracking=false during a goto sends its stop while the link fault is latched (#3903)",
+          "[skywatcher][linkloss][serial][stop-while-faulted]") {
+    RestartedBoardRig r;
+    const double ra = std::fmod(r.driver->get_sidereal_time() - 2.0 + 24.0, 24.0);
+    r.driver->slew_to_coordinates_async(ra, 40.0);
+    r.step(2);
+    REQUIRE(r.driver->get_slewing());
     latch_fault_then_unmute(r);
     const std::size_t from = r.board.frames().size();
     CHECK_NOTHROW(r.driver->set_tracking(false));

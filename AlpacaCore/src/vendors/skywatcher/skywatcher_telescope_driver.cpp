@@ -1158,10 +1158,11 @@ public:
             if (tracking && from_rest) {
                 seed_limit_guard_baseline_locked();
             }
-            if (goto_drives_ra_locked()) {
-                set_tracking_during_goto_locked(lock, tracking);
-            } else if (!tracking && link_faulted_locked()) {
+            if (!tracking && link_faulted_locked()) {
+                // Before the goto branch: a stop on a faulted link goes out now, and ends a goto (#2068, #3903).
                 faulted_stop_locked([&] { set_tracking_locked(lock, false); });
+            } else if (goto_drives_ra_locked()) {
+                set_tracking_during_goto_locked(lock, tracking);
             } else {
                 set_tracking_locked(lock, tracking);
             }
