@@ -252,8 +252,10 @@ public:
 
     bool get_calibrator_changing() const override {
         // Brightness changes take effect immediately; the calibrator is never
-        // in a transient NotReady state.
+        // in a transient NotReady state. A faulted link throws, as
+        // CalibratorState is Unknown then.
         ensure_connected();
+        ensure_link_up();
         return false;
     }
 
@@ -340,8 +342,16 @@ public:
         // CoverMoving pair. (Two *separate* HTTP reads of a moving cover are
         // still non-atomic by nature; DeviceState is the atomic snapshot.)
         const WandererStatus s = protocol_.get_status();
+        // A faulted link and a failed move throw: false would say the cover is
+        // still (decision 0030). Checked after the snapshot, which a fault clears.
+        ensure_link_up();
         std::lock_guard<std::mutex> lock(state_mutex_);
-        return cover_state_locked(s) == CoverState::Moving;
+        const CoverState state = cover_state_locked(s);
+        if (move_failed_) {
+            throw AlpacaException("WandererCover cover move failed: " + move_failure_text(),
+                                  AlpacaError::DriverException);
+        }
+        return state == CoverState::Moving;
     }
 
     // Deliberately NO per-vendor get_device_state() override: per ascom-contract.instructions.md the
@@ -354,9 +364,8 @@ public:
         ensure_connected();
         ensure_link_up();
         // Hold state_mutex_ across the write so the target and the command can't
-        // be separated by a concurrent halt_cover()/close_cover(): otherwise that
-        // could reset commanded_ in the gap, the write would still start the
-        // cover moving, and CoverState/CoverMoving would never report Moving.
+        // be separated by a concurrent close_cover(): otherwise the last target
+        // recorded could differ from the last command sent.
         // (Lock order is always state_mutex_ -> protocol mutex; the protocol
         // never calls back into the driver, so there's no deadlock. The write is
         // a fire-and-forget 5-byte send.)
@@ -389,18 +398,11 @@ public:
         move_failed_ = false;
     }
 
+    // The WandererCover protocol has no halt command: the move goes on and
+    // stays reported (decision 0030).
     void halt_cover() override {
         ensure_connected();
-        ensure_link_up();
-        // ASCOM requires HaltCover to function on a cover-capable device, but the
-        // WandererCover serial protocol has no halt command. Stop tracking the
-        // in-progress move so CoverState/CoverMoving immediately stop reporting
-        // Moving; the cover then completes its current travel mechanically (the
-        // controller stops the motor at the configured end stop). See
-        // .github/instructions/wandererastro.instructions.md.
-        std::lock_guard<std::mutex> lock(state_mutex_);
-        commanded_ = CoverTarget::None;
-        move_failed_ = false;
+        throw AlpacaException("The WandererCover has no command to stop its cover", AlpacaError::MethodNotImplemented);
     }
 
 private:
@@ -440,8 +442,8 @@ private:
     }
 
     // Cover-state computation from a status snapshot + the active command
-    // target. Caller must hold state_mutex_. The move target is cleared by an
-    // explicit command (HaltCover) or overwritten by the next Open/Close, never
+    // target. Caller must hold state_mutex_. The move target is overwritten by
+    // the next Open/Close and cleared by a reconnect, never
     // as a side effect of a read — so repeated reads of an idle cover always
     // return the same value and get_cover_moving() agrees with get_cover_state().
     // The one side effect is latching a timed-out move as failed (see
@@ -480,9 +482,12 @@ private:
             return CoverState::Moving;
         }
         move_failed_ = true;
-        ALPACA_LOG_WARN("WandererAstro", "Cover move failed: the cover did not reach its target angle within " +
-                                             std::to_string(kMoveTimeout.count()) + " s");
+        ALPACA_LOG_WARN("WandererAstro", "Cover move failed: " + move_failure_text());
         return CoverState::Error;
+    }
+
+    static std::string move_failure_text() {
+        return "the cover did not reach its target angle within " + std::to_string(kMoveTimeout.count()) + " s";
     }
 
     int device_number_;
