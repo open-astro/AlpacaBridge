@@ -859,10 +859,8 @@ public:
         return {"Normal"};
     }
 
-    std::string get_sensor_name() const override {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return camera_info_valid_ ? camera_info_.name : std::string();  // unknown: "" (ICameraV4 SensorName)
-    }
+    // The SDK names the camera model, not the sensor part, and a model is not a sensor name (ICameraV4: "" if unknown).
+    std::string get_sensor_name() const override { return {}; }
 
     SensorType get_sensor_type() const override {
         std::lock_guard<std::mutex> lock(mutex_);

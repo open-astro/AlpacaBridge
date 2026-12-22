@@ -1068,6 +1068,7 @@ TEST_CASE("ToupTek Camera Driver - AbortExposure during an exposure wakes the SD
     REQUIRE(fake.wait_for_held_image(5s));
     REQUIRE(driver->get_camera_state() == alpacacore::CameraState::Exposing);
     const int stops = fake.call_count("stop");
+    const int starts = fake.call_count("start_pull_mode");
 
     const auto t0 = std::chrono::steady_clock::now();
     driver->abort_exposure();
@@ -1081,7 +1082,7 @@ TEST_CASE("ToupTek Camera Driver - AbortExposure during an exposure wakes the SD
     fake.deliver_frame = true;
     driver->start_exposure(0.01, true);
     CHECK(wait_until([&] { return frame_ready(*driver); }));
-    CHECK(fake.call_count("start_pull_mode") == 2);
+    CHECK(fake.call_count("start_pull_mode") == starts + 1);
     driver->set_connected(false);
 }
 
@@ -1220,13 +1221,14 @@ TEST_CASE("ToupTek Camera Driver - an exposure body that fails stops the stream 
     REQUIRE(wait_until([&] {
         return error_code_of([&] { (void)driver->get_image_ready(); }) == alpacacore::AlpacaError::DriverException;
     }));
-    CHECK(fake.call_count("stop") == stops + 1);
+    CHECK(fake.call_count("stop") == stops + 2);  // the first exposure's binning write, then the failed body
+    const int starts = fake.call_count("start_pull_mode");
 
     fail_wait = false;
     fake.deliver_frame = true;
     driver->start_exposure(0.01, true);
     CHECK(wait_until([&] { return frame_ready(*driver); }));
-    CHECK(fake.call_count("start_pull_mode") == 2);  // the stopped stream was restarted
+    CHECK(fake.call_count("start_pull_mode") == starts + 1);  // the stopped stream was restarted
     driver->set_connected(false);
 }
 
@@ -1955,9 +1957,8 @@ TEST_CASE("ToupTek Camera Driver - zero answers from the format and pixel size r
     driver->set_connected(false);
 }
 
-// Falsified by: touptek_camera_driver.cpp:457 the connect's `roi_dirty_ = false` assigned 1 (the first full-frame
-// exposure sends an ROI write).
-TEST_CASE("ToupTek Camera Driver - the first full-frame exposure after a connect sends no ROI write",
+// Issue #3911: what the camera kept from an earlier session is not known, so the first exposure writes both, once.
+TEST_CASE("ToupTek Camera Driver - only the first exposure after a connect sends the binning and the full-frame ROI",
           "[touptek][camera][unit]") {
     auto fake = make_fake_camera();
     fake.deliver_frame = true;
@@ -1965,7 +1966,15 @@ TEST_CASE("ToupTek Camera Driver - the first full-frame exposure after a connect
     driver->set_connected(true);
     driver->start_exposure(0.01, true);
     REQUIRE(wait_until([&] { return frame_ready(*driver); }));
-    CHECK(fake.call_count("put_roi") == 0);
+    CHECK(fake.call_count("put_binning") == 1);
+    CHECK(fake.call_count("put_roi") == 1);
+    CHECK(fake.last_roi().width == static_cast<unsigned>(driver->get_camera_x_size()));
+    CHECK(fake.last_roi().height == static_cast<unsigned>(driver->get_camera_y_size()));
+
+    driver->start_exposure(0.01, true);
+    REQUIRE(wait_until([&] { return frame_ready(*driver); }));
+    CHECK(fake.call_count("put_binning") == 1);
+    CHECK(fake.call_count("put_roi") == 1);
     driver->set_connected(false);
 }
 
@@ -2133,11 +2142,11 @@ TEST_CASE("ToupTek Camera Driver - the StartExposure that stops a body the watch
     REQUIRE(fake.wait_for_held_image(5s));
     clock.advance(16s);  // past 1 s + the 15 s margin
     REQUIRE(driver->get_camera_state() == alpacacore::CameraState::Idle);
-    REQUIRE(fake.call_count("put_roi") == 0);
+    REQUIRE(fake.call_count("put_roi") == 1);
 
     driver->start_exposure(0.01, true);
     REQUIRE(wait_until([&] { return frame_ready(*driver); }));
-    CHECK(fake.call_count("put_roi") == 1);
+    CHECK(fake.call_count("put_roi") == 2);
     driver->set_connected(false);
 }
 
@@ -2401,13 +2410,14 @@ TEST_CASE("ToupTek Camera Driver - a cameraIndex past the last camera is refused
     CHECK(fake.physical_opens == 0);
 }
 
-// Falsified by: touptek_camera_driver.cpp:960 `model_name.empty()` replaced with true (SensorName is always empty).
-TEST_CASE("ToupTek Camera Driver - SensorName is the camera's model name", "[touptek][camera][unit]") {
+// Issue #3911: the SDK names the camera model, never the sensor part.
+TEST_CASE("ToupTek Camera Driver - SensorName is empty, not the camera's model name", "[touptek][camera][unit]") {
     auto fake = make_fake_camera();
     auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
-    CHECK(driver->get_sensor_name() == "FakeCam Pro");
+    CHECK(driver->get_sensor_name().empty());
     driver->set_connected(true);
-    CHECK(driver->get_sensor_name() == "FakeCam Pro");
+    REQUIRE(fake.cameras[0].model_name == "FakeCam Pro");
+    CHECK(driver->get_sensor_name().empty());
     driver->set_connected(false);
 }
 

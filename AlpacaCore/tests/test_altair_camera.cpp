@@ -135,7 +135,7 @@ TEST_CASE("Altair Camera Driver - Connected identity comes from the Altair SDK",
     CHECK(fake.last_opened_id == "altair-178m-0");
     CHECK(fake.ref_count("altair-178m-0") == 1);
     CHECK(driver->get_name() == "ALTAIR178M3");
-    CHECK(driver->get_sensor_name() == "ALTAIR178M3");
+    CHECK(driver->get_sensor_name().empty());  // the SDK names the camera model, never the sensor part (#3911)
     CHECK(driver->get_unique_id() == "ALTAIR_SN_FAKESN0001");
     CHECK(driver->get_camera_x_size() == 3040);
     CHECK(driver->get_camera_y_size() == 2048);

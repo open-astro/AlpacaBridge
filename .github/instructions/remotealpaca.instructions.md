@@ -346,9 +346,11 @@ bound. The upstream runs the exposure: no exposure body runs here, so there is n
 - **Setters**: each static check (`util::check_bin`, `check_frame_size`, `check_frame_start`, `check_ccd_setpoint`, a
   negative `ReadoutMode` or `SubExposureDuration`) before the connection check, then the bounds the Connect read
   (`MaxBinX`/`MaxBinY`, the `ReadoutModes` count), refused while faulted, forwarded and written through. A bin write
-  reads the other bin and the frame back (an upstream without asymmetric binning sets both); a `Gain` or
-  `ReadoutMode` write reads `ElectronsPerADU` and `FullWellCapacity` back. A read-back with no reply keeps the value
-  held and does not fail the write. **PulseGuide** (direction 0 to 3, a duration of 0 to
+  reads both bins and the frame back (an upstream without asymmetric binning sets both), and a bin, `ReadoutMode` or
+  `FastReadout` write reads the limits that can follow it (`read_mode_limits()`, issue #3911): the frame, `Gain`,
+  `Offset`, `CameraXSize`/`YSize`, `MaxADU`, `MaxBinX`/`Y`, the gain, offset and exposure limits and lists,
+  `ElectronsPerADU` and `FullWellCapacity`; the image bounds follow the new sensor size. A `Gain` write reads the last two only. The first read-back with no reply ends
+  it: the values not read stay as held, and the write does not fail. **PulseGuide** (direction 0 to 3, a duration of 0 to
   `kDefaultMaxPulseGuideMs`, #2292) writes `IsPulseGuiding` true through, as the Telescope's does; the next poll
   serves the upstream's answer.
 - **AbortExposure and StopExposure** are forwarded even while the link is faulted (refused only for a lost link) and

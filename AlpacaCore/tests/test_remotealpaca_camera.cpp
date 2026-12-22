@@ -818,6 +818,123 @@ TEST_CASE("Remote Alpaca Camera Driver - StartY, FastReadout and SubExposureDura
     CHECK(std::count(puts.begin(), puts.end(), "subexposureduration") == 1);
 }
 
+// The upstream's limits for another mode or bin: each differs from the scripted camera's own.
+struct NewLimits {
+    const char* member;
+    const char* value;
+};
+constexpr NewLimits kNewLimits[] = {{"cameraxsize", "12"},
+                                    {"cameraysize", "10"},
+                                    {"maxadu", "4095"},
+                                    {"maxbinx", "3"},
+                                    {"maxbiny", "5"},
+                                    {"gainmin", "11"},
+                                    {"gainmax", "77"},
+                                    {"offsetmin", "3"},
+                                    {"offsetmax", "33"},
+                                    {"electronsperadu", "0.4"},
+                                    {"fullwellcapacity", "1234.0"},
+                                    {"exposuremin", "0.5"},
+                                    {"exposuremax", "600.0"},
+                                    {"exposureresolution", "0.25"},
+                                    {"gains", R"(["Low","High"])"},
+                                    {"offsets", R"(["Dark"])"},
+                                    {"numx", "9"},
+                                    {"numy", "7"},
+                                    {"startx", "2"},
+                                    {"starty", "1"},
+                                    {"gain", "12"},
+                                    {"offset", "4"}};
+
+TEST_CASE("Remote Alpaca Camera Driver - a readout mode, fast readout or bin write reads the upstream's limits again",
+          "[remotealpaca][camera][unit][issue3911]") {
+    const std::string write = GENERATE("ReadoutMode", "FastReadout", "BinX", "BinY");
+    CAPTURE(write);
+    Rig rig;
+    std::atomic<bool> changed{false};
+    // The write itself changes the limits, so a read-back that ran before it would miss them.
+    rig.http.set_responder([&](const FakeHttpClient::Request& request) {
+        const bool limits_write = request.method == "PUT" && (request.url.find("/readoutmode") != std::string::npos ||
+                                                              request.url.find("/fastreadout") != std::string::npos ||
+                                                              request.url.find("/bin") != std::string::npos);
+        if (!limits_write) return rig.upstream.answer(request);
+        for (const auto& limit : kNewLimits) rig.upstream.set(limit.member, limit.value);
+        changed.store(true);
+        return alpacacore::util::HttpResponse{
+            200, R"({"ClientTransactionID":0,"ServerTransactionID":1,"ErrorNumber":0,"ErrorMessage":""})", {}};
+    });
+    rig.connect();
+    auto& c = *rig.driver;
+    REQUIRE(c.get_max_adu() == 65535);
+    require_alpaca_error([&] { (void)c.get_gains(); }, AlpacaError::NotImplemented);
+    if (write == "ReadoutMode") {
+        c.set_readout_mode(1);
+    } else if (write == "FastReadout") {
+        c.set_fast_readout(true);
+    } else if (write == "BinX") {
+        c.set_bin_x(2);
+    } else {
+        c.set_bin_y(2);
+    }
+    REQUIRE(changed.load());
+    CHECK(c.get_camera_x_size() == 12);
+    CHECK(c.get_camera_y_size() == 10);
+    CHECK(c.get_max_adu() == 4095);
+    CHECK(c.get_max_bin_x() == 3);
+    CHECK(c.get_max_bin_y() == 5);
+    CHECK(c.get_gain_min() == 11);
+    CHECK(c.get_gain_max() == 77);
+    CHECK(c.get_offset_min() == 3);
+    CHECK(c.get_offset_max() == 33);
+    CHECK(c.get_electrons_per_adu() == 0.4);
+    CHECK(c.get_full_well_capacity() == 1234.0);
+    CHECK(c.get_exposure_min() == 0.5);
+    CHECK(c.get_exposure_max() == 600.0);
+    CHECK(c.get_exposure_resolution() == 0.25);
+    CHECK(c.get_gains() == std::vector<std::string>{"Low", "High"});
+    CHECK(c.get_offsets() == std::vector<std::string>{"Dark"});
+    CHECK(c.get_num_x() == 9);
+    CHECK(c.get_num_y() == 7);
+    CHECK(c.get_start_x() == 2);
+    CHECK(c.get_start_y() == 1);
+    CHECK(c.get_gain() == 12);
+    CHECK(c.get_offset() == 4);
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - a bin write on an ICameraV1 upstream asks for no later member",
+          "[remotealpaca][camera][unit][issue3911]") {
+    Rig rig;
+    rig.upstream.set("interfaceversion", "1");
+    rig.connect();
+    rig.upstream.set("maxadu", "4095");
+    rig.driver->set_bin_x(2);
+    CHECK(rig.driver->get_max_adu() == 4095);
+    for (const char* member :
+         {"gain", "gainmax", "gainmin", "gains", "exposuremax", "offset", "offsetmax", "offsets"}) {
+        INFO(member);
+        CHECK(rig.upstream.calls(member) == 0);
+    }
+}
+
+TEST_CASE("Remote Alpaca Camera Driver - the image cap follows a sensor size a readout mode changed",
+          "[remotealpaca][camera][unit][issue3911]") {
+    Rig rig;
+    rig.upstream.set("sensortype", "0");
+    rig.connect();
+    rig.upstream.set("cameraxsize", "6248");
+    rig.upstream.set("cameraysize", "4176");
+    rig.driver->set_readout_mode(1);
+    rig.driver->start_exposure(1.0, true);
+    rig.upstream.finish_exposure();
+    rig.poll();
+    (void)rig.driver->get_image_array();
+    std::size_t cap = 0;
+    for (const auto& request : rig.http.requests()) {
+        if (request.url.find("/imagearray") != std::string::npos) cap = request.max_body_bytes;
+    }
+    CHECK(cap == remote::image_fetch_bounds(6248, 4176, 1).max_body_bytes);
+}
+
 // A read-back after a command the upstream took gets no usable reply: the command does not fail, the value held stays
 // until the next poll (CameraState) or the next Connect (the settings and the gain figures read there).
 TEST_CASE(

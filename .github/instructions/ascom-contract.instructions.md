@@ -348,13 +348,15 @@ value checks, whose text names the value.
 - **`ElectronsPerADU` and `FullWellCapacity` raise `PropertyNotImplemented` when the SDK has no figure that follows the
   current gain and mode** (ICameraV4: "if not available"); never `1.0`, `0.0`, the ADU saturation (MaxADU) or a static
   figure. Once connected they raise it (`NotConnected` first while disconnected). Today: QHY, ToupTek (and Altair),
-  SVBONY, GPhoto and ZWO (the SDK's `ElecPerADU` is one static number) raise it for both; Player One raises it for
+  SVBONY, GPhoto, the iGuider and ZWO (the SDK's `ElecPerADU` is one static number) raise it for both; Player One raises it for
   `FullWellCapacity` and returns the real per-gain `POA_EGAIN` for `ElectronsPerADU`, raising it only when the camera
   lacks `POA_EGAIN` or the read fails. A client such as Ara stores whatever it is told, so a missing value beats a false
   one. Restore a return only when a per-gain source turns up.
 - **`SensorName` is never a placeholder**: ICameraV4 makes it mandatory and says to "return an empty string if the name
   is not known". It never raises PropertyNotImplemented, and a literal such as `"<vendor> Sensor"` is a made-up
-  name. Return `""`.
+  name. The camera model is not a sensor name either, and clients write the value to FITS: return `""` unless the SDK
+  names the sensor part, as Player One's does (issue #3911). Checked by: the contract sweep's "SensorName is not the
+  camera model" case, on every camera host.
 
 ### Mount `gps_status` action (iOptron, Celestron)
 
