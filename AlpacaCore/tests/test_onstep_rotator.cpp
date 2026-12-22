@@ -718,7 +718,7 @@ TEST_CASE("OnStep shared link - no other exchange lands between a rotator move a
 
 namespace {
 
-using alpacacore::test::onstep_controller::thrown_by;
+using alpacacore::test::thrown_by;
 using alpacacore::test::onstep_controller::ThrowOnceLog;
 
 void override_reply(Controller& controller, const std::string& prefix, const std::string& reply) {

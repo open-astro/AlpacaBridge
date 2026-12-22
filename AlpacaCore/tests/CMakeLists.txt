@@ -295,6 +295,19 @@ if(TARGET alpacacore_onstep)
     list(APPEND TEST_SOURCES test_onstep_getter_locks.cpp)
     # Getters and DeviceState served from the polled snapshot (issue #1783).
     list(APPEND TEST_SOURCES test_onstep_telescope_snapshot.cpp)
+    # The snapshot cases, one file per behaviour, all on the rig in onstep_telescope_rig.h (issue #3886).
+    list(APPEND TEST_SOURCES test_onstep_telescope_snapshot_failures.cpp)
+    list(APPEND TEST_SOURCES test_onstep_telescope_connect_reads.cpp)
+    list(APPEND TEST_SOURCES test_onstep_telescope_hold_window.cpp)
+    list(APPEND TEST_SOURCES test_onstep_telescope_pier_side.cpp)
+    list(APPEND TEST_SOURCES test_onstep_telescope_rates.cpp)
+    list(APPEND TEST_SOURCES test_onstep_telescope_rate_offsets.cpp)
+    list(APPEND TEST_SOURCES test_onstep_telescope_offset_model.cpp)
+    list(APPEND TEST_SOURCES test_onstep_telescope_sync.cpp)
+    list(APPEND TEST_SOURCES test_onstep_telescope_limit_stop.cpp)
+    list(APPEND TEST_SOURCES test_onstep_telescope_park_home_watch.cpp)
+    list(APPEND TEST_SOURCES test_onstep_telescope_goto_safety.cpp)
+    list(APPEND TEST_SOURCES test_onstep_telescope_altaz_correction.cpp)
     # The OnStepX focuser and the controller's shared link, with its [stress] case (issue #2223).
     list(APPEND TEST_SOURCES test_onstep_focuser.cpp)
     # The OnStepX rotator on the same shared link, with its [stress] cases (issue #2221).

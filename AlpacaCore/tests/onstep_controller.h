@@ -163,17 +163,6 @@ private:
     std::vector<std::string> messages_;  // under mutex_
 };
 
-// The code and message of the AlpacaException `fn` throws; {0, ""} when it returns.
-template <typename Fn>
-std::pair<int, std::string> thrown_by(Fn&& fn) {
-    try {
-        fn();
-    } catch (const alpacacore::AlpacaException& e) {
-        return {e.error_code(), e.what()};
-    }
-    return {0, ""};
-}
-
 // Checks that every :GE# in `log` follows a command starting with `prefix`, and counts them.
 inline int ge_pairs_after(const std::vector<std::string>& log, const std::string& prefix) {
     int pairs = 0;

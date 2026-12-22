@@ -318,8 +318,7 @@ TEST_CASE("OnStep Focuser Driver - temperature compensation and the temperature 
             controller.state->tcf_reply = "0";
             controller.state->ge_code = "09#";
         }
-        const auto [error, message] =
-            alpacacore::test::onstep_controller::thrown_by([&] { driver->set_temp_comp(false); });
+        const auto [error, message] = alpacacore::test::thrown_by([&] { driver->set_temp_comp(false); });
         CHECK(error == AlpacaError::InvalidOperation);
         CHECK(message.find("parked") != std::string::npos);
         CHECK(driver->get_temp_comp());
@@ -914,7 +913,7 @@ TEST_CASE("OnStep shared link - a focuser poll keeps a telescope pulse guide ins
 
 namespace {
 
-using alpacacore::test::onstep_controller::thrown_by;
+using alpacacore::test::thrown_by;
 using alpacacore::test::onstep_controller::ThrowOnceLog;
 
 void override_reply(Controller& controller, const std::string& prefix, const std::string& reply) {

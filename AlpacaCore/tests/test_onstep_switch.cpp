@@ -273,8 +273,7 @@ TEST_CASE("OnStep Switch Driver - a value outside the range is InvalidValue with
     require_alpaca_error([&] { driver->set_switch_value(0, 2.0); }, AlpacaError::InvalidValue);
     require_alpaca_error([&] { driver->set_switch_value(1, -1.0); }, AlpacaError::InvalidValue);
     require_alpaca_error([&] { driver->set_switch_value(2, 256.0); }, AlpacaError::InvalidValue);
-    const auto [error, message] =
-        alpacacore::test::onstep_controller::thrown_by([&] { driver->set_switch_value(3, 0.0); });
+    const auto [error, message] = alpacacore::test::thrown_by([&] { driver->set_switch_value(3, 0.0); });
     CHECK(error == AlpacaError::InvalidValue);
     CHECK(message.find("MaxSwitch is 3") != std::string::npos);
     require_alpaca_error([&] { (void)driver->get_switch(3); }, AlpacaError::InvalidValue);
@@ -575,7 +574,7 @@ TEST_CASE("OnStep shared link - no other exchange lands between a switch write a
 
 namespace {
 
-using alpacacore::test::onstep_controller::thrown_by;
+using alpacacore::test::thrown_by;
 using alpacacore::test::onstep_controller::ThrowOnceLog;
 
 void override_reply(Controller& controller, const std::string& prefix, const std::string& reply) {
