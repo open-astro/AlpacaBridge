@@ -294,7 +294,8 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the WeeWX observ
 
     for (const FieldRef& f : v->fields) {
         INFO(f.key);
-        CHECK(f.role == Role::Plain);
+        // Url: the API refuses another scheme and a URL without end.
+        CHECK(f.role == (std::string_view(f.key) == "weewxUrl" ? Role::Url : Role::Plain));
         CHECK_FALSE(f.required);
         CHECK_FALSE(f.applies_when.has_value());
         CHECK(f.allowed_values.empty());
