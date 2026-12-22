@@ -3716,14 +3716,16 @@ TEST_CASE("QHY Camera Driver - configuration validation finishes while exposure 
         void (*apply)(Camera&);
         int expected;
     };
-    const auto write = GENERATE(
-        Write{"Gain", [](Camera& c) { c.set_gain(42); }, AlpacaError::InvalidOperation},
-        Write{"Offset", [](Camera& c) { c.set_offset(17); }, AlpacaError::InvalidOperation},
-        Write{"BinX", [](Camera& c) { c.set_bin_x(2); }, AlpacaError::InvalidOperation},
-        Write{"NumX", [](Camera& c) { c.set_num_x(32); }, AlpacaError::InvalidOperation},
-        Write{"StartX", [](Camera& c) { c.set_start_x(0); }, AlpacaError::InvalidOperation},
-        Write{"SetCCDTemperature", [](Camera& c) { c.set_set_ccd_temperature(-10.0); }, AlpacaError::InvalidOperation},
-        Write{"ReadoutMode", [](Camera& c) { c.set_readout_mode(2); }, AlpacaError::InvalidValue});
+    const auto write =
+        GENERATE(Write{"Gain", [](Camera& c) { c.set_gain(42); }, AlpacaError::InvalidOperation},
+                 Write{"Offset", [](Camera& c) { c.set_offset(17); }, AlpacaError::InvalidOperation},
+                 Write{"BinX", [](Camera& c) { c.set_bin_x(2); }, AlpacaError::InvalidOperation},
+                 Write{"NumX", [](Camera& c) { c.set_num_x(32); }, AlpacaError::InvalidOperation},
+                 Write{"StartX", [](Camera& c) { c.set_start_x(0); }, AlpacaError::InvalidOperation},
+                 // Not refused for the exposure (#3922): this fake camera has no cooler.
+                 Write{"SetCCDTemperature", [](Camera& c) { c.set_set_ccd_temperature(-10.0); },
+                       AlpacaError::PropertyNotImplemented},
+                 Write{"ReadoutMode", [](Camera& c) { c.set_readout_mode(2); }, AlpacaError::InvalidValue});
     CAPTURE(write.property);
     FakeTaskClock clock;
     SdkGate setup;
@@ -7528,4 +7530,68 @@ TEST_CASE("QHY Camera Driver - a Connect whose readout mode write fails closes t
     require_alpaca_error([&] { driver->set_connected(true); }, AlpacaError::DriverException);
     CHECK_FALSE(driver->get_connected());
     CHECK(fake.physical_opens == fake.physical_closes);
+}
+
+// --- Issue #3922 ----------------------------------------------------------------------------------------------------
+
+// The set point is a value the regulation step reads: it is taken at any time and sent once the exposure is over.
+// Falsified by: qhy_camera_driver.cpp set_set_ccd_temperature() calling ensure_not_exposing_locked(), or the
+// regulation step running while session_.busy().
+TEST_CASE("QHY Camera Driver - SetCCDTemperature during an exposure is taken and sent after it (#3922)",
+          "[qhy][camera][unit][taskclock][issue3922]") {
+    struct CooledSDK : FakeQHYSDK {
+        CooledSDK() : FakeQHYSDK(FakeQHYSDK::with_one_cooled_camera()) {}
+        std::atomic<double> applied_target{100.0};
+        void control_temp(const std::string& id, double target) override {
+            FakeQHYSDK::control_temp(id, target);
+            applied_target = target;
+        }
+    } fake;
+    FakeTaskClock clock;
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
+    TeardownGuard teardown{clock, driver};
+    driver->set_connected(true);
+    driver->set_cooler_on(true);
+    REQUIRE(wait_until([&] { return fake.call_count("control_temp") >= 1; }));
+    REQUIRE(clock.wait_for_waiters(2, seconds(2)));
+    driver->start_exposure(600.0, true);
+    REQUIRE(driver->get_camera_state() == alpacacore::CameraState::Exposing);
+    const int sent = fake.call_count("control_temp");
+
+    CHECK(error_code_of([&] { driver->set_set_ccd_temperature(-17.5); }) == 0);
+    CHECK(driver->get_set_ccd_temperature() == -17.5);
+    clock.advance(seconds(1));
+    REQUIRE(clock.wait_for_woken_settled(seconds(2)));
+    CHECK(fake.call_count("control_temp") == sent);
+
+    driver->abort_exposure();
+    REQUIRE(wait_until([&] {
+        clock.advance(seconds(1));
+        return fake.applied_target.load() == -17.5;
+    }));
+}
+
+// Falsified by: qhy_camera_driver.cpp set_connected_impl() returning on a consumed Disconnect before the teardown of
+// a lost link.
+TEST_CASE("QHY Camera Driver - a Disconnect that overtakes a lost camera's Connect clears the loss (#3922)",
+          "[qhy][camera][unit][link][taskclock][issue3922]") {
+    auto fake = FakeQHYSDK::with_one_cooled_camera();
+    FakeTaskClock clock;
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
+    TeardownGuard teardown{clock, driver};
+    driver->set_connected(true);
+    REQUIRE(clock.wait_for_waiters(2, seconds(2)));
+    fake.set_pulled(true);
+    clock.advance(seconds(1));
+    REQUIRE(wait_until([&] { return !driver->get_connected(); }));
+    REQUIRE(wait_until([&] { return fake.call_count("close_camera") > 0; }));  // the poll closed it and ended
+    REQUIRE_FALSE(driver->get_link_fault().empty());
+    const int opens = fake.call_count("open_camera");
+
+    alpacacore::test::disconnect_overtakes_connect(*driver, [&] { clock.advance(seconds(1)); });
+    CHECK(driver->get_link_fault().empty());
+    CHECK(fake.call_count("open_camera") == opens);
+    CHECK(fake.ref_count("fake-qhy-0") == 0);
 }
