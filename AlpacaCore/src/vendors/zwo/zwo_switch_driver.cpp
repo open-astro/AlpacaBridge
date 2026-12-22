@@ -219,6 +219,9 @@ public:
         return link_.consume_lost_at();
     }
 
+    // The test seams, for seams_for_testing().
+    ZwoDewHeaterSeams& seams() { return seams_; }
+
     void set_connected(bool connected) override {
         // transition_mutex_ spans the whole call and no getter takes it: the connect handshake
         // below runs under it and the I/O lock, never under mutex_ (decision 0016).
@@ -338,12 +341,11 @@ public:
         validate_switch_id(id);
         ensure_connected();
         dew_caps_or_throw();
-        const int camera_id = camera_id_value();
         // The refill runs under the cache's own mutex, then the I/O lock (lock order: cache mutex, I/O lock,
         // mutex_), so it must not take mutex_ and no caller may hold mutex_ or the I/O lock around the cache.
         DewStatus status;
         try {
-            status = fetch_status(camera_id);
+            status = fetch_status();
         } catch (const std::exception&) {
             // Decision 0009 rule 2(b): a heater fault that has stood past the staleness bound is a lost link, found
             // here by the next failed read (the switch has no poll of its own), as the ZWO EAF does (#1666).
@@ -361,8 +363,11 @@ public:
     }
 
     // One heater frame from the cache, refilled under the I/O lock when it has aged out. Caller holds no driver lock.
-    DewStatus fetch_status(int camera_id) const {
-        return status_cache_.get([this, camera_id] {
+    // The camera id is read with its link under the I/O lock: a reconnect can have changed both since the caller's
+    // check.
+    DewStatus fetch_status() const {
+        seams_.before_refill();  // test seam: no lock held
+        return status_cache_.get([this] {
             std::lock_guard<std::mutex> io(io_mutex_);
             DewStatus fresh;
             if (!link_.is_open()) {
@@ -374,8 +379,8 @@ public:
             bool is_auto = false;
             bool read = false;
             try {
-                sdk_.with_link(camera_id, open_link_, [&] {
-                    read = sdk_.get_control_value(camera_id, ZWOControlType::AntiDewHeater, fresh.value, is_auto);
+                sdk_.with_link(open_id_, open_link_, [&] {
+                    read = sdk_.get_control_value(open_id_, ZWOControlType::AntiDewHeater, fresh.value, is_auto);
                 });
             } catch (const std::exception& e) {
                 if (!util::is_link_loss(e)) {
@@ -395,15 +400,15 @@ public:
 
     void set_switch_value(int id, double value) override {
         validate_switch_id(id);
+        // InvalidValue precedes the connection check; the range itself is known only while connected. std::lround on
+        // NaN/Inf is undefined behaviour.
+        if (!std::isfinite(value)) {
+            throw AlpacaException("Dew heater value must be a finite number", AlpacaError::InvalidValue);
+        }
         ensure_connected();
         const auto caps = dew_caps_or_throw();
         if (!caps.is_writable) {
             throw AlpacaException("Dew heater is read-only", AlpacaError::InvalidOperation);
-        }
-        // std::lround on NaN/Inf is undefined behaviour; reject non-finite
-        // values from the HTTP API as InvalidValue first.
-        if (!std::isfinite(value)) {
-            throw AlpacaException("Dew heater value must be a finite number", AlpacaError::InvalidValue);
         }
         long value_long = static_cast<long>(std::lround(value));
         if (value_long < caps.min_value || value_long > caps.max_value) {
@@ -682,6 +687,7 @@ private:
     }
 
     ZWODewHeaterSdk& sdk_;
+    ZwoDewHeaterSeams seams_;  // test seams; empty in production
     mutable util::TtlStatusCache<DewStatus> status_cache_;
     util::TaskClock& clock_;
     // Connected, the loss reason (decision 0009 rule 5) and the loss stamp (rule 3) as one value (issue #3308).
@@ -739,6 +745,10 @@ std::vector<util::ThermalCameraCandidate> list_zwo_dew_heater_cameras() {
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(SwitchDriver& driver) {
     return dynamic_cast<ZWODewHeaterSwitchDriver&>(driver).consume_link_lost_at_for_testing();
+}
+
+ZwoDewHeaterSeams& seams_for_testing(SwitchDriver& driver) {
+    return dynamic_cast<ZWODewHeaterSwitchDriver&>(driver).seams();
 }
 
 } // namespace alpacacore::vendor::zwo
