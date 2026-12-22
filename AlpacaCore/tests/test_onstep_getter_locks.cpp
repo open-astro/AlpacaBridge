@@ -46,6 +46,7 @@
 #include "concurrency_stress.h"
 #include "driver_rig.h"
 #include "fake_mount_server.h"
+#include "fake_onstep_scripted.h"
 #include "fake_task_clock.h"
 
 namespace onstep = alpacacore::vendor::onstep;
@@ -67,91 +68,39 @@ constexpr auto kGetterBudget = milliseconds(100);
 constexpr double kSiteLatitude = -33.856784;
 constexpr double kSiteLongitude = 151.215297;
 
-// An OnStepX that answers what the driver asks, holding each reply for
-// `latency_ms`. Blind commands (no reply) are answered at once, so the driver's
-// drain window never sees a late byte. While `moving`, :GU# shows a guide move
-// ('g') until the first stop arrives.
-struct HeldOnStep {
-    std::atomic<int> latency_ms{0};
-    std::atomic<bool> moving{false};
-    std::atomic<bool> garble_site{false};      // :Gt#/:Gg# answer something that does not parse
-    std::atomic<bool> refuse_latitude{false};  // :St# answers 0
-    std::atomic<bool> refuse_time{false};      // :SL# answers 0
-    std::mutex mutex;
-    std::vector<std::string> log;
-    std::string status;  // non-empty: :GU# answers this (under `mutex`)
+constexpr const char* kIdle = "NpEW180#";     // tracking, no GOTO
+constexpr const char* kMoving = "NpgEW180#";  // the same with a guide move ('g')
 
-    void set_status(const std::string& s) {
-        std::lock_guard<std::mutex> lock(mutex);
-        status = s;
-    }
-
-    std::size_t count(const std::string& needle) {
-        std::lock_guard<std::mutex> lock(mutex);
-        return static_cast<std::size_t>(std::count_if(
-            log.begin(), log.end(), [&](const std::string& c) { return c.find(needle) != std::string::npos; }));
+// The scripted OnStepX, idle. Its `latency_ms` holds each reply; a blind command (no reply) is answered at once, so the
+// driver's drain window never sees a late byte. A stop ends the guide move a case shows with set_status(kMoving).
+struct HeldReplyMount : alpacacore::test::ScriptedOnStep {
+    HeldReplyMount()
+        : ScriptedOnStep({.product = "OnStep",
+                          .version = "10.23a",
+                          .coordinate_mode = "1",
+                          .status = kIdle,
+                          .local_time = "10:20:30",
+                          .local_date = "10/28/26",
+                          .utc_offset = "+00:00"}) {
+        set_on_command([this](const std::string& command) {
+            if (command.rfind(":Q", 0) == 0) set_status(kIdle);
+        });
     }
     std::size_t served() {
         std::lock_guard<std::mutex> lock(mutex);
         return log.size();
     }
-
-    std::string answer(const std::string& chunk) {
-        if (chunk.rfind(":GVP", 0) == 0) return "OnStep#";
-        if (chunk.rfind(":GVN", 0) == 0) return "10.23a#";
-        if (chunk.rfind(":GXEE", 0) == 0) return "1";
-        if (chunk.rfind(":GU", 0) == 0) {
-            std::lock_guard<std::mutex> lock(mutex);
-            if (!status.empty()) return status;
-            return moving.load() ? "NpgEW180#" : "NpEW180#";  // tracking, no GOTO
-        }
-        if (chunk.rfind(":GRa", 0) == 0) return "12:00:00.0000#";
-        if (chunk.rfind(":GDe", 0) == 0) return "+45*00:00.000#";
-        if (chunk.rfind(":GA", 0) == 0) return "+45*00:00#";
-        if (chunk.rfind(":GZ", 0) == 0) return "180*00:00#";
-        if (chunk.rfind(":St", 0) == 0 && refuse_latitude.load()) return "0";
-        if (chunk.rfind(":SL", 0) == 0 && refuse_time.load()) return "0";
-        if (chunk.rfind(":GL", 0) == 0) return "10:20:30#";  // the mount clock, read when no time sync landed
-        if (chunk.rfind(":GC", 0) == 0) return "10/28/26#";
-        if (chunk.rfind(":GG", 0) == 0) return "+00:00#";
-        if (chunk.rfind(":Gt", 0) == 0) return garble_site.load() ? "?#" : "+40*30#";
-        if (chunk.rfind(":Gg", 0) == 0) return garble_site.load() ? "?#" : "+074*00#";
-        if (chunk.rfind(":Gh", 0) == 0) return "-10*#";
-        if (chunk.rfind(":Go", 0) == 0) return "90*#";
-        if (chunk.rfind(":GE", 0) == 0) return "00#";
-        if (chunk.rfind(":CM", 0) == 0) return "N/A#";
-        if (chunk.rfind(":MS", 0) == 0) return "0";  // GOTO accepted (bare digit)
-        if (chunk.rfind(":Q", 0) == 0) {
-            moving = false;
-            return "";
-        }
-        if (chunk.rfind(":M", 0) == 0 || chunk.rfind(":R", 0) == 0 || chunk.rfind(":hC", 0) == 0) return "";
-        if (chunk.rfind(":S", 0) == 0 || chunk.rfind(":h", 0) == 0) return "1";  // :ST, :Sr, :hP, :hQ, :hR ...
-        return "0#";
-    }
-
-    std::string reply(const std::string& chunk) {
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            log.push_back(chunk);
-        }
-        std::string r = answer(chunk);
-        if (!r.empty() && latency_ms.load() > 0) {
-            std::this_thread::sleep_for(milliseconds(latency_ms.load()));
-        }
-        return r;
-    }
 };
 
 struct Rig {
-    std::shared_ptr<HeldOnStep> mount = std::make_shared<HeldOnStep>();
+    std::shared_ptr<HeldReplyMount> mount = std::make_shared<HeldReplyMount>();
     alpacacore::test::FakeTaskClock clock;
-    alpacacore::test::FakeMountServer server{[m = mount](const std::string& chunk) { return m->reply(chunk); }};
+    alpacacore::test::FakeMountServer server{alpacacore::test::onstep_responder(mount)};
     std::unique_ptr<alpacacore::TelescopeDriver> driver;
 
     // Without a site in the config the connect reads the mount's (:Gt#/:Gg#).
     explicit Rig(bool moving = false, bool with_site = true) {
-        mount->moving = moving;
+        if (moving) mount->set_status(kMoving);
         driver = onstep::create_onstep_telescope_with_site(
             0, endpoint(), with_site ? std::optional<double>(kSiteLatitude) : std::nullopt,
             with_site ? std::optional<double>(kSiteLongitude) : std::nullopt, std::nullopt, true, clock);
@@ -275,7 +224,7 @@ void check_no_getter_waited(const Sampled& sampled) {
 
 // Blocks until the fake has seen a command past `before`, the sign that the
 // member under test is on the wire.
-void wait_for_exchange(HeldOnStep& mount, std::size_t before) {
+void wait_for_exchange(HeldReplyMount& mount, std::size_t before) {
     for (int i = 0; i < 400 && mount.served() <= before; ++i) {
         std::this_thread::sleep_for(milliseconds(5));
     }
@@ -466,7 +415,7 @@ TEST_CASE("OnStep getters - none waits behind the MoveAxis re-send tick", "[onst
     REQUIRE(rig.server.ok());
     rig.driver->set_connected(true);
     REQUIRE(rig.driver->get_connected());
-    rig.mount->moving = true;  // the mount shows the move ('g'), so the tick re-sends it
+    rig.mount->set_status(kMoving);  // the mount shows the move ('g'), so the tick re-sends it
     // The rendezvous below counts the re-send body's waits; the status poll (#1783) would add its own.
     onstep::set_status_poll_paused_for_testing(*rig.driver, true);
 
@@ -485,7 +434,7 @@ TEST_CASE("OnStep getters - none waits behind the MoveAxis re-send tick", "[onst
     rig.mount->latency_ms = 0;
     check_no_getter_waited(sampled);
     CHECK(rig.mount->count(":Me#") == moves + 1);  // the tick re-sent the move
-    rig.mount->moving = false;
+    rig.mount->set_status(kIdle);
     rig.driver->move_axis(0, 0.0);
 }
 
@@ -553,7 +502,7 @@ TEST_CASE("OnStep getters - a MoveAxis ended between the re-send tick's reads an
     REQUIRE(rig.server.ok());
     rig.driver->set_connected(true);
     REQUIRE(rig.driver->get_connected());
-    rig.mount->moving = true;  // the mount shows the move ('g'), so the tick would re-send it
+    rig.mount->set_status(kMoving);  // the mount shows the move ('g'), so the tick would re-send it
     // The rendezvous below counts the re-send body's waits; the status poll (#1783) would add its own.
     onstep::set_status_poll_paused_for_testing(*rig.driver, true);
 
@@ -575,7 +524,7 @@ TEST_CASE("OnStep getters - a MoveAxis ended between the re-send tick's reads an
     REQUIRE(hook_ran);
     REQUIRE(rig.mount->count(":Go#") >= 1);    // the tick got through its reads
     CHECK(rig.mount->count(":Me#") == moves);  // and re-sent nothing
-    rig.mount->moving = false;
+    rig.mount->set_status(kIdle);
 }
 
 // Setters with no wire I/O take the state lock alone (#1728 review): they never
@@ -708,7 +657,7 @@ TEST_CASE("OnStep connect - a site write the mount refuses is logged and the con
 
     Rig rig;
     REQUIRE(rig.server.ok());
-    rig.mount->refuse_latitude = true;
+    rig.mount->script(":St", "0");
     rig.driver->set_connected(true);
     CHECK(rig.driver->get_connected());
     CHECK(std::fabs(rig.driver->get_site_latitude() - 40.5) < 1e-9);  // the mount's own site
@@ -765,7 +714,7 @@ TEST_CASE("OnStep connect - a time sync the mount refuses is logged and the conn
     WarnLog warnings("Time sync");
     Rig rig;
     REQUIRE(rig.server.ok());
-    rig.mount->refuse_time = true;
+    rig.mount->script(":SL", "0");
     rig.driver->set_connected(true);
     CHECK(rig.driver->get_connected());
 
@@ -810,7 +759,7 @@ TEST_CASE("OnStep setters - a site read that fails before a site write is logged
     CHECK(warnings.lines().size() == 2);
 
     // The write's own refusal is the client's error.
-    rig.mount->refuse_latitude = true;
+    rig.mount->script(":St", "0");
     rig.clock.advance(milliseconds(2100));
     try {
         rig.driver->set_site_latitude(12.5);
