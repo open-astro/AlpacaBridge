@@ -25,9 +25,12 @@ namespace {
 
 using namespace std::chrono_literals;
 using alpacacore::test::FakeTaskClock;
+using alpacacore::test::Scenario;
 using alpacacore::test::WireMount;
 using alpacacore::test::WireSequence;
 namespace synscan = alpacacore::vendor::synscan;
+
+constexpr const char* kBlind = "the driver sends axis rates blind: not every handset answers them";
 
 // The handset has no pulse command: a pulse is a slow move of one axis that the
 // driver ends itself.
@@ -66,6 +69,7 @@ WireMount make_mount(FakeTaskClock& clock) {
             // stops misses that one as well.
             .stops = {"M", "T", {"P\x02\x10", 3}, {"P\x02\x11", 3}, {"P\x03\x10", 3}, {"P\x03\x11", 3}},
             .stop_reply = "#",
+            .go_to = "r",
             .reply_timeout = 800ms,
             .traits = {.connect_unparks = true},
             .state = [fake] { return mount_state(*fake->motion()); }};
@@ -83,5 +87,11 @@ TEST_CASE(
 
 TEST_CASE("SynScan - shared motion scenarios", "[synscan][telescope][unit][mount-scenarios]") {
     alpacacore::test::MountScenarios::run([] { return std::make_unique<WireSequence>(make_mount); },
-                                          {.skips = {}, .relink_stop_fails_connect = true});
+                                          {.skips =
+                                               {
+                                                   {Scenario::FailedStopKeepsCap, kBlind},
+                                                   {Scenario::LostJogReply, kBlind},
+                                                   {Scenario::JogOverHome, "the handset protocol has no FindHome"},
+                                               },
+                                           .relink_stop_fails_connect = true});
 }

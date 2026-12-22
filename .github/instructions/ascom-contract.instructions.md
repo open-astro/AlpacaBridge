@@ -126,6 +126,13 @@ Every telescope driver keeps these rules; the motion guards above (`util/motion_
 - The driver never writes the mount's limits (altitude, meridian, horizon).
 - A missing or unknown reply is not acceptance: a motion command the driver sends from its own members (a slew, MoveAxis, Park, FindHome, a stop) with no reply, or a reply the driver cannot parse, is a failure. On the raw `Command*` pass-through every read is answered on its own exchange, whatever `raw` says: `CommandBlind` sends an allowed read as an exchange and drops the reply, so a reply later than a blind drain cannot answer the next command (iOptron, ZWO AM, OnStep, NexStar and SynScan; Sky-Watcher direct always exchanges; #2103, #2858), and `CommandBool` reads its reply. iOptron, OnStep, NexStar and SynScan return true only for `1`; ZWO AM returns true for a reply that starts with `1`, `T`, `t`, `Y` or `y`. A read with no reply fails with the reply timeout.
 - AbortSlew sends its stop before any check that can fail.
+- MoveAxis at rate 0 does the same: neither a latched fault nor a status read that fails holds the stop back (#3905).
+- **The cap and the jog flag of a MoveAxis go only once its stop is confirmed (#3905).** Confirmed means that the
+  mount answered it, or, where the driver sends its stops blind, that the stop went out (iOptron also asks for a link
+  with no latched fault). Until then Slewing reads true or raises the kept error, and the 60 s cap still fires. A command that ends pulses
+  only (Sync, SetPark, Unpark) leaves the cap alone. A command that replaces the jog (a slew, Park, FindHome) stops
+  it before its own first exchange, because that command may be refused. A start whose reply is lost counts as a
+  start. The `#3905` cases in `AlpacaCore/tests/mount_scenarios.h` hold every mount to this.
 - Raw pass-through never carries motion, limit, site or time commands by default (#2818, below).
 - A client treats a raised `Slewing` as a failed move.
 

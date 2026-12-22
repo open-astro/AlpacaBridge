@@ -39,10 +39,13 @@ using alpacacore::test::FakeTaskClock;
 using alpacacore::test::FakeZwoMount;
 using alpacacore::test::MountSequence;
 using alpacacore::test::require_alpaca_error;
+using alpacacore::test::Scenario;
 using alpacacore::test::tick;
 using alpacacore::test::wait_until;
 namespace zwo = alpacacore::vendor::zwo;
 namespace error = alpacacore::AlpacaError;
+
+constexpr const char* kBlind = "the driver sends axis moves and stops blind, so it misses no reply";
 
 // The AM5 on its own fake's link controls. It steps the clock one poll at a time, so it can also check what each
 // poll sent; WireSequence has the looser waits the other mounts share.
@@ -194,6 +197,11 @@ protected:
         mount_.set_ignore_axis_stops(on);
     }
 
+    void lose_go_tos(bool on) override { mount_.go_silent(":MS", on ? -1 : 0); }
+
+    // Every status and position read, not the blind stops.
+    void lose_status_reads(bool on) override { mount_.go_silent(":G", on ? -1 : 0); }
+
     void call(const std::function<void()>& fn) override { call_stepping(clock_, fn); }
 
     bool until(const std::function<bool()>& done, std::chrono::seconds limit = 15s) override {
@@ -225,5 +233,10 @@ TEST_CASE("ZWO AM - seeded commands keep the reported motion consistent with the
 }
 
 TEST_CASE("ZWO AM - shared motion scenarios", "[zwo][telescope][unit][mount-scenarios]") {
-    alpacacore::test::MountScenarios::run([] { return std::make_unique<ZwoSequence>(); }, {});
+    alpacacore::test::MountScenarios::run([] { return std::make_unique<ZwoSequence>(); },
+                                          {.skips = {
+                                               {Scenario::FailedStopKeepsCap, kBlind},
+                                               {Scenario::FailedAbortKeepsCap, kBlind},
+                                               {Scenario::LostJogReply, kBlind},
+                                           }});
 }

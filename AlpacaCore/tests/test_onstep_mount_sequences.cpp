@@ -24,9 +24,12 @@ namespace {
 
 using namespace std::chrono_literals;
 using alpacacore::test::FakeTaskClock;
+using alpacacore::test::Scenario;
 using alpacacore::test::WireMount;
 using alpacacore::test::WireSequence;
 namespace onstep = alpacacore::vendor::onstep;
+
+constexpr const char* kBlind = "the firmware answers no axis move and no stop, so no reply can be lost";
 
 WireMount make_mount(FakeTaskClock& clock) {
     auto fake = std::make_shared<alpacacore::test::FakeOnStepMount>(
@@ -47,6 +50,7 @@ WireMount make_mount(FakeTaskClock& clock) {
             .poll_reads = {":GRa#"},
             .stops = {":Q"},
             .stop_reply = "",
+            .go_to = ":MS",
             .reply_timeout = 800ms,
             .state = [fake] { return fake->state(); }};
 }
@@ -63,9 +67,15 @@ TEST_CASE("OnStep - shared motion scenarios", "[onstep][telescope][unit][mount-s
     using alpacacore::test::Scenario;
     constexpr const char* kNoGuideInGoTo =
         "OnStep takes no guide move while a GOTO runs, so the MoveAxis moves nothing and interrupts nothing";
-    alpacacore::test::MountScenarios::run(
-        [] { return std::make_unique<WireSequence>(make_mount); },
-        {.skips = {{Scenario::JogEndsGoTo, kNoGuideInGoTo}, {Scenario::CappedJogEndsGoTo, kNoGuideInGoTo}}});
+    alpacacore::test::MountScenarios::run([] { return std::make_unique<WireSequence>(make_mount); },
+                                          {.skips = {
+                                               {Scenario::JogEndsGoTo, kNoGuideInGoTo},
+                                               {Scenario::CappedJogEndsGoTo, kNoGuideInGoTo},
+                                               {Scenario::FailedStopKeepsCap, kBlind},
+                                               {Scenario::FailedAbortKeepsCap, kBlind},
+                                               {Scenario::LostJogReply, kBlind},
+                                               {Scenario::JogOverHome, "OnStepX starts no axis move while a home runs"},
+                                           }});
 }
 
 // No shared scenario reads a refusal's :GE# code: this one does, on the fake that replaces the code with every command.
