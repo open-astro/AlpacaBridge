@@ -1011,6 +1011,7 @@ public:
         StateLock lock(lock_gate_, StateLock::Mode::State);
         check_connected();
         throw_if_link_faulted_locked();  // open-astro#882: commanded state, not a wire read
+        if (!last_pulse_error_.empty()) throw AlpacaException(last_pulse_error_, AlpacaError::DriverException);
         const auto now = clock_.now();
         for (int i = 0; i < 2; ++i) {
             if (pulse_axis_active_[i] && !pulse_hold_[i].active(now)) {
@@ -2006,6 +2007,7 @@ public:
             pulse_axis_active_[ai] = true;
             pulse_axis_in_motion_[ai] = true;
             my_seq = ++pulse_seq_[ai];
+            last_pulse_error_.clear();
             pulse_hold_[ai].arm(now, std::chrono::milliseconds(duration) + kPulseGuideCompletionDelay);
             invalidate_position_cache_locked(false);
         }
@@ -2042,6 +2044,11 @@ public:
                     pulse_axis_in_motion_[ai] = false;
                     pulse_hold_[ai].clear();  // decision 0022: the window ends with its operation
                 }
+            };
+            // #3907: the pulse was accepted and then not started. IsPulseGuiding raises that until the next PulseGuide
+            // or a connect, unless the client ended this pulse.
+            const auto fail_pulse_locked = [this, &superseded_locked, &stopped_by_other](const std::string& error) {
+                if (!superseded_locked() && !stopped_by_other()) last_pulse_error_ = error;
             };
             // What the Dec stop in stop_axis() below left: the DeclinationRate it read and whether the offset
             // then ran. Set only once that stop has run (#2431).
@@ -2272,12 +2279,14 @@ public:
                 }
                 recover_ra_drive_rate();
                 StateLock lock(lock_gate_);
+                fail_pulse_locked(std::string("PulseGuide dispatch failed: ") + e.what());
                 release_pulse_locked(lock);
                 return;
             } catch (...) {
                 ALPACA_LOG_WARN("SkyWatcher", "PulseGuide dispatch failed with unknown exception");
                 recover_ra_drive_rate();
                 StateLock lock(lock_gate_);
+                fail_pulse_locked("PulseGuide dispatch failed with unknown exception");
                 release_pulse_locked(lock);
                 return;
             }
@@ -3750,6 +3759,7 @@ private:
         pulse_axis_in_motion_[1] = false;
         set_slewing_cached_false_locked();
         clear_last_slew_error_locked();  // open-astro#575: a reconnect starts clean
+        last_pulse_error_.clear();
         slew_hold_.clear();
         manual_axis_slewing_[0] = false;
         manual_axis_slewing_[1] = false;
@@ -7756,6 +7766,7 @@ private:
     mutable bool parked_ = false;
     mutable bool at_home_ = false;
     mutable bool slewing_cached_ = false;
+    std::string last_pulse_error_;  // under mutex_; why the last PulseGuide was not started, else empty
     // open-astro#575: an async slew that fails AFTER slew_to_coordinates_async()
     // returned used to be logged and forgotten, leaving Slewing read FALSE --
     // indistinguishable from a landed goto. Set (under mutex_) by the slew
