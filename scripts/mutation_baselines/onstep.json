@@ -5051,21 +5051,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 2712,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (hook) {",
-    "classification": "equivalent",
-    "reason": "An installed hook is called either way. Calling the empty std::function throws bad_function_call, swallowed by the surrounding catch-all in this noexcept test seam.",
-    "identity": [
-      8,
-      17,
-      0,
-      21,
-      "((void)(hook), true)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
     "at": 2734,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (!connected_ || (!holds_io_lock() && !published_connected_.load())) {",

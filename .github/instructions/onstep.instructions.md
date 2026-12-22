@@ -513,7 +513,7 @@ command channel. Nothing scans the network; the host is typed in.
   `DriverException` (if those stops fail too, the message says so and `Slewing` stays true; a
   newer `MoveAxis`, or an `AbortSlew`, GOTO, `Park`, `FindHome` or disconnect that ended the move
   meanwhile, owns the motion, so the refusal is reported as it came and nothing is stopped); the other axis keeps moving without a re-send until the next `MoveAxis`
-  (#1458). The test seam is `set_move_axis_resend_spawn_for_testing()`. Each axis is due 7 s after its `MoveAxis`, then 7 s after the end of each tick
+  (#1458). The test seam is `OnStepTelescopeSeams::move_axis_resend_spawn`. Each axis is due 7 s after its `MoveAxis`, then 7 s after the end of each tick
   that was due for it, whether that tick sent or skipped (OnStepX times each axis on its own), so a
   `MoveAxis` on the other axis, which replaces the body, never delays it, and `mutex_` is free
   between ticks. A skipped tick (a failed read, `G`, or near a limit) therefore puts the next
@@ -923,8 +923,8 @@ command channel. Nothing scans the network; the host is typed in.
   is sent by the tick that first reads the GOTO ended in a frame sampled after the `:MS#` answer (not during a MoveAxis or
   while a Park or FindHome is pending), under the same operation lock as its `:GU#`. Test seams:
   `set_status_poll_paused_for_testing()`, `poll_status_now_for_testing()`,
-  `set_status_poll_after_sample_hook_for_testing()`, `status_poll_running_for_testing()`,
-  `pulse_measurement_running_for_testing()`, `set_pulse_guide_gap_hook_for_testing()`. Tests: `test_onstep_telescope_snapshot.cpp`.
+  `status_poll_running_for_testing()`, `pulse_measurement_running_for_testing()`, and the
+  `status_poll_after_sample` and `pulse_guide_gap` hooks of `OnStepTelescopeSeams`. Tests: `test_onstep_telescope_snapshot.cpp`.
 - **Locks: getters never wait on the wire** ([decision 0016](../../docs/decisions/0016-getters-never-wait-on-device-io.md),
   #1449, the shape of Sky-Watcher's #1530). Order: `transition_mutex_` (`set_connected()` against
   `set_connected()`; no getter takes it) -> `io_mutex_` (the operation lock) -> the shared link's sequence

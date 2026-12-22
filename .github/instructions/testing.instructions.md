@@ -198,6 +198,23 @@ unit-testable without hardware (`test_touptek_fake_sdk.cpp`). Rules:
   (target-reached OR stabilized) — forcing it onto the poll-budget API would
   fake a parameter. Unify if a third instance of that extended shape appears.
 
+### Test-seam fields: one struct of hooks per driver (#3887)
+
+A driver's callback hooks and spawn seams are fields of one plain struct in its public header
+(`OnStepTelescopeSeams`, `QhyCameraSeams`), typed `util::TestHook<R(Args...)>` or `util::TestSpawn`
+(`util/test_seams.h`), and a test reaches them through the driver's one access function:
+`seams_for_testing(driver).<field>.set(fn)`; an empty function clears a hook.
+
+- In a converted driver, a new callback hook or spawn seam is a field of that struct, never a new
+  `set_*_hook_for_testing()` or `set_*_spawn_for_testing()` free function. The field's comment says where the hook
+  runs and which driver locks are held there. #3888 tracks the drivers not converted yet.
+- The driver binds each `TestSpawn` in its constructor; `set()` on an unbound one throws. The access function throws
+  on another vendor's driver, and one case per converted driver checks that.
+- A hook point in a destructor calls `run_noexcept()`.
+- Poll control, state queries and test actions (`poll_status_now_for_testing()`) keep their free functions.
+- The struct is a member (composition, [decision 0013](../../docs/decisions/0013-designs-to-avoid.md)): no base
+  class, no `#ifdef`, and nothing on `AlpacaDriver` or a device interface.
+
 ### Vendor wrappers over a fake C library
 
 The seam fakes above replace a wrapper whole, so the wrapper itself (its SDK error-code mapping, struct conversion, slot lookups and open bookkeeping) never runs in a test. A fake of the C library below it runs it. Choose the test executable according to the API the wrapper calls:
