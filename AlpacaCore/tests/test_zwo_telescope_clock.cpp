@@ -842,6 +842,28 @@ TEST_CASE("ZWO telescope clock - a slew that cannot stop the running MoveAxis se
     CHECK_FALSE(rig.mount.jogging());
 }
 
+// A stop that is not sent leaves the axis turning: the jog keeps Slewing and its cap, and the cap stops it.
+TEST_CASE("ZWO telescope clock - a stop that cannot be sent leaves the MoveAxis its cap (#3905)",
+          "[zwo][telescope][unit][clock][moveaxis]") {
+    Rig rig;
+    rig.connect();
+    rig.driver->move_axis(0, 1.0);
+    REQUIRE(rig.mount.jogging());
+    SECTION("AbortSlew") {
+        const alpacacore::test::FailedZwoSend fail(":Q#");
+        CHECK(alpacacore::test::error_code_of([&] { rig.driver->abort_slew(); }) != 0);
+    }
+    SECTION("MoveAxis at rate 0") {
+        const alpacacore::test::FailedZwoSend fail(":Qe#");
+        CHECK(alpacacore::test::error_code_of([&] { rig.driver->move_axis(0, 0.0); }) != 0);
+    }
+    CHECK(rig.mount.jogging());
+    CHECK(rig.driver->get_slewing());
+    REQUIRE(rig.clock.wait_for_waiters(2, kReal));  // the poll loop and the cap body
+    for (int n = 0; n < 62 && rig.mount.jogging(); ++n) rig.advance(1s);
+    CHECK_FALSE(rig.mount.jogging());
+}
+
 // The ":Q" of the Sync is blind. With every status read failing, nothing says that the axis stopped.
 TEST_CASE("ZWO telescope clock - a Sync that cannot read the stop of a MoveAxis keeps Slewing (#3905)",
           "[zwo][telescope][unit][clock][moveaxis]") {
