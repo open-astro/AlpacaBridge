@@ -61,6 +61,12 @@ struct WandererRotatorSeams {
     /// The thread a connect or disconnect task runs on. A spawn that holds the task before it runs lets a case queue a
     /// Disconnect against a Connect still in flight. Set it before the first connect or disconnect.
     util::TestSpawn connection_spawn;
+    /// The thread a move's monitor runs on, so a case can refuse it. Set it before the first move.
+    util::TestSpawn monitor_spawn;
+    /// In every member that reads or uses the angle, on the calling thread between its link check and its state read,
+    /// so a case can clear the state in that window. Sync, Reverse and Move hold the command lock here: the hook may
+    /// read or disconnect the driver, not command it.
+    util::TestHook<void()> link_checked;
 };
 
 /// The seams of a driver from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
