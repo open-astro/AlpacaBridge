@@ -26,11 +26,14 @@
 #include <alpacacore/version.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <future>
 #include <memory>
 #include <string>
 #include <thread>
+#include <typeinfo>
 #include <vector>
 
 #include "catch2_compat.h"
@@ -38,6 +41,7 @@
 #include "fake_primalucelab.h"
 #include "fake_task_clock.h"
 #include "fake_usb_serial_tree.h"
+#include "foreign_driver_stubs.h"
 
 namespace {
 
@@ -1166,4 +1170,231 @@ TEST_CASE("PrimaLuceLab - a lost link is stamped once on the task clock and the 
     driver->set_connected(false);
     rotator->set_connected(false);
     pll::reset_primalucelab_link_registry_for_testing();
+}
+
+// Issue #3922: a Halt could send its MOT_STOP ahead of a GOTO that was still waiting, and the focuser then moved.
+// Falsified by: primalucelab_focuser_driver.cpp move() dropping its motion_generation_ check, reading the generation
+// after initiator_mutex_ or after the arrival-quiet sleep, or halt() or teardown_locked() not counting it up (GOTO goes
+// out).
+TEST_CASE("PrimaLuceLab Focuser Driver - a Halt or a Disconnect cancels a move that was not sent yet",
+          "[primalucelab][focuser][unit][halt-race]") {
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    clock.set_sleeps_advance(true);
+    fake.set_focuser_polls(0);
+    auto driver = connected_focuser(fake, clock);
+    auto arco = pll::create_primalucelab_rotator(0, fake.slave_path(), clock);
+    arco->set_connected(true);  // keeps the session open, so only the focuser's own check can stop the move
+    auto& seams = pll::seams_for_testing(*driver);
+    int gotos = 0;
+    SECTION("Halt while the move waits for another move") {
+        seams.move_before_lock.set([&] { driver->halt(); });
+        require_alpaca_error([&] { driver->move(5000); }, AlpacaError::InvalidOperation);
+        CHECK_FALSE(driver->get_is_moving());
+    }
+    SECTION("Halt before the move has the wire") {
+        seams.move_before_send.set([&] { driver->halt(); });
+        require_alpaca_error([&] { driver->move(5000); }, AlpacaError::InvalidOperation);
+        CHECK_FALSE(driver->get_is_moving());
+    }
+    SECTION("Halt while the move waits out the last arrival") {
+        driver->move(3000);
+        next_poll(clock);
+        REQUIRE_FALSE(driver->get_is_moving());
+        gotos = 1;
+        clock.set_before_sleep([&] { driver->halt(); });
+        require_alpaca_error([&] { driver->move(5000); }, AlpacaError::InvalidOperation);
+        clock.set_before_sleep({});
+        CHECK(driver->get_position() == 3000);
+    }
+    SECTION("Disconnect") {
+        seams.move_before_send.set([&] { driver->set_connected(false); });
+        require_alpaca_error([&] { driver->move(5000); }, AlpacaError::NotConnected);
+    }
+    SECTION("Disconnect and Connect") {
+        seams.move_before_send.set([&] {
+            driver->set_connected(false);
+            driver->set_connected(true);
+        });
+        require_alpaca_error([&] { driver->move(5000); }, AlpacaError::InvalidOperation);
+    }
+    CHECK(fake.count("\"GOTO\"") == gotos);
+
+    seams.move_before_lock.set({});
+    seams.move_before_send.set({});
+    if (!driver->get_connected()) driver->set_connected(true);
+    driver->move(6000);  // the next move is not affected
+    CHECK(fake.count("\"GOTO\":6000") == 1);
+    CHECK(fake.focuser_position() == 6000);
+}
+
+// Falsified by: primalucelab_focuser_driver.cpp halt() counting motion_generation_ up only after its MOT_STOP, or
+// primalucelab_protocol_wrapper.cpp focuser_goto() sending MOVE_ABS without before_send (the focuser ends at 5000).
+TEST_CASE("PrimaLuceLab Focuser Driver - a Halt between a refused GOTO and its MOVE_ABS stops the second command",
+          "[primalucelab][focuser][unit][halt-race]") {
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    clock.set_sleeps_advance(true);
+    fake.set_focuser_polls(0);
+    fake.set_goto_refused(true);
+    auto driver = connected_focuser(fake, clock);
+    auto held = std::make_shared<alpacacore::test::Latch>();
+    fake.hold_reply_to("\"GOTO\"", held);
+    alpacacore::test::Latch halting;
+    pll::seams_for_testing(*driver).halt_before_stop.set([&] { halting.block(); });
+    auto move =
+        std::async(std::launch::async, [&] { return alpacacore::test::error_code_of([&] { driver->move(5000); }); });
+    const bool sent = held->wait_entered();
+    auto halt = std::async(std::launch::async, [&] { driver->halt(); });
+    const bool cancelled = halting.wait_entered();
+    held->release();
+    const int code = move.get();
+    halting.release();
+    halt.get();
+    REQUIRE(sent);
+    REQUIRE(cancelled);
+    CHECK(code == static_cast<int>(AlpacaError::InvalidOperation));
+    CHECK(fake.count("\"MOVE_ABS\"") == 0);
+    CHECK(fake.count("\"MOT_STOP\"") == 1);
+    CHECK(fake.focuser_position() == 1000);
+}
+
+// A Halt has to cancel a waiting move before it asks for the wire itself, or the move goes out first.
+// Falsified by: primalucelab_focuser_driver.cpp or primalucelab_rotator_driver.cpp halt() calling
+// lose_link_if_fault_stale() with no stale fault (it waits for the I/O lock, and the seam is not reached).
+TEST_CASE("PrimaLuceLab - a Halt cancels a waiting move while another exchange has the wire",
+          "[primalucelab][focuser][rotator][unit][halt-race]") {
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    clock.set_sleeps_advance(true);
+    auto focuser = connected_focuser(fake, clock);
+    auto arco = pll::create_primalucelab_rotator(0, fake.slave_path(), clock);
+    arco->set_connected(true);
+    const bool of_focuser = GENERATE(true, false);
+    CAPTURE(of_focuser);
+    alpacacore::test::Latch halting;
+    pll::seams_for_testing(*focuser).halt_before_stop.set([&] { halting.block(); });
+    pll::seams_for_testing(*arco).halt_before_stop.set([&] { halting.block(); });
+    auto held = std::make_shared<alpacacore::test::Latch>();
+    fake.hold_reply_to("\"NTC_T\"", held);
+    clock.advance(std::chrono::seconds(3));  // past the temperature cache
+    auto reader = std::async(std::launch::async, [&] { (void)focuser->get_temperature(); });
+    const bool busy = held->wait_entered();
+    auto halt = std::async(std::launch::async, [&] {
+        if (of_focuser) {
+            focuser->halt();
+        } else {
+            arco->halt();
+        }
+    });
+    const bool cancelled = halting.wait_entered(std::chrono::seconds(5));
+    held->release();
+    halting.release();
+    reader.get();
+    halt.get();
+    REQUIRE(busy);
+    CHECK(cancelled);
+    CHECK(fake.count("\"MOT_STOP\"") == 1);
+}
+
+// Issue #3922: a refused Move dropped the target of the move it was meant to replace, so a miss of that one was not
+// raised.
+// Falsified by: primalucelab_focuser_driver.cpp move() not putting `replaced` back on a refusal.
+TEST_CASE("PrimaLuceLab Focuser Driver - a refused superseding move leaves the earlier one judged",
+          "[primalucelab][focuser][unit][missed-target]") {
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    clock.set_sleeps_advance(true);
+    fake.set_start_delay_polls(1 << 20);  // the motor never starts
+    auto driver = connected_focuser(fake, clock);
+    std::string message;
+    SECTION("a move under way") {
+        driver->move(5000);
+        fake.refuse_key("GOTO");
+        fake.refuse_key("MOVE_ABS");
+        require_alpaca_error([&] { driver->move(7000); }, AlpacaError::DriverException);
+        CHECK(driver->get_is_moving());  // still the start hold of the first move
+        clock.advance(std::chrono::milliseconds(2100));
+        CHECK(driver->get_is_moving());  // its settle window
+        clock.advance(std::chrono::milliseconds(1600));
+        CHECK(alpacacore::test::error_code_of([&] { (void)driver->get_is_moving(); }, &message) ==
+              static_cast<int>(AlpacaError::DriverException));
+        CHECK(message == "Focuser stopped at 1000, 4000 steps from the target 5000");
+    }
+    SECTION("the wait for the position after a Halt") {
+        driver->move(5000);
+        driver->halt();
+        fake.refuse_key("GOTO");
+        fake.refuse_key("MOVE_ABS");
+        require_alpaca_error([&] { driver->move(7000); }, AlpacaError::DriverException);
+        CHECK(driver->get_is_moving());
+        clock.advance(std::chrono::milliseconds(600));
+        CHECK_FALSE(driver->get_is_moving());
+    }
+    SECTION("a Halt while the refusal is on its way ends the earlier move") {
+        driver->move(5000);
+        fake.refuse_key("GOTO");
+        fake.refuse_key("MOVE_ABS");
+        auto held = std::make_shared<alpacacore::test::Latch>();
+        // The first MOVE_ABS is refused and answered late, after the Halt has counted itself.
+        fake.hold_reply_to("\"MOVE_ABS\"", held);
+        alpacacore::test::Latch halting;
+        pll::seams_for_testing(*driver).halt_before_stop.set([&] { halting.block(); });
+        auto move = std::async(std::launch::async,
+                               [&] { return alpacacore::test::error_code_of([&] { driver->move(7000); }); });
+        const bool sent = held->wait_entered();
+        auto halt = std::async(std::launch::async, [&] { driver->halt(); });
+        const bool halted = halting.wait_entered();
+        held->release();
+        CHECK(move.get() == static_cast<int>(AlpacaError::DriverException));
+        halting.release();
+        halt.get();
+        REQUIRE(sent);
+        REQUIRE(halted);
+        for (int i = 0; i < 40; ++i) {
+            next_poll(clock);
+            REQUIRE_NOTHROW(driver->get_is_moving());
+        }
+        CHECK_FALSE(driver->get_is_moving());
+    }
+}
+
+// Falsified by: primalucelab_focuser_driver.cpp seams_for_testing() casting without a check.
+TEST_CASE("PrimaLuceLab Focuser Driver - the test seams refuse another vendor's focuser",
+          "[primalucelab][focuser][unit]") {
+    alpacacore::test::ForeignFocuser other;
+    CHECK_THROWS_AS(pll::seams_for_testing(other), std::bad_cast);
+}
+
+// Issue #3922: a Connect that came while the last holder was closing the shared port met this service's own claim on it
+// and was refused with "already in use".
+// Falsified by: shared_link_registry.h free_locked() not looking at open_id (the Connect is refused).
+TEST_CASE("PrimaLuceLab session - a Connect while the last holder closes the port waits and connects",
+          "[primalucelab][focuser][unit][close-race]") {
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    auto leaving = pll::create_primalucelab_focuser(0, fake.slave_path(), clock);
+    auto arriving = pll::create_primalucelab_rotator(0, fake.slave_path(), clock);
+    leaving->set_connected(true);
+    auto& seams = pll::primalucelab_link_registry_seams_for_testing();
+    std::atomic<bool> waits{false};
+    seams.waiting.set([&] { waits.store(true); });
+    std::string message;
+    std::future<int> code;
+    seams.closing.set([&] {
+        seams.closing.set({});
+        code = std::async(std::launch::async, [&] {
+            return alpacacore::test::error_code_of([&] { arriving->set_connected(true); }, &message);
+        });
+        (void)alpacacore::test::wait_until(
+            [&] { return waits.load() || code.wait_for(std::chrono::seconds(0)) == std::future_status::ready; });
+    });
+    leaving->set_connected(false);
+    REQUIRE(code.valid());
+    CHECK(code.get() == 0);
+    seams.waiting.set({});
+    CHECK(message.empty());
+    CHECK(arriving->get_connected());
+    CHECK(fake.handshakes() == 2);
+    arriving->set_connected(false);
 }
