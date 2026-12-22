@@ -328,7 +328,7 @@ if(TARGET alpacacore_remotealpaca)
          test_remotealpaca_safetymonitor.cpp test_remotealpaca_rotator.cpp test_remotealpaca_concurrency_stress.cpp
          test_remotealpaca_filterwheel.cpp test_remotealpaca_switch.cpp test_remotealpaca_telescope.cpp
          test_remotealpaca_focuser.cpp test_remotealpaca_covercalibrator.cpp
-         test_remotealpaca_dome.cpp test_remotealpaca_camera.cpp)
+         test_remotealpaca_dome.cpp test_remotealpaca_camera.cpp test_remotealpaca_commands_after_disconnect.cpp)
 endif()
 if(TARGET alpacacore_weewx)
     # ObservingConditions [stress] coverage over the scripted HTTP client, #271, #1070, #1753.
