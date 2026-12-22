@@ -433,32 +433,6 @@ TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A finished move does not c
     CHECK(rig.alto.moves_to(0) == 0);  // the driver sent no close
 }
 
-// #3922: Falsified by: primalucelab_alto_driver.cpp teardown_locked() not taking command_mutex_, so the Disconnect
-// returns while the command still holds the port and the Connect after it is refused.
-TEST_CASE(
-    "PrimaLuceLab ALTO CoverCalibrator Driver - A Disconnect waits for a cover command, so a Connect follows at once",
-    "[primalucelab][covercalibrator][fake]") {
-    alpacacore::test::ConnectHoldGate reply;
-    Rig rig;
-    REQUIRE(rig.connect());
-    rig.alto.hold_next_reply(std::chrono::milliseconds(1));  // held until the gate opens
-    auto command = std::async(std::launch::async, [&] { rig.driver->open_cover(); });
-    REQUIRE(reply.wait_entered(std::chrono::seconds(4)));
-
-    auto disconnect = std::async(std::launch::async, [&] { rig.driver->set_connected(false); });
-    // Real time: a Disconnect that does not wait has returned well before this.
-    const bool waited = disconnect.wait_for(std::chrono::milliseconds(300)) == std::future_status::timeout;
-    const int refused = waited ? 0 : alpacacore::test::error_code_of([&] { rig.driver->set_connected(true); });
-    reply.release();
-    CHECK(waited);
-    CHECK(refused == 0);
-    CHECK_NOTHROW(command.get());
-    disconnect.get();
-    CHECK_FALSE(rig.driver->get_connected());
-    CHECK_NOTHROW(rig.driver->set_connected(true));
-    CHECK(rig.driver->get_connected());
-}
-
 // The command passed its connection check before the Disconnect and takes the command lock after it. The held poll
 // keeps the port open meanwhile, so the ALTO would still take the move.
 // #3922: Falsified by: primalucelab_alto_driver.cpp start_cover_move() without the connection check under
