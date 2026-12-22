@@ -100,6 +100,8 @@
 #include <alpacacore/vendor/onstep/onstep_rotator_driver.h>
 #include <alpacacore/vendor/onstep/onstep_switch_driver.h>
 #include <alpacacore/vendor/onstep/onstep_telescope_driver.h>
+
+#include "fake_onstep_scripted.h"
 #endif
 #ifdef ALPACACORE_ENABLE_BISQUE
 #include <alpacacore/vendor/bisque/bisque_telescope_driver.h>
@@ -2653,24 +2655,26 @@ std::unique_ptr<AlpacaDriver> onstep_telescope_over(int port, bool hold, alpacac
     return ons::create_onstep_telescope(0, info, clock);
 }
 
-// Recipe of test_onstep_concurrency_stress.cpp, with an idle OnStepX for
-// :GU# and :hP#. The default "0#" has no 'N', so :GU# would report a GOTO that
-// never ends, and Park stops running motion and waits for it first (#1430).
-// Once :hP# is accepted, :GU# reports parked, so a Park lands (#2468); the parked case steps the driver's status poll
-// on a FakeTaskClock (connectable_on_clock).
+// The scripted OnStepX of the OnStep telescope tests, in the state `status` names (:GU#).
+std::shared_ptr<alpacacore::test::ScriptedOnStep> sweep_onstepx(const char* status) {
+    return std::make_shared<alpacacore::test::ScriptedOnStep>(alpacacore::test::OnStepScenario{.product = "OnStep",
+                                                                                               .version = "10.23a",
+                                                                                               .coordinate_mode = "1",
+                                                                                               .status = status,
+                                                                                               .local_time = "10:20:30",
+                                                                                               .local_date = "10/28/26",
+                                                                                               .utc_offset = "+00:00"});
+}
+
+// Not tracking, no GOTO, not parked. Once :hP# is accepted, :GU# reports parked, so a Park lands (#2468); the parked
+// case steps the driver's status poll on a FakeTaskClock (connectable_on_clock).
 Tier2Host tier2_host_onstep_telescope() {
-    auto idle_onstep = [fallback = alpacacore::test::FakeMountServer::default_responder(),
-                        parked = std::make_shared<std::atomic<bool>>(false)](const std::string& chunk) {
-        if (chunk.rfind(":GU", 0) == 0) {
-            return std::string(parked->load() ? "nNP#" : "nNp#");  // not tracking, no GOTO, parked or not
-        }
-        if (chunk.rfind(":hP", 0) == 0) {
-            parked->store(true);
-            return std::string("1");  // park accepted (bare digit)
-        }
-        return fallback(chunk);
-    };
-    return mount_server_host_on_clock<onstep_telescope_over>("onstep_telescope", "onstep", idle_onstep);
+    auto mount = sweep_onstepx("nNpEW180#");
+    mount->set_on_command([m = mount.get()](const std::string& command) {
+        if (command == ":hP#") m->set_status("nNPEW180#");
+    });
+    return mount_server_host_on_clock<onstep_telescope_over>("onstep_telescope", "onstep",
+                                                             alpacacore::test::onstep_responder(mount));
 }
 
 // What a garbled OnStepX fake answers to every command: '#'-terminated, so the read ends at once, and no reply any
@@ -5612,29 +5616,18 @@ Tier3Recipe tier3_recipe_bisque_telescope() {
 #endif
 
 #ifdef ALPACACORE_ENABLE_ONSTEP
-// OnStep tracking and idle, then a goto running once :MS# is accepted; the replies are those of
-// test_onstep_link_loss.cpp. Falsified by: get_slewing() reporting the cached :GU# state when the status read times
-// out.
+// OnStep tracking and idle, then a goto running once :MS# is accepted. Falsified by: get_slewing() reporting the cached
+// :GU# state when the status read times out.
 Tier3Recipe tier3_recipe_onstep_telescope() {
     auto started = std::make_shared<std::atomic<bool>>(false);
-    auto responder = [started](const std::string& cmd) -> std::string {
-        if (cmd.rfind(":GVP", 0) == 0) return "On-Step#";
-        if (cmd.rfind(":GVN", 0) == 0) return "10.23a#";
-        if (cmd.rfind(":GU", 0) == 0) return started->load() ? "pEo190#" : "NpEo190#";
-        if (cmd.rfind(":GR", 0) == 0) return "01:00:00.0000#";
-        if (cmd.rfind(":GD", 0) == 0) return "+10*00:00.000#";
-        if (cmd.rfind(":GA", 0) == 0) return "+40*00:00#";
-        if (cmd.rfind(":GZ", 0) == 0) return "000*00:00#";
-        if (cmd.rfind(":MS", 0) == 0) {
-            started->store(true);
-            return "0";
-        }
-        if (cmd.rfind(":Q", 0) == 0) return "";
-        if (cmd.rfind(":S", 0) == 0 || cmd.rfind(":GXEE", 0) == 0) return "1";
-        return "0#";
-    };
-    return t3_on_clock_windows(
-        tier3_mount_server_recipe("onstep_telescope", "onstep", started, responder, onstep_telescope_over));
+    auto mount = sweep_onstepx("NpEW180#");
+    mount->follow_goto = true;
+    mount->first_goto_tracks = true;  // a tracking mount keeps its tracking flag through a GOTO
+    mount->set_on_command([started](const std::string& command) {
+        if (command == ":MS#") started->store(true);
+    });
+    return t3_on_clock_windows(tier3_mount_server_recipe(
+        "onstep_telescope", "onstep", started, alpacacore::test::onstep_responder(mount), onstep_telescope_over));
 }
 
 // A focuser move that never ends (:F1T# keeps answering 'M'), then the controller answers garbage with the socket open.
@@ -7510,40 +7503,20 @@ std::unique_ptr<SnapshotRig> snapshot_rig_ioptron_telescope() {
 #endif
 
 #ifdef ALPACACORE_ENABLE_ONSTEP
-// The idle OnStepX of test_onstep_telescope_snapshot.cpp (SnapshotMount): tracking, no GOTO, not parked.
-std::string snapshot_onstep_reply(const std::atomic<bool>& mute, const std::string& chunk) {
-    if (mute.load()) return "";
-    if (chunk.rfind(":GVP", 0) == 0) return "OnStep#";
-    if (chunk.rfind(":GVN", 0) == 0) return "10.23a#";
-    if (chunk.rfind(":GXEE", 0) == 0) return "1";
-    if (chunk.rfind(":GU", 0) == 0) return "NpEW180#";
-    if (chunk.rfind(":GRa", 0) == 0) return "12:00:00.0000#";
-    if (chunk.rfind(":GDe", 0) == 0) return "+45*00:00.000#";
-    if (chunk.rfind(":GA", 0) == 0) return "+45*00:00#";
-    if (chunk.rfind(":GZ", 0) == 0) return "180*00:00#";
-    if (chunk.rfind(":GL", 0) == 0) return "10:20:30#";
-    if (chunk.rfind(":GC", 0) == 0) return "10/28/26#";
-    if (chunk.rfind(":GG", 0) == 0) return "+00:00#";
-    if (chunk.rfind(":R", 0) == 0) return "";
-    if (chunk.rfind(":S", 0) == 0) return "1";
-    return "0#";
-}
-
 // Recipe of test_onstep_telescope_snapshot.cpp (Rig): paused poll, one direct tick for the loss.
 std::unique_ptr<SnapshotRig> snapshot_rig_onstep_telescope() {
     namespace ons = alpacacore::vendor::onstep;
     auto rig_owner = std::make_unique<SnapshotRig>();
     SnapshotRig& rig = *rig_owner;
-    auto mute = std::make_shared<std::atomic<bool>>(false);
-    auto server = std::make_shared<alpacacore::test::FakeMountServer>(
-        [mute](const std::string& c) { return snapshot_onstep_reply(*mute, c); });
+    auto mount = sweep_onstepx("NpEW180#");  // tracking, no GOTO, not parked
+    auto server = std::make_shared<alpacacore::test::FakeMountServer>(alpacacore::test::onstep_responder(mount));
     REQUIRE(server->ok());
     ons::ConnectionInfo info;
     info.type = ons::ConnectionType::Network;
     info.host = "127.0.0.1";
     info.tcp_port = server->port();
     info.response_timeout_ms = 300;
-    rig.fake = std::make_shared<std::pair<decltype(mute), decltype(server)>>(mute, server);
+    rig.fake = server;
     rig.driver = ons::create_onstep_telescope_with_site(0, info, -33.856784, 151.215297, 42.0, false, *rig.clock);
     rig.driver->set_connected(true);
     rig.await_poll();
@@ -7551,8 +7524,8 @@ std::unique_ptr<SnapshotRig> snapshot_rig_onstep_telescope() {
     rig.hold_frame = [driver] {
         ons::set_status_poll_paused_for_testing(static_cast<alpacacore::TelescopeDriver&>(*driver), true);
     };
-    rig.lose_link = [driver, mute] {
-        mute->store(true);
+    rig.lose_link = [driver, mount] {
+        mount->mute = true;
         ons::set_status_poll_paused_for_testing(static_cast<alpacacore::TelescopeDriver&>(*driver), false);
     };
     rig.tick = [driver] { ons::poll_status_now_for_testing(static_cast<alpacacore::TelescopeDriver&>(*driver)); };
