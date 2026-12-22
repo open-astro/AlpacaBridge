@@ -73,11 +73,14 @@ void storm_until(AlpacaDriver& driver, const std::function<void(AlpacaDriver&)>&
     for (int storm = 0; storm < 8 && !landed(); ++storm) {
         alpacacore::test::run_lifecycle_stress(driver, operate);
     }
+    if (landed()) return;
+    WARN("no command landed in eight lifecycle storms; storming a connected driver with no lifecycle threads");
     alpacacore::test::StressOptions commands_only;
     commands_only.lifecycle_threads = 0;
     for (int storm = 0; storm < 8 && !landed(); ++storm) {
         // A refused call can fail the Connect, and a lost link reads disconnected: connect again before each storm.
-        if (!alpacacore::test::settle_connected(driver, true)) continue;
+        // 2 s, not the default 10 s: an upstream that never lets a Connect through then fails the case in seconds.
+        if (!alpacacore::test::settle_connected(driver, true, std::chrono::seconds(2))) continue;
         alpacacore::test::run_lifecycle_stress(driver, operate, commands_only);
     }
 }
