@@ -564,13 +564,13 @@ TEST_CASE("OnStep getters - a MoveAxis ended between the re-send tick's reads an
     REQUIRE(rig.clock.wait_for_wait_count(waits + 2, std::chrono::seconds(5)));
     const std::size_t moves = rig.mount->count(":Me#");
     std::atomic<bool> hook_ran{false};
-    onstep::set_move_axis_resend_before_send_hook_for_testing(*rig.driver, [&] {
+    onstep::seams_for_testing(*rig.driver).move_axis_resend_before_send.set([&] {
         hook_ran = true;
         return true;
     });
     rig.clock.advance(std::chrono::seconds(7));
     REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
-    onstep::set_move_axis_resend_before_send_hook_for_testing(*rig.driver, nullptr);
+    onstep::seams_for_testing(*rig.driver).move_axis_resend_before_send.set(nullptr);
 
     REQUIRE(hook_ran);
     REQUIRE(rig.mount->count(":Go#") >= 1);    // the tick got through its reads
@@ -870,7 +870,7 @@ TEST_CASE("OnStep getters - a getter during a clean disconnect's close reads as 
     bool connected_in_close = true;
     int ra_error = 0;
     int slewing_error = 0;
-    onstep::set_disconnect_before_close_hook_for_testing(*rig.driver, [&] {
+    onstep::seams_for_testing(*rig.driver).disconnect_before_close.set([&] {
         hook_ran = true;
         std::thread reader([&] {
             try {
@@ -884,7 +884,7 @@ TEST_CASE("OnStep getters - a getter during a clean disconnect's close reads as 
         reader.join();
     });
     rig.driver->set_connected(false);
-    onstep::set_disconnect_before_close_hook_for_testing(*rig.driver, nullptr);
+    onstep::seams_for_testing(*rig.driver).disconnect_before_close.set(nullptr);
 
     REQUIRE(hook_ran);
     CHECK_FALSE(connected_in_close);

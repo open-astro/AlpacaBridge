@@ -196,6 +196,8 @@ public:
         // the server. Cost: the web UI shows the model name only after the
         // first Connect instead of immediately. camera_info_ is populated at
         // open+init.
+        seams_.pulse_spawn.bind(pulse_slot_);
+        seams_.telemetry_spawn.bind(telemetry_slot_);
     }
 
     ~QHYCameraDriver() override {
@@ -328,7 +330,7 @@ private:
         if (stop_exposure) {
             cancel_sdk_exposure(exposure_id, "during disconnect");
         }
-        run_disconnect_stop_hook();
+        seams_.disconnect_stop();
         session_.disconnect_and_join();
         // Bound the wait for OFF cleanup, which waits for every PID call to
         // return; the OFF body never takes mutex_.
@@ -1040,17 +1042,15 @@ public:
     }
 
     void set_readout_mode(int mode) override {
-        std::function<void()> io_wait_hook;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             ensure_connected();
             if (mode < 0 || mode >= static_cast<int>(readout_modes_.size())) {
                 throw AlpacaException("Invalid readout mode index", AlpacaError::InvalidValue);
             }
-            io_wait_hook = readout_mode_io_wait_hook_;
         }
         check_configuration_write();
-        if (io_wait_hook) io_wait_hook();  // test seam: the window the check under io_mutex_ below guards
+        seams_.readout_mode_io_wait();  // test seam: the window the check under io_mutex_ below guards
         std::lock_guard<std::mutex> io_lock(io_mutex_);
         std::unique_lock<std::mutex> lock(mutex_);
         ensure_connected();
@@ -1450,23 +1450,8 @@ public:
                               AlpacaError::MethodNotImplemented);
     }
 
-    // Test seam (#2431): see set_disconnect_stop_hook_for_testing() in the header.
-    void set_disconnect_stop_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> hook_lock(test_hook_mutex_);
-        disconnect_stop_hook_ = std::move(hook);
-    }
-
-    // Test seams (#2887): see set_pulse_spawn_for_testing() and set_telemetry_spawn_for_testing() in the header.
-    void set_pulse_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        pulse_slot_.set_spawn_for_testing(std::move(spawn));
-    }
-    void set_telemetry_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        telemetry_slot_.set_spawn_for_testing(std::move(spawn));
-    }
-    void set_readout_mode_io_wait_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        readout_mode_io_wait_hook_ = std::move(hook);
-    }
+    // The hook and spawn seams, for seams_for_testing().
+    QhyCameraSeams& seams() { return seams_; }
 
 private:
     // What one exposure body needs, snapshotted by start_exposure under mutex_ with the reservation: the body reads
@@ -1746,19 +1731,6 @@ private:
         return token;
     }
 
-    // Test seam: runs in the disconnect between its stop and disconnect_and_join(), with no state, I/O or session
-    // lock held (only transition_mutex_). Empty in production.
-    void run_disconnect_stop_hook() const {
-        std::function<void()> hook;
-        {
-            std::lock_guard<std::mutex> hook_lock(test_hook_mutex_);
-            hook = disconnect_stop_hook_;
-        }
-        if (hook) {
-            hook();
-        }
-    }
-
     // AbortExposure (decision 0020 rule 5): stops the SDK exposure, then cancels the session's exposure without a
     // join and drops its frame. GetQHYCCDSingleFrame has no timeout and cancel_exposure() need not wake it (a slow
     // readout mode takes ~64 s, #3332), so the body ends on its own thread: StartExposure and a setting wait for it up
@@ -1852,8 +1824,6 @@ private:
     mutable std::mutex io_mutex_;
     mutable std::mutex mutex_;
     uint64_t connection_generation_{0};  // state lock; rejects obsolete worker-start tails
-    // Guarded by mutex_. Test seam (set_readout_mode_io_wait_hook_for_testing); empty in production.
-    std::function<void()> readout_mode_io_wait_hook_;
     bool disconnecting_{false};
 
     QHYControlRange exposure_range_{};  // Refreshed outside acquisitions; validation must not queue behind download.
@@ -1862,8 +1832,7 @@ private:
     // The session token of the exposure an AbortExposure or a disconnect stopped (CaptureSession::begin_stop()), so
     // its body publishes nothing after the stop. State lock.
     std::uint64_t stop_token_{0};
-    mutable std::mutex test_hook_mutex_;
-    std::function<void()> disconnect_stop_hook_;  // test-only, guarded by test_hook_mutex_
+    QhyCameraSeams seams_;  // test seams, bound in the constructor; empty in production
 
     // Temperature regulation (temp_slot_ below). temp_active_ (state lock) is
     // true from a start until the next OFF or disconnect, so a repeated ON does
@@ -2638,29 +2607,7 @@ std::unique_ptr<CameraDriver> create_qhy_camera(int device_number, const std::st
                                              watchdog_margin, clock);
 }
 
-void set_disconnect_stop_hook_for_testing(CameraDriver& driver, std::function<void()> hook) {
-    if (auto* qhy = dynamic_cast<QHYCameraDriver*>(&driver)) {
-        qhy->set_disconnect_stop_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_pulse_spawn_for_testing(CameraDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* qhy = dynamic_cast<QHYCameraDriver*>(&driver)) {
-        qhy->set_pulse_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_telemetry_spawn_for_testing(CameraDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* qhy = dynamic_cast<QHYCameraDriver*>(&driver)) {
-        qhy->set_telemetry_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_readout_mode_io_wait_hook_for_testing(CameraDriver& driver, std::function<void()> hook) {
-    if (auto* qhy = dynamic_cast<QHYCameraDriver*>(&driver)) {
-        qhy->set_readout_mode_io_wait_hook_for_testing(std::move(hook));
-    }
-}
+QhyCameraSeams& seams_for_testing(CameraDriver& driver) { return dynamic_cast<QHYCameraDriver&>(driver).seams(); }
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CameraDriver& driver) {
     return dynamic_cast<QHYCameraDriver&>(driver).consume_link_lost_at_for_testing();

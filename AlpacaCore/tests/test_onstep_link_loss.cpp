@@ -1708,7 +1708,7 @@ TEST_CASE("OnStep host clock - a relink the pre-lock link check missed ends the 
     // Connected=true finds the link alive before the lock and lost under it; the node is back by the reopen.
     std::atomic<bool> removed{false};
     std::atomic<bool> repointed{false};
-    alpacacore::vendor::onstep::set_connect_before_state_lock_hook_for_testing(*driver, [&] {
+    alpacacore::vendor::onstep::seams_for_testing(*driver).connect_before_state_lock.set([&] {
         if (!removed.exchange(true)) {
             link.remove();
         }
@@ -1719,7 +1719,7 @@ TEST_CASE("OnStep host clock - a relink the pre-lock link check missed ends the 
         }
     });
     driver->set_connected(true);
-    alpacacore::vendor::onstep::set_connect_before_state_lock_hook_for_testing(*driver, nullptr);
+    alpacacore::vendor::onstep::seams_for_testing(*driver).connect_before_state_lock.set(nullptr);
     REQUIRE(repointed.load());  // the relink branch ran
     REQUIRE(driver->get_connected());
     REQUIRE(time_writes() == 2);  // the relink's own trusted write

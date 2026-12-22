@@ -337,7 +337,7 @@ TEST_CASE("OnStep host clock - a MoveAxis that starts after the host clock chang
     Rig rig;
     rig.connect();
     std::atomic<bool> moved{false};
-    onstep::set_clock_resync_before_lock_hook_for_testing(*rig.driver, [&] {
+    onstep::seams_for_testing(*rig.driver).clock_resync_before_lock.set([&] {
         if (!moved.exchange(true)) rig.driver->move_axis(0, 0.5);
     });
 
@@ -366,7 +366,7 @@ TEST_CASE("OnStep host clock - a client UTCDate write after the host clock chang
     Rig rig;
     rig.connect();
     const auto client_utc = std::chrono::system_clock::now() + std::chrono::hours(1);
-    onstep::set_clock_resync_before_lock_hook_for_testing(*rig.driver, [&] { rig.driver->set_utc_date(client_utc); });
+    onstep::seams_for_testing(*rig.driver).clock_resync_before_lock.set([&] { rig.driver->set_utc_date(client_utc); });
 
     alpacacore::util::HostClockTrust::mark_set("test step");
     rig.driver->on_host_clock_changed(kStepped);
@@ -407,14 +407,14 @@ TEST_CASE("OnStep host clock - a change that arrives as set_connected() returns 
     OnStepLog log;
     Rig rig;
     std::atomic<bool> fired{false};
-    onstep::set_connected_before_transition_unlock_hook_for_testing(*rig.driver, [&] {
+    onstep::seams_for_testing(*rig.driver).connected_before_transition_unlock.set([&] {
         if (fired.exchange(true)) return;
         // The timer thread, while this call still holds the transition lock: its try_lock fails.
         std::thread timer([&] { rig.driver->on_host_clock_changed(kStepped); });
         timer.join();
     });
     rig.connect();
-    onstep::set_connected_before_transition_unlock_hook_for_testing(*rig.driver, nullptr);
+    onstep::seams_for_testing(*rig.driver).connected_before_transition_unlock.set(nullptr);
     REQUIRE(fired.load());
     REQUIRE(rig.resync_done());
     CHECK(rig.time_writes() == 2);  // the connect's own, then the re-sync's
@@ -491,7 +491,7 @@ TEST_CASE("OnStep host clock - a re-sync superseded before its lock leaves the w
     alpacacore::util::HostClockTrust::mark_set("test step");
     std::atomic<int> entered{0};
     std::atomic<bool> second_seen{false};
-    onstep::set_clock_resync_before_lock_hook_for_testing(*rig.driver, [&] {
+    onstep::seams_for_testing(*rig.driver).clock_resync_before_lock.set([&] {
         if (entered.fetch_add(1) == 0) {
             rig.driver->on_host_clock_changed(kStepped);  // a second step: its re-sync supersedes this one
             second_seen = wait_until([&] { return entered.load() >= 2; }, seconds(5));
@@ -500,7 +500,7 @@ TEST_CASE("OnStep host clock - a re-sync superseded before its lock leaves the w
     rig.driver->on_host_clock_changed(kStepped);
     REQUIRE(wait_until([&] { return entered.load() >= 2; }, seconds(5)));
     REQUIRE(rig.resync_done());
-    onstep::set_clock_resync_before_lock_hook_for_testing(*rig.driver, {});
+    onstep::seams_for_testing(*rig.driver).clock_resync_before_lock.set({});
     CHECK(second_seen.load());
     CHECK(rig.time_writes() == 1);
     CHECK_FALSE(log.contains("a client wrote UTCDate since"));  // the newer re-sync wrote, not the superseded one
@@ -515,12 +515,15 @@ TEST_CASE("OnStep host clock - a re-sync that cannot start is logged", "[onstep]
     alpacacore::util::HostClockTrust::mark_set("test step");
     std::string expected;
     SECTION("a std::exception") {
-        onstep::set_clock_resync_spawn_for_testing(
-            *rig.driver, [](std::function<void()>) -> std::thread { throw std::runtime_error("no thread"); });
+        onstep::seams_for_testing(*rig.driver).clock_resync_spawn.set([](std::function<void()>) -> std::thread {
+            throw std::runtime_error("no thread");
+        });
         expected = "Could not start the mount clock re-sync: no thread";
     }
     SECTION("anything else") {
-        onstep::set_clock_resync_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread { throw 7; });
+        onstep::seams_for_testing(*rig.driver).clock_resync_spawn.set([](std::function<void()>) -> std::thread {
+            throw 7;
+        });
         expected = "Could not start the mount clock re-sync";
     }
     rig.driver->on_host_clock_changed(kStepped);

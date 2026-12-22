@@ -36,6 +36,7 @@
 #include <alpacacore/util/raw_command_policy.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/util/telescope_command_gate.h>
+#include <alpacacore/util/test_seams.h>
 #include <alpacacore/util/utc_offset.h>
 #include <alpacacore/vendor/onstep/onstep_protocol_wrapper.h>
 #include <alpacacore/vendor/onstep/onstep_telescope_driver.h>
@@ -771,7 +772,16 @@ public:
           pending_site_latitude_(site_latitude_deg),
           pending_site_longitude_(site_longitude_deg),
           pending_site_elevation_(site_elevation_m),
-          sync_time_on_connect_(sync_time_on_connect.value_or(false)) {}
+          sync_time_on_connect_(sync_time_on_connect.value_or(false)) {
+        seams_.move_axis_resend_spawn.bind(move_axis_resend_);
+        seams_.move_axis_cap_spawn.bind(move_axis_cap_);
+        seams_.park_home_spawn.bind(park_home_);
+        seams_.status_poll_spawn.bind(polled_);
+        seams_.connection_spawn.bind_sink(
+            [this](util::TestSpawn::Spawn spawn) { set_connection_spawn_for_testing(std::move(spawn)); });
+        seams_.pulse_measurement_spawn.bind(pulse_measurement_);
+        seams_.clock_resync_spawn.bind(clock_resync_);
+    }
 
     ~OnStepTelescopeDriver() override {
         // MUST be first, before members the async connection task touches
@@ -947,7 +957,7 @@ public:
         // released.
         struct BeforeTransitionUnlock {
             const OnStepTelescopeDriver& self;
-            ~BeforeTransitionUnlock() { self.run_connected_before_transition_unlock_hook(); }
+            ~BeforeTransitionUnlock() { self.seams_.connected_before_transition_unlock.run_noexcept(); }
         } before_transition_unlock{*this};
         // The status poll and the pulse-end tick end before a disconnect or a relink closes the port, and are
         // joined with no driver lock held: their bodies take them (decision 0006 rule 4). A fresh connect joins
@@ -959,7 +969,7 @@ public:
             clock_resync_.cancel_all_and_join();  // every reaper holds transition_mutex_ (or is the destructor)
             move_axis_cap_.join();                // a body mid-stop takes the operation lock, so no driver lock is held
         }
-        run_connect_before_state_lock_hook();  // test seam: transition_mutex_ alone held
+        seams_.connect_before_state_lock();  // test seam: transition_mutex_ alone held
         StateLock lock(lock_gate_);
         // #2296: the watch on a GOTO, park or home the driver started, kept through a relink that leaves the motion
         // running (stop_motion_after_link_loss_locked()), so its end is still checked. Its kept failure is not.
@@ -1255,7 +1265,7 @@ public:
             connected_ = false;
             reset_session_state_locked();
             protocol.call([this](auto&) {
-                run_disconnect_before_close_hook();
+                seams_.disconnect_before_close();
                 release_link();
             });
         }
@@ -2138,7 +2148,7 @@ public:
         // held (decision 0006 rule 4); a newer pulse that ends last replaces it.
         const auto wait = std::chrono::duration_cast<std::chrono::nanoseconds>(pulse + kPulseGuideSettle);
         lock.unlock();
-        run_pulse_guide_gap_hook();
+        seams_.pulse_guide_gap();
         // A Disconnect can land between the unlock and the start: the slot's body is then harmless, because
         // poll_tick() checks the connection under the operation lock, and the next Connect (or the
         // destructor) joins the slot before a new session starts. A start during the Disconnect's join is refused.
@@ -2357,7 +2367,7 @@ public:
             // decision 0006 rule 3's bump still comes before the new flags.
             manual_axis_resend_[axis] = false;
             const int dir = rate > 0.0 ? positive_dir : negative_dir;
-            run_move_axis_send_hook();
+            seams_.move_axis_send();
             protocol.move_axis_start(dir, std::abs(rate));
             jog.confirm();
             // This axis's cap sends no stop from here on (decision 0006 rules 3 and 6; #2651): its stop runs under
@@ -2395,14 +2405,14 @@ public:
         // found nothing to re-send may still read as running while it exits.
         // The new one supersedes it.
         lock.unlock();  // start() without mutex_: decision 0006 rule 4, async_operation.h rule 10
-        run_move_axis_resend_before_start_hook();
+        seams_.move_axis_resend_before_start();
         try {
             start_move_axis_resend();
         } catch (const AlpacaException& ex) {
             lock.lock();
             stop_move_without_resend_locked(axis, generation, ex);  // throws
         }
-        run_move_axis_cap_before_start_hook();
+        seams_.move_axis_cap_before_start();
         start_move_axis_cap(axis, cap);  // a refused start stops the axis and throws
     }
 
@@ -2660,96 +2670,8 @@ public:
         sync_to_mount_locked(ra, dec, "SyncToAltAz", targets);
     }
 
-    void set_park_home_before_start_for_testing(std::function<void()> hook) {
-        StateLock lock(lock_gate_);
-        park_home_before_start_ = std::move(hook);
-    }
-
-    void set_move_axis_resend_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        move_axis_resend_.set_spawn_for_testing(std::move(spawn));
-    }
-
-    void set_move_axis_cap_spawn_for_testing(const std::function<std::thread(std::function<void()>)>& spawn) {
-        move_axis_cap_.set_spawn_for_testing(spawn);
-    }
-
-    void set_park_home_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        park_home_.set_spawn_for_testing(std::move(spawn));
-    }
-
-    void set_status_poll_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        polled_.set_spawn_for_testing(std::move(spawn));
-    }
-
-    void set_connect_task_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        AsyncConnectable::set_connection_spawn_for_testing(std::move(spawn));
-    }
-
-    void set_pulse_measurement_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        pulse_measurement_.set_spawn_for_testing(std::move(spawn));
-    }
-
-    void set_clock_resync_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        clock_resync_.set_spawn_for_testing(std::move(spawn));
-    }
-
-    void set_disconnect_before_close_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
-        disconnect_before_close_hook_ = std::move(hook);
-    }
-
-    void set_move_axis_resend_before_send_hook_for_testing(std::function<bool()> hook) {
-        std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
-        move_axis_resend_before_send_hook_ = std::move(hook);
-    }
-
-    void set_move_axis_send_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
-        move_axis_send_hook_ = std::move(hook);
-    }
-
-    void set_move_axis_cap_before_outcome_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
-        move_axis_cap_before_outcome_hook_ = std::move(hook);
-    }
-
-    void set_move_axis_resend_before_start_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
-        move_axis_resend_before_start_hook_ = std::move(hook);
-    }
-
-    void set_move_axis_cap_before_start_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
-        move_axis_cap_before_start_hook_ = std::move(hook);
-    }
-
-    void set_abort_verify_hook_for_testing(std::function<void(const char*)> hook) {
-        std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
-        abort_verify_hook_ = std::move(hook);
-    }
-
-    // Test seam (#2698): runs with no driver lock held, in the stop check's start gap ("before_start"), first on the
-    // body's own thread ("body_start", #2960) and before each status read of its body ("read_status").
-    void run_abort_verify_hook(const char* where) const {
-        std::function<void(const char*)> hook;
-        {
-            std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
-            hook = abort_verify_hook_;
-        }
-        if (hook) {
-            hook(where);
-        }
-    }
-
-    void set_connect_before_state_lock_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
-        connect_before_state_lock_hook_ = std::move(hook);
-    }
-
-    void set_clock_resync_before_lock_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
-        clock_resync_before_lock_hook_ = std::move(hook);
-    }
+    // The hook and spawn seams, for seams_for_testing().
+    OnStepTelescopeSeams& seams() { return seams_; }
 
     // `refusal` by value: no named local whose cleanup only an exception reaches.
     std::string exchange_without_operation_lock_for_testing(std::string refusal = {}) const {
@@ -2759,11 +2681,6 @@ public:
             refusal = ex.what();
         }
         return refusal;
-    }
-
-    void set_connected_before_transition_unlock_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
-        connected_before_transition_unlock_hook_ = std::move(hook);
     }
 
     bool clock_resync_running_for_testing() const { return clock_resync_.running(); }
@@ -2797,146 +2714,12 @@ public:
     // PolledState's own loss latch, which Connected (link_alive()) cannot tell from the wrapper's.
     bool status_poll_link_lost_for_testing() const { return polled_.link_lost(); }
 
-    void set_status_poll_after_sample_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
-        status_poll_after_sample_hook_ = std::move(hook);
-    }
-
     // False once the pulse-end body has returned (or none was started).
     bool pulse_measurement_running_for_testing() const { return pulse_measurement_.running(); }
     // False too once it was told to stop, even while it is still sampling.
     bool pulse_measurement_live_for_testing() const { return pulse_measurement_.live(); }
 
-    void set_pulse_guide_gap_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
-        pulse_guide_gap_hook_ = std::move(hook);
-    }
-
 private:
-    // Test seam: runs in the re-send tick after its reads, under mutex_ and io_mutex_; true makes the tick
-    // end the move there, as a cancel landing between the reads and the re-send would.
-    bool run_move_axis_resend_before_send_hook() const {
-        std::function<bool()> hook;
-        {
-            std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
-            hook = move_axis_resend_before_send_hook_;
-        }
-        return hook && hook();
-    }
-
-    // Test seam (#2651): runs in move_axis() under the state and operation locks, right before a move's rate command.
-    void run_move_axis_send_hook() const {
-        std::function<void()> hook;
-        {
-            std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
-            hook = move_axis_send_hook_;
-        }
-        if (hook) {
-            hook();
-        }
-    }
-
-    // Test seam (#2651): runs in move_axis()'s unlocked gap, before the cap starts.
-    // Test seam (#2885): runs in the cap body once its verified stop has thrown, before it takes mutex_ to keep the
-    // outcome, with no driver lock held.
-    void run_move_axis_cap_before_outcome_hook() const {
-        std::function<void()> hook;
-        {
-            std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
-            hook = move_axis_cap_before_outcome_hook_;
-        }
-        if (hook) {
-            hook();
-        }
-    }
-
-    void run_move_axis_resend_before_start_hook() const {
-        std::function<void()> hook;
-        {
-            std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
-            hook = move_axis_resend_before_start_hook_;
-        }
-        if (hook) {
-            hook();
-        }
-    }
-
-    void run_move_axis_cap_before_start_hook() const {
-        std::function<void()> hook;
-        {
-            std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
-            hook = move_axis_cap_before_start_hook_;
-        }
-        if (hook) {
-            hook();
-        }
-    }
-
-    // Test seam: runs in a poll tick between its sample and its publish, with no driver lock held.
-    void run_status_poll_after_sample_hook() const {
-        std::function<void()> hook;
-        {
-            std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
-            hook = status_poll_after_sample_hook_;
-        }
-        if (hook) {
-            hook();
-        }
-    }
-
-    // Test seam: runs in pulse_guide() after it unlocks and before the pulse-end body starts, with no driver lock
-    // held: the gap in which an earlier pulse's body can take the operation lock.
-    void run_pulse_guide_gap_hook() const {
-        std::function<void()> hook;
-        {
-            std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
-            hook = pulse_guide_gap_hook_;
-        }
-        if (hook) {
-            hook();
-        }
-    }
-
-    // Test seam: runs in a clean disconnect's close window, with mutex_ released, before the close.
-    // set_connected()'s seam between the pre-lock link check and the StateLock: a test lands a link loss there.
-    void run_connect_before_state_lock_hook() const {
-        std::function<void()> hook;
-        {
-            std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
-            hook = connect_before_state_lock_hook_;
-        }
-        if (hook) {
-            hook();
-        }
-    }
-
-    // set_connected()'s seam as it returns, with transition_mutex_ alone held: a test lands a host clock change
-    // there. Runs in a destructor, so nothing it throws gets out.
-    void run_connected_before_transition_unlock_hook() const noexcept {
-        try {
-            std::function<void()> hook;
-            {
-                std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
-                hook = connected_before_transition_unlock_hook_;
-            }
-            if (hook) {
-                hook();
-            }
-        } catch (...) {  // NOLINT(bugprone-empty-catch): a test seam must not end the process
-        }
-    }
-
-    void run_disconnect_before_close_hook() const {
-        std::function<void()> hook;
-        {
-            std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
-            hook = disconnect_before_close_hook_;
-        }
-        if (hook) {
-            hook();
-        }
-    }
-
     void check_connected() const {
         // A connect in progress is not a connection to a client: until it has finished (published_connected_)
         // a getter reads NotConnected instead of waiting for it, as Connected does (#910). The connect's own
@@ -3213,7 +2996,7 @@ private:
     // Lease book (#2856): note_axis_stopped() stays here, under the state lock beside the flag write.
     void keep_move_axis_cap_outcome(int axis, const util::OperationContext& ctx, util::MoveAxisCap::Outcome outcome,
                                     const std::string& text) {
-        run_move_axis_cap_before_outcome_hook();
+        seams_.move_axis_cap_before_outcome();
         StateLock lock(lock_gate_, StateLock::Mode::State);
         if (!move_axis_cap_owns_locked(axis, ctx)) {
             return;  // a newer command, a stop, AbortSlew or a disconnect owns the axis
@@ -3267,7 +3050,7 @@ private:
         if (!resend_within_altitude_limits_locked(protocol)) {
             return true;  // the firmware ends the move; 'g' then ends it here
         }
-        if (run_move_axis_resend_before_send_hook()) {
+        if (seams_.move_axis_resend_before_send()) {
             clear_manual_motion_locked();  // test seam: a cancel that landed in the gap
         }
         for (int axis = 0; axis < 2; ++axis) {
@@ -3333,12 +3116,8 @@ private:
         // lands first is still carried out by the body started last.
         park_home_request_ = ParkHomeRequest{claim, who, home, stopped, code};
         give_up.handed_off = true;  // the body ends it, or the refusal below
-        // Test seam, read under mutex_.
-        const auto before_start = park_home_before_start_;
         lock.unlock();  // start() without mutex_: decision 0006 rule 4
-        if (before_start) {
-            before_start();  // lands a call in the gap
-        }
+        seams_.park_home_before_start();  // test seam: lands a call in the gap
         try {
             park_home_.start([this](util::OperationContext& ctx) { run_park_or_home(ctx); });
         } catch (const AlpacaException&) {
@@ -5400,7 +5179,7 @@ private:
                 }
             }
         }
-        run_status_poll_after_sample_hook();
+        seams_.status_poll_after_sample();
         StateLock lock(lock_gate_, StateLock::Mode::State);
         if (!connected_.load() || stopped()) {
             return;
@@ -5558,7 +5337,7 @@ private:
                 if (!abort_verify_pending_.exchange(false) || !connected_) return;
                 epoch = abort_verify_epoch_;
             }
-            run_abort_verify_hook("before_start");
+            seams_.abort_verify("before_start");
             abort_verify_.start([this, epoch](util::OperationContext& ctx) { run_abort_verify(ctx, epoch); });
         } catch (const std::exception& ex) {
             ALPACA_LOG_WARN("OnStep", std::string("The AbortSlew stop check did not start: ") + ex.what());
@@ -5582,7 +5361,7 @@ private:
     // is cancelled or its `epoch` is over (decision 0006 rule 6). A body that owns nothing never cancels the slot:
     // cancel() would reach a newer body.
     void run_abort_verify(util::OperationContext& ctx, std::uint64_t epoch) const {
-        run_abort_verify_hook("body_start");
+        seams_.abort_verify("body_start");
         const auto owns_locked = [&] {
             return connected_ && link_alive() && ctx.stop_reason() == util::StopReason::None &&
                    abort_verify_epoch_ == epoch;
@@ -5610,7 +5389,7 @@ private:
                                 }
                             },
                         .read_status = [&]() -> std::optional<util::MotionStatusReading> {
-                            run_abort_verify_hook("read_status");
+                            seams_.abort_verify("read_status");
                             StateLock lock(lock_gate_);
                             if (!owns_locked()) return std::nullopt;
                             const bool moving = shows_motion(wire().get_status());
@@ -5929,16 +5708,7 @@ private:
     // re-sync was decided (`decided_at`) wins: nothing is sent. A failed write is logged and leaves the mount clock; it
     // counts toward nothing but what the wire itself records.
     void run_clock_resync(util::OperationContext& ctx, const std::string& why, std::uint64_t decided_at) {
-        {
-            std::function<void()> hook;
-            {
-                std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
-                hook = clock_resync_before_lock_hook_;
-            }
-            if (hook) {
-                hook();  // test seam: no driver lock held
-            }
-        }
+        seams_.clock_resync_before_lock();  // test seam: no driver lock held
         // Asked once, with no driver lock held (the kernel probe); the latch never clears. A step the router did not
         // trust leaves the mount clock as it is.
         if (!util::HostClockTrust::trusted()) {
@@ -6282,25 +6052,9 @@ private:
         int code;
     };
     std::optional<ParkHomeRequest> park_home_request_;
-    // Test seam: runs between the unlock and park_home_.start(). Set only
-    // while no Park or FindHome is in flight.
-    std::function<void()> park_home_before_start_;
-    // Test seams: run before a clean disconnect's close, and in a poll tick between its sample and its
-    // publish (a leaf lock of their own guards both).
-    mutable std::mutex disconnect_hook_mutex_;
-    std::function<void()> disconnect_before_close_hook_;
-    std::function<void()> status_poll_after_sample_hook_;
-    std::function<void()> pulse_guide_gap_hook_;
-    std::function<bool()> move_axis_resend_before_send_hook_;
-    std::function<void()> move_axis_send_hook_;
-    std::function<void()> move_axis_resend_before_start_hook_;
-    std::function<void()> move_axis_cap_before_start_hook_;
-    std::function<void()> move_axis_cap_before_outcome_hook_;
-    std::function<void(const char*)> abort_verify_hook_;  // under disconnect_hook_mutex_ (#2698)
-    // Test seam: runs at the start of the host clock re-sync body, with no driver lock held (#2419).
-    std::function<void()> clock_resync_before_lock_hook_;
-    std::function<void()> connect_before_state_lock_hook_;
-    std::function<void()> connected_before_transition_unlock_hook_;
+    // Test seams, bound in the constructor; empty in production. The destructor joins every body that runs a hook
+    // before any member dies.
+    OnStepTelescopeSeams seams_;
     // The tail of a Park or FindHome that must first wait for motion to end
     // (#1430). Declared last with the re-send slot, for the same reason.
     util::OperationGeneration park_home_generation_;
@@ -6412,70 +6166,8 @@ std::unique_ptr<TelescopeDriver> create_onstep_telescope_auto(int device_number,
         site_longitude_deg, site_elevation_m, sync_time_on_connect);
 }
 
-void set_park_home_before_start_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
-        onstep->set_park_home_before_start_for_testing(std::move(hook));
-    }
-}
-
-void set_disconnect_before_close_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
-        onstep->set_disconnect_before_close_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_move_axis_send_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
-        onstep->set_move_axis_send_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_move_axis_cap_before_outcome_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
-        onstep->set_move_axis_cap_before_outcome_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_move_axis_resend_before_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
-        onstep->set_move_axis_resend_before_start_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_move_axis_cap_before_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
-        onstep->set_move_axis_cap_before_start_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_abort_verify_hook_for_testing(TelescopeDriver& driver, std::function<void(const char*)> hook) {
-    if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
-        onstep->set_abort_verify_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_move_axis_resend_before_send_hook_for_testing(TelescopeDriver& driver, std::function<bool()> hook) {
-    if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
-        onstep->set_move_axis_resend_before_send_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_clock_resync_before_lock_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
-        onstep->set_clock_resync_before_lock_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_connect_before_state_lock_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
-        onstep->set_connect_before_state_lock_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_connected_before_transition_unlock_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
-        onstep->set_connected_before_transition_unlock_hook_for_testing(std::move(hook));
-    }
+OnStepTelescopeSeams& seams_for_testing(TelescopeDriver& driver) {
+    return dynamic_cast<OnStepTelescopeDriver&>(driver).seams();
 }
 
 std::string exchange_without_operation_lock_for_testing(TelescopeDriver& driver) {
@@ -6513,12 +6205,6 @@ bool status_poll_link_lost_for_testing(const TelescopeDriver& driver) {
     return onstep != nullptr && onstep->status_poll_link_lost_for_testing();
 }
 
-void set_status_poll_after_sample_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
-        onstep->set_status_poll_after_sample_hook_for_testing(std::move(hook));
-    }
-}
-
 bool pulse_measurement_running_for_testing(const TelescopeDriver& driver) {
     const auto* onstep = dynamic_cast<const OnStepTelescopeDriver*>(&driver);
     return onstep != nullptr && onstep->pulse_measurement_running_for_testing();
@@ -6527,60 +6213,6 @@ bool pulse_measurement_running_for_testing(const TelescopeDriver& driver) {
 bool pulse_measurement_live_for_testing(const TelescopeDriver& driver) {
     const auto* onstep = dynamic_cast<const OnStepTelescopeDriver*>(&driver);
     return onstep != nullptr && onstep->pulse_measurement_live_for_testing();
-}
-
-void set_pulse_guide_gap_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
-        onstep->set_pulse_guide_gap_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_move_axis_resend_spawn_for_testing(TelescopeDriver& driver,
-                                            std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
-        onstep->set_move_axis_resend_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
-                                         std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
-        onstep->set_move_axis_cap_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_park_home_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
-        onstep->set_park_home_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_status_poll_spawn_for_testing(TelescopeDriver& driver,
-                                       std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
-        onstep->set_status_poll_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_connection_spawn_for_testing(TelescopeDriver& driver,
-                                      std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
-        onstep->set_connect_task_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_pulse_measurement_spawn_for_testing(TelescopeDriver& driver,
-                                             std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
-        onstep->set_pulse_measurement_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_clock_resync_spawn_for_testing(TelescopeDriver& driver,
-                                        std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
-        onstep->set_clock_resync_spawn_for_testing(std::move(spawn));
-    }
 }
 
 }  // namespace alpacacore::vendor::onstep

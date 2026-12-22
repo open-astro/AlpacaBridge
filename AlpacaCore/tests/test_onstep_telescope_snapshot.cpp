@@ -619,11 +619,11 @@ TEST_CASE("OnStep snapshot - a write is read back at once and a poll that sample
     // A tick that sampled before a write publishes after it: the write wins.
     rig.driver->set_tracking(true);
     std::atomic<bool> once{false};
-    onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, [&] {
+    onstep::seams_for_testing(*rig.driver).status_poll_after_sample.set([&] {
         if (!once.exchange(true)) rig.driver->set_tracking(false);
     });
     REQUIRE(rig.tick());  // samples :GU# with tracking on, then the hook writes off
-    onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, nullptr);
+    onstep::seams_for_testing(*rig.driver).status_poll_after_sample.set(nullptr);
     CHECK_FALSE(rig.driver->get_tracking());
 
     // A sync, written through and read back: the fake mount answers the synced position from :CM# on.
@@ -786,7 +786,7 @@ TEST_CASE(
     SECTION("a Park refused in motion and still retrying gets none") {
         // The park's first try is refused "in motion" (22), so its body is to retry; the spawn seam holds that
         // body, and the tick runs while the Park is pending.
-        onstep::set_park_home_spawn_for_testing(*rig.driver, [&held](std::function<void()> body) {
+        onstep::seams_for_testing(*rig.driver).park_home_spawn.set([&held](std::function<void()> body) {
             return std::thread([&held, body = std::move(body)] {
                 while (held.load()) std::this_thread::sleep_for(milliseconds(1));
                 body();
@@ -919,14 +919,14 @@ TEST_CASE("OnStep snapshot - a poll tick cancelled in its rate reads ends before
             fired = true;
         }
     });
-    onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, [&] {
+    onstep::seams_for_testing(*rig.driver).status_poll_after_sample.set([&] {
         if (fired.load()) after_cancel.fetch_add(1);
     });
     REQUIRE(tick_until(rig, fired));
     REQUIRE(seen.load());
     pause.get();
     rig.mount->set_on_command(nullptr);
-    onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, nullptr);
+    onstep::seams_for_testing(*rig.driver).status_poll_after_sample.set(nullptr);
     CHECK(after_cancel.load() == 0);
 }
 
@@ -942,7 +942,7 @@ TEST_CASE("OnStep snapshot - a poll tick cancelled between its sample and its pu
     std::atomic<bool> fired{false};
     std::atomic<bool> seen{false};
     std::future<void> pause;
-    onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, [&] {
+    onstep::seams_for_testing(*rig.driver).status_poll_after_sample.set([&] {
         if (!fired.load()) {
             pause = pause_poll_inside_its_tick(*rig.driver, seen);
             fired = true;
@@ -951,7 +951,7 @@ TEST_CASE("OnStep snapshot - a poll tick cancelled between its sample and its pu
     REQUIRE(tick_until(rig, fired));
     REQUIRE(seen.load());
     pause.get();
-    onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, nullptr);
+    onstep::seams_for_testing(*rig.driver).status_poll_after_sample.set(nullptr);
     CHECK(rig.driver->get_right_ascension() == Approx(ra_before));
 }
 
@@ -1198,7 +1198,7 @@ TEST_CASE("OnStep snapshot - a control-path status read drops the poll sample in
     const double ra = rig.driver->get_right_ascension();
     rig.mount->ra_seconds = 10;  // what the tick samples
     std::string during;          // the :GU# Park() reads inside the tick's window
-    onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, [&] {
+    onstep::seams_for_testing(*rig.driver).status_poll_after_sample.set([&] {
         rig.mount->set_status(during);
         rig.driver->park();
     });
@@ -1214,7 +1214,7 @@ TEST_CASE("OnStep snapshot - a control-path status read drops the poll sample in
         CHECK(rig.driver->get_right_ascension() == ra);  // the tick was dropped
         CHECK(rig.driver->get_tracking());               // the read was written through
     }
-    onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, nullptr);
+    onstep::seams_for_testing(*rig.driver).status_poll_after_sample.set(nullptr);
 }
 
 // The regular tick and the pulse-end tick both publish after they release the operation lock. A tick whose sample
@@ -1227,7 +1227,7 @@ TEST_CASE("OnStep snapshot - a tick's publish drops an older tick that is still 
     rig.mount->ra_seconds = 10;  // what tick A samples
     std::atomic<bool> once{false};
     bool b_published = false;
-    onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, [&] {
+    onstep::seams_for_testing(*rig.driver).status_poll_after_sample.set([&] {
         if (once.exchange(true)) {
             return;  // tick B's own after-sample call
         }
@@ -1235,7 +1235,7 @@ TEST_CASE("OnStep snapshot - a tick's publish drops an older tick that is still 
         b_published = rig.tick();    // B samples and publishes inside A's gap
     });
     REQUIRE(rig.tick());  // A: samples 10, then B publishes 20, then A's publish is dropped
-    onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, nullptr);
+    onstep::seams_for_testing(*rig.driver).status_poll_after_sample.set(nullptr);
     REQUIRE(b_published);
     CHECK(std::abs(rig.driver->get_right_ascension() - (12.0 + 20.0 / 3600.0)) < 1e-6);
 }
@@ -1256,7 +1256,7 @@ TEST_CASE("OnStep snapshot - a pulse-end body superseded by a newer PulseGuide s
     rig.mount->ra_seconds = 9;  // what a published frame would show
     const auto reads = rig.mount->count(":GU#");
     bool body_returned = false;
-    onstep::set_pulse_guide_gap_hook_for_testing(*rig.driver, [&] {
+    onstep::seams_for_testing(*rig.driver).pulse_guide_gap.set([&] {
         // The newer pulse has unlocked and not yet started: the old body wakes now and takes the operation lock.
         rig.clock.advance(milliseconds(550));
         (void)rig.clock.wait_for_woken_settled(seconds(5));
@@ -1266,7 +1266,7 @@ TEST_CASE("OnStep snapshot - a pulse-end body superseded by a newer PulseGuide s
         body_returned = !onstep::pulse_measurement_running_for_testing(*rig.driver);
     });
     rig.driver->pulse_guide(3, 500);  // the newer pulse supersedes it
-    onstep::set_pulse_guide_gap_hook_for_testing(*rig.driver, nullptr);
+    onstep::seams_for_testing(*rig.driver).pulse_guide_gap.set(nullptr);
     REQUIRE(body_returned);
     CHECK(rig.mount->count(":GU#") == reads);                          // it did not even sample
     CHECK(std::abs(rig.driver->get_right_ascension() - 12.0) < 1e-6);  // its frame is not published
@@ -1390,12 +1390,12 @@ TEST_CASE("OnStep snapshot - a reading taken before the :MS# answer does not end
     rig.connect();
     rig.pause();
     std::atomic<int> calls{0};
-    onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, [&] {
+    onstep::seams_for_testing(*rig.driver).status_poll_after_sample.set([&] {
         if (calls.fetch_add(1) != 0) return;
         rig.driver->slew_to_coordinates_async(12.0, 45.0);  // tracking on: a restore is owed at the end
     });
     REQUIRE(rig.tick());  // sampled "no GOTO" before the :MS#
-    onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, nullptr);
+    onstep::seams_for_testing(*rig.driver).status_poll_after_sample.set(nullptr);
     rig.mount->set_status("nNpEW180#");  // no GOTO, tracking off
     rig.clock.advance(seconds(3));       // past the window
     CHECK(rig.driver->get_slewing());
@@ -1469,7 +1469,7 @@ TEST_CASE("OnStep snapshot - a newer sample is not dropped by an older tick's pu
     const auto await = [](const std::atomic<bool>& flag) {
         for (int i = 0; i < 5000 && !flag.load(); ++i) std::this_thread::sleep_for(milliseconds(1));
     };
-    onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, [&] {
+    onstep::seams_for_testing(*rig.driver).status_poll_after_sample.set([&] {
         if (calls.fetch_add(1) == 0) {
             // Tick A, between its sample and its publish: tick B samples now and publishes after A.
             rig.mount->ra_seconds = 20;
@@ -1483,7 +1483,7 @@ TEST_CASE("OnStep snapshot - a newer sample is not dropped by an older tick's pu
     REQUIRE(rig.tick());  // A publishes 10
     a_published = true;
     if (b.joinable()) b.join();
-    onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, nullptr);
+    onstep::seams_for_testing(*rig.driver).status_poll_after_sample.set(nullptr);
     REQUIRE(b_sampled.load());
     REQUIRE(b_result.load());
     CHECK(std::abs(rig.driver->get_right_ascension() - (12.0 + 20.0 / 3600.0)) < 1e-6);
@@ -1497,9 +1497,9 @@ TEST_CASE("OnStep snapshot - a reconnect joins a pulse-end body started after th
     Rig rig;
     rig.connect();
     REQUIRE(rig.clock.wait_for_waiters(1, seconds(2)));  // the status poll
-    onstep::set_pulse_guide_gap_hook_for_testing(*rig.driver, [&] { rig.driver->set_connected(false); });
+    onstep::seams_for_testing(*rig.driver).pulse_guide_gap.set([&] { rig.driver->set_connected(false); });
     rig.driver->pulse_guide(2, 500);  // unlocks, the Disconnect runs, then the pulse-end body starts
-    onstep::set_pulse_guide_gap_hook_for_testing(*rig.driver, nullptr);
+    onstep::seams_for_testing(*rig.driver).pulse_guide_gap.set(nullptr);
     REQUIRE_FALSE(rig.driver->get_connected());
     REQUIRE(onstep::pulse_measurement_running_for_testing(*rig.driver));  // waiting its 550 ms
     REQUIRE(rig.clock.wait_for_waiters(1, seconds(2)));
@@ -1566,7 +1566,7 @@ TEST_CASE("OnStep snapshot - a connect whose status poll cannot start fails and 
     Rig rig;
     REQUIRE(rig.server.ok());
     std::atomic<bool> refuse{true};
-    onstep::set_status_poll_spawn_for_testing(*rig.driver, [&refuse](std::function<void()> body) {
+    onstep::seams_for_testing(*rig.driver).status_poll_spawn.set([&refuse](std::function<void()> body) {
         if (refuse.load()) {
             throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
         }
@@ -3782,7 +3782,7 @@ struct HeldTick {
     Rig& rig;
 
     explicit HeldTick(Rig& r) : rig(r) {
-        onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, [this] {
+        onstep::seams_for_testing(*rig.driver).status_poll_after_sample.set([this] {
             if (!once.exchange(true)) sampled.block();
         });
         thread = std::thread([this] {
@@ -3798,7 +3798,7 @@ struct HeldTick {
     ~HeldTick() {
         sampled.release();
         if (thread.joinable()) thread.join();
-        onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, nullptr);
+        onstep::seams_for_testing(*rig.driver).status_poll_after_sample.set(nullptr);
     }
     HeldTick(const HeldTick&) = delete;
     HeldTick& operator=(const HeldTick&) = delete;
@@ -3824,14 +3824,14 @@ TEST_CASE("OnStep rate offsets - a tick sampled before a write that zeroes the o
 
     SECTION("DeclinationRate 0") {
         std::atomic<bool> once{false};
-        onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, [&] {
+        onstep::seams_for_testing(*rig.driver).status_poll_after_sample.set([&] {
             if (once.exchange(true)) return;
             rig.clock.advance(milliseconds(500));
             before = rig.driver->get_declination();
             rig.driver->set_declination_rate(0.0);
         });
         REQUIRE(rig.tick(false));  // sampled 500 ms before the write, published after it
-        onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, nullptr);
+        onstep::seams_for_testing(*rig.driver).status_poll_after_sample.set(nullptr);
     }
     SECTION("a TrackingRate change, the tick publishing during its rate command") {
         HeldTick held(rig);
@@ -3948,14 +3948,14 @@ TEST_CASE("OnStep rate offsets - a MoveAxis serves the frame until a frame measu
         rig.clock.advance(milliseconds(600));
         std::atomic<bool> once{false};
         double moved = std::numeric_limits<double>::quiet_NaN();
-        onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, [&] {
+        onstep::seams_for_testing(*rig.driver).status_poll_after_sample.set([&] {
             if (once.exchange(true)) return;
             moved = rig.mount->dec_now();          // what the tick sampled
             rig.clock.advance(milliseconds(100));  // the stop goes out after the sample
             rig.driver->move_axis(0, 0.0);
         });
         REQUIRE(rig.tick(false));
-        onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, nullptr);
+        onstep::seams_for_testing(*rig.driver).status_poll_after_sample.set(nullptr);
         CHECK(rig.driver->get_declination() == same_position(moved));
         rig.clock.advance(milliseconds(400));
         CHECK(rig.driver->get_declination() == same_position(moved));
@@ -3966,14 +3966,14 @@ TEST_CASE("OnStep rate offsets - a MoveAxis serves the frame until a frame measu
         rig.clock.advance(milliseconds(600));
         std::atomic<bool> once{false};
         double pulsed = std::numeric_limits<double>::quiet_NaN();
-        onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, [&] {
+        onstep::seams_for_testing(*rig.driver).status_poll_after_sample.set([&] {
             if (once.exchange(true)) return;
             pulsed = rig.mount->dec_now();         // what the tick sampled
             rig.clock.advance(milliseconds(100));  // the stop goes out after the sample
             rig.driver->move_axis(1, 0.0);         // :Qn#/:Qs# end the pulse
         });
         REQUIRE(rig.tick(false));
-        onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, nullptr);
+        onstep::seams_for_testing(*rig.driver).status_poll_after_sample.set(nullptr);
         CHECK(rig.driver->get_declination() == same_position(pulsed));
         rig.clock.advance(milliseconds(400));
         CHECK(rig.driver->get_declination() == same_position(pulsed));
@@ -5408,7 +5408,7 @@ TEST_CASE("OnStep goto-safety - an untracked GOTO the firmware tracked is stoppe
         std::atomic<bool> sampled{false};
         std::atomic<bool> published{false};
         std::atomic<bool> release{false};
-        onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, [&] {
+        onstep::seams_for_testing(*rig.driver).status_poll_after_sample.set([&] {
             sampled = true;
             for (int i = 0; i < 500 && !release.load(); ++i) std::this_thread::sleep_for(milliseconds(10));
         });
@@ -5427,7 +5427,7 @@ TEST_CASE("OnStep goto-safety - an untracked GOTO the firmware tracked is stoppe
         rig.driver->set_tracking(true);  // the frame says on by now: this write changes nothing
         tick.join();
         rig.mount->set_on_command(nullptr);
-        onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, nullptr);
+        onstep::seams_for_testing(*rig.driver).status_poll_after_sample.set(nullptr);
         REQUIRE(published.load());
         rig.mount->clear_log();
         elapse(rig, seconds(3));
@@ -6319,10 +6319,10 @@ TEST_CASE("OnStep snapshot - a full tick whose site read loses the link ends the
     rig.mount->garble_site = false;
     rig.clock.advance(seconds(3));  // past the site retry delay
     std::atomic<int> published{0};
-    onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, [&] { published.fetch_add(1); });
+    onstep::seams_for_testing(*rig.driver).status_poll_after_sample.set([&] { published.fetch_add(1); });
     rig.server.hang_up_on(":Gt#");
     CHECK_FALSE(rig.tick(true));
-    onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, nullptr);
+    onstep::seams_for_testing(*rig.driver).status_poll_after_sample.set(nullptr);
     CHECK(rig.mount->count(":Gt#") == 1);  // the connect's; the tick's never reached the mount
     CHECK(published.load() == 0);
     CHECK_FALSE(rig.driver->get_connected());
@@ -6352,10 +6352,10 @@ TEST_CASE("OnStep pier side - a tenth-tick refresh that loses the link ends the 
     set_pier(rig, "B");
     connect_paused(rig);
     std::atomic<int> published{0};
-    onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, [&] { published.fetch_add(1); });
+    onstep::seams_for_testing(*rig.driver).status_poll_after_sample.set([&] { published.fetch_add(1); });
     rig.server.hang_up_on(":GX96#");
     CHECK_FALSE(onstep::poll_status_tick_for_testing(*rig.driver, 10));
-    onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, nullptr);
+    onstep::seams_for_testing(*rig.driver).status_poll_after_sample.set(nullptr);
     CHECK(published.load() == 0);
     CHECK_FALSE(rig.driver->get_connected());
 }
@@ -6380,8 +6380,9 @@ TEST_CASE("OnStep snapshot - a pulse-end measurement whose read fails is logged"
 TEST_CASE("OnStep snapshot - a pulse-end measurement that cannot start is logged", "[onstep][telescope][snapshot]") {
     Rig rig;
     rig.connect();
-    onstep::set_pulse_measurement_spawn_for_testing(
-        *rig.driver, [](std::function<void()>) -> std::thread { throw std::runtime_error("no thread"); });
+    onstep::seams_for_testing(*rig.driver).pulse_measurement_spawn.set([](std::function<void()>) -> std::thread {
+        throw std::runtime_error("no thread");
+    });
     const LineCount logged(alpacacore::logging::LogLevel::Info, "Pulse-end measurement did not start: no thread");
     REQUIRE_NOTHROW(rig.driver->pulse_guide(2, 500));
     CHECK(logged.count() == 1);
