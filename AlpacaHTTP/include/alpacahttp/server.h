@@ -256,6 +256,17 @@ private:
     // permits (a wake that finds the queue empty) are harmless; the worker
     // loops and acquires again.
     std::counting_semaphore<> ready_signal_{0};
+    // Requests in progress per peer address, so one address cannot hold every
+    // worker, whatever holds them: a slow body, a slow handler or a client
+    // that reads its response slowly. A queued connection whose address is at
+    // its share stays queued, in order, and is never refused. Entries at zero
+    // are erased, and a new worker generation starts from none. Guarded by
+    // queue_mutex_.
+    std::unordered_map<std::string, std::size_t> serving_;
+    // Permits taken by a worker that found only connections it may not serve
+    // yet. Each request that ends gives one back, and a stop gives all of them
+    // back. Guarded by queue_mutex_.
+    std::size_t withheld_permits_{0};
     bool shutdown_workers_{false};
     // Worker threads currently alive, including any that detached themselves
     // across a restart. Counted at SPAWN (before the thread has executed an
@@ -359,6 +370,9 @@ private:
     ServeResult serve_one_request(Connection& conn);
     void park_connection(ConnectionPtr conn);
     void enqueue_ready(ConnectionPtr conn);
+    bool may_serve_locked(const Connection& conn) const;
+    ConnectionPtr take_ready_locked();
+    void finish_serving(const Connection& conn, std::uint64_t generation);
     void close_connection(ConnectionPtr conn, bool graceful);
     void wake_reactor();
     void close_wake_pipe();

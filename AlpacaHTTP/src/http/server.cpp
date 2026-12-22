@@ -289,13 +289,17 @@ void Server::stop() {
 
         // 2. Workers. Each finishes what is queued (every response from now on
         //    carries Connection: close, since running_ is false) and exits.
+        std::size_t withheld = 0;
         {
             std::lock_guard<std::mutex> lock(queue_mutex_);
             shutdown_workers_ = true;
+            withheld = std::exchange(withheld_permits_, 0);
         }
         // One permit per live worker, including any detached one that is no
-        // longer in worker_threads_, so none stays blocked on the semaphore.
-        ready_signal_.release(static_cast<std::ptrdiff_t>(worker_count_.load(std::memory_order_relaxed)));
+        // longer in worker_threads_, so none stays blocked on the semaphore,
+        // and one per connection held back by its address's share, which a
+        // stop no longer applies.
+        ready_signal_.release(static_cast<std::ptrdiff_t>(worker_count_.load(std::memory_order_relaxed) + withheld));
         // All joinable: run_server() emplaced them and only this loop, which
         // clears the vector after it, joins them.
         for (auto& thread : worker_threads_) {
@@ -736,6 +740,10 @@ void Server::run_server() {
         {
             std::lock_guard<std::mutex> lock(queue_mutex_);
             generation = ++worker_generation_;
+            // The shares are of this pool: a request a left-over worker is
+            // still serving takes none of these workers.
+            serving_.clear();
+            withheld_permits_ = 0;
         }
         // One permit per worker still alive from a previous generation
         // (detached across a restart), so each wakes, sees its generation is
@@ -924,6 +932,18 @@ constexpr int kHeaderDeadlineSeconds = 10;
 // most 64 KiB (Request::kMaxBodyBytes), so this asks for about 2 KiB/s; a pause
 // a slow link needs still fits.
 constexpr int kBodyDeadlineSeconds = 30;
+
+// How many of the `pool` workers requests from one peer address may hold at
+// the same time: half, so the default pool of 32 gives 16 and keeps 16 for
+// everyone else. The deadlines above bound each hold, but a client can open
+// the next connection at once, and one that reads a large response slowly may
+// hold a worker for minutes. Requests over the share wait in the queue, so
+// several programs on one machine still get every answer. At least two, so a
+// client with one slow request in progress can still send another, such as an
+// abort.
+constexpr std::size_t worker_share_per_address(std::size_t pool) {
+    return std::min(pool, std::max<std::size_t>(pool / 2, 2));
+}
 
 // Finite whole-response allowance: the greater of 120 s and the serialized
 // header/body bytes at 64 KiB/s, rounded up by util::send_budget. Large images
@@ -1403,10 +1423,7 @@ void Server::worker_thread(std::uint64_t generation) {
                 break;
             }
 
-            if (!ready_queue_.empty()) {
-                conn = std::move(ready_queue_.front());
-                ready_queue_.pop_front();
-            }
+            conn = take_ready_locked();
         }
         if (!conn) {
             continue;
@@ -1435,6 +1452,7 @@ void Server::worker_thread(std::uint64_t generation) {
             }
             conn->carried.erase(0, skip);
         } while (result == ServeResult::KeepOpen && !conn->carried.empty());
+        finish_serving(*conn, generation);
 
         if (result != ServeResult::KeepOpen) {
             // Every closing exit of serve_one_request lands here: this and
@@ -1488,6 +1506,54 @@ void Server::enqueue_ready(ConnectionPtr conn) {
         ready_queue_.push_back(std::move(conn));
     }
     ready_signal_.release();
+}
+
+// Whether `conn` may take a worker now. Caller holds queue_mutex_.
+bool Server::may_serve_locked(const Connection& conn) const {
+    // A stop drains the queue whoever is in it, and a close_only connection
+    // has no request to serve.
+    if (shutdown_workers_ || conn.close_only) {
+        return true;
+    }
+    const auto it = serving_.find(conn.remote_address);
+    return it == serving_.end() || it->second < worker_share_per_address(config_.thread_pool_size());
+}
+
+// The oldest queued connection a worker may serve now, or null. The caller
+// holds queue_mutex_, has taken a permit, and calls finish_serving() once it
+// has served a connection that is not close_only.
+Server::ConnectionPtr Server::take_ready_locked() {
+    const auto it = std::find_if(ready_queue_.begin(), ready_queue_.end(),
+                                 [this](const ConnectionPtr& queued) { return may_serve_locked(*queued); });
+    if (it == ready_queue_.end()) {
+        if (!ready_queue_.empty()) {
+            ++withheld_permits_;
+        }
+        return nullptr;
+    }
+    ConnectionPtr conn = std::move(*it);
+    ready_queue_.erase(it);
+    if (!conn->close_only) {
+        ++serving_[conn->remote_address];
+    }
+    return conn;
+}
+
+// Gives back the share take_ready_locked() counted, and wakes a worker for a
+// connection that may have waited for it.
+void Server::finish_serving(const Connection& conn, std::uint64_t generation) {
+    std::lock_guard<std::mutex> lock(queue_mutex_);
+    if (worker_generation_ != generation) {
+        return;  // counted for a pool that is gone
+    }
+    const auto it = serving_.find(conn.remote_address);
+    if (--it->second == 0) {
+        serving_.erase(it);
+    }
+    if (withheld_permits_ > 0) {
+        --withheld_permits_;
+        ready_signal_.release();
+    }
 }
 
 // The single place a client socket is closed, so live_connections_ can never

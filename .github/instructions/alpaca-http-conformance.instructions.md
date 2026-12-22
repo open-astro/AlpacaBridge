@@ -311,7 +311,7 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
   header recv waits (`poll()`) only for the time left, and expiry is a 408 and
   a close. Without it a peer trickling one header byte at a time reset the
   30 s recv bound with every byte and held the worker about 150 s, and the
-  per-address cap is no defence (its default equals the pool size). Test: the
+  per-address connection cap is no defence (its default equals the pool size). Test: the
   header-deadline case in `test_server_socket.cpp`, shortened through
   `Server::set_header_deadline_for_test()`.
   **The body phase has one too**: the whole body (at most 64 KiB) must arrive
@@ -467,9 +467,17 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
     section) and the environment (`ALPACAHTTP_MOTION_WATCHDOG_SECONDS`),
     routed through its clamping setter (negative -> 0); tested in
     `test_config.cpp`.
-  - Do not reintroduce a worker-side counter or reserve: the previous design
-    counted busy workers as parked and pushed clients to close-per-request at
-    exactly the busiest moments (review of #233).
+  - **One peer address holds at most half the workers**
+    (`worker_share_per_address()`, 16 of the default 32, at least 2). A queued
+    connection over the share waits in `ready_queue_`; it is never refused or
+    closed, and a stop ignores the share. A slow reader counts like any other
+    request, since the count ends after the send. A worker that finds only
+    held-back connections records its permit in `withheld_permits_`, and
+    `finish_serving()` returns it; drop neither half, or a queued request waits
+    forever. Tests: the two worker-share cases in `test_server_socket.cpp`.
+  - Apart from that share, do not reintroduce a worker-side counter or reserve:
+    the previous design counted busy workers as parked and pushed clients to
+    close-per-request at exactly the busiest moments (review of #233).
   - `live_connections_` is exact by construction (one increment at accept,
     one decrement in `close_connection`) and is **never reset**; a
     connection that straddles a management restart balances in whichever

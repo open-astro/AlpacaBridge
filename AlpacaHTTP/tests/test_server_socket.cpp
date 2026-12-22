@@ -209,6 +209,25 @@ int connect_local(std::uint16_t port, int receive_buffer = 0) {
     return fd;
 }
 
+// connect_local() from another address of the loopback network.
+int connect_from(const char* source, std::uint16_t port) {
+    int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    EXPECT(fd >= 0);
+    sockaddr_in local{};
+    local.sin_family = AF_INET;
+    local.sin_addr.s_addr = inet_addr(source);
+    EXPECT(::bind(fd, reinterpret_cast<sockaddr*>(&local), sizeof(local)) == 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    addr.sin_addr.s_addr = inet_addr("127.0.0.1");
+    if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+        ::close(fd);
+        return -1;
+    }
+    return fd;
+}
+
 // MSG_NOSIGNAL matters here: several cases below deliberately make the server
 // close first (the request cap, the malformed request, stop() under load), so
 // a send can land on an already-closed socket. Without it the test process
@@ -1118,23 +1137,6 @@ int main() {
         const auto cap_port = wait_for_bound_port(cap_server, 2000);
         EXPECT(cap_port != 0);
 
-        const auto connect_from = [cap_port](const char* source) {
-            int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-            EXPECT(fd >= 0);
-            sockaddr_in local{};
-            local.sin_family = AF_INET;
-            local.sin_addr.s_addr = inet_addr(source);
-            EXPECT(::bind(fd, reinterpret_cast<sockaddr*>(&local), sizeof(local)) == 0);
-            sockaddr_in addr{};
-            addr.sin_family = AF_INET;
-            addr.sin_port = htons(cap_port);
-            addr.sin_addr.s_addr = inet_addr("127.0.0.1");
-            if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
-                ::close(fd);
-                return -1;
-            }
-            return fd;
-        };
         const auto get_status = [&kGet11](int fd) {
             send_all(fd, kGet11);
             std::string carry;
@@ -1142,18 +1144,18 @@ int main() {
         };
 
         // Both held open and proven served, so the server has counted them.
-        int first = connect_from("127.0.0.1");
-        int second = connect_from("127.0.0.1");
+        int first = connect_from("127.0.0.1", cap_port);
+        int second = connect_from("127.0.0.1", cap_port);
         EXPECT(first >= 0 && second >= 0);
         EXPECT(get_status(first) == "HTTP/1.1 200");
         EXPECT(get_status(second) == "HTTP/1.1 200");
 
-        int third = connect_from("127.0.0.1");
+        int third = connect_from("127.0.0.1", cap_port);
         EXPECT(third >= 0);
         EXPECT(peer_closed(third, 2000));
         ::close(third);
 
-        int other = connect_from("127.0.0.2");
+        int other = connect_from("127.0.0.2", cap_port);
         EXPECT(other >= 0);
         EXPECT(get_status(other) == "HTTP/1.1 200");
         ::close(other);
@@ -1163,7 +1165,7 @@ int main() {
         bool served_again = false;
         const auto retry_until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (!served_again && std::chrono::steady_clock::now() < retry_until) {
-            int again = connect_from("127.0.0.1");
+            int again = connect_from("127.0.0.1", cap_port);
             EXPECT(again >= 0);
             send_all(again, kGet11);
             std::string carry;
@@ -1302,6 +1304,99 @@ int main() {
             ::close(next_fd);
         }
         body_server.stop();
+    }
+
+    // One address may hold half the workers (two of these four). Its other
+    // connections wait in the queue, so another address is still answered, and
+    // each waiting one gets its answer when a worker of its address is free.
+    {
+        // case: one address cannot hold every worker and its waiting requests are still answered
+        Watchdog watchdog(std::chrono::seconds(40), "worker share per address");
+        LogWaiter logs;
+        alpacahttp::Config share_config = lifecycle_config("TestServerWorkerShare");
+        share_config.set_thread_pool_size(4);
+        alpacahttp::Server share_server(share_config);
+        share_server.start_async();
+        const std::uint16_t share_port = logs.wait_listening_port(1);
+        EXPECT(share_port != 0);
+
+        timeval five_seconds{};
+        five_seconds.tv_sec = 5;
+        const std::string body_wanted =
+            "PUT /management/apiversions HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n";
+        std::vector<int> slow;
+        for (int i = 0; i < 6; ++i) {
+            slow.push_back(connect_from("127.0.0.2", share_port));
+            EXPECT(slow.back() >= 0);
+            EXPECT(setsockopt(slow.back(), SOL_SOCKET, SO_RCVTIMEO, &five_seconds, sizeof(five_seconds)) == 0);
+            send_all(slow.back(), body_wanted + "{");
+        }
+        // One answered request per slow connection proves the reactor has
+        // handed over what it had: it takes connections in accept order.
+        for (std::size_t i = 0; i < slow.size(); ++i) {
+            const int other = connect_from("127.0.0.1", share_port);
+            EXPECT(setsockopt(other, SOL_SOCKET, SO_RCVTIMEO, &five_seconds, sizeof(five_seconds)) == 0);
+            send_all(other, kApiVersionsRequest);
+            std::string carry;
+            EXPECT(is_ok(read_one_response(other, carry)));
+            ::close(other);
+        }
+        for (const int fd : slow) {
+            send_all(fd, "}");
+        }
+        for (const int fd : slow) {
+            std::string carry;
+            EXPECT(read_one_response(fd, carry).rfind("HTTP/1.1 400 ", 0) == 0);
+            ::close(fd);
+        }
+        share_server.stop();
+    }
+
+    {
+        // case: stop answers the requests that wait for a worker of their address
+        Watchdog watchdog(std::chrono::seconds(40), "stop with requests held back by the worker share");
+        LogWaiter logs;
+        alpacahttp::Config share_config = lifecycle_config("TestServerWorkerShareStop");
+        share_config.set_thread_pool_size(4);
+        alpacahttp::Server share_server(share_config);
+        share_server.start_async();
+        const std::uint16_t share_port = logs.wait_listening_port(1);
+        EXPECT(share_port != 0);
+
+        timeval five_seconds{};
+        five_seconds.tv_sec = 5;
+        std::vector<int> slow;
+        std::vector<int> waiting;
+        for (int i = 0; i < 6; ++i) {
+            const int fd = connect_from("127.0.0.2", share_port);
+            EXPECT(setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &five_seconds, sizeof(five_seconds)) == 0);
+            if (i < 2) {
+                send_all(fd, "PUT /management/apiversions HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{");
+                slow.push_back(fd);
+                // Answered by another address: this slow request was taken first.
+                EXPECT(is_ok(request_once(share_port, kApiVersionsRequest)));
+            } else {
+                send_all(fd, kApiVersionsRequest);
+                waiting.push_back(fd);
+            }
+        }
+        EXPECT(is_ok(request_once(share_port, kApiVersionsRequest)));
+        // No worker of 127.0.0.2 is free, so nothing has come back.
+        pollfd held{waiting.front(), POLLIN, 0};
+        EXPECT(::poll(&held, 1, 0) == 0);
+        std::thread stopper([&share_server] { share_server.stop(); });
+        for (const int fd : waiting) {
+            std::string carry;
+            EXPECT(is_ok(read_one_response(fd, carry)));
+            ::close(fd);
+        }
+        for (const int fd : slow) {
+            send_all(fd, "}");
+            std::string carry;
+            EXPECT(read_one_response(fd, carry).rfind("HTTP/1.1 400 ", 0) == 0);
+            ::close(fd);
+        }
+        stopper.join();
     }
 
     // A connection is force-closed after kMaxRequestsPerConnection requests,
