@@ -182,8 +182,8 @@ TEST_CASE("Celestron telescope - concurrent connect/disconnect/slew/pulse stress
     auto driver = alpacacore::vendor::celestron::create_celestron_telescope(0, celestron_endpoint(server.port()));
     alpacacore::test::SlotBodyTracker slews;
     alpacacore::test::SlotBodyTracker pulses;
-    alpacacore::vendor::celestron::set_slew_spawn_for_testing(*driver, slews.spawn());
-    alpacacore::vendor::celestron::set_pulse_spawn_for_testing(*driver, pulses.spawn());
+    alpacacore::vendor::celestron::nexstar_seams_for_testing(*driver).slew_spawn.set(slews.spawn());
+    alpacacore::vendor::celestron::nexstar_seams_for_testing(*driver).pulse_spawn.set(pulses.spawn());
 
     // The storm reaches the slew and pulse bodies (#1859): a connected driver
     // accepts one of each, and a Disconnect cancels and joins both before it
@@ -251,8 +251,8 @@ TEST_CASE("Celestron telescope - destruction mid-operation (slew/pulse threads l
         auto driver = alpacacore::vendor::celestron::create_celestron_telescope(0, celestron_endpoint(server.port()));
         alpacacore::test::SlotBodyTracker slews;
         alpacacore::test::SlotBodyTracker pulses;
-        alpacacore::vendor::celestron::set_slew_spawn_for_testing(*driver, slews.spawn());
-        alpacacore::vendor::celestron::set_pulse_spawn_for_testing(*driver, pulses.spawn());
+        alpacacore::vendor::celestron::nexstar_seams_for_testing(*driver).slew_spawn.set(slews.spawn());
+        alpacacore::vendor::celestron::nexstar_seams_for_testing(*driver).pulse_spawn.set(pulses.spawn());
         // The slew body really is live at destruction, and a pulse body was started (#1859; the slew supersedes it).
         require_slew_and_pulse_bodies(*driver, *handset, slews, pulses);
         if ((i % 2) != 0) {

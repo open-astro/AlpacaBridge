@@ -16,13 +16,13 @@
 #include <alpacacore/util/async_operation.h>
 #include <alpacacore/util/connection_resolver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 #include <alpacacore/vendor/celestron/celestron_protocol_wrapper.h>
 
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
-#include <thread>
 
 namespace alpacacore::vendor::celestron {
 
@@ -41,80 +41,29 @@ std::unique_ptr<TelescopeDriver> create_celestron_telescope_with_site(
     std::optional<bool> sync_time_on_connect, CelestronAlignmentSetting alignment = CelestronAlignmentSetting::Auto,
     util::TaskClock& clock = util::default_task_clock());
 
-/// Test seam: replaces the thread factory of the driver's slew slot, so a case
-/// can make a body's start fail. Call only while no start is in flight.
-/// `driver` must come from the factories above; anything else is ignored.
-void set_slew_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
-
-/// Same for the status poll slot, so a case can make the poll's start at the end of a Connect fail (#2409).
-void set_status_poll_spawn_for_testing(TelescopeDriver& driver,
-                                       std::function<std::thread(std::function<void()>)> spawn);
-
-/// Same for the host-clock re-sync worker, so refusal can be observed before the next clock event.
-void set_clock_resync_spawn_for_testing(TelescopeDriver& driver,
-                                        std::function<std::thread(std::function<void()>)> spawn);
-
-/// Same for the verified-stop worker, so a case can refuse its start after the handset acknowledged a stop.
-void set_stop_verify_spawn_for_testing(TelescopeDriver& driver,
-                                       std::function<std::thread(std::function<void()>)> spawn);
-
-/// Same for both pulse-guide slots (one per axis), so a case can make a chain start fail.
-void set_pulse_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
-
-/// Same for both MoveAxis cap slots (one per axis, issue #2651), so a case can make a cap body's start fail.
-void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
-                                         std::function<std::thread(std::function<void()>)> spawn);
-
-/// Test seams for the status poll (decision 0010). `driver` must come from the factories above; anything else is
-/// ignored (poll_status_now_for_testing returns false).
-/// Pauses (true) or resumes the poll body's own ticks; a direct tick below still runs. Returns once no body tick is in
-/// flight, and a body tick that was already past the module's pause check measures nothing.
-void set_status_poll_paused_for_testing(TelescopeDriver& driver, bool paused);
-/// One poll tick on the calling thread (a full frame). False when the connection is gone or lost.
-bool poll_status_now_for_testing(TelescopeDriver& driver);
-/// Runs between the poll's sample and its publish, without any driver lock held; null clears it.
-void set_status_poll_after_sample_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
-/// Runs at the start of a poll tick, before its pause check and its first exchange, without any driver lock held; null
-/// clears it.
-void set_status_poll_before_tick_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
-/// Runs once a poll tick has planned its sample (whether it reads Slewing), before its site read and sample exchanges,
-/// without any driver lock held; null clears it.
-void set_status_poll_after_plan_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
-enum class SlewingReadStep : std::uint8_t { Status, BlockingLanding };
-/// Runs after a slew status or final blocking landing read, before publication and with no driver lock held.
-void set_slewing_read_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook,
-                                       SlewingReadStep step = SlewingReadStep::Status);
-/// Runs in a PulseGuide's chunk chain after the wait for the previous chunk and before the chunk takes mutex_ and the
-/// send gate, on the chain's thread with no driver lock held; a newer command that lands here must stop the chunk.
-/// Null clears it.
-void set_pulse_chunk_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
-/// Runs when a motion command finds another one on the wire and is about to queue behind it in the send gate, with the
-/// driver's state mutex held, so it may only note the fact. Null clears it.
-void set_send_queued_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
-enum class FailureStopStep : std::uint8_t { BeforeSend, BeforePublish, AxisCapPublish };
-/// Runs without a driver lock before the failed motion's stop attempt or before publishing its result.
-void set_failure_stop_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook,
-                                       FailureStopStep step = FailureStopStep::BeforeSend);
 /// What a slew-slot body passes its test hook: reads the body's own stop reason (None, Cancelled or Superseded).
 using SlewBodyStopReason = std::function<util::StopReason()>;
 using SlewBodyHook = std::function<void(const SlewBodyStopReason&)>;
+
+/// The steps the `slew_body` seam sees: after a dispatch, or a boundary in the async GOTO's completion. The Park body
+/// has Dispatched only.
 enum class SlewBodyStep : std::uint8_t { Dispatched, BeforeLanding, Landed, TrackingRestored, Measured };
-/// Runs without the driver mutex after dispatch, or at the selected boundary in async GOTO completion.
-void set_slew_body_hook_for_testing(TelescopeDriver& driver, SlewBodyHook hook,
-                                    SlewBodyStep step = SlewBodyStep::Dispatched);
-/// Runs in the park's and the blocking slew's dispatch, after the flip decision and before the GOTO, with mutex_
-/// released (a blocking slew still holds its initiator lock); null clears it.
-void set_slew_dispatch_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
+/// The steps the `slewing_read` seam sees: a slew status read, or the blocking slew's final landing read.
+enum class SlewingReadStep : std::uint8_t { Status, BlockingLanding };
+/// The steps the `failure_stop` seam sees: before a failed motion's stop attempt, before its result is published, or
+/// before a MoveAxis cap body keeps its outcome.
+enum class FailureStopStep : std::uint8_t { BeforeSend, BeforePublish, AxisCapPublish };
 
 /// The steps of a host clock re-sync (open-astro#2419) a test hook sees. In the body, each with no driver lock held:
 /// Decided once it has read the client write generation and before its first time write, Exchange right before each
 /// try at the time write's own exchange (its motion check), Written after the write and before its publish, Finished
 /// as the body returns, whatever it did. Around it: ClientWriting and ClientWritten just before and after a client
 /// UTCDate write's exchange (under transition_mutex_ and the initiator lock; ClientWriting also before a client
-/// SiteLatitude or SiteLongitude write), ExitChecked at each pass of set_connected()'s exit with
-/// the re-sync gate held, PulseSent once a PulseGuide's first write is out and before its send gate closes (under
-/// the initiator lock only), Gated as set_connected() takes the re-sync gate (with it and transition_mutex_ held),
-/// HookBusy when on_host_clock_changed() found the gate held (on the timer thread, no driver lock held).
+/// SiteLatitude or SiteLongitude write), ExitChecked at each pass of set_connected()'s exit with the re-sync gate and
+/// transition_mutex_ held (what the hook throws there ends the exit's loop), PulseSent once a PulseGuide's first
+/// write is out and before its send gate closes (under the initiator lock only), Gated as set_connected() takes the
+/// re-sync gate (with it and transition_mutex_ held), HookBusy when on_host_clock_changed() found the gate held (on the
+/// timer thread, no driver lock held).
 enum class ClockResyncStep : std::uint8_t {
     Decided,
     Exchange,
@@ -127,8 +76,65 @@ enum class ClockResyncStep : std::uint8_t {
     Gated,
     HookBusy,
 };
-/// Runs at each step of a re-sync body; null clears it.
-void set_clock_resync_hook_for_testing(TelescopeDriver& driver, std::function<void(ClockResyncStep)> hook);
+
+/// The test seams of one NexStar telescope driver, reached through nexstar_seams_for_testing(); empty in production.
+/// A hook that takes a step runs at every step of its enum: a case returns at once for the steps it does not mean.
+struct CelestronTelescopeSeams {
+    /// At the start of a status poll tick, before its pause check and its first exchange, with no driver lock held.
+    util::TestHook<void()> status_poll_before_tick;
+    /// Once a status poll tick has planned its sample (whether it reads Slewing), before its site read and sample
+    /// exchanges, with only status_poll_tick_mutex_ held.
+    util::TestHook<void()> status_poll_after_plan;
+    /// Between a status poll tick's sample and its publish, with only status_poll_tick_mutex_ held.
+    util::TestHook<void()> status_poll_after_sample;
+    /// After a slew status read or the final blocking landing read, before the result is published, with no driver
+    /// lock held.
+    util::TestHook<void(SlewingReadStep)> slewing_read;
+    /// In a PulseGuide's chunk chain, after the wait for the previous chunk and before the chunk takes mutex_ and the
+    /// send gate, on the chain's thread with no driver lock held; a newer command that lands here must stop the chunk.
+    util::TestHook<void()> pulse_chunk;
+    /// When a motion command finds another one on the wire and is about to queue behind it in the send gate, with
+    /// mutex_ held, so it may only note the fact. set() does not wait for a running call.
+    util::TestHook<void()> send_queued;
+    /// Around a failed motion's stop and a MoveAxis cap's outcome, with no driver lock held but, on the poll's thread,
+    /// status_poll_tick_mutex_.
+    util::TestHook<void(FailureStopStep)> failure_stop;
+    /// Asked in a slew or Park body at each step, with mutex_ held, for the function to run there; the driver then runs
+    /// that function with mutex_ released. mutex_ stays held when there is none (no hook, or an empty function), so
+    /// production opens no gap. The hook itself must only choose the function.
+    util::TestHook<SlewBodyHook(SlewBodyStep)> slew_body;
+    /// Asked in the park's and the blocking slew's dispatch, after the flip decision and before the GOTO, with mutex_
+    /// held, for the function to run there, as `slew_body`: it runs with mutex_ released (a blocking slew still holds
+    /// initiator_mutex_).
+    util::TestHook<std::function<void()>()> slew_dispatch;
+    /// At each step of a host clock re-sync; ClockResyncStep says where each runs and which locks are held.
+    util::TestHook<void(ClockResyncStep)> clock_resync;
+
+    /// The slew slot, which runs the async slew and Park bodies.
+    util::TestSpawn slew_spawn;
+    /// The status poll slot, started at the end of a Connect (#2409).
+    util::TestSpawn status_poll_spawn;
+    /// The host clock re-sync slot (#2419).
+    util::TestSpawn clock_resync_spawn;
+    /// The verified-stop slot, started after the handset acknowledged a stop.
+    util::TestSpawn stop_verify_spawn;
+    /// Both pulse-guide slots, one per axis.
+    util::TestSpawn pulse_spawn;
+    /// Both MoveAxis cap slots, one per axis (#2651).
+    util::TestSpawn move_axis_cap_spawn;
+};
+
+/// The seams of a driver from the NexStar factories, valid for its lifetime. Throws std::bad_cast on any other driver.
+/// Not named like the CGX function, which takes the same type in this namespace.
+CelestronTelescopeSeams& nexstar_seams_for_testing(TelescopeDriver& driver);
+
+/// Test seams for the status poll (decision 0010). `driver` must come from the factories above; anything else is
+/// ignored (poll_status_now_for_testing returns false).
+/// Pauses (true) or resumes the poll body's own ticks; a direct tick below still runs. Returns once no body tick is in
+/// flight, and a body tick that was already past the module's pause check measures nothing.
+void set_status_poll_paused_for_testing(TelescopeDriver& driver, bool paused);
+/// One poll tick on the calling thread (a full frame). False when the connection is gone or lost.
+bool poll_status_now_for_testing(TelescopeDriver& driver);
 
 /// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
 /// come from the NexStar factories (anything else throws std::bad_cast). Not named like the CGX seam, which takes the

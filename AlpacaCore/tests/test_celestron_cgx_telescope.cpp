@@ -19,7 +19,11 @@
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/vendor/celestron/celestron_cgx_geometry.h>
 #include <alpacacore/vendor/celestron/celestron_cgx_telescope_driver.h>
+#include <alpacacore/vendor/celestron/celestron_telescope_driver.h>
 #include <alpacacore/version.h>
+#ifdef ALPACACORE_ENABLE_BISQUE
+#include <alpacacore/vendor/bisque/bisque_telescope_driver.h>
+#endif
 #include <fcntl.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
@@ -42,6 +46,7 @@
 #include <string_view>
 #include <thread>
 #include <tuple>
+#include <typeinfo>
 #include <vector>
 
 #include "catch2_compat.h"
@@ -3949,7 +3954,7 @@ TEST_CASE("Celestron CGX USB Telescope Driver - Tracking waits for an idle stop 
     driver->set_connected(true);
     driver->find_home();
     REQUIRE(wait_until([&] { return !driver->get_slewing(); }));
-    alpacacore::vendor::celestron::set_stop_completion_hook_for_testing(*driver, [&] {
+    alpacacore::vendor::celestron::cgx_seams_for_testing(*driver).stop_completion.set([&] {
         stopped.block();
         if (result == Result::Failure) throw std::runtime_error("stop publication failure");
     });
@@ -3990,7 +3995,7 @@ TEST_CASE("Celestron CGX USB Telescope Driver - Tracking waits for an idle stop 
         if (result == Result::Failure) CHECK_NOTHROW(driver->set_tracking(false));
         CHECK_FALSE(driver->get_tracking());
         if (result == Result::Failure) {
-            alpacacore::vendor::celestron::set_stop_completion_hook_for_testing(*driver, {});
+            alpacacore::vendor::celestron::cgx_seams_for_testing(*driver).stop_completion.set({});
             driver->abort_slew();
             REQUIRE(wait_until([&] { return stop_done(*driver); }));
             CHECK_NOTHROW(driver->set_tracking(true));
@@ -4016,7 +4021,7 @@ TEST_CASE("Celestron CGX USB Telescope Driver - TrackingRate waits for an idle s
     driver->set_connected(true);
     driver->find_home();
     REQUIRE(wait_until([&] { return !driver->get_slewing(); }));
-    alpacacore::vendor::celestron::set_stop_completion_hook_for_testing(*driver, [&] { stopped.block(); });
+    alpacacore::vendor::celestron::cgx_seams_for_testing(*driver).stop_completion.set([&] { stopped.block(); });
     mount.fragment_next_reply(std::pair<std::uint8_t, std::uint8_t>{0x10, 0x24});
     driver->abort_slew();
     const bool stopping = mount.wait_for_reply_fragment(2s);
@@ -4035,7 +4040,7 @@ TEST_CASE("Celestron CGX USB Telescope Driver - TrackingRate waits for an idle s
     CHECK(early_writes == 0);
     CHECK_NOTHROW(rate.get());
     CHECK(driver->get_tracking_rate() == 0);
-    alpacacore::vendor::celestron::set_stop_completion_hook_for_testing(*driver, {});
+    alpacacore::vendor::celestron::cgx_seams_for_testing(*driver).stop_completion.set({});
 }
 
 TEST_CASE("Celestron CGX USB Telescope Driver - FindHome refuses a stop whose slot is still returning",
@@ -4049,7 +4054,7 @@ TEST_CASE("Celestron CGX USB Telescope Driver - FindHome refuses a stop whose sl
     info.port_path = mount.slave_path();
     auto driver = alpacacore::test::create_cgx_telescope_poll_held(0, info);
     driver->set_connected(true);
-    alpacacore::vendor::celestron::set_stop_completion_hook_for_testing(*driver, [&] { stopped.block(); });
+    alpacacore::vendor::celestron::cgx_seams_for_testing(*driver).stop_completion.set([&] { stopped.block(); });
     driver->abort_slew();
     REQUIRE(stopped.wait_entered());
 
@@ -4724,7 +4729,7 @@ TEST_CASE("Celestron CGX USB Telescope Driver - a body whose stop finds it super
 
     // Its next RA completion read gets a malformed status and throws. The body checks it is not superseded, then
     // its stop blocks here, before it takes the lock every claim is made under; the second command claims meanwhile.
-    alpacacore::vendor::celestron::set_stop_worker_hook_for_testing(*driver, [&] { latch.block(); });
+    alpacacore::vendor::celestron::cgx_seams_for_testing(*driver).stop_worker.set([&] { latch.block(); });
     mount.ack_next_with_payload(0x10, leg == 2 ? 0x13 : 0x12, {0x01});
     clock.advance(200ms);
     REQUIRE(latch.wait_entered());
@@ -4736,7 +4741,7 @@ TEST_CASE("Celestron CGX USB Telescope Driver - a body whose stop finds it super
     }
     latch.release();
     const bool body_ended = wait_until([&] { return superseded_infos.load() + stale_warns.load() > 0; });
-    alpacacore::vendor::celestron::set_stop_worker_hook_for_testing(*driver, {});
+    alpacacore::vendor::celestron::cgx_seams_for_testing(*driver).stop_worker.set({});
 
     CHECK(body_ended);
     CHECK(superseded_infos.load() == 1);
@@ -4825,13 +4830,13 @@ TEST_CASE(
     const int gotos = mount.count_command(0x10, 0x02);
 
     // Slew B opens its motion transition and blocks in the guide drain, before any claim.
-    alpacacore::vendor::celestron::set_drain_hook_for_testing(*driver, [&] { latch.block(); });
+    alpacacore::vendor::celestron::cgx_seams_for_testing(*driver).drain.set([&] { latch.block(); });
     auto second = std::async(std::launch::async, [&] {
         return call_result(
             [&] { driver->slew_to_coordinates_async(std::fmod(driver->get_sidereal_time() + 2.0, 24.0), 30.0); });
     });
     REQUIRE(latch.wait_entered());
-    alpacacore::vendor::celestron::set_drain_hook_for_testing(*driver, {});
+    alpacacore::vendor::celestron::cgx_seams_for_testing(*driver).drain.set({});
 
     // A's poll sees its home or GOTO done and runs its next stage meanwhile: the rebase and GOTO, or the arrival
     // check and the tracking restore. Tracking starts before the arrival read, so that stage is done once both hold.
@@ -4914,13 +4919,13 @@ TEST_CASE(
     // join of it could not return.
     mount.set_auto_complete_motions(false);
     mount.set_hold_guide_until_completed(true);
-    alpacacore::vendor::celestron::set_pulse_poll_hook_for_testing(*driver, [&] {
+    alpacacore::vendor::celestron::cgx_seams_for_testing(*driver).pulse_poll.set([&] {
         latch.block();
         body_resumed.store(true);
     });
     driver->pulse_guide(0, 600000);
     REQUIRE(latch.wait_entered());
-    alpacacore::vendor::celestron::set_pulse_poll_hook_for_testing(*driver, {});
+    alpacacore::vendor::celestron::cgx_seams_for_testing(*driver).pulse_poll.set({});
     const auto frames_before = mount.requests().size();
     const int dec_packets = mount.count_command(0x11, 0x26);
     const int position_reads = mount.count_command(0x10, 0x01) + mount.count_command(0x11, 0x01);
@@ -5059,7 +5064,7 @@ TEST_CASE(
     // The body returns on Superseded meanwhile, so its slot ends while the packet is still active.
     std::atomic<bool> guiding_in_handoff{true};
     std::atomic<bool> hook_ran{false};
-    alpacacore::vendor::celestron::set_drain_hook_for_testing(*driver, [&] {
+    alpacacore::vendor::celestron::cgx_seams_for_testing(*driver).drain.set([&] {
         const auto until = std::chrono::steady_clock::now() + 300ms;
         while (std::chrono::steady_clock::now() < until) {
             if (!driver->get_is_pulse_guiding()) guiding_in_handoff = false;
@@ -5069,7 +5074,7 @@ TEST_CASE(
     });
     auto second = std::async(std::launch::async, [&] { return call_result([&] { start_leg(*driver, leg); }); });
     REQUIRE(wait_until([&] { return hook_ran.load(); }));
-    alpacacore::vendor::celestron::set_drain_hook_for_testing(*driver, {});
+    alpacacore::vendor::celestron::cgx_seams_for_testing(*driver).drain.set({});
     mount.complete_axis_guide(0x11);
     REQUIRE(wait_until([&] {
         clock.advance(20ms);
@@ -5765,4 +5770,24 @@ TEST_CASE(
     CHECK(mount.count_command(0x10, 0x04) == ra_labels + rebase);
     CHECK(mount.count_command(0x11, 0x04) == dec_labels + rebase);
     CHECK(mount.count_command(0x10, 0x24) > stops);
+}
+
+#ifdef ALPACACORE_ENABLE_BISQUE
+TEST_CASE("Celestron CGX USB Telescope Driver - the test seams refuse another vendor's driver",
+          "[celestron][cgx][telescope][unit][test-seams]") {
+    auto other = alpacacore::vendor::bisque::create_bisque_telescope(0, {});
+    CHECK_THROWS_AS(alpacacore::vendor::celestron::cgx_seams_for_testing(*other), std::bad_cast);
+}
+#endif
+
+// Both backends are a TelescopeDriver of this vendor, so each access function must refuse the other's driver too.
+TEST_CASE("Celestron telescope drivers - the NexStar and CGX test seams refuse each other's driver",
+          "[celestron][cgx][telescope][unit][test-seams]") {
+    namespace cel = alpacacore::vendor::celestron;
+    auto nexstar = cel::create_celestron_telescope(0, cel::ConnectionInfo{});
+    auto cgx = cel::create_celestron_cgx_telescope(0, cel::CelestronCgxConnectionInfo{});
+    CHECK_NOTHROW(cel::nexstar_seams_for_testing(*nexstar));
+    CHECK_NOTHROW(cel::cgx_seams_for_testing(*cgx));
+    CHECK_THROWS_AS(cel::nexstar_seams_for_testing(*cgx), std::bad_cast);
+    CHECK_THROWS_AS(cel::cgx_seams_for_testing(*nexstar), std::bad_cast);
 }

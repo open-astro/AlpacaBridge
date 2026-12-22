@@ -213,7 +213,7 @@ struct ClockRig {
         info.response_timeout_ms = response_timeout_ms;
         driver = cel::create_celestron_telescope_with_site(0, info, -33.856784, 151.215297, 42.0, sync_time,
                                                            cel::CelestronAlignmentSetting::Auto, clock);
-        cel::set_clock_resync_hook_for_testing(*driver, [this](cel::ClockResyncStep step) {
+        cel::nexstar_seams_for_testing(*driver).clock_resync.set([this](cel::ClockResyncStep step) {
             std::function<void(cel::ClockResyncStep)> action;
             {
                 std::lock_guard<std::mutex> lock(step_mutex);
@@ -302,23 +302,23 @@ TEST_CASE("Celestron host clock - a refused re-sync worker reports the failure a
     alpacacore::util::HostClockTrust::mark_set("test");
     const bool standard_exception = GENERATE(false, true);
     const bool while_busy = GENERATE(false, true);
-    cel::set_clock_resync_spawn_for_testing(
-        *rig.driver,
-        [&starts, standard_exception, while_busy, driver = rig.driver.get()](std::function<void()> body) mutable {
-            if (++starts == 1) {
-                if (while_busy) {
-                    // The gate is still held. Its owner must recheck the pending flag after the refused start.
-                    // The joined timer returns only because on_host_clock_changed() takes the gate with
-                    // std::try_to_lock; a blocking lock there would deadlock this case instead of failing it.
-                    std::thread timer([driver] { driver->on_host_clock_changed(kStepped); });
-                    timer.join();
+    cel::nexstar_seams_for_testing(*rig.driver)
+        .clock_resync_spawn.set(
+            [&starts, standard_exception, while_busy, driver = rig.driver.get()](std::function<void()> body) mutable {
+                if (++starts == 1) {
+                    if (while_busy) {
+                        // The gate is still held. Its owner must recheck the pending flag after the refused start.
+                        // The joined timer returns only because on_host_clock_changed() takes the gate with
+                        // std::try_to_lock; a blocking lock there would deadlock this case instead of failing it.
+                        std::thread timer([driver] { driver->on_host_clock_changed(kStepped); });
+                        timer.join();
+                    }
+                    if (standard_exception)
+                        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+                    throw 42;
                 }
-                if (standard_exception)
-                    throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
-                throw 42;
-            }
-            return std::thread(std::move(body));
-        });
+                return std::thread(std::move(body));
+            });
     rig.driver->on_host_clock_changed(kBecameTrusted);
     CHECK(log.contains("Could not start the mount clock re-sync"));
     CHECK(log.contains("Could not start the mount clock re-sync: ") == standard_exception);

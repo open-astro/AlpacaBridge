@@ -97,9 +97,9 @@ struct Rig {
         info.response_timeout_ms = timeout_ms;
         driver = cel::create_celestron_telescope_with_site(0, info, latitude, longitude, elevation, sync_time,
                                                            cel::CelestronAlignmentSetting::Auto, clock);
-        cel::set_slew_spawn_for_testing(*driver, motion.spawn());
-        cel::set_stop_verify_spawn_for_testing(*driver, motion.spawn());
-        cel::set_move_axis_cap_spawn_for_testing(*driver, motion.spawn());
+        cel::nexstar_seams_for_testing(*driver).slew_spawn.set(motion.spawn());
+        cel::nexstar_seams_for_testing(*driver).stop_verify_spawn.set(motion.spawn());
+        cel::nexstar_seams_for_testing(*driver).move_axis_cap_spawn.set(motion.spawn());
     }
 
     void connect() {
@@ -355,7 +355,7 @@ TEST_CASE("Celestron telescope - a 6 s pulse goes out as three chained guide com
     Rig rig;
     rig.build();
     rig.connect();
-    cel::set_pulse_spawn_for_testing(*rig.driver, rig.motion.spawn());
+    cel::nexstar_seams_for_testing(*rig.driver).pulse_spawn.set(rig.motion.spawn());
     REQUIRE_NOTHROW(rig.driver->pulse_guide(2, 6000));
     for (int i = 0; i < 40 && guides(rig).size() < 3; ++i) {
         if (!rig.motion.parked(rig.clock)) break;
@@ -733,7 +733,7 @@ TEST_CASE("Celestron telescope - an Unpark whose stop failed keeps its own failu
     rig.build(std::nullopt, std::nullopt, std::nullopt, 200);
     rig.connect();
     alpacacore::test::MotionWorker verification;
-    cel::set_stop_verify_spawn_for_testing(*rig.driver, verification.spawn());
+    cel::nexstar_seams_for_testing(*rig.driver).stop_verify_spawn.set(verification.spawn());
     REQUIRE_NOTHROW(rig.driver->park());
     REQUIRE(wait_until([&] { return rig.handset->goto_count.load() > 0; }, 5s));
     rig.handset->reject_stop.store(true);
@@ -933,9 +933,11 @@ TEST_CASE("Celestron telescope - an abandoned Park body leaves a newer Park runn
     rig.handset->goto_never_ends.store(true);
     rig.build();
     rig.connect();
-    alpacacore::vendor::celestron::set_slewing_read_hook_for_testing(*rig.driver, [&] {
-        if (reads.fetch_add(1) == 0) latch.block();  // the first Park's first status read waits here
-    });
+    alpacacore::vendor::celestron::nexstar_seams_for_testing(*rig.driver)
+        .slewing_read.set([&](cel::SlewingReadStep step) {
+            if (step != cel::SlewingReadStep::Status) return;
+            if (reads.fetch_add(1) == 0) latch.block();  // the first Park's first status read waits here
+        });
     REQUIRE_NOTHROW(rig.driver->park());
     REQUIRE(rig.motion.parked(rig.clock));
     rig.clock.advance(250ms);
@@ -1107,7 +1109,7 @@ TEST_CASE("Celestron telescope - a FindHome past its bound whose stop failed sta
     rig.build(std::nullopt, std::nullopt, std::nullopt, 200);
     rig.connect();
     alpacacore::test::MotionWorker verification;
-    cel::set_stop_verify_spawn_for_testing(*rig.driver, verification.spawn());
+    cel::nexstar_seams_for_testing(*rig.driver).stop_verify_spawn.set(verification.spawn());
     REQUIRE_NOTHROW(rig.driver->find_home());
     rig.handset->reject_stop.store(true);
     rig.set_answer([](const std::string& c) -> std::optional<std::string> {
@@ -1193,7 +1195,8 @@ TEST_CASE("Celestron telescope - FindHome, Park and a blocking slew each clear a
         rig.build(std::nullopt, std::nullopt, std::nullopt, 200);
         rig.connect();
         store_failed_slew(rig);
-        alpacacore::vendor::celestron::set_slew_spawn_for_testing(*rig.driver, alpacacore::test::spawn_held_by(latch));
+        alpacacore::vendor::celestron::nexstar_seams_for_testing(*rig.driver)
+            .slew_spawn.set(alpacacore::test::spawn_held_by(latch));
         REQUIRE_NOTHROW(rig.driver->park());
         CHECK(slewing_text(*rig.driver) == "true");
         latch.release();
@@ -1249,9 +1252,10 @@ TEST_CASE("Celestron telescope - a refused slew start on an idle mount leaves Sl
     rig.handset->pier_side.store('0');
     rig.build();
     rig.connect();
-    alpacacore::vendor::celestron::set_slew_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
-        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
-    });
+    alpacacore::vendor::celestron::nexstar_seams_for_testing(*rig.driver)
+        .slew_spawn.set([](std::function<void()>) -> std::thread {
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        });
     CHECK(alpacacore::test::error_code_of([&] { rig.driver->slew_to_coordinates_async(5.5, 20.0); }) != 0);
     CHECK(slewing_text(*rig.driver) == "false");
 }
@@ -1358,7 +1362,7 @@ TEST_CASE("Celestron telescope - a Park or slew past its deadline whose stop fai
         rig.build(std::nullopt, std::nullopt, std::nullopt, 200);
         rig.connect();
         alpacacore::test::MotionWorker verification;
-        cel::set_stop_verify_spawn_for_testing(*rig.driver, verification.spawn());
+        cel::nexstar_seams_for_testing(*rig.driver).stop_verify_spawn.set(verification.spawn());
         if (park) {
             REQUIRE_NOTHROW(rig.driver->park());
         } else {
@@ -1421,8 +1425,8 @@ TEST_CASE("Celestron telescope - a stop check that cannot start is reported with
     rig.handset->goto_never_ends.store(true);
     rig.build();
     rig.connect();
-    alpacacore::vendor::celestron::set_stop_verify_spawn_for_testing(
-        *rig.driver, [](std::function<void()>) -> std::thread {
+    alpacacore::vendor::celestron::nexstar_seams_for_testing(*rig.driver)
+        .stop_verify_spawn.set([](std::function<void()>) -> std::thread {
             throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
         });
     REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
@@ -1505,10 +1509,10 @@ TEST_CASE("Celestron telescope - a failed final position read after a slew leave
     rig.connect();
     alpacacore::vendor::celestron::set_status_poll_paused_for_testing(*rig.driver, true);
     REQUIRE_NOTHROW(rig.driver->sync_to_coordinates(1.8, 45.5));  // the next slew skips the RA learning read
-    alpacacore::vendor::celestron::set_slew_body_hook_for_testing(
-        *rig.driver,
-        [&](const alpacacore::vendor::celestron::SlewBodyStopReason&) { rig.handset->reject_positions.store(true); },
-        alpacacore::vendor::celestron::SlewBodyStep::TrackingRestored);
+    const cel::SlewBodyHook reject = [&](const auto&) { rig.handset->reject_positions.store(true); };
+    cel::nexstar_seams_for_testing(*rig.driver).slew_body.set([reject](cel::SlewBodyStep step) {
+        return step == cel::SlewBodyStep::TrackingRestored ? reject : cel::SlewBodyHook{};
+    });
     REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
     REQUIRE(step_until(rig, [&] { return slewing_text(*rig.driver) == "false"; }, 200));
     CHECK(alpacacore::test::error_code_of([&] { (void)rig.driver->get_right_ascension(); }) ==
@@ -1563,10 +1567,10 @@ TEST_CASE("Celestron telescope - a cross-pier GOTO whose final read fails is not
     rig.connect();
     alpacacore::vendor::celestron::set_status_poll_paused_for_testing(*rig.driver, true);
     REQUIRE_NOTHROW(rig.driver->sync_to_coordinates(decode_hours_for_test(0x12AB05), field_degrees(0x200005)));
-    alpacacore::vendor::celestron::set_slew_body_hook_for_testing(
-        *rig.driver,
-        [&](const alpacacore::vendor::celestron::SlewBodyStopReason&) { rig.handset->reject_positions.store(true); },
-        alpacacore::vendor::celestron::SlewBodyStep::TrackingRestored);
+    const cel::SlewBodyHook reject = [&](const auto&) { rig.handset->reject_positions.store(true); };
+    cel::nexstar_seams_for_testing(*rig.driver).slew_body.set([reject](cel::SlewBodyStep step) {
+        return step == cel::SlewBodyStep::TrackingRestored ? reject : cel::SlewBodyHook{};
+    });
     REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(std::fmod(lst_hours_at_0() + 3.0, 24.0), 40.0));
     REQUIRE(step_until(rig, [&] { return slewing_text(*rig.driver) != "true"; }, 200));
     CHECK(slewing_text(*rig.driver).find("without a verified landing pier side") != std::string::npos);
@@ -1593,8 +1597,8 @@ TEST_CASE("Celestron telescope - a slew deadline stop check that cannot start is
     rig.handset->goto_never_ends.store(true);
     rig.build();
     rig.connect();
-    alpacacore::vendor::celestron::set_stop_verify_spawn_for_testing(
-        *rig.driver, [](std::function<void()>) -> std::thread {
+    alpacacore::vendor::celestron::nexstar_seams_for_testing(*rig.driver)
+        .stop_verify_spawn.set([](std::function<void()>) -> std::thread {
             throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
         });
     REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));

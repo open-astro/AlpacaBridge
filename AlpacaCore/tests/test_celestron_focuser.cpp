@@ -23,6 +23,9 @@
 #include <alpacacore/vendor/celestron/celestron_cgx_protocol_wrapper.h>
 #include <alpacacore/vendor/celestron/celestron_focuser_driver.h>
 #include <alpacacore/version.h>
+#ifdef ALPACACORE_ENABLE_GEMINI
+#include <alpacacore/vendor/gemini/gemini_focuser_driver.h>
+#endif
 #include <fcntl.h>
 #include <termios.h>
 #include <unistd.h>
@@ -41,6 +44,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <typeinfo>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -737,7 +741,7 @@ TEST_CASE("Celestron Focuser Driver - a calibration starting after the initial c
     REQUIRE(rig.fake().ok());
     REQUIRE(rig.connect());
     bool started = false;
-    set_focuser_calibration_start_hook_for_testing(rig.driver(), [&](FocuserCalibrationStartStep step) {
+    seams_for_testing(rig.driver()).calibration_start.set([&](FocuserCalibrationStartStep step) {
         if (step == FocuserCalibrationStartStep::BeforeCommandLock && !std::exchange(started, true)) {
             rig.driver().action("Calibrate", "");
         }
@@ -756,7 +760,7 @@ TEST_CASE("Celestron Focuser Driver - an acknowledged calibration cannot publish
     CelestronRig rig;
     REQUIRE(rig.fake().ok());
     REQUIRE(rig.connect());
-    set_focuser_calibration_start_hook_for_testing(rig.driver(), [&](FocuserCalibrationStartStep step) {
+    seams_for_testing(rig.driver()).calibration_start.set([&](FocuserCalibrationStartStep step) {
         if (step == FocuserCalibrationStartStep::BeforePublication) rig.driver().set_connected(false);
     });
 
@@ -1258,3 +1262,11 @@ TEST_CASE("Celestron Focuser Driver - FakeCelestronFocuser travel mode: a Halt s
     std::this_thread::sleep_for(50ms);
     CHECK(rig.fake().raw_position() == stopped);
 }
+
+#ifdef ALPACACORE_ENABLE_GEMINI
+TEST_CASE("Celestron Focuser Driver - the test seams refuse another vendor's driver",
+          "[celestron][focuser][unit][test-seams]") {
+    auto other = alpacacore::vendor::gemini::create_gemini_focuser(0, "/dev/null");
+    CHECK_THROWS_AS(alpacacore::vendor::celestron::seams_for_testing(*other), std::bad_cast);
+}
+#endif

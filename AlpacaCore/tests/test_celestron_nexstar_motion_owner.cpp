@@ -141,7 +141,7 @@ TEST_CASE("Celestron motion owner - a refused pulse chain start stops the axis a
           "[celestron][telescope][pulseguide][motion-owner]") {
     NexstarRig rig;
     REQUIRE(rig.driver->get_can_pulse_guide());
-    cel::set_pulse_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
+    cel::nexstar_seams_for_testing(*rig.driver).pulse_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
     const int stops = zero_rate_stops(*rig.st, 0);
@@ -204,13 +204,13 @@ TEST_CASE("Celestron motion owner - a pulse chunk is not sent once a newer comma
         }
         return n;
     };
-    cel::set_pulse_spawn_for_testing(*rig.driver, [&chain_done](std::function<void()> body) {
+    cel::nexstar_seams_for_testing(*rig.driver).pulse_spawn.set([&chain_done](std::function<void()> body) {
         return std::thread([body = std::move(body), &chain_done] {
             body();
             chain_done.store(true);  // the chain made its chunk decision and returned
         });
     });
-    cel::set_pulse_chunk_hook_for_testing(*rig.driver, [&] {
+    cel::nexstar_seams_for_testing(*rig.driver).pulse_chunk.set([&] {
         if (hook_calls.fetch_add(1) != 0) return;
         newer_code.store(alpacacore::test::worker_code_of([&] {
             if (leg == 0) {
@@ -264,13 +264,13 @@ TEST_CASE("Celestron motion owner - a command behind a pulse chunk on the wire g
     NexstarRig rig;
     const alpacacore::test::ReleaseLatchOnExit release_wire{wire};
     REQUIRE(rig.driver->get_can_pulse_guide());
-    cel::set_pulse_spawn_for_testing(*rig.driver, [&chains_done](std::function<void()> body) {
+    cel::nexstar_seams_for_testing(*rig.driver).pulse_spawn.set([&chains_done](std::function<void()> body) {
         return std::thread([body = std::move(body), &chains_done] {
             body();
             ++chains_done;
         });
     });
-    cel::set_send_queued_hook_for_testing(*rig.driver, [&queued] { ++queued; });
+    cel::nexstar_seams_for_testing(*rig.driver).send_queued.set([&queued] { ++queued; });
     REQUIRE(rig.clock.wait_for_waiters(1, 5s));
     const auto idle = rig.clock.waiter_count();
     const auto hold_second_dec_chunk = [&](std::chrono::milliseconds left) {
@@ -317,7 +317,7 @@ TEST_CASE("Celestron motion owner - a command behind a pulse chunk on the wire g
         CHECK(rig.driver->get_slewing());
     }
     CHECK(rig.st->guide_command_count(1) == 2);
-    cel::set_send_queued_hook_for_testing(*rig.driver, {});
+    cel::nexstar_seams_for_testing(*rig.driver).send_queued.set({});
 }
 
 TEST_CASE("Celestron motion owner - a failed pulse rearm sends no later guide chunk and logs the reason once",
@@ -330,7 +330,7 @@ TEST_CASE("Celestron motion owner - a failed pulse rearm sends no later guide ch
         if (message == expected) ++warnings;
     });
     NexstarRig rig;
-    cel::set_pulse_chunk_hook_for_testing(*rig.driver, [standard_error] {
+    cel::nexstar_seams_for_testing(*rig.driver).pulse_chunk.set([standard_error] {
         if (standard_error) throw std::runtime_error("failed rearm");
         throw 1;
     });
@@ -422,14 +422,14 @@ TEST_CASE("Celestron motion owner - the cap of a jog that took one axis from a G
     std::thread::id cap_thread;  // before the rig: the stored spawn seam refers to it until the rig dies
     NexstarRig rig;
     if (refused) {
-        cel::set_move_axis_cap_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
+        cel::nexstar_seams_for_testing(*rig.driver).move_axis_cap_spawn.set([](std::function<void()>) -> std::thread {
             throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
         });
     } else {
         rig.driver->set_move_axis_time_limit(2s);
         // The cap body starts late, as on a loaded runner: a real-time scheduling delay, which the stepping below must
         // wait out (the CI flake of 2026-12-11 stepped past the cap's deadline before its body first waited).
-        cel::set_move_axis_cap_spawn_for_testing(*rig.driver, [&cap_thread](std::function<void()> body) {
+        cel::nexstar_seams_for_testing(*rig.driver).move_axis_cap_spawn.set([&cap_thread](std::function<void()> body) {
             std::thread thread([body = std::move(body)] {
                 std::this_thread::sleep_for(200ms);
                 body();
