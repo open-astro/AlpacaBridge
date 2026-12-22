@@ -320,8 +320,8 @@ public:
     // for members that touch no wire: the getters, the set_connected() link probe, restart_duty_worker_if_armed().
     using StateLock = util::StateLock;
 
-    // A dispatch that lost its axis to a newer motion command. Distinct from AlpacaException only so a pulse
-    // body logs it at INFO: it is an expected outcome, not a failure (#2467).
+    // A dispatch that lost its axis to a newer motion command. Distinct from AlpacaException only so a pulse,
+    // FindHome or Park body logs it at INFO: it is an expected outcome, not a failure (#2467, #3903).
     struct MotionSupersededError : AlpacaException {
         using AlpacaException::AlpacaException;
     };
@@ -1779,7 +1779,8 @@ public:
                     if (ctx.stop_reason() != util::StopReason::None) {
                         abandon_slew_body_locked(ctx, homing_);
                     } else {
-                        fail_async_phase_locked(ctx, homing_, std::string("FindHome failed: ") + ex.what());
+                        fail_async_phase_locked(ctx, homing_, std::string("FindHome failed: ") + ex.what(),
+                                                dynamic_cast<const MotionSupersededError*>(&ex) != nullptr);
                     }
                 } catch (...) {
                     if (ctx.stop_reason() != util::StopReason::None) {
@@ -1888,7 +1889,8 @@ public:
                     if (ctx.stop_reason() != util::StopReason::None) {
                         abandon_slew_body_locked(ctx, parking_);
                     } else {
-                        fail_async_phase_locked(ctx, parking_, std::string("Park failed: ") + ex.what());
+                        fail_async_phase_locked(ctx, parking_, std::string("Park failed: ") + ex.what(),
+                                                dynamic_cast<const MotionSupersededError*>(&ex) != nullptr);
                     }
                 } catch (...) {
                     if (ctx.stop_reason() != util::StopReason::None) {
@@ -6200,7 +6202,7 @@ private:
                     throw AlpacaException("AutoHome cancelled");
                 }
             }
-            throw AlpacaException("AutoHome: another motion command took the mount");
+            throw MotionSupersededError("AutoHome: another motion command took the mount");
         }
     }
 
@@ -7282,7 +7284,9 @@ private:
     // MoveAxis during a FindHome used to make this return before homing_ dropped, and Slewing stayed true with
     // nothing moving.
     // Every caller has checked under the lock it still holds that the body is neither cancelled nor superseded.
-    void fail_async_phase_locked(util::OperationContext& ctx, bool& phase_flag, const std::string& message) {
+    // `by_client`: a newer motion command ended the phase, which is no fault to warn about (decision 0007 rule 9).
+    void fail_async_phase_locked(util::OperationContext& ctx, bool& phase_flag, const std::string& message,
+                                 bool by_client = false) {
         const std::string stop_error = stop_axes_after_operation_failure_locked();
         if (!owns_slew_state_locked(ctx) || ctx.stop_reason() != util::StopReason::None) {
             return;
@@ -7306,7 +7310,11 @@ private:
         }
         slew_hold_.clear();
         invalidate_position_cache_locked(false);
-        ALPACA_LOG_WARN("SkyWatcher", full_error);
+        if (by_client && stop_error.empty()) {
+            ALPACA_LOG_INFO("SkyWatcher", full_error);
+        } else {
+            ALPACA_LOG_WARN("SkyWatcher", full_error);
+        }
     }
 
     // #2824, #2823: a Park past util::park_time_budget() or an AutoHome past util::kMaxHomeSearchDuration. Both axes
