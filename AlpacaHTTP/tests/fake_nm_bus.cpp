@@ -38,7 +38,9 @@
 using alpacahttp::test::DBusValue;
 
 struct sd_bus {
+    enum class Link { Up, Dropped, Closing, Closed };  // Dropped: the peer is gone and nothing has noticed yet
     int refs = 1;
+    Link link = Link::Up;
 };
 
 struct sd_bus_message {
@@ -570,12 +572,17 @@ int call_method(FakeNmBus& nm, const std::string& path, const std::string& iface
     return fail(e, "org.freedesktop.DBus.Error.UnknownObject", "Unknown object '" + path + "'.", -EBADR);
 }
 
-// One bus operation: ledger, script, destination, then the model.
-int dispatch(sd_bus_error* e, const char* op, const char* dest, const char* path, const char* iface, const char* member,
-             std::vector<DBusValue> args, std::vector<DBusValue>& out) {
+// One bus operation: the connection, ledger, script, destination, then the model.
+int dispatch(sd_bus* bus, sd_bus_error* e, const char* op, const char* dest, const char* path, const char* iface,
+             const char* member, std::vector<DBusValue> args, std::vector<DBusValue>& out) {
     auto& nm = fake_nm_bus();
     if (e && e->name) return -EINVAL;  // sd-bus refuses an error that is already set
     if (!path || !iface || !member) return -EINVAL;
+    if (bus->link == sd_bus::Link::Dropped) {
+        bus->link = sd_bus::Link::Closing;
+        return -ECONNRESET;
+    }
+    if (bus->link != sd_bus::Link::Up) return -ENOTCONN;
     nm.calls.push_back({op, path, iface, member, args});
     const std::string key = std::string(op) == "Call" ? std::string(member) : std::string(op) + "." + member;
     for (const std::string& k : {key + "@" + path, key}) {
@@ -601,9 +608,10 @@ int dispatch(sd_bus_error* e, const char* op, const char* dest, const char* path
     return r;
 }
 
-int get(sd_bus_error* e, const char* dest, const char* path, const char* iface, const char* member, DBusValue& value) {
+int get(sd_bus* bus, sd_bus_error* e, const char* dest, const char* path, const char* iface, const char* member,
+        DBusValue& value) {
     std::vector<DBusValue> out;
-    const int r = dispatch(e, "Get", dest, path, iface, member, {}, out);
+    const int r = dispatch(bus, e, "Get", dest, path, iface, member, {}, out);
     if (r < 0) return r;
     value = std::move(out.at(0));
     return 0;
@@ -978,6 +986,12 @@ const FakeNmBus::Call* FakeNmBus::last(std::string_view member) const {
     return nullptr;
 }
 
+void FakeNmBus::drop_buses() {
+    for (sd_bus* bus : buses_) {
+        if (bus->link == sd_bus::Link::Up) bus->link = sd_bus::Link::Dropped;
+    }
+}
+
 FakeNmBus& fake_nm_bus() {
     static FakeNmBus bus;
     return bus;
@@ -992,16 +1006,40 @@ using alpacahttp::test::FakeNmBus;
 
 extern "C" {
 
-int sd_bus_default_system(sd_bus** ret) {
+int sd_bus_open_system(sd_bus** ret) {
     auto& nm = fake_nm_bus();
-    if (const int code = nm.scripted("sd_bus_default_system"); code != FakeNmBus::kPass) return code;
+    if (const int code = nm.scripted("sd_bus_open_system"); code != FakeNmBus::kPass) return code;
     *ret = new sd_bus;
+    nm.buses_.push_back(*ret);
     ++nm.live_buses_;
-    return 1;
+    return 0;
+}
+
+int sd_bus_is_open(sd_bus* bus) {
+    if (!bus) return -EINVAL;
+    return bus->link == sd_bus::Link::Up || bus->link == sd_bus::Link::Dropped ? 1 : 0;
+}
+
+int sd_bus_process(sd_bus* bus, sd_bus_message** /*ret*/) {
+    if (!bus) return -EINVAL;
+    switch (bus->link) {
+        case sd_bus::Link::Dropped:
+            bus->link = sd_bus::Link::Closing;
+            return 1;
+        case sd_bus::Link::Closing:
+            bus->link = sd_bus::Link::Closed;
+            return 1;
+        case sd_bus::Link::Closed:
+            return -ECONNRESET;
+        case sd_bus::Link::Up:
+            break;
+    }
+    return 0;
 }
 
 sd_bus* sd_bus_unref(sd_bus* bus) {
     if (bus && --bus->refs == 0) {
+        std::erase(fake_nm_bus().buses_, bus);
         delete bus;
         --fake_nm_bus().live_buses_;
     }
@@ -1047,7 +1085,7 @@ int sd_bus_call(sd_bus* bus, sd_bus_message* m, uint64_t /*usec*/, sd_bus_error*
     if (!m->open.empty()) return -EBADMSG;  // sealing a message with an open container fails
     m->sealed = true;
     std::vector<DBusValue> out;
-    const int r = alpacahttp::test::dispatch(reterr_error, "Call", m->destination.c_str(), m->path.c_str(),
+    const int r = alpacahttp::test::dispatch(bus, reterr_error, "Call", m->destination.c_str(), m->path.c_str(),
                                              m->interface.c_str(), m->member.c_str(), m->body, out);
     if (r < 0) return r;
     if (ret_reply) *ret_reply = alpacahttp::test::sealed_reply(std::move(out));
@@ -1065,7 +1103,7 @@ int sd_bus_call_method(sd_bus* bus, const char* destination, const char* path, c
     va_end(ap);
     if (built < 0) return built;
     std::vector<DBusValue> out;
-    const int r = alpacahttp::test::dispatch(reterr_error, "Call", destination, path, interface, member,
+    const int r = alpacahttp::test::dispatch(bus, reterr_error, "Call", destination, path, interface, member,
                                              std::move(call.body), out);
     if (r < 0) return r;
     if (ret_reply) *ret_reply = alpacahttp::test::sealed_reply(std::move(out));
@@ -1076,7 +1114,7 @@ int sd_bus_get_property(sd_bus* bus, const char* destination, const char* path, 
                         const char* member, sd_bus_error* reterr_error, sd_bus_message** ret_reply, const char* type) {
     if (!bus || !ret_reply || !type) return -EINVAL;
     DBusValue value;
-    if (const int r = alpacahttp::test::get(reterr_error, destination, path, interface, member, value); r < 0) {
+    if (const int r = alpacahttp::test::get(bus, reterr_error, destination, path, interface, member, value); r < 0) {
         return r;
     }
     if (value.sig != type) return alpacahttp::test::type_mismatch(reterr_error);
@@ -1090,7 +1128,7 @@ int sd_bus_get_property_trivial(sd_bus* bus, const char* destination, const char
                                 const char* member, sd_bus_error* reterr_error, char type, void* ret) {
     if (!bus || !ret) return -EINVAL;
     DBusValue value;
-    if (const int r = alpacahttp::test::get(reterr_error, destination, path, interface, member, value); r < 0) {
+    if (const int r = alpacahttp::test::get(bus, reterr_error, destination, path, interface, member, value); r < 0) {
         return r;
     }
     if (value.sig != std::string(1, type)) return alpacahttp::test::type_mismatch(reterr_error);
@@ -1115,7 +1153,7 @@ int sd_bus_get_property_string(sd_bus* bus, const char* destination, const char*
                                const char* member, sd_bus_error* reterr_error, char** ret) {
     if (!bus || !ret) return -EINVAL;
     DBusValue value;
-    if (const int r = alpacahttp::test::get(reterr_error, destination, path, interface, member, value); r < 0) {
+    if (const int r = alpacahttp::test::get(bus, reterr_error, destination, path, interface, member, value); r < 0) {
         return r;
     }
     if (value.sig != "s") return alpacahttp::test::type_mismatch(reterr_error);
@@ -1134,7 +1172,7 @@ int sd_bus_set_property(sd_bus* bus, const char* destination, const char* path, 
     if (built < 0) return built;
     if (value.body.size() != 1) return -EINVAL;
     std::vector<DBusValue> out;
-    const int r = alpacahttp::test::dispatch(reterr_error, "Set", destination, path, interface, member,
+    const int r = alpacahttp::test::dispatch(bus, reterr_error, "Set", destination, path, interface, member,
                                              std::move(value.body), out);
     return r < 0 ? r : 1;
 }

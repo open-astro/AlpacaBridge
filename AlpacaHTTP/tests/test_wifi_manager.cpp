@@ -926,16 +926,41 @@ int main() {
         // case: FakeNmBus keeps libsystemd out of the process and counts the bus it hands out
         // Safety (issue #2898): every sd-bus symbol this binary uses is the fake's, so the real library is
         // not loaded and nothing here can reach the host's system bus.
-        EXPECT(dlsym(RTLD_DEFAULT, "sd_bus_open_system") == nullptr);
+        EXPECT(dlsym(RTLD_DEFAULT, "sd_bus_default_system") == nullptr);
         auto& nm = fresh_nm();
         sd_bus* bus = nullptr;
-        EXPECT(sd_bus_default_system(&bus) >= 0 && bus != nullptr);
+        EXPECT(sd_bus_open_system(&bus) >= 0 && bus != nullptr);
         EXPECT(nm.live_buses() == 1);
         sd_bus_unref(bus);
         EXPECT(nm.live_buses() == 0);
-        nm.script("sd_bus_default_system", {-ECONNREFUSED});
+        nm.script("sd_bus_open_system", {-ECONNREFUSED});
         bus = nullptr;
-        EXPECT(sd_bus_default_system(&bus) == -ECONNREFUSED && bus == nullptr);
+        EXPECT(sd_bus_open_system(&bus) == -ECONNREFUSED && bus == nullptr);
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: FakeNmBus shows a dropped connection only to a call or a process, as sd-bus does
+        auto& nm = fresh_nm();
+        for (const bool by_call : {false, true}) {
+            sd_bus* bus = nullptr;
+            EXPECT(sd_bus_open_system(&bus) >= 0);
+            EXPECT(sd_bus_process(bus, nullptr) == 0 && sd_bus_is_open(bus) == 1);
+            nm.drop_buses();
+            EXPECT(sd_bus_is_open(bus) == 1);
+            if (by_call) {
+                int on = 0;
+                EXPECT(sd_bus_get_property_trivial(bus, kNm, kNmRoot, kNm, "WirelessEnabled", nullptr, 'b', &on) ==
+                       -ECONNRESET);
+            } else {
+                EXPECT(sd_bus_process(bus, nullptr) == 1);
+            }
+            EXPECT(sd_bus_is_open(bus) == 0);
+            EXPECT(sd_bus_call_method(bus, kNm, kNmRoot, kNm, "GetDevices", nullptr, nullptr, "") == -ENOTCONN);
+            EXPECT(sd_bus_process(bus, nullptr) == 1);  // the Disconnected signal
+            EXPECT(sd_bus_process(bus, nullptr) == -ECONNRESET);
+            sd_bus_unref(bus);
+        }
         EXPECT(quiet(nm));
     }
 
@@ -948,7 +973,7 @@ int main() {
         add_setting(profile, "ipv4", "dns", DBusValue::array("u", {DBusValue::u(0x08080808)}));
         const std::string conn = nm.add_connection(profile);
         sd_bus* bus = nullptr;
-        sd_bus_default_system(&bus);
+        sd_bus_open_system(&bus);
         sd_bus_error err = SD_BUS_ERROR_NULL;
         sd_bus_message* m = nullptr;
         EXPECT(sd_bus_call_method(bus, kNm, kNmRoot, kNm, "GetDevices", &err, &m, "") >= 0);
@@ -1031,7 +1056,7 @@ int main() {
         nm.add_device("eth0", "", 0, 1);
         nm.add_access_point(nm.devices[0].path, "Home", 5180, 70);
         sd_bus* bus = nullptr;
-        sd_bus_default_system(&bus);
+        sd_bus_open_system(&bus);
         const std::string wlan0 = nm.devices[0].path;
         sd_bus_error err = SD_BUS_ERROR_NULL;
         char* text = nullptr;
@@ -1086,7 +1111,7 @@ int main() {
         // case: FakeNmBus stores settings as NetworkManager does, without secrets on the way out
         auto& nm = fresh_nm();
         sd_bus* bus = nullptr;
-        sd_bus_default_system(&bus);
+        sd_bus_open_system(&bus);
         sd_bus_error err = SD_BUS_ERROR_NULL;
         const auto send_settings = [&](const char* path, const char* iface, const char* member,
                                        const NmSettings& settings, sd_bus_message** reply) {
@@ -1166,7 +1191,7 @@ int main() {
             nm.add_connection(nm_profile("Home", "uuid-home", "Home", "infrastructure", "wlan0"));
         const std::string hotspot = nm.add_connection(nm_profile("OpenAstro-AP", "uuid-ap", "Rig", "ap"));
         sd_bus* bus = nullptr;
-        sd_bus_default_system(&bus);
+        sd_bus_open_system(&bus);
         sd_bus_error err = SD_BUS_ERROR_NULL;
         const auto activate = [&](const std::string& conn, const std::string& dev) {
             sd_bus_message* reply = nullptr;
@@ -1276,7 +1301,7 @@ int main() {
         auto& nm = fresh_nm();
         {
             WifiManager manager("unused");
-            nm.script("sd_bus_default_system", {-ECONNREFUSED, -ECONNREFUSED});
+            nm.script("sd_bus_open_system", {-ECONNREFUSED, -ECONNREFUSED});
             EXPECT(!manager.available());
             EXPECT(wifi_error([&] { manager.status(); }).find("cannot connect to system bus: ") == 0);
             EXPECT(nm.live_buses() == 0);
@@ -1288,6 +1313,27 @@ int main() {
             EXPECT(!manager.available());  // NetworkManager not answering lists no device
             EXPECT(manager.available());
             EXPECT(nm.live_buses() == 1);  // one bus, opened once and kept
+        }
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: WifiManager opens a new bus connection once the old one has dropped
+        // Issue #3922: the system bus restarted; every request after it answered an error until the server restarted.
+        auto& nm = fresh_nm();
+        {
+            WifiManager manager("unused");
+            nm.add_device("wlan0");
+            EXPECT(manager.available());
+            nm.drop_buses();
+            EXPECT(manager.available());
+            EXPECT(nm.live_buses() == 1);  // the dead one is released
+            EXPECT(manager.status().value("Available", false));
+            nm.drop_buses();
+            nm.script("sd_bus_open_system", {-ECONNREFUSED});
+            EXPECT(wifi_error([&] { manager.status(); }).find("cannot connect to system bus: ") == 0);
+            EXPECT(nm.live_buses() == 0);
+            EXPECT(manager.status().value("Available", false));  // the bus is back
         }
         EXPECT(quiet(nm));
     }
