@@ -606,7 +606,7 @@ TEST_CASE("Bisque snapshot - writes refuse on a faulted link, send nothing and k
     refused([&] { d.slew_to_target_async(); });
     refused([&] { d.sync_to_coordinates(1.0, 1.0); });
     refused([&] { d.sync_to_target(); });
-    refused([&] { d.move_axis(0, 0.5); });
+    refused([&] { d.move_axis(0, 128 * 15.0411 / 3600.0); });
     // InvalidValue validation still comes first.
     alpacacore::test::require_alpaca_error([&] { d.set_target_declination(95.0); },
                                            alpacacore::AlpacaError::InvalidValue);
@@ -902,7 +902,7 @@ void abort_during_initiator_exchange(int exchanges,
 // Falsified by: bisque_telescope_driver.cpp, move_axis: drop initiator_mutex_ so the start exchange runs outside it.
 TEST_CASE("Bisque snapshot - AbortSlew during the MoveAxis start exchange leaves Slewing false",
           "[bisque][telescope][snapshot]") {
-    abort_during_initiator_exchange(1, [](alpacacore::TelescopeDriver& d) { d.move_axis(0, 0.5); });
+    abort_during_initiator_exchange(1, [](alpacacore::TelescopeDriver& d) { d.move_axis(0, 128 * 15.0411 / 3600.0); });
 }
 
 // Falsified by: bisque_telescope_driver.cpp, slew_to_coordinates_async: drop initiator_mutex_ so the slew command
@@ -1082,7 +1082,7 @@ void getters_answer_during_exchange(int exchanges, const std::function<void(alpa
 // Falsified by: bisque_telescope_driver.cpp, move_axis: hold mutex_ across protocol.start_open_loop_motion().
 TEST_CASE("Bisque snapshot - Connected and Slewing answer while the MoveAxis start exchange is slow",
           "[bisque][telescope][snapshot]") {
-    getters_answer_during_exchange(1, [](alpacacore::TelescopeDriver& d) { d.move_axis(0, 0.5); });
+    getters_answer_during_exchange(1, [](alpacacore::TelescopeDriver& d) { d.move_axis(0, 128 * 15.0411 / 3600.0); });
 }
 
 // Falsified by: bisque_telescope_driver.cpp, slew_to_coordinates_async: hold mutex_ across protocol.slew_to_ra_dec().
