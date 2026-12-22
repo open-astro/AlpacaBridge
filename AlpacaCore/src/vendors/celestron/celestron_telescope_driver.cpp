@@ -686,6 +686,7 @@ public:
                 }
             }
             mode = tracking_mode_for_alignment_locked(alignment);
+            at_home_ = false;  // #3921: before the write, which may reach the mount even when its answer is lost
         }
         // #3109: the write goes through the send gate, which tests `owns` under mutex_ in the same step that
         // commits the write. A Park that already sent its tracking stop (or published AtPark) refuses a nonzero mode,
@@ -2076,6 +2077,9 @@ public:
             // Armed before the guide write goes out (decision 0022 rule 2), so IsPulseGuiding reads true from the
             // moment the command can reach the mount. The cross-axis holds above read the other axis's window only.
             pulse_hold_[axis_index].arm(now, pulse_length + kPulseGuideCompletionDelay);
+            if (first_chunk_cs > 0) {
+                at_home_ = false;  // #3921: a guide write whose answer is lost may move the mount too
+            }
         }
         // The pulse never started as far as the driver knows: every window it armed closes before the error
         // reaches the client (decision 0022 rule 2), so the next pulse on the other axis takes its cross-axis hold as

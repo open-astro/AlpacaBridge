@@ -404,6 +404,35 @@ TEST_CASE("Celestron SlewToCoordinates - no alignment query can fail a blocking 
     driver->set_connected(false);
 }
 
+// #3921: AtHome says the mount stands at home. Tracking and a guide pulse move it away; Tracking off and a pulse too
+// short for one 10 ms guide step do not.
+TEST_CASE("Celestron AtHome - Tracking=true or a guide pulse ends it (#3921)", "[celestron][telescope][pulseguide]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    alpacacore::vendor::celestron::set_status_poll_paused_for_testing(*driver, true);
+    driver->find_home();
+    REQUIRE(alpacacore::vendor::celestron::poll_status_now_for_testing(*driver));  // MC_LEVEL_DONE answers done
+    REQUIRE(driver->get_at_home());
+
+    SECTION("Tracking=true") {
+        driver->set_tracking(false);
+        REQUIRE(driver->get_at_home());
+        driver->set_tracking(true);
+    }
+    SECTION("PulseGuide") {
+        REQUIRE(driver->get_tracking());  // a FindHome can end with the mount tracking; off, the pulse is refused
+        driver->pulse_guide(0, 0);
+        REQUIRE(driver->get_at_home());
+        driver->pulse_guide(0, 100);
+    }
+    CHECK_FALSE(driver->get_at_home());
+    driver->set_connected(false);
+}
+
 TEST_CASE("Celestron Unpark - a no-op Unpark clears a stored slew error",
           "[celestron][telescope][async][slewfailure]") {
     auto st = make_handset();
