@@ -1,0 +1,10 @@
+### Fixed
+- **Switches: two clients writing one output no longer leave the wrong value on show** (AlpacaCore, issue #3922): on the Sky-Watcher SynLink, the ASIAIR, iMate and StellaVita power ports and the WandererBox, two writes at the same moment could leave the reported value, and the state saved for the next start, different from the output. A write and its record are now one step.
+- **Switches: `GetSwitch` is true for any value above the minimum** (AlpacaCore, issue #3922): a SynLink temperature at or below 0 degC read false although it was above the sensor's minimum.
+- **SVBONY SV241: an on/off output takes the nearest state** (AlpacaCore, issue #3922): any value above 0 turned it on, 0.1 included. A value below 0.5 now turns it off.
+- **Switches: a bad `SetSwitchValue` value is `InvalidValue` while disconnected** (AlpacaCore, issue #3922): the WandererBox, Gemini Power & Data Hub and Jackery switches check the range before the connection, and the ZWO dew heater and the Player One and ToupTek thermal switches check for a finite number. They answered `NotConnected`, or `NotImplemented` for a read-only switch.
+- **ZWO dew heater: a read during a reconnect keeps the new link** (AlpacaCore, issue #3922): when the camera came back under another SDK number, a read that had started before could drop the new link and leave the camera open.
+- **Gemini Power & Data Hub: a status request that fails to send is no longer waited for** (AlpacaCore, issue #3922): each one kept a later write's value on show for one status frame too long.
+
+### Changed
+- **Descriptions fit in the 64 characters ASCOM allows** (AlpacaCore, issue #3922): shorter texts for the SynLink, Jackery, SV241, Conditions safety monitor, PrimaLuceLab ECCO and focusers, Celestron CGX over WiFi, iOptron mounts and Sky-Watcher mounts with an unknown board. A by-id port shows its link name, and a port or serial that does not fit is left out. The SV241's firmware moves from the Description to the firmware line of the web UI.
