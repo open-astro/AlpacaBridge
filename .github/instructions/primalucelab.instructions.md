@@ -135,9 +135,16 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
     fault that stands for `util::kLinkStalenessBound`, or a port gone at once, loses the link, and its loss time is
     stamped once and consumed by the next Connect
     ([decision 0009](../../docs/decisions/0009-link-loss-and-relink-policy.md) rule 3).
-  - `CoverState` (and `CoverMoving`, which is `CoverState == Moving`): a stale frame is served as the last motor
-    reading. During a commanded move only a frame measured after the command can end it, so a stale frame keeps
-    `Moving` (the 120 s bound still applies). A latched fault reads `Unknown`; a lost link throws `NotConnected`.
+  - `CoverState`: a stale frame is served as the last motor reading. During a commanded move only a frame measured
+    after the command can end it, so a stale frame keeps `Moving` (the 120 s bound still applies). A latched fault
+    reads `Unknown`; a lost link throws `NotConnected`.
+  - `CoverMoving`: true exactly while `CoverState` is `Moving`. A failed move and a latched fault throw
+    `DriverException`; a lost link `NotConnected`.
+  - `HaltCover` ([decision 0030](../../docs/decisions/0030-cover-move-truth.md)): sent on a faulted link too; a `MOT_STOP` with
+    no answer is sent up to three times (1 s each, under `command_mutex_` only), then throws `DriverException` with
+    the move still reported; a refusal throws at once. An accepted stop sets the frame's `halted`, which reads
+    `Unknown` instead of `Moving` while the motor runs down; the poll drops it at the first stopped frame, so a later
+    move from outside reads `Moving`.
   - `CalibratorState`, `CalibratorChanging`, `Brightness` and `MaxBrightness` are static (no calibrator) and read no
     frame.
 - **GIOTTO** (`primalucelab_giotto_{link,driver}.cpp`): protocol summary, sources and what is unconfirmed in
@@ -166,7 +173,8 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
     `CalibratorOn` writes a fading frame when the unit reports `LIGHT_STATUS`; the fade's start is kept across polls
     and ends at `kFadeLimit`), else `Ready`. A stale frame is served as the last reading. A latched fault reads
     `Unknown`; a lost link throws `NotConnected`.
-  - `CalibratorChanging`: true exactly while `CalibratorState` is `NotReady`; false on a latched fault.
+  - `CalibratorChanging`: true exactly while `CalibratorState` is `NotReady`; a latched fault throws
+    `DriverException`, a lost link `NotConnected`.
   - `Brightness`: the frame's `BRIGHTNESS` while lit, 0 while dark (ICoverCalibratorV2); a stale frame is served as
     the last reading. A latched fault throws `DriverException`; a lost link `NotConnected`.
   - `MaxBrightness` is read once at connect, and `CoverState` (`NotPresent`) and `CoverMoving` are static; none reads

@@ -53,6 +53,8 @@ using AltoInfo = PrimaLuceUnitInfo;
 struct AltoStatus {
     int position = kAltoClosedPosition;  // 0..100 between the calibrated closed and open positions
     bool moving = false;                 // STATUS: BUSY == 1 or MST != "stop"
+    // Set by the driver, not the link: an accepted stop, until the first frame that shows the motor stopped.
+    bool halted = false;
 };
 
 /**
