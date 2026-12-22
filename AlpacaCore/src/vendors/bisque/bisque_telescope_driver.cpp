@@ -192,6 +192,11 @@ public:
           site_info_valid_(site_latitude_deg.has_value() && site_longitude_deg.has_value()) {
         guide_rate_.ra = kDefaultGuideRateDegPerSec;
         guide_rate_.dec = kDefaultGuideRateDegPerSec;
+        seams_.move_axis_cap_spawn.bind(move_axis_cap_);
+        seams_.status_poll_spawn.bind(polled_);
+        seams_.motion_spawn.bind(motion_op_);
+        seams_.pulse_guide_spawn.bind(pulse_guide_op_);
+        seams_.slew_stop_spawn.bind(slew_stop_);
     }
 
     ~BisqueTelescopeDriver() override {
@@ -965,7 +970,7 @@ public:
         // bumps again after the retiring call.
         lock.unlock();
         try {
-            run_motion_start_hook();
+            seams_.motion_start();
             pulse_guide_op_.start(
                 [this, request, direction, ra_arcsec, dec_arcsec, guide_timeout_ms](util::OperationContext& ctx) {
                     std::string error;
@@ -1204,7 +1209,7 @@ public:
         const std::optional<util::MoveAxisCap::Ticket> cap = move_axis_under_initiator(axis, rate);
         // The initiator lock is released: the cap body's stop takes it (decision 0006 rule 4).
         if (cap) {
-            run_move_axis_cap_before_start_hook();
+            seams_.move_axis_cap_before_start();
             start_move_axis_cap(axis, *cap);
         }
     }
@@ -1373,7 +1378,7 @@ public:
         } catch (...) {
             error = std::current_exception();
         }
-        run_stop_sent_hook();
+        seams_.stop_sent();
         if (error) {
             lock.lock();
             // A disconnect or connect since: the state is the new session's (decision 0016 rule 6).
@@ -1430,45 +1435,8 @@ public:
 
     void probe_before_publish_for_testing(const std::function<void()>& hook) { probe(hook); }
 
-    void set_slew_complete_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> lock(test_hook_mutex_);
-        slew_complete_hook_ = std::move(hook);
-    }
-
-    void set_stop_sent_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> lock(test_hook_mutex_);
-        stop_sent_hook_ = std::move(hook);
-    }
-
-    void set_abort_verify_hook_for_testing(std::function<void(const char*)> hook) {
-        std::lock_guard<std::mutex> lock(test_hook_mutex_);
-        abort_verify_hook_ = std::move(hook);
-    }
-
-    void set_move_axis_cap_before_start_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> lock(test_hook_mutex_);
-        move_axis_cap_before_start_hook_ = std::move(hook);
-    }
-
-    void set_move_axis_cap_spawn_for_testing(const std::function<std::thread(std::function<void()>)>& spawn) {
-        move_axis_cap_.set_spawn_for_testing(spawn);
-    }
-
-    void set_status_poll_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        polled_.set_spawn_for_testing(std::move(spawn));
-    }
-
-    void set_motion_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        motion_op_.set_spawn_for_testing(std::move(spawn));
-    }
-
-    void set_pulse_guide_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        pulse_guide_op_.set_spawn_for_testing(std::move(spawn));
-    }
-
-    void set_slew_stop_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        slew_stop_.set_spawn_for_testing(std::move(spawn));
-    }
+    // The hook and spawn seams, for seams_for_testing().
+    BisqueTelescopeSeams& seams() { return seams_; }
 
     bool slew_hold_active_for_testing() const {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -1478,11 +1446,6 @@ public:
     bool slew_hold_cleared_for_testing() const {
         std::lock_guard<std::mutex> lock(mutex_);
         return slew_hold_.until() == util::HoldWindow::mono::min();
-    }
-
-    void set_motion_start_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> lock(test_hook_mutex_);
-        motion_start_hook_ = std::move(hook);
     }
 
 private:
@@ -2105,7 +2068,7 @@ private:
                     check_connected();
                     continue;
                 }
-                run_slew_complete_hook();  // test seam: a retarget lands before the outcome is applied
+                seams_.slew_complete();  // test seam: a retarget lands before the outcome is applied
                 lock.lock();
                 // A failure an AbortSlew stored meanwhile (its stop failed) is checked before "complete": the slew
                 // may have ended short of its target, not on it. Only an AbortSlew or a retarget takes the slew's
@@ -2288,7 +2251,7 @@ private:
             abort_verify_pending_.reset();
         }
         try {
-            run_abort_verify_hook("before_start");
+            seams_.abort_verify("before_start");
             abort_verify_.start([this, request](util::OperationContext& ctx) { run_abort_verify(ctx, request); });
         } catch (const std::exception& ex) {
             fail_abort_verify_start(request, ex.what());
@@ -2344,7 +2307,7 @@ private:
             if (request.axes[0] || request.axes[1]) protocol.stop_open_loop_motion();
         };
         const auto read_status = [&]() -> std::optional<util::MotionStatusReading> {
-            run_abort_verify_hook("read_status");
+            seams_.abort_verify("read_status");
             if (!owns()) return std::nullopt;
             const bool moving = !protocol.is_slew_complete();
             return util::MotionStatusReading{moving, clock_.now()};
@@ -2376,17 +2339,6 @@ private:
         keep_motion_error_locked(failure);
         ALPACA_LOG_ERROR("Bisque", motion_error_);
         drop_poll_in_flight_locked();
-    }
-
-    // Test seam (#2966): runs with no driver lock held, in the stop check's start gap ("before_start") and before each
-    // status read of its body ("read_status").
-    void run_abort_verify_hook(const char* where) {
-        std::function<void(const char*)> hook;
-        {
-            std::lock_guard<std::mutex> lock(test_hook_mutex_);
-            hook = abort_verify_hook_;
-        }
-        if (hook) hook(where);
     }
 
     // SlewToRaDec with initiator_mutex_ held and `lock` (mutex_) released. A TheSkyX error reply means the slew did
@@ -2567,19 +2519,10 @@ private:
         if (motion_owner_.stop_reason(claim) == util::StopReason::None) parking_ = false;
     }
 
-    void run_motion_start_hook() {
-        std::function<void()> hook;
-        {
-            std::lock_guard<std::mutex> lock(test_hook_mutex_);
-            hook = motion_start_hook_;
-        }
-        if (hook) hook();
-    }
-
     // Starts a Park or FindHome body on motion_op_. Call without mutex_ held (AsyncOperation rule 10). A refused start
     // runs `undo` under mutex_ and rethrows, so the command's flag does not stay set with no body to clear it.
     void start_motion_body(std::function<void(util::OperationContext&)> body, const std::function<void()>& undo) {
-        run_motion_start_hook();
+        seams_.motion_start();
         try {
             motion_op_.start(std::move(body));
         } catch (...) {
@@ -2765,7 +2708,7 @@ private:
         } catch (const AlpacaException& e) {
             if (e.what() != timed_out) stop_failure = e.what();  // the expired text is the verified stop
         }
-        run_stop_sent_hook();  // test seam: a disconnect and reconnect land during the stop
+        seams_.stop_sent();  // test seam: a disconnect and reconnect land during the stop
         std::lock_guard<std::mutex> lock(mutex_);
         if (!owns()) return;
         end_locked();
@@ -2885,40 +2828,6 @@ private:
         ALPACA_LOG_INFO("Bisque", motion_error_);
     }
 
-    void run_slew_complete_hook() {
-        std::function<void()> hook;
-        {
-            std::lock_guard<std::mutex> lock(test_hook_mutex_);
-            hook = slew_complete_hook_;
-        }
-        if (hook) {
-            hook();
-        }
-    }
-
-    // Test seam: runs in move_axis()'s unlocked gap, before the cap starts.
-    void run_move_axis_cap_before_start_hook() {
-        std::function<void()> hook;
-        {
-            std::lock_guard<std::mutex> lock(test_hook_mutex_);
-            hook = move_axis_cap_before_start_hook_;
-        }
-        if (hook) {
-            hook();
-        }
-    }
-
-    void run_stop_sent_hook() {
-        std::function<void()> hook;
-        {
-            std::lock_guard<std::mutex> lock(test_hook_mutex_);
-            hook = stop_sent_hook_;
-        }
-        if (hook) {
-            hook();
-        }
-    }
-
     util::TaskClock& clock_;
     int device_number_;
     ConnectionInfo connection_info_;
@@ -2958,13 +2867,9 @@ private:
     // device's session is never read as this one's or released by it (#3474).
     std::atomic<std::uint64_t> wrapper_session_{0};
     std::atomic<bool> seeding_{false};  // the connect's first probe: it publishes a frame even when TheSkyX is silent
-    std::mutex test_hook_mutex_;        // leaf; never held while the hook runs
-    std::function<void()> slew_complete_hook_;               // guarded by test_hook_mutex_
-    std::function<void()> stop_sent_hook_;                   // guarded by test_hook_mutex_
-    std::function<void()> move_axis_cap_before_start_hook_;  // guarded by test_hook_mutex_
-    std::function<void()> motion_start_hook_;                // guarded by test_hook_mutex_
-    // #2966: guarded by test_hook_mutex_.
-    std::function<void(const char*)> abort_verify_hook_;
+    // Test seams, bound in the constructor; empty in production. Declared before the slots it binds, whose bodies the
+    // destructor joins before any member dies.
+    BisqueTelescopeSeams seams_;
 
     double site_latitude_ = 0.0;
     double site_longitude_ = 0.0;
@@ -3081,6 +2986,10 @@ std::unique_ptr<TelescopeDriver> create_bisque_telescope_with_site(
                                                    site_longitude_deg, site_elevation_m, clock);
 }
 
+BisqueTelescopeSeams& seams_for_testing(TelescopeDriver& driver) {
+    return dynamic_cast<BisqueTelescopeDriver&>(driver).seams();
+}
+
 void set_status_poll_paused_for_testing(TelescopeDriver& driver, bool paused) {
     if (auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver)) {
         bisque->set_status_poll_paused_for_testing(paused);
@@ -3096,65 +3005,8 @@ void probe_before_publish_for_testing(TelescopeDriver& driver, const std::functi
     dynamic_cast<BisqueTelescopeDriver&>(driver).probe_before_publish_for_testing(hook);
 }
 
-void set_slew_complete_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver)) {
-        bisque->set_slew_complete_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_stop_sent_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver)) {
-        bisque->set_stop_sent_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
-                                         std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver)) {
-        bisque->set_move_axis_cap_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_status_poll_spawn_for_testing(TelescopeDriver& driver,
-                                       std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver)) {
-        bisque->set_status_poll_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_motion_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver)) {
-        bisque->set_motion_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_pulse_guide_spawn_for_testing(TelescopeDriver& driver,
-                                       std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver)) {
-        bisque->set_pulse_guide_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_slew_stop_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver)) {
-        bisque->set_slew_stop_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_abort_verify_hook_for_testing(TelescopeDriver& driver, std::function<void(const char*)> hook) {
-    if (auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver)) {
-        bisque->set_abort_verify_hook_for_testing(std::move(hook));
-    }
-}
-
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(TelescopeDriver& driver) {
     return dynamic_cast<BisqueTelescopeDriver&>(driver).consume_link_lost_at_for_testing();
-}
-
-void set_move_axis_cap_before_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver)) {
-        bisque->set_move_axis_cap_before_start_hook_for_testing(std::move(hook));
-    }
 }
 
 bool slew_hold_active_for_testing(TelescopeDriver& driver) {
@@ -3165,12 +3017,6 @@ bool slew_hold_active_for_testing(TelescopeDriver& driver) {
 bool slew_hold_cleared_for_testing(TelescopeDriver& driver) {
     auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver);
     return bisque != nullptr && bisque->slew_hold_cleared_for_testing();
-}
-
-void set_motion_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver)) {
-        bisque->set_motion_start_hook_for_testing(std::move(hook));
-    }
 }
 
 } // namespace alpacacore::vendor::bisque
