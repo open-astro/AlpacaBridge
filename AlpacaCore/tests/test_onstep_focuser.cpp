@@ -1209,6 +1209,38 @@ TEST_CASE("OnStep accessories - a read that a Disconnect overtakes finds no link
     }
 }
 
+// A Disconnect ends a focuser, rotator or switch Connect whose controller does not answer, as it does the telescope's
+// (#2712, #3922).
+TEST_CASE("OnStep accessories - a Disconnect ends a pending TCP connect",
+          "[onstep][focuser][rotator][switch][network][link]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    alpacacore::test::SilentListener silent;
+    REQUIRE(silent.ok());
+    alpacacore::test::Latch connecting;
+    connecting.release();  // records the connect, holds nothing
+    // Runs in the connect body, past the driver's own disconnect gates.
+    const auto resolver = [&] {
+        connecting.block();
+        onstep::ConnectionInfo info;
+        info.type = onstep::ConnectionType::Network;
+        info.host = "127.0.0.1";
+        info.tcp_port = silent.port();
+        info.response_timeout_ms = 8000;
+        return info;
+    };
+    const auto check = [&](auto driver, const std::string& device) {
+        driver->connect();
+        REQUIRE(connecting.wait_entered());
+        driver->disconnect();
+        CHECK(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }, std::chrono::seconds(3)));
+        CHECK(driver->get_last_connect_error() == device + " connection cancelled by Disconnect");
+        CHECK_FALSE(driver->get_connected());
+    };
+    SECTION("focuser") { check(onstep::create_onstep_focuser_deferred(0, resolver, 1), "OnStep focuser"); }
+    SECTION("rotator") { check(onstep::create_onstep_rotator_deferred(0, resolver), "OnStep rotator"); }
+    SECTION("switch") { check(onstep::create_onstep_switch_deferred(0, resolver), "OnStep switch"); }
+}
+
 // A Disconnect that finds a Connect still queued is recorded against it: the call returns at once and the queued
 // Connect opens nothing. Falsified by: set_connected() in onstep_focuser_driver.cpp, onstep_rotator_driver.cpp and
 // onstep_switch_driver.cpp delete the record_disconnect_if_connect_in_flight() line (the queued Connect

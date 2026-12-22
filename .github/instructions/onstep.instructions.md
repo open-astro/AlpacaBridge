@@ -110,7 +110,11 @@ The telescope and every OnStep focuser on one controller share ONE link, the iOp
 ([decision 0017](../../docs/decisions/0017-serial-port-ownership.md) adoption row).
 `OnStepProtocolWrapper::acquire(info)` returns the live link to the same controller, keyed by the serial
 port's canonical path or by `host:port`, or opens one (`util::SerialLink` under the owner name `OnStep`, or the
-TCP channel); the registry lock is held across the open, so two connects at once open it once. A joiner takes the
+TCP channel). One acquirer at a time opens or checks a controller's link, and the others for that controller wait for
+it, so two connects at once open it once; an acquirer also waits while the last holder still closes the link, which
+holds the port claim. The registry lock is held across no open, close or link check, so one controller that does not
+answer holds up no other. The wait and the TCP connect end within 50 ms of the driver's `connect_cancel()`, which the
+telescope, focuser, rotator and switch all pass (#3922). A joiner takes the
 link as the first device opened it (line settings and response timeout; a different baud is a WARN). Each driver
 holds a `shared_ptr` in an `std::atomic<std::shared_ptr>` (so `Connected` stays lock-free), and the link closes when
 the last holder lets go: a device's Disconnect only lets go, and the other device keeps the link and its poll.
