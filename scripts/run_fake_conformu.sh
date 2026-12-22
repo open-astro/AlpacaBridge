@@ -18,6 +18,8 @@
 # `conformu conformance-settings` with the full-test settings minus the extended
 # rate-offset and pulse-guide tests, its report's first line names the PR
 # profile, and check_pr_profile_run() decides the pass. Other rows ignore it.
+# The wandererastro/rotator row runs `conformance-settings` in both profiles: every full test, with ConformU's rotator
+# timeout raised (see run_row). It passes by the full-run rule below, and its report's first line gives the timeout.
 # Each row writes <output-dir>/<reportPath below AlpacaCore/conformu/>, whose
 # first line is "FAKE REPORT: ..." (see scripts/check_conformu_reports.py),
 # with its server.log, register.json and the raw ConformU log beside it.
@@ -56,22 +58,24 @@ stop_server() {
 }
 trap stop_server EXIT
 
-# The PR-profile ConformU settings for a telescope at $port: every [MandatoryInFullTest] property of ConformU
-# 4.6.0-rc.1 (Settings.cs, AlpacaConfiguration.cs) at the value its SetFullTest() would set, except the two extended
-# telescope tests, plus the Alpaca device that `conformance <url>` would set (SetAlpacaDevice). A settings version
-# ConformU does not accept resets the file to defaults; check_pr_profile_run() then finds no alerts and fails.
-write_pr_settings() {
-  python3 - "$1" "$port" <<'PY'
+# write_settings <file> <DeviceType> [Property=<json value>]...
+# The ConformU settings for device 0 of <DeviceType> at $port: every [MandatoryInFullTest] property of ConformU
+# 4.6.0-rc.1 (Settings.cs, AlpacaConfiguration.cs) at the value its SetFullTest() would set, plus the Alpaca device
+# that `conformance <url>` would set (SetAlpacaDevice), then the given properties. A settings version ConformU does not
+# accept resets the file to defaults, and the row must fail then: check_pr_profile_run() finds no alerts, and a rotator
+# move outlasts the default timeout.
+write_settings() {
+  python3 - "$port" "$@" <<'PY'
 import json
 import sys
-path, port = sys.argv[1], int(sys.argv[2])
+port, path, device_type = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 settings = {
     "SettingsCompatibilityVersion": 1,
     "DeviceTechnology": "Alpaca",
-    "DeviceType": "Telescope",
+    "DeviceType": device_type,
     "AlpacaDevice": {
         "ServiceType": "Http", "ServerName": "127.0.0.1", "IpAddress": "127.0.0.1", "IpPort": port,
-        "InterfaceVersion": 1, "AscomDeviceType": "Telescope", "AlpacaDeviceNumber": 0,
+        "InterfaceVersion": 1, "AscomDeviceType": device_type, "AlpacaDeviceNumber": 0,
     },
     "AllowConnectedTrueAfterDisconnect": False, "DisplayMethodCalls": False, "Debug": False,
     "TraceDiscovery": False, "TraceAlpacaCalls": False, "TestProperties": True, "TestMethods": True,
@@ -79,11 +83,12 @@ settings = {
     "TelescopeExtendedMoveAxisTests": True, "TelescopeExtendedSiteTests": True,
     "CameraFirstUseTests": True, "CameraTestImageArrayVariant": True, "DomeOpenShutter": True,
     "SwitchEnableSet": True, "SwitchTestOffsets": True,
+    "TelescopeExtendedRateOffsetTests": True, "TelescopeExtendedPulseGuideTests": True,
     "AlpacaConfiguration": {"ProtocolShowSuccessResponses": False},
-    # The PR profile: the two tests whose HA -9/-3/+3/+9 repeats take most of a telescope run.
-    "TelescopeExtendedRateOffsetTests": False,
-    "TelescopeExtendedPulseGuideTests": False,
 }
+for override in sys.argv[4:]:
+    name, value = override.split("=", 1)
+    settings[name] = json.loads(value)
 with open(path, "w", encoding="utf-8") as fh:
     json.dump(settings, fh, indent=2)
 PY
@@ -150,12 +155,22 @@ run_row() {
   esac
 
   raw="$row_dir/conformu-raw.txt"
+  local settings="$row_dir/conformu-settings.json" results="$row_dir/conformu-results.json"
   local pr_run=0 header="FAKE REPORT: ConformU against ${description}, not hardware. Not hardware validation."
   if [ "$profile" = pr ] && [ "$device_type" = telescope ]; then
     pr_run=1
     header="$header PR profile: the extended rate-offset and pulse-guide tests are off, so this is not a full ConformU test."
-    local settings="$row_dir/conformu-pr-settings.json" results="$row_dir/conformu-results.json"
-    write_pr_settings "$settings"
+    # The two tests whose HA -9/-3/+3/+9 repeats take most of a telescope run.
+    write_settings "$settings" Telescope TelescopeExtendedRateOffsetTests=false TelescopeExtendedPulseGuideTests=false
+    "$conformu_bin" conformance-settings -s "$settings" -r "$results" -n "$raw" \
+      >"$row_dir/conformu-stdout.log" 2>&1 || status=$?
+  elif [ "$vendor/$device_type" = wandererastro/rotator ]; then
+    # The driver keeps the cables within 185 degrees of the unit's zero, so one of ConformU's 90 degree steps goes the
+    # other way round: 270 degrees, about 65 s at the unit's 240 ms per degree. ConformU waits 60 s by default. 120 s
+    # covers a full turn (86 s).
+    local timeout_s=120
+    header="$header Full ConformU test with its rotator timeout set to ${timeout_s} s (the default is 60 s)."
+    write_settings "$settings" Rotator "RotatorTimeout=${timeout_s}"
     "$conformu_bin" conformance-settings -s "$settings" -r "$results" -n "$raw" \
       >"$row_dir/conformu-stdout.log" 2>&1 || status=$?
   else
