@@ -3341,7 +3341,7 @@
     "mutator": "cxx_assign_const",
     "line": "frame.status.is_slewing = true;",
     "classification": "skipped-gap",
-    "reason": "frame.status.is_slewing = true after Park/Unpark could not be pinned: Park's own direct status read is sampled at the instant its window opens, so `slew_hold_.active(frame.status_sampled_at)` keeps Slewing true until the next poll whatever the flag says, and an Unpark case with the poll paused past its 2 s window still read Slewing true with the flag written false by hand (some other term holds it; not found). The next poll (250 ms) replaces the frame."
+    "reason": "frame.status.is_slewing = true after Park/Unpark could not be pinned: after a Park `driver_motion_` keeps Slewing true until the poll lands it, whatever the flag says, and an Unpark case with the poll paused past its 2 s window still read Slewing true with the flag written false by hand (some other term holds it; not found). The next poll (250 ms) replaces the frame."
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
@@ -3790,14 +3790,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 3434,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "(!status.is_at_home || slew_hold_.active(now) || !home_search_seen_moving_);",
-    "classification": "equivalent",
-    "reason": "slew_hold_.active(now) inside search_running only matters when the status reads 7 with home_search_seen_moving_ set; a status that showed motion set slew_hold_motion_seen_ (:3395-3396) and this no-motion 7 then cleared the hold a few lines above (:3397-3398), so the hold is never active there."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
     "at": 3483,
     "mutator": "cxx_remove_void_call",
     "line": "note_zero_search_motion_locked(status);",
@@ -3817,7 +3809,7 @@
     "mutator": "cxx_remove_void_call",
     "line": "clear_slew_hold_locked();",
     "classification": "equivalent",
-    "reason": "The hold a stopped zero search leaves open is never read: stop_zero_search_locked() stores last_slew_error_, so Slewing throws it, the poll returns early on it (:2924) and PulseGuide does not read the hold while no driver motion runs; every command that clears the error re-arms or clears the window itself (the initiators, MoveAxis, AbortSlew).",
+    "reason": "The hold a stopped zero search leaves open is never read: stop_zero_search_locked() stores last_slew_error_, so Slewing throws it, the poll returns early on it (:2924) and PulseGuide never reads the hold; every command that clears the error re-arms or clears the window itself (the initiators, MoveAxis, AbortSlew).",
     "identity": [
       8,
       9,
@@ -3903,7 +3895,7 @@
     "mutator": "cxx_remove_void_call",
     "line": "clear_slew_hold_locked();",
     "classification": "equivalent",
-    "reason": "The hold a bound stop leaves open is never read: the stop stores last_slew_error_ first, so Slewing throws it, the poll returns early on it (:2924) and PulseGuide does not read the hold while no driver motion runs; every command that clears the error re-arms or clears the window itself.",
+    "reason": "The hold a bound stop leaves open is never read: the stop stores last_slew_error_ first, so Slewing throws it, the poll returns early on it (:2924) and PulseGuide never reads the hold; every command that clears the error re-arms or clears the window itself.",
     "identity": [
       9,
       9,

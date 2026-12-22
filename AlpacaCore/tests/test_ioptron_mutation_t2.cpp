@@ -693,6 +693,33 @@ TEST_CASE("iOptron telescope - a failed Unpark send keeps the GOTO window it fou
     driver->set_connected(false);
 }
 
+// The failed send gives back the pre-motion guard too (#3898): the GOTO's was over once a status showed it moving, so
+// its first stopped status still lands it.
+TEST_CASE("iOptron telescope - a failed Unpark send does not restart the GOTO's pre-motion guard (#3898)",
+          "[ioptron][telescope][unit][fake][goto][send-fault][mutation]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(300));  // a hang fails, not stalls
+    FakeIoptronMount mount("0025", 0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = connected_driver(mount, clock);
+
+    driver->slew_to_coordinates_async(5.5, 10.0);
+    REQUIRE(wait_for_goto_dispatch(mount));
+    mount.set_system_status(2);
+    poll_tick_until_read(clock, mount);
+    {
+        IoptronSendFault fault(EHOSTUNREACH, starts_with(":MP0"));
+        fault.arm();
+        require_alpaca_error([&] { driver->unpark(); }, AlpacaError::DriverException);
+        fault.disarm();
+        REQUIRE(fault.failed() == 1);
+    }
+    mount.set_system_status(1);
+    poll_tick_until_read(clock, mount);
+    CHECK_FALSE(driver->get_slewing());
+    driver->set_connected(false);
+}
+
 // ── Sync ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
 TEST_CASE("iOptron telescope - a Sync stores the synced coordinates as the target",
