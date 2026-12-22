@@ -36,6 +36,9 @@ versions, and a mixed call aborts the decode.
   of one there stands still and is no star: overlay text, a logo, a frame edge or a hot pixel. Counting them errs
   toward "clear", the unsafe side, so CloudCover is `ValueNotSet` until such a frame exists. Five minutes move a star
   1.25 degrees at the celestial equator; stars near the pole move less and drop out, which errs toward cloudy.
+- A frame with more than `kAllskyMaxStars` (20,000) point sources is a pattern or noise, not a sky: its positions are
+  dropped, CloudCover is `ValueNotSet`, and it is held as no reference (compared with no positions, every later
+  detection would count as moved, toward "clear").
 - CloudCover = 100 % minus the share of `clearSkyStars` (default 200) in the moved stars, clamped to 0-100 and rounded to whole percent.
 
 #### When CloudCover has a value

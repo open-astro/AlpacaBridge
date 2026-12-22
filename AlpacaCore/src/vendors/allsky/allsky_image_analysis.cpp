@@ -259,12 +259,13 @@ AllskyAnalysis analyse_allsky_image(const GrayImage& image, const AllskyRoi& roi
     for (std::size_t i : roi_index) {
         if (sat_grown[i] > 0.0f) continue;
         if (th[i] > threshold && th[i] >= local_max[i]) {
-            ++stars;
+            if (++stars > kAllskyMaxStars) continue;  // counted, but not kept
             result.positions.push_back(AllskyPoint{static_cast<int>(i % static_cast<std::size_t>(w)),
                                                    static_cast<int>(i / static_cast<std::size_t>(w))});
         }
     }
     result.stars = stars;
+    if (result.crowded()) result.positions = {};
     result.width = w;
     result.height = h;
     result.sky_median = median_of(roi_sky);

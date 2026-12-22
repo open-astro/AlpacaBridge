@@ -103,6 +103,7 @@ struct Reading {
     std::size_t image_hash = 0;
     int stars = 0;
     int moving = -1;  // stars that moved since a frame kAllskyStaticCompareAge older; -1: no such frame yet
+    bool crowded = false;  // over kAllskyMaxStars point sources: no sky was measured, and `moving` stays -1
     double cloud_cover = 0.0;
     TaskTime at{};  // when this frame first arrived, on the task clock: an unchanged frame keeps it
 };
@@ -234,6 +235,11 @@ public:
         require_not_faulted_locked();
         if (!reading_) {
             throw AlpacaException("No allsky frame measured yet", AlpacaError::ValueNotSet);
+        }
+        if (reading_->crowded) {
+            throw AlpacaException("The allsky frame shows " + std::to_string(reading_->stars) +
+                                      " point sources, more than a sky has: no cloud cover is measured from it",
+                                  AlpacaError::ValueNotSet);
         }
         if (reading_->moving < 0) {
             throw AlpacaException(
@@ -488,6 +494,15 @@ private:
         reading.image_hash = fetched.image_hash;
         reading.stars = fetched.analysis.stars;
         reading.at = clock_.now();
+        reading.crowded = fetched.analysis.crowded();
+        if (reading.crowded) {
+            // Held as no reference either: compared with its missing positions, every later detection would count as
+            // moved and read the sky clearer than it is.
+            ALPACA_LOG_DEBUG(kDriverComponent, "Image: " + std::to_string(reading.stars) +
+                                                   " point sources, more than a sky has: not measured");
+            reading_ = reading;
+            return;
+        }
         // Only what moved since a frame at least kAllskyStaticCompareAge older counts: overlay text, a logo, a frame
         // edge or a hot pixel inside the sky circle would count as stars and read the sky clearer than it is.
         // Frames older than kStarHistory go before the compare: they can stand from before a long Disconnect (#3865),
