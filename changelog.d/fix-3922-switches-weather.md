@@ -7,4 +7,4 @@
 - **Gemini Power & Data Hub: a status request that fails to send is no longer waited for** (AlpacaCore, issue #3922): each one kept a later write's value on show for one status frame too long.
 
 ### Changed
-- **Descriptions fit in the 64 characters ASCOM allows** (AlpacaCore, issue #3922): shorter texts for the SynLink, Jackery, SV241, Conditions safety monitor, PrimaLuceLab ECCO and focusers, Celestron CGX over WiFi, iOptron mounts and Sky-Watcher mounts with an unknown board. A by-id port shows its link name, and a port or serial that does not fit is left out. The SV241's firmware moves from the Description to the firmware line of the web UI.
+- **Descriptions fit in the 64 characters ASCOM allows** (AlpacaCore, issue #3922): shorter texts for the SynLink, Jackery, SV241, Conditions safety monitor, PrimaLuceLab ECCO and focusers, Celestron CGX over WiFi, iOptron mounts, Sky-Watcher mounts with an unknown board and Remote Alpaca devices. A by-id port shows its link name, and a port or serial that does not fit is left out. The SV241's firmware moves from the Description to the firmware line of the web UI.

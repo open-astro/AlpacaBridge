@@ -134,7 +134,7 @@ TEST_CASE("Remote Alpaca FilterWheel Driver - Defaults", "[remotealpaca][filterw
 TEST_CASE("Remote Alpaca FilterWheel Driver - Device metadata", "[remotealpaca][filterwheel][unit]") {
     Rig rig(std::chrono::seconds(1), {}, 3);
     CHECK(rig.driver->get_device_number() == 3);
-    CHECK(rig.driver->get_description() == "FilterWheel of the upstream Alpaca server 127.0.0.1:11111 device 0");
+    CHECK(rig.driver->get_description() == "Remote FilterWheel on 127.0.0.1:11111 device 0");
     CHECK(rig.driver->get_driver_info() == "AlpacaCore Remote Alpaca FilterWheel Driver");
     CHECK(rig.driver->get_driver_version() == alpacacore::kVersion);
     CHECK(rig.driver->get_interface_version() == 3);

@@ -144,7 +144,7 @@ TEST_CASE("Remote Alpaca CoverCalibrator Driver - Defaults", "[remotealpaca][cov
 TEST_CASE("Remote Alpaca CoverCalibrator Driver - Device metadata", "[remotealpaca][covercalibrator][unit]") {
     Rig rig({}, 3);
     CHECK(rig.driver->get_device_number() == 3);
-    CHECK(rig.driver->get_description() == "CoverCalibrator of the upstream Alpaca server 127.0.0.1:11111 device 0");
+    CHECK(rig.driver->get_description() == "Remote CoverCalibrator on 127.0.0.1:11111 device 0");
     CHECK(rig.driver->get_driver_info() == "AlpacaCore Remote Alpaca CoverCalibrator Driver");
     CHECK(rig.driver->get_driver_version() == alpacacore::kVersion);
     CHECK(rig.driver->get_interface_version() == 2);

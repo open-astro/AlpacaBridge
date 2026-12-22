@@ -108,7 +108,7 @@ TEST_CASE("Remote Alpaca SafetyMonitor Driver - Defaults", "[remotealpaca][safet
 TEST_CASE("Remote Alpaca SafetyMonitor Driver - Device metadata", "[remotealpaca][safetymonitor][unit]") {
     Rig rig(std::chrono::seconds(1), {}, 3);
     CHECK(rig.driver->get_device_number() == 3);
-    CHECK(rig.driver->get_description() == "SafetyMonitor of the upstream Alpaca server 127.0.0.1:11111 device 0");
+    CHECK(rig.driver->get_description() == "Remote SafetyMonitor on 127.0.0.1:11111 device 0");
     CHECK(rig.driver->get_driver_info() == "AlpacaCore Remote Alpaca SafetyMonitor Driver");
     CHECK(rig.driver->get_driver_version() == alpacacore::kVersion);
     CHECK(rig.driver->get_interface_version() == 3);

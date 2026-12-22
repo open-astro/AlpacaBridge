@@ -118,8 +118,7 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - Defaults", "[remotealpaca]
 TEST_CASE("Remote Alpaca ObservingConditions Driver - Device metadata", "[remotealpaca][observingconditions][unit]") {
     Rig rig(std::chrono::seconds(1), {}, 3);
     CHECK(rig.driver->get_device_number() == 3);
-    CHECK(rig.driver->get_description() ==
-          "ObservingConditions of the upstream Alpaca server 127.0.0.1:11111 device 0");
+    CHECK(rig.driver->get_description() == "Remote ObservingConditions on 127.0.0.1:11111 device 0");
     CHECK(rig.driver->get_driver_info() == "AlpacaCore Remote Alpaca ObservingConditions Driver");
     CHECK(rig.driver->get_driver_version() == alpacacore::kVersion);
     CHECK(rig.driver->get_interface_version() == 2);
@@ -648,7 +647,7 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - a reconnect rebuilds the D
     rig.upstream.set("description", "\"\"");  // the upstream has no Description: the default stays
     rig.upstream.set("name", "\"Simulator (ObservingConditions, port 2)\"");
     const std::string expected =
-        "ObservingConditions of the upstream Alpaca server 127.0.0.1:11111 device 0 "
+        "Remote ObservingConditions on 127.0.0.1:11111 device 0 "
         "(upstream Name: Simulator (ObservingConditions, port 2))";
     rig.connect();
     CHECK(rig.driver->get_description() == expected);
