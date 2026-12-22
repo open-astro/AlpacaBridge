@@ -1903,7 +1903,8 @@ private:
         } catch (const std::exception& e) {
             setting.value.reset();
             setting.failure = std::string("The ") + member + " write held during the exposure failed: " + e.what();
-            ALPACA_LOG_WARN(branding_.label, setting.failure);
+            // INFO: a value a client sent can cause it (decision 0007 rule 9). note_loss() warns about a lost link.
+            ALPACA_LOG_INFO(branding_.label, setting.failure);
             if (util::is_link_loss(e)) note_loss(link_.load(), e.what());
         }
     }

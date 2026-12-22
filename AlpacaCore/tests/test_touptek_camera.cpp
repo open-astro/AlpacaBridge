@@ -3001,6 +3001,7 @@ TEST_CASE("ToupTek Camera Driver - a held cooler write that fails is raised unti
     driver->set_cooler_on(false);
     driver->set_set_ccd_temperature(40.0);  // outside the camera's range, which only the write itself finds
     fake.fail_from("put_tec_enable");
+    LogCapture warnings(alpacacore::logging::LogLevel::Warn, "ToupTek");
     driver->abort_exposure();
     fake.release_wait_image();
     REQUIRE(wait_until([&] {
@@ -3010,6 +3011,7 @@ TEST_CASE("ToupTek Camera Driver - a held cooler write that fails is raised unti
 
     std::string text;
     CHECK(error_code_of([&] { (void)driver->get_cooler_on(); }, &text) == AlpacaError::DriverException);
+    CHECK_FALSE(warnings.has("held during the exposure"));  // a client's value caused it (decision 0007 rule 9)
     CHECK(text.find("injected failure in put_tec_enable") != std::string::npos);
     require_alpaca_error([&] { (void)driver->get_cooler_on(); }, AlpacaError::DriverException);  // kept
     require_alpaca_error([&] { (void)driver->get_set_ccd_temperature(); }, AlpacaError::DriverException);
@@ -3038,11 +3040,13 @@ TEST_CASE("ToupTek Camera Driver - a held cooler write that meets a pulled camer
     fake.release_wait_image();
     REQUIRE(wait_until([&] { return frame_ready(*driver); }));
     const int temperature_reads = fake.call_count("get_temperature_deciC");
+    LogCapture warnings(alpacacore::logging::LogLevel::Warn, "ToupTek");
     fake.set_device_gone(true);
     REQUIRE(wait_until([&] {
         clock.advance(1s);
         return !driver->get_connected();
     }));
+    CHECK(warnings.has("Camera lost"));
     CHECK(fake.call_count("put_tec_enable") == 1);
     CHECK(fake.call_count("get_temperature_deciC") == temperature_reads);  // the write itself found the loss
     CHECK(driver->get_link_fault().find("device not found") != std::string::npos);
