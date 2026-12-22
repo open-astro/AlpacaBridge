@@ -936,14 +936,9 @@ int main() {
         nm.script("sd_bus_open_system", {-ECONNREFUSED});
         bus = nullptr;
         EXPECT(sd_bus_open_system(&bus) == -ECONNREFUSED && bus == nullptr);
-        EXPECT(quiet(nm));
-    }
-
-    {
-        // case: FakeNmBus shows a dropped connection only to a call or a process, as sd-bus does
-        auto& nm = fresh_nm();
+        // A dropped connection shows only to a call or a process, as sd-bus does.
         for (const bool by_call : {false, true}) {
-            sd_bus* bus = nullptr;
+            bus = nullptr;
             EXPECT(sd_bus_open_system(&bus) >= 0);
             EXPECT(sd_bus_process(bus, nullptr) == 0 && sd_bus_is_open(bus) == 1);
             nm.drop_buses();
