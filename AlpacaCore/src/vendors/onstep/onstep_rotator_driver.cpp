@@ -24,6 +24,7 @@
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/util/polled_state.h>
 #include <alpacacore/util/rotator_sync_offset_store.h>
+#include <alpacacore/util/rotator_travel.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/vendor/onstep/onstep_protocol_wrapper.h>
@@ -88,37 +89,6 @@ void validate_angle(double degrees) {
 double wrap(double degrees) { return util::wrap_degrees(degrees); }
 
 }  // namespace
-
-namespace detail {
-
-std::optional<double> rotator_angle_within_travel(double mechanical, double current, double min, double max) {
-    if (!std::isfinite(mechanical) || !std::isfinite(current) || !std::isfinite(min) || !std::isfinite(max) ||
-        max < min) {
-        return std::nullopt;
-    }
-    constexpr double kEdge = 1e-9;  // a target on a limit stays inside it
-    // mechanical + 360 k for the turns k that land inside [min, max]; the one nearest `current` is the turn nearest
-    // (current - mechanical) / 360, clamped into that range, or one of its neighbours.
-    const double first = std::ceil((min - kEdge - mechanical) / 360.0);
-    const double last = std::floor((max + kEdge - mechanical) / 360.0);
-    if (first > last) {
-        return std::nullopt;
-    }
-    const double nearest = std::clamp(std::round((current - mechanical) / 360.0), first, last);
-    std::optional<double> best;
-    for (const double k : {nearest - 1.0, nearest, nearest + 1.0}) {
-        if (k < first || k > last) {
-            continue;
-        }
-        const double candidate = std::clamp(mechanical + 360.0 * k, min, max);
-        if (!best || std::fabs(candidate - current) < std::fabs(*best - current)) {
-            best = candidate;
-        }
-    }
-    return best;
-}
-
-}  // namespace detail
 
 class OnStepRotatorDriver : public RotatorDriver, protected alpacacore::AsyncConnectable {
 public:
@@ -395,8 +365,7 @@ private:
             max_angle = max_angle_;
             firmware_target = wrap(reverse_ ? -mechanical : mechanical);
         }
-        const auto destination =
-            detail::rotator_angle_within_travel(firmware_target, frame.angle, min_angle, max_angle);
+        const auto destination = util::rotator_angle_within_travel(firmware_target, frame.angle, min_angle, max_angle);
         if (!destination) {
             throw AlpacaException("Rotator mechanical position " + std::to_string(mechanical) +
                                       " is outside the OnStepX rotator's travel (" + std::to_string(min_angle) +
