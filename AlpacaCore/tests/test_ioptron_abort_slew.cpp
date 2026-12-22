@@ -31,6 +31,7 @@
 #include <memory>
 #include <stop_token>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -841,5 +842,34 @@ TEST_CASE("iOptron AbortSlew - a stop that cannot be written keeps the check of 
     CHECK(rig.check.parked(rig.clock));
     CHECK(advance_verify_until(rig.clock, [&] { return !rig.mount.moving(); }));
     CHECK(alpacacore::test::slewing_ends_verified(*rig.driver, rig.clock));
+    rig.driver->set_connected(false);
+}
+
+// #3921: the clock sync is not the connect. A slot that refuses its thread costs the sync only: the Connect succeeds,
+// and the check of the relink's stop still starts.
+TEST_CASE("iOptron Link - a refused clock-sync thread fails neither the Connect nor the relink's stop check",
+          "[ioptron][telescope][abort][unit][link-lost][goto-safety]") {
+    RunningMount rig;
+    rig.mount.ignore_stops(1);
+    rig.start_slew();
+    REQUIRE(dispatch_ended(*rig.driver));
+    SECTION("the operating system refuses a worker") {
+        io::seams_for_testing(*rig.driver).clock_sync_spawn.set([](std::function<void()>) -> std::thread {
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        });
+    }
+    SECTION("a non-standard exception comes from the thread factory") {
+        io::seams_for_testing(*rig.driver).clock_sync_spawn.set([](std::function<void()>) -> std::thread { throw 1; });
+    }
+    rig.mount.reset_link();
+    io::poll_state_now_for_testing(*rig.driver);  // finds the reset
+    REQUIRE_FALSE(rig.driver->get_connected());
+
+    CHECK_NOTHROW(rig.driver->set_connected(true));
+    REQUIRE(rig.driver->get_connected());
+    CHECK(rig.stops() == 1);  // the relink's, which the mount ignores
+    CHECK(rig.check.parked(rig.clock));
+    CHECK(advance_verify_until(rig.clock, [&] { return !rig.mount.moving(); }));
+    CHECK(rig.stops() == 2);
     rig.driver->set_connected(false);
 }

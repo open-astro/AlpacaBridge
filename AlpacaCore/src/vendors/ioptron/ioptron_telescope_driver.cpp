@@ -4548,15 +4548,25 @@ private:
     // `resync_why` is empty for the connect's own pass; otherwise it says what the host clock did after the
     // connect (#2419), and the body first checks the mount's clock against the host's. `decided_generation` is
     // utc_write_generation_ when a re-sync was decided (the connect's own pass ignores it).
-    void start_clock_sync(std::string resync_why = {}, uint64_t decided_generation = 0) {
-        clock_sync_.start([this, why = std::move(resync_why), decided_generation](util::OperationContext& ctx) {
-            try {
-                run_clock_sync(ctx, why, decided_generation);
-            } catch (const std::exception& e) {
-                ALPACA_LOG_WARN("iOptron", std::string("Clock sync failed: ") + e.what());
-                throw;
-            }
-        });
+    // A refused start (a slot still draining, a refused thread, earlier bodies stuck on a blocked link) is logged and
+    // costs the sync only, never the connect (#3921); the next host clock change tries again.
+    void start_clock_sync(const std::string& resync_why = {}, uint64_t decided_generation = 0) {
+        const std::string refused =
+            std::string("Could not start the mount clock ") + (resync_why.empty() ? "sync" : "re-sync");
+        try {
+            clock_sync_.start([this, why = resync_why, decided_generation](util::OperationContext& ctx) {
+                try {
+                    run_clock_sync(ctx, why, decided_generation);
+                } catch (const std::exception& e) {
+                    ALPACA_LOG_WARN("iOptron", std::string("Clock sync failed: ") + e.what());
+                    throw;
+                }
+            });
+        } catch (const std::exception& e) {
+            ALPACA_LOG_WARN("iOptron", refused + ": " + e.what());
+        } catch (...) {
+            ALPACA_LOG_WARN("iOptron", refused);
+        }
     }
 
     // Issue #2419: the server's timer saw the host clock step or become trusted. Re-syncs the mount clock on the
@@ -4593,19 +4603,11 @@ private:
         }
     }
 
-    // Under transition_mutex_ and no other driver lock: starts a re-sync when the mount is still connected. A
-    // refused start() (a slot still draining, a refused thread, earlier bodies stuck on a blocked link) is logged;
-    // the next host clock change tries again. The re-sync is decided here: a client UTCDate write after this point is
-    // newer, so the re-sync's :SUT does not go out over it.
-    void start_resync_transition_locked(const std::string& why) noexcept {
-        try {
-            if (!published_connected_.load() || link_lost()) return;
-            start_clock_sync(why, utc_write_generation_.load());
-        } catch (const std::exception& e) {
-            ALPACA_LOG_WARN("iOptron", std::string("Could not start the mount clock re-sync: ") + e.what());
-        } catch (...) {
-            ALPACA_LOG_WARN("iOptron", "Could not start the mount clock re-sync");
-        }
+    // Under transition_mutex_ and no other driver lock: starts a re-sync when the mount is still connected. The re-sync
+    // is decided here: a client UTCDate write after this point is newer, so the re-sync's :SUT does not go out over it.
+    void start_resync_transition_locked(const std::string& why) {
+        if (!published_connected_.load() || link_lost()) return;
+        start_clock_sync(why, utc_write_generation_.load());
     }
 
     // Host UTC now: system_clock, or the test seam (set before connect).
