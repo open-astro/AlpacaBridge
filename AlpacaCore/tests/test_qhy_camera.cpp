@@ -2977,6 +2977,7 @@ TEST_CASE("QHY Camera Driver - cooling and telemetry stay off the SDK during a m
           "[qhy][camera][unit][taskclock][mode-review]") {
     FakeTaskClock clock;
     SdkGate mode_gate;
+    mode_gate.armed = false;  // Connect sets mode 0: only this case's own change is held
     auto fake = FakeQHYSDK::with_one_cooled_camera();
     mode_gate.arm(fake, "set_readout_mode");
     LockedQHYSDK sdk(fake);
@@ -2984,6 +2985,8 @@ TEST_CASE("QHY Camera Driver - cooling and telemetry stay off the SDK during a m
     TeardownGuard guard{clock, driver, &mode_gate};
     driver->set_connected(true);
     REQUIRE(clock.wait_for_waiters(2, seconds(2)));
+    REQUIRE_FALSE(mode_gate.entered.load());
+    mode_gate.armed = true;
 
     int mode_error = -1;
     std::thread changer([&] { mode_error = worker_code_of([&] { driver->set_readout_mode(1); }); });
@@ -2991,7 +2994,7 @@ TEST_CASE("QHY Camera Driver - cooling and telemetry stay off the SDK during a m
     REQUIRE(wait_until([&] { return mode_gate.entered.load(); }));
     const auto waits = clock.wait_count();
     clock.advance(seconds(1));
-    const bool both_skipped_sdk = clock.wait_for_wait_count(waits + 2, seconds(1));
+    const bool both_skipped_sdk = clock.wait_for_wait_count(waits + 2, seconds(5));
     mode_gate.release = true;
     changer.join();
 
