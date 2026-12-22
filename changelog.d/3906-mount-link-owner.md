@@ -1,0 +1,5 @@
+### Fixed
+- **iOptron, Celestron NexStar and SynScan telescopes: a second configured mount entry no longer disturbs the one in use** (AlpacaCore, issue #3906): the entries of one brand shared one connection, so a Connect, Disconnect or removal of a second entry could close the link of the mount in use, and its AbortSlew and MoveAxis stops could reach that mount. Each entry now has its own connection. One mount of each of these brands can still be connected at a time; the second Connect is refused, and the message says that another mount is connected. When an entry lost its link during motion, the stop it owes waits for that entry's own next Connect and is never sent to the other mount. Not tested on hardware.
+
+### Added (tests)
+- **Shared mount scenarios for two configured entries** (issue #3906): a second entry's Connect and commands, an entry that lost its link, and a stop owed to a lost entry, over every mount with a sequence test. Cases for iOptron, Celestron and SynScan check that of two entries that connect together one gets the link.
