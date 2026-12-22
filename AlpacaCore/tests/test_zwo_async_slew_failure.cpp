@@ -510,6 +510,10 @@ TEST_CASE("ZWO own GOTO remains retargetable until arrival is published unless T
         // Explicit Tracking=false revokes the exception even when the mount already reports it off.
         REQUIRE_NOTHROW(driver->set_tracking(false));
         require_refused_without_writes();
+        // #3921: a Tracking=true the mount refuses leaves it off.
+        mount.override_reply(":Te", "e2#", 1);
+        REQUIRE_THROWS_AS(driver->set_tracking(true), alpacacore::AlpacaException);
+        require_refused_without_writes();
     } else {
         REQUIRE_NOTHROW(driver->slew_to_coordinates_async(6.0, 25.0));
         REQUIRE(wait_until([&] { return mount.count(":MS") == 2; }, 5s));
@@ -1884,7 +1888,10 @@ TEST_CASE("ZWO goto-safety - an async GOTO still running at the slew bound is st
           "[zwo][telescope][async][goto-safety]") {
     Rig rig;
     rig.connect();
+    const bool tracking_off = GENERATE(false, true);  // #3921: Tracking=false does not end the GOTO's bound
+    CAPTURE(tracking_off);
     start_held_goto(rig);
+    if (tracking_off) REQUIRE_NOTHROW(rig.driver->set_tracking(false));
     run_polls(rig, std::chrono::minutes(14) + std::chrono::seconds(56));
     CHECK(count_exact(rig.mount, ":Q") == 0);
     CHECK(read_slewing(*rig.driver) == SlewingRead::True);
@@ -1968,10 +1975,13 @@ TEST_CASE("ZWO goto-safety - a GOTO that comes to rest far from its target fails
     Rig rig;
     rig.connect();
     rig.mount.set_land_short_by(3600.0);  // 1 degree short in Dec
+    const bool tracking_off = GENERATE(false, true);  // #3921: Tracking=false does not end the GOTO's checks
+    CAPTURE(tracking_off);
     REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(6.0, 22.0));
     REQUIRE(wait_until([&] { return rig.mount.count(":MS") == 1; }, 5s));
     REQUIRE_NOTHROW(rig.driver->command_string(":GVP", false));
     rig.await_poll_resumed();
+    if (tracking_off) REQUIRE_NOTHROW(rig.driver->set_tracking(false));
     rig.tick(std::chrono::milliseconds(5500));
     rig.tick();
     std::string message;
@@ -2636,12 +2646,13 @@ TEST_CASE("ZWO goto-safety - a reconnect after a link lost during a GOTO or a Mo
           "[zwo][telescope][async][goto-safety]") {
     Rig rig;
     rig.connect();
-    const bool jog = GENERATE(true, false);
-    CAPTURE(jog);
-    if (jog) {
+    const std::string motion = GENERATE("jog", "goto", "goto, Tracking off");  // the last one: #3921
+    CAPTURE(motion);
+    if (motion == "jog") {
         REQUIRE_NOTHROW(rig.driver->move_axis(1, 1.0));
     } else {
         start_held_goto(rig);
+        if (motion != "goto") REQUIRE_NOTHROW(rig.driver->set_tracking(false));
     }
     REQUIRE(rig.mount.drop_link());
     for (int i = 0; i < 40 && rig.driver->get_connected(); ++i) rig.tick();

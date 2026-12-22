@@ -1195,6 +1195,100 @@ TEST_CASE("ZWO SyncToCoordinates sends its own pair, not a target set earlier",
     CHECK(saw_pair);
 }
 
+// #3921: another client's target write between a slew's publish and its start does not redirect that slew.
+TEST_CASE("ZWO SlewToCoordinates sends its own pair, not a target written while it starts",
+          "[zwo][telescope][unit][clock]") {
+    const bool sync = GENERATE(false, true);
+    CAPTURE(sync);
+    Rig rig;
+    rig.connect();
+    rig.driver->set_tracking(true);
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).initiator.set([&](std::string_view where) {
+        if (where == "Slew start") rig.driver->set_target_right_ascension(3.0);
+    });
+    auto& slew = rig.call([&] {
+        if (sync) {
+            rig.driver->slew_to_coordinates(6.0, -15.0);
+        } else {
+            rig.driver->slew_to_coordinates_async(6.0, -15.0);
+        }
+    });
+    rig.advance_until([&] { return rig.mount.count(":MS") == 1 && slew.wait_for(0ms) == std::future_status::ready; },
+                      50ms, 60s);
+    REQUIRE(rig.mount.count(":MS") == 1);
+    REQUIRE_NOTHROW(slew.get());
+    const auto sent = rig.mount.commands();
+    const auto ms = std::find_if(sent.begin(), sent.end(), [](const auto& c) { return c.starts_with(":MS"); });
+    const auto ra =
+        std::find_if(std::make_reverse_iterator(ms), sent.rend(), [](const auto& c) { return c.starts_with(":Sr"); });
+    REQUIRE(ra != sent.rend());
+    CHECK(ra->starts_with(":Sr06:00:00"));
+}
+
+// #3921: tracking is never turned on between a Park's ":Td" and its ":hP" (an AM5 on firmware 1.8.8 ignores ":hP" while
+// it tracks, #2097), nor on a mount that has parked. Both callers wait for a guide pulse first, and the Park starts
+// during that wait.
+TEST_CASE("ZWO telescope clock - Tracking is not turned on under a Park that started meanwhile",
+          "[zwo][telescope][unit][clock][park]") {
+    const bool jog_stop = GENERATE(true, false);  // the restore after a MoveAxis, or a client's Tracking=true
+    const bool parked = GENERATE(false, true);    // the Park is about to send ":hP", or has ended
+    CAPTURE(jog_stop, parked);
+    alpacacore::test::Latch held;
+    std::atomic<bool> hold_second_park{false};
+    Rig rig;
+    rig.connect();
+    rig.driver->set_tracking(true);
+    rig.advance(250ms);
+    if (jog_stop) rig.driver->move_axis(0, 1.0);
+    auto& seams = alpacacore::vendor::zwo::seams_for_testing(*rig.driver);
+    seams.goto_send.set([&](std::string_view command) {
+        if (command == ":hP" && !parked) held.block();
+    });
+    // A second Park holds the initiator lock and sends nothing, so the caller stays behind it until the mount has
+    // parked.
+    seams.initiator.set([&](std::string_view where) {
+        if (where == "Park" && hold_second_park) held.block();
+    });
+    rig.driver->pulse_guide(0, 8000);
+    // The poll waits for the pulse, so the last sample ages out and turning Tracking on is not a no-op.
+    for (int i = 0; i < 12; ++i) rig.advance(250ms);
+    const int enables = rig.mount.count(":Te");
+    std::promise<std::thread::id> caller;
+    auto& enable = rig.call([&] {
+        caller.set_value(std::this_thread::get_id());
+        if (jog_stop) {
+            rig.driver->move_axis(0, 0.0);
+        } else {
+            rig.driver->set_tracking(true);
+        }
+    });
+    REQUIRE(rig.clock.wait_for_waiter_thread(caller.get_future().get(), kReal));  // in its wait for the pulse
+    if (parked) {
+        rig.driver->park();
+        hold_second_park = true;
+    }
+    auto& park = rig.call([&] { rig.driver->park(); });
+    REQUIRE(held.wait_entered());
+    if (parked) {
+        // Not rig.advance(): the caller wakes too and then waits for the lock, not on the clock.
+        const auto at_park = [&] { return rig.driver->get_at_park(); };
+        for (int i = 0; i < 40 && !alpacacore::test::wait_until(at_park, 50ms); ++i) rig.clock.advance(250ms);
+        REQUIRE(at_park());
+    } else {
+        rig.clock.advance(1500ms);
+        static_cast<void>(rig.mount.wait_for_count(":Te", enables + 1, 300ms));  // comes only with the defect
+    }
+    held.release();
+    REQUIRE_NOTHROW(park.get());
+    if (jog_stop) {
+        CHECK_NOTHROW(enable.get());
+    } else {
+        require_alpaca_error([&] { enable.get(); },
+                             parked ? AlpacaError::InvalidWhileParked : AlpacaError::InvalidOperation);
+    }
+    CHECK(rig.mount.count(":Te") == enables);
+}
+
 // decision 0022 rule 3 (#3693): the first stopped status after ":hC" lands the FindHome, at once or after the move,
 // never at the end of the 5 s window. Slewing is true from the command to that status (rule 2).
 TEST_CASE("ZWO telescope clock - FindHome lands on the first stopped status, not at the 5 s window (#3693)",

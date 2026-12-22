@@ -42,7 +42,8 @@ struct ZwoTelescopeSeams {
     /// "AbortSlew" come after the initiator's GOTO fence and before its first wire command, "MoveAxis fenced" right
     /// after that fence and before the axis claim, and "Park sent", "FindHome sent" and "MoveAxis sent" (a jog) right
     /// after the command, all with initiator_mutex_ held. "Unpark" and "Unpark sent" are the same points with no driver
-    /// lock held. "SlewToTargetAsync" comes after the slew claimed the axes and before it waits for initiator_mutex_,
+    /// lock held. "Slew start" comes once a slew has its target and before its checks, with no driver lock held.
+    /// "SlewToTargetAsync" comes after the slew claimed the axes and before it waits for initiator_mutex_,
     /// and "PulseGuideQueue" after a PulseGuide's checks and before it queues its pulse, both with no driver lock held.
     /// "PulseGuide" comes between the decision to start the pulse drain and its start, with pulse_start_mutex_ held.
     util::TestHook<void(std::string_view)> initiator;
