@@ -534,6 +534,7 @@ public:
 
     bool get_chip_info(const std::string& camera_id, QHYCameraInfo& info) override {
         hit("get_chip_info");
+        mode_at_last_chip_info_ = readout_mode_;
         require_open(camera_id);
         if (!chip_info_available) return false;
         // QHYSDKWrapper::get_chip_info() never writes info.model at all -- the
@@ -855,6 +856,9 @@ public:
         }
         readout_mode_ = mode_index;
     }
+    // The mode the camera runs, kept over a close and a new open, and the one it ran at the last get_chip_info().
+    uint32_t readout_mode() const { return readout_mode_; }
+    uint32_t mode_at_last_chip_info() const { return mode_at_last_chip_info_; }
 
     std::string get_sdk_version() override {
         hit("get_sdk_version");
@@ -1003,6 +1007,7 @@ private:
     uint32_t hbin_ = 1;
     uint32_t bits_ = 16;
     uint32_t readout_mode_ = 0;
+    uint32_t mode_at_last_chip_info_ = 0;
     int cfw_position_ = 0;
 };
 

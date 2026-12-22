@@ -102,6 +102,38 @@ static_assert(util::all_texts_set(kRequestTexts), "every frame-request text is s
 
 class QHYCameraDriver : public CameraDriver, protected alpacacore::AsyncConnectable {
     enum class CoolerOffState : uint8_t { None, Pending, Issued };
+
+    // How the last CoolerOn write ended, shared with the cooler-off body, which captures no driver.
+    class CoolerOffOutcome {
+    public:
+        // A CoolerOn write: it drops the kept failure, and an ON ends the retries of an OFF under way.
+        void begin(bool cooler_on) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            cooler_on_ = cooler_on;
+            failure_.reset();
+        }
+        // Not kept when an ON has replaced the OFF.
+        void fail(const std::string& reason) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!cooler_on_) failure_ = reason;
+        }
+        bool replaced_by_on() const {
+            std::lock_guard<std::mutex> lock(mutex_);
+            return cooler_on_;
+        }
+        std::optional<std::string> failure() const {
+            std::lock_guard<std::mutex> lock(mutex_);
+            return failure_;
+        }
+
+    private:
+        mutable std::mutex mutex_;  // leaf
+        bool cooler_on_{false};
+        std::optional<std::string> failure_;
+    };
+    // A PWM-zero write that fails is sent again, inside the 2 s a Disconnect waits for the body.
+    static constexpr int kCoolerOffAttempts = 3;
+    static constexpr std::chrono::milliseconds kCoolerOffRetryDelay{250};
     struct CachedInt {
         std::optional<int> value;
         std::exception_ptr error;
@@ -462,6 +494,13 @@ private:
             if (info.model.empty()) {
                 sdk_.get_camera_model(id, info.model);
             }
+            // Mode 0, before the reads that follow the mode (chip size, limits): the camera can still run the last
+            // session's mode, because the integrated wheel keeps the shared handle open over a Disconnect. The SDK
+            // does not document whether InitQHYCCD resets it, so it is written, not assumed. One mode: nothing to set.
+            auto modes = load_readout_modes(id);
+            if (modes.size() > 1) {
+                sdk_.set_readout_mode(id, 0);
+            }
             const bool info_valid = sdk_.get_chip_info(id, info);
 
             // Select bit depth (prefer 16-bit)
@@ -475,8 +514,6 @@ private:
             sdk_.set_bin_mode(id, 1, 1);
             sdk_.set_resolution(id, 0, 0, info.max_width, info.max_height);
 
-            // Enumerate readout modes
-            auto modes = load_readout_modes(id);
             const auto range = read_exposure_range(id);
             const auto gain = read_control(id, control::GAIN, "Gain");
             const auto offset = read_control(id, control::OFFSET, "Offset");
@@ -519,6 +556,7 @@ private:
             max_bin_ = max_bin;
             cooler_off_request_->store(CoolerOffState::None);
             cooler_off_warned_ = std::make_shared<std::atomic<bool>>(false);
+            cooler_off_outcome_ = std::make_shared<CoolerOffOutcome>();
             reset_exposure_state_locked();
             // Rule 8: the session reopens on connect; it refuses while a disconnect's join is still running.
             session_.open();
@@ -706,6 +744,10 @@ public:
         if (!camera_info_valid_ || !camera_info_.has_cooler) {
             throw AlpacaException("This QHY camera has no cooler", AlpacaError::PropertyNotImplemented);
         }
+        // The last CoolerOn=false did not reach the camera: raised until the next CoolerOn write or a reconnect.
+        if (const auto failure = cooler_off_outcome_->failure()) {
+            throw AlpacaException("The cooler could not be turned off: " + *failure, AlpacaError::DriverException);
+        }
         return cooler_on_;
     }
 
@@ -722,6 +764,7 @@ public:
                 }
                 cooler_on_ = true;
                 request = ++cooler_on_requests_;
+                cooler_off_outcome_->begin(true);
                 auto pending = CoolerOffState::Pending;
                 cooler_off_request_->compare_exchange_strong(pending, CoolerOffState::None);
                 if (disconnecting_) {
@@ -751,6 +794,7 @@ public:
                 throw AlpacaException("This QHY camera has no cooler", AlpacaError::PropertyNotImplemented);
             }
             cooler_on_ = false;
+            cooler_off_outcome_->begin(false);
             // Even a coalesced OFF must stop a worker started by an intervening ON.
             stop_temp_control_locked();
             if (!cooler_off_running_->load() || cooler_off_request_->load() != CoolerOffState::Issued) {
@@ -1177,11 +1221,10 @@ public:
         return readout_modes_;  // never empty while connected: load_readout_modes() falls back to "Normal"
     }
 
+    // The SDK names the camera model, not the sensor part, and a model is not a sensor name (ICameraV4: "" if unknown).
     std::string get_sensor_name() const override {
         ensure_connected();
-        std::lock_guard<std::mutex> lock(mutex_);
-        ensure_connected();
-        return camera_info_valid_ ? camera_info_.model : std::string();  // unknown: "" (ICameraV4 SensorName)
+        return {};
     }
 
     SensorType get_sensor_type() const override {
@@ -1855,7 +1898,8 @@ private:
     std::shared_ptr<std::atomic<bool>> cooler_off_warned_{std::make_shared<std::atomic<bool>>(false)};
     std::shared_ptr<std::atomic<CoolerOffState>> cooler_off_request_{
         std::make_shared<std::atomic<CoolerOffState>>(CoolerOffState::None)};
-    // OFF acceptance and a cancelled worker's claim/retirement are indivisible.
+    std::shared_ptr<CoolerOffOutcome> cooler_off_outcome_{std::make_shared<CoolerOffOutcome>()};
+    // OFF acceptance and a cancelled or failed worker's claim/retirement are indivisible.
     std::shared_ptr<std::mutex> cooler_off_request_mutex_{std::make_shared<std::mutex>()};
 
     // Telemetry (non-blocking cached temperature / cooler power), polled by telemetry_slot_.
@@ -2159,6 +2203,7 @@ private:
         if (cooler_off_running_->load()) return;
         std::string id;
         std::shared_ptr<std::atomic<bool>> warned;
+        std::shared_ptr<CoolerOffOutcome> outcome;
         auto running = std::make_shared<std::atomic<bool>>(true);
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -2166,6 +2211,7 @@ private:
             id = camera_id_.value_or("");
             stop_temp_control_locked();
             warned = cooler_off_warned_;
+            outcome = cooler_off_outcome_;
             cooler_off_running_ = running;
         }
         try {
@@ -2173,7 +2219,7 @@ private:
             // Not cancellable: an accepted OFF owns its PWM-zero attempt, so the
             // body ignores its context and the destructor waits for it.
             cooler_off_slot_.start([action = std::move(action), running, temp_calls = temp_calls_in_flight_, warned,
-                                    request = cooler_off_request_, request_mutex = cooler_off_request_mutex_,
+                                    outcome, request = cooler_off_request_, request_mutex = cooler_off_request_mutex_,
                                     hook = on_worker_start_, clock = &clock_](util::OperationContext&) mutable {
                 // Declared before the guard: a failed claim releases the action
                 // and clears running before another OFF can publish Pending.
@@ -2186,6 +2232,12 @@ private:
                         flag->store(false);
                     }
                 } guard{std::move(action), running};
+                // Ends this OFF with the request lock held until running is cleared, so an OFF accepted now starts its
+                // own worker instead of joining this one.
+                const auto retire = [&] {
+                    if (!request_lock.owns_lock()) request_lock.lock();
+                    request->store(CoolerOffState::None);
+                };
                 try {
                     if (hook) hook(QHYWorker::CoolerOff);
                     // shortcut: a permanently wedged PID retains this handle; use cancellation if QHY adds it.
@@ -2194,31 +2246,62 @@ private:
                     request_lock.lock();
                     if (!request->compare_exchange_strong(pending, CoolerOffState::Issued)) return;
                     request_lock.unlock();
-                    const auto started = clock->now();
-                    ALPACA_LOG_INFO("QHY", "Calling SetQHYCCDParam(MANULPWM,0)...");
-                    try {
-                        guard.action();
-                        const auto ms =
-                            std::chrono::duration_cast<std::chrono::milliseconds>(clock->now() - started).count();
-                        ALPACA_LOG_INFO("QHY",
-                                        "SetQHYCCDParam(MANULPWM,0) returned OK after " + std::to_string(ms) + "ms");
-                    } catch (const std::exception& e) {
-                        logging::log(warned->exchange(true) ? logging::LogLevel::Info : logging::LogLevel::Warn, "QHY",
-                                     "SetQHYCCDParam(MANULPWM,0) failed: " + std::string(e.what()));
-                    } catch (...) {
-                        logging::log(warned->exchange(true) ? logging::LogLevel::Info : logging::LogLevel::Warn, "QHY",
-                                     "SetQHYCCDParam(MANULPWM,0) failed: unknown exception");
+                    for (int attempt = 1;; ++attempt) {
+                        const auto failure = write_pwm_zero(guard.action, *clock);
+                        if (!failure) return;
+                        const std::string text = "SetQHYCCDParam(MANULPWM,0) failed: " + failure->reason;
+                        if (failure->camera_gone || attempt == kCoolerOffAttempts) {
+                            logging::log(warned->exchange(true) ? logging::LogLevel::Info : logging::LogLevel::Warn,
+                                         "QHY", text);
+                            retire();
+                            outcome->fail(text);
+                            return;
+                        }
+                        ALPACA_LOG_DEBUG("QHY", text + "; trying again");
+                        clock->sleep_for(kCoolerOffRetryDelay);
+                        request_lock.lock();
+                        if (outcome->replaced_by_on()) {
+                            retire();
+                            return;
+                        }
+                        request_lock.unlock();
                     }
                 } catch (const std::exception& e) {
                     ALPACA_LOG_ERROR("QHY", "Cooler OFF cleanup failed: " + std::string(e.what()));
+                    retire();
+                    outcome->fail(e.what());
                 } catch (...) {
                     ALPACA_LOG_ERROR("QHY", "Cooler OFF cleanup failed: unknown exception");
+                    retire();
+                    outcome->fail("unknown exception");
                 }
             });
         } catch (...) {
             running->store(false);
+            outcome->fail("the write could not be started");
             throw;
         }
+    }
+
+    struct PwmZeroFailure {
+        std::string reason;
+        bool camera_gone{false};
+    };
+
+    // One MANULPWM=0 write; empty when the camera took it.
+    static std::optional<PwmZeroFailure> write_pwm_zero(const std::function<void()>& action, util::TaskClock& clock) {
+        const auto started = clock.now();
+        ALPACA_LOG_INFO("QHY", "Calling SetQHYCCDParam(MANULPWM,0)...");
+        try {
+            action();
+        } catch (const std::exception& e) {
+            return PwmZeroFailure{e.what(), util::is_link_loss(e)};
+        } catch (...) {
+            return PwmZeroFailure{"unknown exception"};
+        }
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(clock.now() - started).count();
+        ALPACA_LOG_INFO("QHY", "SetQHYCCDParam(MANULPWM,0) returned OK after " + std::to_string(ms) + "ms");
+        return std::nullopt;
     }
 
     // Bounded wait for OFF cleanup; never joins or detaches (issue #1736).
