@@ -785,6 +785,15 @@ TEST_CASE("QHY C API wrapper - a wheel call on a camera that left USB is refused
     plug("2");
     fq::reset();
     sdk().set_sysfs_root_for_testing(root);
+    // The sysfs root is process-wide: put it back on every exit, a failed REQUIRE included.
+    struct RestoreSysfs {
+        fs::path root;
+        ~RestoreSysfs() {
+            sdk().set_sysfs_root_for_testing("/sys");
+            std::error_code ec;
+            fs::remove_all(root, ec);
+        }
+    } restore{root};
     auto& camera = add_camera("QHYminiCam8M-3", "QHYminiCam8M");
     {
         Open open("QHYminiCam8M-3");
@@ -813,8 +822,5 @@ TEST_CASE("QHY C API wrapper - a wheel call on a camera that left USB is refused
         CHECK(sdk().get_cfw_position("QHYminiCam8M-3") == 4);
         CHECK_FALSE(sdk().camera_replugged("QHYminiCam8M-3"));
     }
-    sdk().set_sysfs_root_for_testing("/sys");
-    std::error_code ec;
-    fs::remove_all(root, ec);
     fq::reset();
 }

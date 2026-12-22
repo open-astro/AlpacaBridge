@@ -957,7 +957,8 @@ TEST_CASE("QHY Filter Wheel Driver - A removal on a status read drops Connected"
 }
 
 // Design limit, GREEN on the parent by intent: an idle wheel serves Position from
-// its cache and makes no SDK call, so it cannot see a removal until a move.
+// its cache and makes no SDK call, so it cannot see the SDK's removal code until a
+// move. A pull it finds through sysfs instead (the #3526 cases).
 // Falsified by: qhy_filterwheel_driver.cpp cached_or_id() never serving cached_position_, so idle reads go live.
 TEST_CASE("QHY Filter Wheel Driver - An idle Position read makes no SDK call and keeps the link",
           "[qhy][filterwheel][unit]") {
