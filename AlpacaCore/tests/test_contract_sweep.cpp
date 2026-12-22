@@ -3816,7 +3816,7 @@ Tier2Host tier2_host_weewx_observingconditions() {
     auto make = [](bool hold, bool refuse) {
         auto http = std::make_shared<alpacacore::test::FakeHttpClient>([] {
             const long long now = static_cast<long long>(std::time(nullptr));
-            return R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0},"outHumidity":{"value":40.0},)"
+            return R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0,"units":"\u00b0F"},"outHumidity":{"value":40.0},)"
                    R"("dateTime":{"value":)" +
                    std::to_string(now) + "}}}}";
         });
