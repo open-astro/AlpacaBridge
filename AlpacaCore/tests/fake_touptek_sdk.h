@@ -246,6 +246,12 @@ public:
 
     int ref_count(const std::string& id) const { return refs_.count(id); }
 
+    // The TEC state the camera starts with; set before a driver connects.
+    void set_tec_state(bool on, int target_deciC) {
+        tec_on_ = on;
+        tec_target_ = target_deciC;
+    }
+
     // Convenience: a plausible cooled mono camera with every capability the
     // drivers probe, so most tests only tweak what they care about.
     static ToupCameraInfo default_camera(const std::string& id, const std::string& name) {

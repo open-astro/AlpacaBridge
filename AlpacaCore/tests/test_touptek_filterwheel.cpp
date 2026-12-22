@@ -1241,3 +1241,23 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - the test seams refuse another vendo
     CHECK_THROWS_AS(alpacacore::vendor::touptek::seams_for_testing(*other), std::bad_cast);
 }
 #endif
+
+// Issue #3922: the newer Disconnect wins, and of a lost link it still drops the reason (decision 0009 rule 5).
+// Falsified by: touptek_filterwheel_driver.cpp set_connected() returning when consume_pending_disconnect() is true.
+TEST_CASE(
+    "ToupTek AFW Filter Wheel Driver - a Disconnect that overtakes a lost wheel's Connect clears the loss (#3922)",
+    "[touptek][filterwheel][unit][link][issue3922]") {
+    ConnectedAfw wheel;
+    wheel.fake.throw_from.insert(kPositionCall);
+    for (int i = 0; i < 3; ++i) {
+        CHECK_THROWS(wheel.driver->get_position());
+    }
+    wheel.clock.advance(alpacacore::util::kLinkStalenessBound);
+    require_alpaca_error([&] { (void)wheel.driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
+    REQUIRE_FALSE(wheel.driver->get_link_fault().empty());
+    const int closes = wheel.fake.call_count("close_filter_wheel");
+
+    alpacacore::test::disconnect_overtakes_connect(*wheel.driver);
+    CHECK(wheel.driver->get_link_fault().empty());
+    CHECK(wheel.fake.call_count("close_filter_wheel") == closes);
+}

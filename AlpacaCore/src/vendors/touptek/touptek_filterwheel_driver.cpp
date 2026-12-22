@@ -155,6 +155,11 @@ public:
         if (!connected && record_disconnect_if_connect_in_flight(link_.is_open())) {
             return;
         }
+        // A Disconnect that arrived after this connect was requested but before this thread took the transition lock
+        // is newer: it wins and runs below. Of a lost link it still drops the reason (issue #3922).
+        if (connected && consume_pending_disconnect(link_.is_open())) {
+            connected = false;
+        }
         // A Disconnect of a lost link (Connected already reads false) still runs: it drops the kept loss reason
         // (decision 0009 rule 5).
         if (connected == link_.is_open() && (connected || link_.reason().empty())) {
@@ -166,13 +171,6 @@ public:
         if (connected) {
             // waiting_for_slot_ is false here: it is set and cleared inside one hold of
             // transition_mutex_, which this call holds, so a second connect cannot double-open.
-            if (consume_pending_disconnect(link_.is_open())) {
-                // A disconnect arrived AFTER this connect was requested but before
-                // this thread took the transition lock (the spawner publishes the in-flight
-                // state first). The disconnect is newer, so it supersedes this connect:
-                // consume the flag and stay disconnected instead of opening the wheel.
-                return;
-            }
             // A new epoch first, the loss reason cleared with it (decision 0009 rule 5): a read that captured the
             // old link can no longer drop this one. The relink consumes the loss stamp (rule 3).
             (void)link_.begin_connect();
