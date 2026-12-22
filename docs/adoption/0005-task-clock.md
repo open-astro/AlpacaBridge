@@ -21,6 +21,7 @@ Symbol: `TaskClock`
 | Sky-Watcher SynLink switch | `AlpacaCore/src/vendors/skywatcher/skywatcher_synlink_switch_driver.cpp` | adopted | | the 1 s sensor poll (`util::PolledState`) waits on the clock |
 | Celestron CGX telescope | `AlpacaCore/src/vendors/celestron/celestron_cgx_telescope_driver.cpp` | adopted | #1409, #1983 | continuity deadline and sleeps (#1404); UTC anchor elapsed time and host-discipline re-check (#1983); the GOTO correction lead, an elapsed time added to the UTC a correction aims at (rule 3); the UTC value stays on `system_clock` |
 | ToupTek camera | `AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp` | adopted | #1268 | |
+| Altair camera | `AlpacaCore/src/vendors/altair/altair_camera_driver.cpp` | adopted | #3924 | the clock is passed on to the ToupTek camera driver it is built on |
 | ToupTek filter wheel | `AlpacaCore/src/vendors/touptek/touptek_filterwheel_driver.cpp` | adopted | #1268 | |
 | Player One camera | `AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp` | adopted | #1279 | |
 | Player One filter wheel | `AlpacaCore/src/vendors/playerone/playerone_filterwheel_driver.cpp` | adopted | #3253 | the Position cache age, its fault stamp (the decision 0009 staleness bound) and the loss stamp |
@@ -58,7 +59,7 @@ Symbol: `TaskClock`
 | PrimaLuceLab GIOTTO flat panel | `AlpacaCore/src/vendors/primalucelab/primalucelab_giotto_driver.cpp`, `AlpacaCore/src/vendors/primalucelab/primalucelab_unit.h` | adopted |  | on the clock from its first slot: state poll, the decision 0009 staleness bound (`PolledState`) and the link-loss stamp (decision 0009 rule 3) |
 | ZWO EAF focuser | `AlpacaCore/src/vendors/zwo/zwo_focuser_driver.cpp` | adopted | #1666 | status cache age and its fault stamp (the decision 0009 staleness bound) |
 | ZWO dew heater switch | `AlpacaCore/src/vendors/zwo/zwo_switch_driver.cpp` | adopted | #1667 | heater read cache age and its fault stamp (the decision 0009 staleness bound) |
-| ZWO EFW filter wheel | `AlpacaCore/src/vendors/zwo/zwo_filterwheel_driver.cpp` | adopted | #1668 | Position cache age and its fault stamp (the decision 0009 staleness bound) |
+| ZWO EFW filter wheel | `AlpacaCore/src/vendors/zwo/zwo_filterwheel_driver.cpp` | adopted | #1668 | Position cache age and its fault stamp (the decision 0009 staleness bound), and the 30 s move deadline (#3920) |
 | ZWO CAA rotator | `AlpacaCore/src/vendors/zwo/zwo_rotator_driver.cpp` | adopted | #1668 | status cache age and its fault stamp (the decision 0009 staleness bound) |
 | WeeWX observing conditions | `AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp` | adopted | #2085, #1984 | feed poll interval wait (#2085) and its fault stamp (the decision 0009 staleness bound, #1984) |
 | OpenWeather observing conditions | `AlpacaCore/src/vendors/openweather/openweather_observingconditions_driver.cpp` | adopted | #3195 | reply poll interval wait and its fault stamp (the decision 0009 staleness bound), as WeeWX |

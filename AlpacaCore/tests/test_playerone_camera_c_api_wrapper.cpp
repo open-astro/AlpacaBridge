@@ -724,3 +724,56 @@ TEST_CASE("Player One camera wrapper - no replug unless an open camera's USB dev
     }
     CHECK_FALSE(wrapper.camera_replugged(kCameraId));  // closed again
 }
+
+// Issue #3922: a camera's Connect must not share the open the thermal switch holds from before a pull and a replug.
+// Falsified by: playerone_sdk_wrapper.cpp close_stale_open() returning without the close for a reading below absolute
+// zero or for a code that means the camera is gone, or closing an open that answers.
+TEST_CASE(
+    "Player One camera wrapper - an open from before a replug is closed and opened again, a live one kept (#3922)",
+    "[playerone][camera-c-api][issue3922]") {
+    fake::reset();
+    auto& camera = add_camera();
+    auto& wrapper = PlayerOneSDKWrapper::instance();
+    wrapper.close_stale_open(kCameraId);  // nobody holds it: nothing to ask or close
+    CHECK(fake::state().count("POAGetConfig") == 0);
+
+    OpenCamera thermal_switch(wrapper);
+    wrapper.init_camera(kCameraId);
+    wrapper.close_stale_open(kCameraId);  // it answers
+    CHECK(fake::state().count("POACloseCamera") == 0);
+    // An answer that is no removal evidence keeps it too.
+    fake::state().fail_next("POAGetConfig", POA_ERROR_OPERATION_FAILED);
+    wrapper.close_stale_open(kCameraId);
+    CHECK(fake::state().count("POACloseCamera") == 0);
+
+    std::size_t closes = 0;
+    for (const bool answers_minus_300 : {true, false}) {
+        INFO("answers -300: " << answers_minus_300);
+        if (answers_minus_300) {
+            camera.stale_open = true;
+        } else {
+            fake::state().fail_next("POAGetConfig", POA_ERROR_NOT_OPENED);
+        }
+        wrapper.close_stale_open(kCameraId);
+        CHECK(fake::state().count("POACloseCamera") == ++closes);
+        CHECK_FALSE(wrapper.camera_replugged(kCameraId));
+        // Refused: the switch's count stays, and the next open tries again.
+        fake::state().fail_next("POAOpenCamera", POA_ERROR_OPERATION_FAILED);
+        CHECK_THROWS_AS(wrapper.open_camera(kCameraId), AlpacaException);
+        OpenCamera connect(wrapper);
+        CHECK(camera.open);
+        CHECK_FALSE(camera.initialized);
+        wrapper.init_camera(kCameraId);
+        CHECK(camera.initialized);  // the new open is initialised again
+        CHECK(wrapper.get_temperature_c(kCameraId) == -12.5);
+        connect.close();
+        CHECK(camera.open);  // the switch still holds it
+    }
+
+    camera.stale_open = true;
+    wrapper.close_stale_open(kCameraId);
+    CHECK_FALSE(camera.open);
+    thermal_switch.close();  // the last holder of an open that is already closed
+    CHECK(fake::state().count("POACloseCamera") == closes + 1);
+    CHECK_NOTHROW(fake::reset());
+}

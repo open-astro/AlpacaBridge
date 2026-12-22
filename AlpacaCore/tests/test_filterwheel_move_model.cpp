@@ -33,6 +33,7 @@
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_qhy_cfw3.h"
+#include "fake_task_clock.h"
 #include "fake_zwo_efw_sdk.h"
 
 namespace {
@@ -92,12 +93,13 @@ private:
 };
 
 struct ZwoRig {
+    alpacacore::test::FakeTaskClock clock;  // stands still, so the frame a Connect cached never ages
     TransitZwoSdk sdk;
     std::unique_ptr<alpacacore::FilterWheelDriver> driver;
 
     ZwoRig() {
         sdk.fake.slot_count = kSlots;
-        driver = alpacacore::vendor::zwo::create_zwo_efw_filterwheel(0, sdk.fake.id, sdk);
+        driver = alpacacore::vendor::zwo::create_zwo_efw_filterwheel(0, sdk.fake.id, sdk, clock);
     }
     void connect_at(int slot) {
         sdk.fake.position = slot;
@@ -211,9 +213,7 @@ void position_ignores_transit_slots_until_the_target_is_reported() {
 
 }  // namespace
 
-// One TEST_CASE per driver and case body, named in full so the Falsified by gate can find each. "[!shouldfail]" marks a
-// case the ZWO driver diverges on (testing instructions): CI then fails if the divergence goes away without the
-// instructions being updated.
+// One TEST_CASE per driver and case body, named in full so the Falsified by gate can find each.
 
 TEST_CASE("Filter wheel move model - Position is -1 while moving, then the target (ZWO EFW)",
           "[filterwheel][move-model][zwo][unit]") {
@@ -256,7 +256,7 @@ TEST_CASE("Filter wheel move model - InvalidValue precedes NotConnected (QHY CFW
 }
 
 TEST_CASE("Filter wheel move model - a cache primed at connect needs no read (ZWO EFW)",
-          "[filterwheel][move-model][zwo][unit][!shouldfail]") {
+          "[filterwheel][move-model][zwo][unit]") {
     a_cache_primed_at_connect_answers_without_a_device_read<ZwoRig>();
 }
 
@@ -266,7 +266,7 @@ TEST_CASE("Filter wheel move model - a cache primed at connect needs no read (QH
 }
 
 TEST_CASE("Filter wheel move model - transit slots never reach Position (ZWO EFW)",
-          "[filterwheel][move-model][zwo][unit][!shouldfail]") {
+          "[filterwheel][move-model][zwo][unit]") {
     position_ignores_transit_slots_until_the_target_is_reported<ZwoRig>();
 }
 

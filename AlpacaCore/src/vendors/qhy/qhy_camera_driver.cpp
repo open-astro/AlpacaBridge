@@ -22,6 +22,7 @@
 #include <alpacacore/util/link_epoch.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/thermal_reading.h>
 #include <alpacacore/vendor/qhy/detail/qhy_enumeration.h>
 #include <alpacacore/vendor/qhy/qhy_camera_driver.h>
 #include <alpacacore/vendor/qhy/qhy_sdk_wrapper.h>
@@ -440,9 +441,7 @@ private:
         // Base gate (obligation 5) BEFORE the idempotency check: a connect must
         // honor a newer pending disconnect by staying down. This function split
         // on `connected` above, so only the connect-side gate belongs here.
-        if (consume_pending_disconnect(link_.is_open())) {
-            return;
-        }
+        const bool superseded = consume_pending_disconnect(link_.is_open());
         if (link_.is_open()) {
             return; // already connected
         }
@@ -453,6 +452,8 @@ private:
             disconnect_locked(true);
             lock.lock();
         }
+        // The newer Disconnect wins; of a lost link it has dropped the reason above (issue #3922).
+        if (superseded) return;
         // A new epoch, the reason cleared: a call that captured the lost link cannot drop this one. The relink
         // consumes the loss stamp (decision 0009 rule 3).
         (void)link_.begin_connect();
@@ -525,11 +526,13 @@ private:
             // never substitutes a value: the property keeps reporting one.
             bool temp_valid = false;
             double temperature = 0.0;
+            util::TaskClock::clock::time_point temp_time{};
             if (info_valid && info.has_cooler) {
                 try {
                     if (sdk_.is_control_available(id, control::CURTEMP)) {
                         temperature = sdk_.get_param(id, control::CURTEMP);
-                        temp_valid = true;
+                        temp_valid = temperature != kParamReadError;
+                        temp_time = clock_.now();
                     }
                 } catch (const std::exception& e) {
                     ALPACA_LOG_DEBUG("QHY", "Connect-time CURTEMP seed failed: " + std::string(e.what()));
@@ -561,6 +564,7 @@ private:
             session_.open();
             telemetry_ccd_temp_c_ = temperature;
             telemetry_temp_valid_ = temp_valid;
+            telemetry_temp_time_ = temp_time;
             telemetry_temp_unsupported_ = false;
             open_id_ = id;
             link_.publish_open();
@@ -723,8 +727,10 @@ public:
                                   AlpacaError::PropertyNotImplemented);
         }
         // The value comes from the telemetry thread's last good CURTEMP read.
-        // Never substitute the setpoint or a fixed number for a missing reading.
+        // Never substitute the setpoint or a fixed number for a missing reading. The poll pauses during an exposure
+        // and a mode change, so an old reading is refused, not served as current (issue #3924).
         if (telemetry_temp_valid_) {
+            util::require_current_thermal_reading(clock_.now() - telemetry_temp_time_, "CCDTemperature");
             ALPACA_LOG_TRACE("QHY", "get_ccd_temperature exit (telemetry)");
             return telemetry_ccd_temp_c_;
         }
@@ -1244,16 +1250,14 @@ public:
         // Reject physically impossible or unreasonable setpoints before locking.
         util::check_ccd_setpoint(temperature, kSetpointBounds, kRequestTexts);
         ensure_connected();
-        check_configuration_write();
-        std::lock_guard<std::mutex> io_lock(io_mutex_);
         std::lock_guard<std::mutex> lock(mutex_);
         ensure_connected();
         if (camera_info_valid_ && !camera_info_.has_cooler) {
             throw AlpacaException("Cooler not available", AlpacaError::PropertyNotImplemented);
         }
-        ensure_not_exposing_locked();
+        // No device call, so an exposure does not refuse it (issue #3922): the regulation step sends the target, and
+        // it sends nothing until the exposure is over.
         target_temp_ = temperature;
-        // If cooler is on and connected, the temp control thread picks up the new target
     }
 
     int get_start_x() const override {
@@ -1924,6 +1928,7 @@ private:
     double telemetry_ccd_temp_c_{0.0};
     double telemetry_cooler_power_{0.0}; // percentage 0.0–100.0
     bool telemetry_temp_valid_{false};
+    util::TaskClock::clock::time_point telemetry_temp_time_{};  // when the last good reading was taken
     // CURTEMP was probed and the SDK says the camera has no such control.
     bool telemetry_temp_unsupported_{false};
     bool telemetry_power_valid_{false};
@@ -2141,7 +2146,7 @@ private:
         ensure_not_exposing_locked();
     }
 
-    // Reject runtime register writes (gain/offset/bin/ROI/readout/temp) while a
+    // Reject runtime register writes (gain/offset/bin/ROI/readout) while a
     // frame is integrating: the exposure body is blocked in
     // GetQHYCCDSingleFrame holding no lock, so a mid-exposure write would race
     // the live integration and corrupt the frame or the buffer geometry.
@@ -2504,8 +2509,8 @@ private:
                         if (sdk_.is_control_available(id, control::CURTEMP)) {
                             list_checks_left = kUnsupportedListChecks;
                             temp_c = sdk_.get_param(id, control::CURTEMP);
-                            have_temp = true;
-                            if (temp_c == kParamReadError) {  // the SDK's failed-read answer: a pull or a bad read
+                            have_temp = temp_c != kParamReadError;
+                            if (!have_temp) {  // the SDK's failed-read answer: a pull or a bad read
                                 (void)loss_evidence(link_word, id, nullptr);
                             }
                         } else {
@@ -2528,6 +2533,7 @@ private:
                     }
                     if (have_temp) {
                         telemetry_ccd_temp_c_ = temp_c;
+                        telemetry_temp_time_ = clock_.now();
                         telemetry_temp_valid_ = true;
                         telemetry_temp_unsupported_ = false;
                     } else {

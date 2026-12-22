@@ -1033,7 +1033,7 @@ std::vector<Probe> not_implemented_probes(AlpacaDriver& d, const ContractEntry& 
             p.push_back({"get_offsets", [&] { (void)c.get_offsets(); }});
             p.push_back({"get_heat_sink_temperature", [&] { (void)c.get_heat_sink_temperature(); }});
             p.push_back({"get_sub_exposure_duration", [&] { (void)c.get_sub_exposure_duration(); }});
-            p.push_back({"set_sub_exposure_duration", [&] { c.set_sub_exposure_duration(0.0); }});
+            p.push_back({"set_sub_exposure_duration", [&] { c.set_sub_exposure_duration(1.0); }});
             p.push_back({"pulse_guide", [&] { c.pulse_guide(0, 0); }});
             p.push_back({"stop_exposure", [&] { c.stop_exposure(); }});
             p.push_back({"get_electrons_per_adu", [&] { (void)c.get_electrons_per_adu(); }});
@@ -6609,7 +6609,7 @@ TEST_CASE("Contract sweep - filter wheels - names and offsets while disconnected
 #define CS2_IMAGE_PRB(id)
 #define CS2_IMAGE_NPR(id)
 // LastExposure* before any image: cameras only. Every camera id is named here, so a new camera host fails to
-// compile until it says whether it takes the case. The #1397 hold still applies to ToupTek/Altair cooler work.
+// compile until it says whether it takes the case.
 #define CS2_LASTEXP(id, kind) CS2_LASTEXP_##kind(id)
 #define CS2_LASTEXP_TEL(id)
 #define CS2_LASTEXP_PRB(id)

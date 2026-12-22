@@ -47,6 +47,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -546,6 +547,29 @@ int main() {
             EXPECT(error_number(response) == 0x40B && error_message(response) == "Device has been removed");
             EXPECT(!probe->get_connected());
         }
+    }
+
+    {
+        // case: removing a camera ends its stalled image download, so the request lets the driver go (#3924)
+        auto camera = std::make_shared<route_table_stubs::StalledCameraStub>(9712);
+        const std::weak_ptr<route_table_stubs::StalledCameraStub> alive = camera;
+        EXPECT(alpacacore::management::DeviceRegistry::instance().register_device(camera));
+        alpacahttp::Router router;
+        std::string answer;
+        std::thread reader([&] { answer = error_message(route(router, "GET", "/api/v1/camera/9712/imagearray")); });
+        for (int i = 0; i < 500 && camera->readers.load() == 0; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        EXPECT(camera->readers.load() == 1);
+        camera.reset();
+        const auto began = std::chrono::steady_clock::now();
+        const auto removed =
+            route(router, "POST", "/management/v1/removedevice", R"({"deviceType":"camera","deviceNumber":9712})");
+        EXPECT(error_number(removed) == 0);
+        reader.join();
+        EXPECT(std::chrono::steady_clock::now() - began < std::chrono::seconds(4));
+        EXPECT(answer == "ended");
+        EXPECT(alive.expired());
     }
 
     {

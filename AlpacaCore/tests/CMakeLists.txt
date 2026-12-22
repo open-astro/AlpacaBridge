@@ -329,7 +329,7 @@ if(TARGET alpacacore_remotealpaca)
          test_remotealpaca_safetymonitor.cpp test_remotealpaca_rotator.cpp test_remotealpaca_concurrency_stress.cpp
          test_remotealpaca_filterwheel.cpp test_remotealpaca_switch.cpp test_remotealpaca_telescope.cpp
          test_remotealpaca_focuser.cpp test_remotealpaca_covercalibrator.cpp
-         test_remotealpaca_dome.cpp test_remotealpaca_camera.cpp)
+         test_remotealpaca_dome.cpp test_remotealpaca_camera.cpp test_remotealpaca_commands_after_disconnect.cpp)
 endif()
 if(TARGET alpacacore_weewx)
     # ObservingConditions [stress] coverage over the scripted HTTP client, #271, #1070, #1753.
@@ -691,6 +691,16 @@ if(TARGET alpacacore_ioptron)
     target_link_options(alpacacore_iguider_v4l2_tests PRIVATE
         "LINKER:--wrap=open,--wrap=ioctl,--wrap=close,--wrap=mmap,--wrap=munmap,--wrap=poll")
     catch_discover_tests(alpacacore_iguider_v4l2_tests)
+endif()
+
+# The HTTP client with a resolver that never answers: its own executable, because it replaces getaddrinfo() (#3918).
+if(TARGET alpacacore_http_client)
+    add_executable(alpacacore_http_client_lookup_tests test_http_client_lookup.cpp)
+    target_link_libraries(alpacacore_http_client_lookup_tests PRIVATE alpacacore_http_client ${CATCH2_MAIN_TARGET}
+        ${CMAKE_DL_LIBS})
+    # Exports getaddrinfo(), so libcurl.so binds to it.
+    set_target_properties(alpacacore_http_client_lookup_tests PROPERTIES ENABLE_EXPORTS ON)
+    catch_discover_tests(alpacacore_http_client_lookup_tests)
 endif()
 
 # The PrimaLuceLab driver, link and JSON cases in their own executable. The all-vendors, coverage-instrumented

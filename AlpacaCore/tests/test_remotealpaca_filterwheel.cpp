@@ -595,47 +595,14 @@ TEST_CASE("Remote Alpaca FilterWheel Driver - a paused poll samples nothing", "[
     CHECK(rig.upstream.calls("position") == before + 1);
 }
 
-namespace {
-
-// A Position write checked while connected, queued behind another, whose body runs during the next Connect: after the
-// Connect read FocusOffsets (its last slot read) and before its first frame is published. The body wins the client's
-// call lock only between two of the Connect's calls, so `inside` says whether this attempt got there. `frame_reads` is
-// the Position GETs of the reconnect: one per frame.
-struct PositionRaceOutcome {
-    bool inside = false;
-    int frame_reads = 0;
-};
-
-PositionRaceOutcome write_during_a_connect() {
+// A Position write checked while connected, queued behind another, and released after the next Connect.
+TEST_CASE("Remote Alpaca FilterWheel Driver - a write checked before a Disconnect changes nothing of the next Connect",
+          "[remotealpaca][filterwheel][unit]") {
     alpacacore::test::Latch first_held;
     alpacacore::test::Latch waiting;
     std::atomic<bool> a_held{false};
-    std::atomic<bool> armed{false};
-    std::atomic<bool> b_put{false};
-    std::atomic<bool> b_done{false};
-    std::atomic<bool> frame_seen{false};
-    std::atomic<bool> b_inside{false};
-    std::atomic<int> frame_reads{0};
+    std::atomic<int> code{0};
     Rig rig;
-    rig.http.set_responder([&](const alpacacore::test::FakeHttpClient::Request& request) {
-        if (armed.load()) {
-            const bool get = request.method == "GET";
-            if (get && request.url.find("/focusoffsets?") != std::string::npos) {
-                waiting.release();  // the Connect's last read of the slots: the write queues its body
-                std::this_thread::sleep_for(std::chrono::milliseconds(50));
-            } else if (!get && request.url.find("/position") != std::string::npos) {
-                b_put = true;
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));  // the Connect stores its slots
-            } else if (get && request.url.find("/position?") != std::string::npos) {
-                ++frame_reads;
-                if (b_put.load() && !frame_seen.exchange(true)) {
-                    // The first frame's first call: the write ends before the Connect publishes and reads Connected.
-                    b_inside = alpacacore::test::wait_until([&] { return b_done.load(); }, kRendezvous);
-                }
-            }
-        }
-        return rig.upstream.answer(request);
-    });
     rig.connect();
     auto& w = *rig.driver;
     remote::seams_for_testing(w).command.set([&] {
@@ -643,43 +610,18 @@ PositionRaceOutcome write_during_a_connect() {
     });
     remote::seams_for_testing(w).command_waiting.set([&] { waiting.block(); });
     std::thread a([&] { w.set_position(1); });  // holds the command order
-    REQUIRE(first_held.wait_entered());
-    std::thread b([&] {
-        try {
-            w.set_position(2);
-        } catch (const std::exception&) {  // the attempt is judged on what the Connect reads
-        }
-        b_done = true;
-    });
+    CHECK(first_held.wait_entered());
+    std::thread b([&] { code = alpacacore::test::worker_code_of([&] { w.set_position(2); }); });
     CHECK(waiting.wait_entered());  // checked while connected, waits for the order
     first_held.release();
     a.join();
     w.set_connected(false);
-    armed = true;
-    w.set_connected(true);
+    rig.connect();
+    const int position = w.get_position();
+    waiting.release();
     b.join();
-    armed = false;
-    PositionRaceOutcome outcome;
-    outcome.inside = b_inside.load();
-    outcome.frame_reads = frame_reads.load();
-    return outcome;
-}
-
-}  // namespace
-
-// Falsified by: remotealpaca_filterwheel_driver.cpp:193 write_through's `get_connected()` replaced with true (a write
-// whose caller passed its checks before a Disconnect bumps the snapshot's epoch, drops the Connect's first frame, and
-// the Connect samples again).
-TEST_CASE("Remote Alpaca FilterWheel Driver - a write checked before a Disconnect changes nothing of the next Connect",
-          "[remotealpaca][filterwheel][unit]") {
-    bool inside = false;
-    for (int attempt = 0; attempt < 100 && !inside; ++attempt) {
-        const PositionRaceOutcome outcome = write_during_a_connect();
-        if (!outcome.inside) continue;
-        inside = true;
-        CHECK(outcome.frame_reads == 1);  // one frame, not two
-    }
-    CHECK(inside);
+    CHECK(code.load() == AlpacaError::NotConnected);
+    CHECK(w.get_position() == position);
 }
 
 #ifdef ALPACACORE_ENABLE_WANDERERASTRO

@@ -41,6 +41,7 @@
 #include "driver_rig.h"
 #include "fake_task_clock.h"
 #include "fake_touptek_sdk.h"
+#include "toupcam_thermal_checks.h"
 
 namespace {
 
@@ -402,6 +403,7 @@ TEST_CASE("ToupTek Camera Driver - thermal cache ages on the task clock", "[toup
 TEST_CASE("ToupTek Camera Driver - TEC cache ages on the task clock", "[touptek][camera][unit][taskclock]") {
     alpacacore::test::FakeTaskClock clock;
     auto fake = make_fake_camera();
+    fake.set_tec_state(true, -50);  // CoolerPower is zero while the cooler is off
     fake.deliver_frame = false;
     auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
     driver->set_connected(true);
@@ -433,12 +435,74 @@ TEST_CASE("ToupTek Camera Driver - TEC cache ages on the task clock", "[touptek]
     driver->set_connected(false);
 }
 
+TEST_CASE("ToupTek Camera Driver - a thermal reading over 10 s old is refused through an exposure (#3924)",
+          "[touptek][camera][unit][taskclock][issue3924]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto fake = make_fake_camera();
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+    alpacacore::test::check_thermal_readings_through_an_exposure(*driver, fake, clock);
+}
+
+TEST_CASE("ToupTek Camera Driver - a thermal value never read is refused during an exposure, not read (#3924)",
+          "[touptek][camera][unit][taskclock][issue3924]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto fake = make_fake_camera();
+    fake.set_tec_state(true, -50);            // CoolerPower is zero while the cooler is off
+    fake.fail_from("get_temperature_deciC");  // the poller's tick ends there, so neither value is ever read
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+    REQUIRE(alpacacore::test::connect_and_park(*driver, clock, 5s));
+    fake.hold_wait_image(true);
+    driver->start_exposure(600.0, true);
+    REQUIRE(driver->get_camera_state() == alpacacore::CameraState::Exposing);
+    fake.clear_fail("get_temperature_deciC");
+    const int calls = alpacacore::test::thermal_calls(fake);
+
+    require_alpaca_error([&] { (void)driver->get_ccd_temperature(); }, alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&] { (void)driver->get_cooler_power(); }, alpacacore::AlpacaError::InvalidOperation);
+    CHECK(alpacacore::test::thermal_calls(fake) == calls);
+    driver->abort_exposure();
+    fake.release_wait_image();
+    driver->set_connected(false);
+}
+
+// The seam runs once the Disconnect has begun and before it joins the exposure. The reading is too old to serve then,
+// and the camera is not read.
+TEST_CASE("ToupTek Camera Driver - a thermal read during a Disconnect answers NotConnected (#3924)",
+          "[touptek][camera][unit][taskclock][issue3924]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto fake = make_fake_camera();
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+    REQUIRE(alpacacore::test::connect_and_park(*driver, clock, 5s));
+    fake.hold_wait_image(true);
+    driver->start_exposure(600.0, true);
+    REQUIRE(wait_until([&] { return fake.call_count("trigger") >= 1; }));
+    clock.advance(11s);
+    const int calls = alpacacore::test::thermal_calls(fake);
+    int temperature = 0;
+    int power = 0;
+    bool link_kept = false;
+    auto& gap = alpacacore::vendor::touptek::seams_for_testing(*driver).disconnect_gap;
+    gap.set([&] {
+        temperature = alpacacore::test::error_code_of([&] { (void)driver->get_ccd_temperature(); });
+        power = alpacacore::test::error_code_of([&] { (void)driver->get_cooler_power(); });
+        link_kept = driver->get_connected();  // neither refusal reads as a lost camera
+        fake.release_wait_image();
+    });
+    driver->set_connected(false);
+    gap.set({});
+    CHECK(temperature == alpacacore::AlpacaError::NotConnected);
+    CHECK(power == alpacacore::AlpacaError::NotConnected);
+    CHECK(link_kept);
+    CHECK(alpacacore::test::thermal_calls(fake) == calls);
+}
+
 // ascom-contract.instructions.md: "An SDK failure reading `CoolerPower` is the driver's normal error, never `0.0`."
 // Falsified by: get_cooler_power catching the TEC read's exception and answering 0.0 (issue #3377).
 TEST_CASE("ToupTek Camera Driver - CoolerPower raises the SDK error when the TEC voltage read throws",
           "[touptek][camera][unit][taskclock]") {
     alpacacore::test::FakeTaskClock clock;
     auto fake = make_fake_camera();
+    fake.set_tec_state(true, -50);  // CoolerPower is zero while the cooler is off
     fake.throw_from.insert("get_tec_voltage_deciV");
     auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
     driver->set_connected(true);
@@ -949,8 +1013,8 @@ TEST_CASE("ToupTek Camera Driver - A set point beyond the int range is InvalidVa
           alpacacore::AlpacaError::InvalidValue);
     CHECK(message.find("must be finite") != std::string::npos);
 
-    // The last tenths that fit an int are in range: they reach the connection check.
-    for (const int tenths : {std::numeric_limits<int>::min(), std::numeric_limits<int>::max()}) {
+    // The first tenth above the SDK's "model default" code and the last that fits an int reach the connection check.
+    for (const int tenths : {-2729, std::numeric_limits<int>::max()}) {
         INFO("boundary tenths " << tenths);
         require_alpaca_error([&] { driver->set_set_ccd_temperature(tenths / 10.0); },
                              alpacacore::AlpacaError::NotConnected);
@@ -1997,6 +2061,7 @@ TEST_CASE("ToupTek Camera Driver - CoolerPower is the TEC voltage as a percentag
           "[touptek][camera][unit][cooler]") {
     const auto cooler_power = [](int deci_v, int max_deci_v) {
         auto fake = make_fake_camera();
+        fake.set_tec_state(true, -50);  // CoolerPower is zero while the cooler is off
         fake.tec_voltage_deciV = deci_v;
         fake.tec_voltage_max_deciV = max_deci_v;
         auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
@@ -2854,6 +2919,253 @@ TEST_CASE("ToupTek Camera Driver - an SDK disconnected event during Connect is a
     CHECK(driver->get_link_fault().empty());
     driver->set_connected(false);
     CHECK(fake.call_count("open_camera_by_id") == fake.call_count("close_camera"));
+}
+
+// --- Issue #3922 ------------------------------------------------------------
+
+// Falsified by: touptek_camera_driver.cpp cooler_write() sending while an exposure runs.
+TEST_CASE("ToupTek Camera Driver - the cooler members send nothing during an exposure and the writes follow it (#3922)",
+          "[touptek][camera][unit][taskclock][cooler][issue3922]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto fake = make_fake_camera();
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+    alpacacore::test::check_cooler_through_an_exposure(*driver, fake, clock);
+}
+
+// Back-to-back exposures leave the poller no idle tick, so the next StartExposure sends the write before its trigger.
+// Falsified by: touptek_camera_driver.cpp start_exposure() without send_held_cooler_writes_locked().
+TEST_CASE("ToupTek Camera Driver - a held cooler write is sent before the next exposure's trigger (#3922)",
+          "[touptek][camera][unit][taskclock][cooler][issue3922]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto fake = make_fake_camera();
+    fake.deliver_frame = true;
+    std::mutex order_mutex;
+    std::vector<std::string> order;
+    fake.before_call = [&](const std::string& fn) {
+        if (fn != "trigger" && fn != "put_tec_enable") return;
+        std::lock_guard<std::mutex> lock(order_mutex);
+        order.push_back(fn);
+    };
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+    REQUIRE(alpacacore::test::connect_and_park(*driver, clock, 5s));
+    fake.hold_next_wait_image();
+    driver->start_exposure(1.0, true);
+    REQUIRE(fake.wait_for_held_image(5s));
+    driver->set_cooler_on(true);
+    CHECK(fake.call_count("put_tec_enable") == 0);
+    fake.release_wait_image();
+    REQUIRE(wait_until([&] { return frame_ready(*driver); }));
+
+    driver->start_exposure(1.0, true);  // the clock never moved: the poller has not ticked
+    REQUIRE(wait_until([&] { return fake.call_count("trigger") == 2; }));
+    {
+        std::lock_guard<std::mutex> lock(order_mutex);
+        CHECK(order == std::vector<std::string>{"trigger", "put_tec_enable", "trigger"});
+    }
+    driver->set_connected(false);
+}
+
+// Falsified by: touptek_camera_driver.cpp set_connected() without send_held_cooler_writes_locked() before the close.
+TEST_CASE("ToupTek Camera Driver - a Disconnect during an exposure sends the held cooler write first (#3922)",
+          "[touptek][camera][unit][taskclock][cooler][issue3922]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto fake = make_fake_camera();
+    fake.set_tec_state(true, -50);
+    int writes_at_close = -1;
+    fake.before_call = [&](const std::string& fn) {
+        if (fn == "close_camera") writes_at_close = fake.call_count("put_tec_enable");
+    };
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+    REQUIRE(alpacacore::test::connect_and_park(*driver, clock, 5s));
+    fake.hold_wait_image(true);
+    driver->start_exposure(100.0, true);
+    REQUIRE(wait_until([&] { return fake.call_count("trigger") == 1; }));
+    driver->set_cooler_on(false);
+    CHECK(fake.call_count("put_tec_enable") == 0);
+
+    driver->set_connected(false);
+    CHECK(writes_at_close == 1);
+}
+
+// Falsified by: touptek_camera_driver.cpp send_held() dropping the error it caught.
+TEST_CASE("ToupTek Camera Driver - a held cooler write that fails is raised until the next write (#3922)",
+          "[touptek][camera][unit][taskclock][cooler][issue3922]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto fake = make_fake_camera();
+    fake.set_tec_state(true, -50);
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+    REQUIRE(alpacacore::test::connect_and_park(*driver, clock, 5s));
+    fake.hold_wait_image(true);
+    driver->start_exposure(100.0, true);
+    REQUIRE(wait_until([&] { return fake.call_count("trigger") == 1; }));
+    driver->set_cooler_on(false);
+    driver->set_set_ccd_temperature(40.0);  // outside the camera's range, which only the write itself finds
+    fake.fail_from("put_tec_enable");
+    driver->abort_exposure();
+    fake.release_wait_image();
+    REQUIRE(wait_until([&] {
+        clock.advance(1s);
+        return fake.call_count("put_tec_target_deciC") == 1;
+    }));
+
+    std::string text;
+    CHECK(error_code_of([&] { (void)driver->get_cooler_on(); }, &text) == AlpacaError::DriverException);
+    CHECK(text.find("injected failure in put_tec_enable") != std::string::npos);
+    require_alpaca_error([&] { (void)driver->get_cooler_on(); }, AlpacaError::DriverException);  // kept
+    require_alpaca_error([&] { (void)driver->get_set_ccd_temperature(); }, AlpacaError::DriverException);
+    CHECK(driver->get_connected());
+
+    fake.clear_fail("put_tec_enable");
+    driver->set_cooler_on(true);
+    CHECK(driver->get_cooler_on());
+    driver->set_set_ccd_temperature(-20.0);
+    CHECK(near(driver->get_set_ccd_temperature(), -20.0));
+    driver->set_connected(false);
+}
+
+// Falsified by: touptek_camera_driver.cpp send_held() keeping a removal code as a failed write, not a lost link.
+TEST_CASE("ToupTek Camera Driver - a held cooler write that meets a pulled camera is a lost link (#3922)",
+          "[touptek][camera][unit][taskclock][cooler][link][issue3922]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto fake = make_fake_camera();
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+    REQUIRE(alpacacore::test::connect_and_park(*driver, clock, 5s));
+    fake.deliver_frame = true;
+    fake.hold_next_wait_image();
+    driver->start_exposure(1.0, true);
+    REQUIRE(fake.wait_for_held_image(5s));
+    driver->set_cooler_on(true);
+    fake.release_wait_image();
+    REQUIRE(wait_until([&] { return frame_ready(*driver); }));
+    const int temperature_reads = fake.call_count("get_temperature_deciC");
+    fake.set_device_gone(true);
+    REQUIRE(wait_until([&] {
+        clock.advance(1s);
+        return !driver->get_connected();
+    }));
+    CHECK(fake.call_count("put_tec_enable") == 1);
+    CHECK(fake.call_count("get_temperature_deciC") == temperature_reads);  // the write itself found the loss
+    CHECK(driver->get_link_fault().find("device not found") != std::string::npos);
+    fake.set_device_gone(false);
+    driver->set_connected(false);
+}
+
+// Falsified by: touptek_camera_driver.cpp cooler_read() reading the camera during an exposure when no value is known.
+TEST_CASE("ToupTek Camera Driver - a cooler state never read is refused during an exposure, not read (#3922)",
+          "[touptek][camera][unit][taskclock][cooler][issue3922]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto fake = make_fake_camera();
+    fake.fail_from("get_tec_enable");
+    fake.fail_from("get_tec_target_deciC");
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+    REQUIRE(alpacacore::test::connect_and_park(*driver, clock, 5s));  // the Connect does not fail over it
+    fake.hold_wait_image(true);
+    driver->start_exposure(100.0, true);
+    REQUIRE(wait_until([&] { return fake.call_count("trigger") == 1; }));
+    fake.clear_fail("get_tec_enable");
+    fake.clear_fail("get_tec_target_deciC");
+    const int calls = alpacacore::test::cooler_calls(fake);
+    require_alpaca_error([&] { (void)driver->get_cooler_on(); }, AlpacaError::InvalidOperation);
+    require_alpaca_error([&] { (void)driver->get_set_ccd_temperature(); }, AlpacaError::InvalidOperation);
+    CHECK(alpacacore::test::cooler_calls(fake) == calls);
+    driver->set_connected(false);
+}
+
+// ICameraV4: CoolerPower "must return zero if CoolerOn is False". The TEC voltage read is up to 3 s old.
+// Falsified by: touptek_camera_driver.cpp get_cooler_power() without its cooler-off check.
+TEST_CASE("ToupTek Camera Driver - CoolerPower is zero at once after CoolerOn=false (#3922)",
+          "[touptek][camera][unit][taskclock][cooler][issue3922]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto fake = make_fake_camera();
+    fake.set_tec_state(true, -50);
+    fake.tec_voltage_deciV = 21;
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+    REQUIRE(alpacacore::test::connect_and_park(*driver, clock, 5s));
+    CHECK(driver->get_cooler_power() == 50.0);
+    driver->set_cooler_on(false);
+    CHECK(driver->get_cooler_power() == 0.0);
+    driver->set_connected(false);
+}
+
+// toupcam.h, TOUPCAM_OPTION_TECTARGET: "-2730" or below selects the model's default target.
+// Falsified by: touptek_camera_driver.cpp set_set_ccd_temperature() with its lower bound at the int minimum.
+TEST_CASE("ToupTek Camera Driver - a set point that means the model's default target is InvalidValue (#3922)",
+          "[touptek][camera][unit][cooler][issue3922]") {
+    auto fake = make_fake_camera();
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    require_alpaca_error([&] { driver->set_set_ccd_temperature(-273.0); }, AlpacaError::InvalidValue);
+    driver->set_connected(true);
+    for (const double setpoint : {-272.95, -273.0, -273.15}) {
+        INFO("set point " << setpoint);
+        require_alpaca_error([&] { driver->set_set_ccd_temperature(setpoint); }, AlpacaError::InvalidValue);
+    }
+    CHECK(fake.call_count("put_tec_target_deciC") == 0);
+    // The last tenth above it is the camera's to judge.
+    require_alpaca_error([&] { driver->set_set_ccd_temperature(-272.9); }, AlpacaError::InvalidValue);
+    CHECK(fake.call_count("put_tec_target_deciC") == 1);
+    driver->set_connected(false);
+}
+
+// Falsified by: touptek_camera_driver.cpp set_set_ccd_temperature() without require_ccd_setpoint() (the write is held
+// and answers success).
+TEST_CASE("ToupTek Camera Driver - SetCCDTemperature without a TEC is not implemented, also during an exposure (#3922)",
+          "[touptek][camera][unit][cooler][issue3922]") {
+    auto fake = make_fake_camera();
+    fake.cameras[0].supports_cooler = false;
+    fake.cameras[0].supports_tec_onoff = false;
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    driver->set_connected(true);
+    fake.hold_wait_image(true);
+    for (const bool exposing : {false, true}) {
+        INFO("exposing " << exposing);
+        if (exposing) driver->start_exposure(100.0, true);
+        require_alpaca_error([&] { (void)driver->get_set_ccd_temperature(); }, AlpacaError::PropertyNotImplemented);
+        require_alpaca_error([&] { driver->set_set_ccd_temperature(-10.0); }, AlpacaError::PropertyNotImplemented);
+    }
+    driver->set_connected(false);
+}
+
+// Falsified by: touptek_camera_driver.cpp get_is_pulse_guiding() clearing pulse_guiding_ after seams_.guiding_read().
+TEST_CASE("ToupTek Camera Driver - an IsPulseGuiding read does not end a pulse that starts during it (#3922)",
+          "[touptek][camera][unit][taskclock][issue3922]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto fake = make_fake_camera(true);
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+    driver->set_connected(true);
+    REQUIRE(clock.wait_for_wait_count(1, 5s));  // the thermal poller's wait
+    driver->pulse_guide(0, 500);
+    auto& seam = alpacacore::vendor::touptek::seams_for_testing(*driver).guiding_read;
+    seam.set([&] {
+        seam.set(nullptr);
+        fake.guiding = true;  // the camera answered "ended" for the first pulse; the next one starts here
+        driver->pulse_guide(1, 500);
+    });
+    (void)driver->get_is_pulse_guiding();
+    CHECK(driver->get_is_pulse_guiding());
+    driver->set_connected(false);
+}
+
+// A Connect to a lost camera, then a Disconnect before the Connect ran: the Disconnect wins and does what a
+// Disconnect of a lost link does (decision 0009 rule 5).
+// Falsified by: touptek_camera_driver.cpp set_connected() returning when consume_pending_disconnect() is true.
+TEST_CASE("ToupTek Camera Driver - a Disconnect that overtakes a lost camera's Connect clears the loss (#3922)",
+          "[touptek][camera][unit][taskclock][link][issue3922]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto fake = make_fake_camera();
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+    driver->set_connected(true);
+    REQUIRE(clock.wait_for_wait_count(1, 5s));  // the poller does not tick again: the clock stands still
+    fake.raise_event(alpacacore::vendor::touptek::kToupEventDisconnected);
+    REQUIRE_FALSE(driver->get_link_fault().empty());
+
+    alpacacore::test::disconnect_overtakes_connect(*driver);
+    CHECK(driver->get_link_fault().empty());
+    CHECK(fake.call_count("open_camera_by_id") == 1);
+    CHECK(fake.call_count("close_camera") == 1);  // the dead handle is not kept
+
+    driver->set_connected(true);
+    CHECK(driver->get_connected());
+    driver->set_connected(false);
 }
 
 #ifdef ALPACACORE_ENABLE_REMOTEALPACA

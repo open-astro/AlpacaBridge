@@ -275,17 +275,22 @@ public:
             if (exposure_stop_error.empty()) {
                 session_.disconnect_and_join();
             }
-        } else if (!link_.reason().empty()) {
+        }
+        std::unique_lock<std::mutex> lock(mutex_);
+        // Read under mutex_: a call that holds it can be the one that finds the loss (issue #3922). The link cannot
+        // open again while this holds transition_mutex_, so the answer stands after mutex_ is released for the joins.
+        if (connected && !link_.is_open() && !link_.reason().empty()) {
             // A relink after a loss: the failed body is joined before the open it may still use is closed, and so is
             // the lost session's pulse timer, whose turn-off on the old id must never reach the new session (#3639).
+            lock.unlock();
             session_.disconnect_and_join();
             pulse_lifecycle_lock.lock();
             pulse_slot_.cancel_all_and_join();
             // Not held across the handshake below: a PulseGuide that passed its connection check before the loss
             // waits only for the join.
             pulse_lifecycle_lock.unlock();
+            lock.lock();
         }
-        std::unique_lock<std::mutex> lock(mutex_);
         // Base gates BEFORE the idempotency check: a sync disconnect during an
         // in-flight connect looks idempotent (both sides see disconnected) and
         // would be silently dropped without the record; a connect must honor a
@@ -293,8 +298,9 @@ public:
         if (!connected && record_disconnect_if_connect_in_flight(link_.is_open())) {
             return;
         }
+        // The Disconnect wins and runs below: of a lost link it still drops the reason (issue #3922).
         if (connected && consume_pending_disconnect(link_.is_open())) {
-            return;
+            connected = false;
         }
         if (!connected && !exposure_stop_error.empty()) {
             throw AlpacaException(exposure_stop_error, AlpacaError::DriverException);
@@ -342,6 +348,8 @@ public:
             ALPACA_LOG_INFO("PlayerOne", "Opening camera index " + std::to_string(camera_index_) +
                                              " (id=" + std::to_string(camera_id) + "): " + info.name);
 
+            // The thermal switch can still hold an open from before a pull and a replug (issue #3922).
+            sdk.close_stale_open(camera_id);
             sdk.open_camera(camera_id);
 
             // Guard the whole post-open init: one close here balances the ref-counted open on every failure.

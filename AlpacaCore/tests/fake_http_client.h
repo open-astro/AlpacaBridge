@@ -19,7 +19,9 @@
 // driver that joins its threads always gets them back (decision 0015 rule 5). The fake does not apply the libcurl
 // bounds: those are tested against a loopback server in test_http_client.cpp; a get_with() or head() call's Accept
 // header, body cap and conditional headers are recorded in its Request for a test to read. A call whose HttpAbort is
-// set throws util::HttpAborted, before or after the scripted delay, as the libcurl client does.
+// set throws util::HttpAborted, before or after the scripted delay, as the libcurl client does. stall() holds the
+// requests for one URL until their HttpAbort is set, release_stall(), or kStallLimit of real time, which fails the
+// request as a timeout does: a driver that never ends its stalled call still gets its thread back.
 
 #include <alpacacore/alpaca_errors.h>
 #include <alpacacore/util/error_handling.h>
@@ -93,6 +95,20 @@ public:
     // Every request sleeps this long before answering (an explicit hook; no delay by default).
     void set_delay(std::chrono::milliseconds delay) { delay_ms_.store(delay.count()); }
 
+    // Requests whose URL holds `url_part` stall (the file comment); an empty string stalls none. A request that already
+    // stalls keeps waiting.
+    void stall(std::string url_part) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        stall_url_part_ = std::move(url_part);
+    }
+    // Ends every stall: the stalled requests answer as scripted, and no later one stalls.
+    void release_stall() {
+        stall({});
+        stall_releases_.fetch_add(1);
+    }
+    // Requests that are stalling now.
+    int stalled() const { return stalled_.load(); }
+
     void set_status(long status) { status_.store(status); }
 
     void set_body_source(std::function<std::string()> body_source) {
@@ -140,19 +156,38 @@ private:
         if (abort != nullptr && abort->aborted()) throw util::HttpAborted("scripted HTTP request aborted");
     }
 
+    static constexpr std::chrono::seconds kStallLimit{10};
+
+    void hold_while_stalled(const util::HttpAbort* abort) {
+        const int releases = stall_releases_.load();
+        const auto limit = std::chrono::steady_clock::now() + kStallLimit;
+        stalled_.fetch_add(1);
+        while (stall_releases_.load() == releases && (abort == nullptr || !abort->aborted()) &&
+               std::chrono::steady_clock::now() < limit) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        stalled_.fetch_sub(1);
+        if (std::chrono::steady_clock::now() >= limit) {
+            throw AlpacaException("scripted HTTP request failure (timed out)", AlpacaError::DriverException);
+        }
+    }
+
     util::HttpResponse answer(Request request, const util::HttpAbort* abort) {
         calls_.fetch_add(1);
         InFlight guard(in_flight_, max_in_flight_);
         std::function<std::string()> source;
         Responder responder;
         const Request seen = request;
+        bool stalls = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             requests_.push_back(std::move(request));
             source = body_source_;
             responder = responder_;
+            stalls = !stall_url_part_.empty() && seen.url.find(stall_url_part_) != std::string::npos;
         }
         throw_if_aborted(abort);
+        if (stalls) hold_while_stalled(abort);
         const auto delay = delay_ms_.load();
         if (delay > 0) {
             alpacacore::test::connect_hold(std::chrono::milliseconds(delay));  // connect_hold_gate.h
@@ -191,6 +226,9 @@ private:
     std::function<std::string()> body_source_;
     Responder responder_;
     std::vector<Request> requests_;
+    std::string stall_url_part_;
+    std::atomic<int> stall_releases_{0};
+    std::atomic<int> stalled_{0};
     std::atomic<int> in_flight_{0};
     std::atomic<int> max_in_flight_{0};
     std::atomic<int> calls_{0};

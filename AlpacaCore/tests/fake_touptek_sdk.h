@@ -159,6 +159,8 @@ public:
         return sync_->wait_cv.wait_for(lock, timeout, [this] { return sync_->held_wait_entered && sync_->wait_hold; });
     }
     bool deliver_frame = false;
+    // The sensor temperature. Change it only while no driver thread reads it (the thermal poller parked on the clock).
+    int temperature_deciC = 210;
     // True: a trigger's frame event follows the exposure time (put_exposure_us) in real time, from a timer
     // thread, instead of at once, as the SDK's does; a stop() or the destructor ends the wait with no event.
     // The ConformU factories set it: a frame that is ready at once leaves the camera no Exposing state for
@@ -243,6 +245,12 @@ public:
     std::string last_opened_id;
 
     int ref_count(const std::string& id) const { return refs_.count(id); }
+
+    // The TEC state the camera starts with; set before a driver connects.
+    void set_tec_state(bool on, int target_deciC) {
+        tec_on_ = on;
+        tec_target_ = target_deciC;
+    }
 
     // Convenience: a plausible cooled mono camera with every capability the
     // drivers probe, so most tests only tweak what they care about.
@@ -514,7 +522,7 @@ public:
     int get_temperature_deciC(HToupcam h) override {
         hit("get_temperature_deciC");
         require_open(h);
-        return 210;
+        return temperature_deciC;
     }
     void put_tec_enable(HToupcam h, bool v) override {
         hit("put_tec_enable");
