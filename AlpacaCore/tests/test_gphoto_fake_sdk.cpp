@@ -203,9 +203,13 @@ void start_once_body_returns(alpacacore::CameraDriver& driver, double duration) 
 }
 
 // AbortExposure returns before the body ends (decision 0020 rule 5, cancel()). A NumX write first waits for that body
-// (wait_until_idle), so the checks after it see everything the body sent. NumX is 0 before the sensor size is known
-// (a mirror lock-up camera skips the priming capture), and 0 is refused, so that case writes 1.
-void await_aborted_body(alpacacore::CameraDriver& driver) { driver.set_num_x(std::max(1, driver.get_num_x())); }
+// (wait_until_idle), so the checks after it see everything the body sent. NumX has no value before the sensor size is
+// known (a mirror lock-up camera skips the priming capture), so that case writes 1.
+void await_aborted_body(alpacacore::CameraDriver& driver) {
+    int num_x = 1;
+    if (alpacacore::test::error_code_of([&] { num_x = driver.get_num_x(); }) != 0) num_x = 1;
+    driver.set_num_x(num_x);
+}
 
 // The driver's kBodyStopWait: how long StartExposure and a setting wait for a body that an abort left in the SDK.
 constexpr auto kBodyStopWait = std::chrono::seconds(40);
@@ -2717,7 +2721,9 @@ TEST_CASE("GPhoto camera fake - Name and identity getters answer while a connect
 
     CHECK(timed([&] { (void)driver->get_name(); }) < kGetterBudget);
     CHECK(timed([&] { (void)driver->get_sensor_name(); }) < kGetterBudget);
-    CHECK(timed([&] { (void)driver->get_sensor_type(); }) < kGetterBudget);
+    CHECK(timed([&] {
+              require_alpaca_error([&] { (void)driver->get_sensor_type(); }, alpacacore::AlpacaError::NotConnected);
+          }) < kGetterBudget);
     CHECK(timed([&] { CHECK_FALSE(driver->get_connected()); }) < kGetterBudget);
     CHECK(enumerations_while_held.load() == 0);
     CHECK_FALSE(release.load());  // the call is still held, so the timings above are not vacuous
@@ -2766,7 +2772,6 @@ TEST_CASE("GPhoto camera fake - a name refresh that overlapped a connect does no
     refresher.join();
 
     CHECK(driver->get_name() == model);
-    CHECK(driver->get_sensor_name() == model);
     driver->set_connected(false);
 }
 
@@ -3185,7 +3190,6 @@ TEST_CASE("GPhoto camera fake - a camera plugged in after construction names the
     const std::string model = fake.cameras[0].model;
 
     CHECK(driver->get_name() == model);
-    CHECK(driver->get_sensor_name() == model);
 }
 
 TEST_CASE("FakeGPhotoSDK - close_throws makes the next close throw once and leaves that handle open",
@@ -3774,15 +3778,30 @@ TEST_CASE("GPhoto camera fake - an empty libgphoto2 version reports no SDK versi
     CHECK_FALSE(driver->get_device_sdk_version().has_value());
 }
 
-TEST_CASE("GPhoto camera fake - the SensorName is preloaded at construction", "[gphoto][camera][unit][fakesdk]") {
+TEST_CASE("GPhoto camera fake - the camera model is preloaded at construction", "[gphoto][camera][unit][fakesdk]") {
     FakeGPhotoSDK fake;
     fake.cameras.push_back(make_camera());
+    fake.cameras[0].model += " (PTP mode)";  // Description carries a qualified model, and does not refresh it
     const std::string model = fake.cameras[0].model;
     FakeRawDecoder decoder;
     auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder);
 
-    CHECK(driver->get_sensor_name() == model);  // SensorName does not refresh, so only the preload names it
+    CHECK(driver->get_description() == "DSLR / Mirrorless Camera Driver, " + model);
     CHECK(count_calls(fake, "enumerate_cameras") == 1);
+}
+
+// Issue #3911: libgphoto2 names the camera model, never the sensor part.
+TEST_CASE("GPhoto camera fake - SensorName is empty, not the camera's model", "[gphoto][camera][unit][fakesdk]") {
+    reset_gphoto_sensor_cache();
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_camera());
+    FakeRawDecoder decoder;
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder);
+    CHECK(driver->get_sensor_name().empty());
+    driver->set_connected(true);
+    REQUIRE_FALSE(driver->get_name().empty());
+    CHECK(driver->get_sensor_name().empty());
+    driver->set_connected(false);
 }
 
 TEST_CASE("GPhoto camera fake - the Name refreshes from the bus after a disconnect and not while connected",
@@ -3844,7 +3863,6 @@ TEST_CASE("GPhoto camera fake - a name refresh released during the connect's pri
     REQUIRE(wait_until_connected(*driver));
 
     CHECK(driver->get_name() == model);
-    CHECK(driver->get_sensor_name() == model);
     driver->set_connected(false);
 }
 
@@ -4186,7 +4204,7 @@ TEST_CASE("GPhoto camera fake - the RAW format pick tries the next widget and wa
     driver->set_connected(false);
 }
 
-TEST_CASE("GPhoto camera fake - a connect with no priming resets the geometry and the first frame sets it",
+TEST_CASE("GPhoto camera fake - the geometry getters raise until the first frame sets it",
           "[gphoto][camera][unit][fakesdk]") {
     reset_gphoto_sensor_cache();
     FakeGPhotoSDK fake;
@@ -4196,14 +4214,22 @@ TEST_CASE("GPhoto camera fake - a connect with no priming resets the geometry an
     fake.throw_from.insert("capture_and_download");  // the priming capture fails: the geometry stays unknown
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
-    CHECK(driver->get_camera_x_size() == 0);
-    CHECK(driver->get_camera_y_size() == 0);
-    CHECK(driver->get_num_x() == 0);
-    CHECK(driver->get_num_y() == 0);
-    CHECK(driver->get_start_x() == 0);
-    CHECK(driver->get_start_y() == 0);
-    CHECK(driver->get_max_adu() == 65535);
-    CHECK(driver->get_sensor_type() == alpacacore::SensorType::RGGB);
+    const std::vector<std::pair<const char*, std::function<void()>>> getters = {
+        {"CameraXSize", [&] { (void)driver->get_camera_x_size(); }},
+        {"CameraYSize", [&] { (void)driver->get_camera_y_size(); }},
+        {"NumX", [&] { (void)driver->get_num_x(); }},
+        {"NumY", [&] { (void)driver->get_num_y(); }},
+        {"StartX", [&] { (void)driver->get_start_x(); }},
+        {"StartY", [&] { (void)driver->get_start_y(); }},
+        {"MaxADU", [&] { (void)driver->get_max_adu(); }},
+        {"SensorType", [&] { (void)driver->get_sensor_type(); }},
+        {"BayerOffsetX", [&] { (void)driver->get_bayer_offset_x(); }},
+        {"BayerOffsetY", [&] { (void)driver->get_bayer_offset_y(); }},
+    };
+    for (const auto& [name, read] : getters) {
+        INFO(name);
+        CHECK(alpacacore::test::error_code_of(read) == alpacacore::AlpacaError::InvalidOperation);
+    }
 
     fake.throw_from.clear();
     driver->start_exposure(0.01, true);
@@ -4215,6 +4241,59 @@ TEST_CASE("GPhoto camera fake - a connect with no priming resets the geometry an
     const auto image = driver->get_image_array();
     CHECK(image.width == 8);
     CHECK(image.height == 6);
+    for (const auto& [name, read] : getters) {
+        INFO(name);
+        CHECK(alpacacore::test::error_code_of(read) == 0);
+    }
+    driver->set_connected(false);
+}
+
+TEST_CASE("GPhoto camera fake - a subframe set before the geometry is known survives the first frame",
+          "[gphoto][camera][unit][fakesdk][issue3911]") {
+    reset_gphoto_sensor_cache();
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_camera());
+    FakeRawDecoder decoder;  // an 8x6 frame
+    const auto& frame = decoder.canned_frame;
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder);
+    fake.throw_from.insert("capture_and_download");  // the priming capture fails: the geometry stays unknown
+    driver->set_connected(true);
+    fake.throw_from.clear();
+
+    // NumX is left unset: it covers the rest of the sensor from StartX.
+    driver->set_start_x(3);
+    driver->set_start_y(1);
+    driver->set_num_y(2);
+    CHECK(driver->get_start_x() == 3);
+    CHECK(driver->get_num_y() == 2);
+    require_alpaca_error([&] { (void)driver->get_num_x(); }, alpacacore::AlpacaError::InvalidOperation);
+
+    std::vector<std::int32_t> expected;
+    for (int row = 1; row < 3; ++row) {
+        const auto begin = frame.pixels.begin() + static_cast<std::ptrdiff_t>(row) * frame.width;
+        expected.insert(expected.end(), begin + 3, begin + 8);
+    }
+    for (int exposure = 0; exposure < 2; ++exposure) {
+        CAPTURE(exposure);
+        driver->start_exposure(0.01, true);
+        wait_for_exposure_to_finish(*driver);
+        REQUIRE(driver->get_image_ready());
+        const auto image = driver->get_image_array();
+        CHECK(image.width == 5);
+        CHECK(image.height == 2);
+        CHECK((image.data == expected));
+        CHECK(driver->get_start_x() == 3);
+        CHECK(driver->get_start_y() == 1);
+        CHECK(driver->get_num_x() == 5);
+        CHECK(driver->get_num_y() == 2);
+    }
+
+    // A reconnect starts from the full sensor again.
+    driver->set_connected(false);
+    driver->set_connected(true);
+    CHECK(driver->get_start_x() == 0);
+    CHECK(driver->get_num_x() == 8);
+    CHECK(driver->get_num_y() == 6);
     driver->set_connected(false);
 }
 
