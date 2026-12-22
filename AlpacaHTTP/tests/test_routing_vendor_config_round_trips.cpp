@@ -688,4 +688,31 @@ void run_vendor_config_round_trips(alpacahttp::Router& router) {
         remove_device(router, "weewx", "observingconditions", 9614);
     }
 #endif
+
+#ifdef ALPACACORE_ENABLE_OPENWEATHER
+    {
+        // case: openweather observingconditions settings survive the config round-trip (issue #3916)
+        const std::string key = "0123456789abcdef0123456789abcdef";
+        const auto cfg = roundtrip_config(router,
+                                          {{"vendor", "openweather"},
+                                           {"deviceType", "observingconditions"},
+                                           {"deviceNumber", 9964},
+                                           {"apiKey", key},
+                                           {"latitude", -23.5},
+                                           {"longitude", 11.25},
+                                           {"pollIntervalSeconds", 900},
+                                           {"timeoutMs", 2500}},
+                                          "ObservingConditions", 9964);
+        EXPECT(cfg.is_object() && !cfg.empty());
+        EXPECT(cfg.value("latitude", 0.0) == -23.5);
+        EXPECT(cfg.value("longitude", 0.0) == 11.25);
+        EXPECT(cfg.value("pollIntervalSeconds", -1) == 900);
+        EXPECT(cfg.value("timeoutMs", -1) == 2500);
+        // The key is a Secret field: the row says it is set and never returns it (decision 0004 rule 5).
+        const auto row = listed_entry(router, "ObservingConditions", 9964);
+        EXPECT(row.value("SecretsSet", nlohmann::json()) == nlohmann::json::array({"apiKey"}));
+        EXPECT(row.dump().find(key) == std::string::npos);
+        remove_device(router, "openweather", "observingconditions", 9964);
+    }
+#endif
 }
