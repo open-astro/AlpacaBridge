@@ -938,6 +938,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - PulseGuide failures before the pulse
           "[rainbowastro][telescope][unit]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     Rig rig;
+    rig.mount.set_tracking(true);  // PulseGuide needs it
     TelescopeDriver& d = rig.d();
     rig.connect();
     SECTION("an earlier pulse the other way is stopped first") {
@@ -1023,6 +1024,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - a pulse's turn-off at Disconnect and
           "[rainbowastro][telescope][unit]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     Rig rig;
+    rig.mount.set_tracking(true);  // PulseGuide needs it
     TelescopeDriver& d = rig.d();
     rig.connect_paused();
     SECTION("a turn-off that does not go out is owed to the next Connect") {
@@ -1057,6 +1059,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - a pulse's turn-off at Disconnect and
 TEST_CASE("Rainbow Astro Telescope Driver - MoveAxis sends that fail", "[rainbowastro][telescope][unit]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     Rig rig;
+    rig.mount.set_tracking(true);  // PulseGuide needs it
     TelescopeDriver& d = rig.d();
     rig.connect_paused();
     SECTION("each send, on a live link and on a lost one") {
@@ -1166,6 +1169,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - MoveAxis puts Tracking back after th
 TEST_CASE("Rainbow Astro Telescope Driver - the MoveAxis cap", "[rainbowastro][telescope][unit]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
     Rig rig;
+    rig.mount.set_tracking(true);  // PulseGuide needs it
     TelescopeDriver& d = rig.d();
     d.set_move_axis_time_limit(std::chrono::seconds(5));
     rig.connect();
@@ -1227,12 +1231,39 @@ TEST_CASE("Rainbow Astro Telescope Driver - PulseGuide is refused on the jogging
     CHECK(rig.sent(":Me#"));
 }
 
+// Falsified by: rainbowastro_telescope_driver.cpp PulseGateChecks::check_tracking() not refusing at all; its test of
+// pulse_turn_off_owed_ removed refuses the second pulse.
+TEST_CASE("Rainbow Astro Telescope Driver - PulseGuide needs Tracking on, not during a pulse that runs (#3909)",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.connect_paused();
+    d.set_tracking(false);
+    for (const int direction : {0, 1, 2, 3}) {
+        CAPTURE(direction);
+        int code = 0;
+        CHECK(contains(error_text([&] { d.pulse_guide(direction, 100); }, &code), "while Tracking is false"));
+        CHECK(code == AlpacaError::InvalidOperation);
+    }
+    CHECK(rig.mount.count(":RG#") == 0);
+    CHECK_FALSE(d.get_is_pulse_guiding());
+
+    d.set_tracking(true);
+    d.pulse_guide(0, 100);
+    d.set_tracking(false);  // stands for a mount that reads as not tracking while an axis moves
+    CHECK_NOTHROW(d.pulse_guide(2, 100));
+    CHECK(rig.sent(":Me#"));
+    REQUIRE(rig.step_until([&] { return !d.get_is_pulse_guiding(); }, std::chrono::milliseconds(50)));
+}
+
 // Falsified by: rainbowastro_telescope_driver.cpp end_jog_locked() not calling motion_owner_.cancel_jog(axis) (the
 // owner keeps the jog the cap stopped, and refuses the PulseGuide with InvalidOperation).
 TEST_CASE("Rainbow Astro Telescope Driver - PulseGuide is accepted on an axis the MoveAxis cap stopped",
           "[rainbowastro][telescope][unit]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
     Rig rig;
+    rig.mount.set_tracking(true);  // PulseGuide needs it
     TelescopeDriver& d = rig.d();
     d.set_move_axis_time_limit(std::chrono::seconds(5));
     rig.connect();
@@ -1251,6 +1282,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - PulseGuide waits for the cap to stop
           "[rainbowastro][telescope][unit]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
     Rig rig;
+    rig.mount.set_tracking(true);  // PulseGuide needs it
     TelescopeDriver& d = rig.d();
     d.set_move_axis_time_limit(std::chrono::seconds(5));
     rig.connect();
@@ -1655,6 +1687,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - MoveAxis at another speed is refused
           "[rainbowastro][telescope][unit]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     Rig rig;
+    rig.mount.set_tracking(true);  // PulseGuide needs it
     TelescopeDriver& d = rig.d();
     REQUIRE(connect_paused_error(rig).empty());
     d.pulse_guide(0, 5000);  // North: the Dec axis at the guide speed (:Mn# on pierEast, where the fake starts)

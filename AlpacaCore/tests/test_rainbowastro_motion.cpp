@@ -229,6 +229,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - a PulseGuide turn-off that does not 
           "[rainbowastro][telescope][unit]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     Rig rig;
+    rig.mount.set_tracking(true);  // PulseGuide needs it
     TelescopeDriver& d = rig.d();
     rig.connect_paused();
 
@@ -268,6 +269,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - a PulseGuide turn-off that does not 
 TEST_CASE("Rainbow Astro Telescope Driver - IsPulseGuiding is true from the moment PulseGuide sent the move",
           "[rainbowastro][telescope][unit]") {
     Rig rig;
+    rig.mount.set_tracking(true);  // PulseGuide needs it
     TelescopeDriver& d = rig.d();
     rig.connect_paused();
     std::atomic<int> seen{-1};
@@ -290,6 +292,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - a PulseGuide after an AbortSlew of a
           "[rainbowastro][telescope][unit]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     Rig rig;
+    rig.mount.set_tracking(true);  // PulseGuide needs it
     TelescopeDriver& d = rig.d();
     rig.connect_paused();
     REQUIRE(rig.mount.preset(0) == Catch::Approx(0.8));
@@ -321,6 +324,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - a PulseGuide refuses when the guide 
           "[rainbowastro][telescope][unit]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     Rig rig;
+    rig.mount.set_tracking(true);  // PulseGuide needs it
     TelescopeDriver& d = rig.d();
     rig.connect_paused();
     d.move_axis(0, 0.3 * kSidereal);

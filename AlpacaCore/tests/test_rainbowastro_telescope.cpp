@@ -316,14 +316,15 @@ TEST_CASE("Rainbow Astro Telescope Driver - State machine", "[rainbowastro][tele
     REQUIRE(rig.sent(":CtA#"));
     CHECK(d.get_tracking());
     CHECK(rig.mount.tracking());
-    d.set_tracking(false);
-    REQUIRE(rig.sent(":CtL#"));
-    CHECK_FALSE(d.get_tracking());
 
     // A zero-length pulse passes the checks and sends nothing.
     d.pulse_guide(0, 0);
     CHECK_FALSE(d.get_is_pulse_guiding());
     CHECK(rig.mount.count(":RG#") == 0);
+
+    d.set_tracking(false);
+    REQUIRE(rig.sent(":CtL#"));
+    CHECK_FALSE(d.get_tracking());
 
     // AbortSlew on an idle mount: :Q# goes out, no stop check, Slewing stays false.
     d.abort_slew();
@@ -1009,6 +1010,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - Dec motion is refused while the pier
           "[rainbowastro][telescope][unit]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     Rig rig;
+    rig.mount.set_tracking(true);  // PulseGuide needs it
     TelescopeDriver& d = rig.d();
     rig.mount.go_silent(":CG3#");
     rig.mount.go_silent(":Gt#");

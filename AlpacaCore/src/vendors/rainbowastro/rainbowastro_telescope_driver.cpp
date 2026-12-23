@@ -40,6 +40,7 @@
 #include <alpacacore/util/move_axis_cap.h>
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/util/polled_state.h>
+#include <alpacacore/util/slew_settle.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/util/telescope_command_gate.h>
 #include <alpacacore/util/test_seams.h>
@@ -535,7 +536,7 @@ private:
             }
         }
         void check_no_fault() const { driver.refuse_while_faulted_locked(who); }
-        void check_tracking() const {
+        void require_tracking() const {
             if (!driver.served_frame_locked().tracking) {
                 throw AlpacaException(std::string(who) + " is not allowed while Tracking is false",
                                       AlpacaError::InvalidOperation);
@@ -558,6 +559,23 @@ private:
                 throw AlpacaException(std::string(who) + " is not allowed while Tracking is true",
                                       AlpacaError::InvalidOperation);
             }
+        }
+    };
+
+    struct SlewGateChecks : GateChecks {
+        void check_tracking() const { require_tracking(); }
+    };
+
+    // A PulseGuide's (#3909). While a motion of this driver runs, a pulse included, or the Tracking a MoveAxis dropped
+    // is still to be put back, the frame does not say that the client turned Tracking off.
+    struct PulseGateChecks : GateChecks {
+        void check_tracking() const {
+            if (driver.motion_owner_.slew_running() || driver.goto_watch_ || driver.jog_[0] || driver.jog_[1] ||
+                driver.pulse_turn_off_owed_[0] || driver.pulse_turn_off_owed_[1] ||
+                driver.tracking_before_move_.value_or(false)) {
+                return;
+            }
+            require_tracking();
         }
     };
 
@@ -1991,9 +2009,7 @@ public:
     }
 
     void set_slew_settle_time(int seconds) override {
-        if (seconds < 0) {
-            throw AlpacaException("SlewSettleTime must be >= 0 seconds", AlpacaError::InvalidValue);
-        }
+        util::check_slew_settle_time(seconds);
         check_connected_lock_free();
         slew_settle_time_seconds_.store(seconds);
     }
@@ -2541,7 +2557,7 @@ public:
         util::check_pulse_guide_arguments(kCommandLimits, direction, duration);
         InitiatorScope initiator(*this);
         ClientIo io(*this);
-        util::check_pulse_guide_state(kCommandLimits, gate("PulseGuide"));
+        util::check_pulse_guide_state(kCommandLimits, PulseGateChecks{{*this, "PulseGuide"}});
         const int axis = direction >= 2 ? 0 : 1;  // 0 North, 1 South (Dec); 2 East, 3 West (RA)
         const std::uint8_t bit = axis_bit(axis);
         if (motion_owner_.slew_running() || goto_watch_.has_value()) {
@@ -3062,7 +3078,7 @@ private:
         util::check_equatorial_slew_arguments(ra, dec, who);
         InitiatorScope initiator(*this);
         ClientIo io(*this);
-        util::check_equatorial_slew_state(kCommandLimits, gate(who));
+        util::check_equatorial_slew_state(kCommandLimits, SlewGateChecks{{*this, who}});
         refuse_while_goto_locked(who);
         target_ra_ = ra;  // both, once the checks passed (AC:66-67)
         target_dec_ = dec;
