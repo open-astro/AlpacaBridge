@@ -373,10 +373,13 @@ private:
         // a port a connected OnStep device holds keeps its place, so the switch lands on the telescope's link.
         util::connect_resolved(
             connection_info_, connection_resolved_, connection_resolver_,
-            [&link](const ConnectionInfo& info) {
+            [this, &link](const ConnectionInfo& info) {
                 std::string reason;
-                link = OnStepProtocolWrapper::acquire(info, &reason);
+                link = OnStepProtocolWrapper::acquire(info, &reason, connect_cancel());
                 if (!link) {
+                    if (const std::string cancelled = connect_cancel_message("OnStep switch"); !cancelled.empty()) {
+                        throw AlpacaException(cancelled);
+                    }
                     const std::string message = reason.empty()
                                                     ? "Failed to connect to the OnStep controller"
                                                     : "Failed to connect to the OnStep controller: " + reason;

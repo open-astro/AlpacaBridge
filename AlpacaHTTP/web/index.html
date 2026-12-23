@@ -108,6 +108,7 @@
                         <option value="onstep">OnStep</option>
                         <option value="openweather">OpenWeather</option>
                         <option value="qhy">QHY</option>
+                        <option value="rainbowastro">Rainbow Astro</option>
                         <option value="remotealpaca">Remote Alpaca</option>
                         <option value="synscan">Sky-Watcher</option>
                         <option value="skywatcher">Sky-Watcher</option>
@@ -882,6 +883,115 @@
                   </div>
                 </div>
 
+                <!-- Rainbow Astro RST/MC Mount Configuration -->
+                <div id="rainbowastro-config" data-vendor="rainbowastro" class="vendor-config" style="display: none;">
+                  <div id="rainbowastro-telescope-config" data-device-type="telescope">
+                    <h3>Rainbow Astro Mount Configuration</h3>
+                    <small style="color: var(--form-note-text);">Set the handset to the Rainbow protocol (Menu, Communication). USB and WiFi cannot be active at the same time. The mount firmware must be 200625 or newer.</small>
+
+                    <div class="form-group">
+                        <label for="rainbowastro-model">Model:</label>
+                        <select id="rainbowastro-model" name="rainbowastroModel" data-config-key="model" data-config-blank="default">
+                            <option value="RST-135">RST-135</option>
+                            <option value="RST-135E">RST-135E</option>
+                            <option value="RST-150H">RST-150H</option>
+                            <option value="RST-300">RST-300</option>
+                            <option value="RST-400">RST-400</option>
+                            <option value="RST-1500">RST-1500</option>
+                            <option value="RST-2000F">RST-2000F</option>
+                            <option value="MC700GEII">MC700GEII</option>
+                            <option value="MC200GE">MC200GE</option>
+                            <option value="MC300GE">MC300GE</option>
+                            <option value="MC500GE">MC500GE</option>
+                            <option value="MC700GE">MC700GE</option>
+                            <option value="MC1300GE">MC1300GE</option>
+                        </select>
+                        <small>The mount does not report its model. This sets the device name and whether Find Home is offered (the RST series and the MC700GEII have a home sensor).</small>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="rainbowastro-connection-type">Connection Type:</label>
+                        <select id="rainbowastro-connection-type" name="rainbowastroConnectionType" data-config-key="connectionType" required data-config-blank="default">
+                            <option value="auto">Auto-Detect</option>
+                            <option value="serial">USB Serial (Manual)</option>
+                            <option value="network">WiFi</option>
+                        </select>
+                        <small>Auto-Detect asks each FTDI USB serial port for the mount's firmware version, then tries the mount's WiFi access point (192.168.5.1). If another mount's FTDI cable is plugged in, choose USB Serial and enter the port instead.</small>
+                    </div>
+
+                    <!-- Serial Connection -->
+                    <div id="rainbowastro-serial-config" class="connection-config" style="display: none;">
+                        <div class="form-group">
+                            <label for="rainbowastro-port-path">Serial Port:</label>
+                            <input type="text" id="rainbowastro-port-path" name="rainbowastroPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-save="trim" data-config-blank="default">
+                            <small>Linux: /dev/ttyUSB0, or a /dev/serial/by-id/ path. The link runs at a fixed 115200 baud.</small>
+                        </div>
+                    </div>
+
+                    <!-- Network Connection -->
+                    <div id="rainbowastro-network-config" class="connection-config" style="display: none;">
+                        <div class="form-group">
+                            <label for="rainbowastro-host">IP Address:</label>
+                            <input type="text" id="rainbowastro-host" name="rainbowastroHost" data-config-key="host" placeholder="192.168.5.1" data-config-save="trim" data-config-blank="default">
+                            <small>Join this server to the mount's WiFi access point; the mount answers on 192.168.5.1.</small>
+                        </div>
+                        <div class="form-group">
+                            <label for="rainbowastro-tcp-port">TCP Port:</label>
+                            <input type="number" id="rainbowastro-tcp-port" name="rainbowastroTcpPort" data-config-key="tcpPort" value="7100" min="1" max="65535" data-config-save="integer-or-default" data-config-blank="default">
+                            <small>Default: 7100.</small>
+                        </div>
+                    </div>
+
+                    <h4>Site</h4>
+                    <small style="color: var(--form-note-text);">The mount stores its own latitude and longitude, read at connect. It stores no elevation.</small>
+                    <div class="form-group">
+                        <label for="rainbowastro-site-elevation">Site Elevation (m):</label>
+                        <input type="number" id="rainbowastro-site-elevation" name="rainbowastroSiteElevation" data-config-key="siteElevation" min="-300" max="10000" step="any" placeholder="42" data-config-blank="omit">
+                        <small>Optional, -300 to 10000. Empty leaves it unset until a client sets it. A client's value replaces this one.</small>
+                    </div>
+
+                    <h4>Park Position</h4>
+                    <small style="color: var(--form-note-text);">The mount has no park command: Park slews to this altitude and azimuth, then stops tracking. SetPark replaces it until the server restarts.</small>
+                    <div class="form-group">
+                        <label for="rainbowastro-park-altitude">Park Altitude (degrees):</label>
+                        <input type="number" id="rainbowastro-park-altitude" name="rainbowastroParkAltitude" data-config-key="parkAltitude" min="-90" max="90" step="any" placeholder="0" data-config-blank="omit">
+                        <small>-90 to 90; empty means 0.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="rainbowastro-park-azimuth">Park Azimuth (degrees):</label>
+                        <input type="number" id="rainbowastro-park-azimuth" name="rainbowastroParkAzimuth" data-config-key="parkAzimuth" min="0" max="360" step="any" placeholder="270" data-config-blank="omit">
+                        <small>0 to 360, north through east; empty means 270 (west).</small>
+                    </div>
+
+                    <h4>Optics</h4>
+                    <div class="form-group">
+                        <label for="rainbowastro-aperture-diameter">Aperture Diameter (mm):</label>
+                        <input type="number" id="rainbowastro-aperture-diameter" name="rainbowastroApertureDiameter" data-config-key="apertureDiameter" data-config-fill="manual" min="0" step="1" placeholder="200" data-config-save="manual">
+                        <small>Optional. Some clients may ignore this value.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="rainbowastro-aperture-area">Aperture Area (m^2):</label>
+                        <input type="number" id="rainbowastro-aperture-area" name="apertureArea" min="0" step="0.000001" placeholder="0.031416" readonly>
+                        <small>Optional. Derived from the aperture diameter; shown in m&sup2; as reported over Alpaca.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="rainbowastro-focal-length">Focal Length (mm):</label>
+                        <input type="number" id="rainbowastro-focal-length" name="rainbowastroFocalLength" data-config-key="focalLength" data-config-fill="manual" min="0" step="1" placeholder="1000" data-config-save="manual">
+                        <small>Optional. Some clients may ignore this value.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="rainbowastro-move-axis-time-limit">MoveAxis time limit (s):</label>
+                        <input type="number" id="rainbowastro-move-axis-time-limit" name="rainbowastroMoveAxisTimeLimitSeconds" data-config-key="moveAxisTimeLimitSeconds" min="5" max="300" step="1" placeholder="60" data-config-blank="omit">
+                        <small>5 to 300 s; empty means 60. A MoveAxis that no new MoveAxis renews within this time is stopped by the driver.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="rainbowastro-max-sync-offset">Sync limit (degrees):</label>
+                        <input type="number" id="rainbowastro-max-sync-offset" name="rainbowastroMaxSyncOffsetDegrees" data-config-key="maxSyncOffsetDegrees" min="1" max="30" step="any" placeholder="5" data-config-blank="omit">
+                        <small>1 to 30 degrees; empty means 5. A Sync that would move the pointing farther than this is refused.</small>
+                    </div>
+                  </div>
+                </div>
+
                 <!-- Celestron NexStar Telescope Configuration -->
                 <div id="celestron-config" data-vendor="celestron" class="vendor-config" style="display: none;">
                   <div id="celestron-focuser-config" data-device-type="focuser" style="display: none;">
@@ -1325,7 +1435,7 @@
                             <small>Blank uses 40, clamped to the camera's range, in manual mode. Lower values may improve USB reliability but slow downloads. Save and reconnect to apply.</small>
                         </div>
                         <!-- Identity the server learned (#914). Carried through an edit,
-                             which removes and re-adds the entry; see zwoCameraIdentityFields(). -->
+                             which replaces the entry; see zwoCameraIdentityFields(). -->
                         <input type="hidden" id="zwo-camera-serial" name="zwoCameraSerial" data-config-key="serialNumber" data-config-fill="manual" data-config-save="manual">
                         <input type="hidden" id="zwo-camera-name" name="zwoCameraName" data-config-key="cameraName" data-config-fill="manual" data-config-save="manual">
                         <input type="hidden" id="zwo-camera-loaded-index">
@@ -2128,9 +2238,10 @@
                 <div id="conditions-config" data-vendor="conditions" data-device-type="safetymonitor" class="vendor-config" style="display: none;">
                     <h3>Conditions safety (rules over ObservingConditions devices)</h3>
                     <p><small>Measures nothing itself: reads rain, wind, gusts and humidity from a weather device (OpenWeather,
-                       WeeWX, ...) and the cloud cover from a cloud device (an allsky camera at night), or from the weather
-                       device when the cloud device has none. Unsafe at once when a limit is exceeded or a reading is missing
-                       or too old; safe again only after the hold-off. Connecting it connects both devices.</small></p>
+                       WeeWX, ...) and the cloud cover from both that and a cloud device (an allsky camera at night); the
+                       cloudier one decides. Unsafe at once when a limit is exceeded or a reading is missing or too old, but
+                       not because an allsky camera measures no clouds by day; safe again only after the hold-off.
+                       Connecting it connects both devices.</small></p>
                     <div class="form-group">
                         <label for="conditions-weather-device">Weather device (ObservingConditions device number):</label>
                         <input type="number" id="conditions-weather-device" name="conditionsWeatherDevice" data-config-key="weatherDevice" value="0" min="0" max="999" step="1" data-config-blank="default">

@@ -755,7 +755,13 @@ std::optional<alpacacore::logging::LogLevel> parse_log_level_name(std::string_vi
     return std::nullopt;
 }
 
-void save_runtime_log_level(alpacacore::logging::LogLevel level) {
+namespace {
+
+// One change of the runtime state file at a time: a save reads the file, then writes it through one temp file name.
+std::mutex g_runtime_state_mutex;
+
+// Caller holds g_runtime_state_mutex.
+void save_runtime_log_level_locked(alpacacore::logging::LogLevel level) {
     try {
         if (kRuntimeStateFile.has_parent_path()) {
             std::error_code ec;
@@ -782,6 +788,19 @@ void save_runtime_log_level(alpacacore::logging::LogLevel level) {
     } catch (const std::exception& e) {
         log_warning(std::string("Failed to persist log level: ") + e.what());
     }
+}
+
+}  // namespace
+
+void save_runtime_log_level(alpacacore::logging::LogLevel level) {
+    std::lock_guard<std::mutex> lock(g_runtime_state_mutex);
+    save_runtime_log_level_locked(level);
+}
+
+void change_runtime_log_level(alpacacore::logging::LogLevel level) {
+    std::lock_guard<std::mutex> lock(g_runtime_state_mutex);
+    alpacacore::logging::set_log_level(level);
+    save_runtime_log_level_locked(level);
 }
 
 std::optional<alpacacore::logging::LogLevel> load_runtime_log_level() {

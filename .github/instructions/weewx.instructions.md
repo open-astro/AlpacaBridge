@@ -24,6 +24,9 @@ WeeWX deltas ([decision 0009](../../docs/decisions/0009-link-loss-and-relink-pol
   false, every member `NotConnected`, the poll ends and the cached snapshot is dropped. Only the client's Connect
   relinks; `get_link_fault()` keeps the fault text until the next Connect or Disconnect.
 
+`weewxUrl` is a `Role::Url` field, so the API refuses a scheme other than http and https, or more than 8192 bytes,
+and a client sees its password masked (http-integration instructions).
+
 The feed is fetched through `util::HttpClient` (decision 0023, issue #1753); no WeeWX file names libcurl. The seam
 holds the body cap, the `http`/`https` allow-list and the call timeout, tested in `test_http_client.cpp`.
 
@@ -35,6 +38,29 @@ behind `LockedHttpClient`.
 The fake ConformU row (`scripts/conformu_fake_runs.tsv`, #2697) runs the driver over `FakeHttpClient` with a scripted
 feed of all seven sensors (`conformu_observingconditions_factories.h`), with the poll on the real task clock; it is
 fake evidence only.
+
+#### Units and Pressure (issue #3916)
+
+The feed is `lcd_datasheet.current`: one object per sensor, `{"value": n, "units": "label"}`. This is the shape of the
+weewx-json extension's template, which writes `units` beside every value: the label WeeWX prints for the unit the
+report is set to. A station can report in US, METRIC or METRICWX units, or mix them, so the label decides per sensor.
+
+- `outTemp`, `dewpoint`, `sqmTemp`: °F, °C, K. `wind_speed`: mph, km/h, m/s, knots. `pressure`: inHg, mbar, hPa, kPa,
+  mmHg. WeeWX's unit names (`degree_C`, `km_per_hour`) and the common short forms count too. The degree sign may be
+  UTF-8, a JSON escape, an HTML entity or missing (WeeWX's `strict_ascii`). A new label goes in the unit tables of
+  `weewx_observingconditions_driver.cpp`.
+- **A missing or unknown label is refused, never guessed.** The sensor's getter raises `DriverException` with the
+  reason; the other sensors keep answering. It is not `ValueNotSet` or `PropertyNotImplemented`: the conditions safety
+  monitor has no rule for a sensor that answers those, so a refused wind would pass as safe.
+- `outHumidity` is a percentage in every WeeWX unit system, so only its label may be missing. `sqm` is in mag/arcsec²
+  and WeeWX has no unit for it: its label is not read.
+- **Pressure** is `pressure`, the pressure at the station. `barometer` is reduced to sea level and ASCOM wants the
+  pressure at the site, so a feed with only `barometer` has no Pressure (`PropertyNotImplemented`).
+
+#### Order of the fetches (issue #3922)
+
+Each fetch takes a serial when it starts. A reply is dropped when the served one comes from a later fetch, so a slow
+`Refresh` never puts an older reading over a newer poll's and never clears a fault latched since.
 
 #### Observation time (issue #3025)
 

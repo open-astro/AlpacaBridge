@@ -150,7 +150,7 @@ TEST_CASE("Remote Alpaca Dome Driver - Defaults", "[remotealpaca][dome][unit]") 
 TEST_CASE("Remote Alpaca Dome Driver - Device metadata", "[remotealpaca][dome][unit]") {
     Rig rig(std::chrono::seconds(1), {}, 3);
     CHECK(rig.driver->get_device_number() == 3);
-    CHECK(rig.driver->get_description() == "Dome of the upstream Alpaca server 127.0.0.1:11111 device 0");
+    CHECK(rig.driver->get_description() == "Remote Dome on 127.0.0.1:11111 device 0");
     CHECK(rig.driver->get_driver_info() == "AlpacaCore Remote Alpaca Dome Driver");
     CHECK(rig.driver->get_driver_version() == alpacacore::kVersion);
     CHECK(rig.driver->get_interface_version() == 3);
@@ -484,8 +484,7 @@ TEST_CASE("Remote Alpaca Dome Driver - a command that races a Disconnect never r
         opener.join();
         disconnecter.join();
         CHECK(slew_code.load() == AlpacaError::NotConnected);
-        // Refused in its body, or by the slot the Disconnect is joining (InvalidOperation, "try again").
-        CHECK((open_code.load() == AlpacaError::NotConnected || open_code.load() == AlpacaError::InvalidOperation));
+        CHECK(open_code.load() == AlpacaError::NotConnected);
         CHECK(rig.upstream.calls("slewtoazimuth") == 0);
         CHECK(rig.upstream.calls("openshutter") == 0);
         CHECK_FALSE(rig.driver->get_connected());
@@ -905,7 +904,7 @@ TEST_CASE("Remote Alpaca Dome Driver - a Connect consumes the Disconnect recorde
     }
 }
 
-// Falsified by: remotealpaca_dome_driver.cpp:187 the Disconnect's `disconnecting_` flag never cleared (every command
+// Falsified by: upstream_proxy.h:341 the DisconnectScope destructor's `fetch_sub(1)` removed (every command
 // after the next Connect is refused as a Disconnect in progress).
 TEST_CASE("Remote Alpaca Dome Driver - a command is sent after a Disconnect and the next Connect",
           "[remotealpaca][dome][unit]") {

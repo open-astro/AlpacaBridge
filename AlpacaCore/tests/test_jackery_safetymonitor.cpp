@@ -139,8 +139,7 @@ TEST_CASE("Jackery SafetyMonitor Driver - Device metadata", "[jackery][safetymon
     // A lower-case serial in the configuration is the same unit: the registry keys it upper-cased.
     Rig rig(3, config_of("testjackery0001", 30, 10));
     CHECK(rig.driver->get_device_number() == 3);
-    const std::string description =
-        "Jackery Explorer power station over Bluetooth LE, serial ...0001; unsafe below 30%, safe again at 40%";
+    const std::string description = "Jackery battery, serial ...0001; unsafe below 30%, safe at 40%";
     CHECK(rig.driver->get_description() == description);
     CHECK(rig.driver->get_driver_info() == "AlpacaCore Jackery SafetyMonitor driver (Bluetooth LE through BlueZ)");
     CHECK(rig.driver->get_driver_version() == alpacacore::kVersion);

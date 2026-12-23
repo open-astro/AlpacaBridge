@@ -1544,14 +1544,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 784,
-    "mutator": "cxx_remove_void_call",
-    "line": "disconnect();",
-    "classification": "equivalent",
-    "reason": "The wrapper is a function-static singleton: ~Impl runs only at process exit, after every case, when the OS closes the socket or port anyway."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
     "at": 822,
     "mutator": "cxx_init_const",
     "line": "bool success = false;",
@@ -3392,24 +3384,24 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 2852,
+    "at": 2903,
     "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (!seed || poll_stop_.load() || !iOptronProtocolWrapper::instance().link_alive()) throw;",
+    "line": "if (!seed || poll_stop_.load() || !wrapper_.link_alive()) throw;",
     "classification": "equivalent",
     "reason": "The seed probe's mandatory() catch: with poll_stop_ set the probe still throws at throw_if_poll_stopped() (:2867) before anything is published; on a dead link read_altaz_optional_locked() rethrows (:2907) and the outer catch loses the link (:2884). Same outcome either way.",
     "identity": [
       1,
       56,
       0,
-      103,
-      "((void)(iOptronProtocolWrapper::instance()), true)"
+      77,
+      "((void)(wrapper_), true)"
     ]
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 2852,
+    "at": 2903,
     "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (!seed || poll_stop_.load() || !iOptronProtocolWrapper::instance().link_alive()) throw;",
+    "line": "if (!seed || poll_stop_.load() || !wrapper_.link_alive()) throw;",
     "classification": "equivalent",
     "reason": "The seed probe's mandatory() catch: with poll_stop_ set the probe still throws at throw_if_poll_stopped() (:2867) before anything is published; on a dead link read_altaz_optional_locked() rethrows (:2907) and the outer catch loses the link (:2884). Same outcome either way.",
     "identity": [
@@ -3430,54 +3422,54 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 2875,
+    "at": 2926,
     "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (!iOptronProtocolWrapper::instance().link_alive()) polled_.lose_link();",
+    "line": "if (!wrapper_.link_alive()) polled_.lose_link();",
     "classification": "equivalent",
     "reason": "lose_link() in the effect catch on a dead wrapper link: link_lost() (:2562) already reads !wrapper.link_alive(), so every member answers NotConnected at once, and the next probe's first read fails on the dead link and the outer catch (:2884) loses the poll. Nothing reaches the wire either way.",
     "identity": [
       1,
       22,
       0,
-      69,
-      "((void)(iOptronProtocolWrapper::instance()), true)"
+      43,
+      "((void)(wrapper_), true)"
     ]
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 2884,
+    "at": 2935,
     "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (!iOptronProtocolWrapper::instance().link_alive()) polled_.lose_link();",
+    "line": "if (!wrapper_.link_alive()) polled_.lose_link();",
     "classification": "equivalent",
     "reason": "The outer catch's lose_link() on a dead wrapper link: link_lost() (:2562) already reads !wrapper.link_alive(), so Connected, every member and the relink record see the loss either way; the poll's own loss latch only ends a poll whose every later read fails on the released port.",
     "identity": [
       2,
       18,
       0,
-      65,
-      "((void)(iOptronProtocolWrapper::instance()), true)"
+      39,
+      "((void)(wrapper_), true)"
     ]
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 2907,
+    "at": 2958,
     "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (poll_stop_.load() || !iOptronProtocolWrapper::instance().link_alive()) throw;",
+    "line": "if (poll_stop_.load() || !wrapper_.link_alive()) throw;",
     "classification": "equivalent",
     "reason": "A :GAC# failure on a dead link swallowed: the probe publishes the status and position it read before the link died, but link_lost() (:2562) reads !wrapper.link_alive(), so every getter answers NotConnected before it serves that frame, and the next probe's :GLS# fails and loses the poll.",
     "identity": [
       1,
       39,
       0,
-      86,
-      "((void)(iOptronProtocolWrapper::instance()), true)"
+      60,
+      "((void)(wrapper_), true)"
     ]
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 2907,
+    "at": 2958,
     "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (poll_stop_.load() || !iOptronProtocolWrapper::instance().link_alive()) throw;",
+    "line": "if (poll_stop_.load() || !wrapper_.link_alive()) throw;",
     "classification": "equivalent",
     "reason": "poll_stop_ read as false swallows a :GAC# failure of a stopped probe on a live link, but the probe's throw_if_poll_stopped() right after read_altaz_optional_locked() (:2867) throws anyway, so nothing is published; the poll's fault text is fixed (note_failure), and the only other change, altaz_skip_ticks_, is reset by the disconnect (:825) and the connect (:683) that follow every stop_state_poll(). No observable change.",
     "identity": [

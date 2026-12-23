@@ -15,16 +15,82 @@ A first bind that fails is that case: the port is held by this script, the
 server cannot listen, its loop ends with nobody having asked, and systemd's
 Restart=on-failure needs a non-zero status to respawn it.
 
+A SIGTERM ends the process with status 0 whatever a restart from the web UI is
+doing at that moment (#3918): before its delay is over, while it stops and
+starts the listener, and after it.
+
 Usage: server_exit_status.py <alpacahttp_server binary>
 """
+import http.client
 import os
+import signal
 import socket
 import subprocess
 import sys
 import tempfile
+import time
+
+
+def free_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def request(port, method, path):
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        connection.request(method, path, headers={"Content-Length": "0"} if method == "PUT" else {})
+        return connection.getresponse().status
+    finally:
+        connection.close()
+
+
+def restart_then_sigterm(server, delay):
+    """The problem found, or "" when the process ended with status 0 in time."""
+    port = free_port()
+    env = dict(os.environ, ALPACAHTTP_PORT=str(port), ALPACAHTTP_DISCOVERY="false",
+               ALPACAHTTP_FILE_LOGGING="false")
+    with tempfile.TemporaryDirectory() as cwd, tempfile.TemporaryFile("w+") as log:
+        proc = subprocess.Popen([server], cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            deadline = time.monotonic() + 20
+            while True:
+                try:
+                    request(port, "GET", "/management/apiversions")
+                    break
+                except OSError:
+                    if time.monotonic() > deadline:
+                        return "the server never answered"
+                    time.sleep(0.05)
+            status = request(port, "PUT", "/management/restart")
+            if status != 200:
+                return "the restart request was answered %d" % status
+            time.sleep(delay)
+            proc.send_signal(signal.SIGTERM)
+            try:
+                code = proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                return "the process was still there 15 s after SIGTERM"
+            if code == 0:
+                return ""
+            log.seek(0)
+            return "exit status %d\n%s" % (code, log.read())
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
 
 
 def main(server):
+    # The restart begins 100 ms after its request and takes some 600 ms more.
+    for delay in (0.0, 0.1, 0.3, 1.5):
+        problem = restart_then_sigterm(server, delay)
+        if problem:
+            print("SIGTERM %.1f s after a restart request: %s" % (delay, problem))
+            return 1
+    print("server exited 0 on a SIGTERM around a restart")
+
     holder = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     holder.bind(("0.0.0.0", 0))
     holder.listen(1)

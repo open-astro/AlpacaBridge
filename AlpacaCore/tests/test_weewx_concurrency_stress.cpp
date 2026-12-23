@@ -45,7 +45,7 @@ namespace {
 // The scripted client's canned feed: temperature (50 F = 10 C) and humidity, observed now.
 std::string canned_feed() {
     const long long now = static_cast<long long>(std::time(nullptr));
-    return R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0},"outHumidity":{"value":40.0},"dateTime":{"value":)" +
+    return R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0,"units":"\u00b0F"},"outHumidity":{"value":40.0},"dateTime":{"value":)" +
            std::to_string(now) + "}}}}";
 }
 
@@ -203,7 +203,8 @@ TEST_CASE("WeeWX observing conditions - poll survives scripted fetch failures",
     CHECK(driver->get_connected());
     CHECK(std::abs(oc.get_temperature() - 10.0) < 1e-6);
 
-    fake.set_body_source([] { return R"({"lcd_datasheet":{"current":{"outTemp":{"value":68.0}}}})"; });
+    fake.set_body_source(
+        [] { return R"({"lcd_datasheet":{"current":{"outTemp":{"value":68.0,"units":"\u00b0F"}}}})"; });
     alpacacore::test::tick(clock, config.poll_interval, kWaitBound);
     CHECK(fake.calls() == 5);
     CHECK(driver->get_connected());

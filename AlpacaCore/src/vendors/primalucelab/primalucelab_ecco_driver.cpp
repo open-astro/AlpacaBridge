@@ -15,6 +15,7 @@
 #include <alpacacore/util/action_name.h>
 #include <alpacacore/util/async_operation.h>
 #include <alpacacore/util/auto_detect.h>
+#include <alpacacore/util/device_description.h>
 #include <alpacacore/util/device_name.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
@@ -351,9 +352,9 @@ public:
     std::string get_description() const override {
         std::lock_guard<std::mutex> lock(data_mutex_);
         if (port_.empty()) return "PrimaLuceLab ECCO environmental sensor (USB serial, 9600 baud)";
-        std::string text = "PrimaLuceLab ECCO environmental sensor on " + port_;
-        if (!serial_.empty()) text += ", serial " + serial_;
-        return text;
+        return util::describe_device("PrimaLuceLab ECCO sensor",
+                                     {" on " + std::string(util::short_port_name(port_)),
+                                      serial_.empty() ? std::string() : ", serial " + serial_});
     }
 
     std::string get_driver_info() const override { return "AlpacaCore PrimaLuceLab ECCO ObservingConditions Driver"; }

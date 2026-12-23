@@ -51,6 +51,14 @@
 #include "loopback_http_server.h"
 #include "power_port_test_dir.h"
 
+#ifdef ALPACACORE_ENABLE_RAINBOWASTRO
+#include <alpacacore/vendor/rainbowastro/rainbowastro_telescope_driver.h>
+
+#include "../src/catalog/builtin_descriptors.h"
+#include "fake_rainbowastro_mount.h"
+#include "fake_task_clock.h"
+#include "fake_usb_serial_tree.h"
+#endif
 #ifdef ALPACACORE_ENABLE_WANDERERASTRO
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/vendor/wandererastro/wandererastro_box_protocol_wrapper.h>
@@ -296,7 +304,8 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the WeeWX observ
 
     for (const FieldRef& f : v->fields) {
         INFO(f.key);
-        CHECK(f.role == Role::Plain);
+        // Url: the API refuses another scheme and a URL without end.
+        CHECK(f.role == (std::string_view(f.key) == "weewxUrl" ? Role::Url : Role::Plain));
         CHECK_FALSE(f.required);
         CHECK_FALSE(f.applies_when.has_value());
         CHECK(f.allowed_values.empty());
@@ -2109,6 +2118,400 @@ TEST_CASE("Builtin catalog - OnStep site range is per-field", "[catalog][onstep]
     config.set("siteLongitude", -180.0);
     CHECK_FALSE(catalog.normalize(kOnStepKey, config, Source::Api).rejection.has_value());
 }
+
+// ---------------------------------------------------------------------------
+// Rainbow Astro RST/MC telescope. Auto (the FTDI serial scan, then the mount's WiFi access point, both at connect),
+// serial, or a network host and TCP port; the model is configured (the mount does not report it). The auto factory
+// constructs without a scan (#659), so no port or socket is opened here.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+const DeviceKey kRainbowAstroKey{"rainbowastro", DeviceType::Telescope};
+
+}  // namespace
+
+// Falsified by: rainbowastro_schema.cpp register_rainbowastro_schema() dropping vendor_label or the build option, or
+// rainbowastro_fields.h changing a field's order, default, role or applies_when, or
+// kRainbowAstroSiteElevation dropping its range.
+TEST_CASE("Builtin catalog - register_builtin_schemas describes the Rainbow Astro telescope in every build",
+          "[catalog][rainbowastro][unit]") {
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    const auto views = catalog.describe();
+    const DescriptorView* v = find_view(views, kRainbowAstroKey);
+    REQUIRE(v != nullptr);
+    CHECK(v->display_name == "Rainbow Astro RST/MC mount");
+    // The display name's first word ("Rainbow") is not the brand, so the schema states the label the router's
+    // "<label> support not enabled" refusal and the web form's vendor list show.
+    CHECK(v->vendor_label == "Rainbow Astro");
+    CHECK(v->build_option == "ALPACACORE_ENABLE_RAINBOWASTRO");
+    CHECK_FALSE(v->available);  // schemas only: no factory has been registered yet
+
+    // No latitude, longitude, baud or time-sync field: the mount stores its latitude and longitude, the link is fixed
+    // at 115200 8N1, and the host clock goes in only under the shared host clock trust. siteElevation only (the mount
+    // stores no elevation).
+    const std::vector<std::string_view> expected_keys{"connectionType",
+                                                      "mountIndex",
+                                                      "portPath",
+                                                      "host",
+                                                      "tcpPort",
+                                                      "model",
+                                                      "siteElevation",
+                                                      "parkAltitude",
+                                                      "parkAzimuth",
+                                                      "apertureDiameter",
+                                                      "focalLength",
+                                                      "moveAxisTimeLimitSeconds",
+                                                      "maxSyncOffsetDegrees"};
+    REQUIRE(v->fields.size() == expected_keys.size());
+    for (std::size_t i = 0; i < expected_keys.size(); ++i) {
+        CHECK(std::string_view(v->fields[i].key) == expected_keys[i]);
+    }
+    const FieldRef* type = find_field(v->fields, "connectionType");
+    REQUIRE(type != nullptr);
+    CHECK(type->allowed_values.empty());  // normalize owns the rule (#380)
+    CHECK(same_scalar(type->default_value, std::string{"auto"}));
+    const FieldRef* index = find_field(v->fields, "mountIndex");
+    REQUIRE(index != nullptr);
+    CHECK(index->role == Role::EnumerationIndex);
+    const FieldRef* port = find_field(v->fields, "portPath");
+    REQUIRE(port != nullptr);
+    REQUIRE(port->applies_when.has_value());
+    CHECK(std::string_view(port->applies_when->value) == "serial");
+    // The mount's own access point serves the Rainbow protocol on 192.168.5.1:7100.
+    const FieldRef* host = find_field(v->fields, "host");
+    REQUIRE(host != nullptr);
+    CHECK(host->role == Role::Host);
+    CHECK(same_scalar(host->default_value, std::string{"192.168.5.1"}));
+    REQUIRE(host->applies_when.has_value());
+    CHECK(std::string_view(host->applies_when->value) == "network");
+    const FieldRef* tcp_port = find_field(v->fields, "tcpPort");
+    REQUIRE(tcp_port != nullptr);
+    CHECK(same_scalar(tcp_port->default_value, std::int64_t{7100}));
+    CHECK_FALSE(tcp_port->min.has_value());  // normalize owns the range, so a saved bad port is kept (#2292)
+    CHECK_FALSE(tcp_port->max.has_value());
+    REQUIRE(tcp_port->applies_when.has_value());
+    CHECK(std::string_view(tcp_port->applies_when->value) == "network");
+    // The 13 models, exact names, RST-135 by default.
+    const FieldRef* model = find_field(v->fields, "model");
+    REQUIRE(model != nullptr);
+    CHECK(same_scalar(model->default_value, std::string{"RST-135"}));
+    const std::vector<std::string_view> models{"RST-135",  "RST-135E",  "RST-150H",  "RST-300", "RST-400",
+                                               "RST-1500", "RST-2000F", "MC700GEII", "MC200GE", "MC300GE",
+                                               "MC500GE",  "MC700GE",   "MC1300GE"};
+    REQUIRE(model->allowed_values.size() == models.size());
+    for (std::size_t i = 0; i < models.size(); ++i) {
+        CHECK(std::string_view(model->allowed_values[i]) == models[i]);
+    }
+    // The host-side park position: the vendor's Park1 slot (Alt 0, Az 270) by default.
+    const FieldRef* park_alt = find_field(v->fields, "parkAltitude");
+    REQUIRE(park_alt != nullptr);
+    CHECK(same_scalar(park_alt->default_value, 0.0));
+    CHECK(park_alt->min == -90.0);
+    CHECK(park_alt->max == 90.0);
+    const FieldRef* park_az = find_field(v->fields, "parkAzimuth");
+    REQUIRE(park_az != nullptr);
+    CHECK(same_scalar(park_az->default_value, 270.0));
+    CHECK(park_az->min == 0.0);
+    CHECK(park_az->max == 360.0);
+    // The setter's range: the API refuses a value outside it, a saved one is dropped.
+    const FieldRef* elevation = find_field(v->fields, "siteElevation");
+    REQUIRE(elevation != nullptr);
+    CHECK(elevation->kind == FieldRef::Kind::Double);
+    CHECK(elevation->role == Role::Plain);
+    CHECK(same_scalar(elevation->default_value, 0.0));
+    CHECK(elevation->min == -300.0);
+    CHECK(elevation->max == 10000.0);
+    CHECK_FALSE(elevation->applies_when.has_value());
+}
+
+// Falsified by: rainbowastro_catalog.cpp register_rainbowastro_factory() ignoring the configured model (the name reads
+// RST-135), or fill_configured_connection() narrowing a saved TCP port outside 1-65535 instead of making it 0.
+TEST_CASE("Builtin catalog - register_builtin_factories makes the Rainbow Astro telescope available only when built",
+          "[catalog][rainbowastro][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    const auto views = catalog.describe();
+    const DescriptorView* v = find_view(views, kRainbowAstroKey);
+    REQUIRE(v != nullptr);
+#ifdef ALPACACORE_ENABLE_RAINBOWASTRO
+    CHECK(v->available);
+    // Auto-detect is lazy: constructing it scans nothing and succeeds with no mount.
+    DeviceConfig config;
+    config.set("connectionType", std::string{"auto"});
+    auto driver = catalog.create(kRainbowAstroKey, config, 4);
+    REQUIRE(driver != nullptr);
+    CHECK(driver->get_device_type() == DeviceType::Telescope);
+    CHECK(driver->get_device_number() == 4);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_name() == "Rainbow Astro RST-135");  // the default model
+    CHECK(dynamic_cast<TelescopeDriver&>(*driver).get_can_find_home());
+
+    DeviceConfig serial;
+    serial.set("connectionType", std::string{"serial"});
+    serial.set("portPath", std::string{"/dev/ttyUSB-no-such-rainbowastro"});
+    serial.set("model", std::string{"MC200GE"});
+    auto serial_driver = catalog.create(kRainbowAstroKey, serial, 5);
+    REQUIRE(serial_driver != nullptr);
+    CHECK(serial_driver->get_device_number() == 5);
+    CHECK_FALSE(serial_driver->get_connected());
+    // The configured model names the device, and an MC model without a home sensor cannot FindHome.
+    CHECK(serial_driver->get_name() == "Rainbow Astro MC200GE");
+    CHECK_FALSE(dynamic_cast<TelescopeDriver&>(*serial_driver).get_can_find_home());
+
+    // A network entry constructs without opening a socket.
+    DeviceConfig network;
+    network.set("connectionType", std::string{"network"});
+    network.set("host", std::string{"192.0.2.1"});
+    network.set("model", std::string{"MC700GEII"});
+    auto network_driver = catalog.create(kRainbowAstroKey, network, 6);
+    REQUIRE(network_driver != nullptr);
+    CHECK(network_driver->get_device_number() == 6);
+    CHECK_FALSE(network_driver->get_connected());
+    CHECK(network_driver->get_name() == "Rainbow Astro MC700GEII");  // never reselected as MC700GE
+    CHECK(dynamic_cast<TelescopeDriver&>(*network_driver).get_can_find_home());
+
+    // The optics reach the driver, and a saved TCP port outside 1-65535 becomes 0 (the connect refuses it) rather
+    // than a port that wrapped.
+    DeviceConfig optics;
+    optics.set("connectionType", std::string{"network"});
+    optics.set("tcpPort", std::int64_t{70000});
+    optics.set("apertureDiameter", 0.13);
+    optics.set("focalLength", 0.91);
+    auto optics_driver = catalog.create(kRainbowAstroKey, optics, 7);
+    REQUIRE(optics_driver != nullptr);
+    std::string refused;
+    CHECK(alpacacore::test::error_code_of([&] { optics_driver->set_connected(true); }, &refused) != 0);
+    CHECK(refused.find("tcpPort is out of range") != std::string::npos);
+    CHECK_FALSE(optics_driver->get_connected());
+
+    // Every model the schema lists parses to a model whose name is that entry, and every model has an entry: the
+    // field and the driver agree (rainbowastro_fields.h).
+    const FieldRef* model = find_field(v->fields, "model");
+    REQUIRE(model != nullptr);
+    std::vector<std::string> listed;
+    for (const auto& name : model->allowed_values) {
+        INFO("model " << name);
+        const auto parsed = vendor::rainbowastro::parse_model(name);
+        REQUIRE(parsed.has_value());
+        CHECK(vendor::rainbowastro::model_name(*parsed) == std::string_view(name));
+        listed.emplace_back(name);
+    }
+    for (int i = 0; i <= static_cast<int>(vendor::rainbowastro::Model::Mc1300Ge); ++i) {
+        const auto m = static_cast<vendor::rainbowastro::Model>(i);
+        INFO("Model " << i);
+        CHECK(std::count(listed.begin(), listed.end(), std::string(vendor::rainbowastro::model_name(m))) == 1);
+    }
+    CHECK_FALSE(vendor::rainbowastro::parse_model("MC700").has_value());    // no prefix match
+    CHECK_FALSE(vendor::rainbowastro::parse_model("rst-135").has_value());  // case-sensitive
+#else
+    CHECK_FALSE(v->available);
+    try {
+        (void)catalog.create(kRainbowAstroKey, DeviceConfig{}, 0);
+        FAIL("create() must throw when Rainbow Astro is not built");
+    } catch (const std::runtime_error& e) {
+        CHECK(std::string(e.what()).find("ALPACACORE_ENABLE_RAINBOWASTRO") != std::string::npos);
+    }
+#endif
+}
+
+// Falsified by: rainbowastro_schema.cpp normalize_rainbowastro() accepting an unknown connectionType from the API, or
+// reading a saved one as auto (it would auto-probe) instead of serial.
+TEST_CASE("Builtin catalog - Rainbow Astro normalize accepts '', auto, serial and network, and refuses other types",
+          "[catalog][rainbowastro][unit]") {
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+
+    for (const char* type : {"", "auto", "serial", "network"}) {
+        INFO(std::string("connectionType \"") + type + "\"");
+        DeviceConfig config;
+        config.set("connectionType", std::string{type});
+        config.set("portPath", std::string{"/dev/ttyUSB3"});
+        config.set("host", std::string{"192.168.5.1"});
+        const auto api = catalog.normalize(kRainbowAstroKey, config, Source::Api);
+        CHECK_FALSE(api.rejection.has_value());
+        CHECK(string_at(api.config, "connectionType") == type);
+        const auto persisted = catalog.normalize(kRainbowAstroKey, config, Source::Persisted);
+        CHECK_FALSE(persisted.rejection.has_value());
+        CHECK(persisted.warnings.empty());
+    }
+
+    for (const char* type : {"wifi", "carrier-pigeon", "usb"}) {
+        INFO(std::string("connectionType \"") + type + "\"");
+        DeviceConfig config;
+        config.set("connectionType", std::string{type});
+        config.set("portPath", std::string{"/dev/ttyUSB3"});
+        const auto api = catalog.normalize(kRainbowAstroKey, config, Source::Api);
+        REQUIRE(api.rejection.has_value());
+        CHECK(*api.rejection == "Invalid connection type. Use 'auto', 'serial', or 'network'");
+
+        // #380: a saved one is read as serial, never auto, so it cannot auto-probe.
+        const auto persisted = catalog.normalize(kRainbowAstroKey, config, Source::Persisted);
+        CHECK_FALSE(persisted.rejection.has_value());
+        CHECK(string_at(persisted.config, "connectionType") == "serial");
+        REQUIRE(persisted.warnings.size() == 1);
+        CHECK(persisted.warnings[0].find(std::string("has connectionType \"") + type + "\"") != std::string::npos);
+        CHECK(persisted.warnings[0].find("treating it as \"serial\"") != std::string::npos);
+    }
+
+    // An unknown model is refused from the API by the per-field rule, and a saved one falls back to the default.
+    DeviceConfig unknown_model;
+    unknown_model.set("connectionType", std::string{"auto"});
+    unknown_model.set("model", std::string{"RST-999"});
+    const auto api = catalog.normalize(kRainbowAstroKey, unknown_model, Source::Api);
+    REQUIRE(api.rejection.has_value());
+    CHECK(api.rejection->find("model must be one of: RST-135, ") != std::string::npos);
+    const auto persisted = catalog.normalize(kRainbowAstroKey, unknown_model, Source::Persisted);
+    CHECK_FALSE(persisted.rejection.has_value());
+    CHECK(string_at(persisted.config, "model") == "RST-135");
+}
+
+// Falsified by: rainbowastro_schema.cpp normalize_rainbowastro() not requiring portPath for a serial entry from the
+// API, or refusing a saved one instead of warning.
+TEST_CASE("Builtin catalog - Rainbow Astro normalize requires a serial port path from the API only",
+          "[catalog][rainbowastro][unit]") {
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+
+    for (bool set_empty : {true, false}) {
+        INFO(std::string(set_empty ? "empty" : "absent") + " portPath");
+        DeviceConfig config;
+        config.set("connectionType", std::string{"serial"});
+        if (set_empty) config.set("portPath", std::string{});
+        const auto api = catalog.normalize(kRainbowAstroKey, config, Source::Api);
+        REQUIRE(api.rejection.has_value());
+        CHECK(*api.rejection == "Serial port path is required");
+        const auto persisted = catalog.normalize(kRainbowAstroKey, config, Source::Persisted);
+        CHECK_FALSE(persisted.rejection.has_value());
+        REQUIRE(persisted.warnings.size() == 1);
+        CHECK(persisted.warnings[0] == "Serial port path is required");
+    }
+
+    // A saved unknown type is read as serial, so it is warned about the port too.
+    DeviceConfig unknown;
+    unknown.set("connectionType", std::string{"usb"});
+    const auto persisted = catalog.normalize(kRainbowAstroKey, unknown, Source::Persisted);
+    CHECK(any_contains(persisted.warnings, "has connectionType \"usb\""));
+    CHECK(any_contains(persisted.warnings, "Serial port path is required"));
+
+    // Auto never needs a port.
+    DeviceConfig automatic;
+    automatic.set("connectionType", std::string{"auto"});
+    CHECK_FALSE(catalog.normalize(kRainbowAstroKey, automatic, Source::Api).rejection.has_value());
+}
+
+// The #380 rule with OnStep's texts (#2220): a network entry needs a host and a TCP port in 1-65535. The API refuses
+// the entry with a message naming the field; a saved one is warned about and kept, so the connect refuses it. Unlike
+// OnStep the host has a default (the mount's access point), so only an empty one is refused.
+// Falsified by: rainbowastro_schema.cpp normalize_rainbowastro() accepting an empty host or a TCP port outside 1-65535
+// from the API, or refusing a saved one instead of warning.
+TEST_CASE("Builtin catalog - Rainbow Astro network needs a host and a TCP port in 1-65535",
+          "[catalog][rainbowastro][unit]") {
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+
+    // The defaults: "network" alone is a complete entry, connecting to 192.168.5.1:7100.
+    DeviceConfig defaults;
+    defaults.set("connectionType", std::string{"network"});
+    const auto accepted = catalog.normalize(kRainbowAstroKey, defaults, Source::Api);
+    REQUIRE_FALSE(accepted.rejection.has_value());
+    CHECK(accepted.config.find_value("tcpPort") == nullptr);  // unset: the factory connects to the field's 7100
+    CHECK(catalog.normalize(kRainbowAstroKey, defaults, Source::Persisted).warnings.empty());
+
+    DeviceConfig empty_host;
+    empty_host.set("connectionType", std::string{"network"});
+    empty_host.set("host", std::string{});
+    const auto api = catalog.normalize(kRainbowAstroKey, empty_host, Source::Api);
+    REQUIRE(api.rejection.has_value());
+    CHECK(*api.rejection == "Host IP address is required");
+    const auto persisted = catalog.normalize(kRainbowAstroKey, empty_host, Source::Persisted);
+    CHECK_FALSE(persisted.rejection.has_value());
+    REQUIRE(persisted.warnings.size() == 1);
+    CHECK(persisted.warnings[0] == "Host IP address is required");
+
+    // The out-of-range ports and a serial entry's unused port are pinned with the other mounts (#2292 table below).
+}
+
+// Falsified by: rainbowastro_fields.h kRainbowAstroSiteElevation dropping its .min/.max (a 20000 m saved value would
+// then reach the driver, which reads it as unset with no warning).
+TEST_CASE("Builtin catalog - Rainbow Astro site elevation keeps the setter range", "[catalog][rainbowastro][unit]") {
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    struct RangeCase {
+        double invalid;
+        double valid;
+    };
+    for (const RangeCase test : {RangeCase{-301.0, -300.0}, RangeCase{10001.0, 10000.0}}) {
+        INFO(test.invalid);
+        DeviceConfig config;
+        config.set("connectionType", std::string{"auto"});
+        config.set("siteElevation", test.invalid);
+        const auto api = catalog.normalize(kRainbowAstroKey, config, Source::Api);
+        REQUIRE(api.rejection.has_value());
+        CHECK(*api.rejection == "siteElevation is out of range (min -300) (max 10000)");
+
+        const auto persisted = catalog.normalize(kRainbowAstroKey, config, Source::Persisted);
+        CHECK(persisted.config.find_value("siteElevation") == nullptr);
+        CHECK_FALSE(persisted.warnings.empty());
+
+        config.set("siteElevation", test.valid);
+        CHECK_FALSE(catalog.normalize(kRainbowAstroKey, config, Source::Api).rejection.has_value());
+    }
+}
+
+#ifdef ALPACACORE_ENABLE_RAINBOWASTRO
+// Falsified by: rainbowastro_catalog.cpp register_rainbowastro_factory() not passing its roots to
+// create_rainbowastro_telescope_auto(), or rainbowastro_telescope_driver.cpp create_rainbowastro_telescope_auto() not
+// passing them to resolve_rainbowastro_auto() (the scan would read the real /dev and never reach the fake's port).
+TEST_CASE("Builtin catalog - the Rainbow Astro auto factory scans the roots it was registered with",
+          "[catalog][rainbowastro][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeRainbowAstroOptions options;
+    options.transport = alpacacore::test::FakeRainbowAstroOptions::Transport::Serial;
+    alpacacore::test::FakeRainbowAstroMount mount(clock, options);
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeUsbSerialTree tree;
+    tree.add_by_id_link("usb-FTDI_FT232R_USB_UART_A10001-if00-port0", mount.slave_path());
+    DeviceCatalog catalog;
+    register_rainbowastro_schema(catalog);
+    register_rainbowastro_factory(catalog, tree.roots());
+
+    // Index 1 of a tree with one mount: the scan probes the fake, then the resolver refuses the index, so the
+    // driver never connects.
+    DeviceConfig config;
+    config.set("connectionType", std::string{"auto"});
+    config.set("mountIndex", std::int64_t{1});
+    auto driver = catalog.create(kRainbowAstroKey, config, 0);
+    std::string refused;
+    CHECK(alpacacore::test::error_code_of([&] { driver->set_connected(true); }, &refused) != 0);
+    CHECK(refused == "Rainbow Astro mount index 1 out of range (detected 1)");
+    CHECK_FALSE(driver->get_connected());
+    CHECK(mount.count(":AV#") >= 1);
+}
+// Falsified by: rainbowastro_catalog.cpp configured_options() not copying siteElevation into TelescopeOptions (the
+// driver then reads it as unset).
+TEST_CASE("Builtin catalog - a Rainbow Astro entry's site elevation reaches the telescope",
+          "[catalog][rainbowastro][unit][fake]") {
+    alpacacore::test::HostClockTrustGuard trust{false};
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeRainbowAstroMount mount(clock, {});  // TCP transport by default
+    REQUIRE(mount.ok());
+    const DeviceCatalog catalog = builtin_catalog();
+    DeviceConfig config;
+    config.set("connectionType", std::string{"network"});
+    config.set("host", std::string{"127.0.0.1"});
+    config.set("tcpPort", static_cast<std::int64_t>(mount.port()));
+    config.set("siteElevation", 1234.5);
+    const auto normalized = catalog.normalize(kRainbowAstroKey, config, Source::Api);
+    REQUIRE_FALSE(normalized.rejection.has_value());
+    auto driver = catalog.create(kRainbowAstroKey, normalized.config, 0);
+    auto& telescope = dynamic_cast<TelescopeDriver&>(*driver);
+    telescope.set_connected(true);
+    REQUIRE(telescope.get_connected());
+    CHECK(telescope.get_site_elevation() == 1234.5);
+    telescope.set_connected(false);
+}
+#endif
 
 // The OnStep focuser (#2223): the telescope's connection fields and rules, plus the focuser number 1-6; auto-detect
 // is the telescope's scan with the same mount index, at connect time.
@@ -5546,6 +5949,7 @@ TEST_CASE(
         {kIoptronTelescopeKey, "tcpPort", true, false}, {kSkyWatcherKey, "udpPort", true, true},
         {kSynScanKey, "tcpPort", true, false},          {kZwoTelescopeKey, "tcpPort", true, false},
         {kOnStepKey, "tcpPort", true, false},  // the rule's source (#2220)
+        {kRainbowAstroKey, "tcpPort", true, false},
     };
     for (const Row& row : rows) {
         INFO(row.key.vendor);
@@ -6277,8 +6681,8 @@ TEST_CASE("Builtin catalog - each guarded mount declares the MoveAxis cap and sy
     DeviceCatalog catalog;
     register_builtin_schemas(catalog);
     const auto views = catalog.describe();
-    for (const DeviceKey& key :
-         {kBisqueKey, kCelestronKey, kIoptronTelescopeKey, kOnStepKey, kSkyWatcherKey, kSynScanKey, kZwoTelescopeKey}) {
+    for (const DeviceKey& key : {kBisqueKey, kCelestronKey, kIoptronTelescopeKey, kOnStepKey, kRainbowAstroKey,
+                                 kSkyWatcherKey, kSynScanKey, kZwoTelescopeKey}) {
         INFO(key.vendor);
         const DescriptorView* v = find_view(views, key);
         REQUIRE(v != nullptr);
@@ -6343,6 +6747,24 @@ TEST_CASE("Builtin catalog - the factory injects the saved MoveAxis cap and sync
     // A config that skipped normalize gets the validator's refusal, never a clamped value.
     config.set("moveAxisTimeLimitSeconds", std::int64_t{301});
     require_alpaca_error([&] { (void)catalog.create(kBisqueKey, config, 8); }, AlpacaError::InvalidValue);
+#endif
+#ifdef ALPACACORE_ENABLE_RAINBOWASTRO
+    // The auto and the configured paths both apply the settings (rainbowastro_catalog.cpp).
+    for (const char* type : {"auto", "network"}) {
+        INFO(std::string("Rainbow Astro ") + type);
+        DeviceConfig rainbow;
+        rainbow.set("connectionType", std::string{type});
+        make(kRainbowAstroKey, rainbow);
+        CHECK(telescope->move_axis_time_limit() == std::chrono::seconds(60));
+        CHECK(telescope->max_sync_offset_degrees() == 5.0);
+        rainbow.set("moveAxisTimeLimitSeconds", std::int64_t{20});
+        rainbow.set("maxSyncOffsetDegrees", 12.5);
+        make(kRainbowAstroKey, rainbow);
+        CHECK(telescope->move_axis_time_limit() == std::chrono::seconds(20));
+        CHECK(telescope->max_sync_offset_degrees() == 12.5);
+        rainbow.set("moveAxisTimeLimitSeconds", std::int64_t{301});
+        require_alpaca_error([&] { (void)catalog.create(kRainbowAstroKey, rainbow, 8); }, AlpacaError::InvalidValue);
+    }
 #endif
     (void)make;
 }

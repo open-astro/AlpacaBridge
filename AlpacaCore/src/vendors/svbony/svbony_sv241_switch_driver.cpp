@@ -14,6 +14,7 @@
 #include <alpacacore/async_connectable.h>
 #include <alpacacore/util/async_operation.h>
 #include <alpacacore/util/auto_detect.h>
+#include <alpacacore/util/device_description.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
@@ -323,7 +324,15 @@ public:
     std::string get_description() const override {
         std::lock_guard<std::mutex> lock(data_mutex_);
         if (port_.empty()) return "SVBONY SV241 Pro power box (USB serial, 115200 baud)";
-        return "SVBONY SV241 Pro power box on " + port_ + (firmware_.empty() ? "" : ", firmware " + firmware_);
+        return util::describe_device("SVBONY SV241 Pro power box",
+                                     {" on " + std::string(util::short_port_name(port_))});
+    }
+
+    // The banner of the last restart this driver saw; the box answers no version query. Web UI only.
+    std::optional<std::string> get_device_firmware() const override {
+        std::lock_guard<std::mutex> lock(data_mutex_);
+        if (!connected_.load() || firmware_.empty()) return std::nullopt;
+        return firmware_;
     }
 
     std::string get_driver_info() const override { return "AlpacaCore SVBONY SV241 Switch Driver"; }
@@ -719,7 +728,7 @@ private:
         int raw = 0;
         if (id < kSv241SwitchedPorts) {
             channel = static_cast<std::uint8_t>(id);
-            raw = value > 0.0 ? 0xFF : 0x00;
+            raw = std::lround(value) != 0 ? 0xFF : 0x00;  // the nearest of the two states
         } else if (id == kAdjustable) {
             channel = kSv241AdjustableChannel;
             raw = sv241_adjustable_raw(value);

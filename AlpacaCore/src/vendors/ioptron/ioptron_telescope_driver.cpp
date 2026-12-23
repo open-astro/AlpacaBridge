@@ -467,7 +467,7 @@ public:
     }
 
     std::string get_description() const override {
-        constexpr char description[] = "iOptron CEM120,70,40,26, GEM, HEM, HAE, HAZ series and SkyHunter Mount Driver";
+        constexpr char description[] = "iOptron CEM, GEM, HEM, HAE, HAZ and SkyHunter mount";
         // Issue #2766: the last limit read's warning (the connect's, or a command's #3774), until the next connect or
         // disconnect.
         const int warning = altitude_limit_warning_.load();

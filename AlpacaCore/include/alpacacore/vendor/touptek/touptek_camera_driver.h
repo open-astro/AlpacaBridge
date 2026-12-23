@@ -68,6 +68,9 @@ struct ToupTekCameraSeams {
     /// On the exposure body's thread after it published its frame and before it returns, with no driver lock held, so
     /// a case can act while ImageReady is true and the body still runs (#3371).
     util::TestHook<void()> frame_published;
+    /// On the thread that reads IsPulseGuiding, after the camera answered and before the member returns, with no
+    /// driver lock held, so a case can start the next pulse there (#3922).
+    util::TestHook<void()> guiding_read;
     /// The PulseGuide timer slot, so a case can refuse its thread (throw std::system_error, as the OS does on EAGAIN).
     /// Set it before the first PulseGuide.
     util::TestSpawn pulse_spawn;

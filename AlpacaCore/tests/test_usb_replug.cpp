@@ -72,6 +72,23 @@ TEST_CASE("UsbDevnumSnapshot: a pull, and a pull and replug, read as changed (#3
     CHECK_FALSE(after.changed());  // a fresh open's snapshot starts clean
 }
 
+// Falsified by: UsbDevnumSnapshot::all_changed() answering changed(), so one device's replug speaks for the others.
+TEST_CASE("UsbDevnumSnapshot: all_changed needs every recorded device to have left (#3526)",
+          "[usb_replug][issue3526]") {
+    FakeSysfs sysfs;
+    CHECK_FALSE(UsbDevnumSnapshot::take(sysfs.root, "1618").all_changed());  // empty: no evidence
+    sysfs.plug("8-1", "1618", "2");
+    sysfs.plug("1-2", "1618", "5");
+    const auto snapshot = UsbDevnumSnapshot::take(sysfs.root, "1618");
+    CHECK_FALSE(snapshot.all_changed());
+
+    sysfs.plug("1-2", "1618", "6");  // one replugged
+    CHECK(snapshot.changed());
+    CHECK_FALSE(snapshot.all_changed());
+    sysfs.unplug("8-1");  // and the other pulled
+    CHECK(snapshot.all_changed());
+}
+
 TEST_CASE("UsbDevnumSnapshot: no matching device or no sysfs is never a change (#3688)", "[usb_replug][issue3688]") {
     FakeSysfs sysfs;
     sysfs.plug("1-1", "1d6b", "1");

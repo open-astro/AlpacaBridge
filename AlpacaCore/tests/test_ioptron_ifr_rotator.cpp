@@ -22,19 +22,24 @@
 #include <alpacacore/vendor/ioptron/ioptron_ifr_rotator_driver.h>
 #include <alpacacore/version.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <functional>
 #include <future>
 #include <limits>
 #include <memory>
 #include <string>
+#include <thread>
+#include <typeinfo>
 #include <vector>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_ioptron_ifr.h"
 #include "fake_task_clock.h"
+#include "foreign_driver_stubs.h"
 
 namespace {
 
@@ -61,6 +66,18 @@ void settle(alpacacore::RotatorDriver& d, FakeTaskClock& clock) {
     for (int i = 0; i < 20 && d.get_is_moving(); ++i) next_poll(clock);
     REQUIRE_FALSE(d.get_is_moving());
     next_poll(clock);
+}
+
+// How long a case watches for a command that must not reach the wire yet.
+constexpr auto kMustNotHappen = std::chrono::milliseconds(150);
+
+// The commands that are not status reads, in wire order.
+std::vector<std::string> writes(const FakeIoptronIfr& fake) {
+    auto cmds = fake.commands();
+    cmds.erase(std::remove_if(cmds.begin(), cmds.end(),
+                              [](const std::string& c) { return c.rfind(":R", 0) != 0 || c == ":RI#"; }),
+               cmds.end());
+    return cmds;
 }
 
 }  // namespace
@@ -384,7 +401,7 @@ TEST_CASE("iOptron iFR Rotator Driver - a refused Reverse or move or Sync is a D
     d->set_connected(false);
 }
 
-TEST_CASE("iOptron iFR Rotator Driver - a reversed Sync refused its direction change fails and one not restored warns",
+TEST_CASE("iOptron iFR Rotator Driver - a reversed Sync refused its direction change or its restore fails",
           "[ioptron][ifr][rotator][unit]") {
     FakeIoptronIfr fake;
     FakeTaskClock clock;
@@ -409,12 +426,269 @@ TEST_CASE("iOptron iFR Rotator Driver - a reversed Sync refused its direction ch
     CHECK(errors.empty());
     CHECK(fake.count(":RR0#") == 1);
 
-    fake.override_reply(":RR0#", "0");  // the restore is refused: the Sync stands, the error is logged
-    REQUIRE_NOTHROW(d->sync(20.0));
+    // Issue #3922: the restore is refused, so every later angle would be the mirrored one. The Sync fails, and Reverse
+    // reads as the unit is.
+    fake.override_reply(":RR0#", "0");
+    CHECK(alpacacore::test::error_code_of([&] { d->sync(20.0); }, &message) ==
+          static_cast<int>(AlpacaError::DriverException));
+    CHECK(message == "The iFR rotator did not go back to Reverse after the Sync; set Reverse again");
     CHECK(fake.count(":RY") == 2);
     CHECK(fake.count(":RR0#") == 2);
-    CHECK(errors == std::vector<std::string>{"iFR rotator: Reverse could not be restored after Sync; check it"});
+    CHECK_FALSE(d->get_reverse());
+    CHECK(errors.empty());
     d->set_connected(false);
+}
+
+// Issue #3922. Falsified by: ioptron_ifr_rotator_driver.cpp restore_reverse() taking a missing ack for a restore that
+// failed (the first section throws) or for one that worked (the second does not).
+TEST_CASE("iOptron iFR Rotator Driver - an unanswered Reverse restore is judged by the unit's own direction",
+          "[ioptron][ifr][rotator][unit]") {
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    fake.set_rotator_reversed(true);
+    auto d = connected_rotator(fake, clock);
+    SECTION("only the ack was lost") {
+        fake.lose_reply_to(":RR0#");
+        REQUIRE_NOTHROW(d->sync(20.0));
+        CHECK(d->get_reverse());
+        CHECK(d->get_position() == Catch::Approx(20.0));
+    }
+    SECTION("the command was lost") {
+        fake.override_reply(":RR0#", "");
+        require_alpaca_error([&] { d->sync(20.0); }, AlpacaError::DriverException);
+        CHECK_FALSE(d->get_reverse());
+    }
+}
+
+// Issue #3922: a frame read while a reversed Sync has the unit in the normal direction reached the client as Reverse
+// false and the mirrored Position. Mechanical 35 with an offset of 45 reads 280 in the reversed frame.
+// Falsified by: ioptron_ifr_protocol_wrapper.cpp rotator_status() not mirroring the position, the offset or the
+// direction while serve_reversed_ is set, or ioptron_ifr_rotator_driver.cpp sync() without its ServeReversed.
+TEST_CASE("iOptron iFR Rotator Driver - the getters keep the reversed frame during a reversed Sync",
+          "[ioptron][ifr][rotator][unit][frame-lock]") {
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    auto d = connected_rotator(fake, clock);
+    d->sync(80.0);
+    d->set_reverse(true);
+    REQUIRE(d->get_position() == Catch::Approx(280.0));
+    bool reversed = false;
+    double position = 0.0;
+    double mechanical = 0.0;
+    ifr::seams_for_testing(*d).sync_between_steps.set([&] {
+        next_poll(clock);
+        const int frames = fake.count(":RI#");
+        reversed = d->get_reverse();
+        position = d->get_position();
+        mechanical = d->get_mechanical_position();
+        CHECK(fake.count(":RI#") > frames);  // a live frame, not a cached one
+    });
+    d->sync(100.0);
+    CHECK(reversed);
+    CHECK(position == Catch::Approx(280.0));
+    CHECK(mechanical == Catch::Approx(35.0));
+
+    d->set_reverse(false);  // the unit's own frame again once the Sync has ended
+    CHECK_FALSE(d->get_reverse());
+    CHECK(d->get_position() == Catch::Approx(260.0));
+}
+
+// Issue #3913: a reversed Sync puts the unit in the normal frame for two exchanges, and a move sent between them turned
+// to the mirrored angle.
+// Falsified by: ioptron_ifr_rotator_driver.cpp sync(), or start_move() and set_reverse(), not taking initiator_mutex_
+// (the command is on the wire before :RY).
+TEST_CASE("iOptron iFR Rotator Driver - a move or Reverse change during a reversed Sync waits for its end",
+          "[ioptron][ifr][rotator][unit][frame-lock]") {
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    fake.set_rotator_polls(0);
+    fake.set_rotator_reversed(true);
+    auto driver = connected_rotator(fake, clock);  // mechanical 35
+
+    std::function<void()> other;
+    double mechanical = 45.0;
+    bool reversed = true;
+    SECTION("MoveAbsolute") {
+        other = [&] { driver->move_absolute(90.0); };
+    }
+    SECTION("Move") {
+        other = [&] { driver->move(-10.0); };
+    }
+    SECTION("MoveMechanical") {
+        other = [&] { driver->move_mechanical(45.0); };
+    }
+    SECTION("Reverse") {
+        other = [&] { driver->set_reverse(false); };
+        mechanical = 35.0;
+        reversed = false;
+    }
+    std::future<void> done;
+    bool early = false;
+    ifr::seams_for_testing(*driver).sync_between_steps.set([&] {
+        const auto before = writes(fake).size();
+        done = std::async(std::launch::async, other);
+        early = alpacacore::test::wait_until([&] { return writes(fake).size() != before; }, kMustNotHappen);
+    });
+    driver->sync(100.0);  // mechanical 35 reads 100 in the reversed frame, so 90 is mechanical 45
+    done.get();
+
+    CHECK_FALSE(early);
+    const auto cmds = writes(fake);
+    REQUIRE(cmds.size() == 4);
+    CHECK(cmds[0] == ":RR1#");
+    CHECK(cmds[1] == ":RY093600000#");
+    CHECK(cmds[2] == ":RR0#");
+    next_poll(clock);
+    CHECK(fake.rotator_mechanical() == Catch::Approx(mechanical));
+    CHECK(driver->get_reverse() == reversed);
+}
+
+// Falsified by: ioptron_ifr_rotator_driver.cpp start_move() taking initiator_mutex_ only after the angle is worked out
+// (:RR0# goes out first and the move ends at the mirrored angle).
+TEST_CASE("iOptron iFR Rotator Driver - nothing falls between the read and the send of a move",
+          "[ioptron][ifr][rotator][unit][frame-lock]") {
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    fake.set_rotator_polls(0);
+    auto driver = connected_rotator(fake, clock);  // mechanical 35
+    std::future<void> done;
+    bool early = false;
+    ifr::seams_for_testing(*driver).move_before_send.set([&] {
+        done = std::async(std::launch::async, [&] { driver->set_reverse(true); });
+        early = alpacacore::test::wait_until([&] { return !writes(fake).empty(); }, kMustNotHappen);
+    });
+    SECTION("Move") { driver->move(10.0); }
+    SECTION("MoveMechanical") { driver->move_mechanical(45.0); }
+    SECTION("MoveAbsolute") { driver->move_absolute(45.0); }
+    done.get();
+    CHECK_FALSE(early);
+    CHECK(writes(fake) == std::vector<std::string>{":RM016200000#", ":RR0#"});
+    CHECK(fake.rotator_mechanical() == Catch::Approx(45.0));
+}
+
+// Falsified by: ioptron_ifr_rotator_driver.cpp halt() taking initiator_mutex_ (it returns only once the Sync, or the
+// move, has ended).
+TEST_CASE("iOptron iFR Rotator Driver - Halt does not wait for a Sync or a move",
+          "[ioptron][ifr][rotator][unit][frame-lock]") {
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    fake.set_rotator_reversed(true);
+    auto driver = connected_rotator(fake, clock);
+    std::future<void> done;
+    bool returned = false;
+    const auto halt_inside = [&] {
+        done = std::async(std::launch::async, [&] { driver->halt(); });
+        returned = done.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+    };
+    SECTION("a Sync, which still ends as it should") {
+        ifr::seams_for_testing(*driver).sync_between_steps.set(halt_inside);
+        driver->sync(100.0);
+        CHECK(writes(fake) == std::vector<std::string>{":RR1#", ":RQ#", ":RY093600000#", ":RR0#"});
+        next_poll(clock);
+        CHECK(driver->get_position() == Catch::Approx(100.0));
+    }
+    SECTION("a move, which is then not sent") {
+        ifr::seams_for_testing(*driver).move_before_send.set(halt_inside);
+        require_alpaca_error([&] { driver->move_absolute(90.0); }, AlpacaError::InvalidOperation);
+        CHECK(writes(fake) == std::vector<std::string>{":RQ#"});
+    }
+    CHECK(returned);
+    done.get();
+}
+
+// Falsified by: ioptron_ifr_rotator_driver.cpp start_move() dropping its motion_generation_ check, reading the
+// generation after initiator_mutex_, or halt() or teardown_locked() not counting it up (:RM goes out).
+TEST_CASE("iOptron iFR Rotator Driver - a Halt or a Disconnect cancels a move that was not sent yet",
+          "[ioptron][ifr][rotator][unit][frame-lock]") {
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    auto driver = connected_rotator(fake, clock);
+    driver->set_target_position(12.0);
+    auto& seams = ifr::seams_for_testing(*driver);
+    SECTION("Halt while the move waits for a Sync or another move") {
+        seams.move_before_lock.set([&] { driver->halt(); });
+        require_alpaca_error([&] { driver->move_absolute(90.0); }, AlpacaError::InvalidOperation);
+        CHECK(driver->get_target_position() == 12.0);
+        CHECK_FALSE(driver->get_is_moving());
+    }
+    SECTION("Halt after the angle was worked out") {
+        seams.move_before_send.set([&] { driver->halt(); });
+        require_alpaca_error([&] { driver->move(20.0); }, AlpacaError::InvalidOperation);
+        CHECK(driver->get_target_position() == 12.0);
+        CHECK_FALSE(driver->get_is_moving());
+    }
+    SECTION("Disconnect") {
+        // The other device keeps the session open, so only the driver's own check can stop the move.
+        auto focuser = ifr::create_ifr_focuser(0, fake.slave_path(), "ifr3", clock);
+        focuser->set_connected(true);
+        seams.move_before_send.set([&] { driver->set_connected(false); });
+        require_alpaca_error([&] { driver->move_absolute(90.0); }, AlpacaError::NotConnected);
+    }
+    SECTION("Disconnect and Connect") {
+        seams.move_before_send.set([&] {
+            driver->set_connected(false);
+            driver->set_connected(true);
+        });
+        require_alpaca_error([&] { driver->move_absolute(90.0); }, AlpacaError::InvalidOperation);
+    }
+    CHECK(fake.count(":RM") == 0);
+
+    seams.move_before_lock.set({});
+    seams.move_before_send.set({});
+    if (!driver->get_connected()) driver->set_connected(true);
+    driver->move_absolute(90.0);  // the next move is not affected
+    CHECK(fake.count(":RM") == 1);
+}
+
+// Falsified by: ioptron_ifr_protocol_wrapper.cpp yield_to_stops() not waiting for stops_waiting_ (the Sync takes the
+// I/O lock again at once and :RY goes out ahead of the stop), or rotator_halt() or focuser_halt() sent through
+// command().
+TEST_CASE("iOptron iFR Rotator Driver - a Halt that waits for the wire goes ahead of the Sync's next command",
+          "[ioptron][ifr][rotator][unit][frame-lock]") {
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    fake.set_rotator_reversed(true);
+    auto rotator = connected_rotator(fake, clock);
+    auto focuser = ifr::create_ifr_focuser(0, fake.slave_path(), "ifr3", clock);
+    focuser->set_connected(true);
+    ifr::IfrConnectionConfig config;
+    config.serial_port = fake.slave_path();
+    const auto link = ifr::IfrLink::acquire(config);  // the session both devices share
+    CHECK_FALSE(link->stop_waiting());
+
+    const bool of_rotator = GENERATE(true, false);
+    CAPTURE(of_rotator);
+    auto held = std::make_shared<alpacacore::test::Latch>();
+    fake.hold_reply_to(":RR1#", held);
+    auto sync = std::async(std::launch::async, [&] { rotator->sync(100.0); });
+    const bool entered = held->wait_entered();
+    auto halt = std::async(std::launch::async, [&] {
+        if (of_rotator) {
+            rotator->halt();
+        } else {
+            focuser->halt();
+        }
+    });
+    const bool waiting = alpacacore::test::wait_until([&] { return link->stop_waiting(); });
+    held->release();
+    sync.get();
+    halt.get();
+    REQUIRE(entered);
+    REQUIRE(waiting);
+    CHECK_FALSE(link->stop_waiting());
+
+    const auto cmds = fake.commands();
+    const auto stop = std::find(cmds.begin(), cmds.end(), of_rotator ? ":RQ#" : ":FQ#");
+    REQUIRE(stop != cmds.begin());
+    REQUIRE(stop != cmds.end());
+    CHECK(*(stop - 1) == ":RR1#");
+}
+
+// Falsified by: ioptron_ifr_rotator_driver.cpp seams_for_testing() casting without a check.
+TEST_CASE("iOptron iFR Rotator Driver - the test seams refuse another vendor's rotator",
+          "[ioptron][ifr][rotator][unit]") {
+    alpacacore::test::ForeignRotator other;
+    CHECK_THROWS_AS(ifr::seams_for_testing(other), std::bad_cast);
 }
 
 TEST_CASE("iOptron iFR reversed Sync preserves the serial failure when the cable is pulled during the write",

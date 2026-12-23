@@ -13,6 +13,7 @@
 #pragma once
 
 #include <alpacacore/camera_driver.h>
+#include <alpacacore/util/task_clock.h>
 
 #include <memory>
 
@@ -35,7 +36,9 @@ namespace alpacacore::vendor::altair {
  */
 std::unique_ptr<CameraDriver> create_altair_camera(int device_number, int camera_index);
 
-// Test seam: identical driver wired to an injected SDK implementation.
-std::unique_ptr<CameraDriver> create_altair_camera(int device_number, int camera_index, touptek::ToupTekSDK& sdk);
+// Test seam: identical driver wired to an injected SDK implementation, with its waits, deadlines and cache ages on
+// `clock`.
+std::unique_ptr<CameraDriver> create_altair_camera(int device_number, int camera_index, touptek::ToupTekSDK& sdk,
+                                                   util::TaskClock& clock = util::default_task_clock());
 
 }  // namespace alpacacore::vendor::altair

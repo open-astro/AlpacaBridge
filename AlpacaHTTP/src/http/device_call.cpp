@@ -233,8 +233,7 @@ std::optional<std::string> DeviceCall::form_field(const std::string& name) const
     return get_form_value(request_.body(), name);
 }
 
-// The one parameter rule: query, then the JSON body (the name, then "Value"),
-// then the form body (the name, then "Value").
+// The one parameter rule: query, then the JSON body, then the form body, under the parameter's own name only.
 std::optional<DeviceCall::Raw> DeviceCall::find_raw(const std::string& name) const {
     if (request_.has_query_param(name)) {
         return Raw{nullptr, request_.get_query_param(name)};
@@ -243,14 +242,8 @@ std::optional<DeviceCall::Raw> DeviceCall::find_raw(const std::string& name) con
         if (const auto* value = find_json_value(*json, name)) {
             return Raw{value, {}};
         }
-        if (const auto* value = find_json_value(*json, "Value")) {
-            return Raw{value, {}};
-        }
     }
     if (auto value = get_form_value(request_.body(), name)) {
-        return Raw{nullptr, std::move(*value)};
-    }
-    if (auto value = get_form_value(request_.body(), "Value")) {
         return Raw{nullptr, std::move(*value)};
     }
     return std::nullopt;

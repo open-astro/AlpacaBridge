@@ -12,11 +12,13 @@
 
 #pragma once
 
-#include "response.h"
+#include <cstddef>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <string>
 #include <string_view>
-#include <optional>
+
+#include "response.h"
 
 namespace alpacahttp {
 
@@ -26,8 +28,14 @@ nlohmann::json to_json(const AlpacaResponse& response);
 // Parse JSON to AlpacaResponse
 AlpacaResponse from_json(const nlohmann::json& j);
 
-// Parse JSON from string
-std::optional<nlohmann::json> parse_json(std::string_view json_str);
+// The deepest nesting parse_json() accepts. No request needs more than a few levels.
+inline constexpr std::size_t kMaxJsonDepth = 64;
+
+// Parse the JSON of a request body. Empty for invalid JSON and for one nested
+// deeper than kMaxJsonDepth; `error`, when given, then says why. Use this for
+// every request body: copying and writing a json value recurse once per level,
+// so 64 KiB of '[' would overflow the stack of a worker.
+std::optional<nlohmann::json> parse_json(std::string_view json_str, std::string* error = nullptr);
 
 // Extract transaction ID from JSON request
 std::uint32_t extract_client_transaction_id(const nlohmann::json& j);

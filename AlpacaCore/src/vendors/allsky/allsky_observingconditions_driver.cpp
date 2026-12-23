@@ -60,6 +60,10 @@ constexpr std::size_t kMaxHeldFrames = 32;
 constexpr std::chrono::seconds kHeldFrameSpacing{20};
 static_assert((kMaxHeldFrames - 2) * kHeldFrameSpacing > kAllskyStaticCompareAge);
 
+// A poll that finds the wall clock this far from the task clock's count since the last read logs a host clock step.
+// NTP's slew stays well below it; the sun takes the new time either way.
+constexpr std::chrono::seconds kWallStepLogged{60};
+
 using TaskTime = util::TaskClock::clock::time_point;
 
 // Takes its copy by value and edits it in place (#2894).
@@ -127,6 +131,7 @@ public:
           http_(std::move(http)),
           clock_(clock),
           wall_(wall ? std::move(wall) : AllskyWallClock([] { return std::chrono::system_clock::now(); })),
+          abort_([this] { return disconnects_.load() > 0 || connect_cancel()->load(); }),
           poll_op_("Allsky poll", poll_generation_, clock) {
         seams_.poll_spawn.bind(poll_op_);
         if (config_.image_url.empty()) {
@@ -156,7 +161,8 @@ public:
     }
 
     ~AllskyObservingConditionsDriver() override {
-        abort_.abort();  // a request in flight ends now, not at its timeout
+        // For good: a request in flight ends now, not at its timeout, and a Connect that starts late sends none.
+        abort_.abort();
         // Blocks new connection tasks, then joins the one in flight, before any member it touches goes.
         shutdown_connection();
         stop_polling();
@@ -182,8 +188,12 @@ public:
     }
 
     void set_connected(bool connected) override {
+        // Counted before the lock: a Connect holds it for its whole HEAD, and this Disconnect ends that HEAD and the
+        // poll's download.
+        if (!connected) disconnects_.fetch_add(1);
         // Whole transitions are serialized against each other (#528); getters never take this lock.
         std::lock_guard<std::mutex> transition(transition_mutex_);
+        const DisconnectDone done{connected ? nullptr : &disconnects_};
         if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {
             std::lock_guard<std::mutex> lock(data_mutex_);
             link_health_.reset();  // rule 5: a recorded Disconnect ends the kept fault text too
@@ -198,13 +208,12 @@ public:
             }
             // Decision 0009 rule 4: only this Connect relinks a lost feed. Join the poll that lost it.
             stop_polling();
-            abort_.reset();
             {
                 std::lock_guard<std::mutex> lock(data_mutex_);
                 link_health_.reset();
                 clear_reading_locked();
-                wall_at_connect_ = wall_();
-                task_at_connect_ = clock_.now();
+                wall_anchor_ = wall_();
+                task_anchor_ = clock_.now();
             }
             (void)link_lost_at_.consume();
             probe();
@@ -216,8 +225,7 @@ public:
                 throw;
             }
         } else {
-            abort_.abort();  // the poll's download in flight ends now; stop_polling() joins it
-            stop_polling();
+            stop_polling();  // joins the poll; its download in flight ends on disconnects_
             connected_.store(false);
             std::lock_guard<std::mutex> lock(data_mutex_);
             link_health_.reset();
@@ -236,10 +244,14 @@ public:
     }
 
     double get_cloud_cover() const override {
-        require_connected();
         std::lock_guard<std::mutex> lock(data_mutex_);
         require_connected_locked();
         require_not_faulted_locked();
+        // First: by day the camera may publish nothing, and that is no missing reading. Night is decided now, not when
+        // the frame came: a 304 keeps the frame, and with it the time it came.
+        if (sun_altitude_deg(wall_now_locked(), config_.latitude, config_.longitude) >= kAllskyNightSunAltitude) {
+            throw CloudCoverDaylight("Cloud cover is only measured at night (sun below -6 degrees)");
+        }
         if (!reading_) {
             throw AlpacaException("No allsky frame measured yet", AlpacaError::ValueNotSet);
         }
@@ -259,11 +271,6 @@ public:
             throw AlpacaException("The allsky camera has published no new frame for " +
                                       std::to_string(std::chrono::duration_cast<std::chrono::seconds>(age).count()) +
                                       " s",
-                                  AlpacaError::ValueNotSet);
-        }
-        // Night is decided now, not when the frame came: a 304 keeps the frame, and with it the time it came.
-        if (sun_altitude_deg(wall_now_locked(), config_.latitude, config_.longitude) >= kAllskyNightSunAltitude) {
-            throw AlpacaException("Cloud cover is only measured at night (sun below -6 degrees)",
                                   AlpacaError::ValueNotSet);
         }
         return reading_->cloud_cover;
@@ -287,12 +294,11 @@ public:
         if (!key.empty() && !is_ascom_sensor_name(key)) {
             throw AlpacaException("Unknown sensor property", AlpacaError::InvalidValue);
         }
-        require_connected();  // parameter validation precedes the connection check (ASCOM contract)
+        std::lock_guard<std::mutex> lock(data_mutex_);
+        require_connected_locked();  // parameter validation precedes the connection check (ASCOM contract)
         if (!key.empty() && key != "cloudcover") {
             throw AlpacaException("Sensor not implemented", AlpacaError::PropertyNotImplemented);
         }
-        std::lock_guard<std::mutex> lock(data_mutex_);
-        require_connected_locked();
         require_not_faulted_locked();
         if (!reading_) {
             return -1.0;
@@ -313,26 +319,12 @@ public:
                std::to_string(config_.clear_sky_stars) + " stars = clear); night only";
     }
 
-    // Decision 0009 rule 1: a failed Refresh reaches the caller and does not count towards the latch; a good one
-    // clears a standing fault like a good poll. One a Disconnect aborts is NotConnected, as a Refresh after it.
+    // Wakes the poll and returns: a download takes up to config_.timeout. The poll fetches after this call, also when
+    // it was downloading during it. Only the poll stores a reading, so an older frame never replaces a newer one. Until
+    // the new frame is there, CloudCover and TimeSinceLastUpdate answer from the held one.
     void refresh() override {
         require_connected();
-        Fetched fetched;
-        try {
-            fetched = fetch_frame();
-        } catch (const util::HttpAborted&) {
-            throw AlpacaException("Allsky camera disconnected during Refresh", AlpacaError::NotConnected);
-        }
-        bool restored = false;
-        {
-            std::lock_guard<std::mutex> lock(data_mutex_);
-            require_connected_locked();  // lost or disconnected during the fetch: keep nothing
-            store_locked(fetched);
-            restored = link_health_.on_reply();
-        }
-        if (restored) {
-            ALPACA_LOG_INFO(kDriverComponent, "Allsky camera restored: Refresh answered");
-        }
+        poll_op_.wake();
     }
 
     std::optional<TaskTime> consume_link_lost_at_for_testing() { return link_lost_at_.consume(); }
@@ -341,15 +333,21 @@ public:
     AllskyObservingConditionsSeams& seams() { return seams_; }
 
 private:
+    // Takes a Disconnect off the count when it ends, before transition_mutex_ is released to a next Connect.
+    struct DisconnectDone {
+        std::atomic<int>* count;
+        ~DisconnectDone() {
+            if (count != nullptr) count->fetch_sub(1);
+        }
+    };
+
     // NotConnected before a NotImplemented answer (ASCOM contract precedence).
     void require_connected() const {
-        if (!get_connected()) {
-            std::lock_guard<std::mutex> lock(data_mutex_);
-            throw AlpacaException(not_connected_text_locked(), AlpacaError::NotConnected);
-        }
+        std::lock_guard<std::mutex> lock(data_mutex_);
+        require_connected_locked();
     }
 
-    // The re-check under data_mutex_: the poll drops connected_ under this lock when it loses the camera.
+    // Checked under data_mutex_: the poll drops connected_ under this lock when it loses the camera.
     void require_connected_locked() const {
         if (!connected_.load()) {
             throw AlpacaException(not_connected_text_locked(), AlpacaError::NotConnected);
@@ -381,10 +379,26 @@ private:
         return std::max<std::chrono::nanoseconds>(kAllskyStaleAfter, 3 * config_.poll_interval);
     }
 
-    // The wall time now: the wall clock read at Connect plus the task clock's time since (decision 0005).
+    // The wall time now: the wall clock last read, at Connect or at a poll, plus the task clock's time since
+    // (decision 0005).
     std::chrono::system_clock::time_point wall_now_locked() const {
-        return wall_at_connect_ +
-               std::chrono::duration_cast<std::chrono::system_clock::duration>(clock_.now() - task_at_connect_);
+        return wall_anchor_ +
+               std::chrono::duration_cast<std::chrono::system_clock::duration>(clock_.now() - task_anchor_);
+    }
+
+    // Each poll reads the wall clock again, so a host clock step while connected reaches the sun check within one
+    // poll (#3970): a board with no battery-backed clock can boot hours behind and be stepped by NTP after a client
+    // connected, and a Conditions Safety monitor holds the connection for as long as the bridge runs. The frame times
+    // and the 5-minute compare stay on the task clock.
+    void anchor_wall_locked() {
+        const auto wall = wall_();
+        const auto step = std::chrono::duration_cast<std::chrono::seconds>(wall - wall_now_locked());
+        if (step >= kWallStepLogged || step <= -kWallStepLogged) {
+            ALPACA_LOG_INFO(kDriverComponent, "Host clock stepped by " + std::to_string(step.count()) +
+                                                  " s since the last poll: the sun is computed from the new time");
+        }
+        wall_anchor_ = wall;
+        task_anchor_ = clock_.now();
     }
 
     // A client's Disconnect and Connect drop the held reading and its HTTP validators, but keep the star positions
@@ -421,22 +435,25 @@ private:
         options.accept = "image/jpeg";
         options.max_body_bytes = kAllskyMaxImageBytes;
         options.abort = &abort_;
-        return http_->head(config_.image_url, config_.timeout, options).status;
+        try {
+            return http_->head(config_.image_url, config_.timeout, options).status;
+        } catch (const util::HttpAborted&) {
+            throw_connect_cancelled();
+        }
     }
 
-    // The wait before the second HEAD, on the task clock (decision 0005). A Disconnect recorded against this Connect
-    // (connect_cancel()) or the destructor's abort ends it within kProbeRetrySlice, and the Connect fails NotConnected.
+    [[noreturn]] static void throw_connect_cancelled() {
+        throw AlpacaException("Allsky camera connection cancelled by Disconnect", AlpacaError::NotConnected);
+    }
+
+    // The wait before the second HEAD, on the task clock (decision 0005). What aborts a request (a Disconnect, the
+    // destructor) ends it within kProbeRetrySlice too, and the Connect fails NotConnected.
     void wait_before_probe_retry() {
-        const std::atomic<bool>* cancel = connect_cancel();
-        const auto ended = [&] { return cancel->load() || abort_.aborted(); };
+        const auto ended = [&] { return abort_.aborted(); };
         const auto deadline = clock_.now() + kAllskyProbeRetryDelay;
         std::unique_lock<std::mutex> lock(probe_retry_mutex_);
         for (;;) {
-            if (ended()) {
-                const std::string cancelled = connect_cancel_message("Allsky camera");
-                throw AlpacaException(cancelled.empty() ? "Allsky camera connection ended" : cancelled,
-                                      AlpacaError::NotConnected);
-            }
+            if (ended()) throw_connect_cancelled();
             const auto left = deadline - clock_.now();
             if (left <= std::chrono::nanoseconds::zero()) {
                 return;
@@ -485,6 +502,7 @@ private:
 
     // A fetched frame into the reading. A 304 changes nothing: the held frame keeps its age.
     void store_locked(const Fetched& fetched) {
+        anchor_wall_locked();
         if (fetched.not_modified) {
             ALPACA_LOG_DEBUG(kDriverComponent, "Image unchanged (304): nothing downloaded");
             return;
@@ -555,12 +573,18 @@ private:
 
     void stop_polling() { poll_op_.cancel_all_and_join(); }
 
+    // One fetch per poll_interval, and one per Refresh in between, which does not move the next scheduled one.
     void poll_loop(util::OperationContext& ctx) {
+        TaskTime due = clock_.now();
         do {
+            const bool scheduled = clock_.now() >= due;
             std::optional<Fetched> fetched;
             std::string failure;
+            bool aborted = false;
             try {
                 fetched = fetch_frame();
+            } catch (const util::HttpAborted&) {
+                aborted = true;
             } catch (const std::exception& e) {
                 failure = e.what();
             } catch (...) {
@@ -571,10 +595,17 @@ private:
             }
             if (fetched) {
                 note_poll_reply(*fetched);
+            } else if (aborted) {
+                // A Disconnect ended the download and is about to stop this poll: no failure of the camera.
+                ALPACA_LOG_DEBUG(kDriverComponent, "Image request ended by a Disconnect");
+            } else if (!scheduled) {
+                // Decision 0009 rule 1: only a scheduled poll counts towards the latch.
+                ALPACA_LOG_INFO(kDriverComponent, "Refresh failed: " + failure);
             } else if (note_poll_failure(failure)) {
                 return;  // decision 0009 rule 4: a lost camera's poll ends; only the client's Connect starts another
             }
-        } while (ctx.wait_for(config_.poll_interval));
+            if (scheduled) due = clock_.now() + config_.poll_interval;
+        } while (ctx.wait_for_wake(due - clock_.now()));
     }
 
     void note_poll_reply(const Fetched& fetched) {
@@ -585,7 +616,7 @@ private:
             restored = link_health_.on_reply();
         }
         if (restored) {
-            ALPACA_LOG_INFO(kDriverComponent, "Allsky camera restored: the poll answered again");
+            ALPACA_LOG_INFO(kDriverComponent, "Allsky camera restored: it answered again");
         }
     }
 
@@ -638,8 +669,11 @@ private:
     util::TaskClock& clock_;
     AllskyWallClock wall_;
     std::atomic<bool> connected_{false};
-    // Set by Disconnect and the destructor: the request in flight (the poll's or a Refresh's) ends within about a
-    // second. Reset by the next Connect.
+    // The Disconnects waiting for transition_mutex_ or running under it.
+    std::atomic<int> disconnects_{0};
+    // Ends the request in flight (the Connect's or the poll's) within about a second: while a Disconnect waits or runs,
+    // while one is recorded against an async Connect (connect_cancel()), and for good from the destructor. Never reset,
+    // so no late Connect erases the destructor's abort.
     util::HttpAbort abort_;
 
     // A leaf: guards the reading, the star history, the validators, the wall anchor and link_health_; never held
@@ -651,8 +685,8 @@ private:
     std::deque<FrameStars> history_;
     std::string etag_;  // the held frame's validators, sent with the next request
     std::string last_modified_;
-    std::chrono::system_clock::time_point wall_at_connect_{};
-    TaskTime task_at_connect_{};
+    std::chrono::system_clock::time_point wall_anchor_{};
+    TaskTime task_anchor_{};
 
     // The Connect's wait before its second HEAD (#3819); nothing notifies it, it wakes every kProbeRetrySlice.
     std::mutex probe_retry_mutex_;

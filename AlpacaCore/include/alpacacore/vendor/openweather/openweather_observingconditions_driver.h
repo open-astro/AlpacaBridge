@@ -48,7 +48,7 @@ struct OpenWeatherCurrentValues {
     double wind_direction_deg;
     double wind_gust_ms;
     double cloud_cover_pct;
-    double rain_rate_mmh;     // rain.1h; 0 when the reply has no rain block (OpenWeather omits it while it is dry)
+    double rain_rate_mmh;     // rain plus snow; 0 when the reply has neither block (OpenWeather omits them while dry)
     double observed_epoch_s;  // dt, the observation time; NaN when the reply has none
 };
 

@@ -296,7 +296,7 @@ TEST_CASE("PrimaLuceLab link - a log line that throws at an idle pull does not e
     require_alpaca_error([&] { (void)link->focuser_stop(); }, AlpacaError::NotConnected);
 }
 
-// Falsified by: primalucelab_protocol_wrapper.cpp acquire() holding registry_mutex() across the PrimaLuceLink open
+// Falsified by: shared_link_registry.h acquire() holding the registry mutex across the open
 // (a Connect on a second port waits for the first unit's handshake to end).
 TEST_CASE("PrimaLuceLab link - a unit in its handshake does not hold up another port", "[primalucelab][link][unit]") {
     RegistryReset reset;

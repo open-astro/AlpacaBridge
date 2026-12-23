@@ -13,6 +13,7 @@
 #include <alpacacore/catalog/device_catalog.h>
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <stdexcept>
 #include <string>
@@ -20,6 +21,17 @@
 namespace alpacacore::catalog {
 
 namespace {
+
+// Whether `url` names a scheme that is not http or https. "host:80/a" and
+// "host/a?next=ftp://b" name none.
+bool names_other_scheme(const std::string& url) {
+    const std::size_t end = url.find("://");
+    if (end == std::string::npos || url.find_first_of("/?#") < end) return false;
+    std::string scheme = url.substr(0, end);
+    std::transform(scheme.begin(), scheme.end(), scheme.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return scheme != "http" && scheme != "https";
+}
 
 bool matches_kind(FieldRef::Kind kind, const ConfigValue& v) {
     switch (kind) {
@@ -112,6 +124,14 @@ DeviceConfig normalize_fields(std::span<const FieldRef> fields, const DeviceConf
                 messages.push_back(name + " is " + std::to_string(size) + " bytes; the limit is " +
                                    std::to_string(limit));
                 // Persisted: kept, so the connect refuses it instead of an empty path auto-detecting.
+            }
+        } else if (f.kind == FieldRef::Kind::String && f.role == Role::Url) {
+            const std::string& url = std::get<std::string>(*v);
+            if (url.size() > kMaxUrlBytes) {
+                messages.push_back(name + " is " + std::to_string(url.size()) + " bytes; the limit is " +
+                                   std::to_string(kMaxUrlBytes));
+            } else if (names_other_scheme(url)) {
+                messages.push_back(name + " must be an http or https address");
             }
         } else if (f.kind == FieldRef::Kind::RecordList) {
             std::vector<DeviceConfig> records = std::get<std::vector<DeviceConfig>>(*v);

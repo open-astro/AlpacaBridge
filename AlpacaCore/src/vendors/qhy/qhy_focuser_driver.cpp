@@ -331,6 +331,7 @@ public:
             frame.target.reset();
             if (frame.moving) frame.telemetry_idle_since = now;
             frame.moving = false;
+            frame.commanded = true;
         });
     }
 
@@ -349,11 +350,13 @@ public:
         const auto now = clock_.now();
         // Write-through (decision 0010, point 3): IsMoving reads true right
         // after a successful Move that has somewhere to go; Position stays the
-        // measured one until the next poll.
+        // measured one until the next poll. It reads false only when the frame
+        // shows the motor at rest at the target with no command since (#3922).
         state_.write([position, now](StateFrame& frame) {
             frame.target = position;
             frame.last_change = now;
-            frame.moving = frame.position != position;
+            frame.moving = frame.moving || frame.commanded || frame.position != position;
+            frame.commanded = true;
         });
     }
 
@@ -366,6 +369,9 @@ private:
     struct StateFrame {
         int position = 0;
         bool moving = false;
+        // A Move, or a Halt that may have stopped the motor anywhere, went out since this frame was measured: the
+        // position is from before it and does not say where the motor is.
+        bool commanded = false;
         std::optional<int> target;
         util::TaskClock::clock::time_point last_change{};
         QFocuserTelemetry telemetry;

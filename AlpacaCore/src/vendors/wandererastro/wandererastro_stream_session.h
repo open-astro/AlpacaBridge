@@ -21,6 +21,7 @@
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 
 #include <atomic>
 #include <chrono>
@@ -30,6 +31,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 
 namespace alpacacore::vendor::wandererastro::detail {
 
@@ -107,7 +109,8 @@ public:
     /// every 3.2 s).
     Handshake handshake(const std::string& port, int timeout_ms, std::function<bool(char)> feed,
                         const std::function<bool()>& ready, const std::function<bool()>& seed = {});
-    /// After Ready: publishes the session and starts the reader.
+    /// After Ready: publishes the session and starts the reader. A thread the system refuses undoes the handshake and
+    /// throws DriverException.
     void publish();
     /// Stops the reader, clears the cache and the loss reason, and closes the port. Also undoes a Ready handshake
     /// the wrapper refuses.
@@ -127,6 +130,8 @@ public:
     void set_byte_hook(std::function<void(char)> hook) { byte_hook_ = std::move(hook); }
     /// Test seam: runs on the reader with each byte the feed reports, before it lands, no lock held.
     void set_frame_hook(std::function<void()> hook) { frame_hook_ = std::move(hook); }
+    /// Test seam: the thread the reader runs on. Set it before publish().
+    void set_reader_spawn(util::TestSpawn::Spawn spawn) { reader_spawn_ = std::move(spawn); }
 
 private:
     struct Pass {
@@ -165,6 +170,7 @@ private:
     std::function<bool(char)> feed_;  // the connection's parser: the handshake's thread, then the reader's
     std::atomic<bool> running_{false};
     std::thread reader_thread_;
+    util::TestSpawn::Spawn reader_spawn_ = [](std::function<void()> body) { return std::thread(std::move(body)); };
     std::function<void(char)> byte_hook_;
     std::function<void()> frame_hook_;
 };

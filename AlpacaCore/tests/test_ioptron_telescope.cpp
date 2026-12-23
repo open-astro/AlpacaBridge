@@ -238,7 +238,7 @@ TEST_CASE("iOptron Telescope Driver - Device metadata", "[ioptron][telescope][un
 
     auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope(3, conn);
 
-    CHECK(driver->get_description() == "iOptron CEM120,70,40,26, GEM, HEM, HAE, HAZ series and SkyHunter Mount Driver");
+    CHECK(driver->get_description() == "iOptron CEM, GEM, HEM, HAE, HAZ and SkyHunter mount");
     CHECK(driver->get_driver_info() == "AlpacaCore iOptron Driver v1.0");
     CHECK(driver->get_driver_version() == alpacacore::kVersion);
     CHECK(driver->get_interface_version() == 4);
@@ -5409,6 +5409,49 @@ TEST_CASE("iOptron motion bound - a configured 20 s cap stops a MoveAxis at 20 s
     CHECK(wait_until([&] { return mount.count(":qR#") == 1; }));
     poll_ticks(clock, 4);
     CHECK(contains(slewing_failure(*driver), "ran 20 s, the longest allowed"));
+    driver->abort_slew();
+    driver->set_connected(false);
+}
+
+// #3905: a stop that is not sent, or is sent over a faulted link, says nothing about the axis: the jog keeps Slewing
+// and its cap, and the cap stops it.
+TEST_CASE("iOptron motion bound - a stop that fails leaves the MoveAxis its cap (#3905)",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_system_status(1);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+    MotionBoundThread watchdog;
+    watchdog.attach(*driver);
+    driver->move_axis(0, driver->get_axis_rate_range(0).second);
+    REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
+    int stops = 0;
+    SECTION("AbortSlew whose :Q# is not sent") {
+        alpacacore::test::SendFaultGuard<io::iOptronProtocolWrapper> fault(
+            EHOSTUNREACH, [](const std::string& command) { return command == ":Q#"; });
+        fault.arm();
+        CHECK(alpacacore::test::error_code_of([&] { driver->abort_slew(); }) != 0);
+        CHECK(fault.failed() == 1);
+    }
+    SECTION("MoveAxis at rate 0 over a faulted link") {
+        mount.set_fail_reads(true);
+        for (int i = 0; i < 40 && driver->get_link_fault().empty(); ++i) poll_ticks(clock, 1);
+        REQUIRE_FALSE(driver->get_link_fault().empty());
+        CHECK(alpacacore::test::error_code_of([&] { driver->move_axis(0, 0.0); }) != 0);
+        CHECK(wait_until([&] { return mount.count(":qR#") == 1; }));
+        stops = 1;
+        mount.set_fail_reads(false);
+        for (int i = 0; i < 40 && !driver->get_link_fault().empty(); ++i) poll_ticks(clock, 1);
+        REQUIRE(driver->get_link_fault().empty());
+    }
+    CHECK(driver->get_slewing());
+    CHECK(mount.count(":qR#") == stops);
+    advance_polling(clock, std::chrono::seconds(61));
+    CHECK(wait_until([&] { return mount.count(":qR#") > stops; }));
+    poll_ticks(clock, 4);  // the stop verifies after two still reads 500 ms apart
+    CHECK(contains(slewing_failure(*driver), "ran 60 s, the longest allowed"));
     driver->abort_slew();
     driver->set_connected(false);
 }

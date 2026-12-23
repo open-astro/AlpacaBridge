@@ -22,6 +22,7 @@
 #include <alpacahttp/util/logging_adapter.h>
 
 #include <chrono>
+#include <exception>
 #include <memory>
 #include <nlohmann/json.hpp>
 #include <string>
@@ -30,6 +31,21 @@
 #include "../image_payload.h"
 
 namespace alpacahttp {
+
+namespace {
+// Names the frame a camera holds: its exposure's start and length, while ImageReady is
+// true. Empty when there is none or the camera does not tell, so the caller fetches the
+// image and the client gets the driver's own error.
+std::string image_frame_id(const alpacacore::CameraDriver& camera) {
+    try {
+        const auto start = camera.get_last_exposure_start_time().time_since_epoch().count();
+        const double duration = camera.get_last_exposure_duration();
+        return camera.get_image_ready() ? std::to_string(start) + "/" + std::to_string(duration) : std::string();
+    } catch (const std::exception&) {
+        return {};
+    }
+}
+}  // namespace
 
 // Moved verbatim from router.cpp (issue #2081), which predates the format gate for these lines;
 // formatting the body is its own change, so the move stays byte-identical.
@@ -52,11 +68,11 @@ Response Router::dispatch_camera_method(std::shared_ptr<alpacacore::CameraDriver
         }
     } dispatch_exit_log{method_name, dispatch_start};
 
+    // ICamera LastExposureStartTime: the FITS form CCYY-MM-DDThh:mm:ss[.sss...], so the shared timestamp without its Z.
     auto format_utc = [](std::chrono::system_clock::time_point time_point) -> std::string {
-        auto time_t = std::chrono::system_clock::to_time_t(time_point);
-        std::ostringstream oss;
-        oss << std::put_time(std::gmtime(&time_t), "%Y-%m-%dT%H:%M:%S");
-        return oss.str();
+        std::string text = alpacacore::device_state_timestamp(time_point);
+        text.pop_back();
+        return text;
     };
 
     return call.run("camera method '" + method_name + "'", [&]() -> Response {
@@ -128,8 +144,9 @@ Response Router::dispatch_camera_method(std::shared_ptr<alpacacore::CameraDriver
                 const std::string accept = has_accept ? request.get_header("accept") : std::string();
                 util::log_debug("Camera imagearray Accept: " + (has_accept ? util::escape_for_log(accept) : "<none>") +
                                 ", imagebytes=" + std::string(accepts_imagebytes(accept) ? "true" : "false"));
-                auto payload =
-                    build_shared(camera.get(), [&camera] { return camera->get_image_array(); }, accept, call);
+                auto payload = build_shared(
+                    camera.get(), image_frame_id(*camera), [&camera] { return camera->get_image_array(); }, accept,
+                    call);
                 Response response;
                 response.set_content_type(payload.content_type);
                 response.set_body(std::move(payload.body), std::move(payload.tail), payload.tail_offset);

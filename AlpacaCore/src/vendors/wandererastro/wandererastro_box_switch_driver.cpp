@@ -11,6 +11,7 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/async_connectable.h>
+#include <alpacacore/util/commanded_value.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/wandererastro/wandererastro_box_protocol_wrapper.h>
@@ -72,8 +73,7 @@ struct BoxSwitchInfo {
 };
 
 // Sensor ranges are generous bounds so live readings always sit inside
-// [Min, Max] (ConformU checks this): DS18B20 error sentinels (-127/85 degC)
-// and unpowered rails (0 V) are all in range.
+// [Min, Max] (ConformU checks this); an unpowered rail (0 V) is in range.
 constexpr std::array<BoxSwitchInfo, kBoxSwitchCount> kSwitches{{
     {"DC1", "12V always-on output (read-only)", 0.0, 1.0, 1.0, false},
     {"DC2 19V", "19V regulated always-on output (read-only)", 0.0, 1.0, 1.0, false},
@@ -107,8 +107,10 @@ constexpr std::array<BoxSwitchInfo, kBoxSwitchCount> kSwitches{{
 // COMMANDED-VALUE SEMANTICS for the writable outputs (ETA / WandererCover
 // lesson): commands are fire-and-forget and the streamed status frame lags a
 // write by up to a frame period, but ConformU reads a value back microseconds
-// after writing it — so writes record the commanded value and report it,
-// seeded from the live frame at connect. Sensor switches always report live.
+// after writing it — so a write records the commanded value, which is served
+// until a frame that began after the write has landed (util::CommandedValue).
+// From then on the box's own state is served. Sensor switches always report
+// live, and a sensor the frame has no reading for raises DriverException.
 class WandererBoxSwitchDriver : public SwitchDriver, protected alpacacore::AsyncConnectable {
 public:
     // Issue #358: hand the connect-failure reason to the router.
@@ -295,24 +297,27 @@ public:
         // Commanded values are gated too: with the box unreachable, "what we
         // last asked for" is no more trustworthy than the stale frame (#237).
         ensure_link_up();
-        if (kSwitches[static_cast<std::size_t>(id)].writable) {
+        const BoxState frame = protocol_.get_state();
+        {
             std::lock_guard<std::mutex> lock(state_mutex_);
             const auto& commanded = commanded_[static_cast<std::size_t>(id)];
-            if (commanded.has_value()) {
-                return commanded.value();
+            if (commanded && commanded->stands(frame.frame_number)) {
+                return commanded->value;
             }
         }
-        return live_value(id, protocol_.get_state());
+        const std::optional<double> value = live_value(id, frame);
+        if (!value) {
+            throw AlpacaException(
+                "The WandererBox reports no " + std::string(kSwitches[static_cast<std::size_t>(id)].name) + " reading",
+                AlpacaError::DriverException);
+        }
+        return *value;
     }
 
     void set_switch_value(int id, double value) override {
+        // InvalidValue precedes the connection check: every range is static (kSwitches).
         validate_switch_id(id);
-        ensure_connected();
-        ensure_link_up();
         const auto& info = kSwitches[static_cast<std::size_t>(id)];
-        if (!info.writable) {
-            throw AlpacaException("Switch " + std::to_string(id) + " is read-only", AlpacaError::NotImplemented);
-        }
         if (!std::isfinite(value)) {
             throw AlpacaException("Switch value must be a finite number", AlpacaError::InvalidValue);
         }
@@ -321,6 +326,11 @@ public:
                 "Switch value out of range [" + std::to_string(info.min) + ", " + std::to_string(info.max) + "]",
                 AlpacaError::InvalidValue);
         }
+        ensure_connected();
+        ensure_link_up();
+        if (!info.writable) {
+            throw AlpacaException("Switch " + std::to_string(id) + " is read-only", AlpacaError::NotImplemented);
+        }
         // Quantise to the switch step BEFORE commanding and recording, so the
         // reported value is exactly what went on the wire (FP-noise lesson
         // from the ETA driver). Clamp after quantising: step accumulation has
@@ -328,9 +338,13 @@ public:
         // the wrapper's range check would otherwise reject at exactly Max.
         const double quantised =
             std::clamp(info.min + std::round((value - info.min) / info.step) * info.step, info.min, info.max);
+        // The send and the record are one step, so of two concurrent writes the last one sent is the one reported.
+        std::lock_guard<std::mutex> write_lock(write_mutex_);
         dispatch_write(id, quantised);
+        seams_.write_sent();  // test seam: under write_mutex_ only
+        const auto until = util::CommandedValue::first_frame_after(protocol_.get_state().frame_number);
         std::lock_guard<std::mutex> lock(state_mutex_);
-        commanded_[static_cast<std::size_t>(id)] = quantised;
+        commanded_[static_cast<std::size_t>(id)] = util::CommandedValue{quantised, until};
     }
 
     void set_async_value(int id, double /*value*/) override {
@@ -425,8 +439,8 @@ private:
         }
     }
 
-    // Read a switch value from the live streamed state.
-    static double live_value(int id, const BoxState& s) {
+    // Read a switch value from the live streamed state; empty when the frame has no reading for it.
+    static std::optional<double> live_value(int id, const BoxState& s) {
         switch (id) {
             case kDc1AlwaysOn:
             case kDc2AlwaysOn:
@@ -436,7 +450,8 @@ private:
             case kDc34Voltage:
                 // The streamed setpoint can be 0 before it was ever set; clamp
                 // into the switch range so the value always sits in [Min, Max].
-                return std::clamp(s.dc3_4_voltage, kBoxDc34VoltageMin, kBoxDc34VoltageMax);
+                if (!s.dc3_4_voltage) return std::nullopt;
+                return std::clamp(*s.dc3_4_voltage, kBoxDc34VoltageMin, kBoxDc34VoltageMax);
             case kDc5Pwm:
                 return static_cast<double>(s.dc5_pwm);
             case kDc6Pwm:
@@ -527,10 +542,11 @@ private:
     mutable std::mutex names_mutex_;  // guards switch_names_
     std::array<std::string, kBoxSwitchCount> switch_names_;
 
+    std::mutex write_mutex_;          // held across a write and its record; no getter takes it
     mutable std::mutex state_mutex_;  // guards commanded_
-    // Per-switch commanded value (writable outputs only); unset until the
-    // first write of a session, in which case the live frame is reported.
-    std::array<std::optional<double>, kBoxSwitchCount> commanded_;
+    // Per-switch commanded value (writable outputs only): the last write of
+    // the session, served while it stands (util::CommandedValue).
+    std::array<std::optional<util::CommandedValue>, kBoxSwitchCount> commanded_;
 
     std::mutex transition_mutex_;  // serializes set_connected() connect/disconnect transitions
 };

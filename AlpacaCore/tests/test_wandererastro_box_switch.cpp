@@ -112,10 +112,12 @@ TEST_CASE("WandererAstro Box Switch Driver - Value range validation", "[wanderer
     require_alpaca_error([&]() { driver->get_min_switch_value(-1); }, alpacacore::AlpacaError::InvalidValue);
     require_alpaca_error([&]() { driver->get_max_switch_value(24); }, alpacacore::AlpacaError::InvalidValue);
     require_alpaca_error([&]() { driver->get_switch_step(24); }, alpacacore::AlpacaError::InvalidValue);
-    // Position value validation itself runs after the connection check, so a
-    // bad value on a disconnected driver reports NotConnected — same ordering
-    // as the other Wanderer switch drivers.
-    require_alpaca_error([&]() { driver->set_switch_value(4, 500.0); }, alpacacore::AlpacaError::NotConnected);
+    // The ranges are static, so a bad value precedes the connection check too, on a read-only id as well.
+    require_alpaca_error([&]() { driver->set_switch_value(4, 500.0); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&]() { driver->set_switch_value(3, 4.9); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&]() { driver->set_switch_value(14, 31.0); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&]() { driver->set_switch_value(4, std::nan("")); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&]() { driver->set_switch_value(4, 100.0); }, alpacacore::AlpacaError::NotConnected);
 }
 
 TEST_CASE("WandererAstro Box Switch Driver - Disconnected DeviceState", "[wandererastro][switch][unit]") {
@@ -161,7 +163,7 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - Defaults and disconnected state"
 
     const auto state = wrapper.get_state();
     CHECK_FALSE(state.valid);
-    CHECK(state.input_voltage == 0.0);
+    CHECK_FALSE(state.input_voltage.has_value());
     CHECK_FALSE(state.dc3_4);
 
     // Operations on a disconnected wrapper report NotConnected; out-of-range
@@ -254,12 +256,12 @@ TEST_CASE("WandererAstro Box Switch Driver - Silent link faults reads, frames re
     REQUIRE(advance_one_pass(clock, std::chrono::milliseconds(1)));
     const auto sent_before = box.commands().size();
     CHECK(value_read_throws());
-    CHECK(driver->get_connected());                 // the client decides whether to reconnect
+    CHECK(driver->get_connected());  // the client decides whether to reconnect
     CHECK(driver->get_link_fault() == "no status frame for 10 s");
     require_alpaca_error([&]() { (void)driver->get_switch_value(14); }, alpacacore::AlpacaError::DriverException);
     require_alpaca_error([&]() { (void)driver->get_switch(7); }, alpacacore::AlpacaError::DriverException);
     require_alpaca_error([&]() { driver->set_switch(7, false); }, alpacacore::AlpacaError::DriverException);
-    require_alpaca_error([&]() { driver->set_switch_value(10, 128.0); }, alpacacore::AlpacaError::DriverException);
+    require_alpaca_error([&]() { driver->set_switch_value(10, 1.0); }, alpacacore::AlpacaError::DriverException);
     // Nothing went on the wire while faulted.
     REQUIRE(box.wait_for_quiet(std::chrono::seconds(5)));  // the streamer has read whatever was written
     CHECK_FALSE(box.received("200"));
@@ -579,9 +581,13 @@ TEST_CASE("WandererAstro Box Switch Driver - each output write comes back in the
 // Falsified by: wandererastro_box_switch_driver.cpp connect retaining commands from a closed link.
 TEST_CASE("WandererAstro Box Switch Driver - reconnect drops the old commanded state",
           "[wandererastro][switch][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
     alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(20));
-    auto driver = alpacacore::vendor::wandererastro::create_wandererastro_box_switch(0, box.slave_path());
+    auto driver = alpacacore::vendor::wandererastro::create_wandererastro_box_switch(0, box.slave_path(), 19200, clock);
     driver->set_connected(true);
+    // No frame lands after the writes, so what is read back is the commanded value.
+    box.set_muted(true);
+    REQUIRE(alpacacore::test::wanderer::drain_after_mute(box, clock));
     driver->set_switch_value(5, 128.0);
     CHECK(driver->get_switch_value(5) == 128.0);
     driver->set_switch(7, false);
@@ -589,6 +595,7 @@ TEST_CASE("WandererAstro Box Switch Driver - reconnect drops the old commanded s
     CHECK(driver->get_switch_value(7) == 0.0);
 
     driver->set_connected(false);
+    box.set_muted(false);
     driver->set_connected(true);
     CHECK(driver->get_switch_value(5) == 0.0);
     CHECK(driver->get_switch(7));
@@ -1295,8 +1302,8 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - formats firmware date boundaries
     }
 }
 
-// Falsified by: wandererastro_box_protocol_wrapper.cpp parse_frame_fields substituting a nonzero current for NaN.
-TEST_CASE("WandererAstro Box Protocol Wrapper - absent sensor readings stay finite",
+// Falsified by: wandererastro_box_protocol_wrapper.cpp finite() returning NaN as a reading.
+TEST_CASE("WandererAstro Box Protocol Wrapper - a field that is not a number is no reading",
           "[wandererastro][switch][unit][fake]") {
     alpacacore::test::FakeTaskClock clock;
     alpacacore::test::FakeSerialStreamer box(
@@ -1307,15 +1314,15 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - absent sensor readings stay fini
 
     const auto state = wrapper.get_state();
     REQUIRE(state.valid);
-    for (const auto temperature : state.probe_temps) CHECK(temperature == -127.0);
-    CHECK(state.ambient_temp == -127.0);
-    CHECK(state.dew_point == -127.0);
-    CHECK(state.humidity == 0.0);
-    CHECK(state.total_current == 0.0);
-    CHECK(state.v19_current == 0.0);
-    CHECK(state.adj_current == 0.0);
-    CHECK(state.input_voltage == 0.0);
-    CHECK(state.dc3_4_voltage == 0.0);
+    for (const auto& temperature : state.probe_temps) CHECK_FALSE(temperature.has_value());
+    CHECK_FALSE(state.ambient_temp.has_value());
+    CHECK_FALSE(state.dew_point.has_value());
+    CHECK_FALSE(state.humidity.has_value());
+    CHECK_FALSE(state.total_current.has_value());
+    CHECK_FALSE(state.v19_current.has_value());
+    CHECK_FALSE(state.adj_current.has_value());
+    CHECK_FALSE(state.input_voltage.has_value());
+    CHECK_FALSE(state.dc3_4_voltage.has_value());
     wrapper.disconnect();
 }
 
@@ -1419,7 +1426,7 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - unusable dew point is reported a
     alpacacore::test::FakeSerialStreamer box(frame, std::chrono::milliseconds(20));
     wanderer::WandererBoxProtocolWrapper wrapper(clock);
     REQUIRE(wrapper.connect(box_config(box.slave_path())) == "ZXWBProV3");
-    CHECK(wrapper.get_state().dew_point == -127.0);
+    CHECK_FALSE(wrapper.get_state().dew_point.has_value());
     wrapper.disconnect();
 }
 
@@ -1609,7 +1616,97 @@ TEST_CASE("WandererAstro Box Switch Driver - every sensor reads its own frame fi
     CHECK(driver->get_switch_value(19) == 45.2);  // humidity
     // Magnus at 21.3 °C and 45.2 % RH.
     CHECK(driver->get_switch_value(20) == Catch::Approx(8.94315).margin(0.001));
-    for (int id = 21; id <= 23; ++id) CHECK(driver->get_switch_value(id) == -127.0);  // probes 1-3 unconnected
+    driver->set_connected(false);
+}
+
+namespace {
+
+// True when @p driver's DeviceState carries the member @p name.
+bool device_state_has(const alpacacore::SwitchDriver& driver, const std::string& name) {
+    const auto state = driver.get_device_state();
+    return std::any_of(state.begin(), state.end(), [&](const auto& entry) { return entry.name == name; });
+}
+
+// Exactly @p ids answer DriverException and are missing from DeviceState; every other switch answers and is listed.
+void check_only_these_have_no_reading(const alpacacore::SwitchDriver& driver, const std::set<int>& ids) {
+    for (int id = 0; id < driver.get_max_switch(); ++id) {
+        INFO("switch " << id);
+        const bool missing = ids.count(id) != 0;
+        if (missing) {
+            alpacacore::test::require_alpaca_error([&] { (void)driver.get_switch_value(id); },
+                                                   alpacacore::AlpacaError::DriverException);
+            alpacacore::test::require_alpaca_error([&] { (void)driver.get_switch(id); },
+                                                   alpacacore::AlpacaError::DriverException);
+        } else {
+            CHECK_NOTHROW((void)driver.get_switch_value(id));
+        }
+        for (const char* member : {"GetSwitchValue", "GetSwitch", "StateChangeComplete"}) {
+            CHECK(device_state_has(driver, member + std::to_string(id)) == !missing);
+        }
+    }
+}
+
+}  // namespace
+
+TEST_CASE("WandererAstro Box Switch Driver - a sensor that is not there raises and leaves DeviceState without its id",
+          "[wandererastro][switch][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    std::string frame;
+    std::set<int> missing;
+    SECTION("no DHT22 and one unconnected probe") {
+        // 85 C is a DS18B20's power-on value and also a real temperature: it is served.
+        frame = "ZXWBProV3A20250410A-127.00A85.00A-20.50AnanAnanA1.50A0.20A0.30A13.10A1A1A1A1A1A1A0A0A0A1A1A120A\n";
+        missing = {18, 19, 20, 21};
+    }
+    SECTION("a humidity of 0 % is a reading, but has no dew point") {
+        frame = "ZXWBProV3A20250410A1.00A2.00A3.00A0.00A21.30A0.00A0.00A0.00A0.00A1A1A1A1A1A1A0A0A0A1A1A120A\n";
+        missing = {20};
+    }
+    SECTION("power readings that are not numbers") {
+        frame = "ZXWBProV3A20250410A1.00A2.00A3.00A45.20A21.30AnanAnanAnanAnanA1A1A1A1A1A1A0A0A0A1A1AnanA\n";
+        missing = {3, 14, 15, 16, 17};
+    }
+    alpacacore::test::FakeSerialStreamer box(frame, std::chrono::milliseconds(20));
+    auto driver = wanderer::create_wandererastro_box_switch(0, box.slave_path(), 19200, clock);
+    driver->set_connected(true);
+    check_only_these_have_no_reading(*driver, missing);
+    if (missing.count(22) == 0 && missing.count(18) != 0) {
+        CHECK(driver->get_switch_value(22) == 85.0);
+        CHECK(driver->get_switch_value(23) == -20.5);
+    }
+    driver->set_connected(false);
+}
+
+TEST_CASE("WandererAstro Box Switch Driver - a write reads back until the second frame after it, then the box's state",
+          "[wandererastro][switch][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(20));
+    auto driver = wanderer::create_wandererastro_box_switch(0, box.slave_path(), 19200, clock);
+    driver->set_connected(true);
+    box.set_muted(true);
+    REQUIRE(alpacacore::test::wanderer::drain_after_mute(box, clock));
+
+    driver->set_switch_value(4, 200.0);  // DC5 PWM; the box keeps reporting 0
+    driver->set_switch_value(3, 9.0);    // DC3-4 setpoint; the box keeps reporting 12.0 V
+    CHECK(driver->get_switch_value(4) == 200.0);
+    CHECK(driver->get_switch_value(3) == 9.0);
+
+    // The input voltage says which frame has landed.
+    const auto land = [&](const std::string& volts) {
+        std::string frame = kBoxFrame;
+        frame.replace(frame.find("13.10"), 5, volts);
+        box.push(frame);
+        return wait_until([&] { return driver->get_switch_value(14) == std::stod(volts); }, std::chrono::seconds(5));
+    };
+    REQUIRE(land("11.10"));  // may have begun before the write
+    CHECK(driver->get_switch_value(4) == 200.0);
+    CHECK(driver->get_switch_value(3) == 9.0);
+    REQUIRE(land("11.20"));  // began after it
+    CHECK(driver->get_switch_value(4) == 0.0);
+    CHECK(driver->get_switch_value(3) == 12.0);
+
+    driver->set_switch_value(4, 100.0);  // a new write is served at once again
+    CHECK(driver->get_switch_value(4) == 100.0);
     driver->set_connected(false);
 }
 
@@ -1695,4 +1792,41 @@ TEST_CASE("WandererAstro Box Switch Driver - the loss stamp is taken before the 
     clock.watch(nullptr);
     driver->set_connected(false);  // joins the reader, which notes the stamp
     CHECK(alpacacore::vendor::wandererastro::consume_link_lost_at_for_testing(*driver) == lost_at);
+}
+
+// Issue #3922. Falsified by: wandererastro_box_switch_driver.cpp set_switch_value() without its write_mutex_ lock.
+TEST_CASE("WandererAstro Box Switch Driver - of two concurrent writes the last one sent is the one reported",
+          "[wandererastro][switch][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(20));
+    auto driver = wanderer::create_wandererastro_box_switch(0, box.slave_path(), 19200, clock);
+    driver->set_connected(true);
+    box.set_muted(true);  // no frame ends the reported value
+    REQUIRE(alpacacore::test::wanderer::drain_after_mute(box, clock));
+    alpacacore::test::Latch latch;
+    std::atomic<bool> first{true};
+    wanderer::seams_for_testing(*driver).write_sent.set([&] {
+        if (first.exchange(false)) latch.block();
+    });
+
+    std::thread older([&] { driver->set_switch(7, true); });  // DC8-9 on
+    const alpacacore::test::ReleaseLatchOnExit release{latch};
+    const bool held = latch.wait_entered();
+    std::atomic<bool> newer_done{false};
+    std::thread newer([&] {
+        driver->set_switch(7, false);
+        newer_done = true;
+    });
+    // The newer write must wait for the held one: a write that overtakes it ends well within this bound.
+    const bool overtook = wait_until([&] { return newer_done.load(); }, std::chrono::milliseconds(200));
+    latch.release();
+    older.join();
+    newer.join();
+
+    REQUIRE(held);
+    CHECK_FALSE(overtook);
+    REQUIRE(wait_until([&] { return box.commands().size() == 2; }, std::chrono::seconds(5)));
+    CHECK(box.commands() == std::vector<std::string>{"201", "200"});
+    CHECK_FALSE(driver->get_switch(7));
+    driver->set_connected(false);
 }
