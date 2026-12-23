@@ -271,7 +271,7 @@ TEST_CASE("iOptron AbortSlew - with no equatorial motion Tracking is not changed
 // Issue #2000, review of #2016: an equatorial GOTO that landed and was superseded by an Alt/Az slew must not leave
 // AbortSlew turning tracking on: Alt/Az slews need Tracking off (#1377), and the abort leaves it so. Falsified by:
 // ioptron_telescope_driver.cpp supersede_slew_dispatch_locked() not clearing equatorial_slew_.
-TEST_CASE("iOptron AbortSlew - an aborted Alt/Az slew after an equatorial GOTO sends no tracking command",
+TEST_CASE("iOptron AbortSlew - an aborted Alt/Az slew after an equatorial GOTO leaves Tracking off",
           "[ioptron][telescope][abort][unit]") {
     alpacacore::test::FakeIoptronMount mount("0036", 0.0);
     REQUIRE(mount.ok());
@@ -297,7 +297,7 @@ TEST_CASE("iOptron AbortSlew - an aborted Alt/Az slew after an equatorial GOTO s
     const int off_before = mount.count(":ST0#");
     driver->abort_slew();
     CHECK(mount.count(":ST1#") == on_before);
-    CHECK(mount.count(":ST0#") == off_before);
+    CHECK(mount.count(":ST0#") == off_before + 1);  // the GOTO may have landed and track with no status read
     clock.advance(std::chrono::seconds(3));
     CHECK_FALSE(driver->get_tracking());
     driver->set_connected(false);

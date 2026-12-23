@@ -6613,7 +6613,8 @@ TEST_CASE("iOptron Alt/Az slew - a synchronous slew ends with Tracking off",
 
     auto slew = std::async(std::launch::async, [&] { driver->slew_to_alt_az(80.0, 120.0); });
     REQUIRE(alpacacore::test::step_until(
-        clock, [&] { return slew.wait_for(std::chrono::seconds(0)) == std::future_status::ready; }, {.limit = std::chrono::seconds(60)}));
+        clock, [&] { return slew.wait_for(std::chrono::seconds(0)) == std::future_status::ready; },
+        {.limit = std::chrono::seconds(60)}));
     REQUIRE_NOTHROW(slew.get());
     CHECK(mount.count(":ST0#") == stops + 1);
     advance_polling(clock, std::chrono::seconds(3));
@@ -6698,6 +6699,192 @@ TEST_CASE("iOptron Alt/Az slew - AbortSlew in the settle wait after the landing 
     advance_polling(clock, std::chrono::seconds(3));
     CHECK_FALSE(driver->get_tracking());
     driver->set_connected(false);
+}
+
+namespace {
+
+// An async Alt/Az slew the mount runs (status 2), started with Tracking off and past the read-back window of that
+// write. The fake's :ST0#/:ST1# set the status as the firmware does; a landing is set_system_status(1).
+struct AltAzSlewRig {
+    explicit AltAzSlewRig(const std::string& model) : mount(model, /*landing_ra_error_arcsec=*/0.0) {
+        REQUIRE(mount.ok());
+        mount.set_status_on_command(":MS1#", 2);
+        mount.set_status_on_command(":ST0#", 0);
+        mount.set_status_on_command(":ST1#", 1);
+        mount.set_position(0.0, -80.0);
+        driver = hold_driver(mount, clock);
+        age_past_connect_grace(clock);
+        driver->set_tracking(false);
+        advance_polling(clock, std::chrono::seconds(3));
+        REQUIRE_NOTHROW(driver->slew_to_alt_az_async(80.0, 120.0));
+        REQUIRE(wait_for_goto_dispatch(mount));
+        poll_ticks(clock, 12);  // past the dispatch window: the poll has seen the GOTO run
+        REQUIRE(driver->get_slewing());
+    }
+
+    bool slewing_ends() {
+        return alpacacore::test::step_until(clock, [&] { return !driver->get_slewing(); },
+                                            {.limit = std::chrono::seconds(5)});
+    }
+
+    // The mount's own Tracking, past the read-back window of any write; the next Alt/Az slew is accepted.
+    void check_ends_untracked() {
+        advance_polling(clock, std::chrono::seconds(5));
+        CHECK(mount.count(":ST0#") > stops_before_landing);
+        CHECK_FALSE(driver->get_tracking());
+        mount.set_reject_goto(false);
+        CHECK_NOTHROW(driver->slew_to_alt_az_async(80.0, 120.0));
+        driver->set_connected(false);
+    }
+
+    void land() {
+        stops_before_landing = mount.count(":ST0#");
+        mount.set_system_status(1);
+    }
+
+    FakeIoptronMount mount;
+    FakeTaskClock clock;
+    std::unique_ptr<alpacacore::TelescopeDriver> driver;
+    int stops_before_landing = 0;
+};
+
+}  // namespace
+
+// The last client write wins: Tracking=true drops the :ST0#, Tracking=false after it owes it again.
+TEST_CASE("iOptron Alt/Az slew - Tracking set to true and back to false during the slew ends with Tracking off",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    AltAzSlewRig rig("0025");
+    rig.driver->set_tracking(true);
+    rig.driver->set_tracking(false);
+    rig.mount.set_system_status(2);  // the GOTO runs on
+    poll_ticks(rig.clock, 12);
+    rig.land();
+    REQUIRE(rig.slewing_ends());
+    rig.check_ends_untracked();
+}
+
+// A :ST0# the live link could not send (the driver sends it blind, so a silent mount is no failure): Slewing raises it
+// until the next command, and Tracking reads what the mount does.
+TEST_CASE("iOptron Alt/Az slew - a landing :ST0# that cannot be sent is raised by Slewing",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    AltAzSlewRig rig("0025");
+    alpacacore::test::SendFaultGuard<io::iOptronProtocolWrapper> fault(
+        EHOSTUNREACH, [](const std::string& command) { return command == ":ST0#"; });
+    fault.arm();
+    rig.land();
+    poll_ticks(rig.clock, 2);
+    CHECK(fault.failed() == 1);
+    CHECK(contains(slewing_failure(*rig.driver), "landed, but Tracking could not be turned off"));
+    CHECK(rig.driver->get_connected());
+    CHECK(rig.driver->get_tracking());
+    fault.disarm();
+    rig.driver->set_tracking(false);
+    rig.driver->abort_slew();
+    CHECK(slewing_failure(*rig.driver).empty());
+    rig.driver->set_connected(false);
+}
+
+// The GOTO landed and tracks, but no poll has read it: the held frame still says slewing and untracked.
+TEST_CASE("iOptron Alt/Az slew - AbortSlew before a poll saw the landing turns Tracking off",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    const std::string model = GENERATE("0025", "0036");
+    CAPTURE(model);
+    AltAzSlewRig rig(model);
+    rig.land();
+    rig.driver->abort_slew();
+    CHECK(rig.mount.count(":ST0#") == rig.stops_before_landing + 1);
+    CHECK(alpacacore::test::slewing_ends_verified(*rig.driver, rig.clock));
+    rig.check_ends_untracked();
+}
+
+// A slew the mount refuses leaves the first GOTO's tracking where it was: the first GOTO landed (the settle wait of a
+// HAE29C) or still runs, and nothing of the driver follows it any more.
+TEST_CASE("iOptron Alt/Az slew - a second slew the mount refuses still ends with Tracking off",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    const std::string second = GENERATE("SlewToAltAz", "SlewToAltAzAsync", "SlewToCoordinatesAsync");
+    const bool landed = GENERATE(true, false);
+    CAPTURE(second, landed);
+    AltAzSlewRig rig("0036");
+    const int gotos = rig.mount.count(":MS1#");
+    if (landed) {
+        rig.land();
+        poll_ticks(rig.clock, 1);  // the first settle sample
+        REQUIRE(rig.driver->get_slewing());
+        rig.mount.set_status_on_command(":MS1#", 1);  // refused: the status stays
+    }
+    rig.mount.set_reject_goto(true);
+    if (second == "SlewToAltAz") {
+        CHECK_THROWS_AS(rig.driver->slew_to_alt_az(80.0, 121.0), alpacacore::AlpacaException);
+    } else if (second == "SlewToAltAzAsync") {
+        REQUIRE_NOTHROW(rig.driver->slew_to_alt_az_async(80.0, 121.0));
+    } else {
+        REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(6.0, -80.0));
+    }
+    REQUIRE(alpacacore::test::wait_until([&] { return rig.mount.count(":MS1#") == gotos + 1; }));
+    if (second != "SlewToAltAz") {
+        REQUIRE(alpacacore::test::wait_until([&] { return !slewing_failure(*rig.driver).empty(); }));
+    }
+    CHECK_FALSE(rig.driver->get_tracking());
+    if (!landed) {
+        poll_ticks(rig.clock, 12);
+        rig.land();
+    }
+    rig.check_ends_untracked();
+}
+
+// :qR#/:qD# do not end a GOTO (RS-232 v3.10), so it lands after the jog and tracks then.
+TEST_CASE("iOptron Alt/Az slew - a MoveAxis during the slew still ends with Tracking off",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    AltAzSlewRig rig("0025");
+    REQUIRE_NOTHROW(rig.driver->move_axis(0, rig.driver->get_axis_rate_range(0).second));
+    poll_ticks(rig.clock, 1);
+    REQUIRE_NOTHROW(rig.driver->move_axis(0, 0.0));
+    rig.mount.set_system_status(2);  // the GOTO runs on
+    poll_ticks(rig.clock, 12);
+    rig.land();
+    rig.check_ends_untracked();
+}
+
+// A HAE29C that reads stopped and tracks but never settles is stopped at the GOTO's deadline (#2769).
+TEST_CASE("iOptron Alt/Az slew - a slew stopped at its deadline ends with Tracking off",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    AltAzSlewRig rig("0036");
+    rig.mount.set_position_drift_per_read(100.0);
+    rig.land();
+    REQUIRE(alpacacore::test::step_until(rig.clock, [&] { return !slewing_failure(*rig.driver).empty(); },
+                                         {.limit = std::chrono::seconds(310)}));
+    CHECK(rig.mount.count(":Q#") >= 1);
+    rig.mount.set_position_drift_per_read(0.0);
+    rig.check_ends_untracked();
+}
+
+// An equatorial GOTO ends with Tracking on, also when it replaces an Alt/Az slew.
+TEST_CASE("iOptron Alt/Az slew - an equatorial slew that replaces it ends with Tracking on",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    AltAzSlewRig rig("0025");
+    const int gotos = rig.mount.count(":MS1#");
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(6.0, -80.0));
+    REQUIRE(alpacacore::test::wait_until([&] { return rig.mount.count(":MS1#") == gotos + 1; }));
+    poll_ticks(rig.clock, 12);
+    rig.land();
+    REQUIRE(rig.slewing_ends());
+    advance_polling(rig.clock, std::chrono::seconds(3));
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.mount.count(":ST0#") == rig.stops_before_landing);
+    rig.driver->set_connected(false);
+}
+
+// A new session reports the mount as it is and owes nothing for a slew of the last one.
+TEST_CASE("iOptron Alt/Az slew - a reconnect during the slew reports the mount's own Tracking",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    AltAzSlewRig rig("0025");
+    rig.driver->set_connected(false);
+    rig.land();
+    rig.driver->set_connected(true);
+    age_past_connect_grace(rig.clock);
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.mount.count(":ST0#") == rig.stops_before_landing);
+    rig.driver->set_connected(false);
 }
 
 // Issue #3449, #2504: on a goto_refine_active() mount the settle wait is part of the GOTO. The status already reads
