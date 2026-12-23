@@ -1074,11 +1074,9 @@ TEST_CASE("SynScan host clock - a re-sync waits for a pulse stop body that outli
     CHECK(rig.done.size() == 0);
 
     open_gate.open();
-    const auto real_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-    while (rig.done.size() == 0 && std::chrono::steady_clock::now() < real_deadline) {
-        rig.clock.advance(std::chrono::seconds(1));
-        (void)rig.clock.wait_for_woken_settled(milliseconds(200));
-    }
+    // Each step waits until every driver thread is on the clock, so a body or a poll that runs late costs no time.
+    REQUIRE(alpacacore::test::step_until(rig.clock, [&] { return rig.done.size() != 0; },
+                                         {.step = std::chrono::seconds(1)}));
     REQUIRE(rig.done.wait(1, kBound) == std::optional<bool>(true));
     CHECK(rig.handset.count('H') == 2);
 }

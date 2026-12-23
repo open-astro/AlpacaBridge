@@ -87,6 +87,24 @@ struct Rig {
     ~Rig() { driver->set_connected(false); }
 };
 
+// Moves the clock past the 8 s Slewing window of the GOTO or Park just started, so the body asks the handset next. The
+// body must be parked on the clock first: one still in its first slewing query when the clock jumps sees 9 s gone with
+// no answer yet, takes the GOTO for one that never started, and ends.
+void step_past_slew_window(Rig& rig) {
+    REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
+    REQUIRE(rig.clock.wait_for_quiescent(5s));
+    rig.st->report_slewing.store(true);
+    rig.clock.advance(std::chrono::seconds(9));
+    REQUIRE(rig.clock.wait_for_woken_settled(5s));
+}
+
+// Holds the parked body's next slewing query. The step wakes the body alone: the status poll's next tick is 1 s away.
+void hold_next_slew_query(Rig& rig, int hold_ms) {
+    rig.st->gate_l_ms.store(hold_ms);
+    rig.clock.advance(std::chrono::milliseconds(260));
+    REQUIRE(wait_until([&] { return rig.st->gate_l_entered.load() != 0; }, 5s));
+}
+
 long ms_since(Clock::time_point t0) {
     return static_cast<long>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count());
 }
@@ -136,7 +154,9 @@ Timing time_second_initiator(const char* name, const std::function<void(alpacaco
         second_done = true;
     });
     if (step_clock) {
-        // `second` waits on the task clock (AbortSlew verifies its stop, #2412): step it until it returns.
+        // `second` waits on the task clock (AbortSlew verifies its stop, #2412): step it until it returns, once it is
+        // on the clock.
+        CHECK(alpacacore::test::wait_for_caller(rig.clock, t.get_id(), [&] { return second_done.load(); }));
         rig.clock.drain_until([&] { return second_done.load(); }, std::chrono::milliseconds(50),
                               std::chrono::seconds(60));
     }
@@ -223,7 +243,8 @@ TEST_CASE("SynScan initiator supersede - AbortSlew during a Park on a fresh conn
     const auto probe_t0 = Clock::now();
     (void)rig.driver->get_at_park();
     const long probe_ms = ms_since(probe_t0);
-    // AbortSlew verifies its stop on the task clock (#2412): step it until it returns.
+    // AbortSlew verifies its stop on the task clock (#2412): step it until it returns, once it is on the clock.
+    CHECK(alpacacore::test::wait_for_caller(rig.clock, abort.get_id(), [&] { return aborted.load(); }));
     rig.clock.drain_until([&] { return aborted.load(); }, std::chrono::milliseconds(50), std::chrono::seconds(60));
     abort.join();
     std::printf("AbortSlew during Park: probe answered after %ld ms (hold %d ms)\n", probe_ms, kHoldMs);
@@ -238,17 +259,8 @@ TEST_CASE("SynScan initiator supersede - a superseded slew body sends nothing af
           "[synscan][initiator-supersede]") {
     Rig rig;
     rig.driver->slew_to_coordinates_async(5.5, 20.0);
-    REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
-    rig.st->report_slewing.store(true);
-    // The initiator publishes an 8 s Slewing window during which the body asks the handset nothing: step past it.
-    rig.clock.advance(std::chrono::seconds(9));
-    std::this_thread::sleep_for(std::chrono::milliseconds(400));  // the body polls once and sleeps 250 ms again
-    rig.st->gate_l_ms.store(kHoldMs);
-    for (int i = 0; i < 3 && rig.st->gate_l_entered.load() == 0; ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        rig.clock.advance(std::chrono::milliseconds(260));
-    }
-    REQUIRE(wait_until([&] { return rig.st->gate_l_entered.load() != 0; }, 5s));
+    step_past_slew_window(rig);
+    hold_next_slew_query(rig, kHoldMs);
     const int reads_before = rig.st->command_count('e');
     const int gotos_before = rig.st->command_count('r') + rig.st->command_count('R');
     rig.driver->move_axis(0, 0.5);  // waits out the held exchange, then owns the axes
@@ -324,17 +336,9 @@ TEST_CASE("SynScan initiator supersede - a superseded Park body does not count i
     });
     Rig rig;
     rig.driver->park();
-    REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
-    rig.st->report_slewing.store(true);
-    rig.clock.advance(std::chrono::seconds(9));  // past the 8 s Slewing window: the Park polls ask the handset now
-    REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    step_past_slew_window(rig);
     rig.st->invalid_slew_status.store(true);
-    rig.st->gate_l_ms.store(kHoldMs);
-    for (int i = 0; i < 3 && rig.st->gate_l_entered.load() == 0; ++i) {
-        rig.clock.advance(std::chrono::milliseconds(260));
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
-    REQUIRE(wait_until([&] { return rig.st->gate_l_entered.load() != 0; }, 5s));
+    hold_next_slew_query(rig, kHoldMs);
     const auto entered = Clock::time_point(Clock::duration(rig.st->gate_l_entered.load()));
     std::atomic<bool> unparked{false};
     std::atomic<std::thread::id> unpark_id{};
@@ -370,16 +374,8 @@ TEST_CASE("SynScan initiator supersede - a superseded Park body does not publish
           "[synscan][initiator-supersede]") {
     Rig rig;
     rig.driver->park();
-    REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
-    rig.st->report_slewing.store(true);
-    rig.clock.advance(std::chrono::seconds(9));  // past the 8 s Slewing window: the Park polls ask the handset now
-    REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
-    rig.st->gate_l_ms.store(kHoldMs);
-    for (int i = 0; i < 3 && rig.st->gate_l_entered.load() == 0; ++i) {
-        rig.clock.advance(std::chrono::milliseconds(260));
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
-    REQUIRE(wait_until([&] { return rig.st->gate_l_entered.load() != 0; }, 5s));
+    step_past_slew_window(rig);
+    hold_next_slew_query(rig, kHoldMs);
     const auto entered = Clock::time_point(Clock::duration(rig.st->gate_l_entered.load()));
     std::atomic<bool> unparked{false};
     std::atomic<std::thread::id> unpark_id{};

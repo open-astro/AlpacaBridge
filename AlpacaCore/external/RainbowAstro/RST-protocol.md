@@ -391,10 +391,11 @@ Recommended AlpacaBridge poll:
     GoTo, Park or FindHome ends: landed (a flip the mount chose itself included), or failed or
     stopped after the mount was seen moving, from the RA held then. Tracking past the meridian
     therefore keeps the side, as the mount does; a prediction made again on every read would
-    flip SideOfPier and the Dec guide sense at hour angle 0. A sync moves no axis, and MoveAxis
-    and pulse guiding keep the side too. A slew the driver did not command (the handset's) can
-    leave the side wrong until the next driver slew or reading. A `:CY#`/`:CG3#` reading always
-    wins; a disconnect forgets the side. With no site
+    flip SideOfPier and the Dec guide sense at hour angle 0. A Dec MoveAxis through a pole turns
+    the side over: the RA of `:GR#` then reads 12 h away (geometry, seen on the fake only [U]).
+    A sync moves no axis, and an RA MoveAxis and pulse guiding keep the side too. A slew the
+    driver did not command (the handset's) can leave the side wrong until the next driver slew or
+    reading. A `:CY#`/`:CG3#` reading always wins; a disconnect forgets the side. With no site
     or no mount clock either, SideOfPier is unknown (−1) and Dec motion is refused. The
     `motionsafety` action reports `pier_side_source` `mechanical` only while the reading is
     held, `ha_model` otherwise. A `:CG3#` the connect missed is asked again in the slow poll
@@ -729,7 +730,10 @@ Run all motion checks on a bare mount only.
 16. Confirm `:CY#` and `:CG3#` on models other than the RST-135 (fw 220406 and 260319); a
     model that never answers them gets the hour-angle prediction for SideOfPier and the Dec
     sense (§5), right after a driver GoTo and wrong after a handset slew to the other side
-    until the next driver GoTo, Park or FindHome. Find the meaning and persistence of
+    until the next driver GoTo, Park or FindHome. On such a model, jog Dec through the pole on a
+    bare mount: does `:GR#` jump by 12 h there (the driver turns the side over on that jump), or
+    does `:GD#` go past 90 with the RA unchanged (item 17; the driver then keeps the old side)?
+    What does `:CY#` read past the visible pole of a southern site? Find the meaning and persistence of
     `:Af1#`/`:Af0#`, and the flag state after a power cycle.
 17. Under what conditions does the mount report RA outside [0, 24) or |Dec| > 90?
 18. Seconds width of `:GR`, `:GD`, `:GA`, `:GZ`, `:Gt` and `:Gg` on older firmware.

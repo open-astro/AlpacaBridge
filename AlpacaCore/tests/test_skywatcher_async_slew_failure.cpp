@@ -947,7 +947,13 @@ TEST_CASE("SkyWatcher async - a refused cap start sends no stop once a newer sto
         newer = std::async(std::launch::async, [&] { driver->move_axis(1, 0.0); });  // the newer command
         // The newer stop holds the state lock once a state read can no longer get it.
         for (int i = 0; i < 100 && !newer_holds_lock; ++i) {
-            probes.push_back(std::async(std::launch::async, [&] { static_cast<void>(driver->get_at_park()); }));
+            // The 200 ms run from the probe's own start: a thread that starts late is no evidence of a held lock.
+            auto started = std::make_shared<std::promise<void>>();
+            probes.push_back(std::async(std::launch::async, [&driver, started] {
+                started->set_value();
+                static_cast<void>(driver->get_at_park());
+            }));
+            started->get_future().wait();
             newer_holds_lock = probes.back().wait_for(std::chrono::milliseconds(200)) == std::future_status::timeout;
         }
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));

@@ -8763,14 +8763,11 @@ namespace {
 // Runs a synchronous slew on another thread and steps the task clock until it returns (a slew that runs waits on it).
 // Returns the Alpaca code it threw, 0 when it returned.
 int sync_slew_code(FakeTaskClock& clock, const std::function<void()>& slew) {
-    auto call = std::async(std::launch::async, [&] { return alpacacore::test::worker_code_of(slew); });
-    const auto real_bound = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (call.wait_for(std::chrono::milliseconds(2)) != std::future_status::ready &&
-           std::chrono::steady_clock::now() < real_bound) {
-        advance_polling(clock, std::chrono::milliseconds(100));
-    }
-    REQUIRE(call.wait_for(std::chrono::seconds(0)) == std::future_status::ready);
-    return call.get();
+    int code = 0;
+    const auto error =
+        alpacacore::test::run_stepping_clock(clock, [&] { code = alpacacore::test::worker_code_of(slew); });
+    if (error) std::rethrow_exception(error);
+    return code;
 }
 
 }  // namespace

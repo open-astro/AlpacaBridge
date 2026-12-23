@@ -58,8 +58,9 @@ author must do. Read the docstring before changing a gate.
   with its base before it merges: never rebase or update a PR because the base moved, only to
   resolve a real conflict. `main`'s queue is in its own ruleset; the stable queue is the ruleset
   "stable merge queue (6.0, 7.0)", which names each branch, so a new `stable/X.Y` gets a queue only
-  when it is added there (`docs/beta-channel.md`). Another `stable/X.Y` has no queue and must be up
-  to date to merge. `gh api repos/open-astro/AlpacaBridge/rules/branches/<base> --jq '[.[].type]'`
+  when it is added there. Exclude it from "stable branch protection" too, or its PRs must also be up
+  to date to merge (`docs/beta-channel.md`; the steps are in `/bump-release`). A `stable/X.Y` that is
+  not in the queue ruleset has no queue and must be up to date to merge. `gh api repos/open-astro/AlpacaBridge/rules/branches/<base> --jq '[.[].type]'`
   lists `merge_queue` for a base that has one. `sanitizers-tsan` and `package-deb` skip a PR into
   `main` and run in the queue; they still run on a PR into `stable/**`, and a stable queue runs
   them again (both are required checks there). A failure
@@ -173,7 +174,10 @@ author must do. Read the docstring before changing a gate.
   switch: 1.5 to 14 minutes on the arm64 runner: iOptron 1m25s, ToupTek 2m45s, OnStep 4m18s, and Gemini 14m22s for the hub's 24 switches), any other row about a minute). On a PR a telescope row runs the PR profile (`FAKE_CONFORMU_PROFILE=pr`, issue #2568):
   ConformU's full-test settings without the extended rate-offset and pulse-guide tests, which pass only with exactly
   those two configuration alerts (`check_pr_profile_run()`); its report names the profile on its first line and
-  `check_text()` refuses it in a commit, so a committed telescope report comes from the nightly or a dispatched run. The WandererAstro rotator row runs every full test through `conformance-settings` with `RotatorTimeout` 120 s, because its bounded travel makes one step a 270 degree turn (about 65 s, #3912) and ConformU waits 60 s by default; it passes by the full-run rule, and its report names the timeout on its first line. On a PR the `runs` job keeps only the rows the PR's
+  `check_text()` refuses it in a commit, so a committed telescope report comes from the nightly or a dispatched run. The WandererAstro rotator row runs every full test through `conformance-settings` with `RotatorTimeout` 120 s, because its bounded travel makes one step a 270 degree turn (about 65 s, #3912) and ConformU waits 60 s by default; it passes by the full-run rule, and its report names the timeout on its first line. After the
+  conformance run every row also runs ConformU's Alpaca protocol check (`conformu alpacaprotocol`, #3992) against the same server, in both profiles; its report ends in `-protocol.txt` beside the conformance report.
+  An error or an issue in it fails the row, an information message does not (`scripts/test_run_fake_conformu.sh` is the script's self-test). A covercalibrator row runs it through `alpacaprotocol-settings` with
+  `StandardResponseTimeout` 30 s: ConformU waits 10 s by default and real covers take up to 21 s; its report names the timeout on its first line. On a PR the `runs` job keeps only the rows the PR's
   files reach: a shared file the `paths:` list names (the core, the HTTP layer, the server, the run list, the
   workflow) runs every row. A vendor's sources, reports or fakes (`fake_<vendor>_*.h`) select that vendor's rows by
   default. Celestron device-specific fakes select their corresponding rows, and `cgx_motion_bridge.h` and the CGX

@@ -1083,7 +1083,7 @@ private:
                 model_->set_position(ra, dec);
             else {
                 select_model_side_locked(ra);
-                model_->goto_radec(ra, dec);
+                model_->goto_held_hour_angle(ra, dec);  // it ends on the Alt/Az, however long it takes
             }
         } else if (member == "moveaxis") {
             model_->move_axis(n("Axis") == 0 ? Axis::Ra : Axis::Dec, n("Rate"));

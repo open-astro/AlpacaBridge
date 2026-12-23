@@ -1470,7 +1470,8 @@ TEST_CASE(
         returned.store(true);
     });
     ScopedJoin caller_join{caller, [&] { release_until(clock, returned); }};
-    // Advance virtual time until the landing move is under way.
+    // Advance virtual time until the landing move is under way, from the caller's first wait on.
+    CHECK(alpacacore::test::wait_for_caller(clock, caller.get_id(), [&] { return returned.load(); }));
     const auto deadline = Clock::now() + std::chrono::seconds(30);
     while (st->nudge_starts.load() < 1 && Clock::now() < deadline) {
         clock.wait_for_waiters(1, std::chrono::milliseconds(100));
@@ -1535,6 +1536,7 @@ TEST_CASE("SynScan GOTO landing - a MoveAxis claim ends the landing move wait of
     std::thread mover;
     ScopedJoin caller_join{caller, [&] { release_until(clock, returned); }};
     ScopedJoin mover_join{mover, [&] { release_until(clock, moved); }};
+    CHECK(alpacacore::test::wait_for_caller(clock, caller.get_id(), [&] { return returned.load(); }));
     const auto deadline = Clock::now() + std::chrono::seconds(30);
     while (st->nudge_starts.load() < 1 && Clock::now() < deadline) {
         clock.wait_for_waiters(1, std::chrono::milliseconds(100));
@@ -2637,11 +2639,13 @@ TEST_CASE("SynScan hold window - a landing re-GOTO whose send fails after a newe
     });
     fault.arm();
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(kTargetRa, kTargetDec));
-    clock.drain_until([&] { return repeat_reached.load(); }, std::chrono::milliseconds(50), std::chrono::seconds(60));
+    static_cast<void>(alpacacore::test::step_until(clock, [&] { return repeat_reached.load(); },
+                                                   {.step = std::chrono::milliseconds(50)}));
     const bool sent = repeat_reached && newer_goto.wait_entered();  // after the older send failed
     const bool slewing = sent && driver->get_slewing();
     newer_goto.release();
     if (repeat_reached) {
+        CHECK(alpacacore::test::wait_for_caller(clock, newer.get_id(), [&] { return newer_done.load(); }));
         clock.drain_until([&] { return newer_done.load(); }, std::chrono::milliseconds(50), std::chrono::seconds(120));
         newer.join();
     }
@@ -3397,10 +3401,11 @@ double true_ra_error_arcsec(LandingOffsetHandset& st, double target_hours) {
     return std::abs(ra_counts_since(st, target)) / kCountsPerArcsec;
 }
 
-// The paused status poll waits its period on the clock for good, so a waiter alone does not say the pulse's stop
-// timer has parked, and a clock advanced before it has would end the pulse late: give the timer's thread real time.
+// The status poll waits its period on the clock for good, so a waiter alone does not say the pulse's stop timer has
+// parked, and a clock advanced before it has would end the pulse late: wait until the clock is quiet, which counts the
+// timer's body from its start.
 void wait_pulse_done(alpacacore::test::FakeTaskClock& clock, alpacacore::TelescopeDriver& driver) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    REQUIRE(clock.wait_for_quiescent(std::chrono::seconds(5)));
     const auto deadline = Clock::now() + kRealLimit;
     while (driver.get_is_pulse_guiding() && Clock::now() < deadline) {
         // The flag also clears by a clock read once the pulse's completion delay has passed, with no task parked.

@@ -5468,7 +5468,8 @@ TEST_CASE("Bisque motion owner - PulseGuide on the axis a MoveAxis is driving is
     CAPTURE(axis, rate);
     const int own = axis == 0 ? 2 : 0;    // East (and West, 3) on RA; North (and South, 1) on Dec
     const int other = axis == 0 ? 0 : 2;  // North on Dec; East on RA
-    REQUIRE_NOTHROW(rig.driver->move_axis(axis, rate));
+    // Its cap body is on the clock before the stop below: one that came later would pass for the stop's check there.
+    rig.move(axis, rate);
     REQUIRE(rig.mount.move_starts.load() == 1);
     for (const int direction : {own, own + 1}) {
         CAPTURE(direction);
