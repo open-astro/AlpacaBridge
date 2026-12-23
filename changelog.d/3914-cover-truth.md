@@ -7,6 +7,3 @@
 - **A failed cover move no longer reads as finished** (AlpacaCore, issue #3914): `CoverMoving` read false after a move that failed and during a link fault, and `CalibratorChanging` after a failed light command on the Gemini v2 and V3 panels and during a link fault on the GIOTTO; for client scripts, see Breaking changes.
 - **PrimaLuceLab ALTO: a lost stop is sent again** (AlpacaCore, issue #3914): `HaltCover` reported success when the ALTO never answered the stop. It now sends the stop up to three times, then answers a driver error with the move still reported. It is also sent while the status poll fails, and a cover moved from outside after a halt reads `Moving` instead of `Unknown`.
 - **Remote Alpaca: CoverMoving and CalibratorChanging of an older upstream** (AlpacaCore, issue #3914): for an ICoverCalibratorV1 upstream both answered `NotImplemented`. They are now answered from the upstream's `CoverState` and `CalibratorState`.
-
-### Fixed (CI)
-- **The remotealpaca stress cases no longer need a command to win a race** (#3914): since #3918 a command that a Disconnect or a Connect overtakes is refused, so on a loaded runner a whole storm could send none and the merge queue's TSan job failed. After a storm that landed nothing, the commands now run once on a settled driver.
