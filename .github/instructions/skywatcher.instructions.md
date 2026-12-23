@@ -175,6 +175,8 @@ datagrams before each send so replies cannot get off-by-one.
   - *Tracking and TrackingRate written during a goto* send nothing while the goto owns RA
     (`goto_drives_ra_locked()`, `set_tracking_during_goto_locked()`): the goto reaches its target, and the landing
     tracks at the new rate or leaves RA stopped. An RA stop there would take the goto's claim and end it short.
+    From AbortSlew on, RA is not the goto's (`util::MotionOwner::slew_owns_axes()`), although its body may still be
+    ending and `slew_running()` true: a `Tracking` write then goes to the mount at once.
     `Tracking` = false on a faulted link is the exception: its stop goes out at once (#2068) and ends the goto.
   - *A tracking restart that fails in the background* (after a jog, after a landing, in the post-slew rate check)
     goes through `fail_tracking_restore_locked()`: `Tracking` reads false when RA is left stopped, and `Slewing`

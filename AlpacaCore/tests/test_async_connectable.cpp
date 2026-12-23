@@ -41,6 +41,7 @@
 
 #include "catch2_compat.h"
 #include "connect_hold_gate.h"
+#include "driver_rig.h"
 
 namespace {
 
@@ -545,6 +546,52 @@ TEST_CASE("AsyncConnectable - a synchronous disconnect during a connect sets the
     gate.release();
     wait_until_idle(d);
     CHECK_FALSE(d.get_connected());
+}
+
+// Issue #3922: Connected=false on a client's own thread is newer than the Connect queued behind the disconnect task.
+TEST_CASE("AsyncConnectable - a synchronous disconnect during a disconnect cancels the queued connect",
+          "[async_connectable][unit]") {
+    TestConnectable d;
+    d.connect();
+    wait_until_idle(d);
+    REQUIRE(d.get_connected());
+
+    ConnectHoldGate gate;
+    d.disconnect();
+    REQUIRE(gate.wait_entered(2000ms));                            // the disconnect task is in its teardown
+    d.connect();                                                   // queued behind it
+    CHECK_FALSE(d.record_disconnect_if_connect_in_flight(false));  // the caller still runs its own teardown
+    gate.release();
+
+    wait_until_idle(d);
+    CHECK_FALSE(d.get_connected());
+    CHECK(d.connect_completions_.load() == 1);  // the queued connect never ran
+}
+
+// Issue #3922: the disconnect task passes the same gate itself; a Connect queued before it got there is newer.
+TEST_CASE("AsyncConnectable - a disconnect task keeps the connect queued before its own gate",
+          "[async_connectable][unit]") {
+    TestConnectable d;
+    d.connect();
+    wait_until_idle(d);
+    REQUIRE(d.get_connected());
+
+    alpacacore::test::Latch not_started;
+    d.set_connection_spawn_for_testing([&not_started](std::function<void()> body) {
+        return std::thread([&not_started, body = std::move(body)] {
+            not_started.block();
+            body();
+        });
+    });
+    d.disconnect();
+    CHECK(not_started.wait_entered());
+    d.connect();  // queued before the disconnect task calls set_connected(false)
+    not_started.release();
+
+    wait_until_idle(d);
+    CHECK(d.get_connected());
+    CHECK(d.disconnect_completions_.load() == 1);
+    CHECK(d.connect_completions_.load() == 2);
 }
 
 // Falsified by: async_connectable.h start_connection_task() not clearing connect_cancel_ when a connect task starts

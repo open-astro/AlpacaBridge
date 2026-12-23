@@ -1029,6 +1029,64 @@ int main() {
     }
 
     {
+        // case: a device added at the number while removedevice destroys the old driver keeps its stored entry
+        // Issue #3922: the driver's destructor runs the add, as another request does during a slow teardown.
+        static const catalog::Field<std::string> kToken{
+            .key = "token", .default_value = "", .required = true, .role = catalog::Role::Secret};
+        static const std::vector<catalog::FieldRef> fields{kCount.ref(), kToken.ref()};
+        struct SlowTeardown final : ProbeDriver {
+            using ProbeDriver::ProbeDriver;
+            ~SlowTeardown() override {
+                if (on_destroyed) on_destroyed();
+            }
+            std::function<void()> on_destroyed;
+        };
+        SlowTeardown* made = nullptr;
+        const ScratchCwd cwd("remove_readd");
+        const auto extend = [&made](catalog::DeviceCatalog& c) {
+            catalog::Schema schema = uuu_schema(DeviceType::Focuser);
+            schema.fields = fields;
+            c.add(std::move(schema));
+            catalog::Factory factory;
+            factory.key = {"uuu", DeviceType::Focuser};
+            factory.bind = [&made](const catalog::DeviceConfig&, int n, const catalog::BindContext&) {
+                auto driver = std::make_unique<SlowTeardown>(DeviceType::Focuser, n);
+                made = driver.get();
+                catalog::BindResult result;
+                result.driver = std::move(driver);
+                return result;
+            };
+            c.add(std::move(factory));
+        };
+        alpacahttp::Router router(extend);
+        const std::string body = R"({"vendor":"uuu","deviceType":"focuser","deviceNumber":9741,"token":)";
+        EXPECT(error_number(route(router, "POST", "/management/v1/configuredevice", body + R"("old-key"})")) == 0);
+        const auto stored_id = [&router] {
+            std::string id;  // of the stored entry; empty when only the running device is listed
+            const auto listed = json_of(route(router, "GET", "/management/v1/configureddevices"));
+            for (const auto& row : listed["Value"]) {
+                if (row.value("DeviceNumber", -1) != 9741) continue;
+                id = row.value("Config", nlohmann::json::object()).value("uniqueId", "");
+            }
+            return id;
+        };
+        const std::string id = stored_id();
+        EXPECT(!id.empty());
+        int added = -1;
+        made->on_destroyed = [&] {
+            added = error_number(route(router, "POST", "/management/v1/configuredevice",
+                                       body + R"("new-key","uniqueId":")" + id + R"("})"));
+        };
+        EXPECT(error_number(route(router, "POST", "/management/v1/removedevice",
+                                  R"({"deviceType":"focuser","deviceNumber":9741})")) == 0);
+        EXPECT(added == 0);
+        EXPECT(stored_id() == id);
+        EXPECT(read_text("config/registered_devices.json").find("9741") != std::string::npos);
+        EXPECT(read_text("config/secrets.json").find("new-key") != std::string::npos);
+        unregister(DeviceType::Focuser, 9741);
+    }
+
+    {
         // case: removedevice refuses an unknown device type and answers a failure after the removal
         const ScratchCwd cwd("remove");
         alpacahttp::Router router;
