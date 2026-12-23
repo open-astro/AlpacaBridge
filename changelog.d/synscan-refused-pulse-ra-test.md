@@ -1,2 +1,0 @@
-### Fixed (tests)
-- **The SynScan "refused RA pulse timer start" case no longer loses its keypad move** (AlpacaCore tests): the case failed at times in CI with `0.3088 > 8.0`. The fake handset writes its RA back on each position read, under a lock. The case moved the RA with no lock, so a status poll read at the same moment could overwrite the move. The fake now keeps the RA under that lock, and all writes (Sync, GOTO landing, keypad moves in five cases) go through it. Test-only, no driver change.
