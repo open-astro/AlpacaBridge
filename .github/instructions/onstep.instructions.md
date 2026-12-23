@@ -879,7 +879,8 @@ command channel. Nothing scans the network; the host is typed in.
   module's first probe, so `start()` sends nothing; a poll that does not start, or a link
   lost during the connect's reads, fails the connect, which is undone as a Disconnect is, #1895) and joined, with the pulse-end
   tick's slot, before a disconnect or a relink closes the port and at the start of every connect, with
-  no driver lock held. Every `kStatusPollPeriod` (1 s, start to start on
+  no driver lock held. A Connect samples the link once, when it holds the state lock (#3921): on a lost link
+  it lets go, ends the bodies and takes the lock again before the relink. Every `kStatusPollPeriod` (1 s, start to start on
   the task clock, missed ticks skipped) it reads `:GU#` then `:GRa#`/`:GDe#`, and every
   `kSlowPollEvery`-th (2nd) tick `:GA#`/`:GZ#` and, while the site is not known, `:Gt#`/`:Gg#` (every
   `kSiteInfoRetryDelay` at most). The tick is the module's probe: it takes its token with

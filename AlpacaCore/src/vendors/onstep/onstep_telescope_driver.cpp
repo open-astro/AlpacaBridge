@@ -877,6 +877,7 @@ public:
     // (#1241), so the #521 relink stops time the outage; a sibling device on the link reads it too (#2223).
     // The link is held: the poll is joined before every release_link(), and the relink calls it before its own.
     void declare_poll_loss() const {
+        seams_.poll_loss_before_declare();
         const auto link = link_.load();
         const std::string bound =
             std::to_string(std::chrono::duration_cast<std::chrono::seconds>(util::kLinkStalenessBound).count()) + " s";
@@ -964,20 +965,32 @@ public:
         // joined with no driver lock held: their bodies take them (decision 0006 rule 4). A fresh connect joins
         // them too: a pulse-end body a PulseGuide started after a Disconnect's join would otherwise live on into
         // the new session. No poll body runs during a connect. The host clock re-sync is drained the same way.
-        if (!connected || !connected_ || !protocol.link_alive()) {
+        const auto end_session_bodies = [&] {
             stop_status_poller();
             abort_verify_.cancel_all_and_join();  // after the poll, whose tick may start it (#2698)
             clock_resync_.cancel_all_and_join();  // every reaper holds transition_mutex_ (or is the destructor)
             move_axis_cap_.join();                // a body mid-stop takes the operation lock, so no driver lock is held
+        };
+        if (!connected || !connected_) {
+            end_session_bodies();
         }
         seams_.connect_before_state_lock();  // test seam: transition_mutex_ alone held
         StateLock lock(lock_gate_);
+        // Sampled once, under the lock (#3921), so a loss that lands while this call waits for it is a lost link too.
+        // The old bodies end before the relink: the poll may still owe declare_poll_loss() the link the relink
+        // releases.
+        const bool lost = connected && connected_ && !protocol.link_alive();
+        if (lost) {
+            lock.unlock();
+            end_session_bodies();
+            lock.lock();
+        }
         // #2296: the watch on a GOTO, park or home the driver started, kept through a relink that leaves the motion
         // running (stop_motion_after_link_loss_locked()), so its end is still checked. Its kept failure is not.
         std::optional<WatchedMotion> relink_watch;
         // A Connected=true against a lost link must reconnect, not return as
         // already connected (decision 0009 point 4, #1241).
-        if (connected && connected_ && !protocol.link_alive()) {
+        if (lost) {
             ALPACA_LOG_WARN("OnStep", "Connect requested on a lost link; reconnecting");
             if (polled_.link_lost()) {
                 declare_poll_loss();  // a loss the poll latched and did not close yet: stamped for the #521 stops
@@ -3877,10 +3890,6 @@ private:
         cancel_motion_locked(util::MotionOwner::kBothAxes);
         alt_az_correction_.reset();
         finish_slew_claim_locked();
-        // open-astro#2419: a host clock re-sync the old session decided ends without sending. A relink whose loss the
-        // pre-lock link check missed reaches here with the body still waiting out motion, and it must not write into
-        // the new session. cancel() never blocks (rule 7); the next disconnect or connect joins the body.
-        clock_resync_.cancel();
         park_home_bound_ = kParkHomeBoundFloor;
         goto_bound_ = kGotoBoundFloor;
         home_moves_one_axis_.reset();
