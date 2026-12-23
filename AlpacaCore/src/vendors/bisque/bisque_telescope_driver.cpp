@@ -1926,12 +1926,18 @@ private:
                 slew_poll_error_code_ = slew_error_code;
             } else {
                 slew_poll_error_.clear();
-                // A slew the driver had to stop (a stored failure) ends where the stop left it: no landing to check.
-                if (slew_complete && motion_error_.empty()) {
+                // While the slew stop of this motion still verifies, only its body ends the motion and keeps the
+                // outcome: IsSlewComplete reads true as soon as Abort() is taken, before the position has held still.
+                const bool stop_verifies = slew_stop_started_ && slew_stop_.running();
+                if (stop_verifies) {
+                    // left to run_slew_stop()
+                } else if (slew_complete && motion_error_.empty()) {
                     if (!complete_predates_motion_locked(landing_at, slew_target_)) {
                         land_async_slew_locked(landing_at);
                     }
                 } else if (slew_complete) {
+                    // A slew the driver had to stop (a stored failure) ends where the stop left it: no landing to
+                    // check.
                     slewing_cached_ = false;
                 }
             }

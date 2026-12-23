@@ -7195,6 +7195,58 @@ TEST_CASE("Bisque AtPark - a timed-out Park whose stop is sent again stays a fai
 }
 
 // #3701: DoCommand(10) is answered with success but the axis keeps moving.
+// The status poll goes on while the slew stop verifies, and TheSkyX answers IsSlewComplete true as soon as it takes the
+// Abort(). A poll that ended the motion there made the stop's body return with no outcome and no second Abort().
+TEST_CASE("Bisque slew stop - a poll that reads complete while the stop verifies leaves the end to the stop",
+          "[bisque][telescope][goto-safety][taskclock]") {
+    ClockedBisque rig;
+    const auto poll_while_the_stop_verifies = [&] {
+        poll_now(*rig.driver);                                            // starts the stop
+        REQUIRE(rig.clock.wait_for_waiters(1, std::chrono::seconds(5)));  // its Abort() went out, it waits to read
+        poll_now(*rig.driver);
+    };
+    SECTION("a Park's stop sent again keeps its outcome") {
+        rig.mount.park_polls_needed = 100000;
+        rig.mount.fail_abort = true;
+        REQUIRE_NOTHROW(rig.driver->park());
+        REQUIRE(advance_until(rig.clock, [&] { return contains(slewing_failure(*rig.driver), "stopping it failed"); }));
+        rig.mount.fail_abort = false;
+        rig.mount.abort_ends_park = true;
+        rig.clock.advance(std::chrono::seconds(11));
+        poll_while_the_stop_verifies();
+        rig.settle_slew_stop();
+        CHECK(contains(slewing_failure(*rig.driver), "the driver stopped the mount"));
+    }
+    SECTION("a slew's stop sent again goes out three times while the position still moves") {
+        rig.mount.slew_polls_needed = 100000;
+        rig.mount.ignore_aborts = 3;
+        REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
+        rig.clock.advance(std::chrono::seconds(301));
+        poll_now(*rig.driver);
+        rig.settle_slew_stop();
+        REQUIRE(rig.mount.abort_commands.load() == 3);
+        rig.mount.drift_ra_step_hours = 0.01;  // Abort() ends the slew, but the mount keeps moving
+        rig.clock.advance(std::chrono::seconds(11));
+        poll_while_the_stop_verifies();
+        rig.settle_slew_stop();
+        CHECK(rig.mount.abort_commands.load() == 6);
+        rig.mount.drift_ra_step_hours = 0.0;
+    }
+    SECTION("the first stop of a slew past its bound keeps its outcome") {
+        rig.mount.slew_polls_needed = 100000;
+        REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
+        rig.clock.advance(std::chrono::seconds(301));
+        auto& seams = alpacacore::vendor::bisque::seams_for_testing(*rig.driver);
+        // Verified, not kept yet: the poll reads the mount still, a second time.
+        seams.stop_sent.set([&] { poll_now(*rig.driver); });
+        poll_while_the_stop_verifies();
+        rig.settle_slew_stop();
+        seams.stop_sent.set(nullptr);
+        CHECK(
+            contains(slewing_failure(*rig.driver), "The slew did not end within 300 s; the driver stopped the mount"));
+    }
+}
+
 TEST_CASE("Bisque MoveAxis - a stop the axis ignores is sent 3 times, Slewing raises it and the jog keeps its cap",
           "[bisque][telescope][goto-safety][taskclock][moveaxis]") {
     const bool by_abort = GENERATE(true, false);
