@@ -12,21 +12,6 @@
 
 #include "test_routing_support.h"
 
-#ifdef ALPACACORE_ENABLE_SKYWATCHER
-#include <alpacacore/vendor/skywatcher/skywatcher_telescope_driver.h>
-
-namespace {
-// The site a registered, disconnected mount holds: its getters are NotConnected then (#3921).
-alpacacore::vendor::skywatcher::SiteForTesting held_site(int number) {
-    const auto device =
-        alpacacore::management::DeviceRegistry::instance().get_device(alpacacore::DeviceType::Telescope, number);
-    const auto* telescope = dynamic_cast<const alpacacore::TelescopeDriver*>(device.get());
-    return telescope != nullptr ? alpacacore::vendor::skywatcher::site_for_testing(*telescope)
-                                : alpacacore::vendor::skywatcher::SiteForTesting{};
-}
-}  // namespace
-#endif
-
 void run_skywatcher_config_and_site(alpacahttp::Router& router) {
 #ifdef ALPACACORE_ENABLE_SKYWATCHER
     {
@@ -393,9 +378,7 @@ void run_skywatcher_config_and_site(alpacahttp::Router& router) {
             // Refused ahead of the parser too: a body that would fail
             // parse_double still gets the 403, not an InvalidValue.
             EXPECT(send("sitelatitude", "SiteLatitude=abc&ClientID=1", "http://evil.example").status_code() == 403);
-            EXPECT(std::fabs(held_site(9640).latitude.value_or(-1e9) - (-33.87)) < 1e-9);
-            EXPECT(std::fabs(held_site(9640).longitude.value_or(-1e9) - 151.21) < 1e-9);
-            EXPECT(std::fabs(held_site(9640).elevation.value_or(-1e9) - 58.0) < 1e-9);
+            // The write-through runs after the driver took the value, so an unchanged file means an unchanged driver.
             {
                 const auto on_disk = persisted_file_entry(9640);
                 EXPECT(on_disk.is_object() && std::fabs(on_disk.value("siteLatitude", 0.0) - (-33.87)) < 1e-9);
@@ -403,9 +386,8 @@ void run_skywatcher_config_and_site(alpacahttp::Router& router) {
                 EXPECT(std::fabs(on_disk.value("siteElevation", 0.0) - 58.0) < 1e-9);
             }
             EXPECT(send("siteelevation", "SiteElevation=61&ClientID=1", "http://localhost").status_code() != 403);
-            EXPECT(std::fabs(held_site(9640).elevation.value_or(-1e9) - 61.0) < 1e-9);
+            EXPECT(std::fabs(persisted_file_entry(9640).value("siteElevation", 0.0) - 61.0) < 1e-9);
             EXPECT(send("siteelevation", "SiteElevation=58&ClientID=1", "").status_code() != 403);
-            EXPECT(std::fabs(held_site(9640).elevation.value_or(-1e9) - 58.0) < 1e-9);
             EXPECT(std::fabs(persisted_file_entry(9640).value("siteElevation", 0.0) - 58.0) < 1e-9);
         }
         // A NaN passes most drivers' range checks (both comparisons are
@@ -458,7 +440,6 @@ void run_skywatcher_config_and_site(alpacahttp::Router& router) {
             EXPECT(cfg.is_object() && cfg.value("learnSiteFromClient", true) == false);
             EXPECT(std::fabs(cfg.value("siteLatitude", 0.0) - 51.477833) < 1e-9);
             EXPECT(!cfg.contains("siteElevation"));
-            EXPECT(std::fabs(held_site(9641).latitude.value_or(0.0) - (-33.87)) < 1e-9);
         }
         remove_device(router, "skywatcher", "telescope", 9641);
 

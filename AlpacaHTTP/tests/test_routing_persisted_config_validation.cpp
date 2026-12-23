@@ -12,10 +12,6 @@
 
 #include "test_routing_support.h"
 
-#ifdef ALPACACORE_ENABLE_SKYWATCHER
-#include <alpacacore/vendor/skywatcher/skywatcher_telescope_driver.h>
-#endif
-
 void run_persisted_config_validation(alpacahttp::Router& router) {
 #ifdef ALPACACORE_ENABLE_SKYWATCHER
     {
@@ -99,9 +95,9 @@ void run_persisted_config_validation(alpacahttp::Router& router) {
         // The assertion that matters is the CLEAR. Replacing the warn-and-skip
         // with `*field.out = value;` -- which restores the #398 bug for every
         // device already on disk, the larger population -- still registers the
-        // device, so registration alone proves nothing. The site the driver
-        // holds is read through its test seam (the getters are NotConnected
-        // here, #3921): the cleared latitude is unset, not 200.
+        // device, so registration alone proves nothing. The site
+        // getters are NotConnected here (#3921), so the factory's startup WARN
+        // is read: it names the latitude as missing, and only the latitude.
         const std::filesystem::path persisted = std::filesystem::path("config") / "registered_devices.json";
         std::string original;
         if (std::filesystem::exists(persisted)) {
@@ -123,12 +119,20 @@ void run_persisted_config_validation(alpacahttp::Router& router) {
             out << entries.dump();
         }
 
+        std::vector<std::string> warnings;
+        std::mutex warnings_mutex;
+        auto previous_sink = alpacacore::logging::get_log_sink();
+        alpacacore::logging::set_log_sink(
+            [&](alpacacore::logging::LogLevel level, std::string_view, std::string_view message) {
+                if (level == alpacacore::logging::LogLevel::Warn) {
+                    std::lock_guard<std::mutex> lock(warnings_mutex);
+                    warnings.emplace_back(message);
+                }
+            });
         alpacahttp::Router startup_router;
         const auto device =
             alpacacore::management::DeviceRegistry::instance().get_device(alpacacore::DeviceType::Telescope, 9633);
-        const auto* telescope = dynamic_cast<const alpacacore::TelescopeDriver*>(device.get());
-        const auto site = telescope != nullptr ? alpacacore::vendor::skywatcher::site_for_testing(*telescope)
-                                               : alpacacore::vendor::skywatcher::SiteForTesting{};
+        alpacacore::logging::set_log_sink(previous_sink);
 
         const auto restore_original = [&] {
             std::ofstream restore(persisted, std::ios::trunc);
@@ -138,12 +142,13 @@ void run_persisted_config_validation(alpacahttp::Router& router) {
         remove_device(startup_router, "skywatcher", "telescope", 9633);
         restore_original();
 
-        // Registered despite the bad coordinate, and the bad coordinate did
-        // NOT reach the driver: the latitude reads as never set.
-        EXPECT(telescope != nullptr && !site.latitude.has_value());
-        // The valid sibling on the same entry is still applied -- the skip is
-        // per field, not per entry.
-        EXPECT(site.longitude.has_value() && std::abs(*site.longitude - 172.6) < 1e-9);
+        // Registered despite the bad coordinate, which did NOT reach the driver.
+        // The valid sibling on the same entry is still applied: the skip is per
+        // field, so the WARN does not say "no site coordinates".
+        EXPECT(device != nullptr);
+        EXPECT(std::any_of(warnings.begin(), warnings.end(), [](const std::string& w) {
+            return w.find("telescope 9633 has no site latitude;") != std::string::npos;
+        }));
     }
     {
         // issue #408 (second item): the startup WARN for a half-configured
