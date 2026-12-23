@@ -326,13 +326,15 @@ PersistedConfigStore::Reservation::~Reservation() {
     if (adds_entry_) --store_->pending_new_entries_;
 }
 
-std::optional<PersistedConfigStore::Reservation> PersistedConfigStore::reserve_unique_id(nlohmann::json& config) {
+std::optional<PersistedConfigStore::Reservation> PersistedConfigStore::reserve_unique_id(
+    nlohmann::json& config, const std::optional<PersistedKey>& replaces) {
     std::lock_guard<std::mutex> lock(mutex_);
     bool adds_entry = true;
     std::set<std::string> taken = reserved_unique_ids_;
     const auto replaced = persisted_key(config);
     for (const auto& entry : entries_) {
-        if (replaced && matches(entry, replaced->device_type, replaced->device_number)) {
+        if ((replaced && matches(entry, replaced->device_type, replaced->device_number)) ||
+            (replaces && matches(entry, replaces->device_type, replaces->device_number))) {
             adds_entry = false;
             continue;
         }

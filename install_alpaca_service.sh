@@ -89,15 +89,21 @@ clean_build_dir() {
 # libgphoto2 is bundled: the gphoto driver links the copy that
 # scripts/build_bundled_gphoto.sh builds from the vendored tarball into
 # /usr/lib/alpacabridge/libgphoto2 (the distro's libgphoto2 is not used). Build it
-# when it is missing or at another version; otherwise skip. Keep this function
+# when it is missing, at another version or with other camera drivers (camlibs) than
+# the script names; otherwise skip. Keep this function
 # identical in build_and_run.sh and install_alpaca_service.sh.
 ensure_bundled_gphoto() {
   [[ "${CORE_VENDORS}" == "ON" && "${OSTYPE:-}" == "linux"* ]] || return 0
-  local pins LIBGPHOTO2_VER pc
+  local pins LIBGPHOTO2_VER GPHOTO_PREFIX GPHOTO_CAMLIBS pc camlibs
   pins="$("${ROOT_DIR}/scripts/build_bundled_gphoto.sh" --print-pins)"
   LIBGPHOTO2_VER="$(sed -n 's/^LIBGPHOTO2_VER=//p' <<<"${pins}")"
-  pc="/usr/lib/alpacabridge/libgphoto2/lib/pkgconfig/libgphoto2.pc"
-  if [[ "$(sed -n 's/^Version: //p' "${pc}" 2>/dev/null)" == "${LIBGPHOTO2_VER}" ]]; then
+  GPHOTO_PREFIX="$(sed -n 's/^GPHOTO_PREFIX=//p' <<<"${pins}")"
+  GPHOTO_CAMLIBS="$(sed -n 's/^GPHOTO_CAMLIBS=//p' <<<"${pins}")"
+  pc="${GPHOTO_PREFIX}/lib/pkgconfig/libgphoto2.pc"
+  camlibs="$(find "${GPHOTO_PREFIX}/lib/libgphoto2" -name '*.so' -printf '%f\n' 2>/dev/null \
+    | sed 's/\.so$//' | LC_ALL=C sort | paste -sd, - || true)"
+  if [[ "$(sed -n 's/^Version: //p' "${pc}" 2>/dev/null)" == "${LIBGPHOTO2_VER}" \
+    && "${camlibs}" == "${GPHOTO_CAMLIBS}" ]]; then
     return 0
   fi
   echo "Building bundled libgphoto2 ${LIBGPHOTO2_VER}"

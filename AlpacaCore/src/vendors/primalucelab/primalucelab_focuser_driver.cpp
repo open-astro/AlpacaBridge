@@ -12,6 +12,7 @@
 
 #include <alpacacore/async_connectable.h>
 #include <alpacacore/util/auto_detect.h>
+#include <alpacacore/util/device_description.h>
 #include <alpacacore/util/device_name.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/hold_window.h>
@@ -100,10 +101,9 @@ public:
     std::string fallback_unique_id() const override { return "PRIMALUCELAB_FOCUSER_" + std::to_string(device_number_); }
     std::string get_description() const override {
         std::lock_guard<std::mutex> lock(identity_mutex_);
-        std::string d = "PrimaLuceLab focuser over USB serial";
-        if (!port_.empty()) d += " on " + port_;
-        if (!serial_.empty()) d += ", SN " + serial_;
-        return d;
+        if (port_.empty()) return "PrimaLuceLab focuser over USB serial";
+        return util::describe_device("PrimaLuceLab focuser", {" on " + std::string(util::short_port_name(port_)),
+                                                              serial_.empty() ? std::string() : ", SN " + serial_});
     }
     std::string get_driver_info() const override { return "AlpacaCore PrimaLuceLab Focuser Driver"; }
     std::string get_driver_version() const override { return alpacacore::kVersion; }

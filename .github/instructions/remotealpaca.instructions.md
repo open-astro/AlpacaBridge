@@ -28,7 +28,7 @@ proxied type that has `Connect` is the driver's (`UpstreamProxy::Setup::platform
 - Every call sends the client's own ClientID and the next ClientTransactionID, never a caller's. Parameter names go
   out as the caller writes them, in canonical Alpaca casing.
 - A non-zero `ErrorNumber` is thrown unchanged with `<host>:<port>: ` in front of the upstream's message (decision
-  0023 rule 5). Every other failed call is a `RemoteTransportError` (`DriverException`); the driver decides whether
+  0023 rule 5), the message cut to 1 KiB (`clipped()`), as is every other upstream text an error quotes. Every other failed call is a `RemoteTransportError` (`DriverException`); the driver decides whether
   it is a lost link (`NotConnected`) or one failed call. A refused connection (`util::HttpConnectRefused` from the
   seam, `ECONNREFUSED` on the connect) is the subclass `RemoteConnectRefused`; an unreachable host, a timeout and a
   dropped connection are not.

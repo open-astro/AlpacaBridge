@@ -240,7 +240,7 @@ public:
     }
 
     // Only a heater reaches here: util::PowerPortSwitchDriver answers a write to a read-only (sensor) port
-    // NotImplemented before it calls the wrapper.
+    // NotImplemented before it calls the wrapper. The driver runs one write at a time, so duties_ keeps the last one.
     void set_value(std::size_t index, int value) {
         {
             std::lock_guard<std::mutex> io(io_mutex_);
@@ -346,8 +346,7 @@ private:
 
 util::PowerPortProfile synlink_profile(const SynlinkSwitchConfig& config, util::PowerPortProfile profile = {}) {
     profile.name = "Sky-Watcher SynLink";
-    profile.description = "Sky-Watcher SynLink dew heaters and sensors (" + config.pwm_chips[0] + ", " +
-                          config.pwm_chips[1] + ", " + config.saradc + ")";
+    profile.description = "Sky-Watcher SynLink dew heaters and sensors";
     profile.driver_info = "AlpacaCore Sky-Watcher SynLink Switch";
     profile.unique_id_prefix = "SkyWatcher_SynLink_";
     profile.log_category = kLogCategory;

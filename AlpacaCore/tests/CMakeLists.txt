@@ -47,6 +47,7 @@ set(TEST_SOURCES
     test_rotator_sync_offset_store.cpp
     test_unique_id.cpp
     test_device_name.cpp
+    test_device_description.cpp
     test_polled_state.cpp
     test_fifo_mutex.cpp
     test_link_epoch.cpp
@@ -146,7 +147,7 @@ if(TARGET alpacacore_zwo)
 endif()
 
 if(TARGET alpacacore_qhy)
-    list(APPEND TEST_SOURCES test_qhy_enumeration.cpp)
+    list(APPEND TEST_SOURCES test_qhy_enumeration.cpp test_qhy_unplug_gate.cpp)
     list(APPEND TEST_SOURCES test_qhy_camera.cpp)
     list(APPEND TEST_SOURCES qhy_camera_concurrency_stress.cpp)
     list(APPEND TEST_SOURCES test_qhy_filterwheel.cpp)

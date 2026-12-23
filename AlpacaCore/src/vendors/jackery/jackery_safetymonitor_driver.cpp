@@ -92,8 +92,8 @@ public:
 
     // From the configuration only: no I/O, and no serial beyond its last four characters (decision 0028 rule 11).
     std::string get_description() const override {
-        return "Jackery Explorer power station over Bluetooth LE, serial " + detail::serial_tail_of(session_.serial()) +
-               "; unsafe below " + std::to_string(config_.unsafe_below_percent) + "%, safe again at " +
+        return "Jackery battery, serial " + detail::serial_tail_of(session_.serial()) + "; unsafe below " +
+               std::to_string(config_.unsafe_below_percent) + "%, safe at " +
                std::to_string(config_.unsafe_below_percent + config_.hysteresis_percent) + "%";
     }
 

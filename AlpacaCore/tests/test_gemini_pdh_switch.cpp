@@ -128,10 +128,13 @@ TEST_CASE("Gemini PDH Switch Driver - Value range validation", "[gemini][switch]
     require_alpaca_error([&]() { driver->get_min_switch_value(-1); }, alpacacore::AlpacaError::InvalidValue);
     require_alpaca_error([&]() { driver->get_max_switch_value(24); }, alpacacore::AlpacaError::InvalidValue);
     require_alpaca_error([&]() { driver->get_switch_step(24); }, alpacacore::AlpacaError::InvalidValue);
-    // Value validation itself runs after the connection check, so a bad value
-    // on a disconnected driver reports NotConnected (same ordering as the
-    // WandererBox switch driver).
-    require_alpaca_error([&]() { driver->set_switch_value(11, 500.0); }, alpacacore::AlpacaError::NotConnected);
+    // The ranges are static, so a bad value precedes the connection check too, on a read-only id as well.
+    require_alpaca_error([&]() { driver->set_switch_value(11, 500.0); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&]() { driver->set_switch_value(0, -1.0); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&]() { driver->set_switch_value(15, 31.0); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&]() { driver->set_switch_value(0, std::nan("")); }, alpacacore::AlpacaError::InvalidValue);
+    // Whether a DEW output takes 40 depends on its mode, which only the hub knows.
+    require_alpaca_error([&]() { driver->set_switch_value(11, 40.0); }, alpacacore::AlpacaError::NotConnected);
 }
 
 TEST_CASE("Gemini PDH Switch Driver - Disconnected DeviceState", "[gemini][switch][unit]") {
@@ -1687,6 +1690,7 @@ TEST_CASE("Gemini PDH Protocol Wrapper - status polls that fail without losing t
         CHECK(records.front().second.ends_with("(1/3 before the link is faulted)"));
     }
     CHECK_FALSE(wrapper.get_state().valid);
+    CHECK(wrapper.get_state().frames_due == 0);  // a poll that was not sent brings no frame
     CHECK(wait_until(debug_seen, std::chrono::seconds(6)));
     CHECK(wrapper.link_alive());  // a fault, not a loss
     CHECK(wrapper.is_connected());
@@ -2220,6 +2224,22 @@ TEST_CASE("Gemini PDH Switch Driver - a post-write status request that fails kee
     CHECK(driver->get_switch(7) == false);  // the commanded value
     CHECK(driver->get_connected());
     driver->set_connected(false);
+}
+
+// Issue #3922. Falsified by: gemini_pdh_protocol_wrapper.cpp request_status() without its forget_frame_request() call.
+TEST_CASE("Gemini PDH Protocol Wrapper - a status request that fails to send leaves no frame due",
+          "[gemini][switch][unit][fake]") {
+    FakeGeminiPdh hub;
+    const auto before = alpacacore::test::fds_open_on(hub.slave_path());
+    gemini::GeminiPdhProtocolWrapper wrapper(alpacacore::util::default_task_clock());
+    REQUIRE(wrapper.connect(hub_config(hub)) == 308);
+    const int fd = wrapper_fd(hub, before);
+    REQUIRE(fd >= 0);
+    REQUIRE(wrapper.get_state().frames_due == 0);
+    REQUIRE(alpacacore::test::replace_fd_with_eventfd(fd));  // every write is EINVAL, not a loss
+    require_alpaca_error([&] { wrapper.request_status(); }, alpacacore::AlpacaError::DriverException);
+    CHECK(wrapper.get_state().frames_due == 0);
+    wrapper.disconnect();
 }
 
 TEST_CASE("Gemini PDH Protocol Wrapper - a port the reader released before the version request fails the connect",

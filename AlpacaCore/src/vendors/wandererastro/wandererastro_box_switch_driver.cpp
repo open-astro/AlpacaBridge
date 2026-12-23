@@ -315,13 +315,9 @@ public:
     }
 
     void set_switch_value(int id, double value) override {
+        // InvalidValue precedes the connection check: every range is static (kSwitches).
         validate_switch_id(id);
-        ensure_connected();
-        ensure_link_up();
         const auto& info = kSwitches[static_cast<std::size_t>(id)];
-        if (!info.writable) {
-            throw AlpacaException("Switch " + std::to_string(id) + " is read-only", AlpacaError::NotImplemented);
-        }
         if (!std::isfinite(value)) {
             throw AlpacaException("Switch value must be a finite number", AlpacaError::InvalidValue);
         }
@@ -330,6 +326,11 @@ public:
                 "Switch value out of range [" + std::to_string(info.min) + ", " + std::to_string(info.max) + "]",
                 AlpacaError::InvalidValue);
         }
+        ensure_connected();
+        ensure_link_up();
+        if (!info.writable) {
+            throw AlpacaException("Switch " + std::to_string(id) + " is read-only", AlpacaError::NotImplemented);
+        }
         // Quantise to the switch step BEFORE commanding and recording, so the
         // reported value is exactly what went on the wire (FP-noise lesson
         // from the ETA driver). Clamp after quantising: step accumulation has
@@ -337,7 +338,10 @@ public:
         // the wrapper's range check would otherwise reject at exactly Max.
         const double quantised =
             std::clamp(info.min + std::round((value - info.min) / info.step) * info.step, info.min, info.max);
+        // The send and the record are one step, so of two concurrent writes the last one sent is the one reported.
+        std::lock_guard<std::mutex> write_lock(write_mutex_);
         dispatch_write(id, quantised);
+        seams_.write_sent();  // test seam: under write_mutex_ only
         const auto until = util::CommandedValue::first_frame_after(protocol_.get_state().frame_number);
         std::lock_guard<std::mutex> lock(state_mutex_);
         commanded_[static_cast<std::size_t>(id)] = util::CommandedValue{quantised, until};
@@ -538,6 +542,7 @@ private:
     mutable std::mutex names_mutex_;  // guards switch_names_
     std::array<std::string, kBoxSwitchCount> switch_names_;
 
+    std::mutex write_mutex_;          // held across a write and its record; no getter takes it
     mutable std::mutex state_mutex_;  // guards commanded_
     // Per-switch commanded value (writable outputs only): the last write of
     // the session, served while it stands (util::CommandedValue).

@@ -10,7 +10,7 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
-// Socket-level tests for the Server request-read path (read_request) and the
+// Socket-level tests for the Server request-read path (RequestCollector) and the
 // keep-alive connection loop, which the Router-level test_routing cases cannot
 // reach because they feed Router::route directly. Covers the header-size (431)
 // boundary fixed in #128 (the cap must be enforced on the recv chunk that
@@ -198,6 +198,25 @@ int connect_local(std::uint16_t port, int receive_buffer = 0) {
         // Set before connect so the small receive window is negotiated in SYN.
         EXPECT(setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &receive_buffer, sizeof(receive_buffer)) == 0);
     }
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    addr.sin_addr.s_addr = inet_addr("127.0.0.1");
+    if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+        ::close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+// connect_local() from another address of the loopback network.
+int connect_from(const char* source, std::uint16_t port) {
+    int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    EXPECT(fd >= 0);
+    sockaddr_in local{};
+    local.sin_family = AF_INET;
+    local.sin_addr.s_addr = inet_addr(source);
+    EXPECT(::bind(fd, reinterpret_cast<sockaddr*>(&local), sizeof(local)) == 0);
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(port);
@@ -574,6 +593,68 @@ private:
     std::mutex mutex_;
     std::condition_variable cv_;
     bool open_ = false;
+};
+
+// Keeps a worker busy with every request that is answered 400, until release().
+// kRefusedRequest is such a request.
+class HeldRefusals {
+public:
+    void release() { gate_.open(); }
+    // Waits until `count` workers are held.
+    bool wait_held(int count) {
+        for (int i = 0; i < 1000 * kSlowRunnerFactor && held_.load() < count; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return held_.load() == count;
+    }
+
+private:
+    Gate gate_;
+    std::atomic<int> held_{0};
+    alpacahttp::detail::ScopedRoutedResponseHookForTest hook_{[this](alpacahttp::Response& response) {
+        if (response.status_code() == 400) {
+            ++held_;
+            gate_.wait();
+        }
+    }};
+};
+
+constexpr const char* kRefusedRequest =
+    "PUT /management/apiversions HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n";
+
+// Names every accepted connection as an IPv6 peer with an address of its own:
+// 2001:db8:0:<network>::1, ::2, and so on. A test host has no such addresses.
+class FakeIpv6Peers {
+public:
+    void use_network(std::uint8_t network) { network_ = network; }
+
+    int accept(int fd, sockaddr* address, socklen_t* length) {
+        const int client = ::accept(fd, address, length);
+        if (client >= 0) {
+            sockaddr_in6 peer{};
+            peer.sin6_family = AF_INET6;
+            peer.sin6_addr.s6_addr[0] = 0x20;
+            peer.sin6_addr.s6_addr[1] = 0x01;
+            peer.sin6_addr.s6_addr[2] = 0x0d;
+            peer.sin6_addr.s6_addr[3] = 0xb8;
+            peer.sin6_addr.s6_addr[7] = network_;
+            peer.sin6_addr.s6_addr[15] = static_cast<std::uint8_t>(++accepted_);
+            std::memcpy(address, &peer, sizeof(peer));
+            *length = sizeof(peer);
+        }
+        return client;
+    }
+
+    void wait_accepted(int count) const {
+        for (int i = 0; i < 1000 * kSlowRunnerFactor && accepted_ < count; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        EXPECT(accepted_ >= count);
+    }
+
+private:
+    std::atomic<std::uint8_t> network_{0};
+    std::atomic<int> accepted_{0};
 };
 
 // Bind fails with EADDRINUSE while `fail` is set; otherwise the real bind.
@@ -1118,23 +1199,6 @@ int main() {
         const auto cap_port = wait_for_bound_port(cap_server, 2000);
         EXPECT(cap_port != 0);
 
-        const auto connect_from = [cap_port](const char* source) {
-            int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-            EXPECT(fd >= 0);
-            sockaddr_in local{};
-            local.sin_family = AF_INET;
-            local.sin_addr.s_addr = inet_addr(source);
-            EXPECT(::bind(fd, reinterpret_cast<sockaddr*>(&local), sizeof(local)) == 0);
-            sockaddr_in addr{};
-            addr.sin_family = AF_INET;
-            addr.sin_port = htons(cap_port);
-            addr.sin_addr.s_addr = inet_addr("127.0.0.1");
-            if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
-                ::close(fd);
-                return -1;
-            }
-            return fd;
-        };
         const auto get_status = [&kGet11](int fd) {
             send_all(fd, kGet11);
             std::string carry;
@@ -1142,18 +1206,18 @@ int main() {
         };
 
         // Both held open and proven served, so the server has counted them.
-        int first = connect_from("127.0.0.1");
-        int second = connect_from("127.0.0.1");
+        int first = connect_from("127.0.0.1", cap_port);
+        int second = connect_from("127.0.0.1", cap_port);
         EXPECT(first >= 0 && second >= 0);
         EXPECT(get_status(first) == "HTTP/1.1 200");
         EXPECT(get_status(second) == "HTTP/1.1 200");
 
-        int third = connect_from("127.0.0.1");
+        int third = connect_from("127.0.0.1", cap_port);
         EXPECT(third >= 0);
         EXPECT(peer_closed(third, 2000));
         ::close(third);
 
-        int other = connect_from("127.0.0.2");
+        int other = connect_from("127.0.0.2", cap_port);
         EXPECT(other >= 0);
         EXPECT(get_status(other) == "HTTP/1.1 200");
         ::close(other);
@@ -1163,7 +1227,7 @@ int main() {
         bool served_again = false;
         const auto retry_until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (!served_again && std::chrono::steady_clock::now() < retry_until) {
-            int again = connect_from("127.0.0.1");
+            int again = connect_from("127.0.0.1", cap_port);
             EXPECT(again >= 0);
             send_all(again, kGet11);
             std::string carry;
@@ -1246,6 +1310,155 @@ int main() {
         trickle_server.stop();
     }
 
+    // A client that trickles its request body, or sends none, cannot hold a
+    // worker past the body deadline either. Before it, only a recv that timed
+    // out after 30 s of silence or a check made after a recv returned ended the
+    // body phase. The deadline is shortened to 500 ms; the trickle (one byte
+    // every 50 ms) would take 20 s to finish the body.
+    {
+        // case: body deadline answers 408 to a trickling or silent client and frees the worker
+        Watchdog watchdog(std::chrono::seconds(60), "body deadline on a trickling client");
+        alpacahttp::Config body_config;
+        body_config.set_http_port(0);
+        body_config.set_discovery_enabled(false);
+        body_config.set_thread_pool_size(1);
+        alpacahttp::Server body_server(body_config);
+        body_server.set_body_deadline_for_test(std::chrono::milliseconds(500));
+        body_server.start_async();
+        const auto body_port = wait_for_bound_port(body_server, 2000);
+        EXPECT(body_port != 0);
+
+        timeval five_seconds{};
+        five_seconds.tv_sec = 5;
+        for (const bool silent : {false, true}) {
+            int fd = connect_local(body_port);
+            EXPECT(fd >= 0);
+            EXPECT(setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &five_seconds, sizeof(five_seconds)) == 0);
+            send_all(fd, "PUT /management/apiversions HTTP/1.1\r\nHost: localhost\r\nContent-Length: 400\r\n\r\n");
+            std::atomic<bool> stop_trickle{silent};
+            const auto started = std::chrono::steady_clock::now();
+            std::thread trickler([&] {
+                for (int i = 0; i < 400 && !stop_trickle.load(); ++i) {
+                    if (::send(fd, "a", 1, MSG_NOSIGNAL) != 1) {
+                        return;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                }
+            });
+            std::string carry;
+            const std::string answer = read_one_response(fd, carry);
+            const auto waited = std::chrono::steady_clock::now() - started;
+            stop_trickle = true;
+            trickler.join();
+            EXPECT(answer.rfind("HTTP/1.1 408 ", 0) == 0);
+            EXPECT(answer.find("\r\n\r\nRequest body took too long to arrive") != std::string::npos);
+            EXPECT(waited >= std::chrono::milliseconds(400));
+            EXPECT(waited < std::chrono::seconds(3));
+            ::close(fd);
+
+            // The only worker is free again.
+            int next_fd = connect_local(body_port);
+            EXPECT(next_fd >= 0);
+            EXPECT(setsockopt(next_fd, SOL_SOCKET, SO_RCVTIMEO, &five_seconds, sizeof(five_seconds)) == 0);
+            std::string next_carry;
+            send_all(next_fd, kGet11);
+            EXPECT(read_one_response(next_fd, next_carry).rfind("HTTP/1.1 200 ", 0) == 0);
+            ::close(next_fd);
+        }
+        body_server.stop();
+    }
+
+    // One address may hold half the workers (two of these four). Its other
+    // connections wait in the queue, so another address is still answered, and
+    // each waiting one gets its answer when a worker of its address is free.
+    {
+        // case: one address cannot hold every worker and its waiting requests are still answered
+        Watchdog watchdog(std::chrono::seconds(40), "worker share per address");
+        LogWaiter logs;
+        HeldRefusals held;
+        alpacahttp::Config share_config = lifecycle_config("TestServerWorkerShare");
+        share_config.set_thread_pool_size(4);
+        alpacahttp::Server share_server(share_config);
+        share_server.start_async();
+        const std::uint16_t share_port = logs.wait_listening_port(1);
+        EXPECT(share_port != 0);
+
+        timeval five_seconds{};
+        five_seconds.tv_sec = 5;
+        std::vector<int> slow;
+        for (int i = 0; i < 6; ++i) {
+            slow.push_back(connect_from("127.0.0.2", share_port));
+            EXPECT(slow.back() >= 0);
+            EXPECT(setsockopt(slow.back(), SOL_SOCKET, SO_RCVTIMEO, &five_seconds, sizeof(five_seconds)) == 0);
+            send_all(slow.back(), kRefusedRequest);
+        }
+        // One answered request per slow connection proves the reactor has
+        // handed over what it had: it takes connections in accept order.
+        for (std::size_t i = 0; i < slow.size(); ++i) {
+            const int other = connect_from("127.0.0.1", share_port);
+            EXPECT(setsockopt(other, SOL_SOCKET, SO_RCVTIMEO, &five_seconds, sizeof(five_seconds)) == 0);
+            send_all(other, kApiVersionsRequest);
+            std::string carry;
+            EXPECT(is_ok(read_one_response(other, carry)));
+            ::close(other);
+        }
+        EXPECT(held.wait_held(2));
+        held.release();
+        for (const int fd : slow) {
+            std::string carry;
+            EXPECT(read_one_response(fd, carry).rfind("HTTP/1.1 400 ", 0) == 0);
+            ::close(fd);
+        }
+        share_server.stop();
+    }
+
+    {
+        // case: stop answers the requests that wait for a worker of their address
+        Watchdog watchdog(std::chrono::seconds(40), "stop with requests held back by the worker share");
+        LogWaiter logs;
+        HeldRefusals held;
+        alpacahttp::Config share_config = lifecycle_config("TestServerWorkerShareStop");
+        share_config.set_thread_pool_size(4);
+        alpacahttp::Server share_server(share_config);
+        share_server.start_async();
+        const std::uint16_t share_port = logs.wait_listening_port(1);
+        EXPECT(share_port != 0);
+
+        timeval five_seconds{};
+        five_seconds.tv_sec = 5;
+        const auto send_from_slow_address = [&](const char* request) {
+            const int fd = connect_from("127.0.0.2", share_port);
+            EXPECT(setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &five_seconds, sizeof(five_seconds)) == 0);
+            send_all(fd, request);
+            return fd;
+        };
+        const std::vector<int> slow = {send_from_slow_address(kRefusedRequest),
+                                       send_from_slow_address(kRefusedRequest)};
+        EXPECT(held.wait_held(2));
+        std::vector<int> waiting;
+        for (int i = 0; i < 4; ++i) {
+            waiting.push_back(send_from_slow_address(kApiVersionsRequest));
+            // Answered by another address: the reactor has queued the one above.
+            EXPECT(is_ok(request_once(share_port, kApiVersionsRequest)));
+        }
+        // No worker of 127.0.0.2 is free, so nothing has come back.
+        pollfd unanswered{waiting.front(), POLLIN, 0};
+        EXPECT(::poll(&unanswered, 1, 0) == 0);
+        std::thread stopper([&share_server] { share_server.stop(); });
+        for (const int fd : waiting) {
+            std::string carry;
+            EXPECT(is_ok(read_one_response(fd, carry)));
+            ::close(fd);
+        }
+        held.release();
+        for (const int fd : slow) {
+            std::string carry;
+            EXPECT(read_one_response(fd, carry).rfind("HTTP/1.1 400 ", 0) == 0);
+            ::close(fd);
+        }
+        stopper.join();
+    }
+
     // A connection is force-closed after kMaxRequestsPerConnection requests,
     // even though every one of them individually asked to keep the
     // connection alive -- the worker-pinning mitigation added in response to
@@ -1315,7 +1528,7 @@ int main() {
 
     // Pre-carried headers must not leave the body under the idle timeout. A
     // pipelining client can deliver request B's headers in the same write as
-    // request A; read_request then finds B's terminator in the carried bytes
+    // request A; the collector then finds B's terminator in the carried bytes
     // and does no recv in its header loop -- and the idle-timeout restore
     // used to run only on a recv, so it was skipped and B's first body recv
     // ran under the 15s idle bound instead of the 30s per-request one. Same
@@ -1388,7 +1601,7 @@ int main() {
         };
         const std::string chunked = "5\r\nhello\r\n0\r\n\r\n";
         const std::string trailers[] = {body, chunked, chunked, chunked, chunked};
-        // The exact reason pins each case to the read_request() check that
+        // The exact reason pins each case to the RequestCollector check that
         // refuses it: Request::parse refusing the same line, or the trailer
         // read as a second request, also ends in a 400 and a close.
         const std::string reasons[] = {"Invalid header name", "Invalid header name", "Invalid header name",
@@ -1458,7 +1671,7 @@ int main() {
         std::string r = read_one_response(fd, carry);
         EXPECT(r.rfind("HTTP/1.1 200 ", 0) == 0);
         // Same thing pipelined: the CRLF arrives in the bytes carried over
-        // from the previous request, so read_request must strip it before
+        // from the previous request, so the collector must strip it before
         // its first terminator search, not only after a recv.
         send_all(fd, kGet11 + "\r\n" + kGet11);
         std::string r3 = read_one_response(fd, carry);
@@ -3608,6 +3821,37 @@ int main() {
     }
 
     {
+        // case: an accept that finds no free descriptor is waited out and logged once
+        Watchdog watchdog(std::chrono::seconds(20), "accept without free descriptors");
+        LogWaiter logs;
+        SleepLog sleeps;
+        std::atomic<int> shortages{0};
+        alpacahttp::Server::SystemCalls calls;
+        calls.sleep_for = [&sleeps](std::chrono::milliseconds duration) { sleeps.record(duration); };
+        calls.accept = [&](int fd, sockaddr* address, socklen_t* length) {
+            const int left = shortages.load();
+            if (left > 0) {
+                shortages = left - 1;
+                constexpr int kErrors[] = {EMFILE, ENFILE, ENOBUFS, ENOMEM};
+                errno = kErrors[left % 4];
+                return -1;
+            }
+            return ::accept(fd, address, length);
+        };
+        alpacahttp::Server short_server(lifecycle_config("TestServerAcceptShortage"), calls);
+        short_server.start_async();
+        const std::uint16_t short_port = logs.wait_listening_port(1);
+        EXPECT(short_port != 0);
+        if (short_port != 0) {
+            shortages = 20;
+            EXPECT(is_ok(request_once(short_port, kApiVersionsRequest)));
+            EXPECT(sleeps.count(std::chrono::milliseconds(100)) == 20);
+            EXPECT(logs.count("new clients wait until descriptors or memory are free") == 1);
+            EXPECT(logs.count("Failed to accept connection: ") == 1);
+        }
+    }
+
+    {
         // case: a connection whose socket timeouts cannot be set is dropped unanswered
         Watchdog watchdog(std::chrono::seconds(20), "socket timeouts not set");
         LogWaiter logs;
@@ -3757,9 +4001,106 @@ int main() {
             EXPECT(is_ok(read_one_response(held, carry)));
             const int refused = connect_v6();
             EXPECT(logs.wait_for_count(
-                "open connections per address (http.max_connections_per_ip), the latest from ::1", 1));
+                "open connections per address (http.max_connections_per_ip) or 4 per IPv6 /64 network, the latest "
+                "from ::1",
+                1));
             ::close(refused);
             ::close(held);
+        }
+    }
+
+    {
+        // case: one IPv6 network cannot pass the connection cap by changing its address
+        Watchdog watchdog(std::chrono::seconds(20), "connection cap per IPv6 network");
+        LogWaiter logs;
+        FakeIpv6Peers peers;
+        alpacahttp::Server::SystemCalls calls;
+        calls.accept = [&peers](int fd, sockaddr* address, socklen_t* length) {
+            return peers.accept(fd, address, length);
+        };
+        alpacahttp::Config v6_config = lifecycle_config("TestServerIpv6Network");
+        v6_config.set_max_connections_per_ip(2);  // so 8 for one /64
+        alpacahttp::Server v6_server(v6_config, calls);
+        v6_server.start_async();
+        const std::uint16_t v6_port = logs.wait_listening_port(1);
+        EXPECT(v6_port != 0);
+        const std::string keep_alive_get = "GET /management/apiversions HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        std::vector<int> held;
+        for (int i = 0; i < 8; ++i) {
+            held.push_back(connect_local(v6_port));
+            std::string carry;
+            send_all(held.back(), keep_alive_get);
+            EXPECT(is_ok(read_one_response(held.back(), carry)));
+        }
+        const int refused = connect_local(v6_port);
+        EXPECT(peer_closed(refused, 2000));
+        ::close(refused);
+        EXPECT(logs.wait_for_count("8 per IPv6 /64 network, the latest from 2001:db8::9", 1));
+        // Another network is served, and closing one frees a place.
+        peers.use_network(1);
+        EXPECT(is_ok(request_once(v6_port, kApiVersionsRequest)));
+        peers.use_network(0);
+        ::close(held.back());
+        held.pop_back();
+        bool served_again = false;
+        for (int i = 0; i < 100 && !served_again; ++i) {
+            const int again = connect_local(v6_port);
+            // A refused connection can reset this send, so it is not checked.
+            (void)::send(again, kApiVersionsRequest, std::strlen(kApiVersionsRequest), MSG_NOSIGNAL);
+            std::string carry;
+            served_again = is_ok(read_one_response(again, carry));
+            ::close(again);
+            if (!served_again) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
+        }
+        EXPECT(served_again);
+        for (const int fd : held) {
+            ::close(fd);
+        }
+    }
+
+    {
+        // case: one IPv6 network cannot hold every worker by changing its address
+        Watchdog watchdog(std::chrono::seconds(20), "worker share per IPv6 network");
+        LogWaiter logs;
+        HeldRefusals held;
+        FakeIpv6Peers peers;
+        alpacahttp::Server::SystemCalls calls;
+        calls.accept = [&peers](int fd, sockaddr* address, socklen_t* length) {
+            return peers.accept(fd, address, length);
+        };
+        alpacahttp::Config v6_config = lifecycle_config("TestServerIpv6Share");
+        v6_config.set_thread_pool_size(4);  // so 3 for one /64
+        alpacahttp::Server v6_server(v6_config, calls);
+        v6_server.start_async();
+        const std::uint16_t v6_port = logs.wait_listening_port(1);
+        EXPECT(v6_port != 0);
+        timeval five_seconds{};
+        five_seconds.tv_sec = 5;
+        std::vector<int> slow;
+        for (int i = 0; i < 5; ++i) {
+            slow.push_back(connect_local(v6_port));
+            EXPECT(setsockopt(slow.back(), SOL_SOCKET, SO_RCVTIMEO, &five_seconds, sizeof(five_seconds)) == 0);
+            send_all(slow.back(), kRefusedRequest);
+        }
+        EXPECT(logs.wait_for_count("Started 4 worker threads", 1));
+        peers.wait_accepted(5);
+        peers.use_network(1);
+        for (int i = 0; i < 5; ++i) {
+            const int other = connect_local(v6_port);
+            EXPECT(setsockopt(other, SOL_SOCKET, SO_RCVTIMEO, &five_seconds, sizeof(five_seconds)) == 0);
+            send_all(other, kApiVersionsRequest);
+            std::string carry;
+            EXPECT(is_ok(read_one_response(other, carry)));
+            ::close(other);
+        }
+        EXPECT(held.wait_held(3));
+        held.release();
+        for (const int fd : slow) {
+            std::string carry;
+            EXPECT(read_one_response(fd, carry).rfind("HTTP/1.1 400 ", 0) == 0);
+            ::close(fd);
         }
     }
 
@@ -3927,52 +4268,68 @@ int main() {
     }
 
     {
-        // case: header bytes that arrive past the request deadline are answered 408
-        Watchdog watchdog(std::chrono::seconds(20), "header bytes past the request deadline");
+        // case: header bytes that go on past the header deadline are answered 408
+        Watchdog watchdog(std::chrono::seconds(20), "header bytes past the header deadline");
         LogWaiter logs;
         ManualClock clock;
-        std::atomic<bool> late{false};
+        std::atomic<int> receives{0};
+        Gate begun;
         alpacahttp::Server::SystemCalls calls;
         calls.now = [&clock] { return clock.now(); };
         calls.recv = [&](int fd, char* buffer, int length) {
-            const int received = alpacahttp::util::socket_recv(fd, buffer, length);
-            if (received > 0 && late.exchange(false)) {
-                clock.advance(std::chrono::seconds(121));  // past the 120 s whole-request bound
+            const int received = alpacahttp::util::socket_recv_nowait(fd, buffer, length);
+            const int count = ++receives;
+            if (count == 2) {
+                clock.advance(std::chrono::seconds(11));  // past the 10 s header bound
             }
             return received;
+        };
+        calls.poll = [&](pollfd* fds, nfds_t count, int timeout) {
+            if (receives.load() == 1) {
+                begun.open();  // the first bytes are in and their deadline is set
+            }
+            return ::poll(fds, count, timeout);
         };
         alpacahttp::Server slow_server(lifecycle_config("TestServerLateHeaders"), calls);
         slow_server.start_async();
         const std::uint16_t slow_port = logs.wait_listening_port(1);
         EXPECT(slow_port != 0);
         if (slow_port != 0) {
-            late = true;
-            const std::string response =
-                request_once(slow_port, "GET /management/apiversions HTTP/1.1\r\nHost: localhost\r\n");
+            const int fd = connect_local(slow_port);
+            EXPECT(fd >= 0);
+            send_all(fd, "GET /management/apiversions HTTP/1.1\r\n");
+            EXPECT(begun.wait());
+            send_all(fd, "Host: localhost\r\n");
+            std::string carry;
+            const std::string response = read_one_response(fd, carry);
             EXPECT(response.rfind("HTTP/1.1 408 ", 0) == 0);
-            EXPECT(response.find("\r\n\r\nRequest took too long to arrive") != std::string::npos);
+            EXPECT(response.find("\r\n\r\nRequest headers took too long to arrive") != std::string::npos);
+            ::close(fd);
         }
     }
 
     {
-        // case: body bytes that arrive past the request deadline are answered 408
-        Watchdog watchdog(std::chrono::seconds(20), "body bytes past the request deadline");
+        // case: body bytes that go on past the body deadline are answered 408
+        Watchdog watchdog(std::chrono::seconds(20), "body bytes past the body deadline");
         LogWaiter logs;
         ManualClock clock;
         std::atomic<int> receives{0};
-        std::atomic<bool> late{false};
-        Gate headers_read;
+        Gate begun;
         alpacahttp::Server::SystemCalls calls;
         calls.now = [&clock] { return clock.now(); };
         calls.recv = [&](int fd, char* buffer, int length) {
-            const int received = alpacahttp::util::socket_recv(fd, buffer, length);
-            if (received > 0 && late.exchange(false)) {
-                clock.advance(std::chrono::seconds(121));
-            }
-            if (++receives == 1) {
-                headers_read.open();
+            const int received = alpacahttp::util::socket_recv_nowait(fd, buffer, length);
+            const int count = ++receives;
+            if (count == 2) {
+                clock.advance(std::chrono::seconds(31));  // past the 30 s body bound
             }
             return received;
+        };
+        calls.poll = [&](pollfd* fds, nfds_t count, int timeout) {
+            if (receives.load() == 1) {
+                begun.open();
+            }
+            return ::poll(fds, count, timeout);
         };
         alpacahttp::Server slow_server(lifecycle_config("TestServerLateBody"), calls);
         slow_server.start_async();
@@ -3982,15 +4339,160 @@ int main() {
             const int fd = connect_local(slow_port);
             EXPECT(fd >= 0);
             send_all(fd, "PUT /management/apiversions HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n\r\n");
-            EXPECT(headers_read.wait());  // the body is now read on its own
-            late = true;
-            send_all(fd, "hello");
+            EXPECT(begun.wait());
+            send_all(fd, "hell");
             std::string carry;
             const std::string response = read_one_response(fd, carry);
             EXPECT(response.rfind("HTTP/1.1 408 ", 0) == 0);
-            EXPECT(response.find("\r\n\r\nRequest took too long to arrive") != std::string::npos);
+            EXPECT(response.find("\r\n\r\nRequest body took too long to arrive") != std::string::npos);
             ::close(fd);
         }
+    }
+
+    // The acceptance check for slow clients: a connection reaches a worker only
+    // once its whole request has arrived, so 300 that never finish one, from one
+    // address or from ten, leave every worker free. The default pool, caps and
+    // deadlines.
+    for (const int hosts : {1, 10}) {
+        for (const char* unfinished :
+             {"GET /management/apiversions HTTP/1.1\r\nHost: x\r\n",
+              "PUT /management/apiversions HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\nabc"}) {
+            // case: 300 connections that never finish a request leave the workers to others
+            Watchdog watchdog(std::chrono::seconds(60), "300 unfinished requests");
+            LogWaiter logs;
+            alpacahttp::Server crowd_server(lifecycle_config("TestServerUnfinishedCrowd"));
+            crowd_server.start_async();
+            const std::uint16_t crowd_port = logs.wait_listening_port(1);
+            EXPECT(crowd_port != 0);
+            std::vector<int> crowd;
+            for (int i = 0; i < 300; ++i) {
+                const std::string source = "127.0.0." + std::to_string(2 + i % hosts);
+                crowd.push_back(connect_from(source.c_str(), crowd_port));
+                EXPECT(crowd.back() >= 0);
+                // Refused at the address cap: the send may fail.
+                (void)::send(crowd.back(), unfinished, std::strlen(unfinished), MSG_NOSIGNAL);
+            }
+            // Well before the 10 s header deadline can free anything.
+            const auto started = std::chrono::steady_clock::now();
+            for (int i = 0; i < 5; ++i) {
+                EXPECT(is_ok(request_once(crowd_port, kApiVersionsRequest)));
+            }
+            EXPECT(std::chrono::steady_clock::now() - started < std::chrono::seconds(5));
+            // They still wait: each address holds its 32 connections, unanswered.
+            int waiting = 0;
+            for (const int fd : crowd) {
+                pollfd quiet{fd, POLLIN, 0};
+                waiting += ::poll(&quiet, 1, 0) == 0 ? 1 : 0;
+                ::close(fd);
+            }
+            EXPECT(waiting == std::min(300, 32 * hosts));
+        }
+    }
+
+    {
+        // case: requests are served before the slow clients that expired together
+        Watchdog watchdog(std::chrono::seconds(60), "expired crowd");
+        LogWaiter logs;
+        ManualClock clock;
+        std::atomic<int> receives{0};
+        alpacahttp::Server::SystemCalls calls;
+        calls.now = [&clock] { return clock.now(); };
+        calls.recv = [&](int fd, char* buffer, int length) {
+            ++receives;
+            return alpacahttp::util::socket_recv_nowait(fd, buffer, length);
+        };
+        alpacahttp::Config crowd_config = lifecycle_config("TestServerExpiredCrowd");
+        crowd_config.set_thread_pool_size(1);
+        alpacahttp::Server crowd_server(crowd_config, calls);
+        crowd_server.start_async();
+        const std::uint16_t crowd_port = logs.wait_listening_port(1);
+        EXPECT(crowd_port != 0);
+        std::vector<int> crowd;
+        for (int i = 0; i < 30; ++i) {
+            crowd.push_back(connect_from("127.0.0.2", crowd_port));
+            EXPECT(crowd.back() >= 0);
+            send_all(crowd.back(), "GET / HTTP/1.1\r\n");
+        }
+        for (int i = 0; i < 1000 && receives.load() < 30; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        EXPECT(receives.load() == 30);
+        // All 30 expire at once. The one worker drains each for 100 ms, as no
+        // peer closes, so the request below would wait 3 s for its turn.
+        clock.advance(std::chrono::seconds(11));
+        std::string carry;
+        EXPECT(read_one_response(crowd.front(), carry).rfind("HTTP/1.1 408 ", 0) == 0);
+        const auto started = std::chrono::steady_clock::now();
+        EXPECT(is_ok(request_once(crowd_port, kApiVersionsRequest)));
+        EXPECT(std::chrono::steady_clock::now() - started < std::chrono::milliseconds(1500));
+        for (const int fd : crowd) {
+            ::close(fd);
+        }
+    }
+
+    {
+        // case: large requests past the memory limit get 503 and small ones are still served
+        Watchdog watchdog(std::chrono::seconds(60), "memory of collected requests");
+        LogWaiter logs;
+        alpacahttp::Server memory_server(lifecycle_config("TestServerCollectedLimit"));
+        memory_server.set_collected_limit_for_test(std::size_t{150} * 1024);
+        memory_server.start_async();
+        const std::uint16_t memory_port = logs.wait_listening_port(1);
+        EXPECT(memory_port != 0);
+        const std::string large_head =
+            "PUT /management/apiversions HTTP/1.1\r\nHost: localhost\r\nContent-Length: 65536\r\n\r\n";
+        // One large request alone fits, and gives its memory back.
+        for (int i = 0; i < 5; ++i) {
+            EXPECT(request_once(memory_port, large_head + std::string(65536, 'a')).rfind("HTTP/1.1 400 ", 0) == 0);
+        }
+        timeval five_seconds{};
+        five_seconds.tv_sec = 5;
+        std::vector<int> large;
+        for (int i = 0; i < 6; ++i) {
+            large.push_back(connect_from("127.0.0.2", memory_port));
+            EXPECT(setsockopt(large.back(), SOL_SOCKET, SO_RCVTIMEO, &five_seconds, sizeof(five_seconds)) == 0);
+            send_all(large.back(), large_head + std::string(65535, 'a'));  // one byte short
+        }
+        EXPECT(is_ok(request_once(memory_port, kApiVersionsRequest)));
+        int refused = 0;
+        for (const int fd : large) {
+            // A refused one is answered now, the others once they are complete.
+            (void)::send(fd, "a", 1, MSG_NOSIGNAL);
+            std::string carry;
+            const std::string answer = read_one_response(fd, carry);
+            if (answer.rfind("HTTP/1.1 503 ", 0) == 0) {
+                ++refused;
+            } else {
+                EXPECT(answer.rfind("HTTP/1.1 400 ", 0) == 0);
+            }
+            ::close(fd);
+        }
+        EXPECT(refused >= 1);
+        EXPECT(refused <= 5);
+        // Everything given back: a large one fits again.
+        EXPECT(request_once(memory_port, large_head + std::string(65536, 'a')).rfind("HTTP/1.1 400 ", 0) == 0);
+    }
+
+    {
+        // case: a recv with nothing to read leaves the connection waiting
+        Watchdog watchdog(std::chrono::seconds(20), "recv with nothing to read");
+        LogWaiter logs;
+        std::atomic<int> failures{0};
+        alpacahttp::Server::SystemCalls calls;
+        calls.recv = [&](int fd, char* buffer, int length) {
+            const int failure = ++failures;
+            if (failure <= 2) {
+                errno = failure == 1 ? EAGAIN : EINTR;
+                return -1;
+            }
+            return alpacahttp::util::socket_recv_nowait(fd, buffer, length);
+        };
+        alpacahttp::Server again_server(lifecycle_config("TestServerRecvAgain"), calls);
+        again_server.start_async();
+        const std::uint16_t again_port = logs.wait_listening_port(1);
+        EXPECT(again_port != 0);
+        EXPECT(is_ok(request_once(again_port, kApiVersionsRequest)));
+        EXPECT(failures.load() >= 3);
     }
 
     {
@@ -4444,18 +4946,16 @@ int main() {
             });
             alpacahttp::Server* self = nullptr;
             std::atomic<bool> act{false};
-            alpacahttp::Server::SystemCalls calls;
-            calls.recv = [&](int fd, char* buffer, int length) {
+            alpacahttp::detail::ScopedRoutedResponseHookForTest handler([&](alpacahttp::Response&) {
                 if (act.exchange(false)) {
                     self->stop();
                     self->start_async();  // must close the queued connection
                     self->stop();
                 }
-                return alpacahttp::util::socket_recv(fd, buffer, length);
-            };
+            });
             alpacahttp::Config worker_config = lifecycle_config("TestServerStopOnWorker");
             worker_config.set_thread_pool_size(1);
-            alpacahttp::Server worker_server(worker_config, calls);
+            alpacahttp::Server worker_server(worker_config);
             self = &worker_server;
             worker_server.start_async();
             const std::uint16_t worker_port = logs.wait_listening_port(1);
@@ -4621,7 +5121,7 @@ int main() {
         const auto began = std::chrono::steady_clock::now();
         slow_server.stop();
         EXPECT(std::chrono::steady_clock::now() - began < std::chrono::seconds(12) * kSlowRunnerFactor);
-        EXPECT(logs.count("Stopping: ended 2 request(s)") == 1);
+        EXPECT(logs.count("Stopping: ended 1 response(s)") == 1);
         std::string slew_carry;
         EXPECT(is_ok(read_one_response(slew, slew_carry)));
         EXPECT(peer_closed(half, 2000));

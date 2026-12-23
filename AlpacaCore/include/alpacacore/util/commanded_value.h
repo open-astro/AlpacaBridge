@@ -33,7 +33,8 @@ struct CommandedValue {
     bool stands(std::uint64_t landed) const { return landed < until_frame; }
 
     /// The number of the first frame that surely began after a write sent when @p landed frames had landed and
-    /// @p due more had been asked for before it.
+    /// @p due more had been asked for before it. Read both after the write was sent: a frame that lands between an
+    /// earlier read and the write would be counted as one that began after it.
     static std::uint64_t first_frame_after(std::uint64_t landed, std::uint64_t due = 0) { return landed + due + 2; }
 };
 

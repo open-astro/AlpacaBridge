@@ -535,11 +535,12 @@ public:
             case EpsSource::None:
                 break;
         }
-        // "Mount (code 0xNN)" -> ", unknown board code 0xNN"
-        const std::string board = is_unknown_board(model_cache_)
-                                      ? ", unknown board " + model_cache_.substr(7, model_cache_.size() - 8)
-                                      : std::string();
-        return "Sky-Watcher EQMOD direct mount" + board + source;
+        // "Mount (code 0xNN)" -> "unknown board 0xNN", short enough for the 64 characters of a Description with
+        // every eps source.
+        if (is_unknown_board(model_cache_)) {
+            return "Sky-Watcher EQMOD, unknown board " + model_cache_.substr(12, model_cache_.size() - 13) + source;
+        }
+        return "Sky-Watcher EQMOD direct mount" + source;
     }
 
     std::string get_driver_info() const override { return "AlpacaCore EQMOD Direct Driver v0.1"; }

@@ -119,15 +119,16 @@ TEST_CASE("Rainbow Astro Telescope Driver - Defaults", "[rainbowastro][telescope
     CHECK(mc700.d().get_can_find_home());
 }
 
-// Falsified by: rainbowastro_telescope_driver.cpp get_description() leaving out the endpoint or the ", firmware"
-// part, or get_device_firmware() answering before the first connect.
+// Falsified by: rainbowastro_telescope_driver.cpp get_description() leaving out the endpoint or adding the
+// firmware, or get_device_firmware() answering before the first connect.
 TEST_CASE("Rainbow Astro Telescope Driver - Device metadata", "[rainbowastro][telescope][unit]") {
     SECTION("over WiFi") {
         Rig rig({}, {}, 3);
         TelescopeDriver& d = rig.d();
         CHECK(d.get_device_number() == 3);
-        CHECK(d.get_description() == "Rainbow Astro RST-135 mount over WiFi 127.0.0.1:" +
-                                         std::to_string(rig.mount.port()) + " (Rainbow protocol)");
+        const std::string description =
+            "Rainbow Astro RST-135 mount over WiFi 127.0.0.1:" + std::to_string(rig.mount.port());
+        CHECK(d.get_description() == description);
         CHECK(d.get_driver_info() == "AlpacaCore Rainbow Astro RST/MC mount driver");
         CHECK(d.get_driver_version() == std::string(alpacacore::kVersion));
         CHECK(d.get_interface_version() == 4);
@@ -137,16 +138,13 @@ TEST_CASE("Rainbow Astro Telescope Driver - Device metadata", "[rainbowastro][te
         rig.connect_paused();
         REQUIRE(d.get_device_firmware().has_value());
         CHECK(*d.get_device_firmware() == "260319");
-        const std::string description = d.get_description();
-        CHECK(description.rfind("Rainbow Astro RST-135 mount over WiFi ", 0) == 0);
-        CHECK(description.find(", firmware 260319 (Rainbow protocol)") != std::string::npos);
-        // Name stays brand + model; the endpoint and firmware go in Description only.
+        CHECK(d.get_description() == description);
+        // Name stays brand + model; the endpoint goes in Description only.
         CHECK(d.get_name() == "Rainbow Astro RST-135");
     }
     SECTION("over USB serial") {
         Rig rig(serial_options(), model_options(rainbow::Model::Rst300), 1);
-        CHECK(rig.d().get_description() ==
-              "Rainbow Astro RST-300 mount over USB serial " + rig.mount.slave_path() + " (Rainbow protocol)");
+        CHECK(rig.d().get_description() == "Rainbow Astro RST-300 mount over USB serial " + rig.mount.slave_path());
         CHECK(rig.d().get_unique_id() == "RainbowAstro_1");
     }
 }

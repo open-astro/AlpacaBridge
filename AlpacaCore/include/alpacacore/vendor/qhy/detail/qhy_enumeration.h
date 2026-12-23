@@ -104,4 +104,9 @@ inline std::string replugged_reason(const std::string& camera_id) {
     return "QHY camera " + camera_id + " was unplugged and plugged back in since it was connected";
 }
 
+// Issue #3878: a QHY USB device on the bus at the open has left it, replugged or not, so the open handle is dead.
+inline std::string left_usb_reason(const std::string& camera_id) {
+    return "QHY camera " + camera_id + " left USB since it was connected";
+}
+
 }  // namespace alpacacore::vendor::qhy::detail
