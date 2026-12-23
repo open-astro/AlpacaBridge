@@ -6562,15 +6562,16 @@ private:
             // A synchronous goto: a newer goto, Park or FindHome takes the generation, an AbortSlew or a MoveAxis
             // clears restoring_tracking_.
             const auto generation = slew_generation_.current();
-            util::wait_out_slew_settle(
-                clock_, settle,
-                [&](std::chrono::milliseconds step) {
-                    lock.unlock();
-                    clock_.sleep_for(step);
-                    lock.lock();
-                    check_connected();
-                },
-                [&] { return !restoring_tracking_ || slew_generation_.current() != generation; });
+            // Named, not inline: GCC's gcov reports an argument lambda's opening line as never run.
+            const auto sleep_unlocked = [&](std::chrono::milliseconds step) {
+                lock.unlock();
+                clock_.sleep_for(step);
+                lock.lock();
+                check_connected();
+            };
+            util::wait_out_slew_settle(clock_, settle, sleep_unlocked, [&] {
+                return !restoring_tracking_ || slew_generation_.current() != generation;
+            });
             return;
         }
         lock.unlock();

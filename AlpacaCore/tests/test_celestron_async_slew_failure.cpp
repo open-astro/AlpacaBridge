@@ -1563,6 +1563,14 @@ TEST_CASE("Celestron commanded state refuses a latched fault while safety stops 
         }
     }
     CHECK(st->requests.load() == requests);
+    // A Sync reads the position from the mount: its failed read reports the latched fault, not the timeout.
+    try {
+        driver->sync_to_coordinates(5.0, 20.0);
+        CHECK(false);
+    } catch (const alpacacore::AlpacaException& e) {
+        CHECK(e.error_code() == alpacacore::AlpacaError::DriverException);
+        CHECK(std::string(e.what()) == "Celestron mount communications compromised: " + driver->get_link_fault());
+    }
     CHECK(driver->get_connected());
     CHECK(driver->get_can_pulse_guide());
     CHECK_FALSE(driver->get_name().empty());

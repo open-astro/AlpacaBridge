@@ -2912,7 +2912,8 @@ public:
             }
         };
         hooks.send_stop = std::ref(send_stop);
-        hooks.read_status = [&]() -> std::optional<util::MotionStatusReading> {
+        // Named, not inline: GCC's gcov reports the inline lambda's opening line as never run.
+        const auto read_status = [&]() -> std::optional<util::MotionStatusReading> {
             if (!any_stop_answered) return std::nullopt;
             bool hc = false;
             {
@@ -2927,6 +2928,7 @@ public:
                 hc ? protocol.is_goto_in_progress() : (!protocol.is_slew_done(0) || !protocol.is_slew_done(1));
             return util::MotionStatusReading{moving, clock_.now()};
         };
+        hooks.read_status = std::ref(read_status);
         hooks.read_position = [&]() -> std::optional<util::PositionReading> {
             SamplePlan plan;
             {

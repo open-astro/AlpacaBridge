@@ -4455,14 +4455,6 @@ private:
         }
     }
 
-    std::pair<double, double> served_altaz_or_measure(std::unique_lock<std::mutex>& lock) const {
-        try {
-            return served_altaz_locked();
-        } catch (const AlpacaException&) {
-            return measure_altaz(lock);
-        }
-    }
-
     // {azimuth, altitude}, as measure_equatorial().
     std::pair<double, double> measure_altaz(std::unique_lock<std::mutex>& lock) const {
         int bits = use_precise_commands_ ? 24 : 16;
@@ -4851,7 +4843,7 @@ private:
             return;
         }
         if (park_alignment_mode_ == AlignmentMode::AltAz) {
-            const auto altaz = slew_.running() ? served_altaz_or_measure(lock) : measure_altaz(lock);
+            const auto altaz = measure_altaz(lock);  // only SetPark comes here, and it is refused during a slew (#3921)
             park_azimuth_degrees_ = altaz.first;
             park_altitude_degrees_ = altaz.second;
             park_ra_uses_hour_angle_ = false;
