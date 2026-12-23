@@ -159,6 +159,9 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
     the move still reported; a refusal throws at once. An accepted stop sets the frame's `halted`, which reads
     `Unknown` instead of `Moving` while the motor runs down; the poll drops it at the first stopped frame, so a later
     move from outside reads `Moving`.
+  - A Disconnect waits for a command that holds `command_mutex_`, so a Connect right after it finds the port free. An
+    `OpenCover` or `CloseCover` (and a GIOTTO light command) that takes the lock after the Disconnect sends nothing
+    and throws `NotConnected`.
   - `CalibratorState`, `CalibratorChanging`, `Brightness` and `MaxBrightness` are static (no calibrator) and read no
     frame.
 - **GIOTTO** (`primalucelab_giotto_{link,driver}.cpp`): protocol summary, sources and what is unconfirmed in
@@ -171,8 +174,11 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
   The panel fades about 0.5 s after a light-on or a level change (rig, GIOTTO 150): `NotReady` from `CalibratorOn`
   until a poll reads `LIGHT_STATUS` other than `fading`, 5 s at most (`kFadeLimit`). A negative level is
   `InvalidValue` before the connection check, one above `MaxBrightness` after it. A refused set throws
-  `DriverException`; an unanswered one is no error (INDI's `LIGHT` set reads no reply), and the next poll reads the
-  panel. Disconnect leaves the light as it is. The GIOTTO link claims its port under its own owner name `PrimaLuceLab
+  `DriverException`; an unanswered one is no error at once (INDI's `LIGHT` set reads no reply): `CalibratorOn` then reads
+  `NotReady`, and the first poll asked after the command checks `LIGHT` and `BRIGHTNESS`, which read the new values
+  from the start of a fade (rig). A panel that shows something else never got the command: `CalibratorState` reads
+  `Error` and `CalibratorChanging` throws until the next command or a reconnect. A change after that poll is an
+  outside one. Disconnect leaves the light as it is. The GIOTTO link claims its port under its own owner name `PrimaLuceLab
   GIOTTO` (decision 0017 rule 4): the ALTO and focuser scans skip a connected GIOTTO's port, and the GIOTTO scan
   counts it without a probe. Fake: `tests/fake_primalucelab_giotto.h` (errors as `Error:` lines, as the rig's GIOTTO
   writes); cases in `test_primalucelab_giotto.cpp` (the shared ones in `test_primalucelab_units.cpp`), in `alpacacore_primalucelab_tests`.
@@ -183,7 +189,7 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
     A fault that stands for `util::kLinkStalenessBound`, or a port gone at once, loses the link, and its loss time is
     stamped once and consumed by the next Connect
     ([decision 0009](../../docs/decisions/0009-link-loss-and-relink-policy.md) rule 3).
-  - `CalibratorState`: `Off` while the frame's `LIGHT` is 0; while lit, `NotReady` while the frame is fading (a
+  - `CalibratorState`: `Error` after an unanswered command the panel does not show; `Off` while the frame's `LIGHT` is 0; while lit, `NotReady` while the frame is fading (a
     `CalibratorOn` writes a fading frame when the unit reports `LIGHT_STATUS`; the fade's start is kept across polls
     and ends at `kFadeLimit`), else `Ready`. A stale frame is served as the last reading. A latched fault reads
     `Unknown`; a lost link throws `NotConnected`.

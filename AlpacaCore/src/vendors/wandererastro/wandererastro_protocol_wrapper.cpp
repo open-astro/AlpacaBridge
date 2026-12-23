@@ -90,7 +90,10 @@ bool parse_status_line(const std::string& line, WandererStatus& out) {
         s.open_position = std::stod(tokens[3]);
         s.current_position = std::stod(tokens[4]);
         if (tokens.size() > 5) s.voltage = std::stod(tokens[5]);
-        if (tokens.size() > 6) s.brightness = std::stoi(tokens[6]);
+        if (tokens.size() > 6) {
+            s.brightness = std::stoi(tokens[6]);
+            s.has_brightness = true;
+        }
         if (tokens.size() > 7) s.dew_heater = std::stoi(tokens[7]);
         if (tokens.size() > 8) s.asiair_control = (std::stoi(tokens[8]) != 0);
     } catch (const std::exception&) {
@@ -277,7 +280,11 @@ private:
 
     // Under the session's state lock.
     bool land() {
+        const WandererStatus last = status_;
         status_ = pending_;
+        status_.frame = last.frame + 1;
+        status_.closed_frame = cover_at_closed_end(status_) ? status_.frame : last.closed_frame;
+        status_.open_frame = cover_at_open_end(status_) ? status_.frame : last.open_frame;
         // Cache the firmware date once (YYYYMMDD int -> YYYY-MM-DD).
         if (firmware_date_.empty() && pending_.firmware_version > 0) {
             const int fw = pending_.firmware_version;

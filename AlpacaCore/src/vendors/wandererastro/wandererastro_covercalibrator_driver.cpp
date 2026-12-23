@@ -19,7 +19,6 @@
 
 #include <atomic>
 #include <chrono>
-#include <cmath>
 #include <cstdint>
 #include <mutex>
 #include <optional>
@@ -31,16 +30,16 @@
 namespace alpacacore::vendor::wandererastro {
 
 namespace {
-// The cover reports no explicit "motion complete" signal; like the INDI driver
-// we treat the cover as having reached its target once its angle is within this
-// tolerance of the configured open/close angle.
-constexpr double kPositionToleranceDeg = 10.0;
 // Issue #3380: a move that has not reached its angle by then is a failed move. A full travel takes 12.5 s on the
 // bench unit (conformu/WandererAstro/WandererCover V4/Linux-arm64.txt), so a slow but working cover stays well
 // inside it (#2181).
 constexpr auto kMoveTimeout = std::chrono::seconds(120);
 // Maximum flat panel PWM level per the WandererCover serial protocol.
 constexpr int kMaxBrightness = 255;
+
+// The first frame that surely began after a command sent while frame @p landed was the newest one here: the next one
+// can already have been on the wire.
+constexpr std::uint64_t first_frame_after(std::uint64_t landed) { return landed + 2; }
 }  // namespace
 
 class WandererCoverCalibratorDriver : public CoverCalibratorDriver, protected alpacacore::AsyncConnectable {
@@ -174,30 +173,14 @@ public:
             if (unlisted_model_.load()) {
                 ALPACA_LOG_WARN("WandererAstro", "Cover reports an unlisted model '" + model + "'; unvalidated");
             }
-            // Seed the calibrator state from the first streamed frame so the
-            // initial CalibratorState/Brightness reflect reality if the panel
-            // was already lit from a previous session.
             {
-                const WandererStatus s = protocol_.get_status();
                 std::lock_guard<std::mutex> lock(state_mutex_);
                 commanded_ = CoverTarget::None;
                 move_failed_ = false;
-                if (s.valid) {
-                    commanded_brightness_ = s.brightness;
-                    // A lit panel (brightness > 0) is unambiguously Ready. At
-                    // brightness 0 the panel is physically indistinguishable from
-                    // Off, so we deliberately leave calibrator_engaged_ untouched
-                    // instead of forcing it false. calibrator_engaged_ is a
-                    // persistent member that disconnect() does NOT reset and the
-                    // driver instance survives a Connected=false/true cycle, so a
-                    // Ready@0 state set via CalibratorOn(0) is retained across a
-                    // reconnect of the same device. A freshly-constructed driver
-                    // starts Off via the member initialiser (calibrator_engaged_
-                    // = false), so the very first connect at brightness 0 is Off.
-                    if (s.brightness > 0) {
-                        calibrator_engaged_ = true;
-                    }
-                }
+                // The panel is served from the stream from the first frame on, so one already lit reads Ready at its
+                // brightness. The last command is kept: after a CalibratorOn(0) a dark panel stays Ready at 0
+                // across a reconnect of the same device.
+                calibrator_frame_ = 0;
             }
             if (!protocol_.link_alive()) {
                 // The port died before the session was published: fail this
@@ -223,31 +206,26 @@ public:
 
     int get_brightness() const override {
         ensure_connected();
-        ensure_link_up();  // a number cannot say "unknown" (issue #237)
-        // Report the last commanded brightness synchronously. The streamed
-        // status lags a command by up to ~1s, but ASCOM clients (and ConformU)
-        // read Brightness immediately after CalibratorOn and expect the value
-        // just set.
+        const WandererStatus s = protocol_.get_status();
+        // A number cannot say "unknown" (issue #237). Checked after the snapshot, which a fault clears.
+        ensure_link_up();
         std::lock_guard<std::mutex> lock(state_mutex_);
-        return commanded_brightness_;
+        return panel_locked(s).brightness;
     }
 
     CalibratorState get_calibrator_state() const override {
         ensure_connected();
-        if (protocol_.link_fault().has_value()) {
+        const bool faulted = protocol_.link_fault().has_value();
+        const WandererStatus s = protocol_.get_status();  // not valid when a fault latched since that check
+        if (faulted || !s.valid) {
             // A loss, not a fault, is NotConnected (see ensure_link_up()).
             ensure_connected();
             // The panel is unreachable: the commanded state is no longer
             // known to match it (issue #237). ASCOM has a word for that.
             return CalibratorState::Unknown;
         }
-        // Synchronous: the panel applies brightness instantly, so the calibrator
-        // is Ready whenever it has been turned on (including at brightness 0) and
-        // Off after CalibratorOff. Derived from the commanded state rather than
-        // the lagging status stream so the value is correct the instant a client
-        // reads it after CalibratorOn/Off.
         std::lock_guard<std::mutex> lock(state_mutex_);
-        return calibrator_engaged_ ? CalibratorState::Ready : CalibratorState::Off;
+        return panel_locked(s).ready ? CalibratorState::Ready : CalibratorState::Off;
     }
 
     bool get_calibrator_changing() const override {
@@ -300,6 +278,7 @@ public:
             calibrator_engaged_ = prev_engaged;
             throw;
         }
+        calibrator_frame_ = first_frame_after(protocol_.get_status().frame);
     }
 
     void calibrator_off() override {
@@ -317,6 +296,7 @@ public:
             calibrator_engaged_ = prev_engaged;
             throw;
         }
+        calibrator_frame_ = first_frame_after(protocol_.get_status().frame);
     }
 
     void set_brightness(int brightness) override {
@@ -379,6 +359,7 @@ public:
             throw;
         }
         command_at_ = clock_.now();
+        command_frame_ = first_frame_after(protocol_.get_status().frame);
         move_failed_ = false;
     }
 
@@ -395,6 +376,7 @@ public:
             throw;
         }
         command_at_ = clock_.now();
+        command_frame_ = first_frame_after(protocol_.get_status().frame);
         move_failed_ = false;
     }
 
@@ -441,13 +423,33 @@ private:
         }
     }
 
+    struct Panel {
+        int brightness;
+        bool ready;
+    };
+
+    // The panel as the cover streams it, so a light changed outside the driver is seen. The stream lags a command by
+    // up to a second or two, but a client (and ConformU) reads Brightness and CalibratorState right after
+    // CalibratorOn: until the first frame that surely began after the command, and on a cover that streams no
+    // brightness, the commanded state stands. A dark panel is Ready only after CalibratorOn(0). Caller must hold
+    // state_mutex_.
+    Panel panel_locked(const WandererStatus& s) const {
+        if (!s.valid || !s.has_brightness || s.frame < calibrator_frame_) {
+            return {commanded_brightness_, calibrator_engaged_};
+        }
+        return {s.brightness, s.brightness > 0 || (calibrator_engaged_ && commanded_brightness_ == 0)};
+    }
+
     // Cover-state computation from a status snapshot + the active command
-    // target. Caller must hold state_mutex_. The move target is overwritten by
-    // the next Open/Close and cleared by a reconnect, never
-    // as a side effect of a read — so repeated reads of an idle cover always
-    // return the same value and get_cover_moving() agrees with get_cover_state().
-    // The one side effect is latching a timed-out move as failed (see
-    // moving_or_failed_locked()), which only a cover command or reconnect clears.
+    // target. Caller must hold state_mutex_. A move is over once a frame that
+    // surely began after its command finds the cover at the wanted end; the
+    // wrapper records that as the frame lands, so it needs no client read, and
+    // from then on the angle alone gives the state: a later move from outside
+    // the driver is not this one. No read changes the target, so repeated reads
+    // of an idle cover always return the same value and get_cover_moving()
+    // agrees with get_cover_state(). The one side effect is latching a
+    // timed-out move as failed (see moving_or_failed_locked()), which only a
+    // cover command or reconnect clears.
     CoverState cover_state_locked(const WandererStatus& s) const {
         if (move_failed_) {
             return CoverState::Error;
@@ -455,23 +457,22 @@ private:
         if (!s.valid) {
             return CoverState::Unknown;
         }
-        const bool at_close = std::fabs(s.current_position - s.close_position) <= kPositionToleranceDeg;
-        const bool at_open = std::fabs(s.current_position - s.open_position) <= kPositionToleranceDeg;
-        switch (commanded_) {
-            case CoverTarget::Opening:
-                return at_open ? CoverState::Open : moving_or_failed_locked();
-            case CoverTarget::Closing:
-                return at_close ? CoverState::Closed : moving_or_failed_locked();
-            case CoverTarget::None:
-            default:
-                // If the configured open/close angles are within tolerance of
-                // each other (misconfigured hardware) a single position can match
-                // both — report Unknown rather than silently favouring Closed.
-                if (at_close && at_open) return CoverState::Unknown;
-                if (at_close) return CoverState::Closed;
-                if (at_open) return CoverState::Open;
-                return CoverState::Unknown;
+        if (commanded_ != CoverTarget::None &&
+            (commanded_ == CoverTarget::Opening ? s.open_frame : s.closed_frame) < command_frame_) {
+            return moving_or_failed_locked();
         }
+        const bool at_close = cover_at_closed_end(s);
+        const bool at_open = cover_at_open_end(s);
+        // If the configured open/close angles are within tolerance of each
+        // other (misconfigured hardware) a single position can match both. The
+        // last command tells them apart; without one, report Unknown rather
+        // than silently favouring Closed.
+        if (at_close && at_open) {
+            if (commanded_ == CoverTarget::None) return CoverState::Unknown;
+            return commanded_ == CoverTarget::Opening ? CoverState::Open : CoverState::Closed;
+        }
+        if (at_close) return CoverState::Closed;
+        return at_open ? CoverState::Open : CoverState::Unknown;
     }
 
     // A commanded move that has not arrived: Moving until kMoveTimeout, then a
@@ -503,11 +504,12 @@ private:
     mutable std::mutex state_mutex_;
     CoverTarget commanded_ = CoverTarget::None;
     util::TaskClock::clock::time_point command_at_{};  // when the last Open/Close reached the controller
+    std::uint64_t command_frame_ = 0;                  // the first frame that can show that move's arrival
     mutable bool move_failed_ = false;                 // latched by a read once a move times out
-    // Driver-side calibrator state, updated synchronously on CalibratorOn/Off so
-    // reads don't wait for the lagging status stream.
+    // The last CalibratorOn/Off, served until the lagging status stream shows it (panel_locked()).
     int commanded_brightness_ = 0;
     bool calibrator_engaged_ = false;
+    std::uint64_t calibrator_frame_ = 0;  // the first frame that surely began after it
 
     std::mutex transition_mutex_;  // serializes set_connected() connect/disconnect transitions
 };

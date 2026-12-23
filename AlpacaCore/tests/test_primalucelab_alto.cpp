@@ -22,6 +22,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <future>
 #include <memory>
 #include <string>
 #include <thread>
@@ -430,6 +431,47 @@ TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A finished move does not c
     rig.tick();
     CHECK(rig.driver->get_cover_state() == CoverState::Closed);
     CHECK(rig.alto.moves_to(0) == 0);  // the driver sent no close
+}
+
+// The command passed its connection check before the Disconnect and takes the command lock after it. The held poll
+// keeps the port open meanwhile, so the ALTO would still take the move.
+// #3922: Falsified by: primalucelab_alto_driver.cpp start_cover_move() without the connection check under
+// command_mutex_ (the cover moves after the Disconnect, and the exchange keeps the port from an immediate Connect).
+TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A cover command a Disconnect overtakes is refused",
+          "[primalucelab][covercalibrator][fake]") {
+    const bool open = GENERATE(true, false);
+    alpacacore::test::Latch poll_held;
+    alpacacore::test::Latch command_held;
+    std::atomic<int> reads{0};
+    Rig rig;
+    std::future<void> command;
+    std::future<void> disconnect;
+    const alpacacore::test::ReleaseLatchOnExit release_poll{poll_held};
+    const alpacacore::test::ReleaseLatchOnExit release_command{command_held};
+    REQUIRE(rig.connect());
+
+    // The poll at its cycle's first clock read: off the wire, with no lock held. The Disconnect joins it.
+    const auto test_thread = std::this_thread::get_id();
+    rig.clock.set_before_now([&] {
+        if (std::this_thread::get_id() != test_thread) poll_held.block();
+    });
+    rig.clock.advance(kPeriod);
+    REQUIRE(poll_held.wait_entered());
+    // The command at the second clock read of its connection check (the frame's age), with no lock held.
+    rig.clock.set_before_now([&] {
+        if (std::this_thread::get_id() != test_thread && reads.fetch_add(1) == 1) command_held.block();
+    });
+    command = std::async(std::launch::async, [&] { open ? rig.driver->open_cover() : rig.driver->close_cover(); });
+    REQUIRE(command_held.wait_entered());
+    disconnect = std::async(std::launch::async, [&] { rig.driver->set_connected(false); });
+    REQUIRE(alpacacore::test::wait_until([&] { return !rig.driver->get_connected(); }, kBound));
+
+    command_held.release();
+    CHECK(alpacacore::test::error_code_of([&] { command.get(); }) == AlpacaError::NotConnected);
+    CHECK(rig.alto.moves_to(open ? 100 : 0) == 0);
+    poll_held.release();
+    disconnect.get();
+    rig.clock.set_before_now(nullptr);
 }
 
 // An ALTO without its 12 V supply answers every MOT1 get with {"ERROR":"12V_PowerSupply_Error"}. Connect said only

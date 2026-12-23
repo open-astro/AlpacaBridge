@@ -146,14 +146,25 @@ public:
             unit_.ensure_connected();         // a fault that became a loss is NotConnected
             return CalibratorState::Unknown;  // faulted: ASCOM's word for "cannot tell" (issue #237)
         }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (failure_) return CalibratorState::Error;
+        }
         if (!reading->value.light) return CalibratorState::Off;
         return in_fade(reading->value) ? CalibratorState::NotReady : CalibratorState::Ready;
     }
 
     // ICoverCalibratorV2: true while CalibratorState is NotReady, i.e. while the panel fades to a new level. A
-    // faulted link throws: false would say the light has settled (decision 0030).
+    // failed command and a faulted link throw: false would say the light has settled (decision 0030).
     bool get_calibrator_changing() const override {
         const auto reading = unit_.served();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (failure_) {
+                throw AlpacaException("PrimaLuceLab GIOTTO calibrator command failed: " + *failure_,
+                                      AlpacaError::DriverException);
+            }
+        }
         return reading.value.light && in_fade(reading.value);
     }
 
@@ -173,20 +184,24 @@ public:
                 AlpacaError::InvalidValue);
         }
         std::lock_guard<std::mutex> command(command_mutex_);
-        // The level first, so the panel never lights at the previous one. A Silent answer is no error: INDI's LIGHT
-        // set reads no reply, and the next poll reads what the panel holds.
-        if (unit_.link().set_brightness(brightness) == PrimaLuceAck::Refused) {
+        unit_.ensure_connected();  // a Disconnect that came in meanwhile: send nothing
+        // The level first, so the panel never lights at the previous one. A Silent answer is no error yet: INDI's
+        // LIGHT set reads no reply, and the next poll checks what the panel holds (check_unanswered()).
+        const auto level_ack = unit_.link().set_brightness(brightness);
+        if (level_ack == PrimaLuceAck::Refused) {
             throw AlpacaException("PrimaLuceLab GIOTTO refused brightness " + std::to_string(brightness),
                                   AlpacaError::DriverException);
         }
-        if (unit_.link().set_light(true) == PrimaLuceAck::Refused) {
+        const auto light_ack = unit_.link().set_light(true);
+        if (light_ack == PrimaLuceAck::Refused) {
             throw AlpacaException("PrimaLuceLab GIOTTO refused to turn its light on", AlpacaError::DriverException);
         }
+        const bool silent = level_ack == PrimaLuceAck::Silent || light_ack == PrimaLuceAck::Silent;
         // NotReady from here, before a poll has read the fade: the poll that reads "lighting" ends it. A unit that does
-        // not report LIGHT_STATUS is Ready at once, as INDI serves it.
-        const bool fades = unit_.link().reports_fading();
+        // not report LIGHT_STATUS is Ready at once, as INDI serves it, but not on a command it did not answer.
+        const bool fades = silent || unit_.link().reports_fading();
         const auto now = clock_.now();
-        if (!unit_.published()) return;  // a Disconnect that came in meanwhile reset the frame: write nothing into it
+        note_command(silent, true, brightness, now);
         unit_.state().write([brightness, fades, now](GiottoStatus& s) {
             s.light = true;
             s.brightness = brightness;
@@ -199,10 +214,12 @@ public:
     void calibrator_off() override {
         (void)unit_.served();
         std::lock_guard<std::mutex> command(command_mutex_);
-        if (unit_.link().set_light(false) == PrimaLuceAck::Refused) {
+        unit_.ensure_connected();  // as in calibrator_on()
+        const auto light_ack = unit_.link().set_light(false);
+        if (light_ack == PrimaLuceAck::Refused) {
             throw AlpacaException("PrimaLuceLab GIOTTO refused to turn its light off", AlpacaError::DriverException);
         }
-        if (!unit_.published()) return;  // as in calibrator_on()
+        note_command(light_ack == PrimaLuceAck::Silent, false, 0, clock_.now());
         unit_.state().write([](GiottoStatus& s) {
             s.light = false;
             s.fading = false;  // the rig's GIOTTO goes dark at once: LIGHT_STATUS reads "off", no fade
@@ -253,17 +270,54 @@ public:
 private:
     using Reading = util::PolledState<GiottoStatus>::Reading;
 
-    // Caller holds transition_mutex_. The unit is unpublished under command_mutex_, so a command in flight either
-    // commits before the frame is reset or sees the Disconnect and commits nothing.
+    // A CalibratorOn or CalibratorOff the panel left unanswered, until a poll has checked it.
+    struct Unanswered {
+        bool light;
+        int brightness;
+        util::TaskClock::clock::time_point at;
+    };
+
+    // Caller holds command_mutex_. An accepted command, answered or not, clears the previous failure.
+    void note_command(bool silent, bool light, int brightness, util::TaskClock::clock::time_point at) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        failure_.reset();
+        unanswered_.reset();
+        if (silent) unanswered_ = Unanswered{light, brightness, at};
+    }
+
+    // The first poll asked after an unanswered command says whether the panel took it: LIGHT and BRIGHTNESS read the
+    // new values at once, a fade included. A panel that shows something else never got the command, which is then a
+    // failed one, kept until the next command or a reconnect. A later change is somebody else's. Runs before the
+    // frame is published, so no client reads the panel's own state in between.
+    void check_unanswered(const GiottoStatus& s, util::TaskClock::clock::time_point asked_at) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!unanswered_ || asked_at <= unanswered_->at) return;
+        const Unanswered command = *unanswered_;
+        unanswered_.reset();
+        if (s.light == command.light && (!command.light || s.brightness == command.brightness)) return;
+        const std::string failure =
+            "the panel did not answer " +
+            (command.light ? "CalibratorOn " + std::to_string(command.brightness) : "CalibratorOff") +
+            (s.light ? " and is lit at " + std::to_string(s.brightness) : " and is off");
+        ALPACA_LOG_WARN(kLog, "GIOTTO calibrator command failed: " + failure);
+        failure_ = failure;
+    }
+
+    // Caller holds transition_mutex_. The unit is unpublished under command_mutex_, so a command in flight commits
+    // before the frame is reset, and one that takes the lock later sees the Disconnect and sends nothing.
     void teardown_locked() {
         {
             std::lock_guard<std::mutex> command(command_mutex_);
             unit_.unpublish();
         }
         unit_.close();
+        std::lock_guard<std::mutex> lock(mutex_);
+        failure_.reset();
+        unanswered_.reset();
     }
 
     GiottoStatus poll_frame() {
+        const auto asked_at = clock_.now();
         GiottoStatus s = unit_.link().status();
         if (s.fading) {
             // A fade the held frame already shows (a command's write or an earlier poll) keeps its start, so the
@@ -272,6 +326,7 @@ private:
             const bool continues = held && held->value.fading;
             s.fading_since = continues ? held->value.fading_since : clock_.now();
         }
+        check_unanswered(s, asked_at);
         return s;
     }
 
@@ -283,9 +338,12 @@ private:
     std::atomic<int> max_brightness_{0};
 
     // Lock order: transition_mutex_ -> command_mutex_ (an I/O-level lock: the command's wire exchanges and its state
-    // commit; teardown_locked() takes it to unpublish the unit). Getters take neither.
+    // commit; teardown_locked() takes it to unpublish the unit) -> mutex_ (short state leaf). Getters take mutex_ only.
     std::mutex transition_mutex_;
     std::mutex command_mutex_;
+    mutable std::mutex mutex_;
+    std::optional<Unanswered> unanswered_;
+    std::optional<std::string> failure_;  // the last command never reached the panel
 
     // Declared last: its poll touches everything above, and its destructor joins it.
     detail::UnitHolder<GiottoLink, GiottoStatus> unit_;
