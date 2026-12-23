@@ -264,6 +264,32 @@ TEST_CASE("Deep Sky Dad CoverCalibrator Driver - A move past its time limit is a
     CHECK(rig.driver->get_cover_state() == CoverState::Error);
 }
 
+// Falsified by: deepskydad_covercalibrator_driver.cpp note_settled() keeping the target once a poll finds the flap
+// still at its end, so a move outside the driver more than 90 s after the command reads Error instead of Moving.
+TEST_CASE("Deep Sky Dad CoverCalibrator Driver - A finished move does not claim a later outside move",
+          "[deepskydad][covercalibrator][fake]") {
+    Rig rig;
+    REQUIRE(rig.connect());
+    const bool open = GENERATE(true, false);
+    if (!open) {
+        rig.panel.set_cover_open(true);
+        rig.tick();
+    }
+    open ? rig.driver->open_cover() : rig.driver->close_cover();
+    rig.panel.finish_move();
+    rig.tick(182);  // past the 90 s limit, the flap at its end and still, with no read in between
+
+    rig.panel.start_external_move(open ? 270 : 0);
+    rig.tick();
+    CHECK(rig.driver->get_cover_state() == CoverState::Moving);
+    CHECK(rig.driver->get_cover_moving());
+    rig.panel.finish_move();
+    rig.tick();
+    CHECK(rig.driver->get_cover_state() == (open ? CoverState::Closed : CoverState::Open));
+    CHECK_FALSE(rig.driver->get_cover_moving());
+    CHECK(rig.panel.count("[SMOV]") == 1);  // the driver sent only its own move
+}
+
 TEST_CASE("Deep Sky Dad CoverCalibrator Driver - HaltCover is not implemented and leaves the move reported",
           "[deepskydad][covercalibrator][fake]") {
     Rig rig;
