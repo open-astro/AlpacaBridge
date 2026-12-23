@@ -7161,8 +7161,16 @@ TEST_CASE("iOptron Alt/Az slew - a Tracking write before the mount took the GOTO
 TEST_CASE("iOptron slew - Tracking set to false during an equatorial GOTO is kept at the landing",
           "[ioptron][telescope][unit][fake][goto-safety]") {
     const std::string model = GENERATE("0025", "0036");
-    CAPTURE(model);
+    const bool polled = GENERATE(true, false);
+    CAPTURE(model, polled);
     EquatorialSlewRig rig(model);
+    if (!polled) {  // written before a poll has seen the GOTO move: the held frame still reads tracking
+        rig.land();
+        REQUIRE_FALSE(rig.driver->get_slewing());
+        const int gotos = rig.mount.count(":MS1#");
+        REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(6.5, -80.0));
+        REQUIRE(alpacacore::test::wait_until([&] { return rig.mount.count(":MS1#") == gotos + 1; }));
+    }
     rig.set_tracking_in_motion(false);
     poll_ticks(rig.clock, 12);
     rig.land();
