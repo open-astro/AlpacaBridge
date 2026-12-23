@@ -2645,14 +2645,14 @@ TEST_CASE("SynScan Telescope Driver - a relink stops the motion whose own body e
     }
     SECTION("a blocking SlewToCoordinates") {
         rig.handset.goto_never_ends.store(true);
-        std::thread dropper([&] {
-            (void)alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 1; });
-            rig.server->reset_connections();
-        });
-        int code = 0;
-        alpacacore::test::call_stepping(
-            rig.clock, [&] { code = alpacacore::test::error_code_of([&] { d.slew_to_coordinates(2.0, 46.0); }); });
-        dropper.join();
+        auto slew = alpacacore::test::async_on_clock(
+            rig.clock, [&] { return alpacacore::test::error_code_of([&] { d.slew_to_coordinates(2.0, 46.0); }); });
+        // The slew is parked on the clock, so it has read the acknowledgement the handset sent after counting the GOTO.
+        CHECK(rig.handset.goto_count.load() == 1);
+        rig.server->reset_connections();
+        CHECK(alpacacore::test::step_until(
+            rig.clock, [&] { return slew.wait_for(std::chrono::seconds(0)) == std::future_status::ready; }));
+        const int code = slew.get();
         CHECK(code == alpacacore::AlpacaError::NotConnected);
     }
     SECTION("an AbortSlew that was verifying its stops") {
