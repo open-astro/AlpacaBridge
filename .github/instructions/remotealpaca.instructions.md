@@ -28,7 +28,7 @@ proxied type that has `Connect` is the driver's (`UpstreamProxy::Setup::platform
 - Every call sends the client's own ClientID and the next ClientTransactionID, never a caller's. Parameter names go
   out as the caller writes them, in canonical Alpaca casing.
 - A non-zero `ErrorNumber` is thrown unchanged with `<host>:<port>: ` in front of the upstream's message (decision
-  0023 rule 5). Every other failed call is a `RemoteTransportError` (`DriverException`); the driver decides whether
+  0023 rule 5), the message cut to 1 KiB (`clipped()`), as is every other upstream text an error quotes. Every other failed call is a `RemoteTransportError` (`DriverException`); the driver decides whether
   it is a lost link (`NotConnected`) or one failed call. A refused connection (`util::HttpConnectRefused` from the
   seam, `ECONNREFUSED` on the connect) is the subclass `RemoteConnectRefused`; an unreachable host, a timeout and a
   dropped connection are not.
@@ -80,13 +80,14 @@ Config (`remotealpaca_fields.h`, the same four fields for every proxied device t
   refused connection on the poll or a command is a lost link at once; on the Connect it fails the Connect, and the link
   was never up. Lost: `Connected` false, members
   `NotConnected`, `DeviceState` empty, the poll ends, the frame is no longer served; `get_link_fault()` keeps the reason until
-  the next Connect or Disconnect; only the client's Connect relinks. The loss is stamped once on the task clock
+  the next Connect or Disconnect, and the poll after a loss a getter found asks the upstream nothing, so an answer
+  cannot replace that reason; only the client's Connect relinks. The loss is stamped once on the task clock
   (`util::LinkLostStamp` in the shared `UpstreamProxy`, #3251) and the next Connect consumes it; nothing reads it yet.
 - **Commands.** `Refresh` (forwarded, then a new frame measured and published through the module, so its
   `measured_at` is the Refresh's; it does not feed the fault latch) and an `AveragePeriod` write (forwarded, then
   written through to the frame) run as bodies in a command `util::AsyncOperation` slot; the caller waits for the body and gets
   its error unchanged. Commands of every proxied device are serialized in caller order (`UpstreamProxy`'s command order
-  mutex, held by the caller across the start and the wait), so a later command never reaches the upstream before an
+  mutex, a `util::FifoMutex` held by the caller across the start and the wait), so a later command never reaches the upstream before an
   earlier one whose body the slot superseded but did not stop. A transport failure there is `DriverException`, or `NotConnected` when the link is lost.
 - **A command that a Disconnect overtook is never sent, a stop always is** (every device, issue #3918). A body sends its
   PUT with `UpstreamProxy::checked_put()`, which refuses it (`NotConnected`) from the start of a Disconnect
@@ -189,8 +190,9 @@ branded Name, snapshot, poll and link rules as the ObservingConditions device, w
   are static metadata: they keep answering while the link is faulted. An upstream error on `MaxSwitch`, or a count
   outside 0 to `kMaxProxiedSwitches` (64), fails the Connect.
 - **Snapshot.** The frame is `GetSwitch` and `GetSwitchValue` of every switch, and `StateChangeComplete` of each switch
-  whose `CanAsync` the Connect read true; a switch that is not asynchronous changes within its write, so its
-  `StateChangeComplete` is true. A two-state switch (`MaxSwitchValue` one `SwitchStep` above `MinSwitchValue`, all
+  whose `CanAsync` the Connect did not read false (a `CanAsync` that did not read says nothing about the switch, so
+  the upstream is asked); a switch that is not asynchronous changes within its write, so its `StateChangeComplete` is
+  true. A two-state switch (`MaxSwitchValue` one `SwitchStep` above `MinSwitchValue`, all
   three read at Connect) has its `GetSwitch` derived from its `GetSwitchValue` (#2796): true at the maximum, false at
   the minimum (ASCOM `SetSwitch`: on is `MaxSwitchValue`, off is `MinSwitchValue`), and the poll does not ask it. A
   value between the ends or an upstream error on the value, and every multi-state switch (ASCOM leaves an intermediate
@@ -282,7 +284,8 @@ bound. The mount rules apply on top (AGENTS.md: ConformU telescope runs on a bar
   the other axis runs this server's `MoveAxis`, `Slewing` reads stopped for it and the other coordinate is pinned. The
   outcome is kept for `Slewing` until the next motion command or Connect. It starts inside the move's command body
   and stops at its deadline only an axis this server still moves. A renewal supersedes it, a stop or `AbortSlew` the
-  upstream took cancels it, Connect and Disconnect join it before the command slot.
+  upstream took cancels it, Connect and Disconnect join it before the command slot. A cap that cannot start fails the
+  `MoveAxis` after a stop; the axis stays this server's only when the upstream did not take that stop.
 - **Relink stop.** A link lost while this server's GoTo, Park, FindHome, flip or `MoveAxis` ran (and no poll since
   read `Slewing` false), or while any axis ran this server's `MoveAxis`, owes the stop (`util::RelinkMotionStop`,
   kept across a Disconnect): the next Connect sends `AbortSlew` and `MoveAxis(axis, 0)` on every movable axis before

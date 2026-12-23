@@ -14,13 +14,13 @@ Related decisions and failures — read when changing the behavior they explain:
 
 These rules come straight from the ASCOM Alpaca API definition (https://ascom-standards.org/api/) and are enforced by ConformU. Do not regress them:
 
-- **Parameter names are case-insensitive.** The spec: "Parameter names are not case sensitive, so clients and drivers should be prepared for parameter names to be supplied ... with any casing." This applies to **both** GET query params and PUT form-body params. `Request::get_query_param`/`has_query_param` and the router's `get_form_value` all match case-insensitively. Never special-case behavior on `User-Agent` (e.g. a "strict only for ConformU" path) — test behavior must equal production behavior.
+- **Parameter names are case-insensitive.** The spec: "Parameter names are not case sensitive, so clients and drivers should be prepared for parameter names to be supplied ... with any casing." This applies to **both** GET query params and PUT form-body params. `Request::get_query_param`/`has_query_param` and the router's `get_form_value` all match case-insensitively. A parameter is read under its own name only: `Value` is `SetSwitchValue`'s and `SetAsyncValue`'s parameter, never another name for a missing one (issue #3922). Never special-case behavior on `User-Agent` (e.g. a "strict only for ConformU" path) — test behavior must equal production behavior.
 - **URLs are case-sensitive and lowercase.** Device type and method path segments must be lower-case; that check stays.
 - **HTTP status codes:**
   - `200` — request was interpreted and reached the driver. Driver exceptions (NotImplemented, InvalidValue, NotConnected, etc.) ride in the JSON `ErrorNumber`/`ErrorMessage` fields with a `200`. `apply_error_status` exists to keep these at 200 — never downgrade a driver error to 4xx/5xx.
     A value that parses but is out of range for the device (the driver's or the router's range check) is answered the same way: HTTP 200 with `InvalidValue` (0x401). A parameter that is missing, or whose value does not parse as the required type, is not: see `400` below.
-  - `400` — "the device could not interpret the request e.g. an invalid device number or misspelt device type." Use 400 (not 404) for unknown device type, unknown method, a known method on a verb it does not accept (after the cross-origin 403), a device number outside 0..4294967295, and unregistered device number. Also 400: a required parameter that is missing, or a value that cannot be parsed as the required type (`Position=abc`, `TempComp=maybe`, a JSON field of the wrong type, a non-whole or out-of-`int` integer); the Device API 400 text says "insufficient information" and Alpaca API Reference s2.5 sends it before the driver. The parse helpers (`parse_int_value`, `parse_bool_value`, `parse_double_value`, `json_int_value`, behind `DeviceCall::get_*`/`find_*` in `device_call.cpp`) throw `RequestNotInterpretable`, which `DeviceCall::run` turns into 400, never reaching the driver. Every Device API 400 body is `text/plain` with a short message, no JSON envelope (built by `DeviceCall::run` for a dispatcher arm and by `set_bad_request_text` for the routing-level 400s); the 400s of the AlpacaBridge-only management requests (`description` write, `configuredevice`, `update/channel`) keep the JSON envelope ([ADR 0007](../../docs/decisions/0007-lan-surface-threat-model.md)). Decided 2026-10-21 on issue #1476; the `test_routing` target (`test_routing_requests_and_telescope_motion.cpp` the 400s, `test_routing_paths_and_camera_images.cpp` the 404s) and `test_route_table.cpp` pin both. A genuinely unroutable URL (no device/management match) stays 404.
-    `DeviceCall::run` (`AlpacaHTTP/src/http/device_call.cpp`) is the one place that decides 400 text versus an Alpaca error for a device call: a `RequestNotInterpretable` becomes the 400, an `AlpacaException` the mapped error number with a `200`, and any other `std::exception` `DriverError` (0x500) with its `what()`. A dispatcher arm reads scalar parameters through `DeviceCall::get_*`/`find_*` and answers through `ok()`/`ok_void()`; the arms that take a structured or raw field (action, command*, filter wheel names/focusoffsets, ObservingConditions) read it through `DeviceCall::json_field`/`form_field`. No arm parses the body with `parse_json`, catches these exceptions or copies the transaction ids itself.
+  - `400` — "the device could not interpret the request e.g. an invalid device number or misspelt device type." Use 400 (not 404) for unknown device type, unknown method, a known method on a verb it does not accept (after the cross-origin 403), a device number that is not a whole number in 0..4294967295 (`-1`, `abc`), and unregistered device number. Also 400: a required parameter that is missing, or a value that cannot be parsed as the required type (`Position=abc`, `TempComp=maybe`, a JSON field of the wrong type, a non-whole or out-of-`int` integer); the Device API 400 text says "insufficient information" and Alpaca API Reference s2.5 sends it before the driver. The parse helpers (`parse_int_value`, `parse_bool_value`, `parse_double_value`, `json_int_value`, behind `DeviceCall::get_*`/`find_*` in `device_call.cpp`) throw `RequestNotInterpretable`, which `DeviceCall::run` turns into 400, never reaching the driver. Every Device API 400 body is `text/plain` with a short message, no JSON envelope (built by `DeviceCall::run` for a dispatcher arm and by `set_bad_request_text` for the routing-level 400s); the 400s of the AlpacaBridge-only management requests (`description` write, `configuredevice`, `update/channel`) keep the JSON envelope ([ADR 0007](../../docs/decisions/0007-lan-surface-threat-model.md)). Decided 2026-10-21 on issue #1476; the `test_routing` target (`test_routing_requests_and_telescope_motion.cpp` the 400s, `test_routing_paths_and_camera_images.cpp` the 404s) and `test_route_table.cpp` pin both. A genuinely unroutable URL (no device/management match) stays 404.
+    `DeviceCall::run` (`AlpacaHTTP/src/http/device_call.cpp`) is the one place that decides 400 text versus an Alpaca error for a device call: a `RequestNotInterpretable` becomes the 400, an `AlpacaException` the mapped error number with a `200` (`util::map_error_code()`: a number it knows and the whole driver-specific range 0x500 to 0xFFF go out unchanged, any other becomes 0x500), and any other `std::exception` `DriverError` (0x500) with its `what()`. A dispatcher arm reads scalar parameters through `DeviceCall::get_*`/`find_*` and answers through `ok()`/`ok_void()`; the arms that take a structured or raw field (action, command*, filter wheel names/focusoffsets, ObservingConditions) read it through `DeviceCall::json_field`/`form_field`. No arm parses the body with `parse_json`, catches these exceptions or copies the transaction ids itself.
     `ManagementCall` (`AlpacaHTTP/src/http/management_call.h`, issue #2486) is the same for a management handler: it reads `ClientTransactionID` from the query (a non-zero JSON body ID replaces it once the handler reads the body through `json_body()`), finds a body field by its accepted spellings (`json_field`), and builds the envelope (`ok()`, `error()`, `failure()` for a caught exception). The log endpoints use it; a management handler moved onto it parses no `ClientTransactionID` itself.
   - `403` — a `Host` header that is not allowed, only when `http.host_check_enabled` is true (off by default; issue #392, checked in `Router::route()` before static files and routing: IP literals, `localhost`, this machine's hostname, `*.local`/`*.home.arpa`/`*.internal` and `http.allowed_hosts`; a missing `Host` passes), or a cross-origin state-changing request. Both carry the Alpaca envelope with `InvalidValue` and echo `ClientTransactionID`; a test that sends another `Host` gets the 403 only with the check enabled (`Router::set_host_check_enabled(true)`).
   - `500` — unexpected internal error only.
@@ -128,7 +128,9 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
   every client observes the failure; a failed connect drops the caller's
   registration; any request from a client refreshes its registration, and
   registrations idle >10 min expire so vanished clients can't pin the
-  device connected; device removal clears the registry entry (the map is
+  device connected; a device holds at most 256 registrations and one address
+  (one /64 for IPv6) at most 48 of them, past which `Connected=true` is
+  `InvalidOperation`; device removal clears the registry entry (the map is
   keyed by driver pointer — a later driver at a recycled address must not
   inherit registrations). A per-device connection-op mutex
   (`ClientConnectionLedger::op_mutex`) serializes the whole decision + driver call
@@ -161,6 +163,21 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
   The registry clock is
   injectable (the ledger takes it at construction; a router test passes it as
   `Router`'s third constructor argument); the 10 minute window is unchanged.
+- **Parse every request body with `parse_json()`** (`json_utils.h`), never with
+  `nlohmann::json::parse()`: it refuses more than 64 nested levels. Copying and
+  `dump()` recurse once per level, so one 60 KB body of brackets in an Action's
+  `Parameters` overflowed the stack and ended the process. Tests: the nesting
+  cases in `test_json.cpp` and `test_router_management.cpp`.
+- **An imagearray body is shared and counted** (`build_shared()`,
+  `src/http/image_payload.h`, issue #1716). One image is built at a time; GETs
+  of one frame share one encoded body, during the build and for as long as a
+  response still holds it. A camera names its frame by its LastExposure pair
+  while ImageReady is true, and any non-GET on that camera ends the sharing
+  (`ImageBuildEpoch`). No image is built while unsent bodies fill
+  a quarter of the memory of the host (256 MiB to 1 GiB): the GET waits up to 30 s,
+  then gets `DriverException`. Do not hand out an encoded image as a plain
+  `std::string` body: it would not be counted. Tests: `test_image_payload.cpp`
+  and the imagearray cases in `test_routing_paths_and_camera_images.cpp`.
 - **Connections are persistent (HTTP keep-alive) — never emit
   `Connection: close` on a normal response** (2026-09-07). `Response::to_string()`
   defaulted to `Connection: close`, and `Server::handle_connection` served one
@@ -170,7 +187,7 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
   (`Server::serve_one_request` serves one; the reactor, below, holds the
   connection between them) (RFC 7230 §6.3: HTTP/1.1 persists unless the client sends
   `Connection: close`, HTTP/1.0 closes unless it sends `Connection: keep-alive`),
-  carries pipelined surplus bytes into the next `read_request`, marks the
+  carries pipelined surplus bytes into the next request, marks the
   response `Connection: keep-alive`, respects a handler-set `Connection`
   header, and drops an idle connection after `kKeepAliveIdleSeconds` (15 s,
   well under the per-request slowloris bound) so idle clients cannot pin the
@@ -278,7 +295,7 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
   the check, 1 ms after.
   With the reactor (below) no worker is ever parked, so `stop()` no longer
   waits out an idle gap at all: a request in flight is answered with
-  `Connection: close`, a request already on the wire at the reactor's final
+  `Connection: close`, a request that has arrived in full at the reactor's final
   zero-timeout poll is handed to the draining workers and answered the same
   way, and idle connections are all sent FIN at once, given one shared
   100 ms window, drained and closed (measured: 114 ms with three parked
@@ -287,9 +304,10 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
   last; it stops the server).
 - **`stop()` ends a connection that a slow peer holds** (issue #3918).
   `kStopGrace` (2 s) after it wakes the workers, `cut_slow_connections()`
-  shuts down the socket of a request still being read (the read side only, so
-  a request that arrived in full, perhaps an AbortSlew, is still served) and
-  of a response still being sent. A response begun after the stop has the
+  shuts down the socket of a response still being sent. A request that is
+  still arriving holds no worker: the reactor closes it at its last look, and
+  one that arrived in full, perhaps an AbortSlew, is still served. A response
+  begun after the stop has the
   grace as its own send deadline, so the short reply to a slow driver call
   still goes out. A running handler is not ended: its driver call has its own
   bound. Order: reactor, workers, then `rtc_probe_thread_`, which enforces the
@@ -310,26 +328,34 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
   default-`close` check match case-insensitively. No handler sets a
   `Connection` header today; the override exists precisely for the day one
   does. Test: the `Response` case in `test_routing_clock_check_wifi_and_responses.cpp`.
-- **A connection with carried (pipelined) bytes is never parked** (issue
-  #234). The reactor polls the *socket*, so bytes already read into
-  `Connection::carried` would be invisible to it; the worker keeps serving
-  until `carried` is empty (after stripping a lone trailing CRLF, which is
-  padding, not a request). This also settles the per-request timeout
-  question that two review rounds on #233 got wrong in different ways: a
-  worker only ever reads a connection whose request has already begun
-  arriving, so every body recv runs under the plain 30 s `kSocketTimeoutSeconds`
-  bound set at accept time and there is no idle timeout to restore. Tests:
-  the slow-body and pre-carried-headers cases in `test_server_socket.cpp`
-  (16 s gap inside request 2's body, in its own write and pre-carried).
-  **The header phase has its own deadline** (issue #1694): the request line
-  and headers of every request, keep-alive ones included, must arrive within
-  `kHeaderDeadlineSeconds` (10 s) of the worker starting to read them; each
-  header recv waits (`poll()`) only for the time left, and expiry is a 408 and
-  a close. Without it a peer trickling one header byte at a time reset the
-  30 s recv bound with every byte and held the worker about 150 s, and the
-  per-address cap is no defence (its default equals the pool size). Test: the
-  header-deadline case in `test_server_socket.cpp`, shortened through
-  `Server::set_header_deadline_for_test()`.
+- **A worker gets only requests that have arrived in full.** The reactor
+  collects the headers and the body with `RequestCollector`
+  (`request_collector.h`: framing only, no I/O, never waits) and queues a
+  connection once its request is complete or refused. So clients that never
+  finish a request, from any number of addresses, cost a connection each and no
+  worker: a per-address limit alone did not help, since ten addresses filled
+  the pool. Never read a client socket in a worker. Rules this earns:
+  - A connection that holds a complete pipelined request is never parked (issue
+    #234): the reactor polls the *socket* and would not see it, so the worker
+    serves it at once. One that holds only the beginning of a request goes back
+    to the reactor, which collects the rest.
+  - Each phase has its own deadline, set when the phase begins and enforced by
+    the reactor (`arm_request_deadline()`): 15 s for the first byte of the next
+    request (`kKeepAliveIdleSeconds`; 30 s, `kSocketTimeoutSeconds`, for the
+    first request), 10 s from there to the end of the headers
+    (`kHeaderDeadlineSeconds`, issue #1694), 30 s from there to the end of the
+    body (`kBodyDeadlineSeconds`). An idle connection is closed with no answer,
+    a request in progress is answered 408. A received byte never moves the
+    deadline. A stray CRLF between requests is padding, not a request.
+  - Requests in progress hold at most 16 KiB each plus 16 MiB together
+    (`kFreeCollectedBytes`, `kMaxCollectedBytes`); a larger request over that is
+    answered 503. The count ends when a worker takes the request.
+  - Workers take complete requests before refused and expired connections, whose
+    graceful close can hold a worker for 400 ms: a crowd of slow clients expires
+    at the same time.
+  Tests: `test_request_collector.cpp`; the slow-body, pre-carried-headers,
+  header-deadline, body-deadline, 300-connection, expired-crowd and memory cases
+  in `test_server_socket.cpp`.
 - **Persistence is opt-in: a connection may only stay open for an exchange we
   framed correctly** (2026-09-08, PR #233 review). Keep-alive turned every
   latent framing gap into a stream desync, because leftover or mis-framed
@@ -345,7 +371,7 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
   in `test_server_socket.cpp`, and the `Content-Length` default case in
   `test_routing_clock_check_wifi_and_responses.cpp` (every `Response::to_string()` emits exactly one).
 - **`Transfer-Encoding` is rejected with 501, not ignored** (same review; listed as a deliberate departure in [the LAN surface threat model](../../docs/decisions/0007-lan-surface-threat-model.md)).
-  `read_request` frames bodies from `Content-Length` only, so a chunked body
+  `RequestCollector` frames bodies from `Content-Length` only, so a chunked body
   read as zero-length left its chunk framing on the wire to be parsed as the
   next request — request-smuggling-shaped behind any intermediary that does
   understand chunked. If chunked support is ever added, it must be added to
@@ -360,10 +386,10 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
   a bare `util::socket_close`, on a **client** socket. The drain budget is
   deliberately short (100 ms x 4) so it cannot become the worker-pinning
   problem it sits next to. `Server::close_connection` is the single
-  client-close site (it also keeps `live_connections_` honest); the one
-  non-graceful call, from the reactor at `stop()`, is safe because a socket
-  that was not readable at the last poll has nothing queued, so `close()`
-  sends FIN. The listener closed by `stop()` is not a client connection. Test: the
+  client-close site (it also keeps `live_connections_` honest). The two
+  non-graceful calls, both from the reactor, are safe because nothing is
+  queued, so `close()` sends FIN: at `stop()` for a socket it has just drained,
+  and when a recv reported that the peer closed or reset the connection. The listener closed by `stop()` is not a client connection. Test: the
   graceful-close case in `test_server_socket.cpp` (a `Connection: close`
   request with 10 KB of trailing bytes the server never reads; on Linux a
   bare `close()` still delivered the queued response but ended the
@@ -371,15 +397,15 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
   queued response outright).
 - **Idle connections live on the reactor, never on a worker; `thread_pool_size`
   bounds concurrent REQUESTS** (2026-09-08, issue #234, replaces the #233
-  reserve stopgap). `Server::reactor_loop` (one thread) parks every idle
-  connection on a `poll()` set with a self-pipe for wakeups; when a
-  connection becomes readable it goes to `ready_queue_`, a worker serves
-  exactly one request (`serve_one_request`), keeps going only while it holds
-  carried bytes, then hands the connection back (`park_connection`). A
-  `Connection` (fd, remote address, carried bytes, request count, open time,
+  reserve stopgap). `Server::reactor_loop` (one thread) parks every
+  connection without a complete request on a `poll()` set with a self-pipe for
+  wakeups; when a request is complete it goes to `ready_queue_`, a worker serves
+  exactly one request (`serve_one_request`), keeps going only while the next
+  one is complete, then hands the connection back (`park_connection`). A
+  `Connection` (fd, remote address, collected bytes, request count, open time,
   deadline) has exactly one owner at a time and moves by `unique_ptr`. Rules
   this earns:
-  - Never block in the reactor. Expired connections are handed to a worker
+  - Never block in the reactor; it receives with `MSG_DONTWAIT`. Expired connections are handed to a worker
     marked `close_only` so the graceful drain happens off the poll thread,
     and the hardware-RTC probe (#314), which can sit on a wedged I2C bus for
     about a second, runs on its own low-frequency timer thread rather than
@@ -445,9 +471,7 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
     can still touch `this` (the wake pipe included) after `~Server()`
     returns. `close_wake_pipe()` racing a detached worker's `wake_reactor()`
     is the concrete consequence; nothing currently guards it.
-  - The reactor enforces only the idle gap (`kKeepAliveIdleSeconds`) and the
-    first-request slowloris bound (`kSocketTimeoutSeconds`, so a client that
-    connects and never sends costs no worker). Caps that should end with a
+  - The reactor enforces the arrival deadlines above and nothing else. Caps that should end with a
     `Connection: close` response (request count, lifetime) belong in
     `serve_one_request`, see the lifetime note above.
   - `Config::max_connections` (512 default; `RLIMIT_NOFILE` is 1024 on a
@@ -464,7 +488,9 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
     same name, `ALPACAHTTP_MAX_CONNECTIONS_PER_IP`) caps open connections per
     peer address. It is counted at accept and released in `close_connection`;
     a connection over it is closed at once with no response, logged at INFO
-    at most once a minute. Every response send is bounded by
+    at most once a minute. An IPv6 host picks its own addresses inside its /64,
+    so the network is counted too, with 4 times the cap
+    (`kNetworkConnectionFactor`). Every response send is bounded by
     `kSendDeadlineSeconds` (120 s) or the response's size at
     `kSendMinBytesPerSecond` (64 KiB/s), whichever is longer
     (`util::send_budget`, `socket_send_allv`'s `deadline`), giving large images
@@ -478,9 +504,18 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
     section) and the environment (`ALPACAHTTP_MOTION_WATCHDOG_SECONDS`),
     routed through its clamping setter (negative -> 0); tested in
     `test_config.cpp`.
-  - Do not reintroduce a worker-side counter or reserve: the previous design
-    counted busy workers as parked and pushed clients to close-per-request at
-    exactly the busiest moments (review of #233).
+  - **One peer address holds at most half the workers**
+    (`worker_share_per_address()`, 16 of the default 32, at least 2), and one
+    IPv6 /64 at most three quarters (`worker_share_per_network()`). A queued
+    connection over the share waits in `ready_queue_`; it is never refused or
+    closed, and a stop ignores the share. A slow reader counts like any other
+    request, since the count ends after the send. A worker that finds only
+    held-back connections records its permit in `withheld_permits_`, and
+    `finish_serving()` returns it; drop neither half, or a queued request waits
+    forever. Tests: the worker-share cases in `test_server_socket.cpp`.
+  - Apart from that share, do not reintroduce a worker-side counter or reserve:
+    the previous design counted busy workers as parked and pushed clients to
+    close-per-request at exactly the busiest moments (review of #233).
   - `live_connections_` is exact by construction (one increment at accept,
     one decrement in `close_connection`) and is **never reset**; a
     connection that straddles a management restart balances in whichever

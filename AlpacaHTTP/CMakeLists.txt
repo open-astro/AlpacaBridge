@@ -195,6 +195,9 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../AlpacaCore/CMakeLists.txt")
     if(TARGET alpacacore_primalucelab)
         add_definitions(-DALPACACORE_ENABLE_PRIMALUCELAB)
     endif()
+    if(TARGET alpacacore_rainbowastro)
+        add_definitions(-DALPACACORE_ENABLE_RAINBOWASTRO)
+    endif()
     if(TARGET alpacacore_altair)
         add_definitions(-DALPACACORE_ENABLE_ALTAIR)
     endif()
@@ -285,6 +288,9 @@ else()
     if(TARGET alpacacore_primalucelab)
         add_definitions(-DALPACACORE_ENABLE_PRIMALUCELAB)
     endif()
+    if(TARGET alpacacore_rainbowastro)
+        add_definitions(-DALPACACORE_ENABLE_RAINBOWASTRO)
+    endif()
     if(TARGET alpacacore_altair)
         add_definitions(-DALPACACORE_ENABLE_ALTAIR)
     endif()
@@ -365,6 +371,7 @@ set(ALPACAHTTP_SOURCES
     src/http/persisted_config_store.cpp
     src/http/secret_store.cpp
     src/http/image_payload.cpp
+    src/http/request_collector.cpp
     src/http/server.cpp
     src/http/thread_join.cpp
     src/util/logging_adapter.cpp
@@ -372,6 +379,7 @@ set(ALPACAHTTP_SOURCES
     src/util/host_timezone.cpp
     src/util/wifi_manager.cpp
     src/util/software_update.cpp
+    src/util/url_password.cpp
     src/discovery/discovery.cpp
 )
 
@@ -681,6 +689,10 @@ if(ALPACAHTTP_BUILD_TESTS)
     target_include_directories(test_secret_store PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     add_test(NAME test_secret_store COMMAND test_secret_store)
 
+    add_executable(test_request_collector tests/test_request_collector.cpp)
+    target_link_libraries(test_request_collector alpacahttp)
+    add_test(NAME test_request_collector COMMAND test_request_collector)
+
     # open-astro#2521: the per-client Connected bookkeeping on its own, over a
     # test clock (src/http/client_connection_ledger.h is an internal seam,
     # hence src/ on the include path): no Router, no devices.
@@ -689,7 +701,7 @@ if(ALPACAHTTP_BUILD_TESTS)
     target_include_directories(test_client_connection_ledger PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     add_test(NAME test_client_connection_ledger COMMAND test_client_connection_ledger)
     
-    # Socket-level tests for the Server request-read path (read_request), which
+    # Socket-level tests for the Server request-read path (RequestCollector), which
     # the test_routing cases bypass. Covers the header-size (431) boundary (#129).
     # Both this target and test_thread_join need src/ on the include path
     # because http/thread_join.h is an internal seam, not public API under
@@ -735,6 +747,10 @@ if(ALPACAHTTP_BUILD_TESTS)
         file(MAKE_DIRECTORY ${TEST_GPIO_CONFIG_PIN_DIR})
         add_test(NAME test_gpio_config_pin COMMAND test_gpio_config_pin WORKING_DIRECTORY ${TEST_GPIO_CONFIG_PIN_DIR})
     endif()
+
+    add_executable(test_url_password tests/test_url_password.cpp)
+    target_link_libraries(test_url_password alpacahttp)
+    add_test(NAME test_url_password COMMAND test_url_password)
 
     add_executable(test_json tests/test_json.cpp)
     target_link_libraries(test_json alpacahttp)

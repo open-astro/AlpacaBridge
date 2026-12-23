@@ -54,6 +54,18 @@ struct Json {
     }
 };
 
+// Text of the upstream that goes into an error message, cut to kMaxUpstreamTextBytes. A client gets the message, the
+// log may, and a failed Connect keeps it, while a reply may be as large as an image. Cut before a character, never
+// inside one.
+constexpr std::size_t kMaxUpstreamTextBytes = 1024;
+
+std::string clipped(std::string_view text) {
+    if (text.size() <= kMaxUpstreamTextBytes) return std::string(text);
+    std::size_t end = kMaxUpstreamTextBytes;
+    while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0U) == 0x80U) --end;
+    return std::string(text.substr(0, end)) + "...";
+}
+
 const char* kind_name(Json::Kind kind) {
     switch (kind) {
         case Json::Kind::Null:
@@ -578,7 +590,7 @@ RemoteAlpacaClient::Reply RemoteAlpacaClient::reply_of(const util::HttpResponse&
         const Json* message = root->find("ErrorMessage");
         const std::string text =
             message != nullptr && message->kind == Json::Kind::String ? message->text : std::string();
-        throw AlpacaException(prefix_ + text, *error_number);
+        throw AlpacaException(prefix_ + clipped(text), *error_number);
     }
     return Reply{std::move(*root), name};
 }
@@ -716,7 +728,7 @@ ImageArray RemoteAlpacaClient::get_image_array(std::size_t max_body_bytes, std::
         // JSON: an error, or an image this server does not parse (rule 3: not a usable reply). Too large to be an
         // Alpaca error: a JSON image, or some other body (a proxy's error page), named by its Content-Type.
         if (response.body.size() > util::kHttpMaxResponseBytes) {
-            const std::string type = response.content_type.empty() ? "no Content-Type" : response.content_type;
+            const std::string type = response.content_type.empty() ? "no Content-Type" : clipped(response.content_type);
             throw RemoteTransportError(prefix_ + "the reply to " + name + " is " +
                                        std::to_string(response.body.size()) + " bytes of " + type +
                                        ", not ImageBytes; this server reads only ImageBytes images");
@@ -750,7 +762,7 @@ ImageArray RemoteAlpacaClient::get_image_array(std::size_t max_body_bytes, std::
         if (error_number > static_cast<std::uint32_t>(std::numeric_limits<int>::max())) {
             throw refuse("has an ErrorNumber outside int");
         }
-        throw AlpacaException(prefix_ + std::string(body.substr(data_start)), static_cast<int>(error_number));
+        throw AlpacaException(prefix_ + clipped(body.substr(data_start)), static_cast<int>(error_number));
     }
     const std::size_t bytes = element_bytes(transmission);
     if (bytes == 0) {

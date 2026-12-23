@@ -326,6 +326,30 @@ TEST_CASE("Remote Alpaca SafetyMonitor Driver - a stalled upstream faults IsSafe
     CHECK(sm.get_link_fault().find("no valid reply to the state poll") != std::string::npos);
 }
 
+// Issue #3922: the getter finds the loss of a faulted link between two polls, and the upstream answers again before
+// the next poll: that poll neither says so in the log nor takes the fault from the reason.
+TEST_CASE("Remote Alpaca SafetyMonitor Driver - a loss a getter latched on a faulted link keeps the fault text",
+          "[remotealpaca][safetymonitor][unit]") {
+    alpacacore::test::CaseLog log;
+    Rig rig;
+    rig.connect();
+    auto& sm = *rig.driver;
+    rig.http.fail_next(3);
+    for (int i = 0; i < 3; ++i) rig.poll();
+    const std::string fault = sm.get_link_fault();
+    REQUIRE(fault.find("no valid reply to the state poll") != std::string::npos);
+    remote::set_poll_paused_for_testing(sm, true);
+    rig.poll(alpacacore::util::kLinkStalenessBound);
+    CHECK_FALSE(sm.get_is_safe());  // this read latches the loss
+    remote::set_poll_paused_for_testing(sm, false);
+    const int calls = rig.http.calls();
+    rig.poll();
+    CHECK(rig.http.calls() == calls);
+    CHECK_FALSE(sm.get_connected());
+    CHECK(sm.get_link_fault() == fault);
+    CHECK(log.count("Communications restored") == 0);
+}
+
 // The getter, not the poll, finds the loss here: the poll is paused, so the frame ages past the bound with no failed
 // poll and no on_lost(). IsSafe's own read latches the loss (PolledState::served()) and answers false, not
 // NotConnected.

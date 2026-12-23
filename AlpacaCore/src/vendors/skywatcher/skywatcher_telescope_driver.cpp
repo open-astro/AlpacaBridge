@@ -5419,9 +5419,10 @@ private:
         }
     }
 
-    // True while a goto still owns RA: no jog has taken an axis from it, and it has not landed.
+    // True while a goto still owns RA: no jog has taken an axis from it, no AbortSlew has stopped it (its body may
+    // still be ending), and it has not landed.
     bool goto_drives_ra_locked() const {
-        return motion_owner_.slew_running() && !parking_ && !homing_ && !restoring_tracking_;
+        return motion_owner_.slew_owns_axes() && !parking_ && !homing_ && !restoring_tracking_;
     }
 
     // Tracking written during a goto (open-astro#3903). RA is the goto's until it lands, so the write sends nothing:

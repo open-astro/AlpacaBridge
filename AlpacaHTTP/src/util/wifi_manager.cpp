@@ -196,6 +196,14 @@ struct WifiManager::BusHandle final : WifiProfileBackend {
         if (bus) sd_bus_unref(bus);
     }
 
+    // False once the connection has dropped (the system bus restarted). sd-bus sees that only when it reads the
+    // socket, so it reads what waits there first; it never blocks.
+    bool alive() {
+        while (sd_bus_process(bus, nullptr) > 0) {
+        }
+        return sd_bus_is_open(bus) > 0;
+    }
+
     // ---- property helpers -------------------------------------------------
 
     std::string prop_string(const char* path, const char* iface, const char* prop) {
@@ -985,10 +993,12 @@ WifiManager::~WifiManager() { delete bus_; }
 
 void WifiManager::ensure_bus_locked() {
     if (profile_backend_) throw WifiError("operation unavailable with injected Wi-Fi profile backend");
-    if (bus_ && bus_->bus) return;
+    if (bus_ && bus_->alive()) return;
     delete bus_;
     bus_ = new BusHandle();
-    int r = sd_bus_default_system(&bus_->bus);
+    // Its own connection, not sd_bus_default_system(): that one belongs to the thread that opened it, and a request's
+    // thread ends before the connection does.
+    int r = sd_bus_open_system(&bus_->bus);
     if (r < 0) {
         delete bus_;
         bus_ = nullptr;
@@ -1062,6 +1072,7 @@ nlohmann::json WifiManager::set_client_adapter(const std::string& mac) {
                                           : "no Wi-Fi adapter reports Mac " + preferred);
         }
     }
+    last_scan_.reset();  // the list of the adapter in use until now
     std::error_code ec;
     std::filesystem::create_directories(state_dir_, ec);
     try {
@@ -1193,33 +1204,57 @@ void WifiManager::set_wireless_enabled(bool enabled) {
 }
 
 nlohmann::json WifiManager::scan() {
+    // One scan at a time: each holds a server worker for its settle wait, so
+    // parallel scans that all waited would leave no worker for anything else.
+    const std::unique_lock<std::mutex> scanning(scan_mutex_, std::try_to_lock);
+    if (!scanning.owns_lock()) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!last_scan_) last_scan_ = access_points_locked();
+        return *last_scan_;
+    }
+
+    bool requested = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        requested = request_scan_locked();
+    }
+    if (requested) {
+        // Give the driver a moment; NM has no synchronous scan API. mutex_ is
+        // free meanwhile, so other calls use the bus. Nothing read before the
+        // wait is used after it: the list below opens the bus and resolves the
+        // device again.
+        clock_.sleep_for(std::chrono::milliseconds(1500));
+    }
+
     std::lock_guard<std::mutex> lock(mutex_);
+    last_scan_.reset();  // a failed read leaves no list of an adapter that may be gone
+    last_scan_ = access_points_locked();
+    return *last_scan_;
+}
+
+bool WifiManager::request_scan_locked() {
     ensure_bus_locked();
-    auto roles = resolved_roles_locked(*bus_);
+    const auto roles = resolved_roles_locked(*bus_);
+    if (roles.count == 0) throw WifiError("no wifi device");
+    // Best-effort scan request; NM throttles ("Scanning not allowed...") and
+    // refuses while the AP is up — in both cases the BSS list it holds is
+    // still the freshest data available, so ignore the error.
+    sd_bus_error err = SD_BUS_ERROR_NULL;
+    sd_bus_message* reply = nullptr;
+    const int r = sd_bus_call_method(bus_->bus, kNmService, roles.client_path.c_str(), kNmWirelessIface, "RequestScan",
+                                     &err, &reply, "a{sv}", 0);
+    if (r >= 0) sd_bus_message_unref(reply);
+    sd_bus_error_free(&err);
+    return r >= 0;
+}
+
+nlohmann::json WifiManager::access_points_locked() {
+    ensure_bus_locked();
+    const auto roles = resolved_roles_locked(*bus_);
     if (roles.count == 0) throw WifiError("no wifi device");
     // Scans go to the client device: a dedicated AP interface often cannot
     // scan while beaconing, and the client device is where a join lands.
     const std::string& dev = roles.client_path;
-
-    // Best-effort scan request; NM throttles ("Scanning not allowed...") and
-    // refuses while the AP is up — in both cases the cached BSS list below is
-    // still the freshest data available, so ignore the error.
-    {
-        sd_bus_error err = SD_BUS_ERROR_NULL;
-        sd_bus_message* reply = nullptr;
-        int r = sd_bus_call_method(bus_->bus, kNmService, dev.c_str(), kNmWirelessIface, "RequestScan", &err, &reply,
-                                   "a{sv}", 0);
-        if (r >= 0) {
-            sd_bus_message_unref(reply);
-            // Give the driver a moment; NM has no synchronous scan API.
-            // The mutex stays held: it is the only thing serializing use of
-            // the shared sd_bus* (not thread-safe), so concurrent status
-            // calls block ~1.5 s behind a scan rather than racing the bus
-            // (PR #198 review round 3).
-            clock_.sleep_for(std::chrono::milliseconds(1500));
-        }
-        sd_bus_error_free(&err);
-    }
 
     // Deduplicate by SSID keeping the strongest signal.
     std::map<std::string, nlohmann::json> best;

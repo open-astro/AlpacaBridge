@@ -376,6 +376,27 @@ TEST_CASE("Remote Alpaca Switch Driver - SetAsync reads StateChangeComplete fals
     CHECK(s.get_switch(0));
 }
 
+// Issue #3922: a CanAsync read that failed at Connect does not say the switch is synchronous, so the poll asks for its
+// StateChangeComplete and a SetAsync writes it through.
+TEST_CASE("Remote Alpaca Switch Driver - a switch whose CanAsync did not read reports its asynchronous change",
+          "[remotealpaca][switch][unit]") {
+    Rig rig;
+    rig.upstream.set_error_for("canasync", "1", 0x500, "busy");
+    rig.connect();
+    auto& s = *rig.driver;
+    require_alpaca_error([&] { (void)s.get_can_async(1); }, 0x500);
+    CHECK(s.get_state_change_complete(1));
+    rig.upstream.set_for("canasync", "1", "true");  // the upstream takes the write
+    s.set_async_value(1, 80.0);
+    CHECK_FALSE(s.get_state_change_complete(1));
+    rig.poll();
+    CHECK_FALSE(s.get_state_change_complete(1));
+    rig.upstream.finish_async();
+    rig.poll();
+    CHECK(s.get_state_change_complete(1));
+    CHECK(s.get_switch_value(1) == 80.0);
+}
+
 // Decision 0023: a member the upstream lacks is NotImplemented. An ISwitchV2 upstream has no Connect and no
 // asynchronous members: it gets Connected=true, CanAsync reads false without asking it, every change is complete, and
 // SetAsync and SetAsyncValue send nothing.

@@ -28,6 +28,9 @@ WeeWX deltas ([decision 0009](../../docs/decisions/0009-link-loss-and-relink-pol
 description. One the feed has not reported is `NotConnected`, because only a Connect can find it. One WeeWX never serves
 (CloudCover, RainRate, SkyBrightness, StarFWHM, WindDirection, WindGust) is `PropertyNotImplemented`.
 
+`weewxUrl` is a `Role::Url` field, so the API refuses a scheme other than http and https, or more than 8192 bytes,
+and a client sees its password masked (http-integration instructions).
+
 The feed is fetched through `util::HttpClient` (decision 0023, issue #1753); no WeeWX file names libcurl. The seam
 holds the body cap, the `http`/`https` allow-list and the call timeout, tested in `test_http_client.cpp`.
 

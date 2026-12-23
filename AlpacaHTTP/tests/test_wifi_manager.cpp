@@ -29,6 +29,8 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <future>
 #include <iostream>
 #include <map>
 #include <optional>
@@ -926,16 +928,36 @@ int main() {
         // case: FakeNmBus keeps libsystemd out of the process and counts the bus it hands out
         // Safety (issue #2898): every sd-bus symbol this binary uses is the fake's, so the real library is
         // not loaded and nothing here can reach the host's system bus.
-        EXPECT(dlsym(RTLD_DEFAULT, "sd_bus_open_system") == nullptr);
+        EXPECT(dlsym(RTLD_DEFAULT, "sd_bus_default_system") == nullptr);
         auto& nm = fresh_nm();
         sd_bus* bus = nullptr;
-        EXPECT(sd_bus_default_system(&bus) >= 0 && bus != nullptr);
+        EXPECT(sd_bus_open_system(&bus) >= 0 && bus != nullptr);
         EXPECT(nm.live_buses() == 1);
         sd_bus_unref(bus);
         EXPECT(nm.live_buses() == 0);
-        nm.script("sd_bus_default_system", {-ECONNREFUSED});
+        nm.script("sd_bus_open_system", {-ECONNREFUSED});
         bus = nullptr;
-        EXPECT(sd_bus_default_system(&bus) == -ECONNREFUSED && bus == nullptr);
+        EXPECT(sd_bus_open_system(&bus) == -ECONNREFUSED && bus == nullptr);
+        // A dropped connection shows only to a call or a process, as sd-bus does.
+        for (const bool by_call : {false, true}) {
+            bus = nullptr;
+            EXPECT(sd_bus_open_system(&bus) >= 0);
+            EXPECT(sd_bus_process(bus, nullptr) == 0 && sd_bus_is_open(bus) == 1);
+            nm.drop_buses();
+            EXPECT(sd_bus_is_open(bus) == 1);
+            if (by_call) {
+                int on = 0;
+                EXPECT(sd_bus_get_property_trivial(bus, kNm, kNmRoot, kNm, "WirelessEnabled", nullptr, 'b', &on) ==
+                       -ECONNRESET);
+            } else {
+                EXPECT(sd_bus_process(bus, nullptr) == 1);
+            }
+            EXPECT(sd_bus_is_open(bus) == 0);
+            EXPECT(sd_bus_call_method(bus, kNm, kNmRoot, kNm, "GetDevices", nullptr, nullptr, "") == -ENOTCONN);
+            EXPECT(sd_bus_process(bus, nullptr) == 1);  // the Disconnected signal
+            EXPECT(sd_bus_process(bus, nullptr) == -ECONNRESET);
+            sd_bus_unref(bus);
+        }
         EXPECT(quiet(nm));
     }
 
@@ -948,7 +970,7 @@ int main() {
         add_setting(profile, "ipv4", "dns", DBusValue::array("u", {DBusValue::u(0x08080808)}));
         const std::string conn = nm.add_connection(profile);
         sd_bus* bus = nullptr;
-        sd_bus_default_system(&bus);
+        sd_bus_open_system(&bus);
         sd_bus_error err = SD_BUS_ERROR_NULL;
         sd_bus_message* m = nullptr;
         EXPECT(sd_bus_call_method(bus, kNm, kNmRoot, kNm, "GetDevices", &err, &m, "") >= 0);
@@ -1031,7 +1053,7 @@ int main() {
         nm.add_device("eth0", "", 0, 1);
         nm.add_access_point(nm.devices[0].path, "Home", 5180, 70);
         sd_bus* bus = nullptr;
-        sd_bus_default_system(&bus);
+        sd_bus_open_system(&bus);
         const std::string wlan0 = nm.devices[0].path;
         sd_bus_error err = SD_BUS_ERROR_NULL;
         char* text = nullptr;
@@ -1086,7 +1108,7 @@ int main() {
         // case: FakeNmBus stores settings as NetworkManager does, without secrets on the way out
         auto& nm = fresh_nm();
         sd_bus* bus = nullptr;
-        sd_bus_default_system(&bus);
+        sd_bus_open_system(&bus);
         sd_bus_error err = SD_BUS_ERROR_NULL;
         const auto send_settings = [&](const char* path, const char* iface, const char* member,
                                        const NmSettings& settings, sd_bus_message** reply) {
@@ -1166,7 +1188,7 @@ int main() {
             nm.add_connection(nm_profile("Home", "uuid-home", "Home", "infrastructure", "wlan0"));
         const std::string hotspot = nm.add_connection(nm_profile("OpenAstro-AP", "uuid-ap", "Rig", "ap"));
         sd_bus* bus = nullptr;
-        sd_bus_default_system(&bus);
+        sd_bus_open_system(&bus);
         sd_bus_error err = SD_BUS_ERROR_NULL;
         const auto activate = [&](const std::string& conn, const std::string& dev) {
             sd_bus_message* reply = nullptr;
@@ -1276,7 +1298,7 @@ int main() {
         auto& nm = fresh_nm();
         {
             WifiManager manager("unused");
-            nm.script("sd_bus_default_system", {-ECONNREFUSED, -ECONNREFUSED});
+            nm.script("sd_bus_open_system", {-ECONNREFUSED, -ECONNREFUSED});
             EXPECT(!manager.available());
             EXPECT(wifi_error([&] { manager.status(); }).find("cannot connect to system bus: ") == 0);
             EXPECT(nm.live_buses() == 0);
@@ -1288,6 +1310,27 @@ int main() {
             EXPECT(!manager.available());  // NetworkManager not answering lists no device
             EXPECT(manager.available());
             EXPECT(nm.live_buses() == 1);  // one bus, opened once and kept
+        }
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: WifiManager opens a new bus connection once the old one has dropped
+        // Issue #3922: the system bus restarted; every request after it answered an error until the server restarted.
+        auto& nm = fresh_nm();
+        {
+            WifiManager manager("unused");
+            nm.add_device("wlan0");
+            EXPECT(manager.available());
+            nm.drop_buses();
+            EXPECT(manager.available());
+            EXPECT(nm.live_buses() == 1);  // the dead one is released
+            EXPECT(manager.status().value("Available", false));
+            nm.drop_buses();
+            nm.script("sd_bus_open_system", {-ECONNREFUSED});
+            EXPECT(wifi_error([&] { manager.status(); }).find("cannot connect to system bus: ") == 0);
+            EXPECT(nm.live_buses() == 0);
+            EXPECT(manager.status().value("Available", false));  // the bus is back
         }
         EXPECT(quiet(nm));
     }
@@ -1508,6 +1551,57 @@ int main() {
         EXPECT((result == nlohmann::json::array({bss("Home", 5180, 80, "WPA2"), bss("Mixed", 5220, 70, "WPA2/WPA3"),
                                                  bss("Sae", 5200, 50, "WPA3"), bss("Old", 2412, 30, "WPA"),
                                                  bss("Cafe", 2412, 20, "Open")})));
+        EXPECT(quiet(nm));
+    }
+
+    {
+        // case: WifiManager runs one scan at a time and answers every other request at once
+        auto& nm = fresh_nm();
+        const std::string wlan0 = nm.add_device("wlan0").path;
+        nm.add_access_point(wlan0, "Cafe", 2412, 20);
+        alpacacore::test::FakeTaskClock clock;
+        const auto ssids = [](const nlohmann::json& list) {
+            std::vector<std::string> names;
+            for (const auto& entry : list) names.push_back(entry["Ssid"]);
+            return names;
+        };
+        using Names = std::vector<std::string>;
+        {
+            WifiManager manager("unused", clock);
+            const auto scan = [&] { return std::async(std::launch::async, [&] { return ssids(manager.scan()); }); };
+            // Scans `others` times while one scan waits; the answers of the others, then of the one.
+            const auto storm = [&](std::size_t others, const std::function<void()>& while_waiting) {
+                auto running = scan();
+                EXPECT(clock.wait_for_waiters(1, std::chrono::milliseconds(2000)));
+                while_waiting();
+                std::vector<std::future<Names>> rest;
+                for (std::size_t i = 0; i < others; ++i) rest.push_back(scan());
+                rest.push_back(std::async(std::launch::async, [&] { return Names{manager.status()["Device"]}; }));
+                bool at_once = true;
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                for (auto& other : rest) {
+                    at_once = other.wait_until(deadline) == std::future_status::ready && at_once;
+                }
+                EXPECT(at_once);  // no answer needed the clock to move
+                const Names status = rest.back().get();
+                rest.pop_back();
+                EXPECT(status == Names{"wlan0"});
+                std::vector<Names> answers;
+                for (auto& other : rest) answers.push_back(other.get());
+                clock.advance(std::chrono::milliseconds(1500));
+                answers.push_back(running.get());
+                return answers;
+            };
+            // Before any scan has ended the others get what NetworkManager lists, read once for all of them.
+            const auto first = storm(31, [] {});
+            EXPECT(first == std::vector<Names>(32, Names{"Cafe"}));
+            EXPECT(nm.count("RequestScan") == 1);
+            EXPECT(nm.count("GetAllAccessPoints") == 3);  // the others, the status and the scan
+            // Later they get the last scan's list, and the scan itself a new one.
+            const auto second = storm(3, [&] { nm.add_access_point(wlan0, "New", 2437, 90); });
+            EXPECT(second == std::vector<Names>({{"Cafe"}, {"Cafe"}, {"Cafe"}, {"New", "Cafe"}}));
+            EXPECT(nm.count("RequestScan") == 2);
+        }
         EXPECT(quiet(nm));
     }
 
