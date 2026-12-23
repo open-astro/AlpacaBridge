@@ -4203,8 +4203,8 @@ private:
 
     // open-astro#436: refuse a goto whose target sits below the configured
     // altitude floor. InvalidOperation, not InvalidValue: the coordinates are valid,
-    // the slew would fail at a limit (ITelescopeV4). Goto entry points only; Park, FindHome, MoveAxis and Sync
-    // are exempt.
+    // the slew would fail at a limit (ITelescopeV4). Goto entry points only; Park,
+    // FindHome, MoveAxis and Sync are exempt.
     void check_target_altitude_locked(double ra, double dec, const char* context) const {
         if (!motion_limits_.altitude_limit_enabled()) return;
         double lst = local_sidereal_hours();
