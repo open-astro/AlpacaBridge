@@ -328,6 +328,76 @@ void run_config_roundtrip_table(alpacahttp::Router& router) {
             R"({"connectionType":"serial","portPath":"/dev/ttyACM-dew"})");
 #endif
 
+#ifdef ALPACACORE_ENABLE_RAINBOWASTRO
+        {
+            // case: rainbowastro telescope config round-trips
+            // Every declared field of a network entry survives the sanitizer, the unused serial and auto ones included
+            // (ADR 0004): the model, the site elevation, the host-side park position, the optics and the motion limits.
+            const auto cfg = roundtrip_config(router,
+                                              {{"vendor", "rainbowastro"},
+                                               {"deviceType", "telescope"},
+                                               {"deviceNumber", 9741},
+                                               {"connectionType", "network"},
+                                               {"host", "192.168.5.1"},
+                                               {"tcpPort", 7101},
+                                               {"portPath", "/dev/ttyUSB2"},
+                                               {"mountIndex", 1},
+                                               {"model", "MC700GE"},
+                                               {"siteElevation", 1234.5},
+                                               {"parkAltitude", 12.5},
+                                               {"parkAzimuth", 180.0},
+                                               {"apertureDiameter", 0.13},
+                                               {"focalLength", 0.91},
+                                               {"moveAxisTimeLimitSeconds", 45},
+                                               {"maxSyncOffsetDegrees", 7.5}},
+                                              "Telescope", 9741);
+            EXPECT(cfg.is_object() && !cfg.empty());
+            EXPECT(cfg.value("vendor", "") == "rainbowastro");
+            EXPECT(cfg.value("connectionType", "") == "network");
+            EXPECT(cfg.value("host", "") == "192.168.5.1");
+            EXPECT(cfg.value("tcpPort", -1) == 7101);
+            EXPECT(cfg.value("portPath", "") == "/dev/ttyUSB2");
+            EXPECT(cfg.value("mountIndex", -1) == 1);
+            // The exact name, never a prefix match: MC700GE stays MC700GE, not MC700GEII.
+            EXPECT(cfg.value("model", "") == "MC700GE");
+            EXPECT(cfg.value("siteElevation", -1.0) == 1234.5);
+            EXPECT(cfg.value("parkAltitude", -1.0) == 12.5);
+            EXPECT(cfg.value("parkAzimuth", -1.0) == 180.0);
+            EXPECT(cfg.value("apertureDiameter", -1.0) == 0.13);
+            EXPECT(cfg.value("focalLength", -1.0) == 0.91);
+            EXPECT(cfg.value("moveAxisTimeLimitSeconds", -1) == 45);
+            EXPECT(cfg.value("maxSyncOffsetDegrees", -1.0) == 7.5);
+            remove_device(router, "rainbowastro", "telescope", 9741);
+        }
+        {
+            // case: rainbowastro telescope refuses a model it does not know
+            // The catalog's per-field rule compares whole names, so a prefix or a different case is refused from the
+            // API.
+            const auto response =
+                route_request(router, "POST", "/management/v1/configuredevice",
+                              R"({"vendor":"rainbowastro","deviceType":"telescope","deviceNumber":9742,)"
+                              R"("connectionType":"auto","model":"MC700"})");
+            const auto json = nlohmann::json::parse(response.body(), nullptr, false);
+            EXPECT(!json.is_discarded());
+            EXPECT(json.value("ErrorNumber", 0) != 0);
+            EXPECT(json.value("ErrorMessage", "").find("model") != std::string::npos);
+        }
+        {
+            // case: rainbowastro telescope refuses a site elevation out of range
+            // Falsified by: rainbowastro_fields.h kRainbowAstroSiteElevation dropping its .max (the entry would save,
+            // and the driver would read the value as unset with no warning).
+            const auto response =
+                route_request(router, "POST", "/management/v1/configuredevice",
+                              R"({"vendor":"rainbowastro","deviceType":"telescope","deviceNumber":9744,)"
+                              R"("connectionType":"auto","siteElevation":10001})");
+            const auto json = nlohmann::json::parse(response.body(), nullptr, false);
+            EXPECT(!json.is_discarded());
+            EXPECT(json.value("ErrorNumber", 0) != 0);
+            EXPECT(json.value("ErrorMessage", "").find("siteElevation is out of range (min -300) (max 10000)") !=
+                   std::string::npos);
+        }
+#endif
+
 #ifdef ALPACACORE_ENABLE_BISQUE
         add("bisque", "telescope", "Telescope", "", R"({"host":"skyx.test","tcpPort":3041,"connectionType":"serial"})",
             R"({"host":"skyx.test","tcpPort":3041})");
@@ -508,6 +578,9 @@ void run_config_roundtrip_table(alpacahttp::Router& router) {
 #ifdef ALPACACORE_ENABLE_ONSTEP
         mounts.push_back({"onstep", kAutoOrSerialOrNetwork, ""});
 #endif
+#ifdef ALPACACORE_ENABLE_RAINBOWASTRO
+        mounts.push_back({"rainbowastro", kAutoOrSerialOrNetwork, ""});
+#endif
 #ifdef ALPACACORE_ENABLE_ZWO
         mounts.push_back({"zwo", "Invalid connection type. Use 'serial', 'network', or 'auto'", ""});
 #endif
@@ -587,6 +660,21 @@ void run_config_roundtrip_table(alpacahttp::Router& router) {
             R"({"connectionType":"network","host":"192.0.2.61","tcpPort":0})",
             "tcpPort is out of range (min 1) (max 65535)", "{}", true,
             R"({"connectionType":"network","host":"192.0.2.61","tcpPort":0})",
+            {"config normalized: tcpPort is out of range (min 1) (max 65535)"}, {"Skipping persisted device"});
+#endif
+
+#ifdef ALPACACORE_ENABLE_RAINBOWASTRO
+        // The #380 rule, with OnStep's texts: a Rainbow Astro network entry with an empty host, or a TCP port outside
+        // 1-65535, is refused from the API naming the field, and a saved one is warned about, kept as saved and
+        // registered, so the connect refuses it.
+        pin("Rainbow Astro network with empty host", "rainbowastro", "telescope", "Telescope",
+            R"({"connectionType":"network","host":""})", "Host IP address is required", "{}", true,
+            R"({"connectionType":"network","host":""})", {"config normalized: Host IP address is required"},
+            {"Skipping persisted device", "treating it as \"serial\""});
+        pin("Rainbow Astro network with port 0", "rainbowastro", "telescope", "Telescope",
+            R"({"connectionType":"network","host":"192.0.2.62","tcpPort":0})",
+            "tcpPort is out of range (min 1) (max 65535)", "{}", true,
+            R"({"connectionType":"network","host":"192.0.2.62","tcpPort":0})",
             {"config normalized: tcpPort is out of range (min 1) (max 65535)"}, {"Skipping persisted device"});
 #endif
 

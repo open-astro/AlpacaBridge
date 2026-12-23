@@ -33,7 +33,7 @@ inline void require_current_thermal_reading(std::optional<std::chrono::nanosecon
     if (age && *age <= kThermalReadingLimit) return;
     throw AlpacaException::asked_too_early(member + " has no reading from the last " +
                                            std::to_string(kThermalReadingLimit.count()) +
-                                           " s; the camera is not read during an exposure");
+                                           " s; the camera is not read while it is busy, such as during an exposure");
 }
 
 }  // namespace alpacacore::util

@@ -12,6 +12,7 @@
 
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/shared_link_registry.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_protocol_wrapper.h>
 
 #include <algorithm>
@@ -21,7 +22,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
-#include <map>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -287,35 +288,12 @@ private:
 
 namespace {
 
-// One live session per canonical port path. The map holds weak pointers: the drivers own the sessions, and a
-// session closes its port when the last of them lets go. Each port has its own open lock, so a unit still in its
-// handshake never holds up a Connect on another port.
-struct RegistrySlot {
-    std::shared_ptr<std::mutex> open_mutex = std::make_shared<std::mutex>();
-    std::weak_ptr<PrimaLuceLink> session;
-};
-
-std::mutex& registry_mutex() {  // leaf: the map only, never held across an open
-    static std::mutex m;
-    return m;
-}
-
-std::map<std::string, RegistrySlot>& registry() {
-    static std::map<std::string, RegistrySlot> sessions;
-    return sessions;
-}
-
-// The live session on @p key, or none. Takes registry_mutex() for the lookup only: link_alive() may release a lost
-// port (issue #3481), so it runs outside that leaf lock.
-std::shared_ptr<PrimaLuceLink> live_session(const std::string& key) {
-    std::shared_ptr<PrimaLuceLink> existing;
-    {
-        std::lock_guard<std::mutex> lock(registry_mutex());
-        const auto it = registry().find(key);
-        if (it == registry().end()) return nullptr;
-        existing = it->second.session.lock();
-    }
-    return existing && existing->link_alive() ? existing : nullptr;
+// One live session per canonical port path. The drivers own the sessions, and a session closes its port when the last
+// of them lets go. A unit still in its handshake never holds up a Connect on another port.
+util::SharedLinkRegistry<PrimaLuceLink>& registry() {
+    // NOLINTNEXTLINE(cppcoreguidelines-owning-memory): never destroyed (exit order)
+    static auto* sessions = new util::SharedLinkRegistry<PrimaLuceLink>;
+    return *sessions;
 }
 
 PrimaLuceFocuserStatus parse_motor_status(const json::Value& position, const json::Value& status) {
@@ -340,29 +318,11 @@ std::shared_ptr<PrimaLuceLink> PrimaLuceLink::acquire(const PrimaLuceConnectionC
     std::string key = std::filesystem::canonical(config.serial_port, ec).string();
     if (ec) key = config.serial_port;  // a missing node: the open below reports it
 
-    // The port's open lock is held across the open, so a focuser and a rotator connecting at the same moment open
-    // the port once and the second joins. registry_mutex() is taken only briefly, never across the open: a unit
-    // in its handshake (up to seconds on a mute one) never holds up another port. Order: the open lock, then
-    // registry_mutex(); the open takes the serial-port registry's own lock inside, never under registry_mutex().
-    // link_alive() runs outside registry_mutex() too: it may release a lost port the same way (issue #3481).
-    std::shared_ptr<std::mutex> open_mutex;
-    std::shared_ptr<PrimaLuceLink> existing;
-    {
-        std::lock_guard<std::mutex> lock(registry_mutex());
-        auto& slot = registry()[key];
-        existing = slot.session.lock();
-        open_mutex = slot.open_mutex;
-    }
-    if (existing && existing->link_alive()) return existing;
-    existing.reset();
-    std::lock_guard<std::mutex> open_lock(*open_mutex);
-    if (auto joined = live_session(key)) return joined;  // opened while this call waited
+    // A focuser and a rotator connecting at the same moment open the port once and the second joins. A Connect that
+    // arrives while the last holder is still closing the port waits for that close.
     PrimaLuceConnectionConfig resolved = config;
     resolved.serial_port = key;
-    auto session = std::make_shared<PrimaLuceLink>(OpenTag{}, resolved);
-    std::lock_guard<std::mutex> lock(registry_mutex());
-    registry()[key].session = session;
-    return session;
+    return registry().acquire(key, [&resolved] { return std::make_unique<PrimaLuceLink>(OpenTag{}, resolved); });
 }
 
 PrimaLuceLink::PrimaLuceLink(OpenTag, const PrimaLuceConnectionConfig& config)
@@ -418,16 +378,16 @@ std::optional<double> PrimaLuceLink::focuser_temperature() {
     return std::nullopt;
 }
 
-PrimaLuceAck PrimaLuceLink::focuser_goto(std::int32_t position) {
+PrimaLuceAck PrimaLuceLink::focuser_goto(std::int32_t position, const std::function<void()>& before_send) {
     const std::string step = std::to_string(position < 0 ? 0 : position);
     const std::string move_abs = "{\"MOVE_ABS\":{\"STEP\":" + step + "}}";
-    if (move_abs_.load()) return impl_->io.command("cmd", "MOT1", move_abs);
-    const PrimaLuceAck ack = impl_->io.command("cmd", "MOT1", "{\"GOTO\":" + step + "}");
+    if (move_abs_.load()) return impl_->io.command("cmd", "MOT1", move_abs, before_send);
+    const PrimaLuceAck ack = impl_->io.command("cmd", "MOT1", "{\"GOTO\":" + step + "}", before_send);
     if (ack != PrimaLuceAck::Refused) return ack;
     // The vendor driver 3.7 moves every model with GOTO; INDI moves the ESATTO with MOVE_ABS. A unit that refuses
     // GOTO gets MOVE_ABS once, and for the rest of the session when it takes it.
     // TODO(primalucelab): drop the fallback once the rig shows which command each firmware takes.
-    const PrimaLuceAck fallback = impl_->io.command("cmd", "MOT1", move_abs);
+    const PrimaLuceAck fallback = impl_->io.command("cmd", "MOT1", move_abs, before_send);
     if (fallback == PrimaLuceAck::Accepted && !move_abs_.exchange(true)) {
         ALPACA_LOG_WARN(kLog, info_.modname + " refused GOTO and took MOVE_ABS; using MOVE_ABS from now on");
     }
@@ -464,16 +424,15 @@ PrimaLuceRotatorStatus PrimaLuceLink::rotator_status() {
     return s;
 }
 
-PrimaLuceAck PrimaLuceLink::rotator_move(double device_degrees) {
+PrimaLuceAck PrimaLuceLink::rotator_move(double device_degrees, const std::function<void()>& before_send) {
     const double d = std::clamp(device_degrees, -180.0, 180.0);
-    return impl_->io.command("cmd", "MOT2", "{\"MOVE_ABS\":{\"DEG\":" + number_text(d) + "}}");
+    return impl_->io.command("cmd", "MOT2", "{\"MOVE_ABS\":{\"DEG\":" + number_text(d) + "}}", before_send);
 }
 
 PrimaLuceAck PrimaLuceLink::rotator_stop() { return impl_->io.command("cmd", "MOT2", "{\"MOT_STOP\":\"\"}"); }
 
-void reset_primalucelab_link_registry_for_testing() {
-    std::lock_guard<std::mutex> lock(registry_mutex());
-    registry().clear();
-}
+void reset_primalucelab_link_registry_for_testing() { registry().clear_for_testing(); }
+
+util::SharedLinkSeams& primalucelab_link_registry_seams_for_testing() { return registry().seams_for_testing(); }
 
 }  // namespace alpacacore::vendor::primalucelab

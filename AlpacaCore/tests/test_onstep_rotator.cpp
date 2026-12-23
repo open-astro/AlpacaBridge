@@ -369,6 +369,30 @@ TEST_CASE("OnStep Rotator Driver - a move while derotating is InvalidOperation",
     driver->set_connected(false);
 }
 
+// Issue #3922: a poll that reads the derotator running is still a measurement with no command after it.
+TEST_CASE("OnStep Rotator Driver - a move to the polled angle after derotation reads not moving",
+          "[onstep][rotator][unit]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    Controller controller;
+    set_rotator(controller, 0.0);
+    auto driver = controller.rotator();
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    onstep::set_onstep_rotator_poll_paused_for_testing(*driver, true);
+    {
+        std::lock_guard<std::mutex> lock(controller.state->mutex);
+        controller.state->derotating = true;
+    }
+    onstep::poll_onstep_rotator_now_for_testing(*driver);
+    {
+        std::lock_guard<std::mutex> lock(controller.state->mutex);
+        controller.state->derotating = false;  // switched off at the controller after that poll
+    }
+    driver->move_mechanical(0.0);
+    CHECK_FALSE(driver->get_is_moving());
+    driver->set_connected(false);
+}
+
 // A move the controller refuses ('0') throws InvalidOperation with the :GE# reason, read right after it.
 // Falsified by: onstep_rotator_driver.cpp move_mechanical_to() ignoring rotator_goto()'s false.
 TEST_CASE("OnStep Rotator Driver - a refused move reports the controller's reason", "[onstep][rotator][unit]") {

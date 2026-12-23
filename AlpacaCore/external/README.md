@@ -103,6 +103,7 @@ own redistribution terms still apply to the SDK files themselves.
 | Astroasis (docs only) | None found in the installer | `external/oasisastro/README.md` is a protocol reference reverse-engineered (decompilation/disassembly) from the vendor's public ASCOM installer. The installer itself is not committed (`*.exe` is gitignored) — it was only an analysis input. The driver speaks the USB HID protocol directly via `hidapi`; no vendor SDK binary is extracted, redistributed, or linked. |
 | OnStep (docs only) | GPL-3.0-or-later, Copyright (C) 2021-2026 Howard Dutton (`external/OnStep/LICENSE`, from OnStepX) | OnStepX's command reference (`external/OnStep/COMMAND_REFERENCE.md`), unmodified at a pinned commit (`external/OnStep/README.md`); GPL-3.0 is compatible with this repository's AGPL-3.0. No firmware or binaries |
 | Protocol docs: Bisque, Celestron, iOptron, Losmandy, SynScan, ZWO mounts (docs only) | None — vendor-authored protocol references, converted to Markdown | Redistributed as driver-development references; no SDK binaries, drivers speak the documented protocols directly |
+| Rainbow Astro (docs only) | None: `external/RainbowAstro/RST-protocol.md` is a protocol summary written in our own words | Driver-development reference from the behaviour of the vendor's HUBO-i ASCOM driver and the vendor protocol PDFs; no SDK binaries and no vendor, INDI or INDIGO code |
 
 The QHY/ToupTek/SVBONY subsets carry no written redistribution grant from the
 vendor; they are vendored unmodified from the vendors' public SDK downloads so

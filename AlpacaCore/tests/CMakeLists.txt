@@ -48,9 +48,12 @@ set(TEST_SOURCES
     test_unique_id.cpp
     test_device_name.cpp
     test_polled_state.cpp
+    test_fifo_mutex.cpp
     test_link_epoch.cpp
     # The bounded outbound TCP connect the mount wrappers share (#2711).
     test_tcp_connect.cpp
+    # The TCP endpoint claim the ZWO and Rainbow Astro mount wrappers share.
+    test_network_endpoint_claim.cpp
     test_stream_link_health.cpp
     # SDK-free ZWO open bookkeeping (issue #1500): runs on every host.
     test_zwo_shared_open_table.cpp
@@ -62,6 +65,7 @@ set(TEST_SOURCES
     test_filterwheel_slots.cpp
     test_utc_offset.cpp
     test_hold_window.cpp
+    test_shared_link_registry.cpp
     test_rate_offset_model.cpp
     test_pointing_math.cpp
     test_fake_mount_motion_model.cpp
@@ -215,6 +219,8 @@ if(TARGET alpacacore_skywatcher)
     # Auto-detect resolves at connect time (issue #659).
     list(APPEND TEST_SOURCES test_skywatcher_telescope_deferred_connect.cpp)
     list(APPEND TEST_SOURCES test_skywatcher_motion_owner.cpp)
+    # Interrupted gotos, Tracking and AtHome that follow the axes, a rebuilt UDP socket (open-astro#3903)
+    list(APPEND TEST_SOURCES test_skywatcher_motion_state.cpp)
     # Mull survivors in the Sky-Watcher telescope (sa, sb), wrapper and catalog (sc) (#3673).
     list(APPEND TEST_SOURCES test_skywatcher_mutation_sa.cpp test_skywatcher_mutation_sb.cpp
         test_skywatcher_mutation_sc.cpp)
@@ -314,6 +320,22 @@ if(TARGET alpacacore_onstep)
     list(APPEND TEST_SOURCES test_onstep_rotator.cpp)
     # The OnStepX auxiliary features as a Switch on the same link, with its [stress] cases (issue #2222).
     list(APPEND TEST_SOURCES test_onstep_switch.cpp)
+endif()
+if(TARGET alpacacore_rainbowastro)
+    # The Rainbow Astro RST/MC mount: the wire helpers and serial port enumeration, the fake mount's own cases, and
+    # the driver's required cases. In alpacacore_tests while the all-vendors binary links; if it reaches the arm64
+    # call-reach limit ("relocation truncated"), the driver cases move to a binary of their own as PrimaLuceLab's did,
+    # and the [stress] registration stays here.
+    list(APPEND TEST_SOURCES test_rainbowastro_protocol.cpp)
+    list(APPEND TEST_SOURCES test_rainbowastro_fake.cpp)
+    list(APPEND TEST_SOURCES test_rainbowastro_telescope.cpp)
+    list(APPEND TEST_SOURCES test_rainbowastro_motion.cpp)
+    list(APPEND TEST_SOURCES test_rainbowastro_failures.cpp)
+    list(APPEND TEST_SOURCES test_rainbowastro_wrapper.cpp)
+    list(APPEND TEST_SOURCES test_rainbowastro_clock_trust.cpp)
+    list(APPEND TEST_SOURCES test_rainbowastro_telescope_deferred_connect.cpp)
+    # The telescope [stress] registration (check_stress_registration.py rule 4: listed inside this block).
+    list(APPEND TEST_SOURCES test_rainbowastro_concurrency_stress.cpp)
 endif()
 if(TARGET alpacacore_http_client)
     # The util::HttpClient libcurl implementation against a loopback server, and its
@@ -561,6 +583,11 @@ endif()
 if(TARGET alpacacore_onstep)
     target_link_libraries(alpacacore_tests PRIVATE alpacacore_onstep)
     target_compile_definitions(alpacacore_tests PRIVATE ALPACACORE_ENABLE_ONSTEP)
+endif()
+if(TARGET alpacacore_rainbowastro)
+    # The guard is not inherited from the vendor target: without it contract_sweep.h compiles no Rainbow Astro entry.
+    target_link_libraries(alpacacore_tests PRIVATE alpacacore_rainbowastro)
+    target_compile_definitions(alpacacore_tests PRIVATE ALPACACORE_ENABLE_RAINBOWASTRO)
 endif()
 if(TARGET alpacacore_http_client)
     target_link_libraries(alpacacore_tests PRIVATE alpacacore_http_client)

@@ -12,6 +12,7 @@
 
 #include <PlayerOneCamera.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/logging.h>
 #include <alpacacore/util/sdk_text.h>
 #include <alpacacore/util/usb_replug.h>
 #include <alpacacore/vendor/playerone/playerone_sdk_wrapper.h>
@@ -147,9 +148,11 @@ class PlayerOneSDKWrapper::Impl {
 public:
     struct CameraUsage {
         int open_count{0};
+        // False while holders remain of an open close_stale_open() closed: the next open_camera() opens again.
+        bool open{false};
         bool initialized{false};
         // The Player One USB devices on the bus at the POAOpenCamera, with their device numbers (#3688):
-        // camera_replugged() compares them. Taken at the first open only.
+        // camera_replugged() compares them. Taken at each POAOpenCamera.
         util::UsbDevnumSnapshot usb{};
     };
 
@@ -195,8 +198,9 @@ std::vector<PlayerOneCameraInfo> PlayerOneSDKWrapper::enumerate_cameras() {
 void PlayerOneSDKWrapper::open_camera(int camera_id) {
     std::lock_guard<std::mutex> lock(pimpl_->mutex_);
     auto& usage = pimpl_->usage_[camera_id];
-    if (usage.open_count == 0) {
+    if (!usage.open) {
         throw_on_error(POAOpenCamera(camera_id), "POAOpenCamera", AlpacaError::InvalidValue);
+        usage.open = true;
         usage.usb = util::UsbDevnumSnapshot::take("/sys", "a0a0");  // Player One's USB vendor ID (#3688)
     }
     ++usage.open_count;
@@ -205,7 +209,26 @@ void PlayerOneSDKWrapper::open_camera(int camera_id) {
 bool PlayerOneSDKWrapper::camera_replugged(int camera_id) {
     std::lock_guard<std::mutex> lock(pimpl_->mutex_);
     const auto it = pimpl_->usage_.find(camera_id);
-    return it != pimpl_->usage_.end() && it->second.open_count > 0 && it->second.usb.changed();
+    return it != pimpl_->usage_.end() && it->second.open && it->second.usb.changed();
+}
+
+void PlayerOneSDKWrapper::close_stale_open(int camera_id) {
+    std::lock_guard<std::mutex> lock(pimpl_->mutex_);
+    const auto it = pimpl_->usage_.find(camera_id);
+    if (it == pimpl_->usage_.end() || !it->second.open) return;
+    // An open from before a replug answers a temperature of -300 with POA_OK (rig, Ceres 462M, #3688).
+    constexpr double kAbsoluteZeroC = -273.15;
+    POAConfigValue value{};
+    POABool is_auto = POA_FALSE;
+    const POAErrors err = POAGetConfig(camera_id, POA_TEMPERATURE, &value, &is_auto);
+    const bool stale = err == POA_OK ? value.floatValue < kAbsoluteZeroC
+                                     : err == POA_ERROR_INVALID_ID || map_poa_error(err) == AlpacaError::NotConnected;
+    if (!stale) return;
+    ALPACA_LOG_WARN("PlayerOne", "The open of camera id " + std::to_string(camera_id) +
+                                     " no longer reaches the camera; closing it so that it can be opened again");
+    POACloseCamera(camera_id);
+    it->second.open = false;
+    it->second.initialized = false;
 }
 
 void PlayerOneSDKWrapper::init_camera(int camera_id) {
@@ -225,7 +248,7 @@ void PlayerOneSDKWrapper::close_camera(int camera_id) {
     }
     --it->second.open_count;
     if (it->second.open_count == 0) {
-        POACloseCamera(camera_id);
+        if (it->second.open) POACloseCamera(camera_id);
         pimpl_->usage_.erase(it);
     }
 }

@@ -566,8 +566,9 @@ TEST_CASE("ZWO CAA Rotator Driver - the rotation limit comes from the reported m
         sdk.reported_max_degree = 0.0;
         auto driver = zwo::create_zwo_caa_rotator(0, sdk.id, sdk, clock);
         driver->set_connected(true);
-        driver->set_target_position(330.0);
-        CHECK(driver->get_target_position() == 30.0);
+        require_alpaca_error([&] { driver->move_mechanical(330.0); }, AlpacaError::InvalidValue);
+        driver->move_mechanical(290.0);
+        CHECK(sdk.last_move_mechanical == 290.0);
     }
     {
         sdk.reported_max_degree.reset();
@@ -577,8 +578,9 @@ TEST_CASE("ZWO CAA Rotator Driver - the rotation limit comes from the reported m
         driver->set_connected(false);
         sdk.max_degree = 0.0;  // neither reports one on the reconnect: the 180 from before stands
         driver->set_connected(true);
-        driver->set_target_position(200.0);
-        CHECK(driver->get_target_position() == 20.0);
+        require_alpaca_error([&] { driver->move_mechanical(200.0); }, AlpacaError::InvalidValue);
+        driver->move_mechanical(170.0);
+        CHECK(sdk.last_move_mechanical == 170.0);
     }
 }
 

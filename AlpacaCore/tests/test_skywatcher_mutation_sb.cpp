@@ -487,12 +487,11 @@ TEST_CASE("Sky-Watcher telescope - a refused goto start leaves no slew that refu
     CHECK_NOTHROW(rig.driver->set_site_longitude(kLongitude + 0.5));
 }
 
-TEST_CASE("Sky-Watcher telescope - a PulseGuide in a goto's start window is refused after jogs took both axes",
+TEST_CASE("Sky-Watcher telescope - a PulseGuide in a goto's start window is accepted after jogs took both axes",
           "[skywatcher][mutation]") {
     Rig rig;
     call_stepping(rig.clock, [&] { rig.driver->set_tracking(true); });
-    // The goto body is held at its spawn until the case releases it: only the start window's hold says a goto is
-    // on its way.
+    // The goto body is held at its spawn until the case releases it.
     auto release = std::make_shared<std::atomic<bool>>(false);
     sw::seams_for_testing(*rig.driver).slew_spawn.set([release](std::function<void()> body) {
         return std::thread([release, body = std::move(body)] {
@@ -501,17 +500,19 @@ TEST_CASE("Sky-Watcher telescope - a PulseGuide in a goto's start window is refu
         });
     });
     rig.driver->slew_to_coordinates_async(std::fmod(rig.driver->get_sidereal_time() - 1.0 + 24.0, 24.0), 35.0);
-    // Jogs take both axes from the goto's claim; the Dec jog then stops, so nothing but the start window's hold
-    // still says the goto is on its way when the Dec pulse asks.
+    // A jog ends the goto (#3903): its body will send nothing, so the start window's hold ends too, and once the Dec
+    // jog stops Dec is free for the pulse.
     call_stepping(rig.clock, [&] { rig.driver->move_axis(0, 1.0); });
     call_stepping(rig.clock, [&] { rig.driver->move_axis(1, 1.0); });
     call_stepping(rig.clock, [&] { rig.driver->move_axis(1, 0.0); });
     std::string message;
+    const int targets = rig.mount.frames_seen('S');
     const int code = alpacacore::test::error_code_of([&] { rig.driver->pulse_guide(kNorth, 100); }, &message);
     INFO(message);
     release->store(true);
-    CHECK(code == alpacacore::AlpacaError::InvalidOperation);
-    CHECK(message.find("not allowed while a slew, park or home is running") != std::string::npos);
+    CHECK(code == 0);
+    static_cast<void>(step_until(rig.clock, [] { return false; }, {.limit = 2s}));
+    CHECK(rig.mount.frames_seen('S') == targets);
     rig.driver->abort_slew();
 }
 

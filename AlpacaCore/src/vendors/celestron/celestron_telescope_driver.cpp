@@ -1679,10 +1679,12 @@ public:
     }
 
     // True while the cap body of `axis` still owns its move: connected, not cancelled or superseded, no newer command
-    // took the axis (its claim holds) and the axis still jogs. Caller holds mutex_.
+    // claimed the axis and the axis still jogs. Caller holds mutex_.
+    // #3905: a stop bumps the claim's cancel count before it goes out, so that count does not end the cap. A stop the
+    // mount answered clears the jog flag and cancels the body, and one that failed does neither.
     bool move_axis_cap_owns_locked(int axis, const util::MotionClaim& claim, const util::OperationContext& ctx) const {
-        return connected_ && ctx.stop_reason() == util::StopReason::None && !lost_locked(claim) &&
-               manual_axis_slewing_[axis];
+        return connected_ && ctx.stop_reason() == util::StopReason::None &&
+               motion_owner_.stop_reason(claim) != util::StopReason::Superseded && manual_axis_slewing_[axis];
     }
 
     // The hooks of one axis's verified stop. Each runs with no driver lock held between exchanges (decision 0016).
@@ -2645,7 +2647,7 @@ public:
         // claim under mutex_ before every chunk). A pulse on the other axis keeps running. A stop claims nothing and
         // cancels its axis. Axis 2 never gets here: the argument check refuses it.
         util::MotionOwner::JogStart jog;
-        util::MotionClaim mine;  // a stop's stays empty, so it is never lost: the initiator lock keeps others out
+        util::MotionClaim mine;
         if (moving) {
             mine = jog.claim(motion_owner_, axis);
             move_axis_claim_[axis] = mine;  // #2409: the cap's stop acts only while this MoveAxis owns the axis
@@ -2655,11 +2657,16 @@ public:
                     motion_owner_.observe(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, 1 - axis)),
                     homing_};
             }
+            // #3905: the jog took the home search over, so nothing completes it. leftover_ knows of its other axis,
+            // which moves no longer than the jog: every stop of the jog stops both.
+            homing_ = false;
         } else if (stop_goto) {
+            const std::uint8_t leftover = leftover_axes_locked();
             motion_owner_.cancel_keep_jogs(util::MotionOwner::kBothAxes);
             // The initiator lock keeps every other command out until the stops are sent, so the gate needs no claim.
             const std::string stop_error = stop_park_slew(lock, [] { return true; });
             if (!stop_error.empty()) {
+                keep_leftover_locked(leftover);
                 last_home_error_.clear();
                 last_slew_error_ = "MoveAxis stop failed: " + stop_error;
                 // The mount may still be moving: leave Slewing and the slew state as they were.
@@ -2668,6 +2675,17 @@ public:
             homing_ = false;
             set_jogs_locked(false, false);
         } else {
+            // #3905: the jog and its cap end only once the mount answered. The initiator lock keeps every other
+            // command out, and the cap's own stop waits its turn in the send gate and finds the jog gone.
+            try {
+                send_motion_locked(
+                    lock, [] { return true; },
+                    [axis] { CelestronProtocolWrapper::instance().move_axis_variable_rate(axis, 0.0); });
+            } catch (const std::exception& ex) {
+                last_home_error_.clear();
+                last_slew_error_ = std::string("MoveAxis stop failed: ") + ex.what();
+                throw;
+            }
             motion_owner_.cancel(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
         }
 
@@ -2675,8 +2693,8 @@ public:
         slew_hold_.clear();
         manual_axis_slewing_[axis] = moving;
         // A renewal or a stop ends the cap of the move it replaces (decision 0006 rules 3 and 6): its stop checks the
-        // claim just taken (or the cancel just made) in the send gate, so a body that woke at its deadline while this
-        // command was on the wire finds itself cancelled. A rate command that throws (a timeout) may still have
+        // claim just taken (or the jog flag just cleared) in the send gate, so a body that woke at its deadline while
+        // this command was on the wire finds itself cancelled. A rate command that throws (a timeout) may still have
         // reached the mount, so a moving MoveAxis arms its cap before the send.
         util::MoveAxisCap::Ticket cap;
         if (moving) {
@@ -2695,22 +2713,20 @@ public:
             parked_ = false;
             at_home_ = false;
         }
-        if (!stop_goto) {  // the stops above already sent rate 0 to both axes
+        if (moving) {  // a stop is on the wire already
             try {
                 const bool sent = send_motion_locked(
                     lock, [this, &mine] { return !lost_locked(mine); },
-                    [&] { CelestronProtocolWrapper::instance().move_axis_variable_rate(axis, moving ? rate : 0.0); });
-                if (sent && moving) jog.confirm();
+                    [&] { CelestronProtocolWrapper::instance().move_axis_variable_rate(axis, rate); });
+                if (sent) jog.confirm();
             } catch (const std::exception&) {
                 // A rate command that threw (a timeout) may still have reached the mount, and Slewing stays true: the
                 // jog keeps its 60 s cap. A cap that cannot start leaves the original error to throw.
-                if (moving) {
-                    jog.confirm();
-                    lock.unlock();  // the start runs with no driver mutex (decision 0006 rule 4)
-                    try {
-                        start_move_axis_cap(cap, mine);
-                    } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): the send's error is thrown
-                    }
+                jog.confirm();
+                lock.unlock();  // the start runs with no driver mutex (decision 0006 rule 4)
+                try {
+                    start_move_axis_cap(cap, mine);
+                } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): the send's error is thrown
                 }
                 throw;
             }
@@ -2748,11 +2764,13 @@ public:
     void abort_slew() override {
         std::lock_guard<std::mutex> ilock(initiator_mutex_);
         bool was_moving = false;
+        std::uint8_t leftover = 0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             check_connected();
             check_not_fully_parked_locked("AbortSlew");  // AbortSlew may end a park in flight
             was_moving = motion_to_verify_locked();
+            leftover = leftover_axes_locked();
             // The claim supersedes the slew or park body, which finds itself Superseded and writes nothing. It is
             // bumped before any stop goes out: a blocking slew that sees the mount stopped must also see that it
             // was superseded, so it cannot run its completion tail. The park state
@@ -2776,6 +2794,7 @@ public:
         // behind any motion command in flight.
         const std::string stop_error = stop_park_slew(lock, [] { return true; });
         if (!stop_error.empty()) {
+            keep_leftover_locked(leftover);
             last_home_error_.clear();
             last_slew_error_ = "AbortSlew stop failed: " + stop_error;
             // The mount may still be moving: leave Slewing and the slew state as they were.
@@ -3307,6 +3326,11 @@ private:
     // one, or 0. A PulseGuide there is refused, and any MoveAxis stop then stops both axes, as during the GOTO (#2458).
     std::uint8_t leftover_axes_locked() const {
         return leftover_ && !lost_locked(leftover_->watch) ? leftover_->watch.axes : std::uint8_t{0};
+    }
+
+    // A stop that failed left the motion on `axes` (leftover_axes_locked() before the stop) running: watch it on.
+    void keep_leftover_locked(std::uint8_t axes) {
+        if (axes != 0 && leftover_) leftover_->watch = motion_owner_.observe(axes);
     }
 
     static bool same_claim(const util::MotionClaim& a, const util::MotionClaim& b) {

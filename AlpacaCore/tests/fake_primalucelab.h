@@ -39,9 +39,11 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "connect_hold_gate.h"
@@ -106,6 +108,12 @@ public:
     void garble_next_reply(int bytes) { garble_.store(bytes); }
     /// One shot: the reply to the next request handled is held (makes Connecting observable).
     void hold_next_reply(std::chrono::milliseconds delay) { hold_ms_.store(static_cast<int>(delay.count())); }
+    /// One shot: the reply to the next request naming @p needle is held until @p latch opens.
+    void hold_reply_to(const std::string& needle, std::shared_ptr<Latch> latch) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        latch_needle_ = needle;
+        latch_ = std::move(latch);
+    }
     /// While true every request is recorded and left unanswered, as a hung firmware with the port open.
     void set_silent(bool silent) { silent_.store(silent); }
     /// The next request goes unanswered (an ESATTO 2 left one status get unanswered during a move).
@@ -258,6 +266,12 @@ private:
         if (const int hold = hold_ms_.exchange(0); hold > 0) {
             alpacacore::test::connect_hold(std::chrono::milliseconds(hold));  // connect_hold_gate.h
         }
+        std::shared_ptr<Latch> latch;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (latch_ && has(req, latch_needle_)) latch.swap(latch_);
+        }
+        if (latch) latch->block();
         std::string reply;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -506,6 +520,8 @@ private:
 
     mutable std::mutex mutex_;
     std::vector<std::string> requests_;
+    std::string latch_needle_;  // hold_reply_to()
+    std::shared_ptr<Latch> latch_;
     std::string modname_ = "ESATTO2";
     std::string firmware_ = "3.05.28";
     std::string led_status_ = "normal";

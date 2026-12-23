@@ -21,6 +21,7 @@
 
 #include <alpacacore/covercalibrator_driver.h>
 #include <alpacacore/filterwheel_driver.h>
+#include <alpacacore/focuser_driver.h>
 #include <alpacacore/rotator_driver.h>
 #include <alpacacore/switch_driver.h>
 
@@ -41,6 +42,23 @@ namespace alpacacore::test {
     int get_interface_version() const override { return 1; }                            \
     bool get_connected() const override { return false; }                               \
     void set_connected(bool) override {}
+
+class ForeignFocuser final : public FocuserDriver {
+public:
+    ALPACACORE_FOREIGN_DRIVER_COMMON(Focuser)
+    bool get_absolute() const override { return true; }
+    bool get_is_moving() const override { return false; }
+    int get_max_step() const override { return 0; }
+    int get_max_increment() const override { return 0; }
+    int get_position() const override { return 0; }
+    double get_step_size() const override { return 0.0; }
+    bool get_temp_comp_available() const override { return false; }
+    bool get_temp_comp() const override { return false; }
+    void set_temp_comp(bool) override {}
+    double get_temperature() const override { return 0.0; }
+    void halt() override {}
+    void move(int) override {}
+};
 
 class ForeignCoverCalibrator final : public CoverCalibratorDriver {
 public:

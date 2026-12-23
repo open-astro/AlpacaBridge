@@ -93,22 +93,20 @@ void case_query_before_json() {
     EXPECT(call.get_bool("Tracking") == true);
 }
 
-// Falsified by: reordering find_raw to try the JSON "Value" before the JSON key named after the parameter.
-void case_json_key_before_value() {
-    auto request = put_json("{\"Value\":1.5,\"Rate\":2.5}");
-    DeviceCall call(*request, kServerTx);
-    EXPECT(call.get_double("Rate") == 2.5);
-}
-
-// Falsified by: deleting the JSON "Value" fallback from find_raw (the telescope's double and int lacked it).
-void case_json_value_fallback() {
-    auto request = put_json("{\"Value\":2}");
-    DeviceCall call(*request, kServerTx);
-    EXPECT(call.get_double("Rate") == 2.0);
-    EXPECT(call.get_int("Position") == 2);
-    auto text = put_json("{\"Value\":\"abc\"}");
-    DeviceCall text_call(*text, kServerTx);
-    EXPECT(text_call.get_string("Name") == "abc");
+// Issue #3922: "Value" is a parameter of its own (SetSwitchValue), never another name for a missing one.
+// Falsified by: find_raw() taking the body's "Value" when the named parameter is missing.
+void case_value_is_no_alias() {
+    const auto missing = [](const DeviceCall& call) {
+        EXPECT(throws_bad_request([&] { call.get_double("Rate"); }, "Missing parameter: Rate"));
+        EXPECT(throws_bad_request([&] { call.get_int("Position"); }, "Missing parameter: Position"));
+        EXPECT(throws_bad_request([&] { call.get_bool("Tracking"); }, "Missing parameter: Tracking"));
+        EXPECT(throws_bad_request([&] { call.get_string("Name"); }, "Missing parameter: Name"));
+        EXPECT(call.get_double("Value") == 1.0);
+    };
+    const auto json = put_json("{\"Value\":1}");
+    missing(DeviceCall(*json, kServerTx));
+    const auto form = put_form("Value=1");
+    missing(DeviceCall(*form, kServerTx));
 }
 
 // Falsified by: trying the form body before the JSON body in find_raw (the body is JSON and holds a form pair).
@@ -117,26 +115,14 @@ void case_json_before_form() {
     DeviceCall call(*request, kServerTx);
     EXPECT(call.get_int("Position") == 3);
     EXPECT(call.form_field("Position") == std::optional<std::string>("4"));
-    auto value = put_json("{\"Value\":3,\"x\":\"&Position=4&\"}");
-    DeviceCall value_call(*value, kServerTx);
-    EXPECT(value_call.get_int("Position") == 3);
 }
 
 // Falsified by: comparing form keys without to_lower_copy in get_form_value; dropping url_decode of the value.
 void case_form_case_insensitive_and_decoded() {
-    auto request = put_form("sitelatitude=-33.856784&NAME=a%20b+c&Value=9");
+    auto request = put_form("sitelatitude=-33.856784&NAME=a%20b+c");
     DeviceCall call(*request, kServerTx);
     EXPECT(call.get_double("SiteLatitude") == -33.856784);
     EXPECT(call.get_string("Name") == "a b c");
-    // The form "Value" is the last resort.
-    EXPECT(call.get_int("Other") == 9);
-}
-
-// Falsified by: deleting the form "Value" fallback from find_raw.
-void case_form_value_fallback() {
-    auto request = put_form("Value=true");
-    DeviceCall call(*request, kServerTx);
-    EXPECT(call.get_bool("Tracking") == true);
 }
 
 // Falsified by: find_*() returning a default instead of nullopt, or get_*() not throwing on nullopt.
@@ -227,6 +213,13 @@ void case_run_alpaca_exception_mapped_with_both_ids() {
     EXPECT(json["ErrorMessage"] == "not connected");
     EXPECT(json["ClientTransactionID"] == 42);
     EXPECT(json["ServerTransactionID"] == kServerTx);
+    // A driver-specific number (0x500 to 0xFFF) goes out unchanged (issue #3922, decision 0023 rule 5).
+    for (const int code : {0x501, 0x5AB, 0xFFF}) {
+        const auto own = call.run("test method", [&]() -> Response { throw alpacacore::AlpacaException("own", code); });
+        EXPECT(envelope(own)["ErrorNumber"] == code);
+    }
+    const auto past = call.run("test method", [&]() -> Response { throw alpacacore::AlpacaException("odd", 0x1000); });
+    EXPECT(envelope(past)["ErrorNumber"] == kDriverError);
     // An unmapped number collapses to the driver error.
     const auto other = call.run("test method", [&]() -> Response { throw alpacacore::AlpacaException("odd", 0x4ff); });
     EXPECT(envelope(other)["ErrorNumber"] == kDriverError);
@@ -422,11 +415,9 @@ int main() {
     }
     case_url_decode_invalid_and_trailing_escapes();
     case_query_before_json();
-    case_json_key_before_value();
-    case_json_value_fallback();
+    case_value_is_no_alias();
     case_json_before_form();
     case_form_case_insensitive_and_decoded();
-    case_form_value_fallback();
     case_missing_parameter();
     case_unparsable_parameter();
     case_run_bad_request_is_400_text();

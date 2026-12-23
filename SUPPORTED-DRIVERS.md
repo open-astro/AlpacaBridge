@@ -1174,6 +1174,27 @@ The Jackery vendor (`jackery`, issue #3345) serves six read-only gauges of a Jac
 
 </details>
 
+### Rainbow Astro
+
+| Model Series | Connection | Linux<br>(arm64) | Status |
+|--------------|------------|------------------|--------|
+| RST-135E | USB/Serial | ✓ | [ConformU Validation](AlpacaCore/conformu/RainbowAstro/RST-135E/) |
+
+<details>
+<summary><strong>Rainbow Astro Driver Notes</strong></summary>
+
+- **Protocol**: the Rainbow protocol of the HUBO-i controller, from our own summary in `AlpacaCore/external/RainbowAstro/RST-protocol.md` (written from the vendor's ASCOM driver V2.1.2 and protocol documents 191217 and 200629, with INDI and INDIGO as a cross-check); no vendor SDK.
+- **Models**: RST-135, RST-135E, RST-150H, RST-300, RST-400, RST-1500, RST-2000F and MC700GEII (home sensor, Find Home) and MC200GE, MC300GE, MC500GE, MC700GE and MC1300GE, all German polar. The model is picked in the web UI form, because the mount does not report it. Only the RST-135E is validated.
+- **Connection**: USB serial through the mount's FTDI adapter at 115200 8N1, or the mount's WiFi access point (default `192.168.5.1:7100`, one client at a time). Auto-Detect checks FTDI USB serial ports for the firmware version and otherwise tries the access point. Firmware older than 200625 is refused at Connect.
+- **Tested model (RST-135E)**: firmware 260319, USB, bare mount, ConformU 4.5.3 (build 56334) run from a macOS client against the server over the network, 2026-12-21: 0 errors, 0 issues, 0 configuration alerts, every member inside its target time. WiFi is not validated.
+- **Pulse guide tolerance**: the report ran with ConformU's "Pulse guide movement tolerance" at **2** arc-seconds instead of the default 1. The mount reports RA in 0.1 s steps (`:GR#`, no finer source exists), and at 1 arc-second ConformU's RA tolerance is 0.07 s, smaller than one step, so a check whose motion was right could fail on rounding. At 2 the RA tolerance is 0.13 s. Every value in the report is the mount's own reading.
+- **Start above the horizon**: the RST home and default park position is Alt 0, Az 270 (the equator, six hours west), where the mount can read a fraction of an arc-second below the horizon, and ConformU fails any negative Altitude. Move the mount 20 to 30 degrees up before a ConformU run.
+- **SideOfPier**: mechanical, from the Dec axis angle (`:CY#`) and its offset (`:CG3#`); North and South guiding pick the Dec motor direction from the side. A mount that does not report the angle gets both predicted from the hour angle, with a warning once per connection.
+- **Site elevation**: the mount stores none; set the **Site Elevation (m)** field in the device form.
+- **Lost USB link**: if the USB adapter drops off (seen once on the RST-135E, a second after a Dec motor start, likely a power or interference glitch), the driver reports `Connected` false and the client reconnects; the driver does not reconnect by itself ([decision 0009](docs/decisions/0009-link-loss-and-relink-policy.md)).
+
+</details>
+
 ### Sky-Watcher (EQMOD direct)
 
 | Model Series | Connection | Linux<br>(arm64) | Status |
