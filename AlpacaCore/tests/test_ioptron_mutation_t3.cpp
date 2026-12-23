@@ -1174,16 +1174,23 @@ TEST_CASE("iOptron telescope - a site command that fails three times is given up
     CHECK(rig.driver->get_site_longitude() == Catch::Approx(latitude_failed ? kSiteLon : 21.0).margin(1e-6));
 }
 
-// The site read after a failed site write fails too: the site read at connect stays, still not the configured one.
+// The site read after a failed site write fails too: the coordinate is unknown, since the write can have reached the
+// mount. Its getter raises while the mount does not answer, and the first read after that is the mount's own.
 // Falsified by: ioptron_telescope_driver.cpp run_clock_sync() the catch around the site read after a failed write
-// dropped (the body ends without the longitude), or lat_taken as has_value().
-TEST_CASE("iOptron telescope - a failed site write with no site read after it keeps the connect's site",
+// leaving the site known (the getter then serves the connect's 10 or 20 for 60 s), or lat_taken or lon_taken as
+// has_value() (it then serves the configured value).
+TEST_CASE("iOptron telescope - a failed site write with no site read after it leaves the site unknown",
           "[ioptron][telescope][unit][fake][taskclock][mutation]") {
     alpacacore::test::HostClockTrustGuard untrusted(false);
+    std::string command;
+    SECTION("the latitude") { command = ":SLA"; }
+    SECTION("the longitude") { command = ":SLO"; }
+    const bool latitude_failed = command == ":SLA";
     IoptronLog log;
     SyncRig rig;
-    FaultGuard fault(EHOSTUNREACH,
-                     [](const std::string& sent) { return sent.starts_with(":SLA") || sent.starts_with(":GLS"); });
+    FaultGuard fault(EHOSTUNREACH, [command](const std::string& sent) {
+        return sent.starts_with(command) || sent.starts_with(":GLS");
+    });
     rig.driver->set_connected(true);
     REQUIRE(rig.clock.wait_for_waiters(2, std::chrono::seconds(5)));  // the body in its start delay
     fault.arm();                                                      // after the connect's own :GLS#
@@ -1196,10 +1203,23 @@ TEST_CASE("iOptron telescope - a failed site write with no site read after it ke
     }
     REQUIRE(wait_until([&] { return rig.passes.load() == 1; }));
     REQUIRE(wait_until([&] { return !io::clock_sync_running_for_testing(*rig.driver); }));
-    CHECK(fault.failed() == 4);  // three :SLA, one :GLS#
+    CHECK(fault.failed() == 4);  // three site writes, one :GLS#
     CHECK(log.contains("Failed to read the site after a failed site write"));
-    CHECK(rig.driver->get_site_latitude() == Catch::Approx(10.0).margin(1e-6));
-    CHECK(rig.driver->get_site_longitude() == Catch::Approx(kSiteLon).margin(1e-6));
+
+    const auto failed_coordinate = [&] {
+        return latitude_failed ? rig.driver->get_site_latitude() : rig.driver->get_site_longitude();
+    };
+    alpacacore::test::require_alpaca_error([&] { (void)failed_coordinate(); },
+                                           alpacacore::AlpacaError::DriverException);
+    alpacacore::test::require_alpaca_error([&] { (void)rig.driver->get_side_of_pier(); },
+                                           alpacacore::AlpacaError::InvalidOperation);
+
+    // The mount answers again, with no time passed.
+    rig.mount.set_gps(0, 11.0, 21.0);
+    fault.disarm();
+    CHECK(failed_coordinate() == Catch::Approx(latitude_failed ? 11.0 : 21.0).margin(1e-6));
+    CHECK(rig.driver->get_site_latitude() == Catch::Approx(11.0).margin(1e-6));
+    CHECK(rig.driver->get_site_longitude() == Catch::Approx(21.0).margin(1e-6));
 }
 
 // The host is in a zone 10 h east of UTC with daylight saving from October to April; in July the mount is sent +600

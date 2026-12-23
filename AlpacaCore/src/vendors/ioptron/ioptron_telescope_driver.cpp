@@ -4797,6 +4797,25 @@ private:
                 &ctx);
         }
 
+        const bool lat_failed = lat.has_value() && !lat_taken;
+        const bool lon_failed = lon.has_value() && !lon_taken;
+        if (lat_failed || lon_failed) {
+            // A failed write can still have reached the mount (only its reply was lost), so ask the mount which site it
+            // has. When that read fails too, a coordinate whose write failed is unknown: the next read asks the mount
+            // again, and nothing serves the connect's value or computes with it.
+            try {
+                exchange([&] { cache_site_locked(protocol.get_site_info(), clock_.now()); });
+            } catch (const std::exception& e) {
+                ALPACA_LOG_WARN("iOptron",
+                                std::string("Failed to read the site after a failed site write: ") + e.what());
+                StateLock lock(lock_gate_, StateLock::Mode::State);
+                if (!connected_ || ctx.stop_reason() != util::StopReason::None) return;
+                if (lat_failed) site_latitude_known_ = false;
+                if (lon_failed) site_longitude_known_ = false;
+                site_info_valid_ = false;
+            }
+        }
+
         util::UtcOffset synced_time;
         uint64_t synced_generation = 0;
         bool client_utc_kept = false;
@@ -4844,16 +4863,6 @@ private:
                                            (old_mount_utc ? format_utc(*old_mount_utc) : std::string("unknown")) +
                                            " -> " +
                                            (new_mount_utc ? format_utc(*new_mount_utc) : std::string("unknown")));
-        }
-        if ((lat.has_value() && !lat_taken) || (lon.has_value() && !lon_taken)) {
-            // A failed write can still have reached the mount (only its reply was lost), so ask the mount which site it
-            // has. When that read fails too, the site read at connect stays.
-            try {
-                exchange([&] { cache_site_locked(protocol.get_site_info(), clock_.now()); });
-            } catch (const std::exception& e) {
-                ALPACA_LOG_WARN("iOptron",
-                                std::string("Failed to read the site after a failed site write: ") + e.what());
-            }
         }
         seams_.clock_sync_utc(true);
 
