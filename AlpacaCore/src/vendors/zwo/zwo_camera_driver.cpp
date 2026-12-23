@@ -592,8 +592,12 @@ public:
 
     bool get_is_pulse_guiding() const override {
         ensure_connected();
-        // Only a turn-off the camera took ends a pulse: past its deadline the output may still be on (#3910).
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
+        if (!camera_info_valid_ || !camera_info_.has_st4_port) {
+            throw AlpacaException("Pulse guide not supported", AlpacaError::PropertyNotImplemented);
+        }
+        // Only a turn-off the camera took ends a pulse: past its deadline the output may still be on (#3910).
         if (!pulse_failure_.empty()) {
             throw AlpacaException(pulse_failure_, AlpacaError::DriverException);
         }

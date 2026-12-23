@@ -6707,6 +6707,21 @@ struct BlockingSlewRig {
         REQUIRE(finished);
         return finished;
     }
+    // After each sleep of the landing the slew sends a command. In the settle time it only sleeps again ('S' in the
+    // log), so the first 5 s step with no command is in it.
+    void step_into_settle_time() {
+        const auto commands = [this] {
+            std::string log = sent();
+            std::erase(log, 'S');
+            return log;
+        };
+        std::string before;
+        do {
+            REQUIRE(parked(5s));
+            before = commands();
+            step(5s);
+        } while (commands() != before && !done.load());
+    }
 };
 
 int count_of(const std::string& log, char what) { return static_cast<int>(std::count(log.begin(), log.end(), what)); }
@@ -6817,13 +6832,7 @@ TEST_CASE("SynScan SlewToCoordinates - a Disconnect during the settle time ends 
     rig.driver->set_slew_settle_time(20);
     rig.start(5.5, 20.0);
     REQUIRE(rig.run_until([&] { return rig.sent().find('e') != std::string::npos; }));  // the slew end
-    // Steps of 5 s wake every sleep of the landing and none of the 20 s settle: the step that wakes nothing is in it.
-    std::string before;
-    do {
-        REQUIRE(rig.parked(5s));
-        before = rig.sent();
-        rig.step(5s);
-    } while (rig.sent() != before && !rig.done.load());
+    rig.step_into_settle_time();
     REQUIRE_FALSE(rig.done.load());
     rig.driver->set_connected(false);
     rig.step(20s);
@@ -6963,13 +6972,7 @@ TEST_CASE("SynScan SlewToCoordinates - a blocking slew overtaken during its sett
     rig.driver->set_slew_settle_time(20);
     rig.start(5.5, 20.0);
     REQUIRE(rig.run_until([&] { return rig.sent().find('e') != std::string::npos; }));  // the slew end
-    // Steps of 5 s wake every sleep of the landing and none of the 20 s settle: the step that wakes nothing is in it.
-    std::string before;
-    do {
-        REQUIRE(rig.parked(5s));
-        before = rig.sent();
-        rig.step(5s);
-    } while (rig.sent() != before && !rig.done.load());
+    rig.step_into_settle_time();
     REQUIRE_FALSE(rig.done.load());
     CHECK(rig.driver->get_slewing());
     REQUIRE_NOTHROW(rig.driver->move_axis(1, 0.0));  // a Dec stop takes the claim

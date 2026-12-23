@@ -40,4 +40,21 @@ inline void check_portless_camera_pulse_guide(CameraDriver& camera) {
     }
 }
 
+// #3922: ICameraV4 has IsPulseGuiding raise PropertyNotImplemented where CanPulseGuide is false, never answer false.
+// NotConnected comes first, and DeviceState leaves the property out. Leaves the camera disconnected.
+inline void check_is_pulse_guiding_without_port(CameraDriver& camera) {
+    const auto code = [&] { return error_code_of([&] { (void)camera.get_is_pulse_guiding(); }); };
+    REQUIRE(camera.get_connected() == false);
+    CHECK(code() == AlpacaError::NotConnected);
+    camera.set_connected(true);
+    REQUIRE(camera.get_connected());
+    REQUIRE(camera.get_can_pulse_guide() == false);
+    CHECK(code() == AlpacaError::PropertyNotImplemented);
+    const auto state = camera.get_device_state();
+    CHECK(state.size() > 0);
+    for (const auto& entry : state) CHECK(entry.name != "IsPulseGuiding");
+    camera.set_connected(false);
+    CHECK(code() == AlpacaError::NotConnected);
+}
+
 }  // namespace alpacacore::test

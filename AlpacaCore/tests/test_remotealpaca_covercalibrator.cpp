@@ -547,34 +547,69 @@ TEST_CASE("Remote Alpaca CoverCalibrator Driver - State machine contracts", "[re
     CHECK(rig.http.calls() == after);
 }
 
-TEST_CASE("Remote Alpaca CoverCalibrator Driver - members it does not proxy or the upstream lacks are not implemented",
+// An ICoverCalibratorV1 upstream has no CoverMoving or CalibratorChanging: this driver, an ICoverCalibratorV2, answers
+// both from the states the upstream does have.
+TEST_CASE("Remote Alpaca CoverCalibrator Driver - an ICoverCalibratorV1 upstream's states give the changing members",
           "[remotealpaca][covercalibrator][unit]") {
     Rig rig;
-    // An ICoverCalibratorV1 upstream has no CoverMoving or CalibratorChanging.
     rig.upstream.set("interfaceversion", "1");
     rig.connect();
     auto& c = *rig.driver;
-    const std::string lacks = kLabel + " is an ICoverCalibratorV1 and has no ";
-    CHECK(alpaca_error_message([&] { (void)c.get_cover_moving(); }, AlpacaError::NotImplemented) ==
-          lacks + "CoverMoving");
-    CHECK(alpaca_error_message([&] { (void)c.get_calibrator_changing(); }, AlpacaError::NotImplemented) ==
-          lacks + "CalibratorChanging");
-    // The commands still write the state through.
+    CHECK_FALSE(c.get_cover_moving());
+    CHECK_FALSE(c.get_calibrator_changing());
     c.open_cover();
     CHECK(c.get_cover_state() == CoverState::Moving);
+    CHECK(c.get_cover_moving());
     c.calibrator_on(20);
     CHECK(c.get_calibrator_state() == CalibratorState::NotReady);
+    CHECK(c.get_calibrator_changing());
     rig.poll();
+    CHECK(c.get_cover_moving());
+    CHECK(c.get_calibrator_changing());
+    rig.upstream.finish_cover();
+    rig.upstream.finish_calibrator();
+    rig.poll();
+    CHECK(c.get_cover_state() == CoverState::Open);
+    CHECK_FALSE(c.get_cover_moving());
+    CHECK_FALSE(c.get_calibrator_changing());
     // Never asked of the upstream: an older server may answer an unknown member with HTTP 400, a failed poll.
     CHECK(rig.upstream.calls("covermoving") == 0);
     CHECK(rig.upstream.calls("calibratorchanging") == 0);
     CHECK(c.get_link_fault().empty());
-    // DeviceState omits the members that throw.
-    const auto state = c.get_device_state();
-    REQUIRE(state.size() == 4);
-    CHECK(state[0].name == "Brightness");
-    CHECK(state[2].name == "CoverState");
-    // Actions and Command* are not forwarded.
+    CHECK(alpacacore::test::device_state_names(c) == std::vector<std::string>{"Brightness", "CalibratorState",
+                                                                              "CoverState", "CalibratorChanging",
+                                                                              "CoverMoving", "TimeStamp"});
+
+    // The upstream's Error state and its own error are both raised, never "not moving".
+    rig.upstream.set("coverstate", "5");
+    rig.upstream.set("calibratorstate", "5");
+    rig.poll();
+    CHECK(alpaca_error_message([&] { (void)c.get_cover_moving(); }, AlpacaError::DriverException) ==
+          kLabel + " reports CoverState Error");
+    CHECK(alpaca_error_message([&] { (void)c.get_calibrator_changing(); }, AlpacaError::DriverException) ==
+          kLabel + " reports CalibratorState Error");
+    rig.fault();
+    CHECK(alpaca_error_message([&] { (void)c.get_cover_moving(); }, AlpacaError::DriverException)
+              .find("communications compromised") != std::string::npos);
+    require_alpaca_error([&] { (void)c.get_calibrator_changing(); }, AlpacaError::DriverException);
+}
+
+TEST_CASE("Remote Alpaca CoverCalibrator Driver - an ICoverCalibratorV1 upstream with neither part is never changing",
+          "[remotealpaca][covercalibrator][unit]") {
+    Rig rig;
+    rig.upstream.set("interfaceversion", "1");
+    rig.upstream.set("coverstate", "0");
+    rig.upstream.set("calibratorstate", "0");
+    rig.connect();
+    CHECK_FALSE(rig.driver->get_cover_moving());
+    CHECK_FALSE(rig.driver->get_calibrator_changing());
+}
+
+TEST_CASE("Remote Alpaca CoverCalibrator Driver - Actions and Command members are not forwarded",
+          "[remotealpaca][covercalibrator][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& c = *rig.driver;
     CHECK(c.get_supported_actions().empty());
     CHECK_FALSE(c.can_action("anything"));
     require_alpaca_error([&] { (void)c.action("anything", ""); }, AlpacaError::ActionNotImplemented);

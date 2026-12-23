@@ -4780,7 +4780,8 @@ private:
         slew_hold_.clear();
         if (const int settle_seconds = slew_settle_time_seconds_.load(); settle_seconds > 0) {
             settling_ = mine;  // Slewing stays true for the settle time (decision 0022 rule 6)
-            sleep_unlocked(std::chrono::seconds(settle_seconds));
+            util::wait_out_slew_settle(clock_, std::chrono::seconds(settle_seconds), sleep_unlocked,
+                                       [&] { return lost_locked(mine); });
             if (lost_locked(mine)) {
                 return false;
             }

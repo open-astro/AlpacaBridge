@@ -626,7 +626,7 @@ TEST_CASE("iOptron telescope - a Connect over a lost link that fails at the open
 TEST_CASE("iOptron telescope - a failed Connect with no wrapper reason ends its message after the mount",
           "[ioptron][telescope][unit][fake][connect]") {
     {
-        // A successful open clears any reason an earlier case left in the shared wrapper.
+        // A successful open clears any reason an earlier case left in the wrapper.
         FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
         FakeTaskClock clock;
         auto driver = connected_driver(mount, clock);

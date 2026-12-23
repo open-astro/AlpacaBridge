@@ -793,7 +793,14 @@ private:
                  REQUIRE(m.driver().get_slewing());
                  m.call([&] { m.driver().abort_slew(); });
                  REQUIRE(m.until([&] { return stopped(m); }));
-                 REQUIRE(until_real(m, returned));
+                 // The call returns too, long before the 240 s of settle time that are left. It runs on a thread of its
+                 // own, so each step also gives it real time.
+                 bool ended = returned();
+                 for (int second = 0; second < 60 && !ended; ++second) {
+                     ended = m.until(returned, std::chrono::seconds(1)) ||
+                             wait_until(returned, std::chrono::milliseconds(100));
+                 }
+                 REQUIRE(ended);
              }},
             {Scenario::PulseNeedsTracking, "PulseGuide with Tracking off is refused (#3909)",
              [](MountSequence& m, const ScenarioTable&) {

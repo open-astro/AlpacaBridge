@@ -152,8 +152,8 @@ const std::array<Sensor, 9> kSensors{{
     {"rainrate", &OpenWeatherCurrentValues::rain_rate_mmh, "Rain and snow rate (OpenWeather rain and snow)"},
 }};
 
-const Sensor& sensor(std::string_view key) {
-    return *std::find_if(kSensors.begin(), kSensors.end(), [key](const Sensor& s) { return key == s.key; });
+auto find_sensor(std::string_view key) {
+    return std::find_if(kSensors.begin(), kSensors.end(), [key](const Sensor& s) { return key == s.key; });
 }
 
 struct Snapshot {
@@ -340,15 +340,22 @@ public:
         return elapsed.count();
     }
 
+    // ASCOM: SensorDescription works while disconnected. OpenWeather may leave any value out of a reply, so a sensor it
+    // has not reported is unknown until a Connect asks; a Disconnect or a loss does not unlearn one it has.
     std::string get_sensor_description(std::string_view property_name) const override {
         const std::string key = normalize_property_name(std::string(property_name));
         if (!is_ascom_sensor_name(key)) {
             throw AlpacaException("Unknown sensor property", AlpacaError::InvalidValue);
         }
-        require_connected();
+        const auto known = find_sensor(key);
+        if (known == kSensors.end()) {
+            throw AlpacaException("Sensor not implemented: OpenWeather does not provide it",
+                                  AlpacaError::PropertyNotImplemented);
+        }
         std::lock_guard<std::mutex> lock(data_mutex_);
+        if (!supported_properties_.count(key)) require_connected_locked();
         require_supported_locked(key);
-        return sensor(key).description;
+        return known->description;
     }
 
     // Decision 0009 rule 1: a failed Refresh reaches the caller and does not count towards the latch (only the poll's
@@ -425,7 +432,7 @@ private:
         require_connected_locked();  // the poll may have lost the feed since the check above
         require_supported_locked(key);
         require_not_faulted_locked();
-        const double v = last_snapshot_.values.*(sensor(key).member);
+        const double v = last_snapshot_.values.*(find_sensor(key)->member);
         if (!std::isfinite(v)) {
             throw AlpacaException("Value not set: not in the last OpenWeather reply", AlpacaError::ValueNotSet);
         }

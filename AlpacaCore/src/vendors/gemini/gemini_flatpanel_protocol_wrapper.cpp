@@ -583,15 +583,19 @@ private:
     // exchange holds it (decision 0009 rule 3, best effort). Never waits on the I/O lock.
     void lose_unplugged_link() noexcept {
         try {
-            link_lost_at_.note(clock_.now());
+            util::link_loss_recheck_gap();
             std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+            // Re-checked after the try: a Disconnect or a Connect since the latch has cleared the verdict, and the
+            // port and the stamp are a newer session's, or a loss handler has already released the port.
+            if (!link_.lost() || (lock.owns_lock() && !connected_)) return;
+            link_lost_at_.note(clock_.now());
             if (!lock.owns_lock()) {
                 ALPACA_LOG_ERROR("Gemini", "Flat panel link lost: " + link_.fault() + " (port released when free)");
                 return;
             }
             ALPACA_LOG_ERROR(
                 "Gemini", "Flat panel link lost on " + config_.serial_port + ": " + link_.fault() + " (port released)");
-            if (connected_) disconnect_locked();
+            disconnect_locked();
         } catch (...) {  // NOLINT(bugprone-empty-catch): the loss is already latched
             // The verdict is already latched: Connected reads false whatever the stamp or the log did.
         }

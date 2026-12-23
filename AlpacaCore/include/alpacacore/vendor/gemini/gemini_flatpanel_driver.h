@@ -58,10 +58,8 @@ std::unique_ptr<CoverCalibratorDriver> create_gemini_flatpanel_by_index(int devi
  *
  * Unlike the Cover Lite, this model has a motorized cover: CoverState
  * reports Open/Closed/Moving/Error from live hardware status rather than
- * always NotPresent, and OpenCover/CloseCover are functional. HaltCover has
- * no native hardware equivalent on Rev2 (only the separate "Pro" hardware
- * revision supports abort) -- see the driver's HaltCover doc comment for how
- * it's handled instead of throwing.
+ * always NotPresent, and OpenCover/CloseCover are functional. Rev2 has no stop
+ * command, so HaltCover throws MethodNotImplemented (decision 0030).
  *
  * @param device_number Alpaca device number
  * @param serial_port Serial port path (e.g., "/dev/ttyUSB0")
@@ -91,8 +89,7 @@ std::unique_ptr<CoverCalibratorDriver> create_gemini_flatpanel_v2_by_index(int d
  * the Pro firmware identifies as "*HGeminiFlatPanelPro#", uses a different
  * >S# status layout and acks open/close with a bare "*O"/"*C" prefix. Confirmed
  * on hardware (firmware 107). Like Rev2, there is no wire-level abort: INDI's
- * AbortCap() for Pro merely returns success, so HaltCover keeps the v2
- * "stop reporting movement" behavior.
+ * AbortCap() for Pro merely returns success, so HaltCover throws as on the v2.
  *
  * @param device_number Alpaca device number
  * @param serial_port Serial port path (e.g., "/dev/ttyUSB0")
@@ -150,6 +147,12 @@ struct GeminiFlatPanelMotorizedSeams {
     util::TestSpawn cover_spawn;
     /// The calibrator drain's slot. Set it while no calibrator command is running.
     util::TestSpawn calibrator_spawn;
+    /// In a CoverState or CoverMoving read that found no move under way, before it takes the status read lock; no lock
+    /// held.
+    util::TestHook<void()> cover_read_started;
+    /// In the same read once it holds the status read lock and is about to ask the panel, unless the cached reading is
+    /// fresh. Only that lock is held.
+    util::TestHook<void()> cover_read_claimed;
 };
 
 /// The seams of a Cover Lite driver, or of a Rev2 or Pro driver, from the factories above, valid for its lifetime. Two

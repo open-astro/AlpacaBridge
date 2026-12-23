@@ -46,6 +46,7 @@
 #include <vector>
 
 #include "camera_percent_cooler_checks.h"
+#include "camera_pulse_guide_checks.h"
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_iguider_v4l2.h"
@@ -251,6 +252,12 @@ TEST_CASE("iOptron iGuider Camera Driver - Value range validation", "[ioptron][i
     CHECK(rig.camera->get_camera_state() == CameraState::Idle);
 }
 
+TEST_CASE("iOptron iGuider Camera Driver - IsPulseGuiding without a guide port is not implemented",
+          "[ioptron][iguider][camera][unit]") {
+    Rig rig;
+    alpacacore::test::check_is_pulse_guiding_without_port(*rig.camera);
+}
+
 TEST_CASE("iOptron iGuider Camera Driver - State machine", "[ioptron][iguider][camera][unit]") {
     Rig rig;
     auto& c = *rig.camera;
@@ -258,7 +265,6 @@ TEST_CASE("iOptron iGuider Camera Driver - State machine", "[ioptron][iguider][c
 
     CHECK(c.get_camera_state() == CameraState::Idle);
     CHECK(c.get_image_ready() == false);
-    CHECK(c.get_is_pulse_guiding() == false);
     alpacacore::test::require_percent_completed_unavailable(c);  // Idle: InvalidOperation, not 0 (#1477)
     require_alpaca_error([&] { (void)c.get_last_exposure_duration(); }, AlpacaError::InvalidOperation);
     try {

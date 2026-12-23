@@ -600,21 +600,22 @@ public:
         return elapsed.count();
     }
 
+    // ASCOM: SensorDescription works while disconnected. The feed decides which sensors exist, so a sensor it has not
+    // reported is unknown until a Connect asks; a Disconnect or a loss does not unlearn one it has.
     std::string get_sensor_description(std::string_view property_name) const override {
         const std::string key = normalize_property_name(std::string(property_name));
         if (!is_ascom_sensor_name(key)) {
             throw AlpacaException("Unknown sensor property", AlpacaError::InvalidValue);
         }
-        require_connected();
+        const auto description = property_descriptions_.find(key);
         // supported_properties_ is mutated by the poll thread under data_mutex_;
         // every read must hold the same lock.
         std::lock_guard<std::mutex> lock(data_mutex_);
-        if (!supported_properties_.count(key)) {
-            throw AlpacaException("Sensor not implemented", AlpacaError::PropertyNotImplemented);
+        if (description != property_descriptions_.end()) {
+            if (supported_properties_.count(key)) return description->second;
+            require_connected_locked();
         }
-        // Every supported key has a description: rebuild_supported_properties_locked() inserts only the keys
-        // property_descriptions_ holds.
-        return property_descriptions_.at(key);
+        throw AlpacaException("Sensor not implemented", AlpacaError::PropertyNotImplemented);
     }
 
     // Decision 0009 rule 1, issue #1984: a failed Refresh reaches the caller and does not count towards the latch (only

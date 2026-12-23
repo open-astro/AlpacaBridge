@@ -96,8 +96,9 @@ stale means per getter:
 - `RightAscension`, `Declination`, `Altitude`, `Azimuth`, `Tracking`: the last reading; a frame older than 3 s
   refuses with the fault text once three polls failed, and the link is lost after `util::kLinkStalenessBound`
   ([decision 0009](../../docs/decisions/0009-link-loss-and-relink-policy.md)).
-- `Slewing`: true while a slew hold, a motion body, a jog or `CL1` says so; it never ends on the hold alone, only on a
-  device reading (`MM0`, `CL0` read after the dispatch, or a still position at the target).
+- `Slewing`: true while a slew hold, a motion body, a jog or `CL1` says so, and for the settle time after a GoTo landed;
+  a slew never ends on the hold alone, only on a device reading (`MM0`, `CL0` read after the dispatch, or a still
+  position at the target).
 - `SideOfPier`: mechanical, from the Dec axis angle `:CY#` minus the `:CG3#` offset (over 90 is `pierWest`).
   `:CY#` is re-read at every landing and verified stop check; when that re-read fails the stale angle is dropped, not
   served, until the next slow tick reads it. A `:CG3#` the connect missed is asked again in the slow poll tier (every
@@ -129,15 +130,28 @@ stale means per getter:
   `:CL#` poll, attributed by wire sequence so an event read before a dispatch never lands it. A `:Q#` the driver sends
   during its own GoTo expects one `MME` and consumes it. `TODO(rainbowastro-hw):` the `MML`/`MMU`/`MME` codes and
   whether a refused GoTo answers at once (protocol section 9 item 8).
+- SlewSettleTime (#3909, decision 0022 rule 6): `land_motion()` does the landing work first (Tracking back on, `:CY#`,
+  the position), ends the GoTo and starts a `util::SlewSettle`; the body does not wait. In the settle time the mount is
+  at rest: only `Slewing` and a synchronous slew's wait read it. AbortSlew, a slew, Park, FindHome, Unpark, MoveAxis
+  (rate 0 too), a PulseGuide that moves and the end of the session clear it. A refused command, a Sync and a Tracking
+  write do not. Before the landing the refusals above and below stay.
 - MoveAxis: one continuous `AxisRates` range per axis, 0.1x sidereal to the `:CU3#` max preset. A rate that is not
   exactly a preset is written into the matching preset slot (`:Cu0=D.D#` up to 1x, else `:Cu1=`-`:Cu3=` as an integer
   multiple of sidereal, nearest representable value, logged at INFO) and selected; the value read at connect is
-  written back when that axis's motion ends (stop, abort, supersede, failure, Disconnect with the link up), and the
+  written back when that axis's motion ends (stop, abort, supersede, failure, a Disconnect whose stop was confirmed), and the
   next Connect restores a value a lost link left behind before it reads the presets. The speed select (`:RG#`,
   `:RC#`, `:RM#`, `:RS#`) is global: a jog or pulse that needs another speed than the one the other axis is using is
   refused `InvalidOperation` before anything is sent; the same speed is shared. A pulse with Tracking off is refused
   too (#3909, `PulseGateChecks`), but not while a GOTO, a jog or another pulse of the driver runs. `TODO(rainbowastro-hw):` whether
   `:Cu1=`-`:Cu3=` persist in flash (protocol section 9 item 19).
+- A Disconnect, a device removal and a service shutdown stop a running MoveAxis or pulse (#3904,
+  `stop_axes_before_close_locked()`): the axis's own stop (`:Qe#:Qw#` or `:Qs#:Qn#`), never the `:Q#` that would end a
+  GOTO, Park or FindHome, which run on. The stops have no reply, so one `:AT#` behind them tells whether the mount
+  still answers, and Tracking goes back to what it was. Then the written presets are restored: a write to the selected
+  preset retimes an axis that still moves. A stop that did not go out, an unanswered `:AT#`, or a poll that was
+  already failing owes the stop to the next Connect (`relink_stop_`), and the presets wait for that Connect too. The
+  Disconnect waits behind one exchange, not the rest of a poll tick, and a silent mount costs it one `:AT#` timeout.
+  `TODO(rainbowastro-hw):` checked on the fake only.
 - Guide rate: one value for both axes (`:Cu0=`, 0.1x to 1.0x sidereal); a write to either axis sets both, and a write
   is refused while a pulse or a slow jog uses that slot. The presets count in the vendor's 15"/s, but the argument
   bound's 1.0x is ASCOM's 15.0411"/s (the Celestron and SynScan constant), so a client's 1.0x is accepted and goes out

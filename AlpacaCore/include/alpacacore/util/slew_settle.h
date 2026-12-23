@@ -15,7 +15,9 @@
 #include <alpacacore/alpaca_errors.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/hold_window.h>
+#include <alpacacore/util/task_clock.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <string>
@@ -63,5 +65,19 @@ private:
     std::atomic<int> seconds_{0};
     HoldWindow window_;
 };
+
+/// How long a synchronous slew's settle wait can outlast the command that ended it.
+inline constexpr std::chrono::milliseconds kSlewSettleStep{250};
+
+/// The settle time of a synchronous slew that waits it out on the client's thread. `ended()` is asked before each step,
+/// with the driver's state lock held: true once an AbortSlew, a motion command or a disconnect took the slew over.
+/// `sleep(step)` releases that lock, sleeps on `clock`, takes it again, and throws when the link is gone.
+template <typename Sleep, typename Ended>
+void wait_out_slew_settle(const TaskClock& clock, std::chrono::seconds settle, const Sleep& sleep, const Ended& ended) {
+    const auto end = clock.now() + settle;
+    for (auto now = clock.now(); now < end && !ended(); now = clock.now()) {
+        sleep(std::min(kSlewSettleStep, std::chrono::ceil<std::chrono::milliseconds>(end - now)));
+    }
+}
 
 }  // namespace alpacacore::util
