@@ -1454,12 +1454,13 @@ TEST_CASE("Bisque FindHome - an AbortSlew that lands on its reply ends it before
     hold.latch.release();
     REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
     CHECK(rig.mount.slew_complete_queries.load() == polls);
+    rig.advance_caps(std::chrono::seconds(0));  // the AbortSlew's stop check (#3921)
     CHECK_FALSE(rig.driver->get_slewing());
     CHECK_FALSE(rig.driver->get_at_home());
 }
 
 // #3371: an AbortSlew that lands while TheSkyX's last "complete" is on its way ends the home: the mount is not reported
-// at home. The reply is held until the AbortSlew has cleared Slewing; its own Abort() waits for that reply.
+// at home. The reply is held until the AbortSlew has ended the home; its own Abort() waits for that reply.
 // Falsified by: bisque_telescope_driver.cpp run_home_poll delete the "if (!owns()) return;" after its loop (AtHome
 // reads true for a home the client ended).
 TEST_CASE("Bisque FindHome - an AbortSlew that lands on the last IsSlewComplete reply leaves AtHome false",
@@ -1474,10 +1475,11 @@ TEST_CASE("Bisque FindHome - an AbortSlew that lands on the last IsSlewComplete 
     rig.set_edit([&](const std::string& command, const std::string& reply) {
         if (command.find("IsSlewComplete") != std::string::npos && arm.exchange(false)) {
             aborter = std::thread([&] { code = error_code_of([&] { rig.driver->abort_slew(); }); });
-            aborted = wait_real([&] { return !rig.driver->get_slewing(); });
+            static_cast<void>(wait_real([&] { return aborted.load(); }));
         }
         return reply;
     });
+    alpacacore::vendor::bisque::seams_for_testing(*rig.driver).stopping.set([&] { aborted = true; });
     REQUIRE_NOTHROW(rig.driver->find_home());
     REQUIRE(rig.clock.wait_for_waiters(1, std::chrono::seconds(5)));
     rig.mount.find_home_ms = 0;  // the next reply is "complete"
@@ -1490,6 +1492,7 @@ TEST_CASE("Bisque FindHome - an AbortSlew that lands on the last IsSlewComplete 
     CHECK(code.load() == 0);
     REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
     CHECK_FALSE(rig.driver->get_at_home());
+    rig.advance_caps(std::chrono::seconds(0));  // the AbortSlew's stop check (#3921)
     CHECK_FALSE(rig.driver->get_slewing());
 }
 
@@ -2095,7 +2098,9 @@ TEST_CASE("Bisque Park - a failed Park keeps its error in AtPark, AtHome and Sle
 
 TEST_CASE("Bisque Park - a superseded Park whose poll then reads parked does not set AtPark (#2809)",
           "[bisque][telescope][park]") {
+    std::atomic<bool> stopping{false};
     HeldReplyBisque rig;
+    alpacacore::vendor::bisque::seams_for_testing(*rig.driver).stopping.set([&] { stopping = true; });
     rig.mount.is_parked_ms = 1500;             // holds Park 1's first IsParked reply, which then reads parked
     const int before = rig.is_parked_count();  // the connect asks IsParked too
     REQUIRE_NOTHROW(rig.driver->park());
@@ -2103,24 +2108,27 @@ TEST_CASE("Bisque Park - a superseded Park whose poll then reads parked does not
     REQUIRE(wait_real(polled));  // the reply is held from here
     // AbortSlew clears parking_ at once, then waits for the link behind the held reply.
     auto aborted = std::async(std::launch::async, [&] { rig.driver->abort_slew(); });
-    REQUIRE(wait_real([&] { return !rig.driver->get_slewing(); }));
+    REQUIRE(wait_real([&] { return stopping.load(); }));
     // FindHome supersedes Park 1's body while its IsParked reply is still held.
     REQUIRE_NOTHROW(rig.driver->find_home());
     REQUIRE_NOTHROW(aborted.get());
     CHECK(wait_real([&] { return rig.driver->get_at_home(); }));
     CHECK_FALSE(rig.driver->get_at_park());
+    CHECK_FALSE(rig.driver->get_slewing());
 }
 
 TEST_CASE(
     "Bisque Park - a FindHome whose start lags its state write still retires a Park poll that reads parked (#2809)",
     "[bisque][telescope][park]") {
+    std::atomic<bool> stopping{false};
     HeldReplyBisque rig;
+    alpacacore::vendor::bisque::seams_for_testing(*rig.driver).stopping.set([&] { stopping = true; });
     rig.mount.is_parked_ms = 1500;  // Park 1's first IsParked reply is held, then reads parked
     const int before = rig.is_parked_count();
     REQUIRE_NOTHROW(rig.driver->park());
     REQUIRE(wait_real([&] { return rig.is_parked_count() > before; }));
     auto aborted = std::async(std::launch::async, [&] { rig.driver->abort_slew(); });
-    REQUIRE(wait_real([&] { return !rig.driver->get_slewing(); }));
+    REQUIRE(wait_real([&] { return stopping.load(); }));
     // FindHome has set homing_ but not yet started its body when Park 1's held reply comes back: the hook holds the
     // start until Park 1's body has had time to write (or 3 s pass).
     alpacacore::vendor::bisque::seams_for_testing(*rig.driver).motion_start.set([&] {
@@ -2134,6 +2142,7 @@ TEST_CASE(
     REQUIRE_NOTHROW(aborted.get());
     CHECK(wait_real([&] { return rig.driver->get_at_home(); }));
     CHECK_FALSE(rig.driver->get_at_park());
+    CHECK_FALSE(rig.driver->get_slewing());
 }
 
 TEST_CASE("Bisque FindHome - a failed FindHome keeps its error in AtHome and Slewing until the next command (#2809)",
@@ -2169,8 +2178,11 @@ TEST_CASE(
     REQUIRE(rig.driver->get_slewing());
     // AbortSlew clears the home at once, then waits for the link behind the held FindHome reply.
     auto aborted = std::async(std::launch::async, [&] { rig.driver->abort_slew(); });
-    CHECK(wait_real([&] { return !rig.driver->get_slewing(); }));
     REQUIRE_NOTHROW(aborted.get());  // its Abort() went out after the FindHome reply
+    CHECK_FALSE(rig.driver->get_at_home());
+    CHECK(rig.driver->get_slewing());  // until the stop check has verified the stop (#3921)
+    // In 500 ms steps: a 1 s step would use up a whole stop round of the check.
+    CHECK(advance_until(rig.clock, [&] { return !rig.driver->get_slewing(); }, 8, std::chrono::milliseconds(500)));
     CHECK_FALSE(rig.driver->get_at_home());
     CHECK_FALSE(rig.driver->get_slewing());
 }
@@ -4178,7 +4190,7 @@ TEST_CASE("Bisque AbortSlew - a stop that failed is sent again, and Slewing rais
 TEST_CASE("Bisque MoveAxis - a jog whose stop failed is stopped again, and counts as stopped only once answered",
           "[bisque][telescope][goto-safety][taskclock][moveaxis]") {
     ClockedBisque rig;
-    rig.move(0, 0.5);
+    rig.move(0, kJogRate);
     rig.mount.fail_abort = true;
     rig.mount.fail_move_stop = true;
     const bool abort = GENERATE(true, false);
@@ -4213,7 +4225,7 @@ TEST_CASE("Bisque MoveAxis - a jog whose stop failed is stopped again, and count
 TEST_CASE("Bisque MoveAxis - a second stop that is answered after a failed one is not sent again",
           "[bisque][telescope][goto-safety][taskclock][moveaxis]") {
     ClockedBisque rig;
-    rig.move(0, 0.5);
+    rig.move(0, kJogRate);
     rig.mount.fail_move_stop = true;
     const auto waits = rig.clock.wait_count();
     CHECK_THROWS(rig.driver->move_axis(0, 0.0));
@@ -5277,14 +5289,16 @@ TEST_CASE("Bisque motion owner - PulseGuide during a slew, a Park or a FindHome 
         rig.mount.find_home_ms = 0;
         REQUIRE_NOTHROW(motion.get());  // FindHome returned at once (#2809); its body polls on the task clock
         REQUIRE(advance_until(rig.clock, [&] { return rig.driver->get_at_home(); }));
-    } else if (leg == 2) {
-        REQUIRE_NOTHROW(rig.driver->abort_slew());
     } else {
+        rig.mount.abort_ends_park = true;
         rig.abort();
+        require_alpaca_error([&] { rig.driver->pulse_guide(2, 100); }, AlpacaError::InvalidOperation);
+        CHECK_THROWS_WITH(rig.driver->pulse_guide(0, 100),
+                          "PulseGuide is not allowed until the stop check has verified the stop");
         rig.advance_caps(std::chrono::seconds(0));  // #2966: PulseGuide waits for the AbortSlew stop check to end
     }
     CHECK(rig.mount.guide_commands.load() == 0);
-    // The refusal ends with the motion: AbortSlew ends the slew (once its stop check verified it) or the Park, and
+    // The refusal ends with the motion: AbortSlew ends the slew or the Park (once its stop check verified it), and
     // FindHome has returned.
     REQUIRE_NOTHROW(rig.driver->pulse_guide(2, 100));
     CHECK(wait_for_pulse_guide_end(*rig.driver, std::chrono::steady_clock::now() + std::chrono::seconds(4)) == 0);
@@ -5357,6 +5371,7 @@ TEST_CASE("Bisque motion owner - a MoveAxis, a Park or an AbortSlew during FindH
     CHECK_NOTHROW(second.get());
     CHECK_FALSE(rig.driver->get_at_home());
     // An AbortSlew or a MoveAxis stop retired the home: Slewing no longer reads it (#2809 review).
+    if (leg == 2) rig.advance_caps(std::chrono::seconds(0));  // the AbortSlew's stop check (#3921)
     if (leg >= 2) CHECK_FALSE(rig.driver->get_slewing());
     if (leg == 3) {  // the MoveAxis stop retired the home, so a pulse is accepted again (#2809 review)
         REQUIRE_NOTHROW(rig.driver->pulse_guide(2, 100));
@@ -5377,6 +5392,7 @@ TEST_CASE("Bisque FindHome - a FindHome an AbortSlew retired before its body ran
     REQUIRE(wait_real([&] { return rig.mount.abort_commands.load() >= 1; }));
     std::this_thread::sleep_for(std::chrono::milliseconds(500));  // the body runs and returns at its claim check
     CHECK(rig.mount.find_home_commands.load() == 0);
+    rig.settle_slew_stop();  // the AbortSlew's stop check (#3921)
     CHECK_FALSE(rig.driver->get_slewing());
     CHECK_FALSE(rig.driver->get_at_home());
 }
@@ -5387,6 +5403,7 @@ TEST_CASE("Bisque FindHome - a FindHome an AbortSlew retired before its body ran
 TEST_CASE("Bisque Park - an AbortSlew before the park poll runs leaves it no IsParked to send",
           "[bisque][telescope][park][motion-owner]") {
     ClockedBisque rig;
+    rig.mount.abort_ends_park = true;
     rig.clock.set_track_task_starts(true);  // so the settle below also waits for the body to return
     int polls = -1;
     const auto is_parked_queries = [&] {
@@ -5401,6 +5418,7 @@ TEST_CASE("Bisque Park - an AbortSlew before the park poll runs leaves it no IsP
     alpacacore::vendor::bisque::seams_for_testing(*rig.driver).motion_start.set(nullptr);
     REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
     CHECK(is_parked_queries() == polls);
+    rig.settle_slew_stop();  // the AbortSlew's stop check (#3921)
     CHECK_FALSE(rig.driver->get_slewing());
     CHECK_FALSE(rig.driver->get_at_park());
 }
