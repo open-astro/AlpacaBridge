@@ -13,6 +13,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -127,6 +128,11 @@ public:
     // sysfs; false for a camera that is not open and when sysfs cannot be read. Not matched to this camera alone (a
     // replug of another Player One USB device reads the same), so ask it only after a call failed.
     virtual bool camera_replugged(int camera_id) = 0;
+    // Whether this camera has certainly left USB since its open: every Player One USB device on the bus then has gone
+    // or been renumbered (issue #3897). For a check with no failed call behind it: a replug of another Player One
+    // device (a guide camera, a Phoenix wheel) never answers true, and with one still on the bus a pull of this camera
+    // answers false too. Reads only sysfs; false for a camera that is not open and when sysfs cannot be read.
+    virtual bool camera_left_usb(int camera_id) = 0;
     virtual PlayerOneCameraInfo get_camera_properties_by_id(int camera_id) = 0;
     virtual PlayerOneConfigCaps probe_config_caps(int camera_id) = 0;
     virtual long get_config_int(int camera_id, int config_id, bool* is_auto = nullptr) = 0;
@@ -194,6 +200,9 @@ public:
     void init_camera(int camera_id) override;
     void close_camera(int camera_id) override;
     bool camera_replugged(int camera_id) override;
+    bool camera_left_usb(int camera_id) override;
+    // Test-only: read the USB snapshots under root instead of /sys, for opens from now on (#3897).
+    void set_sysfs_root_for_testing(const std::filesystem::path& root);
 
     // Re-read the properties struct for a specific ID (useful after setting
     // userCustomID or to pull serial_number once opened).

@@ -115,7 +115,11 @@ public:
     }
     bool camera_replugged(int) override {
         if (before_call) before_call("camera_replugged");
-        return replugged_.load() || replugged_silently_.load();
+        return replugged_.load() || replugged_silently_.load() || left_usb_.load();
+    }
+    bool camera_left_usb(int) override {
+        if (before_call) before_call("camera_left_usb");
+        return left_usb_.load();
     }
     void init_camera(int camera_id) override {
         if (before_call) before_call("init_camera");
@@ -642,7 +646,12 @@ public:
     void set_replugged(bool replugged) { replugged_.store(replugged); }
     // Issue #3688, as the rig showed it (Ceres 462M, SDK 3.11.0, 2026-12-20): after the replug the old open answers
     // every call with success and readiness stays false (set_image_ready(false)); only camera_replugged() tells.
+    // camera_left_usb() stays false for both knobs above: another Player One device was on the bus at the open, so the
+    // wrapper cannot say which one left.
     void set_replugged_silently(bool replugged) { replugged_silently_.store(replugged); }
+    // Issue #3897: the same silent replug with this camera the only Player One device on the bus at the open, so
+    // camera_left_usb() answers true as well.
+    void set_left_usb(bool left) { left_usb_.store(left); }
     // The temperature read fails as POA_ERROR_DEVICE_NOT_FOUND does through the wrapper (NotConnected).
     void set_device_gone(bool gone) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -836,6 +845,7 @@ private:
     std::atomic<bool> id_forgotten_{false};
     std::atomic<bool> replugged_{false};
     std::atomic<bool> replugged_silently_{false};
+    std::atomic<bool> left_usb_{false};
     std::atomic<bool> start_readback_started_{false};
 };
 
