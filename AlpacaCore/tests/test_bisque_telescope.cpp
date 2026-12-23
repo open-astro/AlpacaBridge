@@ -7174,18 +7174,22 @@ TEST_CASE("Bisque Telescope Driver - an AbortSlew during the Park timeout stop l
     rig.mount.park_polls_needed = 100000;
     rig.mount.abort_ends_park = true;
     std::atomic<bool> fired{false};
+    std::atomic<bool> aborted{false};
     alpacacore::vendor::bisque::seams_for_testing(*rig.driver).stop_sent.set([&] {
         if (fired.exchange(true)) return;
         try {
             rig.driver->abort_slew();  // on the Park body's thread, with no driver lock held
         } catch (...) {                // NOLINT(bugprone-empty-catch): the checks below decide
         }
+        aborted = true;
     });
     REQUIRE_NOTHROW(rig.driver->park());
     REQUIRE(advance_until(rig.clock, [&] { return rig.virtual_elapsed() >= std::chrono::seconds(299); }));
     REQUIRE(advance_until(rig.clock, [&] { return fired.load(); }, 400, std::chrono::milliseconds(250)));
+    REQUIRE(wait_real([&] { return aborted.load(); }));
     alpacacore::vendor::bisque::seams_for_testing(*rig.driver).stop_sent.set(nullptr);
-    rig.advance_caps(std::chrono::seconds(0));  // ends the AbortSlew's own stop check
+    // The AbortSlew's own stop check (#3921), which may not have started yet: step the clock until it has verified.
+    REQUIRE(advance_until(rig.clock, [&] { return !rig.driver->get_slewing(); }, 40, std::chrono::milliseconds(250)));
     CHECK_FALSE(wait_real([&] { return !slewing_failure(*rig.driver).empty(); }, std::chrono::milliseconds(300)));
     CHECK_FALSE(rig.driver->get_slewing());
 }
