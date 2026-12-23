@@ -1190,6 +1190,12 @@ TEST_CASE("CaptureSession - lock-order storm: getters under the driver mutex rac
         };
     };
 
+    const auto wait_for_first_body = [&s] {
+        while (!s.done && s.bodies == 0) {
+            std::this_thread::yield();
+        }
+    };
+
     auto storm = std::async(std::launch::async, [&] {
         std::vector<std::thread> threads;
         for (int i = 0; i < 2; ++i) {
@@ -1224,6 +1230,8 @@ TEST_CASE("CaptureSession - lock-order storm: getters under the driver mutex rac
             });
         }
         threads.emplace_back([&] {
+            // On a loaded host every abort could else beat every body.
+            wait_for_first_body();
             for (int i = 0; !s.done; ++i) {
                 if (i % 3 == 0) {
                     h.session->abort();
@@ -1255,6 +1263,8 @@ TEST_CASE("CaptureSession - lock-order storm: getters under the driver mutex rac
             }
         });
         threads.emplace_back([&] {  // moves the watchdog and start()'s bounded wait
+            // Time moved before the first body gets in lets the watchdog end its exposure: the body then never runs.
+            wait_for_first_body();
             while (!s.done) {
                 h.clock.advance(50ms);
                 std::this_thread::yield();
@@ -1278,6 +1288,9 @@ TEST_CASE("CaptureSession - lock-order storm: getters under the driver mutex rac
             });
             if (code == 0) {
                 ++s.starts;
+                // The bounded loop does not run out on refused starts before the first body gets in. No abort and no
+                // clock step comes before that body, so nothing ends its exposure and the wait ends.
+                wait_for_first_body();
             }
         }
         s.done = true;

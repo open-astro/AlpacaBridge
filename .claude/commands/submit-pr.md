@@ -53,7 +53,8 @@ If it reports "nothing to check", skip the rest of this subsection. Otherwise it
 - **Text logs** (`*.txt`) — fail if any of these are true:
   - a line matches `OUTSIDE (FAST|STANDARD|EXTENDED) RESPONSE TIME TARGET`
   - a line matches `took longer than its target response time`
-  - the file does NOT contain any of the known ConformU success phrasings (see `SUCCESS_PATTERNS` in the script — there are two, since the per-device and protocol-level ConformU checks word it differently)
+  - the file does NOT contain any of the known ConformU success phrasings (see `SUCCESS_PATTERNS` in the script — there are two, since the per-device and protocol-level ConformU checks word it differently) and no protocol count line `Found 0 errors, 0 issues and N information messages.`
+  - it has a protocol count line with an error or an issue
 
 If it fails, **STOP**. Do NOT push. Do NOT open the PR. Tell the user exactly which file and which counts/lines failed:
 

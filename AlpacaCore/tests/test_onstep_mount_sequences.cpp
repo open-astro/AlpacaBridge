@@ -12,6 +12,7 @@
 
 #include <alpacacore/vendor/onstep/onstep_telescope_driver.h>
 
+#include <cmath>
 #include <memory>
 #include <string>
 
@@ -92,4 +93,43 @@ TEST_CASE("OnStep - SetPark of a parked mount throws with the mount's reason", "
     const int code = alpacacore::test::error_code_of([&] { m.call([&] { m.driver().set_park(); }); }, &message);
     CHECK(code == alpacacore::AlpacaError::InvalidOperation);
     CHECK(message.find("already parked") != std::string::npos);  // :GE# 09
+}
+
+// ConformU's protocol check slews to an Alt/Az for more than 40 s with Tracking off. The firmware holds the target's
+// hour angle then, so the mount stands on the Alt/Az it was sent to and its RA has moved with the sky. The driver
+// judges that landing in hour angle: it is no miss, and a GOTO that really stops short still is one.
+TEST_CASE("OnStep - a long Alt/Az slew with Tracking off lands on its Alt/Az", "[onstep][telescope][unit]") {
+    struct AltAzSequence : WireSequence {
+        using WireSequence::call;
+        using WireSequence::driver;
+        using WireSequence::state;
+        using WireSequence::stop_by_itself;
+        using WireSequence::until;
+        using WireSequence::WireSequence;
+        // Connects untracked and starts a slew of about 60 degrees of hour angle, at 1 degree per second.
+        void start() {
+            connect();
+            call([this] { driver().set_tracking(false); });
+            call([this] { driver().slew_to_alt_az_async(30.0, 90.0); });
+            REQUIRE(until([this] { return state().slewing; }));
+        }
+    } m(make_mount);
+    m.start();
+
+    SECTION("it lands") {
+        REQUIRE(m.until([&] { return !m.driver().get_slewing(); }, 120s));  // Slewing raises a far miss
+        CHECK_FALSE(m.state().slewing);
+        CHECK_FALSE(m.driver().get_tracking());
+        CHECK(std::abs(m.driver().get_altitude() - 30.0) < 0.02);
+        CHECK(std::abs(m.driver().get_azimuth() - 90.0) < 0.02);
+    }
+    SECTION("one that stops short is still a far miss") {
+        REQUIRE(m.until([&] { return m.driver().get_slewing() && std::abs(m.state().hour_angle_hours) > 1.0; }, 60s));
+        m.stop_by_itself();
+        std::string message;
+        REQUIRE(m.until(
+            [&] { return alpacacore::test::error_code_of([&] { (void)m.driver().get_slewing(); }, &message) != 0; },
+            10s));
+        CHECK(message.find("arcsec from its target") != std::string::npos);
+    }
 }

@@ -278,7 +278,7 @@ TEST_CASE("Gemini Flat Panel Pro Driver - A cover move issued mid-toggle waits f
     auto driver = connect_fake_pro(panel);
 
     std::thread toggler([&] { driver->calibrator_on(200); });
-    std::this_thread::sleep_for(std::chrono::milliseconds(60));  // toggle is now on the wire
+    CHECK(wait_until([&] { return panel.count(">B200#") == 1; }));  // the toggle holds the wire until its ack
     const auto t0 = std::chrono::steady_clock::now();
     driver->open_cover();  // async initiator: returns at once, task waits for the toggle
     CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(150));
@@ -329,7 +329,7 @@ TEST_CASE("Gemini Flat Panel Pro Driver - A CalibratorOff overlapping an inline 
     auto driver = connect_fake_pro(panel);
 
     std::thread on_thread([&] { driver->calibrator_on(200); });
-    std::this_thread::sleep_for(std::chrono::milliseconds(60));  // the ON toggle is on the wire
+    CHECK(wait_until([&] { return panel.count(">B200#") == 1; }));  // the ON toggle holds the wire until its ack
     const auto t0 = std::chrono::steady_clock::now();
     driver->calibrator_off();  // pending != 0 -> background path, must queue behind the inline ON
     CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(150));

@@ -117,12 +117,32 @@ void case_json_before_form() {
     EXPECT(call.form_field("Position") == std::optional<std::string>("4"));
 }
 
-// Falsified by: comparing form keys without to_lower_copy in get_form_value; dropping url_decode of the value.
-void case_form_case_insensitive_and_decoded() {
-    auto request = put_form("sitelatitude=-33.856784&NAME=a%20b+c");
+// Falsified by: dropping url_decode of the name or of the value in find_form_pair.
+void case_form_decoded() {
+    auto request = put_form("Site%4Catitude=-33.856784&Name=a%20b+c");
     DeviceCall call(*request, kServerTx);
     EXPECT(call.get_double("SiteLatitude") == -33.856784);
     EXPECT(call.get_string("Name") == "a b c");
+}
+
+constexpr const char* kCaseHint = " (names in a PUT body are case sensitive)";
+
+// Issue #3991, Alpaca API Reference s2.2.3 (PUT form) and s2.2.2 (GET query).
+void case_form_name_is_case_sensitive() {
+    auto request = put_form("sitelatitude=1&RAW=true&BinX=2&binx=3");
+    DeviceCall call(*request, kServerTx);
+    EXPECT(throws_bad_request([&] { call.get_double("SiteLatitude"); },
+                              std::string("Missing parameter: SiteLatitude") + kCaseHint));
+    // An optional parameter in another casing is refused too, never read as absent.
+    EXPECT(throws_bad_request([&] { call.form_field("Raw"); }, std::string("Missing parameter: Raw") + kCaseHint));
+    EXPECT(throws_bad_request([&] { call.find_bool("Raw"); }, std::string("Missing parameter: Raw") + kCaseHint));
+    // The exact name wins over another casing beside it, whichever comes first.
+    EXPECT(call.get_int("BinX") == 2);
+    EXPECT(call.get_int("binx") == 3);
+    EXPECT(!alpacahttp::get_form_value(request->body(), "SiteLatitude").has_value());
+
+    auto query = make("GET", "/x?sitelatitude=1");
+    EXPECT(DeviceCall(*query, kServerTx).get_double("SiteLatitude") == 1.0);
 }
 
 // Falsified by: find_*() returning a default instead of nullopt, or get_*() not throwing on nullopt.
@@ -308,8 +328,15 @@ void case_body_parsed_once() {
 void case_client_transaction_id() {
     auto put_json_request = make("PUT", "/x?ClientTransactionID=1", "{\"ClientTransactionID\":11}", "application/json");
     EXPECT(DeviceCall(*put_json_request, kServerTx).client_tx_id() == 11);
-    auto put_form_request = make("PUT", "/x?ClientTransactionID=1", "clienttransactionid=22&A=1");
+    auto put_form_request = make("PUT", "/x?ClientTransactionID=1", "ClientTransactionID=22&A=1");
     EXPECT(DeviceCall(*put_form_request, kServerTx).client_tx_id() == 22);
+    // In another casing a body ID is ignored, form or JSON (#3991); a GET query name matches in any.
+    auto put_form_miscased = put_form("clienttransactionid=22&A=1");
+    EXPECT(DeviceCall(*put_form_miscased, kServerTx).client_tx_id() == 0);
+    auto put_json_miscased = put_json("{\"clientTransactionID\":11}");
+    EXPECT(DeviceCall(*put_json_miscased, kServerTx).client_tx_id() == 0);
+    auto get_miscased = make("GET", "/x?clienttransactionid=34");
+    EXPECT(DeviceCall(*get_miscased, kServerTx).client_tx_id() == 34);
     auto get_request = make("GET", "/x?ClientTransactionID=33", "");
     EXPECT(DeviceCall(*get_request, kServerTx).client_tx_id() == 33);
     auto put_empty = make("PUT", "/x?ClientTransactionID=44");
@@ -417,7 +444,11 @@ int main() {
     case_query_before_json();
     case_value_is_no_alias();
     case_json_before_form();
-    case_form_case_insensitive_and_decoded();
+    case_form_decoded();
+    {
+        // case: a PUT form name matches in its exact casing only and a GET query name in any (#3991)
+        case_form_name_is_case_sensitive();
+    }
     case_missing_parameter();
     case_unparsable_parameter();
     case_run_bad_request_is_400_text();

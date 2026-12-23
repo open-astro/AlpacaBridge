@@ -1,0 +1,3 @@
+### Fixed (tests)
+
+- **Test mounts: a long Alt/Az slew with tracking off ends on its Alt/Az** (OnStep and remotealpaca fakes, tests only): `FakeOnStepMount` always ended a GOTO on the right ascension it was sent. OnStepX holds the hour angle instead while tracking is off. The driver judges such a landing in hour angle, so it stopped each Alt/Az slew of more than about 40 s in ConformU's protocol check with "The GOTO ended 677 arcsec from its target". The fake now holds the hour angle with tracking off and follows a tracking command during the GOTO. The upstream mount of the remotealpaca fake had the same fault. No driver changed, and a GOTO that stops short is still an error.

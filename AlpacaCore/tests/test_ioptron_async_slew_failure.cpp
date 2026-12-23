@@ -81,6 +81,7 @@ using namespace std::chrono_literals;
 using alpacacore::test::advance_polling;
 using alpacacore::test::age_past_connect_grace;
 using alpacacore::test::require_alpaca_error;
+using alpacacore::test::run_stepping_clock;
 
 // Declare it before the driver: the driver's destructor joins the worker held here, and ~WorkerGate reports the order
 // wait only once that worker is joined.
@@ -653,27 +654,6 @@ TEST_CASE("iOptron - a refused GOTO never writes the altitude limit or meridian 
 }
 
 namespace {
-
-// Runs `call` on another thread and steps the fake clock until it returns, so a synchronous slew (which waits on the
-// task clock) ends instead of hanging. Each step lets the poll finish its tick, and `on_step` (if any) sees the virtual
-// time stepped so far. Returns what it threw, or null.
-std::exception_ptr run_stepping_clock(alpacacore::test::FakeTaskClock& clock, const std::function<void()>& call,
-                                      const std::function<void(std::chrono::nanoseconds)>& on_step = {}) {
-    const auto began = clock.now();
-    auto done = std::async(std::launch::async, [&]() -> std::exception_ptr {
-        try {
-            call();
-        } catch (...) {
-            return std::current_exception();
-        }
-        return nullptr;
-    });
-    for (int i = 0; i < 2000 && done.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready; ++i) {
-        advance_polling(clock, std::chrono::milliseconds(500));
-        if (on_step) on_step(clock.now() - began);
-    }
-    return done.get();
-}
 
 std::string message_of(const std::exception_ptr& error, int* code = nullptr) {
     try {

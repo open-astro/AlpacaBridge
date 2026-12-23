@@ -25,7 +25,7 @@ Use the OpenAPI definition to determine required parameters, types, ranges, and 
 
 - Paths: exact lowercase only.
 - GET query parameter names: accept arbitrary casing.
-- PUT form parameter names: clients emit the canonical OpenAPI casing; devices should accept casing variations where unambiguous.
+- PUT form parameter names: exact canonical OpenAPI casing only. A parameter present only in another casing gets HTTP 400, an optional one too. A `ClientID` or `ClientTransactionID` in another casing is ignored: HTTP 200, and `ClientTransactionID` is 0 in the response.
 - Boolean text: accept `true` and `false` case-insensitively.
 - String values: preserve any case rules defined by the relevant Master Interface.
 - JSON response keys: exact canonical casing.

@@ -1439,8 +1439,9 @@ TEST_CASE("SynScan sync slew - superseded by AbortSlew, Park or MoveAxis throws 
         REQUIRE(wait_until([&] { return st->goto_seen.load(); }, 5s));  // the GOTO is on the wire
         c.supersede(*driver, clock);
         // The slewer sleeps on the task clock between polls; step it until it has noticed.
+        CHECK(alpacacore::test::wait_for_caller(clock, slewer.get_id(), [&] { return done.load(); }));
         const bool finished = advance_until(clock, [&] { return done.load(); });
-        slewer.join();
+        alpacacore::test::join_or_abort(slewer, [&] { return done.load(); }, clock, std::chrono::seconds(1));
         REQUIRE(finished);
         CHECK(code.load() == static_cast<int>(alpacacore::AlpacaError::InvalidOperation));
         driver->set_connected(false);
@@ -1466,8 +1467,10 @@ TEST_CASE("SynScan sync slew - uncontended slew returns normally", "[synscan][te
         }
         done.store(true);
     });
+    // The clock does not know the slewer before its first wait: stepping sooner spends the whole bound without it.
+    CHECK(alpacacore::test::wait_for_caller(clock, slewer.get_id(), [&] { return done.load(); }));
     const bool finished = advance_until(clock, [&] { return done.load(); });
-    slewer.join();
+    alpacacore::test::join_or_abort(slewer, [&] { return done.load(); }, clock, std::chrono::seconds(1));
     REQUIRE(finished);
     REQUIRE_FALSE(threw.load());
     CHECK(st->goto_count.load() == 1);

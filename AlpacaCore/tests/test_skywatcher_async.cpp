@@ -10919,7 +10919,8 @@ TEST_CASE("SkyWatcher async - a sub-floor RA rate written during an RA jog with 
     driver->move_axis(0, 0.0);
     REQUIRE(run_clock_until(clock, [&] { return !driver->get_slewing(); }, std::chrono::milliseconds(5000)));
     const int starts = mount.start_count(1);
-    elapse(clock, std::chrono::milliseconds(7000));  // two 3 s duty periods
+    elapse(clock, std::chrono::milliseconds(7000));            // two 3 s duty periods
+    CHECK(clock.wait_for_quiescent(std::chrono::seconds(5)));  // the poller may still be in its reads
     CHECK(clock.waiter_count() == kPollerWaiter);
     CHECK(mount.start_count(1) == starts);
     CHECK_FALSE(mount.axis_running(1));

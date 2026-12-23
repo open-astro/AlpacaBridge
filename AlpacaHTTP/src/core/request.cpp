@@ -186,9 +186,8 @@ void Request::parse_query_string() {
 }
 
 std::string Request::get_query_param(const std::string& key) const {
-    // Alpaca spec: "Parameter names are not case sensitive, so clients and
-    // drivers should be prepared for parameter names to be supplied ... with
-    // any casing." Always match query parameter names case-insensitively.
+    // Alpaca API Reference s2.2.2: "The parameter key is case insensitive". A
+    // PUT body name is not (s2.2.3, get_form_value()).
     auto it = query_params_lower_.find(to_lower_copy(key));
     if (it != query_params_lower_.end()) {
         return it->second;

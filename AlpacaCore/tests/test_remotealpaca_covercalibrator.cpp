@@ -832,6 +832,7 @@ CoverRaceOutcome write_during_a_connect() {
     alpacacore::test::Latch waiting;
     std::atomic<bool> a_held{false};
     std::atomic<bool> armed{false};
+    std::atomic<bool> b_body{false};
     std::atomic<bool> b_put{false};
     std::atomic<bool> b_done{false};
     std::atomic<bool> frame_seen{false};
@@ -842,6 +843,8 @@ CoverRaceOutcome write_during_a_connect() {
             const bool get = request.method == "GET";
             if (get && request.url.find("/maxbrightness?") != std::string::npos) {
                 waiting.release();  // the Connect's last read of the limits: the write queues its body
+                // Its body thread runs; the pause then lets it reach the client's call lock.
+                static_cast<void>(alpacacore::test::wait_until([&] { return b_body.load(); }, kRendezvous));
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
             } else if (!get && request.url.find("/haltcover") != std::string::npos) {
                 b_put = true;
@@ -857,7 +860,11 @@ CoverRaceOutcome write_during_a_connect() {
     rig.connect();
     auto& c = *rig.driver;
     remote::seams_for_testing(c).command.set([&] {
-        if (!a_held.exchange(true)) first_held.block();
+        if (!a_held.exchange(true)) {
+            first_held.block();
+        } else {
+            b_body = true;
+        }
     });
     remote::seams_for_testing(c).command_waiting.set([&] { waiting.block(); });
     std::thread a([&] { c.open_cover(); });  // holds the command order
