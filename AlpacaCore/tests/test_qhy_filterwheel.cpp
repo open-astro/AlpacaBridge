@@ -1860,13 +1860,15 @@ TEST_CASE("QHY Filter Wheel Driver - a wheel still moving at connect reads Posit
     auto fake = make_fake();
     fake.cfw_position_script = {-1, -1, 0, 4};  // the warm-up read finds it between slots
     LockedQHYSDK sdk(fake);
-    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk, clock);
     driver->set_connected(true);
     REQUIRE(fake.call_count("get_cfw_position") == 1);
 
     CHECK(driver->get_position() == -1);
     CHECK(fake.call_count("is_camera_listed") == 0);  // no move is pending, so none is overdue
-    REQUIRE(driver->get_position() == 0);             // no cache to serve: a live read
+    clock.advance(kStatusReadDue);
+    REQUIRE(driver->get_position() == 0);  // no cache to serve: a live read
     CHECK(fake.call_count("get_cfw_position") == 3);
     CHECK(driver->get_position() == 0);  // the live read of slot 0 now serves from cache
     CHECK(fake.call_count("get_cfw_position") == 3);
