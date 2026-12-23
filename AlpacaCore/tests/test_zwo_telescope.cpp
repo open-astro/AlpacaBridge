@@ -128,7 +128,7 @@ TEST_CASE("ZWO Mount Telescope Driver - Target Coordinate Set Tracking", "[zwo][
 
     REQUIRE_NOTHROW(driver->set_target_right_ascension(3.0));
     ALPACA_REQUIRE_APPROX(driver->get_target_right_ascension(), 3.0);
-    require_alpaca_error([&]() { (void)driver->get_target_declination(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&]() { (void)driver->get_target_declination(); }, alpacacore::AlpacaError::InvalidOperation);
 
     REQUIRE_NOTHROW(driver->set_target_declination(-20.0));
     ALPACA_REQUIRE_APPROX(driver->get_target_declination(), -20.0);
@@ -436,7 +436,7 @@ TEST_CASE(
     "survives the reconnect",
     "[zwo][telescope][unit][pulseguide]") {
     alpacacore::test::FakeTaskClock clock;
-    // :Ggr must answer a non-zero guide rate or pulse_guide() returns before
+    // :Ggr must answer a non-zero guide rate or pulse_guide() is refused before
     // it touches pulse_mutex_ and the inversion is never exercised (the same
     // gap hid it from the [stress] case). :GAT "1#" passes the tracking gate,
     // :SMTI "1#" acks the time sync the reconnect path sends (hash-terminated

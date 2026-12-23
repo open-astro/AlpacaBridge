@@ -284,10 +284,6 @@ bool rate_offsets_settable_version(const std::string& version) {
     return major > 10 || (major == 10 && (minor > 30 || (minor == 30 && suffix != end && *suffix >= 'd')));
 }
 
-// GuideRate until the mount has answered :GX90# (and for firmware that never does): half the sidereal rate, OnStep's
-// default pulse-guide rate. CanSetGuideRates is false, so the driver never writes a rate; once :GX90# answers, the
-// mount's own pulse-guide rate (a multiple of sidereal) replaces this on both axes.
-constexpr double kInformationalGuideRateDegPerSec = (15.0411 / 3600.0) * 0.5;
 // The sidereal rate in arcseconds per SI second, the unit of :GX90#'s multiple.
 constexpr double kSiderealArcsecPerSecond = 15.0410686;
 
@@ -877,6 +873,7 @@ public:
     // (#1241), so the #521 relink stops time the outage; a sibling device on the link reads it too (#2223).
     // The link is held: the poll is joined before every release_link(), and the relink calls it before its own.
     void declare_poll_loss() const {
+        seams_.poll_loss_before_declare();
         const auto link = link_.load();
         const std::string bound =
             std::to_string(std::chrono::duration_cast<std::chrono::seconds>(util::kLinkStalenessBound).count()) + " s";
@@ -964,20 +961,32 @@ public:
         // joined with no driver lock held: their bodies take them (decision 0006 rule 4). A fresh connect joins
         // them too: a pulse-end body a PulseGuide started after a Disconnect's join would otherwise live on into
         // the new session. No poll body runs during a connect. The host clock re-sync is drained the same way.
-        if (!connected || !connected_ || !protocol.link_alive()) {
+        const auto end_session_bodies = [&] {
             stop_status_poller();
             abort_verify_.cancel_all_and_join();  // after the poll, whose tick may start it (#2698)
             clock_resync_.cancel_all_and_join();  // every reaper holds transition_mutex_ (or is the destructor)
             move_axis_cap_.join();                // a body mid-stop takes the operation lock, so no driver lock is held
+        };
+        if (!connected || !connected_) {
+            end_session_bodies();
         }
         seams_.connect_before_state_lock();  // test seam: transition_mutex_ alone held
         StateLock lock(lock_gate_);
+        // Sampled once, under the lock (#3921), so a loss that lands while this call waits for it is a lost link too.
+        // The old bodies end before the relink: the poll may still owe declare_poll_loss() the link the relink
+        // releases.
+        const bool lost = connected && connected_ && !protocol.link_alive();
+        if (lost) {
+            lock.unlock();
+            end_session_bodies();
+            lock.lock();
+        }
         // #2296: the watch on a GOTO, park or home the driver started, kept through a relink that leaves the motion
         // running (stop_motion_after_link_loss_locked()), so its end is still checked. Its kept failure is not.
         std::optional<WatchedMotion> relink_watch;
         // A Connected=true against a lost link must reconnect, not return as
         // already connected (decision 0009 point 4, #1241).
-        if (connected && connected_ && !protocol.link_alive()) {
+        if (lost) {
             ALPACA_LOG_WARN("OnStep", "Connect requested on a lost link; reconnecting");
             if (polled_.link_lost()) {
                 declare_poll_loss();  // a loss the poll latched and did not close yet: stamped for the #521 stops
@@ -1554,13 +1563,17 @@ public:
     }
 
     // The mount's pulse-guide rate (:GX90#, a multiple of sidereal), read at connect and when the pulse-guide digit
-    // of :GU# changes; the same on both axes. Until it answers, and on firmware that never does, the informational
-    // half-sidereal value. No I/O. A value read from the mount, so a latched fault throws (decision 0009 rule 1).
+    // of :GU# changes; the same on both axes. Until it answers, and on firmware that never does, the rate is unknown
+    // and raised (#3921). No I/O. A value read from the mount, so a latched fault throws (decision 0009 rule 1).
     GuideRate get_guide_rate() const override {
         StateLock lock(lock_gate_, StateLock::Mode::State);
+        check_connected();
         throw_if_faulted_locked();
-        const double rate = guide_rate_multiple_ ? *guide_rate_multiple_ * kSiderealArcsecPerSecond / 3600.0
-                                                 : kInformationalGuideRateDegPerSec;
+        if (!guide_rate_multiple_) {
+            throw AlpacaException("GuideRate is unknown: the mount did not answer the guide-rate read (:GX90#)",
+                                  AlpacaError::DriverException);
+        }
+        const double rate = *guide_rate_multiple_ * kSiderealArcsecPerSecond / 3600.0;
         return {rate, rate};
     }
 
@@ -1569,6 +1582,10 @@ public:
         check_connected_lock_free();
         throw AlpacaException("Guide rate is fixed by OnStep firmware", AlpacaError::PropertyNotImplemented);
     }
+
+    // Not the base's, which read the pair first: an unknown rate would answer in place of PropertyNotImplemented.
+    void set_guide_rate_right_ascension(double value) override { set_guide_rate({value, value}); }
+    void set_guide_rate_declination(double value) override { set_guide_rate({value, value}); }
 
     double get_right_ascension() const override {
         StateLock lock(lock_gate_, StateLock::Mode::State);
@@ -1798,6 +1815,7 @@ public:
     // place (decision 0019, #1478). Lock-free: the protocol has no elevation
     // command, so this never waits on the mount.
     double get_site_elevation() const override {
+        check_connected_lock_free();
         const double elevation = site_elevation_m_.load();
         if (std::isnan(elevation)) {
             throw AlpacaException("SiteElevation has not been set", AlpacaError::InvalidOperation);
@@ -1920,7 +1938,7 @@ public:
         check_connected();
         throw_if_faulted_locked();  // a commanded value is refused on a faulted link (decision 0009 rule 1)
         if (!target_dec_set_) {
-            throw AlpacaException("Target declination has not been set", AlpacaError::ValueNotSet);
+            throw AlpacaException::asked_too_early("Target declination has not been set");
         }
         return target_dec_degrees_;
     }
@@ -1938,7 +1956,7 @@ public:
         check_connected();
         throw_if_faulted_locked();  // a commanded value is refused on a faulted link (decision 0009 rule 1)
         if (!target_ra_set_) {
-            throw AlpacaException("Target right ascension has not been set", AlpacaError::ValueNotSet);
+            throw AlpacaException::asked_too_early("Target right ascension has not been set");
         }
         return target_ra_hours_;
     }
@@ -2170,6 +2188,11 @@ public:
         StateLock lock(lock_gate_);
         check_connected();
         refuse_while_faulted_locked("SetPark");
+        // As Slewing (#3921). The mount refuses it only while it moves: not in the settle time, and not once it has
+        // stopped for a Park that is still to be sent, which would then go to the place where it stopped.
+        if (park_home_request_ || get_slewing_locked() || settling_locked()) {
+            throw AlpacaException("SetPark is not allowed while the mount is slewing", AlpacaError::InvalidOperation);
+        }
         // OnStepX refuses :hQ# while parked, during a GOTO or a guide move, or on a
         // motor fault (Park.cpp set()); a refusal used to read as success (#1379).
         // The reply, then :GE# for its code, with no sibling device's exchange between them (#2223).
@@ -2224,7 +2247,7 @@ public:
     std::pair<double, double> target_or_throw_locked() const {
         check_connected();  // before the unset target (#2075)
         if (!target_ra_set_ || !target_dec_set_) {
-            throw AlpacaException("Target coordinates have not been set", AlpacaError::ValueNotSet);
+            throw AlpacaException::asked_too_early("Target coordinates have not been set");
         }
         return {target_ra_hours_, target_dec_degrees_};
     }
@@ -3869,13 +3892,10 @@ private:
 
     // The per-session state a disconnect or a lost link leaves behind.
     void reset_session_state_locked() {
+        ++session_;
         cancel_motion_locked(util::MotionOwner::kBothAxes);
         alt_az_correction_.reset();
         finish_slew_claim_locked();
-        // open-astro#2419: a host clock re-sync the old session decided ends without sending. A relink whose loss the
-        // pre-lock link check missed reaches here with the body still waiting out motion, and it must not write into
-        // the new session. cancel() never blocks (rule 7); the next disconnect or connect joins the body.
-        clock_resync_.cancel();
         park_home_bound_ = kParkHomeBoundFloor;
         goto_bound_ = kGotoBoundFloor;
         home_moves_one_axis_.reset();
@@ -4191,8 +4211,8 @@ private:
 
     // At the end of a connect, after the first frame: the pulse-guide rate on any firmware (:GX90# is on OnStep 4.x
     // too, Command.ino), and on OnStepX the tracking rate (:GT#, then the frame's letter when it shows one) and
-    // the rate offsets. A read that fails leaves the default; the connect still succeeds, and the poll follows the
-    // frame. Caller holds the operation lock.
+    // the rate offsets. A read that fails leaves the default (the guide rate: unknown); the connect still succeeds, and
+    // the poll follows the frame. Caller holds the operation lock.
     void seed_rate_state_locked() {
         const auto reading = polled_.read();
         const bool have_status = reading && reading->value.status_known;
@@ -4653,6 +4673,20 @@ private:
         return correction_started;
     }
 
+    // Sleeps with the driver's locks released. Throws NotConnected when the session ended meanwhile, also when a
+    // reconnect has started another one: the caller's motion belonged to the old session (#3921).
+    void sleep_in_session_locked(StateLock& lock, std::chrono::nanoseconds duration) const {
+        const std::uint64_t session = session_;
+        lock.unlock();
+        clock_.sleep_for(duration);
+        lock.lock();
+        check_connected();
+        if (session != session_) {
+            throw AlpacaException("The connection to the OnStep mount was replaced while the slew was awaited",
+                                  AlpacaError::NotConnected);
+        }
+    }
+
     // Poll for a status condition, RELEASING the driver mutex around every
     // sleep so a synchronous Park/FindHome/SlewToCoordinates doesn't block
     // all GETs and Disconnect for the whole operation (Bisque/SynScan
@@ -4679,10 +4713,7 @@ private:
                 stop_overdue_goto_locked();
                 throw AlpacaException(bound_error_, AlpacaError::DriverException);
             }
-            lock.unlock();
-            clock_.sleep_for(std::chrono::milliseconds(250));
-            lock.lock();
-            check_connected();
+            sleep_in_session_locked(lock, std::chrono::milliseconds(250));
             refresh_status_locked();
         }
     }
@@ -4725,10 +4756,7 @@ private:
         }
         // An AbortSlew, a motion command or a disconnect ends the settle time and so this wait.
         while (settle_.active(clock_.now())) {
-            lock.unlock();
-            clock_.sleep_for(std::chrono::milliseconds(250));
-            lock.lock();
-            check_connected();
+            sleep_in_session_locked(lock, std::chrono::milliseconds(250));
         }
     }
 
@@ -5901,7 +5929,7 @@ private:
     double target_dec_degrees_ = 0.0;
     // open-astro#346 (the shape #304 fixed on the Sky-Watcher driver): ASCOM
     // treats the two target properties as independent, so each must throw
-    // ValueNotSet until that property itself has been written. One shared flag
+    // InvalidOperation until that property itself has been written. One shared flag
     // let a write to either unlock both, and a client reading the one it did
     // not set got a default 0 instead of an error. The paths that legitimately
     // define both coordinates at once -- the slew and sync coordinate forms,
@@ -5978,6 +6006,7 @@ private:
     mutable bool goto_seen_slewing_ = false;
     // #2406: a sync went out since the connect, so the next one is bounded (sync_locked()). Under mutex_.
     bool synced_this_session_ = false;
+    std::uint64_t session_ = 0;  // bumped by reset_session_state_locked() (#3921); under mutex_
     // #2406: a motion the driver had to stop itself (a GOTO past its bound, a MoveAxis past its cap, a mount
     // still moving after its stop check, util::kStopNotVerifiedText), or the tracking restore or stop a GOTO owed that
     // failed (#3806). Slewing raises it as DriverException until the

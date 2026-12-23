@@ -201,9 +201,9 @@ TEST_CASE("SynScan telescope - concurrent connect/disconnect/slew/pulse stress",
     // to be named. A real driver defect would show up as a code outside this
     // set, and guard.report() names every distinct one it saw.
     alpacacore::test::StressCallGuard guard{
-        alpacacore::AlpacaError::NotConnected,     alpacacore::AlpacaError::InvalidValue,
-        alpacacore::AlpacaError::InvalidOperation, alpacacore::AlpacaError::ValueNotSet,
-        alpacacore::AlpacaError::NotImplemented,   alpacacore::AlpacaError::DriverException};
+        alpacacore::AlpacaError::NotConnected, alpacacore::AlpacaError::InvalidValue,
+        alpacacore::AlpacaError::InvalidOperation, alpacacore::AlpacaError::NotImplemented,
+        alpacacore::AlpacaError::DriverException};
     alpacacore::test::run_lifecycle_stress(*driver, [&guard](AlpacaDriver& d) { telescope_operate(guard, d); });
 
     // open-astro#326: settle_connected() rather than a bare set_connected():
@@ -291,9 +291,9 @@ TEST_CASE("SynScan telescope - handset muted and severed mid-storm, then relinke
     REQUIRE(alpacacore::test::settle_connected(*driver, true, 5s));
 
     alpacacore::test::StressCallGuard guard{
-        alpacacore::AlpacaError::NotConnected,     alpacacore::AlpacaError::InvalidValue,
-        alpacacore::AlpacaError::InvalidOperation, alpacacore::AlpacaError::ValueNotSet,
-        alpacacore::AlpacaError::NotImplemented,   alpacacore::AlpacaError::DriverException};
+        alpacacore::AlpacaError::NotConnected, alpacacore::AlpacaError::InvalidValue,
+        alpacacore::AlpacaError::InvalidOperation, alpacacore::AlpacaError::NotImplemented,
+        alpacacore::AlpacaError::DriverException};
 
     // Mute (and on alternate rounds sever) the handset while the lifecycle and operate threads run, and move the
     // task clock past the staleness bound so the lifecycle-churn phase races the poll against connect/disconnect. Each

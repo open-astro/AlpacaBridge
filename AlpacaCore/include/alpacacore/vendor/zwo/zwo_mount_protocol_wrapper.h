@@ -160,6 +160,11 @@ public:
     /// each of @p commands blind, with a 40 ms drain. Throws at the first failed write, or when the link is lost.
     void send_final_stops(const std::vector<std::string>& commands);
     void try_disconnect();
+    /// Test seam (#2753, #3921): over TCP, @p hook sees each command of every wrapper before it is sent and returns 0
+    /// to send it or an errno to fail that send with, nothing written and the socket left up. A hangup errno (EPIPE,
+    /// ...) loses the link as in production. An empty function clears it. The hook runs under the exchange lock and
+    /// must not call the wrapper.
+    static void set_send_fault_for_testing(std::function<int(const std::string& command)> hook);
     /// Test-only (#3371): called before an exchange waits for the I/O lock, with false once a client exchange is
     /// counted as waiting and with true once a background exchange has yielded (set it while no exchange runs).
     void set_io_wait_hook_for_testing(std::function<void(bool background)> hook);

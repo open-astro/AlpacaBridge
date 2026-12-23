@@ -42,6 +42,7 @@
 namespace {
 using namespace std::chrono_literals;
 namespace AlpacaError = alpacacore::AlpacaError;
+using alpacacore::test::error_code_of;
 using alpacacore::test::require_alpaca_error;
 namespace cgx = alpacacore::vendor::celestron;
 
@@ -371,8 +372,14 @@ TEST_CASE("Celestron CGX home reference - a GOTO below the horizon is refused on
     for (const double hour_angle : {0.5, -0.5}) {
         INFO("HA " << hour_angle << " h, Dec -70");
         const auto before = ledger();
-        CHECK(refuses([&] { rig.driver->slew_to_coordinates_async(rig.ra_at_hour_angle(hour_angle), -70.0); },
-                      AlpacaError::InvalidValue));
+        // A valid target past a limit of the mount is InvalidOperation; one outside its own range stays InvalidValue.
+        const double ra = rig.ra_at_hour_angle(hour_angle);
+        CHECK(error_code_of([&] { rig.driver->slew_to_coordinates_async(ra, -70.0); }) ==
+              AlpacaError::InvalidOperation);
+        rig.driver->set_target_right_ascension(ra);
+        rig.driver->set_target_declination(-70.0);
+        CHECK(error_code_of([&] { rig.driver->slew_to_target_async(); }) == AlpacaError::InvalidOperation);
+        CHECK(error_code_of([&] { rig.driver->slew_to_coordinates_async(ra, -90.1); }) == AlpacaError::InvalidValue);
         CHECK(ledger() == before);
         CHECK(rig.driver->get_tracking());
         CHECK_FALSE(rig.driver->get_slewing());
@@ -389,4 +396,8 @@ TEST_CASE("Celestron CGX home reference - a GOTO below the horizon is refused on
         CHECK(rig.count(kDec, 0x02) > gotos);
         CHECK(std::abs(rig.driver->get_declination() - dec) < 1e-3);
     }
+    const double ra = rig.ra_at_hour_angle(0.5);
+    alpacacore::test::set_cgx_connected(*rig.driver, rig.clock, false);  // the connection is checked before the limit
+    CHECK(error_code_of([&] { rig.driver->slew_to_coordinates_async(ra, -70.0); }) == AlpacaError::NotConnected);
+    CHECK(error_code_of([&] { rig.driver->slew_to_coordinates_async(ra, -90.1); }) == AlpacaError::InvalidValue);
 }

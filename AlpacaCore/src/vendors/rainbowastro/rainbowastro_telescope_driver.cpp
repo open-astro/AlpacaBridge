@@ -992,6 +992,7 @@ private:
     // Under mutex_: the session state a connect and a disconnect both clear (DESIGN C.8 "Clears at connect").
     // RateRegister.written and relink_stop_ survive (A.6, decision 0009).
     void clear_session_state_locked() {
+        ++session_;
         target_ra_.reset();
         target_dec_.reset();
         motion_error_.reset();
@@ -2147,7 +2148,7 @@ public:
         StateLock lock(lock_gate_, StateLock::Mode::State);
         check_connected();
         if (!target_dec_) {
-            throw AlpacaException("TargetDeclination has not been set", AlpacaError::InvalidOperation);
+            throw AlpacaException::asked_too_early("TargetDeclination has not been set");
         }
         return *target_dec_;
     }
@@ -2163,7 +2164,7 @@ public:
         StateLock lock(lock_gate_, StateLock::Mode::State);
         check_connected();
         if (!target_ra_) {
-            throw AlpacaException("TargetRightAscension has not been set", AlpacaError::InvalidOperation);
+            throw AlpacaException::asked_too_early("TargetRightAscension has not been set");
         }
         return *target_ra_;
     }
@@ -2239,6 +2240,9 @@ public:
             throw_reply_failure_locked(sent, "Tracking");
         }
         polled_.write([tracking](PolledFrame& frame) { frame.tracking = tracking; });
+        if (tracking) {
+            at_home_ = false;  // the drive leaves the home position (#3921)
+        }
         if (jog_[0] || jog_[1]) {
             tracking_before_move_ = tracking;  // the client's choice is what a jog's end puts back
         }
@@ -2340,8 +2344,8 @@ public:
             StateLock lock(lock_gate_, StateLock::Mode::State);
             check_connected();
             if (!target_ra_ || !target_dec_) {
-                throw AlpacaException("SyncToTarget needs TargetRightAscension and TargetDeclination; set both first",
-                                      AlpacaError::InvalidOperation);
+                throw AlpacaException::asked_too_early(
+                    "SyncToTarget needs TargetRightAscension and TargetDeclination; set both first");
             }
             ra = *target_ra_;
             dec = *target_dec_;
@@ -2551,6 +2555,10 @@ public:
         check_connected();
         refuse_while_faulted_locked("SetPark");
         refuse_while_moving_locked("SetPark");
+        if (settle_.active(clock_.now())) {  // Slewing still reads true: the slew is not complete (#3921)
+            throw AlpacaException("SetPark is not allowed until the settle time has ended",
+                                  AlpacaError::InvalidOperation);
+        }
         const PolledFrame frame = served_frame_locked();
         if (!frame.alt_az_known) {
             throw AlpacaException("SetPark: the mount has not reported its altitude and azimuth yet",
@@ -2959,9 +2967,8 @@ private:
         StateLock lock(lock_gate_, StateLock::Mode::State);
         check_connected();  // before the unset target (#2075)
         if (!target_ra_ || !target_dec_) {
-            throw AlpacaException(
-                std::string(who) + " needs TargetRightAscension and TargetDeclination; set both first",
-                AlpacaError::InvalidOperation);
+            throw AlpacaException::asked_too_early(std::string(who) +
+                                                   " needs TargetRightAscension and TargetDeclination; set both first");
         }
         return {*target_ra_, *target_dec_};
     }
@@ -3393,12 +3400,20 @@ private:
 
     // A synchronous slew: waits on the task clock, with no driver lock held, until its body ends, then until the
     // settle time ends; the body's failure is the call's. An AbortSlew from another client ends the wait without an
-    // error, and so does a motion command in the settle time.
+    // error, and so does a motion command in the settle time. NotConnected when the session ended meanwhile, also
+    // when a reconnect has started another one: the slew belonged to the old one (#3921).
     void wait_for_motion(const util::MotionClaim& claim) {
+        std::optional<std::uint64_t> session;
         for (;;) {
             {
                 StateLock lock(lock_gate_, StateLock::Mode::State);
                 check_connected();
+                if (session.value_or(session_) != session_) {
+                    throw AlpacaException(
+                        "The connection to the Rainbow Astro mount was replaced while the slew was awaited",
+                        AlpacaError::NotConnected);
+                }
+                session = session_;
                 if (!watch_is_locked(claim)) {
                     if (motion_error_ && motion_error_->family == MotionFamily::Goto) {
                         throw AlpacaException(motion_error_->text, AlpacaError::DriverException);
@@ -3852,6 +3867,8 @@ private:
                 ALPACA_LOG_INFO(kLogTag, "Parked");
                 break;
             case MotionFamily::Home:
+                // TODO(rainbowastro-hw): whether the mount still tracks after :Ch#. If it does, it leaves home while
+                // AtHome reads true, and the landing has to turn Tracking off first (#3921).
                 at_home_ = true;
                 ALPACA_LOG_INFO(kLogTag, "FindHome: the mount is at home");
                 break;
@@ -4815,6 +4832,8 @@ private:
     bool at_park_ = false;
     bool parking_ = false;
     bool at_home_ = false;
+    // Under mutex_: moves on with every connect and disconnect. After a link loss check_connected() refuses until then.
+    std::uint64_t session_ = 0;
     double park_altitude_degrees_;  // the SetPark position (Park slews there with :Sa/:Sz/:MA#)
     double park_azimuth_degrees_;
     std::optional<Site> site_;

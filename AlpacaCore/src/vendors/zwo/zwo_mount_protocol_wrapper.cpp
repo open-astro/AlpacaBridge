@@ -653,6 +653,11 @@ public:
         return response;
     }
 
+    static void set_send_fault(std::function<int(const std::string&)> hook) {
+        std::lock_guard<std::mutex> lock(send_fault_mutex_);
+        send_fault_ = std::move(hook);
+    }
+
     void send_command_blind(const std::string& command) {
         const auto lock = lock_exchange();
         if (!connected_ || closing_.load()) {
@@ -943,7 +948,20 @@ private:
         return link_.write_all(data);  // the util::SerialLink verdict judges a failure (#2262); errno is kept
     }
 
+    static int send_fault_for(const std::string& data) {
+        std::function<int(const std::string&)> hook;
+        {
+            std::lock_guard<std::mutex> lock(send_fault_mutex_);
+            hook = send_fault_;
+        }
+        return hook ? hook(data) : 0;
+    }
+
     bool write_network(const std::string& data) {
+        if (const int err = send_fault_for(data)) {
+            errno = err;
+            return false;
+        }
         // Loop over short sends; MSG_NOSIGNAL so a dropped peer can't SIGPIPE
         // the server.
         return util::send_all(socket_fd_, data.c_str(), data.size(), MSG_NOSIGNAL);
@@ -1063,6 +1081,10 @@ private:
     bool identity_verified_ = false;
     bool connected_;
     std::atomic<bool> link_lost_{false};
+    // set_send_fault_for_testing(), for every wrapper; empty in production. Its own leaf mutex, never held across the
+    // hook.
+    static inline std::mutex send_fault_mutex_;
+    static inline std::function<int(const std::string&)> send_fault_;
     std::atomic<bool> closing_{false};
     const std::atomic<bool>* connect_cancel_ = &closing_;  // under mutex_: the stop flag of the connect in progress
     ConnectionType connection_type_;
@@ -1279,6 +1301,10 @@ void ZWOMountProtocolWrapper::sync_target() {
         return;
     }
     throw AlpacaException("ZWO mount rejected sync request", AlpacaError::InvalidOperation);
+}
+
+void ZWOMountProtocolWrapper::set_send_fault_for_testing(std::function<int(const std::string& command)> hook) {
+    Impl::set_send_fault(std::move(hook));
 }
 
 void ZWOMountProtocolWrapper::abort_motion() {

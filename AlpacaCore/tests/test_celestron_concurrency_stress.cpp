@@ -148,7 +148,7 @@ TEST_CASE("Celestron telescope - concurrent connect/disconnect/slew/pulse stress
     // The set REPLACES the default {NotConnected}. This registration runs
     // CONNECTED over FakeMountServer, so a live driver's operate callback
     // legitimately throws more than that: InvalidValue and InvalidOperation
-    // from a slew or pulse racing a park or another motion, ValueNotSet from
+    // from a slew or pulse racing a park or another motion, or from
     // a target read before its write, and the shared NotImplemented code.
     //
     // DriverException is not in the set: the handset above answers every
@@ -158,8 +158,7 @@ TEST_CASE("Celestron telescope - concurrent connect/disconnect/slew/pulse stress
     // "Invalid status response from mount" and the set had to name it.)
     alpacacore::test::StressCallGuard guard{
         alpacacore::AlpacaError::NotConnected, alpacacore::AlpacaError::InvalidValue,
-        alpacacore::AlpacaError::InvalidOperation, alpacacore::AlpacaError::ValueNotSet,
-        alpacacore::AlpacaError::NotImplemented};
+        alpacacore::AlpacaError::InvalidOperation, alpacacore::AlpacaError::NotImplemented};
     alpacacore::test::run_lifecycle_stress(*driver, [&guard](AlpacaDriver& d) { telescope_operate(guard, d); });
 
     // open-astro#326: settle_connected() rather than a bare set_connected():

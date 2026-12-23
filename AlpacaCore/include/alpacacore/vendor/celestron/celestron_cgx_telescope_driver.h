@@ -78,6 +78,9 @@ struct CelestronCgxTelescopeSeams {
     /// superseded pulse's packet, passed the timeout that read gets (nullopt: the transport's), with only
     /// transition_mutex_ held; a case blocks there to model a slow read on the task clock.
     util::TestHook<void(std::optional<std::chrono::milliseconds>)> guide_end_read;
+    /// In IsPulseGuiding between its two reads, whether a pulse body runs and the pulses' kept failure, on the caller's
+    /// thread with no driver lock held; a case lets a pulse fail there.
+    util::TestHook<void()> pulse_guiding_read;
 
     /// The state poll slot. Set it before Connect.
     util::TestSpawn state_poll_spawn;

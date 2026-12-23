@@ -11,12 +11,15 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/util/motion_guards.h>
+#include <alpacacore/vendor/zwo/zwo_mount_protocol_wrapper.h>
 #include <alpacacore/vendor/zwo/zwo_telescope_driver.h>
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <functional>
+#include <future>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -31,6 +34,7 @@
 #include "fake_zwo_mount.h"
 #include "mount_scenarios.h"
 #include "mount_sequence.h"
+#include "send_fault_guard.h"
 
 namespace {
 
@@ -50,7 +54,7 @@ namespace error = alpacacore::AlpacaError;
 
 constexpr const char* kInfersParked =
     "the driver takes a mount that moved after :hP# and then stopped for parked, for models whose :Gps# never says so";
-constexpr const char* kBlind = "the driver sends axis moves and stops blind, so it misses no reply";
+constexpr const char* kBlind = "the driver sends axis moves blind, so it misses no reply";
 
 // The AM5 on its own fake's link controls. It steps the clock one poll at a time, so it can also check what each
 // poll sent; WireSequence has the looser waits the other mounts share.
@@ -244,6 +248,9 @@ protected:
         mount_.set_ignore_axis_stops(on);
     }
 
+    // The stops are blind, so one is lost where the driver sees it: at its send, on a link that stays up.
+    void lose_stops(bool on) override { on ? lost_stops_.arm() : lost_stops_.disarm(); }
+
     void stop_by_itself() override { model().stop(); }
     std::function<bool()> hold_unpark_reply() override {
         const int sent = mount_.count(":Spu");
@@ -257,6 +264,9 @@ protected:
     void lose_status_reads(bool on) override { mount_.go_silent(":G", on ? -1 : 0); }
 
     void call(const std::function<void()>& fn) override { call_stepping(clock_, fn); }
+    std::future<int> call_async(std::function<int()> fn) override {
+        return alpacacore::test::async_on_clock(clock_, std::move(fn));
+    }
 
     bool until(const std::function<bool()>& done, std::chrono::seconds limit = 15s) override {
         for (auto spent = 0ms; !done(); spent += 250ms) {
@@ -286,6 +296,8 @@ private:
     const FakeMountMotionModel::Config config_ =
         alpacacore::test::sequence_motion(FakeZwoMount::conformu_motion_config(), clock_);
     FakeZwoMount mount_{clock_, config_, "AM5"};
+    alpacacore::test::SendFaultGuard<zwo::ZWOMountProtocolWrapper> lost_stops_{
+        EHOSTUNREACH, [](const std::string& command) { return command.starts_with(":Q"); }};
     std::binary_semaphore goto_returned_{0};
     alpacacore::test::Latch cap_start_;
     std::atomic<std::thread::id> cap_thread_{};
@@ -313,9 +325,6 @@ TEST_CASE("ZWO AM - a stop check that starts late is over before the next link f
 TEST_CASE("ZWO AM - shared motion scenarios", "[zwo][telescope][unit][mount-scenarios]") {
     alpacacore::test::MountScenarios::run([] { return std::make_unique<ZwoSequence>(); },
                                           {.skips = {
-                                               {Scenario::FailedStopKeepsCap, kBlind},
-                                               {Scenario::FailedAbortKeepsCap, kBlind},
-                                               {Scenario::LostCapStopRaises, kBlind},
                                                {Scenario::LostJogReply, kBlind},
                                                {Scenario::StoppedParkRaises, kInfersParked},
                                            }});

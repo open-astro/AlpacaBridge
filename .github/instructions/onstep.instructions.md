@@ -67,7 +67,7 @@ also first drops whatever is already buffered, as `tcflush()` does on serial.
 | `:GT#` | tracking rate in Hz (`60.16427` sidereal, `57.90000` lunar, `60.00000` solar, `60.13600` King), `0` when not tracking (OnStepX, #2214) | `n.nnnnn#` | `#`-terminated; read at connect, by a rate offset write before it judges, and on the slow tick while compensation hides the `:GU#` letter, or while the driver's rate is King and the frame shows no letter, and the mount tracks; matched within 0.01 Hz, else the last rate stays |
 | `:SXTR,n.n#` / `:SXTD,n.n#` | RA / Dec rate offset, arcseconds per sidereal second (`RightAscensionRate` x 15, `DeclinationRate` x 0.9972695663): a client write on OnStepX 10.30d and later only (#3815); on any OnStepX the driver also sends `0.000000` before a `TrackingRate` change while a stored offset is non-zero (#2214, #3614) | `0`/`1` | bare digit; `0` throws with the `:GE#` reason; the firmware clamps silently at +/-1800, so the driver refuses a larger request first |
 | `:GXTR#` / `:GXTD#` | RA / Dec rate offset in arcseconds per sidereal second: the mount's actual offsets, which `RightAscensionRate` and `DeclinationRate` report; read back after a write (OnStepX, #2214) | `n.nnnnnnnn#` | `#`-terminated; needs a decimal point (an unknown command answers `0`), else the previous value stays |
-| `:GX90#` | pulse-guide rate as a multiple of sidereal (`GuideRate`, both firmwares, #2214) | `n.nn#` | `#`-terminated; a positive decimal, else `GuideRate` keeps its informational value |
+| `:GX90#` | pulse-guide rate as a multiple of sidereal (`GuideRate`, both firmwares, #2214) | `n.nn#` | `#`-terminated; a positive decimal, else `GuideRate` is unknown, or keeps the last answer |
 | `:hP#` | park | `0`/`1` | bare digit; then `:GE#` for the reason |
 | `:hC#` | find home | none | blind; then `:GE#` for the reason |
 | `:hR#` | unpark | `0`/`1` | bare digit; `0` throws with the `:GE#` reason, except `11` (not parked), ASCOM's no-op; on OnStepX an unpark the mount took (`1`, or `0` with `:GE#` `00` or `25`) turns tracking on (`Park.cpp` `Park::restore(true)`), so `Tracking` reads true at once |
@@ -885,7 +885,8 @@ command channel. Nothing scans the network; the host is typed in.
   module's first probe, so `start()` sends nothing; a poll that does not start, or a link
   lost during the connect's reads, fails the connect, which is undone as a Disconnect is, #1895) and joined, with the pulse-end
   tick's slot, before a disconnect or a relink closes the port and at the start of every connect, with
-  no driver lock held. Every `kStatusPollPeriod` (1 s, start to start on
+  no driver lock held. A Connect samples the link once, when it holds the state lock (#3921): on a lost link
+  it lets go, ends the bodies and takes the lock again before the relink. Every `kStatusPollPeriod` (1 s, start to start on
   the task clock, missed ticks skipped) it reads `:GU#` then `:GRa#`/`:GDe#`, and every
   `kSlowPollEvery`-th (2nd) tick `:GA#`/`:GZ#` and, while the site is not known, `:Gt#`/`:Gg#` (every
   `kSiteInfoRetryDelay` at most). The tick is the module's probe: it takes its token with
@@ -1188,8 +1189,10 @@ command channel. Nothing scans the network; the host is typed in.
     `kOffsetModelHold`, the allowed states and the unit conversion stay here.
   - **`GuideRate`** is the mount's pulse-guide rate: `:GX90#` (a multiple of sidereal) times 15.0410686 arcseconds per
     second, in degrees per second, on both axes. It is read at connect (any firmware) and again when the pulse-guide
-    digit of `:GU#` changes. A mount that does not answer it, or answers something that is not a positive decimal,
-    keeps the informational half-sidereal value. `CanSetGuideRates` stays `false`: `:R0#`-`:R2#` write the controller's
+    digit of `:GU#` changes. While the mount has not answered it in this session, or answered something that is
+    not a positive decimal, `GuideRate` raises `DriverException` (#3921), never a made-up half-sidereal rate; no
+    other member reads it, and a write answers `PropertyNotImplemented` either way. A later read that fails keeps
+    the last answer. `CanSetGuideRates` stays `false`: `:R0#`-`:R2#` write the controller's
     non-volatile memory and take effect only in builds with `GUIDE_SEPARATE_PULSE_RATE`, so a client write could
     persist on the mount and not be detectable.
   - Test seam: none beyond the poll's (`set_status_poll_paused_for_testing()`, `poll_status_now_for_testing()`); the

@@ -570,13 +570,13 @@ public:
         // it for the next one, although the session reset or the teardown has cleared the motion flags. A Disconnect
         // over a live link records only a MoveAxis stop it could not send (stop_jogs_before_close_locked(), #3904): a
         // GOTO the client left running goes on.
-        if (connected_ && link_lost()) {
-            StateLock state(lock_gate_, StateLock::Mode::State);
-            // A stop that was not verified counts: the mount may not have obeyed it (#3348).
-            relink_stop_.note_link_lost(slew_in_progress_ || axis_move_active_primary_ || axis_move_active_secondary_ ||
-                                        stop_unverified_locked());
-        }
-        if (!connected || (connected_ && link_lost())) {
+        const auto end_session = [&](bool link_was_lost) {
+            if (link_was_lost) {
+                StateLock state(lock_gate_, StateLock::Mode::State);
+                // A stop that was not verified counts: the mount may not have obeyed it (#3348).
+                relink_stop_.note_link_lost(slew_in_progress_ || axis_move_active_primary_ ||
+                                            axis_move_active_secondary_ || stop_unverified_locked());
+            }
             // A disconnect, or a connect over a lost link (decision 0009 rule 4), ends the session's bodies
             // first, with no driver lock held: the clock-sync body and the slew dispatch take both locks, so a
             // join under either would deadlock, and a body mid-exchange must finish that exchange and then see
@@ -593,8 +593,19 @@ public:
                 std::lock_guard<std::mutex> handoff_lock(slew_handoff_mutex_);
                 reap_slew_dispatch();
             }
-        }
+        };
+        // Each decision below reads this one sample, so no path relinks with the old session's bodies still running. A
+        // loss the sample misses is the next call's.
+        bool lost = connected_ && link_lost();
+        if (!connected || lost) end_session(lost);
         StateLock lock(lock_gate_);
+        if (!lost && connected_ && link_lost()) {
+            // #3921: the loss came after the sample, while this call joined or waited for the locks.
+            lost = true;
+            lock.unlock();
+            end_session(lost);
+            lock.lock();
+        }
 
         ALPACA_LOG_INFO("iOptron", "set_connected called with: " + std::string(connected ? "true" : "false"));
 
@@ -608,10 +619,10 @@ public:
         if (connected && consume_pending_disconnect(connected_)) {
             return;
         }
-        // The connect check reads the link-aware value, so Connect over a lost link
+        // The connect check reads the link sample, so Connect over a lost link
         // reconnects (decision 0009 rule 4); the disconnect check reads the raw flag, so a
         // lost link still runs the teardown (#1289).
-        if (connected ? connected_ && !link_lost() : !connected_) {
+        if (connected ? connected_ && !lost : !connected_) {
             ALPACA_LOG_INFO("iOptron", "Already in requested state, returning");
             return;
         }
@@ -717,15 +728,11 @@ public:
             driver_motion_ = DriverMotion::None;
             utc_query_supported_ = true;
             pulse_guiding_hold_ra_hours_ = 0.0;
-            last_ra_read_valid_ = false;
-            last_ra_read_hours_ = 0.0;
             pulse_guiding_ra_baseline_hours_ = 0.0;
             pulse_guiding_ra_expected_delta_hours_ = 0.0;
             pulse_guiding_dec_baseline_degrees_ = 0.0;
             pulse_guiding_dec_expected_delta_degrees_ = 0.0;
             pulse_guiding_hold_dec_degrees_ = 0.0;
-            last_dec_read_valid_ = false;
-            last_dec_read_degrees_ = 0.0;
             target_ra_set_ = false;
             target_dec_set_ = false;
             target_ra_hours_ = 0.0;
@@ -863,15 +870,11 @@ public:
         note_unlanded_zero_search_locked();
         driver_motion_ = DriverMotion::None;
         pulse_guiding_hold_ra_hours_ = 0.0;
-        last_ra_read_valid_ = false;
-        last_ra_read_hours_ = 0.0;
         pulse_guiding_ra_baseline_hours_ = 0.0;
         pulse_guiding_ra_expected_delta_hours_ = 0.0;
         pulse_guiding_dec_baseline_degrees_ = 0.0;
         pulse_guiding_dec_expected_delta_degrees_ = 0.0;
         pulse_guiding_hold_dec_degrees_ = 0.0;
-        last_dec_read_valid_ = false;
-        last_dec_read_degrees_ = 0.0;
         target_ra_set_ = false;
         target_dec_set_ = false;
         target_ra_hours_ = 0.0;
@@ -1133,8 +1136,6 @@ public:
             dec_value = pulse_guiding_dec_baseline_degrees_ + pulse_guiding_dec_expected_delta_degrees_;
         }
         pulse_position_correction_[kDecAxis].clear();
-        last_dec_read_degrees_ = dec_value;
-        last_dec_read_valid_ = true;
         // The Sync offset model adds a constant, so at the pole it would report past +-90 (Dec 90.71 at the
         // HAE29C's home after a plate-solve Sync, 2026-11-22). Declination is -90 to 90 (ASCOM); a slew target
         // past the pole is already clamped where the wrapper writes :Sd (set_target_dec()).
@@ -1282,8 +1283,6 @@ public:
             ra_value = util::wrap_hours(pulse_guiding_ra_baseline_hours_ + pulse_guiding_ra_expected_delta_hours_);
         }
         pulse_position_correction_[kRaAxis].clear();
-        last_ra_read_hours_ = ra_value;
-        last_ra_read_valid_ = true;
         return util::wrap_hours(ra_value + sync_offset_ra_hours_);
     }
 
@@ -1399,6 +1398,7 @@ public:
     }
     
     double get_site_elevation() const override {
+        check_connected_lock_free();
         StateLock lock(lock_gate_, StateLock::Mode::State);
         if (!site_elevation_m_) {
             throw AlpacaException("SiteElevation has not been set", AlpacaError::InvalidOperation);
@@ -1865,7 +1865,7 @@ public:
         StateLock lock(lock_gate_, StateLock::Mode::State);
         check_connected();
         if (!target_dec_set_) {
-            throw AlpacaException("Target declination has not been set", AlpacaError::ValueNotSet);
+            throw AlpacaException::asked_too_early("Target declination has not been set");
         }
         return target_dec_degrees_;
     }
@@ -1885,7 +1885,7 @@ public:
         StateLock lock(lock_gate_, StateLock::Mode::State);
         check_connected();
         if (!target_ra_set_) {
-            throw AlpacaException("Target right ascension has not been set", AlpacaError::ValueNotSet);
+            throw AlpacaException::asked_too_early("Target right ascension has not been set");
         }
         return target_ra_hours_;
     }
@@ -2098,12 +2098,6 @@ public:
         // succeeded, so a failed read never keeps the stop off the wire.
         const bool faulted = connected_ && !polled_.fault().empty();
         check_connected(/*allow_fault=*/true);
-        // open-astro#575: AbortSlew is a valid clearing command for a stored
-        // slew failure -- the client acted on the error, so the next Slewing
-        // read must answer normally again. Clear unconditionally (a
-        // soft-failed goto never set is_slewing).
-        motion_owner_.cancel_keep_jogs(util::MotionOwner::kBothAxes);
-        invalidate_slew_error_locked();
         end_fast_cache_grace_locked();
         // open-astro#768: the stop is sent even when the frame says the
         // mount is not slewing; that frame can lag a GOTO the mount accepted.
@@ -2112,11 +2106,21 @@ public:
             protocol.stop_slewing();
         } catch (const std::exception& e) {
             throw_if_link_lost();
+            // #3921: the motion goes on, so its claim (its deadline) and a stored error stay. An earlier stop's check
+            // was joined by the reap above: start it again.
+            if (stop_unverified_locked()) stop_verify_pending_.store(true);
             throw AlpacaException(std::string("AbortSlew failed: ") + e.what(),
                                   AlpacaError::DriverException);
         }
-        // #3905: only once the stop is out. A cap that woke meanwhile waits for the operation lock this call holds.
+        // #3905, #3921: only once the stop is out. A cap or a deadline that woke meanwhile waits for the operation lock
+        // this call holds.
+        motion_owner_.cancel_keep_jogs(util::MotionOwner::kBothAxes);
         move_axis_cap_.cancel_all();
+        // open-astro#575: AbortSlew is a valid clearing command for a stored
+        // slew failure -- the client acted on the error, so the next Slewing
+        // read must answer normally again. Clear unconditionally (a
+        // soft-failed goto never set is_slewing).
+        invalidate_slew_error_locked();
         const bool parked = !faulted && parked_per_successful_read_locked();
         // Issue #2000, ITelescopeV4 AbortSlew: an equatorial slew ends with Tracking on, and an aborted MoveAxis
         // returns Tracking to its state before the motion. The firmware reports tracking off for a whole GOTO and
@@ -2181,7 +2185,8 @@ public:
         motion_owner_.check_pulse_axis(is_dec ? 1 : 0);
 
         const Wire protocol = wire();
-        // The pulse's baselines come from the frame the poll holds (0 when it holds no position yet).
+        // The pulse's baselines come from the frame the poll holds (0 when it holds no position yet), never from what a
+        // client last read: a slew may have moved the mount since (#3921).
         const PolledFrame held_frame = held_frame_locked();
         int calibrated_direction = direction;
         if (is_dec) {
@@ -2197,11 +2202,7 @@ public:
         const auto now = clock_.now();
         const auto pulse = std::chrono::milliseconds(duration);
         if (duration > 0 && is_dec) {
-            if (last_ra_read_valid_) {
-                pulse_guiding_hold_ra_hours_ = last_ra_read_hours_;
-            } else {
-                pulse_guiding_hold_ra_hours_ = held_frame.position_known ? held_frame.ra_hours : 0.0;
-            }
+            pulse_guiding_hold_ra_hours_ = held_frame.ra_hours;
             pulse_position_hold_[kRaAxis].arm(now, pulse + kPulseGuideCompletionDelay + kPulseGuideHoldGrace);
             pulse_position_hold_[kDecAxis].clear();
             GuideRate guide_rate;
@@ -2216,19 +2217,11 @@ public:
                 expected_delta_degrees = -expected_delta_degrees;
             }
             pulse_guiding_dec_expected_delta_degrees_ = expected_delta_degrees;
-            if (last_dec_read_valid_) {
-                pulse_guiding_dec_baseline_degrees_ = last_dec_read_degrees_;
-            } else {
-                pulse_guiding_dec_baseline_degrees_ = held_frame.position_known ? held_frame.dec_degrees : 0.0;
-            }
+            pulse_guiding_dec_baseline_degrees_ = held_frame.dec_degrees;
             pulse_position_correction_[kDecAxis].arm(now,
                                                      pulse + kPulseGuideCompletionDelay + kPulseGuideCorrectionGrace);
         } else if (duration > 0 && is_ra) {
-            if (last_dec_read_valid_) {
-                pulse_guiding_hold_dec_degrees_ = last_dec_read_degrees_;
-            } else {
-                pulse_guiding_hold_dec_degrees_ = held_frame.position_known ? held_frame.dec_degrees : 0.0;
-            }
+            pulse_guiding_hold_dec_degrees_ = held_frame.dec_degrees;
             pulse_position_hold_[kDecAxis].arm(now, pulse + kPulseGuideCompletionDelay + kPulseGuideHoldGrace);
             pulse_position_hold_[kRaAxis].clear();
             GuideRate guide_rate;
@@ -2243,11 +2236,7 @@ public:
                 expected_delta_hours = -expected_delta_hours;
             }
             pulse_guiding_ra_expected_delta_hours_ = expected_delta_hours;
-            if (last_ra_read_valid_) {
-                pulse_guiding_ra_baseline_hours_ = last_ra_read_hours_;
-            } else {
-                pulse_guiding_ra_baseline_hours_ = held_frame.position_known ? held_frame.ra_hours : 0.0;
-            }
+            pulse_guiding_ra_baseline_hours_ = held_frame.ra_hours;
             pulse_position_correction_[kRaAxis].arm(now,
                                                     pulse + kPulseGuideCompletionDelay + kPulseGuideCorrectionGrace);
         } else {
@@ -2273,7 +2262,15 @@ public:
     void set_park() override {
         StateLock lock(lock_gate_);
         check_connected();
-        
+        // It would store a passing position (#3921). As Slewing, but a meridian flip counts too; a guide pulse, which
+        // the firmware reports as status 2, does not.
+        const MountStatus status = status_for_command_locked();
+        const auto now = clock_.now();
+        if (driver_motion_active_locked() || stop_unverified_locked() || slew_hold_.active(now) ||
+            settle_.active(now) || (reports_motion(status) && !(status.is_slewing && pulse_window_open()))) {
+            throw AlpacaException("SetPark is not allowed while the mount is moving", AlpacaError::InvalidOperation);
+        }
+
         // Get current position and set as park position
         const Wire protocol = wire();
         AltAz altaz = protocol.get_alt_az();
@@ -2335,7 +2332,7 @@ public:
             StateLock lock(lock_gate_, StateLock::Mode::State);
             check_connected();
             if (!target_ra_set_ || !target_dec_set_) {
-                throw AlpacaException("Target coordinates have not been set", AlpacaError::ValueNotSet);
+                throw AlpacaException::asked_too_early("Target coordinates have not been set");
             }
             ra = target_ra_hours_;
             dec = target_dec_degrees_;
@@ -2350,7 +2347,7 @@ public:
             StateLock lock(lock_gate_, StateLock::Mode::State);
             check_connected();
             if (!target_ra_set_ || !target_dec_set_) {
-                throw AlpacaException("Target coordinates have not been set", AlpacaError::ValueNotSet);
+                throw AlpacaException::asked_too_early("Target coordinates have not been set");
             }
             ra = target_ra_hours_;
             dec = target_dec_degrees_;
@@ -2380,7 +2377,7 @@ public:
         StateLock lock(lock_gate_);
         check_connected();
         if (!target_ra_set_ || !target_dec_set_) {
-            throw AlpacaException("Target coordinates have not been set", AlpacaError::ValueNotSet);
+            throw AlpacaException::asked_too_early("Target coordinates have not been set");
         }
         ensure_not_parked_locked("SyncToTarget");
 
@@ -2411,7 +2408,7 @@ public:
             throw AlpacaException(std::string(label) + ": Dec " + std::to_string(dec) + " less the Sync offset of " +
                                       std::to_string(sync_offset_dec_degrees_) + " degrees is " +
                                       std::to_string(phys_dec) + ", past the pole; the mount cannot reach it",
-                                  AlpacaError::InvalidValue);
+                                  AlpacaError::InvalidOperation);
         }
         return phys_dec;
     }
@@ -2514,8 +2511,14 @@ public:
             throw AlpacaException(std::string("Failed to unpark mount: ") + e.what(),
                                   AlpacaError::DriverException);
         }
-        motion_owner_.cancel_keep_jogs(util::MotionOwner::kBothAxes);  // ends a Park's claim, as a stop
-        supersede_slew_dispatch_locked();
+        // Ends a Park's claim and AbortSlew's stop check, as a stop. A GOTO (Unpark on a mount that is not parked) runs
+        // on, so it keeps its claim and with it its deadline, also while a blocking slew settles after
+        // slew_in_progress_ has ended (#3921).
+        if (driver_motion_ != DriverMotion::None || stop_unverified_locked()) {
+            motion_owner_.cancel_keep_jogs(util::MotionOwner::kBothAxes);
+        }
+        // Nor does it end the settle time of a landed one.
+        if (!slew_in_progress_ && !settle_.active(clock_.now())) supersede_slew_dispatch_locked();
         write_motion_started_locked();
         park_override_until_ = clock_.now() + kUnparkGrace;
         park_finalize_pending_ = false;
@@ -3137,8 +3140,8 @@ private:
         reset_landing_sample_locked();
     }
 
-    // Issue #2522: true while @p claim still owns its axes: no newer claim and no stop (MoveAxis, AbortSlew, Unpark,
-    // a connect or a disconnect) reached them.
+    // Issue #2522: true while @p claim still owns its axes: no newer claim and no stop (MoveAxis, AbortSlew, an Unpark
+    // that ends a Park, a connect or a disconnect) reached them.
     bool owns_locked(const util::MotionClaim& claim) const {
         return motion_owner_.stop_reason(claim) == util::StopReason::None;
     }
@@ -3411,9 +3414,7 @@ private:
     // has taken or stopped an axis, the mount is that motion's, and neither the stop nor the state clear runs.
     [[noreturn]] void fail_synchronous_slew(std::string failure, const util::MotionClaim& claim) {
         StateLock lock(lock_gate_);
-        if (!owns_locked(claim)) {
-            throw AlpacaException(failure + "; a newer motion owns the mount, so no stop was sent");
-        }
+        require_own_slew_locked(claim);
         settle_.clear();
         slew_in_progress_ = false;
         clear_slew_hold_locked();
@@ -3429,11 +3430,21 @@ private:
         throw AlpacaException(failure);
     }
 
+    // #3921: a synchronous slew never reports success for a GOTO that something else ended.
+    void require_own_slew_locked(const util::MotionClaim& claim) const {
+        check_connected(/*allow_fault=*/true);
+        if (owns_locked(claim)) return;
+        throw AlpacaException("The slew was ended by another motion command, a stop or a new connection",
+                              AlpacaError::InvalidOperation);
+    }
+
     void wait_for_slew_completion(const char* label, const util::MotionClaim& claim, std::chrono::nanoseconds budget) {
         const auto deadline = clock_.now() + budget;
-        const auto slewing = [this] {
+        const auto slewing = [this, &claim] {
             StateLock lock(lock_gate_, StateLock::Mode::State);
-            return slewing_without_settle_locked();
+            const bool moving = slewing_without_settle_locked();  // first: it raises a stored slew error
+            if (moving) require_own_slew_locked(claim);
+            return moving;
         };
         while (slewing()) {
             if (clock_.now() > deadline) {
@@ -3468,6 +3479,7 @@ private:
                 double target_ra = 0, target_dec = 0;
                 {
                     StateLock lock(lock_gate_);
+                    require_own_slew_locked(claim);
                     target_reached = slew_target_reached_locked(cur_ra, cur_dec);
                     target_ra = slew_target_ra_hours_;
                     target_dec = slew_target_dec_degrees_;
@@ -3536,14 +3548,15 @@ private:
 
         {
             StateLock lock(lock_gate_, StateLock::Mode::State);
-            if (!owns_locked(claim)) return;  // a newer motion owns slew_in_progress_ and the settle time
+            require_own_slew_locked(claim);  // a newer motion owns slew_in_progress_ and the settle time
             slew_in_progress_ = false;
             settle_.landed(clock_.now());
         }
-        // An AbortSlew, a motion command or a disconnect ends the settle time and so this wait.
-        const auto settling = [this] {
+        // A disconnect or another command that takes the mount fails the slew during the settle time too (#3921).
+        const auto settling = [this, &claim] {
             StateLock lock(lock_gate_, StateLock::Mode::State);
             check_connected();
+            require_own_slew_locked(claim);
             return settle_.active(clock_.now());
         };
         while (settling()) {
@@ -4533,15 +4546,25 @@ private:
     // `resync_why` is empty for the connect's own pass; otherwise it says what the host clock did after the
     // connect (#2419), and the body first checks the mount's clock against the host's. `decided_generation` is
     // utc_write_generation_ when a re-sync was decided (the connect's own pass ignores it).
-    void start_clock_sync(std::string resync_why = {}, uint64_t decided_generation = 0) {
-        clock_sync_.start([this, why = std::move(resync_why), decided_generation](util::OperationContext& ctx) {
-            try {
-                run_clock_sync(ctx, why, decided_generation);
-            } catch (const std::exception& e) {
-                ALPACA_LOG_WARN("iOptron", std::string("Clock sync failed: ") + e.what());
-                throw;
-            }
-        });
+    // A refused start (a slot still draining, a refused thread, earlier bodies stuck on a blocked link) is logged and
+    // costs the sync only, never the connect (#3921); the next host clock change tries again.
+    void start_clock_sync(const std::string& resync_why = {}, uint64_t decided_generation = 0) {
+        const std::string refused =
+            std::string("Could not start the mount clock ") + (resync_why.empty() ? "sync" : "re-sync");
+        try {
+            clock_sync_.start([this, why = resync_why, decided_generation](util::OperationContext& ctx) {
+                try {
+                    run_clock_sync(ctx, why, decided_generation);
+                } catch (const std::exception& e) {
+                    ALPACA_LOG_WARN("iOptron", std::string("Clock sync failed: ") + e.what());
+                    throw;
+                }
+            });
+        } catch (const std::exception& e) {
+            ALPACA_LOG_WARN("iOptron", refused + ": " + e.what());
+        } catch (...) {
+            ALPACA_LOG_WARN("iOptron", refused);
+        }
     }
 
     // Issue #2419: the server's timer saw the host clock step or become trusted. Re-syncs the mount clock on the
@@ -4578,19 +4601,11 @@ private:
         }
     }
 
-    // Under transition_mutex_ and no other driver lock: starts a re-sync when the mount is still connected. A
-    // refused start() (a slot still draining, a refused thread, earlier bodies stuck on a blocked link) is logged;
-    // the next host clock change tries again. The re-sync is decided here: a client UTCDate write after this point is
-    // newer, so the re-sync's :SUT does not go out over it.
-    void start_resync_transition_locked(const std::string& why) noexcept {
-        try {
-            if (!published_connected_.load() || link_lost()) return;
-            start_clock_sync(why, utc_write_generation_.load());
-        } catch (const std::exception& e) {
-            ALPACA_LOG_WARN("iOptron", std::string("Could not start the mount clock re-sync: ") + e.what());
-        } catch (...) {
-            ALPACA_LOG_WARN("iOptron", "Could not start the mount clock re-sync");
-        }
+    // Under transition_mutex_ and no other driver lock: starts a re-sync when the mount is still connected. The re-sync
+    // is decided here: a client UTCDate write after this point is newer, so the re-sync's :SUT does not go out over it.
+    void start_resync_transition_locked(const std::string& why) {
+        if (!published_connected_.load() || link_lost()) return;
+        start_clock_sync(why, utc_write_generation_.load());
     }
 
     // Host UTC now: system_clock, or the test seam (set before connect).
@@ -5111,7 +5126,7 @@ private:
     double custom_tracking_rate_ = 1.0;
     // open-astro#346 (the shape #304 fixed on the Sky-Watcher driver): ASCOM
     // treats the two target properties as independent, so each must throw
-    // ValueNotSet until that property itself has been written. One shared flag
+    // InvalidOperation until that property itself has been written. One shared flag
     // let a write to either unlock both, and a client reading the one it did
     // not set got a default 0 instead of an error. The paths that legitimately
     // define both coordinates at once -- the slew and sync coordinate forms,
@@ -5131,16 +5146,12 @@ private:
     mutable std::array<util::HoldWindow, 2> pulse_position_hold_{};
     mutable std::array<util::HoldWindow, 2> pulse_position_correction_{};
     mutable double pulse_guiding_hold_ra_hours_ = 0.0;
-    mutable bool last_ra_read_valid_ = false;
-    mutable double last_ra_read_hours_ = 0.0;
     mutable double pulse_guiding_ra_baseline_hours_ = 0.0;
     mutable double pulse_guiding_ra_expected_delta_hours_ = 0.0;
     mutable double pulse_guiding_dec_baseline_degrees_ = 0.0;
     mutable double pulse_guiding_dec_expected_delta_degrees_ = 0.0;
     mutable double pulse_guiding_hold_dec_degrees_ = 0.0;
-    mutable bool last_dec_read_valid_ = false;
-    mutable double last_dec_read_degrees_ = 0.0;
-    
+
     // Cached mount information
     mutable double site_latitude_cached_;
     mutable double site_longitude_cached_;
@@ -5219,7 +5230,7 @@ private:
     // from a GOTO whose dispatch a MoveAxis superseded: keeps get_slewing() true for a Park or FindHome
     // and when a PulseGuide arrives mid-motion. Set by park()/find_home() and move_axis(), cleared by
     // ingest_status_locked() on the landing, and by AbortSlew, any new initiator but MoveAxis
-    // (supersede_slew_dispatch_locked, which Unpark also calls) and disconnect.
+    // (supersede_slew_dispatch_locked, which Unpark also calls when no GOTO runs) and disconnect.
     // HomeSearch (issue #2420) is a FindHome running the :MSH# zero sensor search: MoveAxis keeps it like the others,
     // and it ends only on a status 7 after a status 2, on its bound (home_search_deadline_) or on AbortSlew, a new
     // initiator or a disconnect.
@@ -5289,8 +5300,9 @@ private:
     mutable std::string last_slew_error_;
     // The per-axis motion owner (#2263, #2522), under mutex_. A slew, Park or FindHome claims both axes
     // (claim_slew_locked(), kept in slew_claim_), a moving MoveAxis its own axis; MoveAxis(axis, 0) cancels its axis,
-    // and AbortSlew, Unpark, a connect and a disconnect cancel both. The mount runs every motion itself, so no body
-    // calls finished() and a PulseGuide claims nothing (the "Motion claims" bullet in ioptron.instructions.md).
+    // and AbortSlew, a connect, a disconnect and an Unpark (not of a GOTO, #3921) cancel both. The mount runs every
+    // motion itself, so no body calls finished() and a PulseGuide claims nothing (the "Motion claims" bullet in
+    // ioptron.instructions.md).
     mutable util::MotionOwner motion_owner_;
     util::MotionClaim slew_claim_;
     // Motion initiators waiting for the operation lock (InitiatorWaiting); the stop check holds a resend while any is.

@@ -235,6 +235,15 @@ bool pulse_hold_active_for_testing(TelescopeDriver& driver, int axis);
 /// what a factory injected into a disconnected driver. {-1, -1} for a driver not from the factories above.
 std::pair<double, double> optics_for_testing(const TelescopeDriver& driver);
 
+/// Test seam: the site the driver holds, read without the connection check the site members make (#3921). A value never
+/// set, or a driver not from the factories above, is nullopt.
+struct SiteForTesting {
+    std::optional<double> latitude;
+    std::optional<double> longitude;
+    std::optional<double> elevation;
+};
+SiteForTesting site_for_testing(const TelescopeDriver& driver);
+
 /// Test seam: while paused the driver's status poll (decision 0010) wakes and
 /// samples nothing, so a case can age the snapshot's frame on the task clock
 /// without the board going quiet. `driver` must come from the factories above;

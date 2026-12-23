@@ -1687,11 +1687,10 @@ TEST_CASE("OnStep link loss - a link lost during the connect's first reads keeps
     driver->set_connected(false);
 }
 
-// open-astro#2419: a relink whose loss the pre-lock link check missed (the adapter re-enumerated while
-// Connected=true waited for the operation lock) skips set_connected()'s drain. The host clock re-sync the old
-// session left waiting out a slew must end with that session, not write into the new one: the relink's own
+// open-astro#2419: the adapter re-enumerates while Connected=true waits for the operation lock. The host clock re-sync
+// the old session left waiting out a slew must end with that session, not write into the new one: the relink's own
 // connect is the only time write.
-TEST_CASE("OnStep host clock - a relink the pre-lock link check missed ends the old session's re-sync",
+TEST_CASE("OnStep host clock - a loss while Connect waits for the lock ends the old session's re-sync",
           "[onstep][serial][clock]") {
     LossHookReset hook_reset;
     alpacacore::test::HostClockTrustGuard trusted(true);
@@ -1718,7 +1717,7 @@ TEST_CASE("OnStep host clock - a relink the pre-lock link check missed ends the 
     REQUIRE(alpacacore::vendor::onstep::clock_resync_running_for_testing(*driver));
     mount.set_reply(":GU#", "nNpHEo190#");  // the slew has ended by the relink's seed
 
-    // Connected=true finds the link alive before the lock and lost under it; the node is back by the reopen.
+    // Connected=true finds the link lost under the lock; the node is back by the reopen.
     std::atomic<bool> removed{false};
     std::atomic<bool> repointed{false};
     alpacacore::vendor::onstep::seams_for_testing(*driver).connect_before_state_lock.set([&] {
@@ -1887,6 +1886,56 @@ TEST_CASE("OnStep network - a refused connect fails at once, naming the host and
     CHECK(t.message.find("could not connect to 127.0.0.1:" + std::to_string(port)) != std::string::npos);
     CHECK(t.message.find("refused") != std::string::npos);
     CHECK_FALSE(driver->get_connected());
+}
+
+// The poll latches a loss while Connect waits for the lock (#3921). The poll body still owes its declaration to the
+// link, so the relink must end it first: left running, it declares the new session's link lost, or finds no link at
+// all.
+TEST_CASE("OnStep link loss - a loss while Connect waits for the lock ends the old session's poll first",
+          "[onstep][network][connected]") {
+    std::atomic<bool> poll_held{false};
+    std::atomic<bool> relinked{false};
+    std::atomic<bool> poll_released{false};
+    std::atomic<bool> outlived{false};  // the new session was up while the old poll still ran
+    std::atomic<bool> raced{false};
+    NetworkRig mount;
+    REQUIRE(mount.server.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::vendor::onstep::create_onstep_telescope(0, network_info(mount.port(), 300), clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(5)));  // the poll is parked
+
+    auto& seams = alpacacore::vendor::onstep::seams_for_testing(*driver);
+    seams.poll_loss_before_declare.set([&] {
+        if (poll_held.exchange(true)) return;  // the relink's own declaration
+        // Until the relink cancels this poll, or the new session is up without having done so.
+        (void)alpacacore::test::wait_until(
+            [&] { return relinked.load() || !alpacacore::vendor::onstep::status_poll_running_for_testing(*driver); },
+            std::chrono::seconds(10));
+        outlived = relinked.load();
+        poll_released = true;
+    });
+    seams.connect_before_state_lock.set([&] {
+        if (raced.exchange(true)) return;
+        mount.mount->mute = true;
+        clock.advance(alpacacore::util::kLinkStalenessBound + std::chrono::seconds(1));
+        CHECK(alpacacore::test::wait_until([&] { return poll_held.load(); }, std::chrono::seconds(10)));
+        mount.mount->mute = false;
+        mount.mount->set_on_command([&](const std::string& c) {
+            if (c == ":GU#") relinked = true;  // the driver reads the status of the new session
+        });
+    });
+    CHECK_NOTHROW(driver->set_connected(true));
+    REQUIRE(poll_held.load());
+    REQUIRE(alpacacore::test::wait_until([&] { return poll_released.load(); }, std::chrono::seconds(10)));
+    seams.connect_before_state_lock.set(nullptr);
+    CHECK_FALSE(outlived.load());
+    CHECK(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    driver->set_connected(false);
+    seams.poll_loss_before_declare.set(nullptr);
+    mount.mount->set_on_command({});
 }
 
 // Decision 0009 rule 2a and #521/#1289 over TCP: the hangup is a loss stamped at once, a reconnect the controller

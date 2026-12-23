@@ -1493,7 +1493,9 @@ TEST_CASE("SkyWatcher async - a Park whose AbortSlew stop failed is still stoppe
     CHECK(mount.stop_count(2) >= dec_stops + 2);  // AbortSlew and the cancelled body both sent Dec its stop
     CHECK_FALSE(mount.axis_running(1));
     CHECK_FALSE(mount.axis_running(2));
-    CHECK(read_slewing(*driver) == SlewingRead::False);
+    // The stop check holds Slewing until it has seen both axes at rest (#3921).
+    CHECK(run_clock_until(
+        clock, [&] { return read_slewing(*driver) == SlewingRead::False; }, std::chrono::milliseconds(3000)));
     CHECK_FALSE(driver->get_at_park());
     driver->set_connected(false);
 }

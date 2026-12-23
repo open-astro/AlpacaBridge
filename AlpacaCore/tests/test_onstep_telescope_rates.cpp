@@ -56,7 +56,7 @@ const char* const kSolarStatus = "NpOEW180#";
 const char* const kKingStatus = "NpkEW180#";
 const char* const kCompensatedIdleStatus = "nNprEW180#";
 
-// No relative slack: the guide rates differ from the informational one by parts in a million.
+// No relative slack: a rate off by parts in a million is another constant.
 Approx exact(double value) { return Approx(value).epsilon(0.0).margin(1e-12); }
 
 }  // namespace
@@ -79,7 +79,7 @@ TEST_CASE("OnStepX rates - a reconnect without status waits for fresh rate selec
     }
     connect_rates(rig);
     CHECK(error_code_of([&] { (void)rig.driver->get_tracking_rate(); }) == alpacacore::AlpacaError::DriverException);
-    CHECK(rig.driver->get_guide_rate().ra == exact(0.5 * 15.0411 / 3600.0));
+    CHECK(error_code_of([&] { (void)rig.driver->get_guide_rate(); }) == alpacacore::AlpacaError::DriverException);
 
     rig.mount->silent_status = false;
     rig.mount->clear_log();
@@ -408,11 +408,17 @@ TEST_CASE("OnStep guide rate - GuideRate follows :GX90# and re-reads when the :G
     CHECK(rig.mount->count(":") == 0);  // a getter asks the mount nothing
 }
 
-// Falsified by: the 4.x gate on the :GX90# read (the command is on OnStep 4.x too, Command.ino:922), or by a reply
-// of "0" (an unknown command) being taken as a rate.
-TEST_CASE("OnStep guide rate - OnStep 4.x answers :GX90#, and a firmware that does not keeps the informational rate",
+// Falsified by: the 4.x gate on the :GX90# read (the command is on OnStep 4.x too, Command.ino:922), by a reply of "0"
+// (an unknown command) being taken as a rate, or by a made-up rate for an unknown one (#3921).
+TEST_CASE("OnStep guide rate - OnStep 4.x answers :GX90#, and GuideRate throws while the rate is unknown",
           "[onstep][telescope][rates]") {
-    const double informational = 0.5 * 15.0411 / 3600.0;
+    const auto require_unknown = [](const Rig& rig) {
+        std::string message;
+        CHECK(error_code_of([&] { (void)rig.driver->get_guide_rate(); }, &message) ==
+              alpacacore::AlpacaError::DriverException);
+        CHECK(message.find("GuideRate is unknown") == 0);
+        CHECK(rig.driver->get_link_fault().empty());
+    };
     SECTION("OnStep 4.x") {
         Rig rig;
         {
@@ -425,10 +431,15 @@ TEST_CASE("OnStep guide rate - OnStep 4.x answers :GX90#, and a firmware that do
     SECTION("no :GX90# answer") {
         Rig rig;
         connect_rates(rig);
-        CHECK(rig.driver->get_guide_rate().ra == exact(informational));
-        CHECK(rig.driver->get_guide_rate().dec == exact(informational));
+        require_unknown(rig);
         show(rig, "NpEW280#");  // the digit changes, the read finds nothing again
-        CHECK(rig.driver->get_guide_rate().ra == exact(informational));
+        require_unknown(rig);
+        {
+            std::lock_guard<std::mutex> lock(rig.mount->mutex);
+            rig.mount->gx90 = "1.00";
+        }
+        show(rig, "NpEW180#");
+        CHECK(rig.driver->get_guide_rate().dec == exact(15.0410686 / 3600.0));
     }
     SECTION("a reply that is not a rate") {
         Rig rig;
@@ -437,7 +448,7 @@ TEST_CASE("OnStep guide rate - OnStep 4.x answers :GX90#, and a firmware that do
             rig.mount->gx90 = "fast";
         }
         connect_rates(rig);
-        CHECK(rig.driver->get_guide_rate().ra == exact(informational));
+        require_unknown(rig);
     }
 }
 

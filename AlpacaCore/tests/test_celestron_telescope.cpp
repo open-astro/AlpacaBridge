@@ -280,7 +280,7 @@ TEST_CASE("Celestron Telescope Driver - Axis Rate Ranges", "[celestron][telescop
     require_alpaca_error([&]() { (void)driver->get_axis_rate_ranges(3); }, alpacacore::AlpacaError::InvalidValue);
 }
 
-// Reading a target back needs a connection (NotConnected precedes ValueNotSet, #2075), so the round trip runs on a
+// Reading a target back needs a connection (NotConnected precedes InvalidOperation, #2075), so the round trip runs on a
 // connected driver; the disconnected answer is pinned by the contract sweep and by the independence case below.
 TEST_CASE("Celestron Telescope Driver - Target Coordinate Persistence", "[celestron][telescope][unit]") {
     ConnectedFakeCelestron mount;
@@ -318,7 +318,8 @@ TEST_CASE("Celestron Telescope Driver - Site Property Validation", "[celestron][
     require_alpaca_error([&]() { driver->set_site_elevation(10000.1); }, alpacacore::AlpacaError::InvalidValue);
     REQUIRE_NOTHROW(driver->set_site_elevation(-300.0));
     REQUIRE_NOTHROW(driver->set_site_elevation(10000.0));
-    ALPACA_REQUIRE_APPROX(driver->get_site_elevation(), 10000.0);
+    // The setter works disconnected (the catalog uses it); the getter does not (#3921).
+    require_alpaca_error([&]() { (void)driver->get_site_elevation(); }, alpacacore::AlpacaError::NotConnected);
 
     require_alpaca_error([&]() { driver->set_site_latitude(-90.1); }, alpacacore::AlpacaError::InvalidValue);
     require_alpaca_error([&]() { driver->set_site_latitude(90.1); }, alpacacore::AlpacaError::InvalidValue);
@@ -388,7 +389,7 @@ TEST_CASE("Celestron Telescope Driver - MoveAxis argument errors precede NotConn
 
 // open-astro#346, the shape #304 fixed on the Sky-Watcher driver: ASCOM treats
 // TargetRightAscension and TargetDeclination as independent properties, each
-// throwing ValueNotSet until that property itself has been written. One shared
+// throwing InvalidOperation until that property itself has been written. One shared
 // flag let a write to either unlock both, so a client reading the target it
 // did not set got a default 0 rather than an error -- which ConformU reports as
 // "Read before write should generate an error and didn't".
@@ -398,7 +399,7 @@ TEST_CASE("Celestron Telescope Driver - the two target properties are independen
     conn.port_path = "/dev/null";
     auto driver = alpacacore::vendor::celestron::create_celestron_telescope(0, conn);
 
-    // Disconnected, a read answers NotConnected before it can answer ValueNotSet (#2075), so the getters'
+    // Disconnected, a read answers NotConnected before it can answer InvalidOperation (#2075), so the getters'
     // independence is checked on a connected driver below.
     require_alpaca_error([&]() { (void)driver->get_target_right_ascension(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { (void)driver->get_target_declination(); }, alpacacore::AlpacaError::NotConnected);
@@ -414,20 +415,23 @@ TEST_CASE("Celestron Telescope Driver - the two target properties are independen
     ConnectedFakeCelestron mount;
     auto& connected = *mount.driver;
     // Neither written yet: both refuse.
-    require_alpaca_error([&]() { (void)connected.get_target_right_ascension(); }, alpacacore::AlpacaError::ValueNotSet);
-    require_alpaca_error([&]() { (void)connected.get_target_declination(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&]() { (void)connected.get_target_right_ascension(); },
+                         alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&]() { (void)connected.get_target_declination(); },
+                         alpacacore::AlpacaError::InvalidOperation);
 
     // RA alone unlocks RA alone. This is the assertion that fails on one
     // shared flag: Dec used to read back 0.0 here.
     connected.set_target_right_ascension(7.25);
     CHECK(connected.get_target_right_ascension() == 7.25);
-    require_alpaca_error([&]() { (void)connected.get_target_declination(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&]() { (void)connected.get_target_declination(); },
+                         alpacacore::AlpacaError::InvalidOperation);
 
     // SlewToTarget, SlewToTargetAsync and SyncToTarget still need BOTH halves: a half-set pair must refuse
     // rather than slew to a default Dec.
-    require_alpaca_error([&]() { connected.slew_to_target(); }, alpacacore::AlpacaError::ValueNotSet);
-    require_alpaca_error([&]() { connected.slew_to_target_async(); }, alpacacore::AlpacaError::ValueNotSet);
-    require_alpaca_error([&]() { connected.sync_to_target(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&]() { connected.slew_to_target(); }, alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&]() { connected.slew_to_target_async(); }, alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&]() { connected.sync_to_target(); }, alpacacore::AlpacaError::InvalidOperation);
     // Once Dec is written too, both read back.
     connected.set_target_declination(-30.25);
     CHECK(connected.get_target_right_ascension() == 7.25);
@@ -441,9 +445,10 @@ TEST_CASE("Celestron Telescope Driver - the two target properties are independen
     {
         ConnectedFakeCelestron dec_only;
         dec_only.driver->set_target_declination(-30.25);
-        require_alpaca_error([&]() { dec_only.driver->slew_to_target(); }, alpacacore::AlpacaError::ValueNotSet);
-        require_alpaca_error([&]() { dec_only.driver->slew_to_target_async(); }, alpacacore::AlpacaError::ValueNotSet);
-        require_alpaca_error([&]() { dec_only.driver->sync_to_target(); }, alpacacore::AlpacaError::ValueNotSet);
+        require_alpaca_error([&]() { dec_only.driver->slew_to_target(); }, alpacacore::AlpacaError::InvalidOperation);
+        require_alpaca_error([&]() { dec_only.driver->slew_to_target_async(); },
+                             alpacacore::AlpacaError::InvalidOperation);
+        require_alpaca_error([&]() { dec_only.driver->sync_to_target(); }, alpacacore::AlpacaError::InvalidOperation);
     }
 }
 
@@ -744,7 +749,7 @@ TEST_CASE("Celestron Telescope Driver - non-finite input is rejected", "[celestr
         require_alpaca_error([&]() { mount.driver->set_target_declination(nan); },
                              alpacacore::AlpacaError::InvalidValue);
         require_alpaca_error([&]() { (void)mount.driver->get_target_declination(); },
-                             alpacacore::AlpacaError::ValueNotSet);
+                             alpacacore::AlpacaError::InvalidOperation);
     }
     SECTION("TargetRightAscension") {
         require_alpaca_error([&]() { driver->set_target_right_ascension(nan); }, alpacacore::AlpacaError::InvalidValue);
@@ -752,7 +757,7 @@ TEST_CASE("Celestron Telescope Driver - non-finite input is rejected", "[celestr
         require_alpaca_error([&]() { mount.driver->set_target_right_ascension(nan); },
                              alpacacore::AlpacaError::InvalidValue);
         require_alpaca_error([&]() { (void)mount.driver->get_target_right_ascension(); },
-                             alpacacore::AlpacaError::ValueNotSet);
+                             alpacacore::AlpacaError::InvalidOperation);
     }
     SECTION("SiteElevation") {
         require_alpaca_error([&]() { driver->set_site_elevation(nan); }, alpacacore::AlpacaError::InvalidValue);
@@ -1483,7 +1488,7 @@ TEST_CASE("Celestron snapshot - a site written during the poll's location read i
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
     cel::set_status_poll_paused_for_testing(*driver, true);
-    require_alpaca_error([&] { (void)driver->get_site_latitude(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&] { (void)driver->get_site_latitude(); }, alpacacore::AlpacaError::InvalidOperation);
 
     st->w_fail = false;
     st->w_delay_ms = 200;
@@ -3156,6 +3161,58 @@ TEST_CASE("Celestron Link - a relink stop that fails is raised by Slewing",
     driver.set_connected(false);
 }
 
+// #3921: the link of the new session works, so the driver sends that stop again itself. The stop stays owed.
+TEST_CASE("Celestron Link - a relink stop that fails is sent again in the same session (#3921)",
+          "[celestron][telescope][unit][fake][link-lost][goto-safety]") {
+    SerialLinkRig rig;
+    auto& driver = *rig.driver;
+    rig.connect();
+    REQUIRE_NOTHROW(driver.move_axis(0, 1.0));
+    rig.mount->unplug_on(on_command('T'));
+    require_alpaca_error([&] { driver.set_tracking(false); }, err::NotConnected);
+    rig.replug();
+    rig.st->m_mute.store(true);
+    driver.set_connected(true);
+    REQUIRE(driver.get_connected());
+    rig.st->m_mute.store(false);
+    const int stops = rig.st->m_count.load();
+    // The poll body and the stop check. Not a REQUIRE: without the fix there is no stop check.
+    (void)rig.clock.wait_for_waiters(2, std::chrono::seconds(5));
+    for (int i = 0; i < 40; ++i) rig.advance(std::chrono::milliseconds(250));
+    CHECK(rig.st->m_count.load() == stops + 1);
+    CHECK(alpacacore::test::alpaca_error_message([&] { (void)driver.get_slewing(); }, err::DriverException)
+              .find("the mount may still be moving") != std::string::npos);
+    driver.set_connected(false);
+    rig.replug();
+    driver.set_connected(true);
+    REQUIRE(driver.get_connected());
+    const std::string received = rig.mount->received();
+    REQUIRE_FALSE(received.empty());
+    CHECK(received.front() == 'M');
+    driver.set_connected(false);
+}
+
+// #3921: a FindHome from rest that loses the link at its second start has one axis on its way home.
+TEST_CASE("Celestron Link - a FindHome that loses the link at its second start is stopped by the next Connect (#3921)",
+          "[celestron][telescope][unit][fake][link-lost][goto-safety]") {
+    SerialLinkRig rig;
+    auto& driver = *rig.driver;
+    rig.connect();
+    auto starts = std::make_shared<int>(0);
+    rig.mount->unplug_on([starts](const std::string& chunk) { return is_aux_command(chunk, 0x0B) && ++*starts == 2; });
+    CHECK_THROWS(driver.find_home());
+    REQUIRE(rig.mount->unplugged());
+    rig.replug();
+    driver.set_connected(true);
+    REQUIRE(driver.get_connected());
+    const std::string received = rig.mount->received();
+    REQUIRE_FALSE(received.empty());
+    CHECK(received.front() == 'M');
+    CHECK(relink_stops_lead(received, 0x10));
+    CHECK(relink_stops_lead(received, 0x11));
+    driver.set_connected(false);
+}
+
 // #2409 review: a relink stop the mount does not answer stays owed when a later handshake step then fails the
 // Connect, so the next Connect that opens the port sends the stops again ahead of the handshake.
 TEST_CASE("Celestron Link - a failed relink stop stays owed when the handshake then fails",
@@ -3437,7 +3494,7 @@ TEST_CASE("Celestron NexStar - a recovered site read provides the hemisphere or 
     rig.st->w_fail = true;
     rig.connect();
     auto& driver = *rig.driver;
-    require_alpaca_error([&] { (void)driver.get_site_latitude(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&] { (void)driver.get_site_latitude(); }, alpacacore::AlpacaError::InvalidOperation);
     const int w_before = rig.st->w_count.load();
     rig.st->w_fail = false;
     rig.advance(std::chrono::seconds(3));
@@ -4947,15 +5004,15 @@ TEST_CASE("Celestron NexStar telescope - with no site from the mount the site me
     rig.connect();
     REQUIRE(site_reads->load() == 1);  // the connect's read
     auto& d = *rig.driver;
-    require_alpaca_error([&] { (void)d.get_site_longitude(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&] { (void)d.get_site_longitude(); }, alpacacore::AlpacaError::InvalidOperation);
     CHECK(d.get_destination_side_of_pier(1.0, 10.0) == -1);
     require_alpaca_error([&] { (void)d.get_sidereal_time(); }, alpacacore::AlpacaError::InvalidOperation);
 
     // Equatorial tracking needs the hemisphere: the first try reads the site again, a second one inside the retry
     // delay does not.
-    require_alpaca_error([&] { d.set_tracking(true); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&] { d.set_tracking(true); }, alpacacore::AlpacaError::InvalidOperation);
     CHECK(site_reads->load() == 2);
-    require_alpaca_error([&] { d.set_tracking(true); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&] { d.set_tracking(true); }, alpacacore::AlpacaError::InvalidOperation);
     CHECK(site_reads->load() == 2);
 }
 

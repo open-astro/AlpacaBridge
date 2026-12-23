@@ -340,8 +340,9 @@ TEST_CASE("iOptron Telescope Driver - Target Range Validation over the fake moun
     require_alpaca_error([&]() { driver->set_target_declination(90.1); }, alpacacore::AlpacaError::InvalidValue);
 
     // A rejected write must not mark the target as set.
-    require_alpaca_error([&]() { (void)driver->get_target_right_ascension(); }, alpacacore::AlpacaError::ValueNotSet);
-    require_alpaca_error([&]() { (void)driver->get_target_declination(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&]() { (void)driver->get_target_right_ascension(); },
+                         alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&]() { (void)driver->get_target_declination(); }, alpacacore::AlpacaError::InvalidOperation);
 
     REQUIRE_NOTHROW(driver->set_target_right_ascension(12.0));
     REQUIRE_NOTHROW(driver->set_target_declination(45.0));
@@ -613,7 +614,7 @@ TEST_CASE("iOptron Telescope Driver - HEM27 (0025) GOTO settle is left to the fi
 }
 // open-astro#346, the shape #304 fixed on the Sky-Watcher driver: ASCOM treats
 // TargetRightAscension and TargetDeclination as independent properties, each
-// throwing ValueNotSet until that property itself has been written. One shared
+// throwing InvalidOperation until that property itself has been written. One shared
 // flag let a write to either unlock both, so a client reading the target it
 // did not set got a default 0 rather than an error -- which ConformU reports as
 // "Read before write should generate an error and didn't".
@@ -628,20 +629,21 @@ TEST_CASE("iOptron Telescope Driver - the two target properties are independent"
     REQUIRE(driver->get_connected());
 
     // Neither written yet: both refuse.
-    require_alpaca_error([&]() { (void)driver->get_target_right_ascension(); }, alpacacore::AlpacaError::ValueNotSet);
-    require_alpaca_error([&]() { (void)driver->get_target_declination(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&]() { (void)driver->get_target_right_ascension(); },
+                         alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&]() { (void)driver->get_target_declination(); }, alpacacore::AlpacaError::InvalidOperation);
 
     // RA alone unlocks RA alone. This is the assertion that fails on one
     // shared flag: Dec used to read back 0.0 here.
     driver->set_target_right_ascension(7.25);
     CHECK(driver->get_target_right_ascension() == 7.25);
-    require_alpaca_error([&]() { (void)driver->get_target_declination(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&]() { (void)driver->get_target_declination(); }, alpacacore::AlpacaError::InvalidOperation);
 
     // SlewToTarget, SlewToTargetAsync and SyncToTarget still need BOTH halves:
     // a half-set pair must refuse rather than slew to a default Dec.
-    require_alpaca_error([&]() { driver->slew_to_target(); }, alpacacore::AlpacaError::ValueNotSet);
-    require_alpaca_error([&]() { driver->slew_to_target_async(); }, alpacacore::AlpacaError::ValueNotSet);
-    require_alpaca_error([&]() { driver->sync_to_target(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&]() { driver->slew_to_target(); }, alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&]() { driver->slew_to_target_async(); }, alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&]() { driver->sync_to_target(); }, alpacacore::AlpacaError::InvalidOperation);
 
     // Once Dec is written too, both read back.
     driver->set_target_declination(-30.25);
@@ -653,8 +655,9 @@ TEST_CASE("iOptron Telescope Driver - the two target properties are independent"
     driver->set_connected(false);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
-    require_alpaca_error([&]() { (void)driver->get_target_right_ascension(); }, alpacacore::AlpacaError::ValueNotSet);
-    require_alpaca_error([&]() { (void)driver->get_target_declination(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&]() { (void)driver->get_target_right_ascension(); },
+                         alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&]() { (void)driver->get_target_declination(); }, alpacacore::AlpacaError::InvalidOperation);
 
     driver->set_connected(false);
 }
@@ -1153,6 +1156,8 @@ TEST_CASE("iOptron Link - a pull mid-slew ends the slew body and loses the link"
     mount.unplug_on(on_command(":MS1#"));
     driver->slew_to_coordinates_async(12.0, 20.0);
     REQUIRE(wait_until([&] { return !driver->get_connected(); }));
+    // Connected drops before the slew body's thread has closed the port.
+    REQUIRE(wait_until([] { return io::iOptronProtocolWrapper::link_holder_for_testing() == nullptr; }));
     require_lost(*driver, "serial link lost (hangup)");
     // The body ended on its own (no hang); Disconnect reaps it and the session ends cleanly.
     driver->set_connected(false);
@@ -1821,10 +1826,10 @@ TEST_CASE("iOptron Telescope Driver - the UTCDate readback after a write moves b
 // iOptron setter that validates without a connection, so it is the one that
 // stored NaN on a disconnected driver; the others are covered while connected.
 TEST_CASE("iOptron Telescope Driver - non-finite site elevation is rejected", "[ioptron][telescope][unit][nonfinite]") {
-    alpacacore::vendor::ioptron::ConnectionInfo conn;
-    conn.type = alpacacore::vendor::ioptron::ConnectionType::Serial;
-    conn.port_path = "/dev/null";
-    auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope(0, conn);
+    alpacacore::test::FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope(0, loopback_endpoint(mount.port()));
+    driver->set_connected(true);
 
     driver->set_site_elevation(120.0);
     require_alpaca_error([&]() { driver->set_site_elevation(std::numeric_limits<double>::quiet_NaN()); },
@@ -4727,10 +4732,10 @@ TEST_CASE("iOptron Telescope Driver spec audit - connected DoesRefraction is not
 
 TEST_CASE("iOptron Telescope Driver spec audit - SiteElevation never set throws InvalidOperation",
           "[ioptron][telescope][unit][spec-audit]") {
-    alpacacore::vendor::ioptron::ConnectionInfo conn;
-    conn.type = alpacacore::vendor::ioptron::ConnectionType::Serial;
-    conn.port_path = "/dev/null";
-    auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope(0, conn);
+    alpacacore::test::FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope(0, loopback_endpoint(mount.port()));
+    driver->set_connected(true);
     // ASCOM time-and-place FAQ (decision 0019): a site value never set reads as InvalidOperation, not 0 m.
     require_alpaca_error([&] { (void)driver->get_site_elevation(); }, alpacacore::AlpacaError::InvalidOperation);
     driver->set_site_elevation(42.0);
@@ -6249,10 +6254,10 @@ int slew_refusal_code(FakeIoptronMount& mount, FakeTaskClock& clock, alpacacore:
 
 // A Sync near one pole leaves a 2 degree Dec offset; a GOTO near the other pole then asks the mount for a physical Dec
 // past +-90. The wrapper clamps the :Sd write to the pole, the mount moves there, and the landing gate fails the GOTO
-// 1.5 degrees short. A target the offset model cannot reach is refused with InvalidValue from the call, before the
-// mount moves, on SlewToCoordinates and SlewToCoordinatesAsync alike.
+// 1.5 degrees short. A target the offset model cannot reach is refused with InvalidOperation from the call, before
+// the mount moves, on SlewToCoordinates and SlewToCoordinatesAsync alike.
 // Falsified by: ioptron_telescope_driver.cpp slew_to_coordinates_async() or slew_to_coordinates() dispatching
-// phys_dec = dec - offset with no range check (the InvalidValue and :MS1# checks fail).
+// phys_dec = dec - offset with no range check (the InvalidOperation and :MS1# checks fail).
 TEST_CASE(
     "iOptron Telescope Driver - a GOTO whose Sync-corrected Dec is past the pole is refused before the mount moves",
     "[ioptron][telescope][unit][fake][goto-safety]") {
@@ -6278,17 +6283,18 @@ TEST_CASE(
             driver->slew_to_coordinates_async(12.0, pole.goto_dec);
         }
     });
-    CHECK(code == static_cast<int>(alpacacore::AlpacaError::InvalidValue));
+    CHECK(code == static_cast<int>(alpacacore::AlpacaError::InvalidOperation));
     CHECK(mount.count(":MS1#") == 0);
     driver->abort_slew();
     driver->set_connected(false);
 }
 
 // The same refusal for an Alt/Az GOTO: on a made-up site at 40 S, Alt 39.5 Az 180 is Dec -89.5, and a +2 degree Sync
-// offset puts the GOTO at -91.5. Both Alt/Az initiators refuse it with InvalidValue from the call, as the equatorial
-// ones do; the async one used to accept it and raise the refusal only through Slewing.
+// offset puts the GOTO at -91.5. Both Alt/Az initiators refuse it with InvalidOperation from the call, as the
+// equatorial ones do; the async one used to accept it and raise the refusal only through Slewing.
+//
 // Falsified by: ioptron_telescope_driver.cpp slew_to_alt_az_async() checking the pole only in its slew body, or
-// slew_to_alt_az() dispatching with no physical_goto_dec_locked() check (the InvalidValue and :MS1# checks fail).
+// slew_to_alt_az() dispatching with no physical_goto_dec_locked() check (the InvalidOperation and :MS1# checks fail).
 TEST_CASE("iOptron Telescope Driver - an Alt/Az GOTO whose Sync-corrected Dec is past the pole is refused by the call",
           "[ioptron][telescope][unit][fake][goto-safety][altaz-sync-offset]") {
     const bool synchronous = GENERATE(false, true);
@@ -6311,7 +6317,7 @@ TEST_CASE("iOptron Telescope Driver - an Alt/Az GOTO whose Sync-corrected Dec is
             driver->slew_to_alt_az_async(39.5, 180.0);
         }
     });
-    CHECK(code == static_cast<int>(alpacacore::AlpacaError::InvalidValue));
+    CHECK(code == static_cast<int>(alpacacore::AlpacaError::InvalidOperation));
     CHECK(mount.count(":MS1#") == 0);
     driver->abort_slew();
     driver->set_connected(false);
@@ -6319,9 +6325,9 @@ TEST_CASE("iOptron Telescope Driver - an Alt/Az GOTO whose Sync-corrected Dec is
 
 // The pole check needs the session's Sync offset, so it is a state-dependent value check and runs after the state
 // gate, like the Sync bound: a parked mount with an offset that would put the target past the pole still answers
-// InvalidWhileParked, not InvalidValue.
+// InvalidWhileParked, not InvalidOperation.
 // Falsified by: ioptron_telescope_driver.cpp slew_to_coordinates_async() or slew_to_coordinates() calling
-// physical_goto_dec_locked() before util::check_equatorial_slew_state() (the code is InvalidValue).
+// physical_goto_dec_locked() before util::check_equatorial_slew_state() (the code is InvalidOperation).
 TEST_CASE("iOptron Telescope Driver - a parked mount refuses a past-the-pole GOTO as parked, not as a bad target",
           "[ioptron][telescope][unit][fake][goto-safety]") {
     const bool synchronous = GENERATE(false, true);
@@ -7748,7 +7754,8 @@ TEST_CASE("iOptron SyncToCoordinates - a 6 h Sync is refused with InvalidValue a
     CHECK(sent_after(mount, before).empty());
     CHECK(mount.ra_hours() == Catch::Approx(3.0).margin(1e-6));
     CHECK(mount.dec_degrees() == Catch::Approx(20.0).margin(1e-6));
-    require_alpaca_error([&] { (void)driver->get_target_right_ascension(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&] { (void)driver->get_target_right_ascension(); },
+                         alpacacore::AlpacaError::InvalidOperation);
     age_past_connect_grace(clock);
     poll_ticks(clock, 2);
     CHECK(driver->get_right_ascension() == Catch::Approx(3.0).margin(1e-4));  // no offset was stored

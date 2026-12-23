@@ -136,6 +136,13 @@ public:
         edit_reply_ = std::move(edit);
     }
 
+    /// Until set back to "", a frame whose command letter is in @p commands is lost on the way: the board never
+    /// acts on it and nothing answers. Every other frame is served as usual.
+    void lose_frames(std::string commands) {
+        std::lock_guard<std::mutex> lock(hook_mutex_);
+        lost_commands_ = std::move(commands);
+    }
+
     /// Transactions the fake has finished, answered or dropped by set_silent().
     int transactions_served() const { return served_.load(); }
 
@@ -152,6 +159,10 @@ private:
             std::string frame(buf, static_cast<size_t>(n));
             while (!frame.empty() && (frame.back() == '\r' || frame.back() == '\n')) {
                 frame.pop_back();
+            }
+            {
+                std::lock_guard<std::mutex> lock(hook_mutex_);
+                if (frame.size() > 1 && lost_commands_.find(frame[1]) != std::string::npos) continue;
             }
             std::string reply = handle(frame) + "\r";
             if (const int hold_ms = hold_ms_.exchange(0); hold_ms > 0)
@@ -194,6 +205,7 @@ private:
     std::atomic<int> served_{0};
     std::mutex hook_mutex_;
     std::function<void()> reply_hook_;
+    std::string lost_commands_;
     std::function<std::vector<std::string>(const std::string&)> edit_reply_;
 };
 

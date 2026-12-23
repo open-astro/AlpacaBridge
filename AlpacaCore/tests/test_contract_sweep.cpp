@@ -47,6 +47,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <tuple>
 #include <utility>
@@ -914,6 +915,12 @@ std::vector<Probe> not_connected_probes(AlpacaDriver& d, DeviceType type, const 
             p.push_back({"get_focal_length", [&] { (void)t.get_focal_length(); }});
             p.push_back({"get_slew_settle_time", [&] { (void)t.get_slew_settle_time(); }});
             p.push_back({"set_slew_settle_time(1)", [&] { t.set_slew_settle_time(1); }});
+            // #3921: the reads only. The site setters are config injection too (the catalogs set SiteElevation before
+            // a connect).
+            p.push_back({"get_site_latitude", [&] { (void)t.get_site_latitude(); }});
+            p.push_back({"get_site_longitude", [&] { (void)t.get_site_longitude(); }});
+            p.push_back({"get_site_elevation", [&] { (void)t.get_site_elevation(); }});
+            p.push_back({"get_sidereal_time", [&] { (void)t.get_sidereal_time(); }});
             break;
         }
         case DeviceType::Switch: {
@@ -1466,7 +1473,6 @@ struct Tier2Host {
     // handshake at once), so it states why and the source here; the case then asserts only that the first
     // sample after connect() is Connecting or Connected. Never left empty for such a row.
     const char* connecting_unobservable = nullptr;
-    int target_unset_error = err::ValueNotSet;
     // Telescope rows whose fake cannot reach a parked state (CanPark false, or a park the fake cannot answer)
     // say why and where here, and case_t2_async_initiators then skips the Park leg. Null on every row that parks.
     const char* park_unavailable = nullptr;
@@ -1672,18 +1678,28 @@ Hosted connected_host(const Tier2Host& h) {
     CHECK_FALSE(d.get_connected());
 }
 
-// Case 2, telescope rows only. New implementations follow Master Interfaces 1.0.27
-// (InvalidOperation); legacy drivers retain ValueNotSet until their separate migration.
+// Case 2, telescope rows only. An unset target is InvalidOperation (Master Interfaces 1.0.27, #3921), of
+// the asked-too-early kind, which the router logs at DEBUG. remotealpaca passes the upstream's error on without it.
 [[maybe_unused]] void case_t2_target_flags(const Tier2Host& h) {
     // Registered over telescope hosts only (kind TEL below); the guard case pins that.
     REQUIRE(h.type == DeviceType::Telescope);
     Hosted hosted = connected_host(h);
     auto& t = dynamic_cast<alpacacore::TelescopeDriver&>(*hosted.driver);
-    CHECK(error_code_of([&] { (void)t.get_target_right_ascension(); }) == h.target_unset_error);
-    CHECK(error_code_of([&] { (void)t.get_target_declination(); }) == h.target_unset_error);
+    const auto check_unset = [&](const std::function<void()>& call) {
+        try {
+            call();
+            FAIL_CHECK("an unset target was answered");
+        } catch (const alpacacore::AlpacaException& e) {
+            CHECK(e.error_code() == err::InvalidOperation);
+            CHECK(e.is_asked_too_early() == (std::string_view(h.vendor) != "remotealpaca"));
+        }
+    };
+    check_unset([&] { (void)t.get_target_right_ascension(); });
+    check_unset([&] { (void)t.get_target_declination(); });
+    check_unset([&] { t.sync_to_target(); });
     t.set_target_right_ascension(5.5);
     CHECK(t.get_target_right_ascension() == 5.5);
-    CHECK(error_code_of([&] { (void)t.get_target_declination(); }) == h.target_unset_error);
+    check_unset([&] { (void)t.get_target_declination(); });
     t.set_target_declination(20.25);
     CHECK(t.get_target_right_ascension() == 5.5);
     CHECK(t.get_target_declination() == 20.25);
@@ -2543,8 +2559,7 @@ Tier2Host tier2_host_celestron_cgx_telescope() {
             return {fake, make(0)};
         },
         "",
-        "Firmware replies are immediate; Connecting may complete before its first poll (fake protocol timing)",
-        err::InvalidOperation};
+        "Firmware replies are immediate; Connecting may complete before its first poll (fake protocol timing)"};
     // #2584: the parked case runs on a FakeTaskClock, so a clock wait added to the Park body cannot fall back to
     // real time.
     host.connectable_on_clock = [fake, make_on](alpacacore::util::TaskClock& clock) -> Hosted {
@@ -2587,8 +2602,7 @@ Tier2Host tier2_host_celestron_cgx_tcp_telescope() {
                    },
                    "",
                    "The adapter answers at once; the connect's 200 ms backlog drain may end before the first poll "
-                   "(fake_celestron_aux_tcp_adapter.h)",
-                   err::InvalidOperation};
+                   "(fake_celestron_aux_tcp_adapter.h)"};
     // #2584: as the USB row, the parked case runs on a FakeTaskClock.
     host.connectable_on_clock = [adapter, make_on](alpacacore::util::TaskClock& clock) -> Hosted {
         return {adapter, make_on(*adapter, 0, clock)};
@@ -3184,7 +3198,6 @@ Tier2Host tier2_host_rainbowastro_telescope() {
                 true,
                 {},
                 ""};
-    h.target_unset_error = err::InvalidOperation;  // a new driver follows Master Interfaces 1.0.27 (ascom-contract)
     h.connectable = [](bool hold) {
         return rainbowastro_telescope_hosted(hold, alpacacore::util::default_task_clock(),
                                              alpacacore::test::FakeRainbowAstroMount::conformu_motion_config());
@@ -3777,7 +3790,6 @@ Tier2Host tier2_host_remotealpaca_telescope() {
                 true,
                 {},
                 ""};
-    h.target_unset_error = err::InvalidOperation;
     auto make = [](bool hold, bool refuse) {
         auto upstream = std::make_shared<RemoteUpstreamFake>(alpacacore::test::AlpacaUpstreamScript::Kind::Telescope);
         if (hold) upstream->http.set_delay(std::chrono::milliseconds(10));

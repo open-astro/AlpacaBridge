@@ -1017,6 +1017,8 @@ TEST_CASE("ZWO TrackingRate is cached and a failed connect measurement stays una
     }
     rig.driver->set_tracking_rate(2);
     CHECK(rig.driver->get_tracking_rate() == 2);
+    rig.driver->set_connected(true);  // #3921: a Connect while connected keeps the rate; nothing reads it again
+    CHECK(rig.driver->get_tracking_rate() == 2);
     CHECK(rig.mount.count(":GT") == queries);
 }
 

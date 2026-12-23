@@ -41,10 +41,13 @@ struct ZwoTelescopeSeams {
     /// Called on the initiator's thread, never with mutex_ held; it may block. "Park", "FindHome", "MoveAxis" and
     /// "AbortSlew" come after the initiator's GOTO fence and before its first wire command, "MoveAxis fenced" right
     /// after that fence and before the axis claim, and "Park sent", "FindHome sent" and "MoveAxis sent" (a jog) right
-    /// after the command, all with initiator_mutex_ held. "Unpark" and "Unpark sent" are the same points with no driver
+    /// after the command, all with initiator_mutex_ held. "Unpark" and "Unpark sent" are the same points, with
+    /// initiator_mutex_ held too. "Slew start" comes once a slew has its target and before its checks, with no driver
     /// lock held. "SlewToTargetAsync" comes after the slew claimed the axes and before it waits for initiator_mutex_,
     /// and "PulseGuideQueue" after a PulseGuide's checks and before it queues its pulse, both with no driver lock held.
-    /// "PulseGuide" comes between the decision to start the pulse drain and its start, with pulse_start_mutex_ held.
+    /// "fence waits" comes from any command, connect, disconnect or destructor whose GOTO fence took the claim and is
+    /// to wait for a GOTO wire call in flight, with that caller's locks held. "PulseGuide" comes between the decision
+    /// to start the pulse drain and its start, with pulse_start_mutex_ held.
     util::TestHook<void(std::string_view)> initiator;
     /// The host clock re-sync (#2419). Its body calls it with "started" on entry, "decided" once it has read the client
     /// UTCDate write generation, "waiting" each time it finds motion (or a motion command starting) and waits, "sent"

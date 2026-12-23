@@ -39,6 +39,7 @@ namespace {
 using namespace std::chrono_literals;
 namespace AlpacaError = alpacacore::AlpacaError;
 using alpacacore::test::advance_polling;
+using alpacacore::test::error_code_of;
 using alpacacore::test::require_alpaca_error;
 using alpacacore::test::wait_until;
 
@@ -101,6 +102,7 @@ TEST_CASE("iOptron goto-safety - a site write while the mount moves is refused a
         mount.set_gps(0, 40.0, -75.0);
         mount.set_position(1.0, 10.0);
         mount.set_goto_tracks_off(true);  // an accepted GOTO reads status 2 until it is stopped
+        mount.set_alt_az(30.0, 120.0);    // what an accepted SetPark stores
         alpacacore::test::FakeTaskClock clock;
         auto driver = site_driver(mount, clock);
         REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
@@ -141,6 +143,9 @@ TEST_CASE("iOptron goto-safety - a site write while the mount moves is refused a
         CHECK(mount.dec_degrees() == dec);
         CHECK(driver->get_site_latitude() == Catch::Approx(40.0));
         CHECK(driver->get_site_longitude() == Catch::Approx(-75.0));
+        // #3921: so is SetPark, but not for a pulse, during which Slewing reads false.
+        CHECK(error_code_of([&] { driver->set_park(); }) ==
+              (motion == Motion::PulseGuide ? 0 : AlpacaError::InvalidOperation));
         mount.set_system_status(1);
         driver->abort_slew();
         driver->set_connected(false);
