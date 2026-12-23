@@ -1145,11 +1145,12 @@ TEST_CASE("Allsky ObservingConditions Driver - Refresh returns at once and the p
         return reply;
     });
     rig.camera.set(star_field_jpeg(150, 30, 7, false, 6));
+    const auto next = star_field_jpeg(150, 30, 7, false, 12);  // drawn before t0: it takes seconds under a sanitizer
     const auto waits = rig.clock.wait_count();
     const auto t0 = std::chrono::steady_clock::now();
     rig.driver->refresh();
     REQUIRE(download.wait_entered());
-    rig.camera.set(star_field_jpeg(150, 30, 7, false, 12));
+    rig.camera.set(next);
     rig.driver->refresh();
     rig.driver->refresh();
     CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5));

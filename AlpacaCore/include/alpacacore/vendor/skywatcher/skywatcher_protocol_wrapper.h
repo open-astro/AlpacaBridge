@@ -75,7 +75,9 @@ struct SkyWatcherOsCalls {
     // Serial link: poll() on the one fd, and the fstat() that records its node.
     std::function<int(int fd, short events, int timeout_ms)> poll;
     std::function<int(int fd, struct stat* st)> fstat;
-    // UDP link: recv() on the connect()ed socket, and the clock its reply waits run on.
+    // UDP link: the socket() of a connect or a rebuild, recv() on the connect()ed socket, and the clock its reply
+    // waits run on.
+    std::function<int(int domain, int type, int protocol)> socket;
     std::function<std::ptrdiff_t(int fd, char* buf, std::size_t len, int flags)> recv;
     std::function<std::chrono::steady_clock::time_point()> now;
 };
@@ -163,7 +165,7 @@ public:
     // Optional read/write seams exercise quiet/hung-up tty behavior -- and a
     // stalled TX buffer (write EAGAIN) -- without hardware; the send seam a
     // socket the kernel invalidated (a Wi-Fi rejoin) or closed under us; @p os
-    // the poll, fstat, recv and clock calls (SkyWatcherOsCalls).
+    // the poll, fstat, socket, recv and clock calls (SkyWatcherOsCalls).
     explicit SkyWatcherProtocolWrapper(SerialRead serial_read = {}, SerialWrite serial_write = {},
                                        UdpSend udp_send = {}, SkyWatcherOsCalls os = {});
     virtual ~SkyWatcherProtocolWrapper();
