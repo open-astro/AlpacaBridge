@@ -350,6 +350,18 @@ TEST_CASE("iOptron AbortSlew - the stop check holds its resend while FindHomes w
     REQUIRE(clock.wait_for_waiter_thread(checker(), 5s));
     clock.advance(250ms);
     REQUIRE(mount.wait_until_holding(5s));
+    // The first FindHome that takes the lock stays in its status read until the check has decided on the resend. If it
+    // went on, it could claim the motion, or the other two could leave the queue, before the check looked for a waiting
+    // initiator.
+    mount.set_on_command([&](const std::string& command) {
+        if (command != ":GLS#") return;
+        static_cast<void>(wait_until(
+            [&] {
+                std::lock_guard<std::mutex> lock(log_mutex);
+                return resend_held;
+            },
+            5s));
+    });
     std::array<std::atomic<pid_t>, 3> tids{};
     std::vector<std::thread> homes;
     for (auto& tid : tids) {
@@ -379,6 +391,7 @@ TEST_CASE("iOptron AbortSlew - the stop check holds its resend while FindHomes w
             return resend_held;
         },
         5s));
+    mount.set_on_command({});
     driver->abort_slew();
     driver->set_connected(false);
 }
