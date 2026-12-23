@@ -47,6 +47,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <tuple>
 #include <utility>
@@ -1661,17 +1662,28 @@ Hosted connected_host(const Tier2Host& h) {
     CHECK_FALSE(d.get_connected());
 }
 
-// Case 2, telescope rows only. An unset target is InvalidOperation (Master Interfaces 1.0.27, #3921).
+// Case 2, telescope rows only. An unset target is InvalidOperation (Master Interfaces 1.0.27, #3921), of
+// the asked-too-early kind, which the router logs at DEBUG. remotealpaca passes the upstream's error on without it.
 [[maybe_unused]] void case_t2_target_flags(const Tier2Host& h) {
     // Registered over telescope hosts only (kind TEL below); the guard case pins that.
     REQUIRE(h.type == DeviceType::Telescope);
     Hosted hosted = connected_host(h);
     auto& t = dynamic_cast<alpacacore::TelescopeDriver&>(*hosted.driver);
-    CHECK(error_code_of([&] { (void)t.get_target_right_ascension(); }) == err::InvalidOperation);
-    CHECK(error_code_of([&] { (void)t.get_target_declination(); }) == err::InvalidOperation);
+    const auto check_unset = [&](const std::function<void()>& call) {
+        try {
+            call();
+            FAIL_CHECK("an unset target was answered");
+        } catch (const alpacacore::AlpacaException& e) {
+            CHECK(e.error_code() == err::InvalidOperation);
+            CHECK(e.is_asked_too_early() == (std::string_view(h.vendor) != "remotealpaca"));
+        }
+    };
+    check_unset([&] { (void)t.get_target_right_ascension(); });
+    check_unset([&] { (void)t.get_target_declination(); });
+    check_unset([&] { t.sync_to_target(); });
     t.set_target_right_ascension(5.5);
     CHECK(t.get_target_right_ascension() == 5.5);
-    CHECK(error_code_of([&] { (void)t.get_target_declination(); }) == err::InvalidOperation);
+    check_unset([&] { (void)t.get_target_declination(); });
     t.set_target_declination(20.25);
     CHECK(t.get_target_right_ascension() == 5.5);
     CHECK(t.get_target_declination() == 20.25);

@@ -46,9 +46,9 @@ The iOptron mount follows the same convention. A positive rate on axis 0 sends `
 
 ASCOM treats the two target properties as separate: each getter must refuse a read
 until **that property itself** has been written. The current Master Interfaces
-documentation (revision 1.0.27) specifies `InvalidOperation`, and every backend answers it (#3921), through
-`AlpacaException::asked_too_early()`, so that the router logs it at DEBUG.
-Every driver therefore carries `target_ra_set_`
+documentation (revision 1.0.27) specifies `InvalidOperation`, and every backend answers it (#3921). A driver throws
+it with `AlpacaException::asked_too_early()`, so that the router logs it at DEBUG; remotealpaca passes the upstream's
+error on unchanged. Every driver therefore carries `target_ra_set_`
 **and** `target_dec_set_`, each set only by its own setter. One flag for both is a
 review-blocking regression — it was the original shape in all seven drivers and took two
 passes to remove (#304, then #346).

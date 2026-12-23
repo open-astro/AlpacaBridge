@@ -2408,7 +2408,7 @@ public:
             throw AlpacaException(std::string(label) + ": Dec " + std::to_string(dec) + " less the Sync offset of " +
                                       std::to_string(sync_offset_dec_degrees_) + " degrees is " +
                                       std::to_string(phys_dec) + ", past the pole; the mount cannot reach it",
-                                  AlpacaError::InvalidValue);
+                                  AlpacaError::InvalidOperation);
         }
         return phys_dec;
     }

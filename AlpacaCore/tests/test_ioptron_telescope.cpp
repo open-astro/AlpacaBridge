@@ -6210,10 +6210,10 @@ int slew_refusal_code(FakeIoptronMount& mount, FakeTaskClock& clock, alpacacore:
 
 // A Sync near one pole leaves a 2 degree Dec offset; a GOTO near the other pole then asks the mount for a physical Dec
 // past +-90. The wrapper clamps the :Sd write to the pole, the mount moves there, and the landing gate fails the GOTO
-// 1.5 degrees short. A target the offset model cannot reach is refused with InvalidValue from the call, before the
-// mount moves, on SlewToCoordinates and SlewToCoordinatesAsync alike.
+// 1.5 degrees short. A target the offset model cannot reach is refused with InvalidOperation from the call, before
+// the mount moves, on SlewToCoordinates and SlewToCoordinatesAsync alike.
 // Falsified by: ioptron_telescope_driver.cpp slew_to_coordinates_async() or slew_to_coordinates() dispatching
-// phys_dec = dec - offset with no range check (the InvalidValue and :MS1# checks fail).
+// phys_dec = dec - offset with no range check (the InvalidOperation and :MS1# checks fail).
 TEST_CASE(
     "iOptron Telescope Driver - a GOTO whose Sync-corrected Dec is past the pole is refused before the mount moves",
     "[ioptron][telescope][unit][fake][goto-safety]") {
@@ -6239,17 +6239,18 @@ TEST_CASE(
             driver->slew_to_coordinates_async(12.0, pole.goto_dec);
         }
     });
-    CHECK(code == static_cast<int>(alpacacore::AlpacaError::InvalidValue));
+    CHECK(code == static_cast<int>(alpacacore::AlpacaError::InvalidOperation));
     CHECK(mount.count(":MS1#") == 0);
     driver->abort_slew();
     driver->set_connected(false);
 }
 
 // The same refusal for an Alt/Az GOTO: on a made-up site at 40 S, Alt 39.5 Az 180 is Dec -89.5, and a +2 degree Sync
-// offset puts the GOTO at -91.5. Both Alt/Az initiators refuse it with InvalidValue from the call, as the equatorial
-// ones do; the async one used to accept it and raise the refusal only through Slewing.
+// offset puts the GOTO at -91.5. Both Alt/Az initiators refuse it with InvalidOperation from the call, as the
+// equatorial ones do; the async one used to accept it and raise the refusal only through Slewing.
+//
 // Falsified by: ioptron_telescope_driver.cpp slew_to_alt_az_async() checking the pole only in its slew body, or
-// slew_to_alt_az() dispatching with no physical_goto_dec_locked() check (the InvalidValue and :MS1# checks fail).
+// slew_to_alt_az() dispatching with no physical_goto_dec_locked() check (the InvalidOperation and :MS1# checks fail).
 TEST_CASE("iOptron Telescope Driver - an Alt/Az GOTO whose Sync-corrected Dec is past the pole is refused by the call",
           "[ioptron][telescope][unit][fake][goto-safety][altaz-sync-offset]") {
     const bool synchronous = GENERATE(false, true);
@@ -6272,7 +6273,7 @@ TEST_CASE("iOptron Telescope Driver - an Alt/Az GOTO whose Sync-corrected Dec is
             driver->slew_to_alt_az_async(39.5, 180.0);
         }
     });
-    CHECK(code == static_cast<int>(alpacacore::AlpacaError::InvalidValue));
+    CHECK(code == static_cast<int>(alpacacore::AlpacaError::InvalidOperation));
     CHECK(mount.count(":MS1#") == 0);
     driver->abort_slew();
     driver->set_connected(false);
@@ -6280,9 +6281,9 @@ TEST_CASE("iOptron Telescope Driver - an Alt/Az GOTO whose Sync-corrected Dec is
 
 // The pole check needs the session's Sync offset, so it is a state-dependent value check and runs after the state
 // gate, like the Sync bound: a parked mount with an offset that would put the target past the pole still answers
-// InvalidWhileParked, not InvalidValue.
+// InvalidWhileParked, not InvalidOperation.
 // Falsified by: ioptron_telescope_driver.cpp slew_to_coordinates_async() or slew_to_coordinates() calling
-// physical_goto_dec_locked() before util::check_equatorial_slew_state() (the code is InvalidValue).
+// physical_goto_dec_locked() before util::check_equatorial_slew_state() (the code is InvalidOperation).
 TEST_CASE("iOptron Telescope Driver - a parked mount refuses a past-the-pole GOTO as parked, not as a bad target",
           "[ioptron][telescope][unit][fake][goto-safety]") {
     const bool synchronous = GENERATE(false, true);

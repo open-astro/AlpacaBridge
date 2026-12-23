@@ -1833,7 +1833,7 @@ double CelestronCgxTelescopeDriver::get_target_declination() const {
         throw AlpacaException("TargetDeclination is unavailable while parked", AlpacaError::InvalidWhileParked);
     }
     if (!target_dec_set_) {
-        throw AlpacaException("TargetDeclination has not been set", AlpacaError::InvalidOperation);
+        throw AlpacaException::asked_too_early("TargetDeclination has not been set");
     }
     return target_dec_degrees_;
 }
@@ -1854,7 +1854,7 @@ double CelestronCgxTelescopeDriver::get_target_right_ascension() const {
         throw AlpacaException("TargetRightAscension is unavailable while parked", AlpacaError::InvalidWhileParked);
     }
     if (!target_ra_set_) {
-        throw AlpacaException("TargetRightAscension has not been set", AlpacaError::InvalidOperation);
+        throw AlpacaException::asked_too_early("TargetRightAscension has not been set");
     }
     return target_ra_hours_;
 }
@@ -2040,8 +2040,7 @@ void CelestronCgxTelescopeDriver::slew_to_target_async() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!target_ra_set_ || !target_dec_set_)
-            throw AlpacaException("Both target coordinates must be set before SlewToTargetAsync",
-                                  AlpacaError::InvalidOperation);
+            throw AlpacaException::asked_too_early("Both target coordinates must be set before SlewToTargetAsync");
         ra = target_ra_hours_;
         dec = target_dec_degrees_;
     }
@@ -2165,8 +2164,7 @@ void CelestronCgxTelescopeDriver::sync_to_target() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!target_ra_set_ || !target_dec_set_)
-            throw AlpacaException("Both target coordinates must be set before SyncToTarget",
-                                  AlpacaError::InvalidOperation);
+            throw AlpacaException::asked_too_early("Both target coordinates must be set before SyncToTarget");
         ra = target_ra_hours_;
         dec = target_dec_degrees_;
     }
