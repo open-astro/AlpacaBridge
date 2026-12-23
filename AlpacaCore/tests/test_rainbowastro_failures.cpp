@@ -1886,6 +1886,38 @@ TEST_CASE("Rainbow Astro Telescope Driver - a Sync publishes the Dec-axis zero a
     CHECK(d.action("motionsafety", "").find("mechanical") != std::string::npos);
 }
 
+// #3986: a UTCDate write straight after a Dec MoveAxis first reads the position. The time that read takes (1.5 s here)
+// is part of the time since the client's UTC, so UTCDate and the mount clock are not late by it.
+// Falsified by: rainbowastro_telescope_driver.cpp write_mount_clock_locked() taking `started` after
+// end_dec_jog_watch_locked(): UTCDate reads 1.5 s late.
+TEST_CASE("Rainbow Astro Telescope Driver - a UTCDate write counts the time of the position read after a Dec MoveAxis",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    REQUIRE(connect_paused_error(rig).empty());
+    d.set_tracking(true);
+    d.move_axis(1, 0.5);
+    rig.clock.advance(1s);
+    d.move_axis(1, 0.0);
+    const auto written = std::chrono::sys_days{std::chrono::year{2026} / 12 / 24} + 10h;
+    std::string write_error;
+    std::thread writer;
+    {
+        GatedSend gate(":GD#");
+        writer = std::thread([&] { write_error = error_text([&] { d.set_utc_date(written); }); });
+        CHECK(gate.wait_held());
+        rig.clock.advance(1500ms);
+        gate.open();
+        writer.join();
+    }
+    CHECK(write_error.empty());
+    CHECK(d.get_utc_date() - written == 1500ms);
+    const auto commands = rig.mount.commands();  // the local time: the mount's offset is in whole hours
+    CHECK(std::ranges::any_of(commands,
+                              [](const std::string& c) { return c.starts_with(":SL") && c.ends_with(":00:01#"); }));
+}
+
 // ── Events, Unpark, SetPark, the GOTO dispatch and landing ──────────────────────────────────────────────────────
 
 // Falsified by: rainbowastro_telescope_driver.cpp apply_events_locked() keeping an expected-MME token past its window

@@ -1319,9 +1319,9 @@ private:
     // client write or the re-sync: it yields to a waiting AbortSlew between exchanges. TODO(rainbowastro-hw): whether
     // :SG must precede :SC/:SL and whether the mount answers the time read at once after :SL.
     void write_mount_clock_locked(ClientIo* io, std::chrono::system_clock::time_point utc, int east_hours) {
+        const auto started = clock_.now();  // `utc` is the time now, before the reads below
         end_dec_jog_watch_locked("UTCDate");
         const Wire w = wire();
-        const auto started = clock_.now();
         const auto elapsed_utc = [&] {
             return utc + std::chrono::duration_cast<std::chrono::system_clock::duration>(clock_.now() - started);
         };
@@ -1492,7 +1492,9 @@ private:
                                              const std::function<bool()>& stopped, bool diagnostics = true) {
         const Wire w = wire();
         const bool rst = model_row(options_.model).rst_series;
-        if (jog_[1]) frame.axis_angles.reset();  // of an earlier tick: a Dec jog may have passed the pole since
+        // Of an earlier tick: a Dec jog may have passed the pole since, also in the run-out after its stop. Kept, the
+        // old angle would write the old side over the one follow_dec_jog_locked() turned over (#3986).
+        if (dec_jog_watch_) frame.axis_angles.reset();
         // Between exchanges: give a waiting client command the I/O lock, then make sure the tick may go on.
         const auto between = [&]() -> bool {
             if (yield && client_io_waiting_.load() > 0) {

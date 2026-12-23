@@ -1529,6 +1529,45 @@ TEST_CASE("Rainbow Astro Telescope Driver - a Dec MoveAxis through the pole drop
     CHECK(d.get_side_of_pier() == 1);
 }
 
+// #3986: the slow tier read :CY# short of the pole, then the jog went through it and stopped before the next tick. That
+// angle must not answer after the stop: SideOfPier keeps the crossing until the slow tier reads :CY# again, and the
+// next Dec command guides the right way also when its own :CY# read fails.
+// Falsified by: rainbowastro_telescope_driver.cpp sample_locked() dropping the axis angle of an earlier tick only while
+// the jog runs (`if (jog_[1])`), not while it is still followed: the side goes back at the tick after the stop.
+TEST_CASE("Rainbow Astro Telescope Driver - an axis angle read before the pole is not served after the MoveAxis stop",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    const bool answers_again = GENERATE(true, false);
+    CAPTURE(answers_again);
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.mount.motion().set_site(46.0, 7.0);
+    place_at_hour_angle(rig, 2.0, 80.0);
+    rig.connect_paused();
+    d.set_tracking(true);
+    REQUIRE(d.get_side_of_pier() == 0);
+    d.move_axis(1, kMaxRate);
+    REQUIRE(rig.sent(":Mn#"));
+    rig.clock.advance(1s);
+    const int asked = rig.mount.count(":CY#");
+    rig.poll(5);  // 86 degrees
+    REQUIRE(rig.mount.count(":CY#") == asked + 1);
+    REQUIRE(d.get_side_of_pier() == 0);
+    rig.clock.advance(1s);  // 92.5
+    d.move_axis(1, 0.0);
+    for (int tick = 6; tick <= 9; ++tick) {
+        CAPTURE(tick);
+        rig.poll(tick);
+        CHECK(d.get_side_of_pier() == 1);
+    }
+    if (!answers_again) rig.mount.go_silent(":CY#", 1);
+    CHECK(north_pulse_dec_change(rig) > 0.001);
+    CHECK(d.get_side_of_pier() == 1);
+    rig.poll(10);
+    CHECK(d.get_side_of_pier() == 1);
+    CHECK(d.action("motionsafety", "").find("mechanical") != std::string::npos);
+}
+
 // A Sync can move the :CG3# zero (the vendor V2.0.10 changelog; the fake shifts it by 100 degrees here). When the
 // re-read after the Sync fails, the pre-sync offset is dropped, not kept: kept, the new :CY# angle less the old offset
 // reads pierWest at hour angle +2. The side read before the Sync covers the gap and the slow tier reads :CG3# again.

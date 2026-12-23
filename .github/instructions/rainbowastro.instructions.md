@@ -119,7 +119,7 @@ stale means per getter:
   angle there: past the meridian that would reverse the guide sense after any centring jog. The watch runs until 5 s
   after the stop (stop, AbortSlew, cap or GOTO), and the next Dec PulseGuide or MoveAxis reads `:GR# :GD#` (and `:CY#`)
   first, refused `DriverException` when the mount does not answer; so do a Sync, a clock and a site write, which end
-  the watch. During a Dec jog a `:CY#` angle is served for its own poll tick only.
+  the watch. While the jog is watched, after its stop too, a `:CY#` angle is served for its own poll tick only.
   `TODO(rainbowastro-hw):` the RA jump at the pole was seen on the fake only (protocol section 9 item 16).
   `clear_session_state_locked()` forgets the side (disconnect, connect, abandoned connect). The same helper
   decides the Dec wire direction (Motion, below), so the two agree. `Action("motionsafety")` reports
