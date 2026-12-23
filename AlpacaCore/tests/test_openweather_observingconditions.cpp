@@ -505,6 +505,53 @@ TEST_CASE("OpenWeather ObservingConditions Driver - Value range validation", "[o
     driver->set_connected(false);
 }
 
+// #3922: ASCOM wants SensorDescription answered while disconnected. OpenWeather may leave any value out of a reply, so
+// a sensor is known from its first value: NotConnected before that, its description after a Disconnect or a loss. One
+// OpenWeather never provides is NotImplemented at any time. No answer makes a request.
+TEST_CASE("OpenWeather ObservingConditions Driver - SensorDescription answers while disconnected", "[openweather]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
+    alpacacore::test::FakeHttpClient fake{[] { return reply(R"("wind":{"speed":3.5,"deg":220},)"); }};
+    auto driver = make_driver(fake, clock);
+    const auto code = [&](const char* name) {
+        return error_code_of([&] { (void)driver->get_sensor_description(name); });
+    };
+    const auto check_never_provided = [&] {
+        for (const char* name : {"SkyBrightness", "SkyQuality", "SkyTemperature", "StarFWHM"}) {
+            INFO(name);
+            CHECK(code(name) == AlpacaError::PropertyNotImplemented);
+        }
+    };
+
+    check_never_provided();
+    CHECK(code("Temperature") == AlpacaError::NotConnected);
+    CHECK(code("WindGust") == AlpacaError::NotConnected);
+    CHECK(fake.calls() == 0);
+
+    connect_parked(*driver, clock);
+    check_never_provided();
+    CHECK(code("WindGust") == AlpacaError::PropertyNotImplemented);
+    const auto check_after = [&] {
+        REQUIRE_FALSE(driver->get_connected());
+        const int calls = fake.calls();
+        check_never_provided();
+        CHECK(driver->get_sensor_description("Temperature") == "Air temperature (OpenWeather main.temp)");
+        CHECK(driver->get_sensor_description("WindSpeed") == "Wind speed (OpenWeather wind.speed)");
+        CHECK(code("WindGust") == AlpacaError::NotConnected);
+        CHECK(code("NoSuchSensor") == AlpacaError::InvalidValue);
+        CHECK(error_code_of([&] { (void)driver->get_temperature(); }) == AlpacaError::NotConnected);
+        CHECK(fake.calls() == calls);
+    };
+    SECTION("after a Disconnect") {
+        driver->set_connected(false);
+        check_after();
+    }
+    SECTION("after a loss") {
+        fake.fail_next(1000);
+        lose_feed(clock);
+        check_after();
+    }
+}
+
 // OpenWeather's refusals reach the Connect with their reason, and no message names the key (decision 0007 rule 8):
 // 401 a refused key, 429 the call limit, any other error status by number, a reply that is not current weather.
 // Falsified by: fetch_snapshot() appending the request URL to its status message (the key reaches LastConnectError).
@@ -772,7 +819,7 @@ TEST_CASE("OpenWeather ObservingConditions Driver - the feed is lost only at the
     }
 }
 
-// Decision 0009 rules 3 to 5: a lost feed reads Connected false, every member throws NotConnected with the kept fault
+// Decision 0009 rules 3 to 5: a lost feed reads Connected false, every value throws NotConnected with the kept fault
 // in the message, DeviceState is empty, the poll has ended, and the fault text stays until the next Connect or
 // Disconnect. Only the client's Connect relinks, and a sensor the reconnected feed no longer reports has no time.
 // Falsified by: lose_feed_locked() not clearing property_last_update_ (the gust keeps its pre-loss time after the
@@ -794,7 +841,6 @@ TEST_CASE("OpenWeather ObservingConditions Driver - a lost feed and the Connect 
     CHECK(fault == "scripted HTTP request failure (3 consecutive failures)");
     CHECK(error_code_of([&] { (void)driver->get_temperature(); }) == not_connected);
     CHECK(error_code_of([&] { (void)driver->get_time_since_last_update(""); }) == not_connected);
-    CHECK(error_code_of([&] { (void)driver->get_sensor_description("Temperature"); }) == not_connected);
     CHECK(alpaca_message_of([&] { (void)driver->get_temperature(); }) ==
           "OpenWeather feed lost (" + fault + "); Connect again when it answers");
     const int calls = fake.calls();

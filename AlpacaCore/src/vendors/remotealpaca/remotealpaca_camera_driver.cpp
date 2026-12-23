@@ -177,7 +177,8 @@ constexpr ReadBack<Sensor, std::vector<std::string>> kModeLists[] = {{"gains", &
                                                                      {"offsets", &Sensor::offsets, kFirstVersionV3}};
 
 // Which telemetry members the poll asks: the Connect asked each once, and an upstream NotImplemented (0x400) leaves
-// it out of the poll, its getter answering that error unchanged.
+// it out of the poll, its getter answering that error unchanged. IsPulseGuiding is also left out, and not asked at
+// Connect, when the upstream's CanPulseGuide is false.
 struct Polled {
     bool ccd_temperature = true;
     bool cooler_power = true;
@@ -556,7 +557,10 @@ public:
             seams_.command();
             proxy_.checked_put("pulseguide",
                                {{"Direction", std::to_string(direction)}, {"Duration", std::to_string(duration)}});
-            write_frame(ctx, [](Frame& frame) { frame.is_pulse_guiding = {true, 0, {}}; });
+            // An IsPulseGuiding the upstream does not have keeps its error: no poll would write the true back.
+            write_frame(ctx, [this](Frame& frame) {
+                if (held_.polled.is_pulse_guiding) frame.is_pulse_guiding = {true, 0, {}};
+            });
         });
     }
 
@@ -973,7 +977,13 @@ private:
         m.ccd_temperature = d("ccdtemperature");
         m.cooler_power = d("coolerpower");
         m.heat_sink_temperature = d("heatsinktemperature");
-        m.is_pulse_guiding = b("ispulseguiding");
+        // ICameraV4: IsPulseGuiding is not implemented where CanPulseGuide is false, whatever the upstream would
+        // answer.
+        m.is_pulse_guiding =
+            s.can_pulse_guide.value == false
+                ? Answer<bool>{std::nullopt, AlpacaError::PropertyNotImplemented,
+                               "IsPulseGuiding is not implemented: the upstream's CanPulseGuide is false"}
+                : b("ispulseguiding");
         held.polled.ccd_temperature = !answered_not_implemented(m.ccd_temperature);
         held.polled.cooler_power = !answered_not_implemented(m.cooler_power);
         held.polled.heat_sink_temperature = !answered_not_implemented(m.heat_sink_temperature);

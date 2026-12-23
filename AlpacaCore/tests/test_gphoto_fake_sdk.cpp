@@ -45,6 +45,7 @@
 #include <vector>
 
 #include "camera_percent_cooler_checks.h"
+#include "camera_pulse_guide_checks.h"
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_gphoto_sdk.h"
@@ -374,6 +375,16 @@ TEST_CASE("GPhoto camera fake - connected PulseGuide is NotImplemented and names
     CHECK(threw);
 
     driver->set_connected(false);
+}
+
+TEST_CASE("GPhoto camera fake - IsPulseGuiding without a guide port is not implemented",
+          "[gphoto][camera][unit][fakesdk]") {
+    reset_gphoto_sensor_cache();
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_camera());
+    FakeRawDecoder decoder;
+    auto camera = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder);
+    alpacacore::test::check_is_pulse_guiding_without_port(*camera);
 }
 
 TEST_CASE("GPhoto camera fake - connected cooler members raise PropertyNotImplemented",

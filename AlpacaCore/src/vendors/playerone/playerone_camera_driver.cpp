@@ -779,6 +779,10 @@ public:
     bool get_is_pulse_guiding() const override {
         ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
+        if (!camera_info_valid_ || !camera_info_.has_st4_port) {
+            throw AlpacaException("Pulse guide not supported", AlpacaError::PropertyNotImplemented);
+        }
         if (!pulse_guide_failure_.empty()) {
             throw AlpacaException(pulse_guide_failure_, AlpacaError::DriverException);
         }

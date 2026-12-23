@@ -2727,9 +2727,8 @@
 
                         <div id="gemini-flatpanel-v2-fields" style="display: none;">
                             <h3>Gemini Astro Automatic FlatPanel v2</h3>
-                            <p><small>Motorized-cover flat panel (OpenCover/CloseCover supported; HaltCover stops
-                               reporting movement rather than issuing a hardware stop, since this hardware
-                               revision has no native abort command). No vendor SDK or protocol spec exists for
+                            <p><small>Motorized-cover flat panel (OpenCover/CloseCover supported; HaltCover is not
+                               implemented, since this hardware revision has no stop command). No vendor SDK or protocol spec exists for
                                this model either - the cover/status command set is sourced from INDI's
                                open-source Rev2 adapter, ConformU-validated against real hardware (firmware 408).
                                USB serial only.</small></p>
@@ -2772,9 +2771,8 @@
                         <div id="gemini-flatpanel-pro-fields" style="display: none;">
                             <h3>Gemini Motorized Flat Panel V3</h3>
                             <p><small>Motorized-cover flat panel running the "Pro" firmware (handshake reports
-                               GeminiFlatPanelPro). OpenCover/CloseCover supported; HaltCover stops reporting
-                               movement rather than issuing a hardware stop, since this firmware has no native
-                               abort command. Command set sourced from INDI's open-source Pro adapter and confirmed
+                               GeminiFlatPanelPro). OpenCover/CloseCover supported; HaltCover is not
+                               implemented, since this firmware has no stop command. Command set sourced from INDI's open-source Pro adapter and confirmed
                                on real hardware. USB serial only.</small></p>
 
                             <div class="form-group">

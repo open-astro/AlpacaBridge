@@ -92,9 +92,8 @@ TEST_CASE("Gemini Flat Panel v2 Driver - Not connected throws", "[gemini][flatpa
 
     // Unlike the Cover Lite (light-only, no motor -- these three always
     // throw MethodNotImplemented, connected or not), this model HAS a
-    // motorized cover, so OpenCover/CloseCover/HaltCover are real operations
-    // gated by connection state like everything else, not a structurally
-    // absent capability.
+    // motorized cover. A disconnected client gets NotConnected from every
+    // cover member.
     require_alpaca_error([&]() { driver->open_cover(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { driver->close_cover(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { driver->halt_cover(); }, alpacacore::AlpacaError::NotConnected);
@@ -116,36 +115,15 @@ TEST_CASE("Gemini Flat Panel v2 Driver - Unsupported actions", "[gemini][flatpan
 
 TEST_CASE("Gemini Flat Panel v2 Driver - Motorized cover is a real capability, not structurally absent",
           "[gemini][flatpanel][unit]") {
-    // This is the key contrast with the Cover Lite (test_gemini_flatpanel.cpp
-    // "No motorized cover" cases): there, OpenCover/CloseCover/HaltCover throw
-    // MethodNotImplemented once connected, because the capability doesn't
-    // exist on that hardware at all. Here it does exist, so the SAME calls
-    // must never throw MethodNotImplemented; while disconnected they throw
-    // NotConnected (asserted above), as the Lite's do.
-    auto driver = alpacacore::vendor::gemini::create_gemini_flatpanel_v2(0, "/dev/ttyUSB0");
-
-    try {
-        driver->open_cover();
-        FAIL("Expected AlpacaException");
-    } catch (const alpacacore::AlpacaException& ex) {
-        CHECK(ex.error_code() != alpacacore::AlpacaError::MethodNotImplemented);
-        CHECK(ex.error_code() == alpacacore::AlpacaError::NotConnected);
-    }
-    try {
-        driver->halt_cover();
-        FAIL("Expected AlpacaException");
-    } catch (const alpacacore::AlpacaException& ex) {
-        CHECK(ex.error_code() != alpacacore::AlpacaError::MethodNotImplemented);
-        CHECK(ex.error_code() == alpacacore::AlpacaError::NotConnected);
-    }
-
-    // Connected, the same members are real operations: neither throws MethodNotImplemented or anything else.
-    alpacacore::test::FakeGeminiFlatPanel panel;
-    auto connected = alpacacore::vendor::gemini::create_gemini_flatpanel_v2(0, panel.slave_path(), 9600);
-    connected->set_connected(true);
-    REQUIRE(connected->get_connected());
-    CHECK_NOTHROW(connected->halt_cover());
-    CHECK_NOTHROW(connected->open_cover());
+    // Unlike the Cover Lite, whose three cover methods all throw MethodNotImplemented once connected, this model opens
+    // and closes its cover. It has no stop command, so HaltCover alone is not implemented (decision 0030).
+    alpacacore::test::FakeGeminiFlatPanelRev2 panel;
+    auto driver = alpacacore::vendor::gemini::create_gemini_flatpanel_v2(0, panel.slave_path(), 9600);
+    require_alpaca_error([&]() { driver->halt_cover(); }, alpacacore::AlpacaError::NotConnected);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    require_alpaca_error([&]() { driver->halt_cover(); }, alpacacore::AlpacaError::MethodNotImplemented);
+    CHECK_NOTHROW(driver->open_cover());
 }
 
 TEST_CASE("Gemini Flat Panel v2 Driver - Value range validation", "[gemini][flatpanel][unit]") {

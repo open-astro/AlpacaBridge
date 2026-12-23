@@ -972,7 +972,9 @@ TEST_CASE("Allsky ObservingConditions Driver - every sensor but CloudCover is No
             CAPTURE(sensor.name);
             CHECK(rig.code([&] { (void)(d.*sensor.read)(); }) == code);
             CHECK(rig.code([&] { (void)d.get_time_since_last_update(sensor.name); }) == code);
-            CHECK(rig.code([&] { (void)d.get_sensor_description(sensor.name); }) == code);
+            // The description needs no connection: the camera never has this sensor.
+            CHECK(rig.code([&] { (void)d.get_sensor_description(sensor.name); }) ==
+                  AlpacaError::PropertyNotImplemented);
         }
     };
     refuse_all(AlpacaError::NotConnected);
@@ -980,6 +982,25 @@ TEST_CASE("Allsky ObservingConditions Driver - every sensor but CloudCover is No
     refuse_all(AlpacaError::PropertyNotImplemented);
     CHECK_NOTHROW(d.get_sensor_description("CloudCover"));
     CHECK_NOTHROW(d.get_time_since_last_update("CloudCover"));
+}
+
+// #3922: ASCOM wants SensorDescription answered while disconnected, and the camera has one sensor whatever it answers.
+TEST_CASE("Allsky ObservingConditions Driver - SensorDescription answers while disconnected",
+          "[allsky][observingconditions][unit]") {
+    Rig rig;
+    const auto& d = *rig.driver;
+    const auto check_answers = [&] {
+        CHECK(d.get_sensor_description("CloudCover").find("Cloud cover from the allsky image") == 0);
+        CHECK(rig.code([&] { (void)d.get_sensor_description("Humidity"); }) == AlpacaError::PropertyNotImplemented);
+        CHECK(rig.code([&] { (void)d.get_sensor_description("Bogus"); }) == AlpacaError::InvalidValue);
+    };
+    check_answers();
+    CHECK(rig.fake.requests().empty());
+    rig.connect();
+    check_answers();
+    rig.driver->set_connected(false);
+    check_answers();
+    CHECK(rig.code([&] { (void)d.get_cloud_cover(); }) == AlpacaError::NotConnected);
 }
 
 // Decision 0009 rule 1: only a scheduled poll counts towards the latch, and a Refresh does not move the next one. A

@@ -29,6 +29,7 @@
 #include <utility>
 #include <vector>
 
+#include "camera_pulse_guide_checks.h"
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_task_clock.h"
@@ -2420,6 +2421,13 @@ TEST_CASE("ZWO ASI camera - gain and offset use independent camera registers", "
     CHECK(value == 275);
     REQUIRE(sdk.raw_get_control_value(sdk.camera.camera_id, FakeZWOSDK::ControlType::Offset, value, automatic));
     CHECK(value == 18);
+}
+
+TEST_CASE("ZWO ASI camera - IsPulseGuiding without a guide port is not implemented", "[zwo][camera][unit]") {
+    FakeZWOSDK sdk;
+    sdk.camera.has_st4_port = false;
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk);
+    alpacacore::test::check_is_pulse_guiding_without_port(*camera);
 }
 
 TEST_CASE("ZWO ASI camera - invalid guide pulses are refused before checking the camera link or ST4 port",

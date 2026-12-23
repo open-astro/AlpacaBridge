@@ -163,8 +163,8 @@ A client reads which of these a driver keeps through the `motionsafety` action (
 | Throw | When |
 |---|---|
 | `InvalidValue` | Bad argument / out-of-range id or index — **even while disconnected** (precedes the connection check). |
-| `NotConnected` | Any operational property/method called while disconnected. One exception: a SafetyMonitor's `IsSafe` returns `false`, and does not throw, while its link is lost (Connected false after a link loss; never connected, connecting or disconnected by the client it still throws `NotConnected`), so a lost link never reads safe ([decision 0009](../../docs/decisions/0009-link-loss-and-relink-policy.md) rule 3, #1753). |
-| `PropertyNotImplemented` | A property the hardware genuinely lacks (e.g. `Offsets` list, `SubExposureDuration`). |
+| `NotConnected` | Any operational property/method called while disconnected, with two exceptions. An ObservingConditions `SensorDescription` answers connected or not, as ASCOM asks (#3922): the description of a sensor the driver knows it has, `PropertyNotImplemented` for one it knows it lacks, and `NotConnected` only for a sensor it has not learned about yet (WeeWX, OpenWeather and Remote Alpaca learn their sensors from the feed or the upstream, and keep what they learned through a Disconnect or a loss). It never does I/O to answer. And a SafetyMonitor's `IsSafe` returns `false`, and does not throw, while its link is lost (Connected false after a link loss; never connected, connecting or disconnected by the client it still throws `NotConnected`), so a lost link never reads safe ([decision 0009](../../docs/decisions/0009-link-loss-and-relink-policy.md) rule 3, #1753). |
+| `PropertyNotImplemented` | A property the hardware genuinely lacks (e.g. `Offsets` list, `SubExposureDuration`). A camera whose `CanPulseGuide` is false throws it for `IsPulseGuiding`, after the connection check, and never answers `false` (ICameraV4, #3922); `DeviceState` then leaves the property out. |
 | `MethodNotImplemented` | A method the hardware lacks (e.g. `PulseGuide` when `CanPulseGuide` is false). |
 | `ActionNotImplemented` | `Action()` called with a name the driver does not list in `SupportedActions` (0x40C, ASCOM's `ActionNotImplementedException`). An unsupported `CommandBlind`/`CommandBool`/`CommandString` is `MethodNotImplemented`, not this. A `Command*` string a driver refuses by policy (a motion, limit, site or time command, #2818) is `InvalidOperation`. |
 | `NotImplemented` | A generic unsupported action (e.g. `set_temp_comp(true)` with no temp-comp support) — never `DriverException` for "not supported". |
@@ -204,6 +204,15 @@ operation. The body keeps its error, and the device's completion property (`IsMo
 or a reconnect clears it. Never log the failure and report done, and never answer the property with a live
 read that invents a value. Clear the kept error in the connect/teardown path as well, and test each clear
 site on its own. Precedent: the QHY CFW3 `Position` (`move_failure_`), the Gemini flat panel.
+
+### A cover is reported as it is (CoverCalibrator drivers)
+
+`HaltCover` on a cover with no stop command checks the connection, then throws `MethodNotImplemented` and changes
+nothing: `CoverMoving` stays true until the motor stops. The pinned ConformU accepts that. With a stop command it is
+sent on a faulted link too, sent again when unanswered (bounded, with no getter waiting on it), and throws with the
+move still reported when the device never accepts it. `CoverMoving` and `CalibratorChanging` throw `DriverException`
+after a failed operation and while the link is faulted, where `CoverState` and `CalibratorState` read `Error` or
+`Unknown`; a member of a part that is not present stays false. The reasons are in [decision 0030](../../docs/decisions/0030-cover-move-truth.md).
 
 ### UniqueID is the router's stored ID (all drivers)
 

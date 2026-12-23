@@ -1746,6 +1746,12 @@ TEST_CASE("ToupTek Camera Driver - a failed IsPulseGuiding read raises the SDK e
     driver->set_connected(false);
 }
 
+TEST_CASE("ToupTek Camera Driver - IsPulseGuiding without a guide port is not implemented", "[touptek][camera][unit]") {
+    auto fake = make_fake_camera(false);
+    auto camera = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    alpacacore::test::check_is_pulse_guiding_without_port(*camera);
+}
+
 TEST_CASE("ToupTek Camera Driver - PulseGuide refusals and the East and West directions",
           "[touptek][camera][unit][taskclock][coverage]") {
     using alpacacore::vendor::touptek::ToupGuideDirection;
