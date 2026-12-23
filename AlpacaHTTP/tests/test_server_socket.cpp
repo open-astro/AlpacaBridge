@@ -3642,12 +3642,14 @@ int main() {
         EXPECT(port != 0);
 
         lose_listener = true;
-        // The first connection wakes accept. It belongs to the listener that rebind closes.
+        // The first connection wakes accept. It belongs to the listener that rebind closes, and that close can reset it
+        // before connect() returns, so only the log says that accept ran.
         const int client = connect_local(port);
-        EXPECT(client >= 0);
         EXPECT(logs.wait_for_count("HTTP listener descriptor went bad in accept(); rebinding", 1));
         EXPECT(logs.wait_for_count("HTTP listener recreated after descriptor loss", 1));
-        ::close(client);
+        if (client >= 0) {
+            ::close(client);
+        }
 
         EXPECT(is_ok(request_once(port, kApiVersionsRequest)));
         EXPECT(rebind_server.is_running());
@@ -3678,9 +3680,9 @@ int main() {
         EXPECT(lost_port != 0);
         if (lost_port != 0) {
             lose_listener = true;
-            // A client makes the listener readable, so the loop calls accept.
+            // A client makes the listener readable, so the loop calls accept. The rebind's close can reset that client
+            // before connect() returns, so only the log says that accept ran.
             const int client = connect_local(lost_port);
-            EXPECT(client >= 0);
             EXPECT(logs.wait_for_count("HTTP listener descriptor went bad in accept(); rebinding", 1));
             EXPECT(logs.wait_for_count("Server stopped", 1));
             EXPECT(sleeps.count(std::chrono::milliseconds(500)) == 10);
