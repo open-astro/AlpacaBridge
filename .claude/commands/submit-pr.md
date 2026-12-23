@@ -45,6 +45,8 @@ This is checked here so a bad report never reaches CI in the first place, but it
 python3 scripts/check_conformu_reports.py main
 ```
 
+For a PR with `--base stable/X.Y`, pass `origin/stable/X.Y` instead of `main` (after `git fetch origin`; `upstream/stable/X.Y` from a fork).
+
 If it reports "nothing to check", skip the rest of this subsection. Otherwise it prints exactly which file and which counts/lines failed — the pass criteria are:
 
 - **JSON reports** (`*.json`) — fail if any of `ErrorCount`, `IssueCount`, `TimingIssuesCount` is non-zero.
@@ -105,16 +107,13 @@ a PR's head branch on merge (`delete_branch_on_merge`), and `/pr-checker`'s upda
 merges the base into the head, which on `stable/X.Y` would put `main`'s unreleased work on the
 stable branch. The head is named per receiving branch, `merge-down/X.Y-to-main` or
 `merge-down/X.Y-to-X.Z`, so merging one of a hotfix's two PRs never deletes the other's head. First
-confirm an active ruleset protects the stable branches, or stop and ask the maintainer to add one.
-The list endpoint returns no conditions, so read each active ruleset by id:
+confirm that active rules protect `stable/X.Y` itself, or stop and ask the maintainer to add them. Read
+the rules of the branch, not the include list of a ruleset: a ruleset can include `stable/**` and
+exclude this branch by name.
 
 ```bash
-for id in $(gh api repos/open-astro/AlpacaBridge/rulesets --jq '.[] | select(.enforcement=="active") | .id'); do
-  gh api "repos/open-astro/AlpacaBridge/rulesets/${id}" \
-    --jq '"\(.id) \((.conditions.ref_name.include // []) | join(",")) rules=\([.rules[].type] | join(","))"'
-done
-# one line must include refs/heads/stable/** (or refs/heads/stable/*) with rules deletion and non_fast_forward
-# (~DEFAULT_BRANCH is main's own ruleset, not this one)
+gh api "repos/open-astro/AlpacaBridge/rules/branches/stable/X.Y" \
+  --jq '[.[].type] | index("deletion") != null and index("non_fast_forward") != null'   # true
 ```
 
 Then build the head (the receiving branch is merged into it, so the version files are resolved
