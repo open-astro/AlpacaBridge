@@ -513,7 +513,8 @@ protected:
 
     void park() override {
         start_park();
-        // The driver may never read idle while the mount is still on its way.
+        // The driver may never read idle while the mount is still on its way: up to 180 degrees at 1 degree/s, then the
+        // driver's landing.
         REQUIRE(until(
             [this] {
                 const bool reported = driver().get_slewing();
@@ -521,7 +522,7 @@ protected:
                 if (slewing(now)) REQUIRE(reported);
                 return now.parked;
             },
-            std::chrono::minutes(3)));
+            std::chrono::minutes(4)));
         REQUIRE(until([this] { return driver().get_at_park(); }));
     }
 
