@@ -84,6 +84,8 @@ public:
         manual_moving_ = true;
         pos_ = (start_ + target_) / 2;
     }
+    /// MOT_STOP answers done while the motor still runs down: moving until finish_move().
+    void set_coast_on_stop(bool on) { coast_.store(on); }
     bool moving() const {
         std::lock_guard<std::mutex> lock(mutex_);
         return moving_locked();
@@ -116,6 +118,7 @@ private:
             return error("unknown key");
         }
         if (verb == "cmd" && node == "MOT1" && has(req, "\"MOT_STOP\"")) {
+            if (coast_.load()) return value("MOT_STOP", "\"done\"");
             target_ = pos_;
             polls_left_ = 0;
             manual_moving_ = false;
@@ -165,6 +168,7 @@ private:
 
     std::atomic<bool> two_key_gets_{true};
     std::atomic<bool> manual_{false};
+    std::atomic<bool> coast_{false};
     std::atomic<int> polls_{2};
 
     int pos_ = 0;

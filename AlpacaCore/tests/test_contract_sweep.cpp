@@ -1151,7 +1151,6 @@ std::vector<Probe> not_implemented_probes(AlpacaDriver& d, const ContractEntry& 
             p.push_back({"get_wind_direction", [&] { (void)o.get_wind_direction(); }});
             p.push_back({"get_wind_gust", [&] { (void)o.get_wind_gust(); }});
             p.push_back({"get_wind_speed", [&] { (void)o.get_wind_speed(); }});
-            p.push_back({"get_sensor_description(CloudCover)", [&] { (void)o.get_sensor_description("CloudCover"); }});
             break;
         }
         default:
@@ -2067,6 +2066,25 @@ const std::map<std::string, StateType>* ascom_device_state_types(DeviceType type
     const std::string name = hosted.driver->get_name();
     CAPTURE(sensor, name);
     CHECK((sensor.empty() || name.find(sensor) == std::string::npos));
+}
+
+// #3922, camera rows only: IsPulseGuiding follows CanPulseGuide (ICameraV4). Where it is false the read is
+// PropertyNotImplemented and DeviceState has no entry; where it is true an idle camera reads false in both.
+[[maybe_unused]] void case_t2_is_pulse_guiding_follows_can(const Tier2Host& h) {
+    REQUIRE(h.type == DeviceType::Camera);
+    INFO(h.id << " over " << h.fake_header);
+    Hosted hosted = connected_host(h);
+    auto& c = dynamic_cast<alpacacore::CameraDriver&>(*hosted.driver);
+    const bool can = c.get_can_pulse_guide();
+    bool guiding = true;
+    const int code = error_code_of([&] { guiding = c.get_is_pulse_guiding(); });
+    const auto state = c.get_device_state();
+    const bool in_state =
+        std::any_of(state.begin(), state.end(), [](const auto& s) { return s.name == "IsPulseGuiding"; });
+    CAPTURE(can, code);
+    CHECK(code == (can ? 0 : err::PropertyNotImplemented));
+    if (can) CHECK_FALSE(guiding);
+    CHECK(in_state == can);
 }
 
 // #3839, camera rows only: geometry is the next exposure's setting. After an exposure, a Bin, NumX, NumY, StartX or
@@ -6793,6 +6811,12 @@ TEST_CASE("Contract sweep - filter wheels - names and offsets while disconnected
 #define CS2_SENSORNAME_TEL(id)
 #define CS2_SENSORNAME_PRB(id)
 #define CS2_SENSORNAME_NPR(id)
+#define CS2_PULSEGUIDING(id, kind) CS2_PULSEGUIDING_##kind(id)
+#define CS2_PULSEGUIDING_CAM(id) \
+    CS2_CASE(id, "IsPulseGuiding follows CanPulseGuide", case_t2_is_pulse_guiding_follows_can)
+#define CS2_PULSEGUIDING_TEL(id)
+#define CS2_PULSEGUIDING_PRB(id)
+#define CS2_PULSEGUIDING_NPR(id)
 
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_CONNECTING)
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_TARGETS)
@@ -6804,6 +6828,7 @@ CONTRACT_SWEEP_TIER2_HOSTS(CS2_EXPOSING)
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_LASTEXP)
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_KEEPIMAGE)
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_SENSORNAME)
+CONTRACT_SWEEP_TIER2_HOSTS(CS2_PULSEGUIDING)
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_HOOKS)
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_DISCONNECT)
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_INITIATORS)
@@ -6895,6 +6920,72 @@ TEST_CASE("Contract sweep tier 2 - filter wheels - slot data while connected", "
     CONTRACT_SWEEP_TIER2_HOSTS(CS2_SLOTS)
 #undef CS2_SLOTS
     INFO("tier-2 filter wheel hosts in this build: " << seen);  // ZWO, QHY CFW3, Player One, Wanderer when all on
+}
+
+// SensorDescription while disconnected (#3922): one rule over every ObservingConditions host. Connected, each sensor
+// has its description or is PropertyNotImplemented. Before the first Connect the answer is the same, or NotConnected
+// from a driver that learns its sensors from the device. After a Disconnect a description stays, and any other sensor
+// is PropertyNotImplemented or NotConnected.
+[[maybe_unused]] void case_t2_sensor_description(const Tier2Host& h) {
+    INFO(h.id << " over " << h.fake_header);
+    Hosted hosted = h.connectable(false);
+    auto& o = dynamic_cast<alpacacore::ObservingConditionsDriver&>(*hosted.driver);
+    struct Answer {
+        int code = 0;
+        std::string text;
+        bool operator==(const Answer&) const = default;
+    };
+    constexpr std::array<const char*, 13> kSensors{
+        "CloudCover",     "DewPoint", "Humidity",    "Pressure",      "RainRate", "SkyBrightness", "SkyQuality",
+        "SkyTemperature", "StarFWHM", "Temperature", "WindDirection", "WindGust", "WindSpeed"};
+    const auto read_all = [&] {
+        std::vector<Answer> answers;
+        for (const char* sensor : kSensors) {
+            Answer a;
+            a.code = error_code_of([&] { a.text = o.get_sensor_description(sensor); });
+            answers.push_back(a);
+        }
+        return answers;
+    };
+    REQUIRE_FALSE(o.get_connected());
+    const auto before = read_all();
+    o.set_connected(true);
+    REQUIRE(o.get_connected());
+    const auto connected = read_all();
+    o.set_connected(false);
+    REQUIRE_FALSE(o.get_connected());
+    const auto after = read_all();
+    int described = 0;
+    for (std::size_t i = 0; i < kSensors.size(); ++i) {
+        INFO(kSensors[i]);
+        CAPTURE(before[i].code, connected[i].code, after[i].code);
+        CHECK((connected[i].code == 0 || connected[i].code == err::PropertyNotImplemented));
+        CHECK((before[i] == connected[i] || before[i].code == err::NotConnected));
+        if (connected[i].code == 0) {
+            ++described;
+            CHECK_FALSE(connected[i].text.empty());
+            CHECK(after[i] == connected[i]);
+        } else {
+            CHECK((after[i].code == err::PropertyNotImplemented || after[i].code == err::NotConnected));
+        }
+    }
+    CHECK(described > 0);
+}
+
+TEST_CASE("Contract sweep tier 2 - weather devices - SensorDescription while disconnected",
+          "[contract][tier2][observingconditions]") {
+    int seen = 0;
+#define CS2_SENSORDESC(id, kind)                         \
+    {                                                    \
+        const Tier2Host h = tier2_host_##id();           \
+        if (h.type == DeviceType::ObservingConditions) { \
+            case_t2_sensor_description(h);               \
+            ++seen;                                      \
+        }                                                \
+    }
+    CONTRACT_SWEEP_TIER2_HOSTS(CS2_SENSORDESC)
+#undef CS2_SENSORDESC
+    INFO("tier-2 weather hosts in this build: " << seen);
 }
 
 #define CT3_CASE_TAGS_OK "[contract][tier3]"

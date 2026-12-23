@@ -39,7 +39,7 @@
 //     ...)) and is a follow-up.
 //
 //     The cover task is stormed by open_cover()/close_cover() behind a
-//     get_cover_moving() gate, plus halt_cover() (open-astro#1067). The fake
+//     CoverState gate, plus halt_cover() (open-astro#1067). The fake
 //     acks a cover command at once, so each move is short and the same
 //     "rarely connected" caveat below applies: it exercises the
 //     start_cover_task() submission and reap paths, not a long mechanical move.
@@ -131,7 +131,7 @@ void flatpanel_operate(alpacacore::test::StressCallGuard& guard, AlpacaDriver& d
     // runner (pthread_create failing, or TSan's live-thread ceiling) without
     // losing coverage of the task path.
     guard([&] {
-        if (!panel.get_calibrator_changing()) {
+        if (panel.get_calibrator_state() != alpacacore::CalibratorState::NotReady) {
             // Alternate on/off per thread so run_calibrator_command(false, 0)
             // and the off-behind-inline-on ordering both get stormed, not
             // just calibrator_on().
@@ -149,10 +149,9 @@ void flatpanel_operate(alpacacore::test::StressCallGuard& guard, AlpacaDriver& d
     // an unbounded chain. The gate does not serialize: two op threads can
     // both see "not moving" and the loser gets InvalidOperation from
     // start_cover_task() (see start_cover_task()), which the case
-    // lists as expected. halt_cover() takes cover_task_mutex_ against the
-    // same transition, so it is stormed alongside the submissions.
+    // lists as expected.
     guard([&] {
-        if (!panel.get_cover_moving()) {
+        if (panel.get_cover_state() != alpacacore::CoverState::Moving) {
             thread_local bool open = true;
             if (open) {
                 panel.open_cover();
@@ -266,11 +265,13 @@ TEST_CASE("Gemini Flat Panel Pro - concurrent connect/disconnect/operate stress"
     CHECK_NOTHROW(driver->set_connected(false));
 
     // NotConnected (racing disconnect) plus InvalidOperation: two op threads
-    // can pass the get_cover_moving() gate together and the second
+    // can pass the CoverState gate together and the second
     // open_cover()/close_cover() is refused while the first is in flight
-    // (see start_cover_task()). Nothing else is expected.
-    alpacacore::test::StressCallGuard guard(
-        {alpacacore::AlpacaError::NotConnected, alpacacore::AlpacaError::InvalidOperation});
+    // (see start_cover_task()). HaltCover is MethodNotImplemented: the panel
+    // has no stop. Nothing else is expected.
+    alpacacore::test::StressCallGuard guard({alpacacore::AlpacaError::NotConnected,
+                                             alpacacore::AlpacaError::InvalidOperation,
+                                             alpacacore::AlpacaError::MethodNotImplemented});
     alpacacore::test::run_lifecycle_stress(*driver, [&guard](AlpacaDriver& d) { flatpanel_operate(guard, d); });
 
     // A connect must still succeed once the storm ends. Every in-storm failure

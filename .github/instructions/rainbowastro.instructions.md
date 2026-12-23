@@ -132,12 +132,20 @@ stale means per getter:
 - MoveAxis: one continuous `AxisRates` range per axis, 0.1x sidereal to the `:CU3#` max preset. A rate that is not
   exactly a preset is written into the matching preset slot (`:Cu0=D.D#` up to 1x, else `:Cu1=`-`:Cu3=` as an integer
   multiple of sidereal, nearest representable value, logged at INFO) and selected; the value read at connect is
-  written back when that axis's motion ends (stop, abort, supersede, failure, Disconnect with the link up), and the
+  written back when that axis's motion ends (stop, abort, supersede, failure, a Disconnect whose stop was confirmed), and the
   next Connect restores a value a lost link left behind before it reads the presets. The speed select (`:RG#`,
   `:RC#`, `:RM#`, `:RS#`) is global: a jog or pulse that needs another speed than the one the other axis is using is
   refused `InvalidOperation` before anything is sent; the same speed is shared. A pulse with Tracking off is refused
   too (#3909, `PulseGateChecks`), but not while a GOTO, a jog or another pulse of the driver runs. `TODO(rainbowastro-hw):` whether
   `:Cu1=`-`:Cu3=` persist in flash (protocol section 9 item 19).
+- A Disconnect, a device removal and a service shutdown stop a running MoveAxis or pulse (#3904,
+  `stop_axes_before_close_locked()`): the axis's own stop (`:Qe#:Qw#` or `:Qs#:Qn#`), never the `:Q#` that would end a
+  GOTO, Park or FindHome, which run on. The stops have no reply, so one `:AT#` behind them tells whether the mount
+  still answers, and Tracking goes back to what it was. Then the written presets are restored: a write to the selected
+  preset retimes an axis that still moves. A stop that did not go out, an unanswered `:AT#`, or a poll that was
+  already failing owes the stop to the next Connect (`relink_stop_`), and the presets wait for that Connect too. The
+  Disconnect waits behind one exchange, not the rest of a poll tick, and a silent mount costs it one `:AT#` timeout.
+  `TODO(rainbowastro-hw):` checked on the fake only.
 - Guide rate: one value for both axes (`:Cu0=`, 0.1x to 1.0x sidereal); a write to either axis sets both, and a write
   is refused while a pulse or a slow jog uses that slot. The presets count in the vendor's 15"/s, but the argument
   bound's 1.0x is ASCOM's 15.0411"/s (the Celestron and SynScan constant), so a client's 1.0x is accepted and goes out

@@ -101,7 +101,9 @@ private:
 void cover_operate(alpacacore::test::StressCallGuard& guard, AlpacaDriver& d) {
     auto& panel = static_cast<alpacacore::CoverCalibratorDriver&>(d);
     guard([&] { static_cast<void>(panel.get_cover_state()); });
+    guard([&] { static_cast<void>(panel.get_cover_moving()); });
     guard([&] { static_cast<void>(panel.get_calibrator_state()); });
+    guard([&] { static_cast<void>(panel.get_calibrator_changing()); });
     guard([&] { static_cast<void>(panel.get_brightness()); });
     guard([&] { static_cast<void>(panel.get_max_brightness()); });
     guard([&] { panel.calibrator_on(100); });
@@ -173,8 +175,9 @@ TEST_CASE("WandererAstro cover calibrator - concurrent connect/disconnect/operat
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
     driver->set_connected(false);
 
-    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected,
-                                            alpacacore::AlpacaError::DriverException};
+    alpacacore::test::StressCallGuard guard{
+        alpacacore::AlpacaError::NotConnected, alpacacore::AlpacaError::DriverException,
+        alpacacore::AlpacaError::MethodNotImplemented};  // HaltCover: the cover has no stop
     alpacacore::test::run_lifecycle_stress(*driver, [&guard](AlpacaDriver& d) { cover_operate(guard, d); });
 
     // A connect must still succeed once the storm ends. Every in-storm failure

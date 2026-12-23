@@ -472,9 +472,8 @@ public:
         // protocol_, which shutdown_connection()/disconnect below may tear
         // down concurrently. Bounded by kCoverMoveTimeoutS (30s) in the worst
         // case -- Rev2 has no native abort, so a stuck motor holds up
-        // teardown just as it would hold up HaltCover reporting completion
-        // (see halt_cover()); a calibrator body waiting behind that same
-        // port mutex is bounded by the same limit.
+        // teardown; a calibrator body waiting behind that same port mutex is
+        // bounded by the same limit.
         stop_background_operations();
 
         shutdown_connection();
@@ -693,9 +692,18 @@ public:
         // queued commands chained behind each other (see start_calibrator_task()),
         // an earlier one finishing and clearing a shared bool would report
         // "not changing" while a later-queued command is still actually
-        // running its own wire command.
+        // running its own wire command. A command that failed throws until the
+        // next one starts, as CalibratorState reads Error (decision 0030).
         ensure_connected();
-        return calibrator_pending_count_.load() > 0;
+        if (calibrator_pending_count_.load() > 0) {
+            return true;
+        }
+        std::lock_guard<std::mutex> lock(failure_mutex_);
+        if (calibrator_failure_) {
+            throw AlpacaException("Gemini flat panel calibrator command failed: " + *calibrator_failure_,
+                                  AlpacaError::DriverException);
+        }
+        return false;
     }
 
     void calibrator_on(int brightness) override {
@@ -726,12 +734,7 @@ public:
      * move that this driver doesn't control tick-by-tick, so there is no
      * "commanded" value to cache: while a cover task is in flight this
      * reports Moving directly (no need to ask the hardware, since we know a
-     * command is outstanding, unless halted -- see halt_cover() for why a
-     * halted in-flight move reports Unknown instead); once idle, it always
-     * queries >S# live, regardless of a stale cover_halted_ latch, so the
-     * state self-heals as soon as the physical move actually finishes (or
-     * across a disconnect/reconnect) instead of sticking at Unknown until
-     * the next OpenCover/CloseCover call.
+     * command is outstanding); once idle, it queries >S# live.
      *
      * The idle-path >S# read is served from a short TTL cache
      * (kCoverStatusCacheMs): the Pro firmware's status reply is 18 chars
@@ -742,58 +745,20 @@ public:
      * bypass and then invalidate the cache); the cache is seeded at connect
      * so ConformU's post-Connect property sweep never hits the wire.
      */
-    CoverState get_cover_state() const override {
-        ensure_connected();
-        if (cover_in_flight_.load()) {
-            return cover_halted_.load() ? CoverState::Unknown : CoverState::Moving;
-        }
-        {
-            // The body records its failure before it clears cover_in_flight_,
-            // so there is no window between "no longer moving" and Error.
-            std::lock_guard<std::mutex> lock(failure_mutex_);
-            if (cover_failure_) {
-                return CoverState::Error;
-            }
-        }
-        try {
-            FlatPanelMotorizedStatus status;
-            {
-                std::lock_guard<std::mutex> lock(cover_cache_mutex_);
-                const auto now = clock_.now();
-                if (!cover_status_read_at_ ||
-                    now - *cover_status_read_at_ > std::chrono::milliseconds(kCoverStatusCacheMs)) {
-                    cover_status_cache_ = protocol_.get_motorized_status();
-                    cover_status_read_at_ = now;
-                }
-                status = cover_status_cache_;
-            }
-            switch (status.cover_state) {
-                case FlatPanelCoverState::Closed:
-                    return CoverState::Closed;
-                case FlatPanelCoverState::Open:
-                    return CoverState::Open;
-                case FlatPanelCoverState::Moving:
-                    return CoverState::Moving;
-                case FlatPanelCoverState::TimedOut:
-                    return CoverState::Error;
-            }
-        } catch (const std::exception& e) {
-            // A read that found the port gone has lost the link: NotConnected,
-            // not Unknown (decision 0009 rule 3).
-            ensure_connected();
-            ALPACA_LOG_WARN("Gemini", "Flat panel v2 cover status read failed: " + std::string(e.what()));
-            std::lock_guard<std::mutex> lock(failure_mutex_);
-            if (cover_no_reply_) {
-                return CoverState::Error;  // the last command got no reply and the cover cannot be read back
-            }
-        }
-        return CoverState::Unknown;
-    }
+    CoverState get_cover_state() const override { return read_cover().state; }
 
     // True exactly when CoverState is Moving (ICoverCalibratorV2), including a move the panel reports with no
-    // command in flight. It asks get_cover_state(), so it takes the same short TTL-cached status read under the
-    // cache lock (decision 0016: a getter that must reach the device takes the I/O lock) and never disagrees.
-    bool get_cover_moving() const override { return get_cover_state() == CoverState::Moving; }
+    // command in flight. It is the same read as get_cover_state(), so it takes the same short TTL-cached status read
+    // under the cache lock (decision 0016: a getter that must reach the device takes the I/O lock) and never
+    // disagrees. A failed move and a cover that cannot be read back throw: false would say the cover is still
+    // (decision 0030).
+    bool get_cover_moving() const override {
+        const auto cover = read_cover();
+        if (!cover.failure.empty()) {
+            throw AlpacaException("Gemini flat panel " + cover.failure, AlpacaError::DriverException);
+        }
+        return cover.state == CoverState::Moving;
+    }
 
     void open_cover() override {
         ensure_connected();
@@ -805,53 +770,13 @@ public:
         start_cover_task([this] { protocol_.close_cover(); });
     }
 
-    /**
-     * @brief Stop reporting cover movement (Rev2 has no native abort/stop).
-     *
-     * Per INDI's adapter (GeminiFlatpanel::AbortCap()), only the separate
-     * "Pro" hardware revision supports a real abort command -- Rev2 (this
-     * model) does not, so there is no wire command to send here. That would
-     * normally mean throwing MethodNotImplemented (as the light-only Cover
-     * Lite does for all three cover methods), but this model's CoverState is
-     * a real state, not NotPresent, and per the WandererCover precedent
-     * (.github/instructions/wandererastro.instructions.md) ConformU requires HaltCover to actually function on any
-     * cover-capable device rather than throw. So instead: stop *reporting*
-     * Moving immediately (CoverState becomes Unknown, CoverMoving becomes
-     * false) while the in-flight open/close command's blocking wire call
-     * keeps running until the motor physically reaches its end stop or the
-     * command times out -- mirrors WandererCover's HaltCover, which also
-     * sends no serial command and just clears the driver's own "moving"
-     * signal rather than the hardware's.
-     *
-     * Only latches cover_halted_ when a move is actually in flight. Setting
-     * it unconditionally would permanently pin get_cover_state() to Unknown
-     * for a client that calls HaltCover defensively while the cover is
-     * already stationary (a common pattern). cover_halted_ only affects
-     * get_cover_state()/get_cover_moving() while cover_in_flight_ is still
-     * true: once the background task's blocking wire call returns (motor
-     * reaches its end stop, or times out) and cover_in_flight_ goes back to
-     * false, get_cover_state() falls through to a live >S# read regardless
-     * of this latch, so the reported state self-heals on its own -- true to
-     * the WandererCover precedent cited above, which also always recovers
-     * via a live read rather than requiring an explicit next Open/Close to
-     * clear a stale "halted" flag.
-     *
-     * The check-then-act on cover_in_flight_/cover_halted_ must be atomic
-     * with respect to start_cover_task(): without the shared lock, the
-     * in-flight move this call meant to halt could finish and a brand-new
-     * OpenCover/CloseCover could start (resetting cover_halted_ to false)
-     * between the load and the store below, so this call's delayed
-     * cover_halted_.store(true) would land on and incorrectly halt that new,
-     * unrelated move instead. Taking cover_task_mutex_ -- the same lock
-     * start_cover_task() holds across its own in_flight/halted transition --
-     * closes that window.
-     */
+    // Neither model has a stop command: INDI's GeminiFlatpanel::AbortCap()
+    // fails on the Rev2 and answers OK on the Pro without sending anything.
+    // The move goes on and stays reported (decision 0030).
     void halt_cover() override {
         ensure_connected();
-        std::lock_guard<std::mutex> lock(cover_task_mutex_);
-        if (cover_in_flight_.load()) {
-            cover_halted_.store(true);
-        }
+        throw AlpacaException("This Gemini flat panel has no command to stop its cover",
+                              AlpacaError::MethodNotImplemented);
     }
 
     // Deliberately NO per-vendor get_device_state() override -- see
@@ -859,6 +784,69 @@ public:
     // applies here.
 
 private:
+    // CoverState, and why CoverMoving throws (empty when it does not).
+    struct CoverReading {
+        CoverState state;
+        std::string failure;
+    };
+
+    // One read of the cover, for get_cover_state() and get_cover_moving().
+    CoverReading read_cover() const {
+        ensure_connected();
+        if (cover_in_flight_.load()) {
+            return {CoverState::Moving, {}};
+        }
+        seams_.cover_read_started();
+        try {
+            FlatPanelMotorizedStatus status;
+            {
+                // This lock decides which reaches the port first, the read or a cover command, whose reply comes only
+                // once the cover has travelled (up to 30 s). The body takes it after cover_in_flight_ is set and before
+                // it sends, so a read that finds no move here is on the wire ahead of the command, and never behind it.
+                std::lock_guard<std::mutex> lock(cover_cache_mutex_);
+                if (cover_in_flight_.load()) {
+                    return {CoverState::Moving, {}};
+                }
+                {
+                    // The body records its failure before it clears cover_in_flight_,
+                    // so there is no window between "no longer moving" and Error.
+                    std::lock_guard<std::mutex> failure_lock(failure_mutex_);
+                    if (cover_failure_) {
+                        return {CoverState::Error, "cover move failed: " + *cover_failure_};
+                    }
+                }
+                const auto now = clock_.now();
+                if (!cover_status_read_at_ ||
+                    now - *cover_status_read_at_ > std::chrono::milliseconds(kCoverStatusCacheMs)) {
+                    seams_.cover_read_claimed();
+                    cover_status_cache_ = protocol_.get_motorized_status();
+                    cover_status_read_at_ = now;
+                }
+                status = cover_status_cache_;
+            }
+            switch (status.cover_state) {
+                case FlatPanelCoverState::Closed:
+                    return {CoverState::Closed, {}};
+                case FlatPanelCoverState::Open:
+                    return {CoverState::Open, {}};
+                case FlatPanelCoverState::Moving:
+                    return {CoverState::Moving, {}};
+                case FlatPanelCoverState::TimedOut:
+                    break;
+            }
+            return {CoverState::Error, "cover move failed: the panel reports that the cover timed out"};
+        } catch (const std::exception& e) {
+            // A read that found the port gone has lost the link: NotConnected,
+            // not Unknown (decision 0009 rule 3).
+            ensure_connected();
+            ALPACA_LOG_WARN("Gemini", "Flat panel v2 cover status read failed: " + std::string(e.what()));
+            std::lock_guard<std::mutex> lock(failure_mutex_);
+            // Error when the last command got no reply and the cover cannot be read back either.
+            return {cover_no_reply_ ? CoverState::Error : CoverState::Unknown,
+                    "cover status read failed: " + std::string(e.what())};
+        }
+    }
+
     void ensure_connected() const { ensure_flatpanel_connected(connected_, protocol_); }
 
     // Disconnect body shared by the explicit disconnect and the reconnect over
@@ -875,6 +863,12 @@ private:
             firmware_.clear();
         }
         connected_.store(false);
+        {
+            // The next connect reads the panel again; when that read fails, nothing of this session is served.
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            commanded_brightness_ = 0;
+            calibrator_engaged_ = false;
+        }
         // Cancel and join the bodies before the port closes: new commands
         // already throw NotConnected, queued light commands are dropped,
         // and a cover body mid-transaction finishes it (bounded by the
@@ -930,13 +924,14 @@ private:
             cover_failure_.reset();  // a new start clears the previous failure
             cover_no_reply_ = false;
         }
-        cover_halted_.store(false);
         cover_in_flight_.store(true);
         try {
             cover_op_.start([this, fn](util::OperationContext& ctx) {
                 std::optional<std::string> failure;
                 bool no_reply = false;
                 if (wait_for_calibrator_idle(ctx)) {  // see start_calibrator_task() fast path
+                    // Takes the status read lock: a read that claimed the wire ends first (read_cover()).
+                    invalidate_cover_status_cache();
                     try {
                         fn();
                     } catch (const FlatPanelReplyTimeout& e) {
@@ -969,7 +964,7 @@ private:
         } catch (...) {
             // The slot refused the thread (OS limit, or its stale bound). Roll
             // back or cover_in_flight_ stays true forever and every future
-            // Open/Close/HaltCover sees a phantom in-flight move.
+            // Open/Close sees a phantom in-flight move.
             cover_in_flight_.store(false);
             throw;
         }
@@ -984,9 +979,8 @@ private:
      * only one physical serial link, so the mutex is a real constraint, not
      * just a software choice. Calling protocol_ directly from calibrator_on()
      * blocked the caller behind an unrelated in-flight cover move: ConformU
-     * caught this, timing out CalibratorOn's STANDARD (1s) budget when it
-     * fired right after HaltCover on a cover that was still physically
-     * moving. Dispatching to a background body lets CalibratorOn/Off return
+     * caught this, timing out CalibratorOn's STANDARD (1s) budget on a
+     * cover that was still physically moving. Dispatching to a background body lets CalibratorOn/Off return
      * immediately per ICoverCalibratorV2's documented async contract, with
      * CalibratorChanging/CalibratorState reporting NotReady until the
      * background command completes.
@@ -1041,6 +1035,9 @@ private:
         // hold the brightness back for the whole move (PR #226 review).
         protocol_.set_light(on, on ? brightness : 0);
         std::lock_guard<std::mutex> lock(state_mutex_);
+        // teardown_locked() stores false and then clears this state under the same lock, so a command that finished
+        // during a disconnect must not write over the cleared state.
+        if (!connected_.load()) return;
         commanded_brightness_ = on ? brightness : 0;
         calibrator_engaged_ = on;
     }
@@ -1104,7 +1101,7 @@ private:
         // cover_task_mutex_ is held only for the check-and-claim (lock order:
         // calibrator_task_mutex_ -> cover_task_mutex_; nothing takes them the
         // other way), NOT across the wire I/O: holding it for the whole
-        // ~250 ms made a concurrent HaltCover/OpenCover/CalibratorOn block
+        // ~250 ms made a concurrent OpenCover/CalibratorOn block
         // behind an unrelated light toggle (PR #226 review). The claim is
         // the pending count itself: start_cover_task()'s body waits for it
         // to drop before touching the port, so a cover move issued during
@@ -1204,7 +1201,6 @@ private:
 
     std::mutex cover_task_mutex_;
     std::atomic<bool> cover_in_flight_{false};
-    std::atomic<bool> cover_halted_{false};
 
     // The last body failure per family, kept until the next start of that
     // family (ICoverCalibratorV2: CoverState / CalibratorState report Error).

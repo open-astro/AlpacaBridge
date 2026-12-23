@@ -14,8 +14,8 @@
 // (upstream_proxy.h), which holds every rule it shares with the other proxied devices. What is the CoverCalibrator's
 // own stays here: the frame (CoverState, CoverMoving, CalibratorState, CalibratorChanging, Brightness), what the
 // Connect reads once (MaxBrightness, and whether the cover and the calibrator are there: a CoverState or
-// CalibratorState of NotPresent), the members an ICoverCalibratorV1 upstream lacks (CoverMoving and
-// CalibratorChanging, by the InterfaceVersion the proxy read), and the commands: OpenCover, CloseCover, HaltCover,
+// CalibratorState of NotPresent), CoverMoving and CalibratorChanging of an ICoverCalibratorV1 upstream, which lacks
+// them (from its states, by the InterfaceVersion the proxy read), and the commands: OpenCover, CloseCover, HaltCover,
 // CalibratorOn and CalibratorOff.
 
 #include <alpacacore/alpaca_errors.h>
@@ -160,13 +160,14 @@ public:
         });
     }
 
-    // From the frame; false with no cover (ICoverCalibratorV2). NotImplemented for an ICoverCalibratorV1 upstream.
+    // From the frame; false with no cover (ICoverCalibratorV2). An ICoverCalibratorV1 upstream has no CoverMoving: it
+    // is that upstream's CoverState Moving.
     bool get_cover_moving() const override {
-        proxy_.require_connected();
-        require_changing_members("CoverMoving");
         return proxy_.with_connected([this](const Proxy::State& state) {
             if (!limits_.cover_present) return false;
-            return state.served().value.cover_moving.get();
+            const auto reading = state.served();
+            if (has_changing_members()) return reading.value.cover_moving.get();
+            return changing_from(reading.value.cover_state, "CoverState", static_cast<int>(CoverState::Moving));
         });
     }
 
@@ -211,13 +212,15 @@ public:
         });
     }
 
-    // From the frame; false with no calibrator (ICoverCalibratorV2). NotImplemented for an ICoverCalibratorV1 upstream.
+    // From the frame; false with no calibrator (ICoverCalibratorV2). An ICoverCalibratorV1 upstream has no
+    // CalibratorChanging: it is that upstream's CalibratorState NotReady.
     bool get_calibrator_changing() const override {
-        proxy_.require_connected();
-        require_changing_members("CalibratorChanging");
         return proxy_.with_connected([this](const Proxy::State& state) {
             if (!limits_.calibrator_present) return false;
-            return state.served().value.calibrator_changing.get();
+            const auto reading = state.served();
+            if (has_changing_members()) return reading.value.calibrator_changing.get();
+            return changing_from(reading.value.calibrator_state, "CalibratorState",
+                                 static_cast<int>(CalibratorState::NotReady));
         });
     }
 
@@ -328,13 +331,15 @@ private:
 
     bool has_changing_members() const { return proxy_.upstream_interface_version() >= kFirstVersionWithChanging; }
 
-    // NotImplemented for a member an ICoverCalibratorV1 upstream lacks: it is never called, so an upstream that answers
-    // an unknown member with HTTP 400 does not read as a failed poll or a lost link.
-    void require_changing_members(const char* member) const {
-        if (has_changing_members()) return;
-        throw AlpacaException(upstream_label() + " is an ICoverCalibratorV" +
-                                  std::to_string(proxy_.upstream_interface_version()) + " and has no " + member,
-                              AlpacaError::NotImplemented);
+    // CoverMoving or CalibratorChanging of an ICoverCalibratorV1 upstream, from the state it has: true while that is
+    // @p changing. An Error state and the upstream's own error throw (decision 0030). The member itself is never asked:
+    // an upstream that answers an unknown member with HTTP 400 would read as a failed poll or a lost link.
+    bool changing_from(const Answer<int>& answer, const char* member, int changing) const {
+        const int state = answer.get();
+        if (state == kLastState) {
+            throw AlpacaException(upstream_label() + " reports " + member + " Error", AlpacaError::DriverException);
+        }
+        return state == changing;
     }
 
     // A command that needs the link: NotConnected, or refused while the link is faulted (decision 0009 rule 1).

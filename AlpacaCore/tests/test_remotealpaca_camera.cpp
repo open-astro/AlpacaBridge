@@ -2259,6 +2259,60 @@ TEST_CASE("Remote Alpaca Camera Driver - a telemetry member the Connect read as 
     }
 }
 
+// #3922: an upstream whose CanPulseGuide is false may still answer IsPulseGuiding with a value. ICameraV4 wants
+// PropertyNotImplemented there, so this server gives it, asks the upstream nothing and leaves DeviceState without it.
+// An accepted PulseGuide changes no part of that.
+TEST_CASE("Remote Alpaca Camera Driver - IsPulseGuiding is not implemented where the upstream cannot pulse guide",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.upstream.set("canpulseguide", "false");
+    auto& c = *rig.driver;
+    const auto code = [&c] { return error_code_of([&] { (void)c.get_is_pulse_guiding(); }); };
+    const auto in_device_state = [&c] {
+        const auto state = c.get_device_state();
+        REQUIRE_FALSE(state.empty());
+        return std::any_of(state.begin(), state.end(), [](const auto& s) { return s.name == "IsPulseGuiding"; });
+    };
+    CHECK(code() == AlpacaError::NotConnected);
+    rig.connect();
+    CHECK(code() == AlpacaError::PropertyNotImplemented);
+    CHECK_FALSE(in_device_state());
+    c.pulse_guide(0, 100);
+    CHECK(code() == AlpacaError::PropertyNotImplemented);
+    rig.poll();
+    CHECK(code() == AlpacaError::PropertyNotImplemented);
+    CHECK_FALSE(in_device_state());
+    CHECK(rig.upstream.calls("ispulseguiding") == 0);
+    c.set_connected(false);
+    CHECK(code() == AlpacaError::NotConnected);
+}
+
+// #3922: an upstream that answers PropertyNotImplemented for IsPulseGuiding has answered. Its error passes through and
+// the poll is a good one, also when that answer comes only after the Connect: no fault latches and the rest is fresh.
+TEST_CASE("Remote Alpaca Camera Driver - an upstream without IsPulseGuiding fails no poll",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    const bool at_connect = GENERATE(true, false);
+    CAPTURE(at_connect);
+    if (at_connect) rig.upstream.set_error("ispulseguiding", 0x400, "IsPulseGuiding is not implemented");
+    rig.connect();
+    auto& c = *rig.driver;
+    if (!at_connect) rig.upstream.set_error("ispulseguiding", 0x400, "IsPulseGuiding is not implemented");
+    for (int i = 0; i < 4; ++i) rig.poll();  // three failed polls in a row would latch the fault
+    CHECK(c.get_link_fault().empty());
+    rig.upstream.set("ccdtemperature", "-5");
+    rig.poll();
+    CHECK(c.get_ccd_temperature() == -5.0);
+    const auto text = [&c] {
+        return alpaca_error_message([&] { (void)c.get_is_pulse_guiding(); }, AlpacaError::PropertyNotImplemented);
+    };
+    CHECK(text() == kPrefix + "IsPulseGuiding is not implemented");
+    if (at_connect) {
+        c.pulse_guide(0, 100);  // written through only where the poll can write it back
+        CHECK(text() == kPrefix + "IsPulseGuiding is not implemented");
+    }
+}
+
 TEST_CASE("Remote Alpaca Camera Driver - the image cap follows the sensor type and the sensor size",
           "[remotealpaca][camera][unit]") {
     // A sensor past the 1 MiB floor, so the plane count shows in the request's body cap.

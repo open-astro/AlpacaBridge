@@ -130,6 +130,11 @@ public:
     /// blocks on something other than this clock keeps wait_for_woken_settled() false until its bound.
     void set_track_task_starts(bool on) { track_task_starts_.store(on); }
 
+    /// Off by default. On, a thread whose wait_for() ended by a notify, not by an advance(), counts as woken too, until
+    /// its next wait here or its exit. For a driver whose poll waits on this clock for its turn at the link: without
+    /// it, a stepping test runs its mount-time budget out while the notified poll is still in its reads.
+    void set_track_notified_waits(bool on) { track_notified_waits_.store(on); }
+
     /// For a spawn seam that drops the body it is given (a held state poll): the thread runs nothing, and
     /// wait_for_quiescent() does not wait for it to reach this clock.
     std::thread spawn_without_body() {
@@ -270,6 +275,7 @@ public:
             // touches the entry after this wait has returned.
             std::lock_guard<std::mutex> guard(mutex_);
             waiters_.erase(id);
+            if (track_notified_waits_.load()) note_woken(std::this_thread::get_id());
         }
         const bool met = pred();
         // Woken by another thread, not by advance(): the body has work to do before the next step.
@@ -637,6 +643,7 @@ private:
     std::shared_ptr<const AfterWake> after_wake_;                // guarded by mutex_
     std::atomic<bool> sleeps_advance_{false};
     std::atomic<bool> track_task_starts_{false};
+    std::atomic<bool> track_notified_waits_{false};
 };
 
 // Run a hook on the test thread after sampling time. A hook can remove itself or call the driver

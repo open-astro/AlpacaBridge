@@ -18,8 +18,10 @@
 #include <array>
 #include <functional>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <variant>
+#include <vector>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
@@ -27,6 +29,7 @@
 
 namespace {
 
+using alpacacore::test::alpaca_error_message;
 using alpacacore::test::require_alpaca_error;
 
 }  // namespace
@@ -152,15 +155,6 @@ TEST_CASE("WandererAstro CoverCalibrator Driver - State machine", "[wandererastr
     REQUIRE_FALSE(has_timestamp);
 }
 
-TEST_CASE("WandererAstro CoverCalibrator Driver - HaltCover is implemented", "[wandererastro][covercalibrator][unit]") {
-    auto driver = alpacacore::vendor::wandererastro::create_wandererastro_covercalibrator(0, "/dev/ttyUSB0");
-
-    // ASCOM requires HaltCover to function on a cover-capable device, so it must
-    // NOT throw NotImplemented. With no hardware it requires a connection and
-    // therefore reports NotConnected (0x407) rather than MethodNotImplemented.
-    require_alpaca_error([&]() { driver->halt_cover(); }, alpacacore::AlpacaError::NotConnected);
-}
-
 // ---------------------------------------------------------------------------
 // Issue #237: a device that stops streaming must not be served from the cache
 // forever. Wire-level over a pty-backed streamer (fake_serial_streamer.h).
@@ -231,13 +225,17 @@ TEST_CASE("WandererAstro CoverCalibrator Driver - Silent link reads Unknown and 
     CHECK(driver->get_cover_state() == CoverState::Unknown);
     CHECK(driver->get_connected());
     CHECK(driver->get_link_fault() == "no status frame for 10 s");
-    CHECK_FALSE(driver->get_cover_moving());
+    // A silent cover is not known to be still.
+    require_alpaca_error([&]() { (void)driver->get_cover_moving(); }, alpacacore::AlpacaError::DriverException);
+    require_alpaca_error([&]() { (void)driver->get_calibrator_changing(); }, alpacacore::AlpacaError::DriverException);
+    CHECK(alpacacore::test::device_state_names(*driver) ==
+          std::vector<std::string>{"CalibratorState", "CoverState", "TimeStamp"});  // the raising members are left out
     // The panel is unreachable: its commanded state is no longer known to hold.
     CHECK(driver->get_calibrator_state() == CalibratorState::Unknown);
     require_alpaca_error([&]() { (void)driver->get_brightness(); }, alpacacore::AlpacaError::DriverException);
     require_alpaca_error([&]() { driver->open_cover(); }, alpacacore::AlpacaError::DriverException);
     require_alpaca_error([&]() { driver->close_cover(); }, alpacacore::AlpacaError::DriverException);
-    require_alpaca_error([&]() { driver->halt_cover(); }, alpacacore::AlpacaError::DriverException);
+    require_alpaca_error([&]() { driver->halt_cover(); }, alpacacore::AlpacaError::MethodNotImplemented);
     require_alpaca_error([&]() { driver->calibrator_on(50); }, alpacacore::AlpacaError::DriverException);
     require_alpaca_error([&]() { driver->calibrator_off(); }, alpacacore::AlpacaError::DriverException);
     // Nothing went on the wire while faulted, across all six refused calls.
@@ -315,7 +313,7 @@ TEST_CASE("WandererAstro CoverCalibrator Driver - a frame from another product i
 
 // ---------------------------------------------------------------------------
 // Issue #3380: a cover move that never arrives is a failed move (ascom-contract.instructions.md, "A failed async
-// operation body keeps its error"): CoverState Error and CoverMoving false after kMoveTimeout (120 s), kept until the
+// operation body keeps its error"): CoverState Error and CoverMoving raising after kMoveTimeout (120 s), kept until the
 // next cover command or a reconnect. The fake keeps streaming the closed angle, so an Open never arrives.
 // ---------------------------------------------------------------------------
 
@@ -363,7 +361,8 @@ TEST_CASE("WandererAstro CoverCalibrator Driver - an Open the cover never carrie
     step_with_frames(clock, std::chrono::seconds(10));
     REQUIRE(driver->get_link_fault().empty());
     CHECK(driver->get_cover_state() == CoverState::Error);
-    CHECK_FALSE(driver->get_cover_moving());
+    CHECK(alpaca_error_message([&] { (void)driver->get_cover_moving(); }, alpacacore::AlpacaError::DriverException) ==
+          "WandererCover cover move failed: the cover did not reach its target angle within 120 s");
 
     // The failure is kept even if the cover turns up at the open angle later.
     cover.set_frame(kCoverOpenFrame);
@@ -373,20 +372,20 @@ TEST_CASE("WandererAstro CoverCalibrator Driver - an Open the cover never carrie
     // The next cover command clears it: a Close from the open angle is a fresh move.
     driver->close_cover();
     CHECK(driver->get_cover_state() == CoverState::Moving);
+    CHECK(driver->get_cover_moving());
     driver->set_connected(false);
 }
 
-// #3380: Falsified by: wandererastro_covercalibrator_driver.cpp halt_cover() not clearing move_failed_.
-TEST_CASE("WandererAstro CoverCalibrator Driver - HaltCover clears a failed cover move",
+// #3914: Falsified by: wandererastro_covercalibrator_driver.cpp halt_cover() clearing move_failed_.
+TEST_CASE("WandererAstro CoverCalibrator Driver - HaltCover keeps a failed cover move",
           "[wandererastro][covercalibrator][unit][fake]") {
     alpacacore::test::FakeTaskClock clock;  // outlives the driver
     alpacacore::test::FakeSerialStreamer cover(kCoverFrame, std::chrono::milliseconds(50));
     auto driver =
         alpacacore::vendor::wandererastro::create_wandererastro_covercalibrator(0, cover.slave_path(), 19200, clock);
     fail_an_open(*driver, clock);
-    driver->halt_cover();
-    CHECK(driver->get_cover_state() == alpacacore::CoverState::Closed);
-    CHECK_FALSE(driver->get_cover_moving());
+    require_alpaca_error([&] { driver->halt_cover(); }, alpacacore::AlpacaError::MethodNotImplemented);
+    CHECK(driver->get_cover_state() == alpacacore::CoverState::Error);
     driver->set_connected(false);
 }
 
@@ -418,7 +417,10 @@ TEST_CASE("WandererAstro CoverCalibrator Driver - an Open clears a failed Close"
     REQUIRE(driver->get_link_fault().empty());
     REQUIRE(driver->get_cover_state() == alpacacore::CoverState::Error);
     driver->open_cover();
-    CHECK(driver->get_cover_state() == alpacacore::CoverState::Open);
+    CHECK_FALSE(driver->get_cover_state() == alpacacore::CoverState::Error);
+    // Already at the open angle: Open once a frame newer than the command says so.
+    CHECK(wait_until_cover([&] { return driver->get_cover_state() == alpacacore::CoverState::Open; },
+                           std::chrono::milliseconds(3000)));
     CHECK_FALSE(driver->get_cover_moving());
     driver->set_connected(false);
 }
@@ -1260,6 +1262,8 @@ TEST_CASE("WandererAstro CoverCalibrator Driver - a panel already lit connects R
     driver->set_connected(true);
     CHECK(driver->get_calibrator_state() == alpacacore::CalibratorState::Ready);
     CHECK(driver->get_brightness() == 120);
+    cover.set_muted(true);  // the commanded state, before any newer frame
+    REQUIRE(drain_after_mute(cover, clock));
     driver->set_brightness(75);
     CHECK(driver->get_brightness() == 75);
     CHECK_FALSE(driver->get_calibrator_changing());
@@ -1296,12 +1300,220 @@ TEST_CASE("WandererAstro CoverCalibrator Driver - an idle cover between its ends
     auto driver = wanderer::create_wandererastro_covercalibrator(0, cover.slave_path(), 19200, clock);
     driver->set_connected(true);
     CHECK(driver->get_cover_state() == alpacacore::CoverState::Unknown);
-    CHECK_FALSE(driver->get_cover_moving());
+    CHECK_FALSE(driver->get_cover_moving());  // at rest part-way: Unknown, and not moving
+    driver->set_connected(false);
+}
+
+// #3914: Falsified by: wandererastro_covercalibrator_driver.cpp halt_cover() clearing commanded_ or not throwing.
+TEST_CASE("WandererAstro CoverCalibrator Driver - HaltCover is not implemented and leaves the move reported",
+          "[wandererastro][covercalibrator][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer cover(kCoverFrame, std::chrono::milliseconds(20));
+    auto driver = wanderer::create_wandererastro_covercalibrator(0, cover.slave_path(), 19200, clock);
+    require_alpaca_error([&] { driver->halt_cover(); }, alpacacore::AlpacaError::NotConnected);
+    driver->set_connected(true);
     driver->open_cover();
     REQUIRE(driver->get_cover_moving());
-    driver->halt_cover();
+    require_alpaca_error([&] { driver->halt_cover(); }, alpacacore::AlpacaError::MethodNotImplemented);
+    CHECK(driver->get_cover_state() == alpacacore::CoverState::Moving);
+    CHECK(driver->get_cover_moving());
+    cover.set_frame(kCoverOpenFrame);
+    CHECK(alpacacore::test::wait_until([&] { return !driver->get_cover_moving(); }, std::chrono::seconds(5)));
+    CHECK(driver->get_cover_state() == alpacacore::CoverState::Open);
+    driver->set_connected(false);
+}
+
+namespace {
+
+// A kCoverFrame with the cover at @p angle and the panel at @p brightness.
+std::string cover_frame(const std::string& angle, int brightness) {
+    return "WandererCoverV4ProA20240301A10.0A270.0A" + angle + "A12.5A" + std::to_string(brightness) + "A0A0\n";
+}
+
+// Stops the stream with every frame sent so far landed.
+void hold_stream(alpacacore::test::FakeSerialStreamer& cover, alpacacore::test::FakeTaskClock& clock) {
+    cover.set_muted(true);
+    REQUIRE(drain_after_mute(cover, clock));
+}
+
+// Lands exactly @p n more frames of a held stream.
+void land_frames(alpacacore::test::FakeSerialStreamer& cover, alpacacore::test::FakeTaskClock& clock, int n) {
+    const auto target = cover.frames_sent() + n;
+    cover.allow_frames(n);
+    REQUIRE(wait_until([&] { return cover.frames_sent() == target; }, std::chrono::seconds(5)));
+    REQUIRE(drain_after_mute(cover, clock));
+}
+
+}  // namespace
+
+// #3922: Falsified by: wandererastro_protocol_wrapper.cpp land() not recording the frame that found the cover at an
+// end, so the finished move's target outlives it and a later outside move reads Error.
+TEST_CASE("WandererAstro CoverCalibrator Driver - a finished move does not claim a later outside move",
+          "[wandererastro][covercalibrator][unit][fake]") {
+    using alpacacore::CoverState;
+    const bool open = GENERATE(true, false);
+    const std::string from = open ? "10.0" : "270.0";
+    const std::string to = open ? "270.0" : "10.0";
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer cover(cover_frame(from, 0), std::chrono::milliseconds(20));
+    auto driver = wanderer::create_wandererastro_covercalibrator(0, cover.slave_path(), 19200, clock);
+    driver->set_connected(true);
+    hold_stream(cover, clock);
+    open ? driver->open_cover() : driver->close_cover();
+    cover.set_frame(cover_frame(to, 0));
+    land_frames(cover, clock, 2);  // arrived; no client reads it
+
+    // The cover is moved by hand or by the vendor's program, long after the 120 s move limit.
+    cover.set_muted(false);
+    step_with_frames(clock, std::chrono::seconds(125));
+    hold_stream(cover, clock);
+    cover.set_frame(cover_frame("140.0", 0));
+    land_frames(cover, clock, 1);
+    CHECK(driver->get_cover_state() == CoverState::Unknown);  // the stream has no motion flag
     CHECK_FALSE(driver->get_cover_moving());
-    CHECK(driver->get_cover_state() == alpacacore::CoverState::Unknown);
+    cover.set_frame(cover_frame(from, 0));
+    land_frames(cover, clock, 1);
+    CHECK(driver->get_cover_state() == (open ? CoverState::Closed : CoverState::Open));
+    CHECK_FALSE(driver->get_cover_moving());
+    driver->set_connected(false);
+}
+
+// #3922: Falsified by: wandererastro_covercalibrator_driver.cpp first_frame_after() counting the first frame that lands
+// after the command, which can have begun before it.
+TEST_CASE("WandererAstro CoverCalibrator Driver - a reversed move is not finished by a frame older than the command",
+          "[wandererastro][covercalibrator][unit][fake]") {
+    using alpacacore::CoverState;
+    const bool open = GENERATE(true, false);
+    const std::string start = open ? "270.0" : "10.0";
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer cover(cover_frame(start, 0), std::chrono::milliseconds(20));
+    auto driver = wanderer::create_wandererastro_covercalibrator(0, cover.slave_path(), 19200, clock);
+    driver->set_connected(true);
+    hold_stream(cover, clock);
+    open ? driver->close_cover() : driver->open_cover();
+    open ? driver->open_cover() : driver->close_cover();
+    // The held frame shows the start end, but the cover has left it since.
+    CHECK(driver->get_cover_state() == CoverState::Moving);
+    CHECK(driver->get_cover_moving());
+    land_frames(cover, clock, 1);  // on the wire as the command went out
+    CHECK(driver->get_cover_state() == CoverState::Moving);
+    CHECK(driver->get_cover_moving());
+    land_frames(cover, clock, 1);  // began after the command
+    CHECK(driver->get_cover_state() == (open ? CoverState::Open : CoverState::Closed));
+    CHECK_FALSE(driver->get_cover_moving());
+    driver->set_connected(false);
+}
+
+// #3922: Falsified by: wandererastro_covercalibrator_driver.cpp cover_state_locked() reporting Unknown for a finished
+// move when one angle matches both ends.
+TEST_CASE("WandererAstro CoverCalibrator Driver - ends set too close together are told apart by the last command",
+          "[wandererastro][covercalibrator][unit][fake]") {
+    using alpacacore::CoverState;
+    const bool open = GENERATE(true, false);
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer cover("WandererCoverV4ProA20240301A10.0A15.0A12.0A12.5A0A0A0\n",
+                                               std::chrono::milliseconds(20));
+    auto driver = wanderer::create_wandererastro_covercalibrator(0, cover.slave_path(), 19200, clock);
+    driver->set_connected(true);
+    CHECK(driver->get_cover_state() == CoverState::Unknown);
+    hold_stream(cover, clock);
+    open ? driver->open_cover() : driver->close_cover();
+    land_frames(cover, clock, 2);
+    CHECK(driver->get_cover_state() == (open ? CoverState::Open : CoverState::Closed));
+    driver->set_connected(false);
+}
+
+// #3922: Falsified by: wandererastro_covercalibrator_driver.cpp panel_locked() serving the commanded brightness however
+// many frames have landed since the command.
+TEST_CASE("WandererAstro CoverCalibrator Driver - the calibrator follows the streamed brightness",
+          "[wandererastro][covercalibrator][unit][fake]") {
+    using alpacacore::CalibratorState;
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer cover(cover_frame("10.0", 0), std::chrono::milliseconds(20));
+    auto driver = wanderer::create_wandererastro_covercalibrator(0, cover.slave_path(), 19200, clock);
+    driver->set_connected(true);
+    hold_stream(cover, clock);
+    const auto check_panel = [&](CalibratorState state, int brightness) {
+        CHECK(driver->get_calibrator_state() == state);
+        CHECK(driver->get_brightness() == brightness);
+    };
+    const auto stream = [&](int brightness, int frames) {
+        cover.set_frame(cover_frame("10.0", brightness));
+        land_frames(cover, clock, frames);
+    };
+
+    driver->calibrator_on(100);
+    REQUIRE(wait_until([&] { return cover.received("100"); }, std::chrono::seconds(5)));
+    check_panel(CalibratorState::Ready, 100);  // the held frame still says 0
+    stream(0, 1);                              // on the wire as the command went out
+    check_panel(CalibratorState::Ready, 100);
+    stream(100, 1);
+    check_panel(CalibratorState::Ready, 100);
+    stream(40, 1);  // changed outside the driver
+    check_panel(CalibratorState::Ready, 40);
+    stream(0, 1);  // switched off outside the driver
+    check_panel(CalibratorState::Off, 0);
+    stream(60, 1);  // and on again
+    check_panel(CalibratorState::Ready, 60);
+
+    driver->calibrator_off();
+    REQUIRE(wait_until([&] { return cover.received("9999"); }, std::chrono::seconds(5)));
+    check_panel(CalibratorState::Off, 0);
+    stream(60, 1);
+    check_panel(CalibratorState::Off, 0);
+    stream(60, 1);  // the panel is still lit: the command did not take
+    check_panel(CalibratorState::Ready, 60);
+
+    driver->calibrator_on(0);  // Ready at zero, which a dark frame alone cannot say
+    check_panel(CalibratorState::Ready, 0);
+    stream(0, 2);
+    check_panel(CalibratorState::Ready, 0);
+    cover.set_muted(false);
+    driver->set_connected(false);
+}
+
+// #3922: Falsified by: wandererastro_covercalibrator_driver.cpp set_connected() keeping calibrator_frame_, so a new
+// session's frames count as older than the last session's command.
+TEST_CASE("WandererAstro CoverCalibrator Driver - a reconnect serves the panel as the cover streams it",
+          "[wandererastro][covercalibrator][unit][fake]") {
+    using alpacacore::CalibratorState;
+    const int commanded = GENERATE(100, 0);
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer cover(cover_frame("10.0", 0), std::chrono::milliseconds(20));
+    auto driver = wanderer::create_wandererastro_covercalibrator(0, cover.slave_path(), 19200, clock);
+    driver->set_connected(true);
+    driver->calibrator_on(commanded);
+    REQUIRE(wait_until([&] { return cover.received(commanded == 0 ? "9999" : "100"); }, std::chrono::seconds(5)));
+    driver->set_connected(false);
+
+    cover.set_frame(cover_frame("10.0", 0));  // the panel lost its power in between
+    driver->set_connected(true);
+    CHECK(driver->get_brightness() == 0);
+    // Only a CalibratorOn(0) reads Ready with the panel dark, and a reconnect keeps it.
+    CHECK(driver->get_calibrator_state() == (commanded == 0 ? CalibratorState::Ready : CalibratorState::Off));
+    driver->set_connected(false);
+}
+
+// #3922: Falsified by: wandererastro_protocol_wrapper.cpp parse_status_line() setting has_brightness for a frame with
+// no brightness field, so a lit panel reads Off.
+TEST_CASE("WandererAstro CoverCalibrator Driver - a cover that streams no brightness keeps the commanded one",
+          "[wandererastro][covercalibrator][unit][fake]") {
+    using alpacacore::CalibratorState;
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer cover("WandererCoverV4ProA20240301A10.0A270.0A10.0A12.5\n",
+                                               std::chrono::milliseconds(20));
+    auto driver = wanderer::create_wandererastro_covercalibrator(0, cover.slave_path(), 19200, clock);
+    driver->set_connected(true);
+    CHECK(driver->get_calibrator_state() == CalibratorState::Off);
+    hold_stream(cover, clock);
+    driver->calibrator_on(100);
+    land_frames(cover, clock, 3);
+    CHECK(driver->get_calibrator_state() == CalibratorState::Ready);
+    CHECK(driver->get_brightness() == 100);
+    driver->calibrator_off();
+    land_frames(cover, clock, 3);
+    CHECK(driver->get_calibrator_state() == CalibratorState::Off);
+    CHECK(driver->get_brightness() == 0);
     driver->set_connected(false);
 }
 

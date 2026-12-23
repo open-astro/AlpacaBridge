@@ -140,3 +140,4 @@ referred to by its slug until it is written, and numbered then.
 - [GPIO soft-PWM composition](0027-gpio-soft-pwm-composition.md)
 - [Bluetooth LE through BlueZ](0028-bluetooth-le-through-bluez.md)
 - [Shared serial auto-detect scan](0029-shared-auto-detect-scan.md)
+- [Cover moves are reported as they are](0030-cover-move-truth.md)

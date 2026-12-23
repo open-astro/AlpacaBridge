@@ -207,7 +207,7 @@ ioptron::ConnectionInfo mount_serial(const std::string& path) {
 
 }  // namespace
 
-// --- Mount (serial path of the shared protocol wrapper) ---
+// --- Mount (serial path of the protocol wrapper) ---
 
 TEST_CASE("iOptron serial discovery releases the probe claim when the model request cannot be written",
           "[ioptron][telescope][serial][probe-write]") {
