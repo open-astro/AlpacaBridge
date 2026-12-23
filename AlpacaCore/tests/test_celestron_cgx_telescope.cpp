@@ -3958,6 +3958,8 @@ TEST_CASE("Celestron CGX USB Telescope Driver - Tracking waits for an idle stop 
     if (result == Result::Timeout) clock.advance(100ms);
     const bool timed_out = result == Result::Timeout && tracking.wait_for(2s) == std::future_status::ready;
     stopped.release();
+    // The stop's return wakes Tracking. Stepping before it has returned would spend Tracking's 100 ms wait for it.
+    if (result != Result::Timeout) CHECK(tracking.wait_for(10s) == std::future_status::ready);
     alpacacore::test::drain_cgx_clock_task(tracking, clock);
     CHECK(waiting);
     CHECK(early_writes == 0);
@@ -4020,6 +4022,8 @@ TEST_CASE("Celestron CGX USB Telescope Driver - TrackingRate waits for an idle s
     const bool waiting = clock.wait_for_waiters(1, 2s);
     const auto early_writes = mount.count_command(0x10, 0x06) - writes;
     stopped.release();
+    // The stop's return wakes TrackingRate. Stepping before it has returned would spend its 100 ms wait for it.
+    CHECK(rate.wait_for(10s) == std::future_status::ready);
     alpacacore::test::drain_cgx_clock_task(rate, clock);
     CHECK(waiting);
     CHECK(early_writes == 0);
