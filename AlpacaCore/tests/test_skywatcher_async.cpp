@@ -2720,7 +2720,7 @@ bool slewing_after_replaced_body_finishes(int settle_s, int offset_ms) {
 
 }  // namespace
 
-// open-astro#3180: refused_start_after_wait() let its gate go out of scope while
+// open-astro#3180: start_after_wait() let its gate go out of scope while
 // the driver still held gated threads; a thread that reached the gate later
 // locked a destroyed mutex and the process aborted.
 TEST_CASE("SkyWatcher FakeSlotGate - destroying the gate waits for a spawned thread that has not reached it",
@@ -8530,12 +8530,13 @@ TEST_CASE("SkyWatcher slot - a delayed Park refusal leaves the next connection t
 namespace {
 
 // open-astro#3071 review: a GoTo runs with three gated bodies stale behind it, so `second` claims the slot (the GoTo
-// is Superseded and will not stop itself) and then waits for room with no lock held. `during_wait` runs in that
-// wait; the gate then opens, room appears and the thread factory refuses the start. Returns the refusal's message.
-std::string refused_start_after_wait(FakeTaskClock& clock, FakeSkyWatcherMount& mount,
-                                     alpacacore::TelescopeDriver& driver,
-                                     const std::function<void(alpacacore::TelescopeDriver&)>& second,
-                                     const std::function<void(alpacacore::TelescopeDriver&)>& during_wait) {
+// is Superseded and will not stop itself) and then waits for room with no lock held. `during_wait` runs to its end in
+// that wait; room then appears, and the thread factory refuses the start, or with `refused` false starts the body.
+// Returns what `second` threw.
+std::string start_after_wait(FakeTaskClock& clock, FakeSkyWatcherMount& mount, alpacacore::TelescopeDriver& driver,
+                             const std::function<void(alpacacore::TelescopeDriver&)>& second,
+                             const std::function<void(alpacacore::TelescopeDriver&)>& during_wait,
+                             bool refused = true) {
     FakeSlotGate gate;
     driver.set_tracking(true);
     gate.close();
@@ -8557,7 +8558,8 @@ std::string refused_start_after_wait(FakeTaskClock& clock, FakeSkyWatcherMount& 
     REQUIRE(clock.wait_for_woken_settled(kRendezvous));
     REQUIRE(clock.wait_for_waiter_thread(goto_thread, kRendezvous));
 
-    sw::seams_for_testing(driver).slew_spawn.set([](std::function<void()>) -> std::thread {
+    sw::seams_for_testing(driver).slew_spawn.set([refused](std::function<void()> f) -> std::thread {
+        if (!refused) return std::thread(std::move(f));
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
     std::string error;
@@ -8569,14 +8571,28 @@ std::string refused_start_after_wait(FakeTaskClock& clock, FakeSkyWatcherMount& 
         }
     });
     const bool waiting = clock.wait_for_waiter_thread(starting.get_id(), kRendezvous);
+    // An Unpark empties the slot, and room appears, before it returns: the start is held there until it has.
+    alpacacore::test::Latch room;
+    const auto starting_id = starting.get_id();
+    clock.set_after_wake([&room, starting_id](std::unique_lock<std::mutex>& lock, const std::function<bool()>& pred) {
+        if (std::this_thread::get_id() != starting_id || !pred()) return;
+        lock.unlock();
+        room.block();
+        lock.lock();
+    });
     std::string wait_error;
-    try {
-        during_wait(driver);
-    } catch (const std::exception& e) {
-        wait_error = e.what();
-    }
-    gate.release();
+    std::thread waiting_call([&] {
+        try {
+            during_wait(driver);
+        } catch (const std::exception& e) {
+            wait_error = e.what();
+        }
+    });
+    gate.release();  // an Unpark joins the gated bodies
+    waiting_call.join();
+    room.release();
     starting.join();
+    clock.set_after_wake(nullptr);
     REQUIRE(waiting);
     CAPTURE(wait_error);
     REQUIRE(wait_error.empty());
@@ -8592,7 +8608,7 @@ TEST_CASE("SkyWatcher slot - an AbortSlew in a Park's wait for room leaves the r
     FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
     auto driver = connected_driver(mount, clock);
-    const std::string error = refused_start_after_wait(
+    const std::string error = start_after_wait(
         clock, mount, *driver, [](alpacacore::TelescopeDriver& d) { d.park(); },
         [](alpacacore::TelescopeDriver& d) { d.abort_slew(); });
     CHECK_FALSE(error.empty());
@@ -8600,6 +8616,57 @@ TEST_CASE("SkyWatcher slot - an AbortSlew in a Park's wait for room leaves the r
     CHECK_NOTHROW(driver->set_site_longitude(driver->get_site_longitude()));
     CHECK_FALSE(mount.axis_running(2));
     CHECK_FALSE(driver->get_at_park());
+    driver->set_connected(false);
+}
+
+// #3921: the stop finds no body to cancel, because the slot has not started it yet. The body must see it all the same.
+TEST_CASE("SkyWatcher slot - a slew, Park or FindHome stopped in its wait for room never drives the mount (#3921)",
+          "[skywatcher][async][slot][goto-safety]") {
+    const std::string command = GENERATE("Park", "FindHome", "FindHome without sensors", "slew");
+    const std::string stop = GENERATE("AbortSlew", "refused AbortSlew", "Unpark");
+    if (stop == "Unpark" && command != "Park") return;
+    CAPTURE(command, stop);
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(
+        command == "FindHome without sensors" ? FakeMountProfile::eqm35_pro() : FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    int starts = 0;
+    const std::string error = start_after_wait(
+        clock, mount, *driver,
+        [&](alpacacore::TelescopeDriver& d) {
+            if (command == "Park") {
+                d.park();
+            } else if (command == "slew") {
+                d.slew_to_coordinates_async(std::fmod(d.get_sidereal_time() - 1.0 + 24.0, 24.0), 45.0);
+            } else {
+                d.find_home();
+            }
+        },
+        [&](alpacacore::TelescopeDriver& d) {
+            if (stop == "Unpark") {
+                d.unpark();
+            } else if (stop == "AbortSlew") {
+                d.abort_slew();
+            } else {
+                mount.reject_instant_stop(2, 1);
+                if (alpacacore::test::error_code_of([&] { d.abort_slew(); }) == 0) {
+                    throw std::runtime_error("the board took both stops");
+                }
+            }
+            starts = mount.frames_seen('J');
+        },
+        /*refused=*/false);
+    CHECK(error.empty());
+    const auto end = clock.now() + std::chrono::seconds(5);
+    REQUIRE(run_clock_until(clock, [&] { return clock.now() >= end; }, std::chrono::milliseconds(6000)));
+    CHECK(mount.frames_seen('J') == starts);
+    // An answered AbortSlew of a slew has restored tracking (ITelescopeV4).
+    CHECK(mount.axis_running(1) == (command == "slew" && stop == "AbortSlew"));
+    CHECK_FALSE(mount.axis_running(2));
+    CHECK_FALSE(driver->get_slewing());
+    CHECK_FALSE(driver->get_at_park());
+    CHECK_FALSE(driver->get_at_home());
     driver->set_connected(false);
 }
 

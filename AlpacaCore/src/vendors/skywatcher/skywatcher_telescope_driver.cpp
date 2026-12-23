@@ -1729,10 +1729,7 @@ public:
                 if (claim.session != session_generation_) {
                     return;  // the slot could start after the connection that accepted it closed
                 }
-                if (!connected_ || ctx.stop_reason() != util::StopReason::None) {
-                    if (owns_slew_state_locked(ctx)) {
-                        homing_ = false;
-                    }
+                if (ended_before_start_locked(ctx, claim, homing_)) {
                     return;
                 }
                 try {
@@ -1861,10 +1858,7 @@ public:
                 if (claim.session != session_generation_) {
                     return;  // the slot could start after the connection that accepted it closed
                 }
-                if (!connected_ || ctx.stop_reason() != util::StopReason::None) {
-                    if (owns_slew_state_locked(ctx)) {
-                        parking_ = false;
-                    }
+                if (ended_before_start_locked(ctx, claim, parking_)) {
                     return;
                 }
                 try {
@@ -2767,15 +2761,15 @@ public:
                 if (claim.session != session_generation_) {
                     return;  // the slot could start after the connection that accepted it closed
                 }
+                cancel_body_of_stopped_claim_locked(claim);
                 if (!connected_ || ctx.stop_reason() != util::StopReason::None) {
                     // Stopped before it dispatched (a newer Park/FindHome/slew,
                     // AbortSlew, disconnect): drop the initiator's window with it,
                     // or Slewing reads true for the rest of its 8 s after the
                     // other operation has failed or finished. A superseded body
-                    // leaves it to the operation that replaced it.
-                    if (owns_slew_state_locked(ctx)) {
-                        slew_hold_.clear();
-                    }
+                    // leaves it to the operation that replaced it. The goto this one
+                    // displaced sends no stop, so a failed AbortSlew leaves it here (#3921).
+                    fail_async_slew_locked(ctx, slew_epoch, "SlewToCoordinatesAsync was stopped before it started");
                     return;
                 }
                 // open-astro#3903: a MoveAxis (or a sync) that takes an axis from the goto ends it, before its
@@ -7405,6 +7399,26 @@ private:
         phase_flag = false;
         set_slewing_cached_false_locked();
         stop_axes_if_cancelled_locked();
+    }
+
+    // For a slew, Park or FindHome body at its entry. A stop between the claim and the slot start meets no body to
+    // cancel, only the claim (#3921), so the body cancels itself and ends as one that a stop reached in time. Only
+    // Cancelled counts: a Tracking=false takes RA from a Park's claim and leaves the Park running.
+    void cancel_body_of_stopped_claim_locked(const SlewStart& claim) {
+        if (motion_owner_.stop_reason(claim.axes) == util::StopReason::Cancelled) {
+            slew_.cancel();  // this body: a newer one's claim would read Superseded here
+        }
+    }
+
+    // True when a Park or FindHome was ended before its body took the lock: the body sends no motion. An Unpark or an
+    // answered AbortSlew has dropped the phase flag; after a failed AbortSlew the body stops the axes.
+    bool ended_before_start_locked(util::OperationContext& ctx, const SlewStart& claim, bool& phase_flag) {
+        cancel_body_of_stopped_claim_locked(claim);
+        if (connected_ && phase_flag && ctx.stop_reason() == util::StopReason::None) {
+            return false;
+        }
+        abandon_slew_body_locked(ctx, phase_flag);
+        return true;
     }
 
     // The async goto body's failure path (open-astro#575). A cancellation

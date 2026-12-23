@@ -445,6 +445,9 @@ datagrams before each send so replies cannot get off-by-one.
   reads false and SiteLongitude is accepted as soon as it returns. The woken body takes the lock back after
   that, finds its flag down (`abandon_slew_body_locked()`) and sends nothing more; a landing settle wait reads
   nothing after a cancel. An AbortSlew whose stop throws leaves the flag up, and the body still stops the axes.
+  An AbortSlew or Unpark that lands before the slot has started the body finds none to cancel: a slew, Park or
+  FindHome body reads the cancelled claim (`cancel_body_of_stopped_claim_locked()`) or the dropped flag at its entry and
+  sends no motion, and stops the axes when AbortSlew's own stop failed (#3921).
   A goto that fails (a timed-out wait, a refused dispatch, a failed landing), async or
   synchronous, stops both axes before it drops Slewing (open-astro#2407), as a failed Park
   or FindHome does (`fail_async_phase_locked()`). It skips the stop when it was superseded
