@@ -796,21 +796,29 @@ private:
         if (cover_in_flight_.load()) {
             return {CoverState::Moving, {}};
         }
-        {
-            // The body records its failure before it clears cover_in_flight_,
-            // so there is no window between "no longer moving" and Error.
-            std::lock_guard<std::mutex> lock(failure_mutex_);
-            if (cover_failure_) {
-                return {CoverState::Error, "cover move failed: " + *cover_failure_};
-            }
-        }
+        seams_.cover_read_started();
         try {
             FlatPanelMotorizedStatus status;
             {
+                // This lock decides which reaches the port first, the read or a cover command, whose reply comes only
+                // once the cover has travelled (up to 30 s). The body takes it after cover_in_flight_ is set and before
+                // it sends, so a read that finds no move here is on the wire ahead of the command, and never behind it.
                 std::lock_guard<std::mutex> lock(cover_cache_mutex_);
+                if (cover_in_flight_.load()) {
+                    return {CoverState::Moving, {}};
+                }
+                {
+                    // The body records its failure before it clears cover_in_flight_,
+                    // so there is no window between "no longer moving" and Error.
+                    std::lock_guard<std::mutex> failure_lock(failure_mutex_);
+                    if (cover_failure_) {
+                        return {CoverState::Error, "cover move failed: " + *cover_failure_};
+                    }
+                }
                 const auto now = clock_.now();
                 if (!cover_status_read_at_ ||
                     now - *cover_status_read_at_ > std::chrono::milliseconds(kCoverStatusCacheMs)) {
+                    seams_.cover_read_claimed();
                     cover_status_cache_ = protocol_.get_motorized_status();
                     cover_status_read_at_ = now;
                 }
@@ -855,6 +863,12 @@ private:
             firmware_.clear();
         }
         connected_.store(false);
+        {
+            // The next connect reads the panel again; when that read fails, nothing of this session is served.
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            commanded_brightness_ = 0;
+            calibrator_engaged_ = false;
+        }
         // Cancel and join the bodies before the port closes: new commands
         // already throw NotConnected, queued light commands are dropped,
         // and a cover body mid-transaction finishes it (bounded by the
@@ -916,6 +930,8 @@ private:
                 std::optional<std::string> failure;
                 bool no_reply = false;
                 if (wait_for_calibrator_idle(ctx)) {  // see start_calibrator_task() fast path
+                    // Takes the status read lock: a read that claimed the wire ends first (read_cover()).
+                    invalidate_cover_status_cache();
                     try {
                         fn();
                     } catch (const FlatPanelReplyTimeout& e) {
@@ -1019,6 +1035,9 @@ private:
         // hold the brightness back for the whole move (PR #226 review).
         protocol_.set_light(on, on ? brightness : 0);
         std::lock_guard<std::mutex> lock(state_mutex_);
+        // teardown_locked() stores false and then clears this state under the same lock, so a command that finished
+        // during a disconnect must not write over the cleared state.
+        if (!connected_.load()) return;
         commanded_brightness_ = on ? brightness : 0;
         calibrator_engaged_ = on;
     }

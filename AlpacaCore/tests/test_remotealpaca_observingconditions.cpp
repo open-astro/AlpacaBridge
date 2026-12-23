@@ -343,6 +343,46 @@ TEST_CASE("Remote Alpaca ObservingConditions Driver - sensors the upstream lacks
     require_alpaca_error([&] { (void)oc.command_blind("x", false); }, AlpacaError::NotImplemented);
 }
 
+// #3922: ASCOM wants SensorDescription answered while disconnected. Only the upstream knows its sensors, so before the
+// first Connect the answer is NotConnected; after it, what the last Connect read stands through a Disconnect and a
+// loss. No answer calls the upstream.
+TEST_CASE("Remote Alpaca ObservingConditions Driver - SensorDescription answers while disconnected",
+          "[remotealpaca][observingconditions][unit]") {
+    Rig rig;
+    rig.upstream.remove_sensor("StarFWHM");
+    auto& oc = *rig.driver;
+    require_alpaca_error([&] { (void)oc.get_sensor_description("Temperature"); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)oc.get_sensor_description("StarFWHM"); }, AlpacaError::NotConnected);
+    CHECK(rig.http.calls() == 0);
+
+    rig.connect();
+    const auto check_after = [&] {
+        REQUIRE_FALSE(oc.get_connected());
+        const int calls = rig.http.calls();
+        CHECK(oc.get_sensor_description("Temperature") == "Temperature sensor");
+        CHECK(alpaca_error_message([&] { (void)oc.get_sensor_description("StarFWHM"); }, AlpacaError::NotImplemented) ==
+              kPrefix + "Property StarFWHM is not implemented");
+        require_alpaca_error([&] { (void)oc.get_sensor_description("Moonlight"); }, AlpacaError::InvalidValue);
+        require_alpaca_error([&] { (void)oc.get_temperature(); }, AlpacaError::NotConnected);
+        CHECK(rig.http.calls() == calls);
+    };
+    SECTION("after a Disconnect") {
+        rig.driver->set_connected(false);
+        check_after();
+        // The next Connect reads the sensors again.
+        rig.upstream.remove_sensor("Temperature");
+        rig.connect();
+        rig.driver->set_connected(false);
+        require_alpaca_error([&] { (void)oc.get_sensor_description("Temperature"); }, AlpacaError::NotImplemented);
+    }
+    SECTION("after a loss") {
+        rig.http.fail_next(1000);
+        for (int i = 0; i < 3; ++i) rig.poll();
+        rig.poll(alpacacore::util::kLinkStalenessBound);
+        check_after();
+    }
+}
+
 TEST_CASE("Remote Alpaca ObservingConditions Driver - an upstream error passes through unchanged with its host",
           "[remotealpaca][observingconditions][unit]") {
     Rig rig;

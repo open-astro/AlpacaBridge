@@ -147,6 +147,12 @@ struct GeminiFlatPanelMotorizedSeams {
     util::TestSpawn cover_spawn;
     /// The calibrator drain's slot. Set it while no calibrator command is running.
     util::TestSpawn calibrator_spawn;
+    /// In a CoverState or CoverMoving read that found no move under way, before it takes the status read lock; no lock
+    /// held.
+    util::TestHook<void()> cover_read_started;
+    /// In the same read once it holds the status read lock and is about to ask the panel, unless the cached reading is
+    /// fresh. Only that lock is held.
+    util::TestHook<void()> cover_read_claimed;
 };
 
 /// The seams of a Cover Lite driver, or of a Rev2 or Pro driver, from the factories above, valid for its lifetime. Two
