@@ -59,6 +59,7 @@ enum class Scenario {
     StopWithoutStatus,
     FailedStopKeepsCap,
     FailedAbortKeepsCap,
+    FailedAbortStopsGoTo,
     JogOverHome,
     TrackingEndsHome,
     LostJogReply,
@@ -199,13 +200,14 @@ private:
         require_capped(m);
     }
 
-    // The stop `fn` sends never reaches the mount.
+    // The stop `fn` sends never reaches the mount, nor does one the driver sends again within 10 s: only the cap is
+    // left.
     static void require_failed_stop_keeps_cap(MountSequence& m, const std::function<void()>& fn) {
         m.run(0, "MoveAxis axis=0");
         m.lose_stops(true);
         REQUIRE(error_code_of([&] { m.call(fn); }) != 0);
+        REQUIRE_FALSE(m.until([&] { return !m.state().axis_moving[0]; }, std::chrono::seconds(10)));
         m.lose_stops(false);
-        REQUIRE(m.state().axis_moving[0]);
         REQUIRE(reports_motion(m));
         require_capped(m);
     }
@@ -493,6 +495,22 @@ private:
             {Scenario::FailedAbortKeepsCap, "An AbortSlew of a MoveAxis that fails keeps Slewing and the cap (#3905)",
              [](MountSequence& m, const ScenarioTable&) {
                  require_failed_stop_keeps_cap(m, [&] { m.driver().abort_slew(); });
+             }},
+            {Scenario::FailedAbortStopsGoTo, "A GOTO whose AbortSlew was lost is stopped by the driver itself (#3921)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 m.connect();
+                 m.go_to(m.state());  // from Dec -55 to -75
+                 m.lose_stops(true);
+                 // 0 from a driver that sends its stops blind: only its stop check can find out.
+                 const int code = error_code_of([&] { m.call([&] { m.driver().abort_slew(); }); });
+                 INFO("AbortSlew answered " << code);
+                 m.lose_stops(false);
+                 REQUIRE(MountSequence::slewing(m.state()));
+                 REQUIRE(reports_motion(m));
+                 REQUIRE(m.until([&] { return !MountSequence::moving(m.state()); }, std::chrono::minutes(1)));
+                 const double dec = m.state().dec_degrees;
+                 INFO("The mount came to rest at Dec " << dec);
+                 REQUIRE(dec > -74);  // short of the target: stopped, not landed
              }},
             {Scenario::JogOverHome, "Slewing reads false after a MoveAxis over FindHome was stopped (#3905)",
              [](MountSequence& m, const ScenarioTable&) {

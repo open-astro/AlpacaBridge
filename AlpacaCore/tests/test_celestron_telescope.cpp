@@ -3155,6 +3155,58 @@ TEST_CASE("Celestron Link - a relink stop that fails is raised by Slewing",
     driver.set_connected(false);
 }
 
+// #3921: the link of the new session works, so the driver sends that stop again itself. The stop stays owed.
+TEST_CASE("Celestron Link - a relink stop that fails is sent again in the same session (#3921)",
+          "[celestron][telescope][unit][fake][link-lost][goto-safety]") {
+    SerialLinkRig rig;
+    auto& driver = *rig.driver;
+    rig.connect();
+    REQUIRE_NOTHROW(driver.move_axis(0, 1.0));
+    rig.mount->unplug_on(on_command('T'));
+    require_alpaca_error([&] { driver.set_tracking(false); }, err::NotConnected);
+    rig.replug();
+    rig.st->m_mute.store(true);
+    driver.set_connected(true);
+    REQUIRE(driver.get_connected());
+    rig.st->m_mute.store(false);
+    const int stops = rig.st->m_count.load();
+    // The poll body and the stop check. Not a REQUIRE: without the fix there is no stop check.
+    (void)rig.clock.wait_for_waiters(2, std::chrono::seconds(5));
+    for (int i = 0; i < 40; ++i) rig.advance(std::chrono::milliseconds(250));
+    CHECK(rig.st->m_count.load() == stops + 1);
+    CHECK(alpacacore::test::alpaca_error_message([&] { (void)driver.get_slewing(); }, err::DriverException)
+              .find("the mount may still be moving") != std::string::npos);
+    driver.set_connected(false);
+    rig.replug();
+    driver.set_connected(true);
+    REQUIRE(driver.get_connected());
+    const std::string received = rig.mount->received();
+    REQUIRE_FALSE(received.empty());
+    CHECK(received.front() == 'M');
+    driver.set_connected(false);
+}
+
+// #3921: a FindHome from rest that loses the link at its second start has one axis on its way home.
+TEST_CASE("Celestron Link - a FindHome that loses the link at its second start is stopped by the next Connect (#3921)",
+          "[celestron][telescope][unit][fake][link-lost][goto-safety]") {
+    SerialLinkRig rig;
+    auto& driver = *rig.driver;
+    rig.connect();
+    auto starts = std::make_shared<int>(0);
+    rig.mount->unplug_on([starts](const std::string& chunk) { return is_aux_command(chunk, 0x0B) && ++*starts == 2; });
+    CHECK_THROWS(driver.find_home());
+    REQUIRE(rig.mount->unplugged());
+    rig.replug();
+    driver.set_connected(true);
+    REQUIRE(driver.get_connected());
+    const std::string received = rig.mount->received();
+    REQUIRE_FALSE(received.empty());
+    CHECK(received.front() == 'M');
+    CHECK(relink_stops_lead(received, 0x10));
+    CHECK(relink_stops_lead(received, 0x11));
+    driver.set_connected(false);
+}
+
 // #2409 review: a relink stop the mount does not answer stays owed when a later handshake step then fails the
 // Connect, so the next Connect that opens the port sends the stops again ahead of the handshake.
 TEST_CASE("Celestron Link - a failed relink stop stays owed when the handshake then fails",

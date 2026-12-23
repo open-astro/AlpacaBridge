@@ -726,7 +726,7 @@ TEST_CASE("Celestron telescope - AbortSlew of a GOTO the hand controller reports
     CHECK(rig.driver->get_slewing());
 }
 
-TEST_CASE("Celestron telescope - an Unpark whose stop failed keeps its own failure, with no stop check",
+TEST_CASE("Celestron telescope - an Unpark whose stop failed keeps its own failure through the stop check",
           "[celestron][telescope][mutation][park]") {
     Rig rig;
     rig.handset->goto_never_ends.store(true);
@@ -739,7 +739,7 @@ TEST_CASE("Celestron telescope - an Unpark whose stop failed keeps its own failu
     rig.handset->reject_stop.store(true);
     CHECK(alpacacore::test::error_code_of([&] { rig.driver->unpark(); }) == alpacacore::AlpacaError::DriverException);
     (void)step_until(rig, [] { return false; }, 40);
-    CHECK(verification.state->id.load() == std::thread::id{});
+    CHECK(verification.state->id.load() != std::thread::id{});  // #3921
     CHECK(slewing_text(*rig.driver).find("Unpark could not stop the park slew") != std::string::npos);
 }
 
@@ -1107,7 +1107,7 @@ TEST_CASE("Celestron telescope - a blocking slew whose status reads fail reports
     CHECK(slew.message.find("stopping after failure failed") != std::string::npos);
 }
 
-TEST_CASE("Celestron telescope - a FindHome past its bound whose stop failed starts no stop check",
+TEST_CASE("Celestron telescope - a FindHome past its bound whose stop failed sends its stop again",
           "[celestron][telescope][mutation][home]") {
     Rig rig;
     rig.handset->hold_home.store(true);
@@ -1118,16 +1118,16 @@ TEST_CASE("Celestron telescope - a FindHome past its bound whose stop failed sta
     REQUIRE_NOTHROW(rig.driver->find_home());
     rig.handset->reject_stop.store(true);
     rig.set_answer([](const std::string& c) -> std::optional<std::string> {
-        if (c == "L") return std::string("1#");  // the mount reads as moving: a stop check would resend its stops
+        if (c == "L") return std::string("1#");  // the mount reads as moving: the stop check resends its stops
         return std::nullopt;
     });
     const int cancels = rig.count('M');
     alpacacore::test::advance_polling(rig.clock, std::chrono::seconds(305));
     (void)step_until(rig, [] { return false; }, 40);
     const std::string text = slewing_text(*rig.driver);
-    CHECK(verification.state->id.load() == std::thread::id{});
+    CHECK(verification.state->id.load() != std::thread::id{});  // #3921
     CHECK(text.find("stopping after failure failed") != std::string::npos);
-    CHECK(rig.count('M') - cancels == 1);  // the failure stop only
+    CHECK(rig.count('M') - cancels == 3);  // the failure stop and two more
 }
 
 TEST_CASE("Celestron telescope - the cap of a jog that took one axis from a GOTO reports its stop's outcome",
@@ -1356,7 +1356,7 @@ TEST_CASE("Celestron telescope - a failed Park dispatch whose stops were answere
         3s));
 }
 
-TEST_CASE("Celestron telescope - a Park or slew past its deadline whose stop failed starts no stop check",
+TEST_CASE("Celestron telescope - a Park or slew past its deadline whose stop failed starts a stop check",
           "[celestron][telescope][mutation]") {
     for (const bool park : {true, false}) {
         CAPTURE(park);
@@ -1379,7 +1379,7 @@ TEST_CASE("Celestron telescope - a Park or slew past its deadline whose stop fai
         alpacacore::test::advance_polling(rig.clock, std::chrono::seconds(park ? 305 : 125));
         REQUIRE(step_until(rig, [&] { return rig.motion.state->exited.load(); }, 40));
         const std::string text = slewing_text(*rig.driver);
-        CHECK(verification.state->id.load() == std::thread::id{});
+        CHECK(verification.state->id.load() != std::thread::id{});  // #3921
         CHECK(text.find("stopping after failure failed") != std::string::npos);
         CHECK(text.find(alpacacore::util::kStopNotVerifiedText) == std::string::npos);
     }

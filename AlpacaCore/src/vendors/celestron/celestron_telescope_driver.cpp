@@ -1603,10 +1603,11 @@ public:
     // Sends the failure stops with mutex_ free and publishes the outcome: Sent finishes the failure, Busy keeps the
     // stop pending for the next poll tick, Superseded drops it. Busy never writes over a stop handed on to a claim
     // that still holds the mount: a retry that read the stop before an initiator handed it on leaves it handed on.
-    void send_failure_stop(const util::MotionClaim& claim, const std::string& message, bool home) const {
+    // A stop that failed is sent again by the stop check, as a failed AbortSlew's is (start_stop_check()).
+    void send_failure_stop(const util::MotionClaim& claim, const std::string& message, bool home) {
         const FailureStop stop = stop_park_slew_unless_superseded(claim);
         seams_.failure_stop(FailureStopStep::BeforePublish);
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
         if (!connected_) return;
         if (stop.outcome == StopOutcome::Busy) {
             if (!pending_stop_ || same_claim(pending_stop_->claim, claim) || lost_locked(pending_stop_->claim)) {
@@ -1624,13 +1625,14 @@ public:
                 // The stop released the initiator lock. A newer command owns its Slewing flag and failure.
                 finish_slew_poll_failure_locked(message, stop.error);
             }
+            if (!lost_locked(claim)) start_stop_check(lock, home ? "FindHome" : "SlewToCoordinates", stop.error);
         }
     }
 
     // Poll tick: retries a stop that found an initiator busy. Disconnect clears it with the session; a newer motion
     // drops it in send_failure_stop, once no initiator is busy, so an initiator that fails before it sends anything can
     // hand it back first (keep_pending_stop_locked).
-    void retry_pending_stop() const {
+    void retry_pending_stop() {
         PendingStop pending;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -1844,9 +1846,7 @@ public:
         }
         slew_hold_.clear();
         ALPACA_LOG_WARN("Celestron", message);
-        if (verify_stop && stop_error.empty()) {
-            start_stop_check(lock, "Park");
-        }
+        start_stop_check(lock, "Park", stop_error, verify_stop);
     }
 
     // Blocking and asynchronous slews use the same stop and error publication. The caller supplies its claim
@@ -1870,9 +1870,7 @@ public:
         slew_hold_.clear();
         drop_poll_in_flight_locked();
         ALPACA_LOG_WARN("Celestron", message);
-        if (verify_stop && stop_error.empty()) {
-            start_stop_check(lock, member);
-        }
+        start_stop_check(lock, member, stop_error, verify_stop);
     }
 
     void fail_slew(std::unique_lock<std::mutex>& lock, const std::string& message, util::OperationContext& ctx,
@@ -1913,11 +1911,12 @@ public:
         slew_hold_.clear();
         drop_poll_in_flight_locked();
         ALPACA_LOG_WARN("Celestron", message);
+        start_stop_check(lock, "SlewToCoordinates", stop_error);
     }
 
     // `claim` is the motion claim the failing read was taken under.
     void fail_slew_poll(std::unique_lock<std::mutex>& lock, const std::string& message,
-                        const util::MotionClaim& claim) const {
+                        const util::MotionClaim& claim) {
         begin_motion_failure_locked(message);
         without_lock(lock, [&] { send_failure_stop(claim, message, false); });
     }
@@ -1938,12 +1937,13 @@ public:
     }
 
     // The FindHome dispatch failure: the hold of a GOTO that FindHome took over ends with it (decision 0022 rule 2).
-    void fail_home(std::unique_lock<std::mutex>& lock, const std::string& message) const {
+    void fail_home(std::unique_lock<std::mutex>& lock, const std::string& message) {
         const util::MotionClaim claim = slew_claim_;  // the FindHome's own
         slew_hold_.clear();
         begin_home_failure_locked(message);
-        finish_home_failure_locked(claim, message,
-                                   stop_park_slew(lock, [this, &claim] { return !lost_locked(claim); }));
+        const std::string stop_error = stop_park_slew(lock, [this, &claim] { return !lost_locked(claim); });
+        finish_home_failure_locked(claim, message, stop_error);
+        if (!lost_locked(claim)) start_stop_check(lock, "FindHome", stop_error);
     }
 
     // The two halves of fail_home, for the status poll, which sends the stop between them with mutex_ free
@@ -2619,9 +2619,7 @@ public:
                 last_home_error_.clear();
                 last_slew_error_ = "Unpark could not stop the park slew: " + stop_error;
             }
-            if (verify_stop && stop_error.empty()) {
-                start_stop_check(lock, "Unpark");  // the park's stops, verified as AbortSlew's are (#2409)
-            }
+            start_stop_check(lock, "Unpark", stop_error, verify_stop);  // verified as AbortSlew's are (#2409)
         }
         if (!stop_error.empty()) {
             throw AlpacaException("Unpark could not stop the park slew: " + stop_error, AlpacaError::DriverException);
@@ -2686,7 +2684,8 @@ public:
                 keep_leftover_locked(leftover);
                 last_home_error_.clear();
                 last_slew_error_ = "MoveAxis stop failed: " + stop_error;
-                // The mount may still be moving: leave Slewing and the slew state as they were.
+                // The mount may still be moving: Slewing raises the failure while the check sends the stops again.
+                start_stop_check(lock, "MoveAxis", stop_error);
                 throw AlpacaException("MoveAxis stop failed: " + stop_error, AlpacaError::DriverException);
             }
             homing_ = false;
@@ -2748,9 +2747,7 @@ public:
             }
         }
         clear_motion_errors_locked();
-        if (verify_stop) {
-            start_stop_check(lock, "MoveAxis");  // the GOTO's stops, verified as AbortSlew's are (#2409)
-        }
+        start_stop_check(lock, "MoveAxis", {}, verify_stop);  // the GOTO's stops, verified as AbortSlew's are (#2409)
         if (moving) {
             // With no driver mutex (decision 0006 rule 4) and initiator_mutex_ still held: a newer MoveAxis starts its
             // cap only after this one, and a refused start's stop goes out before any newer command. It stops the axis
@@ -2780,12 +2777,15 @@ public:
     void abort_slew() override {
         std::lock_guard<std::mutex> ilock(initiator_mutex_);
         bool was_moving = false;
+        bool may_move = false;
         std::uint8_t leftover = 0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             check_connected();
             check_not_fully_parked_locked("AbortSlew");  // AbortSlew may end a park in flight
             was_moving = motion_to_verify_locked();
+            // Wider than was_moving: this claim ends the check of an earlier stop that failed (its error is stored).
+            may_move = driver_motion_active_locked();
             leftover = leftover_axes_locked();
             // The claim supersedes the slew or park body, which finds itself Superseded and writes nothing. It is
             // bumped before any stop goes out: a blocking slew that sees the mount stopped must also see that it
@@ -2813,27 +2813,35 @@ public:
             keep_leftover_locked(leftover);
             last_home_error_.clear();
             last_slew_error_ = "AbortSlew stop failed: " + stop_error;
-            // The mount may still be moving: leave Slewing and the slew state as they were.
+            // The mount may still be moving, and the claim above ended the body and the bound that would stop it: leave
+            // the slew state as it was and let the check send the stops again (#3921).
+            if (may_move) start_stop_check(lock, "AbortSlew", stop_error);
             throw AlpacaException("AbortSlew stop failed: " + stop_error, AlpacaError::DriverException);
         }
         // AbortSlew clears a stored motion error only after all stop
         // commands are acknowledged.
         clear_motion_errors_locked();
-        clear_pulse_guiding_locked();
-        homing_ = false;
-        slew_hold_.clear();
-        set_jogs_locked(false, false);
-        move_axis_cap_.cancel_all();
+        end_stopped_motion_locked();
         // #2409, the shared verified stop: an acknowledged stop is not a stopped mount. When a motion was under way,
         // Slewing stays true while a body on its own slot (abort_verify_, so its start never reaps a slew body's
         // thread) checks the mount stopped, sending the stop again as
         // util::StopVerifier asks; one that never verifies leaves util::kStopNotVerifiedText for Slewing. An idle
         // mount has nothing to verify.
         set_slewing_locked(was_moving);
-        if (!was_moving) {
-            return;
+        start_stop_check(lock, "AbortSlew", {}, was_moving);
+    }
+
+    // Ends every motion the stops on both axes were sent for, but for the Slewing flag. The lease book is told
+    // under mutex_ beside the jog flags (#2856), or an expired lease would send a stop that clears a stored failure.
+    void end_stopped_motion_locked() {
+        for (const int axis : {0, 1}) {
+            if (manual_axis_slewing_[axis]) move_axis_leases().note_axis_stopped(axis);
         }
-        start_stop_check(lock, "AbortSlew");
+        clear_pulse_guiding_locked();
+        homing_ = false;
+        slew_hold_.clear();
+        set_jogs_locked(false, false);
+        move_axis_cap_.cancel_all();
     }
 
     // #2409: whether a stop sent now stops motion, so it is verified: a MoveAxis, or a GOTO, Park or FindHome in
@@ -2844,18 +2852,27 @@ public:
                (last_slew_error_.empty() && driver_motion_active_locked());
     }
 
-    // #2409: the verified stop after an acknowledged stop (AbortSlew, MoveAxis(axis, 0) during a GOTO, Unpark during a
-    // Park), sent by the caller, which holds the initiator lock. Under mutex_, released around the start and held again
-    // on return: publishes Slewing true and starts verify_abort_stop() on abort_verify_. The check watches the
-    // motion owner's axes from now (observe(), after the caller's stop cancelled them): a newer motion command claims
-    // them, a newer stop or a disconnect cancels them, and either ends the check. A refused worker leaves the
-    // stop unverified. Retain both the initiating failure and the reason the stop could not be checked.
-    void start_stop_check(std::unique_lock<std::mutex>& lock, const char* who) {
+    // #2409, #3921: the check that follows a caller's stop, answered or failed. Under mutex_, released around the start
+    // and held again on return: publishes Slewing true and starts verify_abort_stop() on abort_verify_. The check
+    // watches the motion owner's axes from now (observe(), after the caller's stop cancelled them): a newer motion
+    // command claims them, a newer stop or a disconnect cancels them, and either ends the check. A refused worker
+    // leaves the stop unverified. Retain both the initiating failure and the reason the stop could not be checked.
+    // `stop_error` (#3921): why the caller's stop failed; its failure is stored. The check then sends the stops again
+    // and keeps that failure whatever it finds; it ends the motion state only once a stop was answered and the mount
+    // is still. On a lost link nothing can be sent: Slewing stays true, so the next Connect owes the stop
+    // (relink_stop_). An answered stop is checked only when `verify_answered`.
+    void start_stop_check(std::unique_lock<std::mutex>& lock, const char* who, const std::string& stop_error,
+                          bool verify_answered = false) {
+        const bool stop_answered = stop_error.empty();
+        if (stop_answered && !verify_answered) return;
         set_slewing_locked(true);
+        if (!stop_answered && link_lost()) return;
         const util::MotionClaim watch = motion_owner_.observe(util::MotionOwner::kBothAxes);
         try {
             without_lock(lock, [&] {
-                abort_verify_.start([this, watch](util::OperationContext& ctx) { verify_abort_stop(ctx, watch); });
+                abort_verify_.start([this, watch, stop_answered](util::OperationContext& ctx) {
+                    verify_abort_stop(ctx, watch, stop_answered);
+                });
             });
         } catch (const std::exception& e) {
             const std::string failure =
@@ -2874,21 +2891,26 @@ public:
     // initiator, a stop or a disconnect owns it otherwise, decision 0006 rule 6), then reads or sends with mutex_
     // free (decision 0016); a body that owns nothing reads nothing, sends nothing and writes nothing, and never
     // cancels the slot, which may hold a newer check.
-    void verify_abort_stop(util::OperationContext& ctx, const util::MotionClaim& watch) {
+    // `stop_answered`: whether the caller's stop was. Until one is, no read can verify: a slow jog looks still.
+    void verify_abort_stop(util::OperationContext& ctx, const util::MotionClaim& watch, const bool stop_answered) {
         const auto owns = [this, &ctx, &watch] { return body_owns_locked(ctx) && !lost_locked(watch); };
         bool first_stop_already_sent = true;
+        bool any_stop_answered = stop_answered;
         util::StopVerifyHooks hooks;
         const auto send_stop = [&] {
             if (std::exchange(first_stop_already_sent, false)) return;
             std::unique_lock<std::mutex> lock(mutex_);
             if (!owns()) return;
             const std::string stop_error = stop_park_slew(lock, owns);
-            if (!stop_error.empty()) {
+            if (stop_error.empty()) {
+                any_stop_answered = true;
+            } else {
                 ALPACA_LOG_WARN("Celestron", "AbortSlew: the resent stop failed: " + stop_error);
             }
         };
         hooks.send_stop = std::ref(send_stop);
         hooks.read_status = [&]() -> std::optional<util::MotionStatusReading> {
+            if (!any_stop_answered) return std::nullopt;
             bool hc = false;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
@@ -2916,12 +2938,19 @@ public:
         try {
             if (!util::run_verified_stop(ctx, clock_, hooks)) return;  // cancelled or superseded: the new owner's
             std::lock_guard<std::mutex> lock(mutex_);
-            if (owns()) set_slewing_locked(false);
+            if (!owns()) return;
+            if (!stop_answered) end_stopped_motion_locked();  // what the failed stop left set
+            set_slewing_locked(false);
         } catch (const AlpacaException& ex) {
             std::lock_guard<std::mutex> lock(mutex_);
             if (!owns()) return;
-            last_home_error_.clear();
-            last_slew_error_ = ex.what();
+            if (stop_answered || last_slew_error_.empty()) {
+                last_home_error_.clear();
+                last_slew_error_ = ex.what();
+            } else {
+                last_slew_error_ += std::string("; ") + ex.what();
+                if (!last_home_error_.empty()) last_home_error_ = last_slew_error_;
+            }
             ALPACA_LOG_ERROR("Celestron", last_slew_error_);
         }
     }
@@ -3056,7 +3085,8 @@ private:
                 ALPACA_LOG_ERROR("Celestron", relink_stop_failure);
                 // Still owed: only a stop that went out clears it (#3072 review), so the next Connect that opens the
                 // port sends the stops again, whether this Connect completes or a later handshake step fails it. A
-                // Connect that completes raises the failure through Slewing in that session.
+                // Connect that completes raises the failure through Slewing in that session, whose stop check sends
+                // the stops again (#3921).
             }
         }
         {
@@ -3260,10 +3290,8 @@ private:
         // Last step: any throw above keeps a failed relink stop owed for the next Connect. set_connected() clears it
         // once the status poll has started too; this session reports a failed relink stop through Slewing.
         connected_ = true;
-        if (relink_stop_sent) {
-            relink_stop_.stop_sent();
-            start_stop_check(lock, "Reconnect");
-        }
+        if (relink_stop_sent) relink_stop_.stop_sent();
+        start_stop_check(lock, "Reconnect", relink_stop_failure, relink_stop_sent);
     }
 
     void check_connected() const {
@@ -3434,8 +3462,8 @@ private:
         }
     }
 
-    // AbortSlew's stop and published state, for a refused start whose claim superseded a body in flight. A failed
-    // stop leaves Slewing as it was: the mount may still be moving.
+    // AbortSlew's stop and published state, for a refused start whose claim superseded a body in flight. After
+    // a failed stop Slewing reads true while the check sends the stops again: the mount may still be moving.
     void stop_after_refused_start(std::unique_lock<std::mutex>& lock) {
         // initiator_mutex_ is held: no other command can claim or cancel before these stops are sent.
         const std::string stop_error = stop_park_slew(lock, [] { return true; });
@@ -3445,12 +3473,10 @@ private:
             ALPACA_LOG_ERROR("Celestron",
                              "stop after refused slew start failed: " + stop_error + "; the mount may still be moving");
         }
-        homing_ = false;
         parking_ = false;
+        end_stopped_motion_locked();
         motion_owner_.cancel(util::MotionOwner::kBothAxes);
-        slew_hold_.clear();
-        set_jogs_locked(false, false);
-        move_axis_cap_.cancel_all();
+        start_stop_check(lock, "Refused start", stop_error);
     }
 
     // Ends every pulse's state: the IsPulseGuiding windows and the position holds and corrections they armed
@@ -3955,7 +3981,7 @@ private:
                 // shared verified stop checks the mount is still, as AbortSlew's stop is checked (#2409).
                 std::unique_lock<std::mutex> lock(mutex_);
                 if (connected_ && !lost_locked(home_claim) && last_slew_error_ == failure) {
-                    start_stop_check(lock, "FindHome");
+                    start_stop_check(lock, "FindHome", {}, /*verify_answered=*/true);
                 }
             }
             if (home.error) {
@@ -4100,7 +4126,7 @@ private:
     // the read knows it owns the mount from what it was given, not from a comment. It is compared with the owner after
     // the read (lost_locked()), which stays lost for good after any later claim or cancel: never call this from the
     // status poll with a stale claim, or slewing_cached_ freezes.
-    bool poll_hardware_slewing(std::unique_lock<std::mutex>& lock, const util::MotionClaim& claim) const {
+    bool poll_hardware_slewing(std::unique_lock<std::mutex>& lock, const util::MotionClaim& claim) {
         // A successful GOTO dispatch cleared the manual-axis and home flags. Only a newer claim can set them
         // again. Check that claim before touching the wire; the caller drops any superseded result.
         if (lost_locked(claim)) return slewing_cached_;

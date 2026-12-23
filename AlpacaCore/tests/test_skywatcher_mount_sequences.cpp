@@ -163,6 +163,7 @@ TEST_CASE("Sky-Watcher - shared motion scenarios", "[skywatcher][telescope][unit
              {Scenario::StopWithoutStatus, kNoSuchFault},
              {Scenario::FailedStopKeepsCap, "a failed stop drops the cap (#3921)"},
              {Scenario::FailedAbortKeepsCap, "a failed stop drops the cap (#3921)"},
+             {Scenario::FailedAbortStopsGoTo, kNoSuchFault},
              {Scenario::JogOverHome, "a MoveAxis fails the AutoHome it interrupts, and Slewing raises that (#3903)"},
              {Scenario::LostJogReply, kNoSuchFault},
              {Scenario::DisconnectKeepsGoTo, "the driver runs a GOTO itself, and its Disconnect stops both axes"},
