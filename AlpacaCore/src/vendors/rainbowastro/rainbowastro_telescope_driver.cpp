@@ -3732,6 +3732,8 @@ private:
                 ALPACA_LOG_INFO(kLogTag, "Parked");
                 break;
             case MotionFamily::Home:
+                // TODO(rainbowastro-hw): whether the mount still tracks after :Ch#. If it does, it leaves home while
+                // AtHome reads true, and the landing has to turn Tracking off first (#3921).
                 at_home_ = true;
                 ALPACA_LOG_INFO(kLogTag, "FindHome: the mount is at home");
                 break;
@@ -4691,7 +4693,8 @@ private:
     bool at_park_ = false;
     bool parking_ = false;
     bool at_home_ = false;
-    std::uint64_t session_ = 0;     // under mutex_: moves on with every connect, disconnect and link loss
+    // Under mutex_: moves on with every connect and disconnect. After a link loss check_connected() refuses until then.
+    std::uint64_t session_ = 0;
     double park_altitude_degrees_;  // the SetPark position (Park slews there with :Sa/:Sz/:MA#)
     double park_azimuth_degrees_;
     std::optional<Site> site_;
