@@ -306,12 +306,12 @@ public:
         return std::chrono::duration<double>(clock_.now() - reading_->at).count();
     }
 
+    // Fixed text, so it needs no connection (ASCOM: SensorDescription works while disconnected).
     std::string get_sensor_description(std::string_view property_name) const override {
         const std::string key = normalize_property_name(std::string(property_name));
         if (!is_ascom_sensor_name(key)) {
             throw AlpacaException("Unknown sensor property", AlpacaError::InvalidValue);
         }
-        require_connected();
         if (key != "cloudcover") {
             throw AlpacaException("Sensor not implemented", AlpacaError::PropertyNotImplemented);
         }

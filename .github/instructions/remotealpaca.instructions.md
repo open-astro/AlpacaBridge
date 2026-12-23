@@ -68,10 +68,11 @@ Config (`remotealpaca_fields.h`, the same four fields for every proxied device t
   poll period, start to start; `max_age` is two periods. The driver holds no `PolledLinkHealth`, poll slot or loss
   latch of its own. A stale frame is served, never refused: the sensor getters, `AveragePeriod` and
   `TimeSinceLastUpdate` (the upstream's value plus the frame's age on the task clock). `SensorDescription`, `Name` and
-  `Description` are read at Connect. An upstream error on one member is kept in the frame and thrown unchanged by its
-  getter; it is an answer, not a failed poll. `DeviceState` is the base class's, from the same getters: the upstream's
-  values, omitted while this server's link is faulted and empty while it is lost (the base class is `final`, so no
-  extra member is added).
+  `Description` are read at Connect. `SensorDescription` keeps the last Connect's answer after a Disconnect or a loss,
+  and is `NotConnected` until a Connect has read the sensors (#3922). An upstream error on one member is kept in the
+  frame and thrown unchanged by its getter; it is an answer, not a failed poll. `DeviceState` is the base class's, from
+  the same getters: the upstream's values, omitted while this server's link is faulted and empty while it is lost (the
+  base class is `final`, so no extra member is added).
 - **Link (decision 0009).** A poll with no usable reply is one failed exchange; three in a row latch the fault
   (`Connected` stays true, the frame is refused with `DriverException`, the next good poll clears it), and a fault
   standing, or a frame no poll or `Refresh` refreshed, for `max(util::kLinkStalenessBound, 3 x poll period)` (the

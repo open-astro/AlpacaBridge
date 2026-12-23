@@ -51,8 +51,8 @@ policy with the same two deltas:
   its own error and does not count; a good one clears the fault.
 - **The staleness bound is `max(util::kLinkStalenessBound, 2 x poll_interval)`**, from the latch stamp on the task
   clock. With the default 600 s poll the feed latches at the third failed poll and is lost at the fifth: `Connected`
-  false, every member `NotConnected`, the poll ends and the cached snapshot and sensor times are dropped. Only the
-  client's Connect relinks.
+  false, every member but `SensorDescription` `NotConnected`, the poll ends and the cached snapshot and sensor times are
+  dropped. Only the client's Connect relinks.
 
 Unlike WeeWX, the poll waits one interval before its first fetch: the Connect has just fetched, and a second call at
 once spends the free plan's budget (1000 calls a day) for nothing.
@@ -65,11 +65,15 @@ parsed number, so no epoch can overflow and the age is never negative.
 
 #### Served state
 
-Every sensor getter, `TimeSinceLastUpdate` and `SensorDescription` serve the last committed reply under the driver's
+Every sensor getter and `TimeSinceLastUpdate` serve the last committed reply under the driver's
 leaf `data_mutex_` and never fetch (decision 0016). A frame is never refused for its age alone: its age is what
 `TimeSinceLastUpdate` reports. While the fault is latched the getters refuse with `DriverException`; once the feed is
 lost they throw `NotConnected`. A reply is dropped when the served one comes from a fetch that started later, so a slow
 `Refresh` never overwrites a newer poll (issue #3922).
+
+`SensorDescription` answers while disconnected (issue #3922), as WeeWX: a sensor OpenWeather has reported since the
+driver started keeps its description, one it has not reported is `NotConnected`, and SkyBrightness, SkyQuality,
+SkyTemperature and StarFWHM are `PropertyNotImplemented`.
 
 #### Tests
 
