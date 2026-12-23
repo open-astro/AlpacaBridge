@@ -788,6 +788,45 @@ TEST_CASE("ZWO telescope clock - a blocking slew that another command or session
                          ended_by == "reconnect" ? AlpacaError::NotConnected : AlpacaError::InvalidOperation);
 }
 
+// #3909, #3921: the settle time belongs to the GOTO that landed. A command that is refused, cannot be sent or moves
+// nothing leaves it, and the blocking slew waits it out once.
+TEST_CASE("ZWO telescope clock - a command that moves nothing leaves the settle time of a GOTO",
+          "[zwo][telescope][unit][clock]") {
+    const std::string command = GENERATE("AbortSlew", "Unpark", "slew");
+    CAPTURE(command);
+    Rig rig;
+    rig.connect();
+    rig.driver->set_slew_settle_time(20);
+    rig.mount.set_slew_duration(1s);
+    const auto start = rig.clock.now();
+    auto& slew = rig.call([&] { rig.driver->slew_to_coordinates(6.0, 30.0); });
+    REQUIRE(rig.mount.wait_for_count(":MS", 1, kReal));
+    rig.await_poll_resumed();
+    rig.wait_for_blocked_caller();
+    for (int i = 0; i < 16; ++i) rig.advance(250ms);
+    REQUIRE_FALSE(rig.mount.slewing());
+    REQUIRE(rig.driver->get_slewing());
+    if (command == "AbortSlew") {
+        const alpacacore::test::FailedZwoSend fail(":Q#");
+        require_alpaca_error([&] { rig.driver->abort_slew(); }, AlpacaError::DriverException);
+    } else if (command == "Unpark") {
+        rig.driver->unpark();
+    } else {
+        rig.mount.reject_goto("e5", 1);
+        rig.driver->slew_to_coordinates_async(7.0, 35.0);
+        REQUIRE(rig.mount.wait_for_count(":MS", 2, kReal));
+        rig.await_poll_resumed();
+    }
+    while (rig.clock.now() - start < 19s) rig.advance(250ms);
+    CHECK_FALSE(ready(slew));
+    if (command != "slew") CHECK(rig.driver->get_slewing());  // else it raises the refusal
+    rig.advance_until([&] { return ready(slew, 2ms); }, 100ms, 5s);
+    REQUIRE(ready(slew, kReal));
+    CHECK_NOTHROW(slew.get());
+    CHECK(rig.clock.now() - start < 23s);
+    if (command != "slew") CHECK_FALSE(rig.driver->get_slewing());
+}
+
 // #3921: a refused retarget leaves the first GOTO running, so its blocking caller waits on and learns that it landed.
 TEST_CASE("ZWO telescope clock - a blocking slew outlasts another client's refused slew",
           "[zwo][telescope][unit][clock]") {
