@@ -7175,6 +7175,39 @@ TEST_CASE("iOptron motion bound - a deadline stop the mount ignored once is sent
     driver->set_connected(false);
 }
 
+// #3905: the mount reads stopped and still here, which proves nothing while no stop went out: a slow motion reads the
+// same. The stop check sends the stop that the bound could not send.
+TEST_CASE("iOptron motion bound - a deadline stop that could not be sent is sent again although the mount reads still",
+          "[ioptron][telescope][unit][fake][goto-safety][send-fault]") {
+    FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_system_status(1);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    alpacacore::test::MotionWorker check;
+    io::seams_for_testing(*driver).stop_verify_spawn.set(check.spawn());
+    age_past_connect_grace(clock);
+    MotionBoundThread watchdog;
+    watchdog.attach(*driver);
+    alpacacore::test::SendFaultGuard<io::iOptronProtocolWrapper> fault(
+        EHOSTUNREACH, [](const std::string& command) { return command == ":Q#"; });
+
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(12.0, 20.0));
+    REQUIRE(wait_for_goto_dispatch(mount));
+    mount.set_system_status(2);
+    REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
+    fault.arm();
+    clock.advance(std::chrono::seconds(77));
+    REQUIRE(wait_until([&] { return fault.failed() == 1; }));
+    REQUIRE(check.parked(clock));
+    fault.disarm();
+    mount.set_system_status(1);
+    advance_verify_for(clock, std::chrono::seconds(4));
+    CHECK(mount.count(":Q#") == 1);
+    CHECK(contains(slewing_failure(*driver), "stopping the mount failed"));
+    driver->set_connected(false);
+}
+
 // Issue #2762: the async GOTO's deadline stop restores Tracking the way AbortSlew does (#2000), once the stop check
 // has verified the stop. FakeIoptronMount::set_goto_tracks_off models the HAE29C: :Q# leaves tracking off. (The
 // MoveAxis cap restores Tracking itself, #2651.)

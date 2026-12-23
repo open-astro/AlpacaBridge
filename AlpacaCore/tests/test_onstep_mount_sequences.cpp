@@ -73,6 +73,7 @@ TEST_CASE("OnStep - shared motion scenarios", "[onstep][telescope][unit][mount-s
                                                {Scenario::CappedJogEndsGoTo, kNoGuideInGoTo},
                                                {Scenario::FailedStopKeepsCap, kBlind},
                                                {Scenario::FailedAbortKeepsCap, kBlind},
+                                               {Scenario::LostCapStopRaises, kBlind},
                                                {Scenario::LostJogReply, kBlind},
                                                {Scenario::JogOverHome, "OnStepX starts no axis move while a home runs"},
                                            }});

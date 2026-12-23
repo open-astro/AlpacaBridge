@@ -90,6 +90,7 @@ TEST_CASE("SynScan - shared motion scenarios", "[synscan][telescope][unit][mount
                                           {.skips =
                                                {
                                                    {Scenario::FailedStopKeepsCap, kBlind},
+                                                   {Scenario::LostCapStopRaises, kBlind},
                                                    {Scenario::LostJogReply, kBlind},
                                                    {Scenario::JogOverHome, "the handset protocol has no FindHome"},
                                                },
