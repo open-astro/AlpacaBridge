@@ -4608,11 +4608,12 @@ private:
     std::condition_variable pulse_send_cv_;
     // Orders initiators (open-astro#2073): SlewAsync holds it across the claim and goto_slot_.start(); Park, FindHome,
     // MoveAxis, Unpark and AbortSlew from before fence_goto() until their own command is sent, so no GOTO claims in
-    // between; Tracking=true across its ":Te" (#3921). Lock order: first, then pulse_start_mutex_, target_write_mutex_,
-    // pulse_mutex_, the protocol mutex and mutex_ last (the leaf). Not a state lock: no getter takes it, so it may be
-    // held across wire I/O, including the pulse-send wait in end_pulses(). Never taken by a body, fence_goto(), a
-    // getter or set_connected(), except the host clock re-sync body (run_clock_resync()) and the poll body's motion
-    // bounds (enforce_motion_bounds(), #2408), which only try_lock it and so never wait for it.
+    // between; Tracking=true across its ":Te" and SetPark across its check and its command (#3921). Lock order: first,
+    // then pulse_start_mutex_, target_write_mutex_, pulse_mutex_, the protocol mutex and mutex_ last (the leaf). Not a
+    // state lock: no getter takes it, so it may be held across wire I/O, including the pulse-send wait in end_pulses().
+    // Never taken by a body, fence_goto(), a getter or set_connected(), except the host clock re-sync body
+    // (run_clock_resync()) and the poll body's motion bounds (enforce_motion_bounds(), #2408), which only try_lock it
+    // and so never wait for it.
     std::mutex initiator_mutex_;
     // Test seams, bound in the constructor; empty in production. The destructor joins every body that runs a hook
     // before any member dies.
