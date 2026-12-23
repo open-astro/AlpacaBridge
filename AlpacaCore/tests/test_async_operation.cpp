@@ -936,6 +936,44 @@ TEST_CASE("AsyncOperation - a body on a tracking fake clock counts as woken unti
     op.cancel_all_and_join();
 }
 
+// #3909: a wait that another thread ends, as the release of a state poll held off the line.
+TEST_CASE("FakeTaskClock - a tracked body counts as woken when another thread ends its wait",
+          "[util][async_operation][unit]") {
+    using namespace std::chrono_literals;
+    FakeTaskClock clock;
+    clock.set_track_task_starts(true);
+    OperationGeneration generation;
+    AsyncOperation op("test", generation, clock);
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool held = true;
+    std::promise<void> left_wait, finish;
+    auto finished = finish.get_future().share();
+    op.start([&, finished](OperationContext&) {
+        {
+            std::unique_lock<std::mutex> lock(mutex);
+            (void)clock.wait_for(lock, cv, 10s, [&held] { return !held; });
+        }
+        left_wait.set_value();
+        finished.wait();  // the exchange (real time)
+    });
+    const bool parked = clock.wait_for_waiters(1, 20s);
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        held = false;
+    }
+    cv.notify_all();
+    const bool left = left_wait.get_future().wait_for(20s) == std::future_status::ready;
+    const bool settled_early = clock.wait_for_woken_settled(50ms);
+    finish.set_value();
+    const bool settled = clock.wait_for_woken_settled(20s);
+    op.cancel_all_and_join();
+    REQUIRE(parked);
+    REQUIRE(left);
+    CHECK_FALSE(settled_early);
+    CHECK(settled);
+}
+
 // #3779: the clock settles a body only once the slot reads it as returned; before that a step could still see it run.
 TEST_CASE("AsyncOperation - a tracking fake clock settles a body only after the slot has marked it returned",
           "[util][async_operation][unit]") {

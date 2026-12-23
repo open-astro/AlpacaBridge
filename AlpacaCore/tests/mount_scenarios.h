@@ -27,6 +27,7 @@
 #include <future>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "catch2_compat.h"
@@ -113,6 +114,17 @@ public:
     }
 
 private:
+    /// until() for a call on a thread of its own, which the clock does not know before its first wait: real time bounds
+    /// it, so a thread that starts late does not use up the mount's time.
+    static bool until_real(MountSequence& m, const std::function<bool()>& done) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        while (!m.until(done, std::chrono::seconds(1))) {
+            if (std::chrono::steady_clock::now() > deadline) return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return true;
+    }
+
     struct Entry {
         Scenario scenario;
         const char* name;
@@ -632,13 +644,21 @@ private:
                  const auto returned = [&] {
                      return slew.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
                  };
-                 REQUIRE(m.until([&] { return m.state().slewing; }));
+                 // A failed check leaves the call waiting on the clock: let it land and wait out its settle time.
+                 struct Finish {
+                     MountSequence& m;
+                     const std::function<bool()> returned;
+                     ~Finish() {
+                         if (!returned()) CHECK(until_real(m, returned));
+                     }
+                 } finish{m, returned};
+                 REQUIRE(until_real(m, [&] { return m.state().slewing; }));
                  REQUIRE(m.until([&] { return !m.state().slewing; }, std::chrono::minutes(3)));
                  REQUIRE_FALSE(m.until(returned, std::chrono::seconds(60)));
                  REQUIRE(m.driver().get_slewing());
                  m.call([&] { m.driver().abort_slew(); });
                  REQUIRE(m.until([&] { return stopped(m); }));
-                 REQUIRE(m.until(returned, std::chrono::seconds(300)));
+                 REQUIRE(until_real(m, returned));
              }},
             {Scenario::PulseNeedsTracking, "PulseGuide with Tracking off is refused (#3909)",
              [](MountSequence& m, const ScenarioTable&) {
