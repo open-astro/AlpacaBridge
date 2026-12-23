@@ -1081,7 +1081,7 @@ TEST_CASE("ZWO telescope - a completed Unpark or a pulse and abort still superse
 
 // ---- Stop checks -------------------------------------------------------------------------------------------------
 
-TEST_CASE("ZWO telescope - a new slew or an Unpark ends an AbortSlew stop check that is still resending",
+TEST_CASE("ZWO telescope - a new slew ends an AbortSlew stop check that is still resending, an Unpark does not",
           "[zwo][telescope][unit][mutation]") {
     for (const bool unpark : {false, true}) {
         INFO(unpark);
@@ -1092,13 +1092,13 @@ TEST_CASE("ZWO telescope - a new slew or an Unpark ends an AbortSlew stop check 
         rig.driver->abort_slew();
         for (int i = 0; i < 6; ++i) rig.tick();
         if (unpark) {
-            rig.driver->unpark();
+            rig.driver->unpark();  // moves nothing, so the stop is still wanted (#3921)
         } else {
             rig.driver->slew_to_coordinates_async(12.0, 40.0);
         }
         const auto after = rig.stops();
         for (int i = 0; i < 16; ++i) rig.tick();
-        CHECK(rig.stops() == after);
+        CHECK((rig.stops() > after) == unpark);
         rig.mount.ignore_stops(0);
         rig.driver->abort_slew();
     }

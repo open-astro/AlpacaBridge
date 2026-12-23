@@ -750,6 +750,98 @@ TEST_CASE("ZWO telescope clock - a synchronous slew that never settles is stoppe
     CHECK(rig.mount.count(":Q") == 1);
 }
 
+// #3921: the blocking slew reports on its own GOTO, not on whatever Slewing reads. Another client's command, or a new
+// session, ends the wait with an error, during the settle time too.
+TEST_CASE("ZWO telescope clock - a blocking slew that another command or session ended is an error",
+          "[zwo][telescope][unit][clock]") {
+    const std::string ended_by = GENERATE("reconnect", "AbortSlew", "slew", "Park");
+    const bool settling = GENERATE(false, true);
+    CAPTURE(ended_by, settling);
+    Rig rig;
+    rig.connect();
+    rig.driver->set_slew_settle_time(settling ? 30 : 0);
+    rig.mount.set_slew_duration(settling ? 1s : 60s);
+    auto& slew = rig.call([&] { rig.driver->slew_to_coordinates(6.0, 30.0); });
+    REQUIRE(rig.mount.wait_for_count(":MS", 1, kReal));
+    rig.await_poll_resumed();
+    rig.wait_for_blocked_caller();
+    for (int i = 0; i < 16; ++i) rig.advance(250ms);
+    REQUIRE(rig.mount.slewing() != settling);
+    REQUIRE_FALSE(ready(slew));
+    rig.mount.set_slew_duration(1s);
+    if (ended_by == "reconnect") {
+        rig.driver->set_connected(false);
+        rig.driver->set_connected(true);
+        rig.driver->abort_slew();  // the mount is at rest when the wait looks again
+    } else if (ended_by == "AbortSlew") {
+        rig.driver->abort_slew();
+    } else if (ended_by == "slew") {
+        rig.driver->slew_to_coordinates_async(7.0, 35.0);
+        REQUIRE(rig.mount.wait_for_count(":MS", 2, kReal));
+        rig.await_poll_resumed();
+    } else {
+        rig.driver->park();
+    }
+    rig.advance_until([&] { return ready(slew, 2ms); }, 100ms, 5s);  // within the settle time
+    REQUIRE(ready(slew, kReal));
+    require_alpaca_error([&] { slew.get(); },
+                         ended_by == "reconnect" ? AlpacaError::NotConnected : AlpacaError::InvalidOperation);
+}
+
+// #3921: a refused retarget leaves the first GOTO running, so its blocking caller waits on and learns that it landed.
+TEST_CASE("ZWO telescope clock - a blocking slew outlasts another client's refused slew",
+          "[zwo][telescope][unit][clock]") {
+    Rig rig;
+    rig.connect();
+    rig.mount.set_slew_duration(20s);
+    auto& slew = rig.call([&] { rig.driver->slew_to_coordinates(6.0, 30.0); });
+    REQUIRE(rig.mount.wait_for_count(":MS", 1, kReal));
+    rig.await_poll_resumed();
+    rig.wait_for_blocked_caller();
+    rig.mount.reject_goto("e5", 1);
+    rig.driver->slew_to_coordinates_async(7.0, 35.0);
+    REQUIRE(rig.mount.wait_for_count(":MS", 2, kReal));
+    rig.await_poll_resumed();
+    CHECK_FALSE(ready(slew));
+    rig.advance_until([&] { return ready(slew, 2ms); }, 250ms, 40s);
+    REQUIRE(ready(slew, kReal));
+    CHECK_NOTHROW(slew.get());
+    CHECK_FALSE(rig.mount.slewing());
+}
+
+// #3921: a Sync ends a GOTO it stopped, or one that landed before the driver saw it. The new coordinates are not a
+// missed target.
+TEST_CASE("ZWO telescope clock - a Sync after a GOTO is not a failed landing", "[zwo][telescope][unit][clock]") {
+    const bool stopped_by_sync = GENERATE(false, true);
+    CAPTURE(stopped_by_sync);
+    Rig rig;
+    rig.connect();
+    rig.mount.set_slew_duration(stopped_by_sync ? 60s : 1s);
+    rig.mount.set_sync_applies(true);
+    rig.driver->slew_to_coordinates_async(6.0, 30.0);
+    REQUIRE(rig.mount.wait_for_count(":MS", 1, kReal));
+    rig.await_poll_resumed();
+    if (stopped_by_sync) {
+        rig.mount.override_reply(":SMMC", "e4", 1);
+    } else {
+        rig.mount.set_slew_duration(0s);
+        rig.driver->slew_to_coordinates_async(6.0, 30.0);  // at rest at once, and no poll yet
+        REQUIRE(rig.mount.wait_for_count(":MS", 2, kReal));
+        REQUIRE_NOTHROW(rig.driver->command_string(":GVP", false));
+    }
+    const double ra = rig.mount.ra_hours();
+    const double dec = rig.mount.dec_degrees();
+    auto& sync = rig.call([&] { rig.driver->sync_to_coordinates(ra, dec + 2.0); });
+    rig.advance_until([&] { return ready(sync, 2ms); }, 50ms, 10s);
+    REQUIRE(ready(sync, kReal));
+    REQUIRE_NOTHROW(sync.get());
+    for (int i = 0; i < 24; ++i) rig.advance(250ms);
+    CHECK_FALSE(rig.mount.slewing());
+    bool slewing = true;
+    CHECK_NOTHROW(slewing = rig.driver->get_slewing());
+    CHECK_FALSE(slewing);
+}
+
 TEST_CASE("ZWO telescope clock - a sync refused while the mount settles retries after 200 ms",
           "[zwo][telescope][unit][clock]") {
     Rig rig;

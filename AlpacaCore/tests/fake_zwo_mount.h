@@ -414,8 +414,8 @@ private:
     void settle_locked() {
         if (!slew_active_ || hold_running_ || clock_.now() < slew_end_) return;
         slew_active_ = false;
-        ra_hours_ = target_ra_;
-        dec_degrees_ = std::clamp(target_dec_ - land_short_by_arcsec_ / 3600.0, -90.0, 90.0);
+        ra_hours_ = goto_ra_;
+        dec_degrees_ = std::clamp(goto_dec_ - land_short_by_arcsec_ / 3600.0, -90.0, 90.0);
         if (park_pending_) {
             park_pending_ = false;
             park_state_ = 2;
@@ -431,6 +431,8 @@ private:
     void start_slew_locked() {
         settle_locked();
         slew_active_ = true;
+        goto_ra_ = target_ra_;
+        goto_dec_ = target_dec_;
         slew_end_ = clock_.now() + slew_duration_;
         at_home_ = false;
         park_pending_ = false;
@@ -907,6 +909,7 @@ private:
     util::TaskClock::clock::time_point slew_end_{};
     double ra_hours_ = 12.0, dec_degrees_ = 45.0;
     double target_ra_ = 12.0, target_dec_ = 45.0;
+    double goto_ra_ = 12.0, goto_dec_ = 45.0;  // where the running slew lands: a refused ":MS" leaves it alone
     bool tracking_ = true;
     bool ignore_park_while_tracking_;
     int tracking_rate_ = 0;

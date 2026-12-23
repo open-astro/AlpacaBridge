@@ -18,6 +18,7 @@
 
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/util/motion_guards.h>
 #include <alpacacore/vendor/zwo/zwo_telescope_driver.h>
 
@@ -3335,4 +3336,310 @@ TEST_CASE("ZWO goto-safety - a GOTO past its time limit is stopped although the 
     std::string message;
     CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
     CHECK(message.find("did not end within") != std::string::npos);
+}
+
+namespace {
+
+using ZwoSendFault = alpacacore::test::SendFaultGuard<alpacacore::vendor::zwo::ZWOMountProtocolWrapper>;
+
+// The commands that leave the mount to a GOTO already running: each is refused, or cannot be sent, or (Unpark) moves
+// nothing.
+enum class Leaves : std::uint8_t {
+    Unpark,
+    ParkAltAz,
+    ParkUnread,
+    ParkUntracked,
+    ParkUnsent,
+    HomeUnsent,
+    JogUnsent,
+    JogStopUnsent,
+    SyncUnsent,
+    SyncStopUnsent,
+    RetargetBusy,
+    RetargetHorizon,
+    RetargetNoThread,
+};
+
+// Sends @p command to a rig whose GOTO runs, and checks that it failed as it should.
+void send_and_leave_goto(Rig& rig, Leaves command) {
+    auto& driver = *rig.driver;
+    const auto unsent = [&](const std::string& prefix, const std::function<void()>& fn) {
+        ZwoSendFault fault(EHOSTUNREACH, [&](const std::string& sent) { return sent.rfind(prefix, 0) == 0; });
+        fault.arm();
+        alpacacore::test::require_alpaca_error(fn, alpacacore::AlpacaError::DriverException);
+        REQUIRE(fault.failed() == 1);
+    };
+    const auto refused_retarget = [&](const std::string& reply) {
+        const int gotos = rig.mount.count(":MS");
+        rig.mount.reject_goto(reply, 1);
+        REQUIRE_NOTHROW(driver.slew_to_coordinates_async(7.0, 40.0));
+        REQUIRE(rig.mount.wait_for_count(":MS", gotos + 1, 5s));
+        std::string message;
+        REQUIRE(wait_until([&] { return read_slewing(driver, &message) == SlewingRead::Threw; }, 5s));
+        CHECK(message.find(reply) != std::string::npos);
+        rig.await_poll_resumed();
+    };
+    switch (command) {
+        case Leaves::Unpark:
+            REQUIRE_NOTHROW(driver.unpark());
+            return;
+        case Leaves::ParkAltAz:
+            rig.mount.set_alt_az(true);
+            alpacacore::test::require_alpaca_error([&] { driver.park(); }, alpacacore::AlpacaError::InvalidOperation);
+            rig.mount.set_alt_az(false);
+            return;
+        case Leaves::ParkUnread:
+            unsent(":GU", [&] { driver.park(); });
+            return;
+        case Leaves::ParkUntracked:
+            rig.mount.override_reply(":Td", "e2", 1);
+            CHECK_THROWS_AS(driver.park(), alpacacore::AlpacaException);
+            REQUIRE(rig.mount.count(":hP") == 0);
+            return;
+        case Leaves::ParkUnsent:
+            unsent(":hP", [&] { driver.park(); });
+            return;
+        case Leaves::HomeUnsent:
+            unsent(":hC", [&] { driver.find_home(); });
+            return;
+        case Leaves::JogUnsent:
+            unsent(":Me", [&] { driver.move_axis(0, 1.0); });
+            return;
+        case Leaves::JogStopUnsent:
+            unsent(":Q#", [&] { driver.move_axis(0, 0.0); });
+            return;
+        case Leaves::SyncUnsent:
+            unsent(":SMMC", [&] { driver.sync_to_coordinates(rig.mount.ra_hours(), rig.mount.dec_degrees()); });
+            return;
+        case Leaves::SyncStopUnsent:
+            rig.mount.override_reply(":SMMC", "e4", 1);
+            unsent(":Q#", [&] { driver.sync_to_coordinates(rig.mount.ra_hours(), rig.mount.dec_degrees()); });
+            return;
+        case Leaves::RetargetBusy:
+            refused_retarget("e3");
+            return;
+        case Leaves::RetargetHorizon:
+            refused_retarget("e5");
+            return;
+        case Leaves::RetargetNoThread:
+            alpacacore::vendor::zwo::seams_for_testing(driver).goto_spawn.set(refuse_thread);
+            alpacacore::test::require_alpaca_error([&] { driver.slew_to_coordinates_async(7.0, 40.0); },
+                                                   alpacacore::AlpacaError::DriverException);
+            return;
+    }
+}
+
+}  // namespace
+
+// #3921: a command that neither stops a running GOTO nor takes the mount over leaves it watched: Slewing, the 15
+// minute limit, the landing check, the stop a lost link owes and the refusal of a PulseGuide.
+TEST_CASE("ZWO goto-safety - a command that leaves a GOTO running leaves it watched",
+          "[zwo][telescope][async][goto-safety]") {
+    const auto command =
+        GENERATE(Leaves::Unpark, Leaves::ParkAltAz, Leaves::ParkUnread, Leaves::ParkUntracked, Leaves::ParkUnsent,
+                 Leaves::HomeUnsent, Leaves::JogUnsent, Leaves::JogStopUnsent, Leaves::SyncUnsent,
+                 Leaves::SyncStopUnsent, Leaves::RetargetBusy, Leaves::RetargetHorizon, Leaves::RetargetNoThread);
+    // Slewing raises a retarget's refusal until the next command, and the GOTO it left running does not replace it.
+    const bool raises = command == Leaves::RetargetBusy || command == Leaves::RetargetHorizon;
+    CAPTURE(static_cast<int>(command));
+    Rig rig;
+    rig.connect();
+    rig.mount.set_land_short_by(3600.0);
+    start_held_goto(rig);
+    send_and_leave_goto(rig, command);
+    rig.tick();
+    CHECK(rig.mount.slewing());
+    CHECK(count_exact(rig.mount, ":Q") == 0);
+    CHECK(read_slewing(*rig.driver) == (raises ? SlewingRead::Threw : SlewingRead::True));
+    std::string message;
+    SECTION("the refused PulseGuide") {
+        alpacacore::test::require_alpaca_error([&] { rig.driver->pulse_guide(0, 500); },
+                                               alpacacore::AlpacaError::InvalidOperation);
+    }
+    SECTION("the time limit") {
+        run_polls(rig, std::chrono::minutes(15) + std::chrono::seconds(8));
+        CHECK(count_exact(rig.mount, ":Q") >= 1);
+        CHECK_FALSE(rig.mount.slewing());
+        CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
+        CHECK(message.find("did not end within 15 min") != std::string::npos);
+    }
+    SECTION("the landing") {
+        rig.mount.hold_running(false);
+        rig.tick(5500ms);
+        rig.tick();
+        CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
+        if (command == Leaves::ParkUnsent) rig.driver->set_tracking(true);  // off since the Park's ":Td"
+        if (!raises) CHECK(message.find("3600 arcsec from the target") != std::string::npos);
+        CHECK(count_exact(rig.mount, ":Q") == 0);
+        REQUIRE_NOTHROW(rig.driver->pulse_guide(0, 500));
+    }
+    SECTION("the lost link") {
+        REQUIRE(rig.mount.drop_link());
+        for (int i = 0; i < 40 && rig.driver->get_connected(); ++i) rig.tick();
+        REQUIRE_FALSE(rig.driver->get_connected());
+        rig.connect();
+        CHECK(count_exact(rig.mount, ":Q") == 1);
+        CHECK_FALSE(rig.mount.slewing());
+    }
+}
+
+// #3921: the mount accepts ":MS" while a command waits for that exchange. The command leaves the mount moving, so the
+// GOTO is watched although it is no longer the one the driver set up.
+TEST_CASE("ZWO goto-safety - a GOTO accepted while Unpark waits for its :MS is watched",
+          "[zwo][telescope][async][goto-safety]") {
+    const std::string reply = GENERATE("0", "N/A");  // accepted, or no word whether it was
+    CAPTURE(reply);
+    Rig rig(5000);
+    rig.connect();
+    rig.mount.hold_running(true);
+    rig.mount.set_moving(reply == "N/A");  // the fake moves only for its own "0"
+    if (reply == "N/A") rig.mount.override_reply(":MS", reply, 1);
+    rig.mount.hold_reply(":MS");
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(6.0, 22.0));
+    REQUIRE(rig.mount.wait_until_held(5s));
+    auto unpark = std::async(std::launch::async, [&] { rig.driver->unpark(); });
+    const bool waited = unpark.wait_for(200ms) == std::future_status::timeout;
+    rig.mount.release();
+    REQUIRE_NOTHROW(unpark.get());
+    REQUIRE(waited);
+    CHECK(read_slewing(*rig.driver) == SlewingRead::True);
+    REQUIRE(rig.mount.drop_link());
+    for (int i = 0; i < 40 && rig.driver->get_connected(); ++i) rig.tick();
+    REQUIRE_FALSE(rig.driver->get_connected());
+    rig.connect();
+    CHECK(count_exact(rig.mount, ":Q") == 1);
+}
+
+// #3921: Unpark moves nothing, so the FindHome it meets keeps its time limit.
+TEST_CASE("ZWO goto-safety - an Unpark during a FindHome keeps its time limit",
+          "[zwo][telescope][async][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    rig.mount.hold_running(true);
+    REQUIRE_NOTHROW(rig.driver->find_home());
+    REQUIRE_NOTHROW(rig.driver->unpark());
+    run_polls(rig, std::chrono::seconds(308));
+    CHECK(count_exact(rig.mount, ":Q") >= 1);
+    std::string message;
+    CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
+    CHECK(message.find("FindHome did not end within 300 s") != std::string::npos);
+}
+
+// #3921: and so does the check of a stop the mount missed.
+TEST_CASE("ZWO goto-safety - an Unpark during a stop check leaves the check running",
+          "[zwo][telescope][async][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    start_held_goto(rig);
+    rig.mount.ignore_stops(1);
+    REQUIRE_NOTHROW(rig.driver->abort_slew());
+    REQUIRE_NOTHROW(rig.driver->unpark());
+    run_stop_check(rig, 6s);
+    CHECK(count_exact(rig.mount, ":Q") == 2);
+    CHECK_FALSE(rig.mount.slewing());
+}
+
+// #3921: a jog, a Park and a FindHome keep their own limit when an AbortSlew cannot be sent. The driver sends no stop
+// later: it would stop a Park on the way, which then read as parked, and leave Slewing true on a stopped jog.
+TEST_CASE("ZWO goto-safety - an AbortSlew that cannot be sent leaves a Park, FindHome or MoveAxis as it was",
+          "[zwo][telescope][async][goto-safety]") {
+    const std::string motion = GENERATE("park", "home", "jog");
+    CAPTURE(motion);
+    Rig rig;
+    rig.connect();
+    rig.mount.set_slew_duration(20s);
+    if (motion == "park") rig.driver->park();
+    if (motion == "home") rig.driver->find_home();
+    if (motion == "jog") rig.driver->move_axis(0, 1.0);
+    rig.tick();
+    rig.tick();
+    {
+        std::atomic<bool> first{true};
+        ZwoSendFault fault(EHOSTUNREACH, [&](const std::string& command) {
+            return command.rfind(":Q#", 0) == 0 && first.exchange(false);
+        });
+        fault.arm();
+        alpacacore::test::require_alpaca_error([&] { rig.driver->abort_slew(); },
+                                               alpacacore::AlpacaError::DriverException);
+        REQUIRE(fault.failed() == 1);
+        run_stop_check(rig, 6s);
+    }
+    CHECK(count_exact(rig.mount, ":Q") == 0);
+    CHECK(rig.mount.slewing());
+    CHECK(read_slewing(*rig.driver) == SlewingRead::True);
+    CHECK_FALSE(rig.driver->get_at_park());
+    if (motion == "jog") {
+        REQUIRE_NOTHROW(rig.driver->move_axis(0, 0.0));
+    } else {
+        rig.tick(15s);
+    }
+    rig.tick();
+    CHECK(read_slewing(*rig.driver) == SlewingRead::False);
+    CHECK(rig.driver->get_at_park() == (motion == "park"));
+}
+
+// #3921: the client asked for a stop, so a Disconnect does not leave the GOTO running as it does without one.
+TEST_CASE("ZWO goto-safety - a Disconnect after an AbortSlew that could not be sent stops the GOTO",
+          "[zwo][telescope][async][goto-safety]") {
+    const bool sent_at_last = GENERATE(true, false);  // else the next connect sends it
+    CAPTURE(sent_at_last);
+    Rig rig;
+    rig.connect();
+    start_held_goto(rig);
+    {
+        ZwoSendFault fault(EHOSTUNREACH, [](const std::string& command) { return command.rfind(":Q#", 0) == 0; });
+        fault.arm();
+        alpacacore::test::require_alpaca_error([&] { rig.driver->abort_slew(); },
+                                               alpacacore::AlpacaError::DriverException);
+        if (sent_at_last) fault.disarm();
+        rig.driver->set_connected(false);
+        CHECK(count_exact(rig.mount, ":Q") == (sent_at_last ? 1 : 0));
+    }
+    rig.connect();
+    CHECK(count_exact(rig.mount, ":Q") == 1);
+    CHECK_FALSE(rig.mount.slewing());
+}
+
+// #3921: the request for a stop check stands until the check runs.
+TEST_CASE("ZWO goto-safety - a link lost while the stop check starts still owes the stop",
+          "[zwo][telescope][async][goto-safety]") {
+    Rig rig;
+    std::atomic<bool> fired{false};
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).stop_verify.set([&](std::string_view where) {
+        if (where != "before_start" || fired.exchange(true)) return;
+        rig.clock.advance(alpacacore::util::kLinkStalenessBound + 1s);
+        static_cast<void>(rig.driver->get_link_fault());
+    });
+    rig.connect();
+    start_held_goto(rig);
+    rig.mount.ignore_stops(1);  // the mount misses AbortSlew's own stop
+    REQUIRE_NOTHROW(rig.driver->abort_slew());
+    REQUIRE(fired.load());
+    REQUIRE_FALSE(rig.driver->get_connected());
+    REQUIRE(count_exact(rig.mount, ":Q") == 1);
+    rig.connect();
+    CHECK(count_exact(rig.mount, ":Q") == 2);
+    CHECK_FALSE(rig.mount.slewing());
+}
+
+TEST_CASE("ZWO goto-safety - a stop check that cannot start is tried again and warns once",
+          "[zwo][telescope][async][goto-safety]") {
+    std::atomic<int> warnings{0};
+    alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Warn, [&](auto, std::string_view message) {
+        if (message.starts_with("The stop check did not start: ")) ++warnings;
+    });
+    std::atomic<int> tries{0};
+    Rig rig;
+    rig.connect();
+    start_held_goto(rig);
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).stop_verify.set([&](std::string_view where) {
+        if (where == "before_start" && ++tries <= 3) throw std::runtime_error("no thread");
+    });
+    rig.mount.ignore_stops(1);
+    REQUIRE_NOTHROW(rig.driver->abort_slew());
+    run_stop_check(rig, 6s);
+    CHECK(tries.load() == 4);
+    CHECK(warnings.load() == 1);
+    CHECK(count_exact(rig.mount, ":Q") == 2);
+    CHECK_FALSE(rig.mount.slewing());
 }
