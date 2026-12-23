@@ -60,6 +60,7 @@ enum class Scenario {
     FailedStopKeepsCap,
     FailedAbortKeepsCap,
     JogOverHome,
+    TrackingEndsHome,
     LostJogReply,
     StopOneOfTwoJogs,
     DisconnectStopsJog,
@@ -503,6 +504,16 @@ private:
                  m.poll();
                  m.call([&] { m.driver().move_axis(0, 0.0); });
                  REQUIRE(m.until([&] { return stopped(m); }));
+             }},
+            {Scenario::TrackingEndsHome, "AtHome reads false once Tracking is turned on after FindHome (#3921)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 m.connect();
+                 m.call([&] { m.driver().find_home(); });
+                 REQUIRE(m.until([&] { return m.driver().get_at_home() && !m.driver().get_slewing(); },
+                                 std::chrono::minutes(5)));
+                 m.call([&] { m.driver().set_tracking(true); });
+                 m.poll();
+                 REQUIRE_FALSE(m.driver().get_at_home());
              }},
             {Scenario::LostJogReply, "A MoveAxis start with a lost reply leaves the axis bounded (#3905)",
              [](MountSequence& m, const ScenarioTable&) {
