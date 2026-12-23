@@ -2118,7 +2118,7 @@ public:
         util::check_pulse_guide_arguments(kCommandLimits, direction, duration);
         StateLock lock(lock_gate_);
         util::check_pulse_guide_state(kCommandLimits, PulseGateChecks{{*this, "PulseGuide"}});
-        refuse_pulse_during_slew_locked();        // #2504: after the parked and fault checks, before anything is sent
+        refuse_pulse_during_slew_locked();  // #2504: after the parked and fault checks, before anything is sent
         alt_az_correction_.reset();
         const int axis = direction >= 2 ? 0 : 1;  // East/West is axis 0, North/South axis 1
         // The owner refuses the pulse during a jog on this axis or a slew, Park or FindHome (#2503, #2522).
