@@ -245,7 +245,8 @@ TEST_CASE("iOptron AbortSlew - an aborted MoveAxis returns Tracking to its state
     driver->set_connected(false);
 }
 
-// Issue #2000: with nothing moving, or after an Alt/Az slew, AbortSlew leaves Tracking as the stop leaves it.
+// Issue #2000: with nothing moving, or after an Alt/Az slew that has landed, AbortSlew leaves Tracking as the stop
+// leaves it. (During an Alt/Az slew it sends :ST0#: the case after this one.)
 // Falsified by: ioptron_telescope_driver.cpp abort_slew() turning tracking on for every abort.
 TEST_CASE("iOptron AbortSlew - with no equatorial motion Tracking is not changed",
           "[ioptron][telescope][abort][unit]") {
