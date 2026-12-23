@@ -482,8 +482,8 @@ celestron/bisque/zwo-mount).
 
 ### A driver owns its link: no shared wrapper object (#3906)
 
-A mount driver owns its protocol wrapper as a member, declared before the state the wrapper's callbacks use. It never
-reaches one through `instance()`. While the iOptron, Celestron NexStar and SynScan mounts shared one wrapper per
+A mount driver owns its protocol wrapper as a member and never reaches one through `instance()`. Its destructor joins
+every thread that uses the wrapper before the members are destroyed. While the iOptron, Celestron NexStar and SynScan mounts shared one wrapper per
 process, a second configured entry closed the port, sent stops and commands to the mount, and cleared the loss of the
 entry in use.
 
