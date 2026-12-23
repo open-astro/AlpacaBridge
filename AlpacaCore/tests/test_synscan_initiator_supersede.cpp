@@ -154,7 +154,9 @@ Timing time_second_initiator(const char* name, const std::function<void(alpacaco
         second_done = true;
     });
     if (step_clock) {
-        // `second` waits on the task clock (AbortSlew verifies its stop, #2412): step it until it returns.
+        // `second` waits on the task clock (AbortSlew verifies its stop, #2412): step it until it returns, once it is
+        // on the clock.
+        CHECK(alpacacore::test::wait_for_caller(rig.clock, t.get_id(), [&] { return second_done.load(); }));
         rig.clock.drain_until([&] { return second_done.load(); }, std::chrono::milliseconds(50),
                               std::chrono::seconds(60));
     }
@@ -241,7 +243,8 @@ TEST_CASE("SynScan initiator supersede - AbortSlew during a Park on a fresh conn
     const auto probe_t0 = Clock::now();
     (void)rig.driver->get_at_park();
     const long probe_ms = ms_since(probe_t0);
-    // AbortSlew verifies its stop on the task clock (#2412): step it until it returns.
+    // AbortSlew verifies its stop on the task clock (#2412): step it until it returns, once it is on the clock.
+    CHECK(alpacacore::test::wait_for_caller(rig.clock, abort.get_id(), [&] { return aborted.load(); }));
     rig.clock.drain_until([&] { return aborted.load(); }, std::chrono::milliseconds(50), std::chrono::seconds(60));
     abort.join();
     std::printf("AbortSlew during Park: probe answered after %ld ms (hold %d ms)\n", probe_ms, kHoldMs);
