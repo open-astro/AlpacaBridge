@@ -431,6 +431,20 @@ auto async_on_clock(FakeTaskClock& clock, Fn fn, std::chrono::milliseconds bound
     return call;
 }
 
+// std::async() for a call a case times: returns once its thread runs, so a wait_for() after it measures the call and
+// not the time a loaded host takes to start the thread.
+template <typename Fn>
+auto async_running(Fn fn) {
+    auto entered = std::make_shared<std::promise<void>>();
+    auto running = entered->get_future();
+    auto call = std::async(std::launch::async, [entered, fn = std::move(fn)]() mutable {
+        entered->set_value();
+        return fn();
+    });
+    running.wait();
+    return call;
+}
+
 // Joins `worker` once `done()` holds, stepping `clock` by `step` for up to `grace` of real time so a late worker
 // still gets its wakes. A worker that has not returned by then is stuck (a deadlock a mutant made, say): the case
 // fails and the binary aborts, since the thread holds the case's fixtures and can be neither joined nor abandoned
@@ -446,8 +460,11 @@ inline void join_or_abort(std::thread& worker, const std::function<bool()>& done
 
 // Finish a call already in flight. Ignore waiters that predate it (for example, a paused status poll).
 // Keep stepping on a timeout so the caller can unwind before its thread is joined and the case fails.
+// Each step waits up to `settle` for what it woke to park again, then calls `on_step`, if any.
 inline void join_stepping(FakeTaskClock& clock, std::thread& caller, const std::atomic<bool>& done,
-                          std::uint64_t wait_snapshot, std::chrono::nanoseconds step) {
+                          std::uint64_t wait_snapshot, std::chrono::nanoseconds step,
+                          std::chrono::milliseconds settle = std::chrono::milliseconds(100),
+                          const std::function<void()>& on_step = {}) {
     using std::chrono::milliseconds;
     const auto caller_id = caller.get_id();
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
@@ -458,7 +475,8 @@ inline void join_stepping(FakeTaskClock& clock, std::thread& caller, const std::
         }
         if (parked && !done.load()) {
             clock.advance(step);
-            static_cast<void>(clock.wait_for_woken_settled(milliseconds(100)));
+            static_cast<void>(clock.wait_for_woken_settled(settle));
+            if (on_step) on_step();
         }
     }
     const bool returned = done.load();
@@ -491,6 +509,33 @@ void call_stepping(FakeTaskClock& clock, Fn&& fn, std::chrono::nanoseconds step 
     });
     join_stepping(clock, caller, done, wait_snapshot, step);
     if (error) std::rethrow_exception(error);
+}
+
+// Runs `call`, a synchronous slew that waits on `clock`, on its own thread and steps the clock by 500 ms until it
+// returns. Returns what it threw, or null. A step waits for `call` to park, as call_stepping()'s does: a step taken
+// before that passes virtual time the slew's deadline does not count. Each step lets a poll finish its tick, and
+// `on_step` (if any) sees the virtual time stepped so far; it must not throw.
+inline std::exception_ptr run_stepping_clock(FakeTaskClock& clock, const std::function<void()>& call,
+                                             const std::function<void(std::chrono::nanoseconds)>& on_step = {}) {
+    // The connect's own tasks (the poll) reach their first wait before the snapshot, so they cannot pass for workers
+    // of `call`.
+    static_cast<void>(clock.wait_for_quiescent(std::chrono::seconds(5)));
+    const auto began = clock.now();
+    const auto wait_snapshot = clock.waiter_snapshot();
+    std::exception_ptr error;
+    std::atomic<bool> done{false};
+    std::thread caller([&] {
+        try {
+            call();
+        } catch (...) {
+            error = std::current_exception();
+        }
+        done.store(true);
+    });
+    join_stepping(clock, caller, done, wait_snapshot, std::chrono::milliseconds(500), std::chrono::seconds(5), [&] {
+        if (on_step) on_step(clock.now() - began);
+    });
+    return error;
 }
 
 // AbortSlew returns once its stops are sent and verifies them on the slew slot (#3202): steps the clock until

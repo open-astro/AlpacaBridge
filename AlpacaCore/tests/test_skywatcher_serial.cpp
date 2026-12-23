@@ -1603,7 +1603,8 @@ TEST_CASE("SkyWatcher serial - a silent board latches a link fault after three e
     const int frames_while_faulted = board.count_frames('j');
     require_alpaca_error([&] { (void)protocol.inquire_position(sw::kAxisRa); },
                          alpacacore::AlpacaError::DriverException);
-    CHECK(board.count_frames('j') > frames_while_faulted);
+    // The quiet wire ends the wait in virtual time, so the board's thread may read the frame after the call returned.
+    CHECK(wait_until([&] { return board.count_frames('j') > frames_while_faulted; }, 5s));
 
     const std::uint64_t epoch_before = protocol.link_recovery_epoch();
     mute(board, wire, false);

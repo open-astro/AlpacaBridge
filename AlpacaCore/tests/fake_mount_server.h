@@ -30,11 +30,13 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -137,6 +139,26 @@ public:
     std::uint64_t replies_sent() const { return replies_sent_.load(); }
     unsigned accepted_connections() const { return accepted_connections_.load(); }
 
+    /// Waits (real time, at most `bound`) until the responder has taken every byte a client sent so far. A client's
+    /// call that ends on a command with no reply returns while the bytes are still on their way, so a fake that logs
+    /// its commands calls this before it reads the log. It returns true at once on a responder's own thread.
+    bool wait_received(std::chrono::milliseconds bound = std::chrono::seconds(2)) const {
+        if (delivery_ != nullptr) return true;
+        const auto deadline = std::chrono::steady_clock::now() + bound;
+        while (!all_received()) {
+            if (std::chrono::steady_clock::now() >= deadline) return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return true;
+    }
+
+    /// For a responder: the chunk it was given counts as taken from here on (it is logged, or its log entry waits on
+    /// purpose), so wait_received() does not wait for a reply the fake holds. A responder that does not call it has
+    /// taken the chunk when it returns.
+    static void note_taken() {
+        if (delivery_ != nullptr) delivery_->take();
+    }
+
     /// Sends bytes to every live connection unprompted (a mount that keeps talking).
     void push(const std::string& bytes) {
         std::lock_guard<std::mutex> lock(conn_mutex_);
@@ -229,19 +251,72 @@ public:
     }
 
 private:
+    // One chunk between the socket and the responder's log.
+    class Delivery {
+    public:
+        explicit Delivery(FakeMountServer& server) : server_(server) { delivery_ = this; }
+        ~Delivery() {
+            take();
+            delivery_ = nullptr;
+        }
+        Delivery(const Delivery&) = delete;
+        Delivery& operator=(const Delivery&) = delete;
+        void take() {
+            if (taken_) return;
+            taken_ = true;
+            std::lock_guard<std::mutex> lock(server_.conn_mutex_);
+            --server_.untaken_chunks_;
+        }
+
+    private:
+        FakeMountServer& server_;
+        bool taken_ = false;
+    };
+
+    static bool readable(int fd) {
+        struct pollfd pfd {};
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        return ::poll(&pfd, 1, 0) > 0;
+    }
+
+    bool all_received() const {
+        std::lock_guard<std::mutex> lock(conn_mutex_);
+        if (untaken_chunks_ != 0 || (listen_fd_ >= 0 && readable(listen_fd_))) return false;
+        return std::all_of(conn_fds_.begin(), conn_fds_.end(), [](int fd) {
+            int unread = 0;
+            return ::ioctl(fd, FIONREAD, &unread) != 0 || unread == 0;
+        });
+    }
+
+    // Reads the next chunk; the read and the count of untaken chunks are one step for all_received().
+    ssize_t receive(int fd, char* buf, std::size_t size) {
+        while (true) {
+            struct pollfd pfd {};
+            pfd.fd = fd;
+            pfd.events = POLLIN;
+            if (::poll(&pfd, 1, -1) < 0 && errno != EINTR) return -1;
+            std::lock_guard<std::mutex> lock(conn_mutex_);
+            const ssize_t n = ::recv(fd, buf, size, MSG_DONTWAIT);
+            if (n > 0) ++untaken_chunks_;
+            if (n >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) return n;
+        }
+    }
+
     void accept_loop() {
         while (!stop_.load()) {
+            struct pollfd pfd {};
+            pfd.fd = listen_fd_;
+            pfd.events = POLLIN;
+            static_cast<void>(::poll(&pfd, 1, -1));
+            // Accepted and listed in one step: all_received() finds a new connection in the queue or in the list.
+            std::lock_guard<std::mutex> lock(conn_mutex_);
+            if (stop_.load()) return;
             const int fd = ::accept(listen_fd_, nullptr, nullptr);
-            if (fd < 0) {
-                if (stop_.load()) {
-                    return;
-                }
-                continue;
-            }
+            if (fd < 0) continue;
             int one = 1;
             ++accepted_connections_;
             ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-            std::lock_guard<std::mutex> lock(conn_mutex_);
             conn_fds_.push_back(fd);
             conn_threads_.emplace_back([this, fd]() { serve(fd); });
         }
@@ -250,10 +325,11 @@ private:
     void serve(int fd) {
         char buf[1024];
         while (!stop_.load()) {
-            const ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
+            const ssize_t n = receive(fd, buf, sizeof(buf));
             if (n <= 0) {
                 break;  // peer disconnected (the storm churns connections)
             }
+            Delivery delivery(*this);
             const std::string chunk(buf, static_cast<std::size_t>(n));
             bool hang_up = false;
             bool reset = false;
@@ -273,6 +349,7 @@ private:
                 break;
             }
             const std::string reply = responder_(chunk);
+            delivery.take();
             if (!reply.empty()) {
                 static_cast<void>(::send(fd, reply.data(), reply.size(), MSG_NOSIGNAL));
                 replies_sent_.fetch_add(1);
@@ -294,7 +371,9 @@ private:
     std::atomic<std::uint64_t> replies_sent_{0};
     std::atomic<unsigned> accepted_connections_{0};
     std::thread accept_thread_;
-    std::mutex conn_mutex_;
+    mutable std::mutex conn_mutex_;
+    int untaken_chunks_ = 0;  // under conn_mutex_: read from a socket, not yet logged by the responder
+    static inline thread_local Delivery* delivery_ = nullptr;  // the chunk this handler thread is on
     std::vector<int> conn_fds_;
     std::vector<std::thread> conn_threads_;
     std::string hang_up_prefix_;    // under conn_mutex_

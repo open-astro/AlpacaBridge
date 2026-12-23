@@ -621,6 +621,7 @@ TEST_CASE("Celestron sync slew - superseded by AbortSlew, Park or MoveAxis throw
         c.supersede(*driver);
         const int t_after_supersede = st->t_count.load();
         // The slewer sleeps on the task clock between polls; step it until it has noticed.
+        CHECK(alpacacore::test::wait_for_caller(clock, slewer.get_id(), [&] { return done.load(); }));
         const bool finished = advance_until(clock, [&] { return done.load(); });
         if (!finished &&
             !clock.drain_until([&] { return done.load(); }, std::chrono::seconds(1), std::chrono::seconds(10))) {
@@ -1781,6 +1782,7 @@ TEST_CASE("Celestron MoveAxis - a one-axis stop during a blocking slew stops bot
     CHECK(st->cancel_goto_count.load() == cancels + 1);
     CHECK(zero_rate_stops(*st, 0) > ra_stops);
     CHECK(zero_rate_stops(*st, 1) > dec_stops);
+    CHECK(alpacacore::test::wait_for_caller(clock, slewer.get_id(), [&] { return done.load(); }));
     const bool finished = advance_until(clock, [&] { return done.load(); });
     if (!finished &&
         !clock.drain_until([&] { return done.load(); }, std::chrono::seconds(1), std::chrono::seconds(10))) {
@@ -1930,6 +1932,8 @@ TEST_CASE(
         }
         done.store(true);
     });
+    // The clock does not know the slewer before its first wait: stepping sooner spends the whole bound without it.
+    CHECK(alpacacore::test::wait_for_caller(clock, slewer.get_id(), [&] { return done.load(); }));
     const auto finish = [&] {
         const bool finished = advance_until(clock, [&] { return done.load(); });
         if (!finished &&
