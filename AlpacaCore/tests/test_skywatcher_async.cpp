@@ -8035,8 +8035,9 @@ TEST_CASE("SkyWatcher async - the end of an RA pulse sent with no live drive rat
     REQUIRE(drive_moved != 0.0);
     driver->set_right_ascension_rate(0.99);  // below the slow-mode floor: RA runs in bursts
 
-    driver->pulse_guide(2, 2000);                                     // East, 2 s: software-timed
-    REQUIRE(clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous));  // its hold is parked on the clock
+    driver->pulse_guide(2, 2000);  // East, 2 s: software-timed
+    // The duty worker parks on the clock too, so a waiter count can be met before the pulse's own stop went out.
+    REQUIRE(clock.wait_for_quiescent(kRendezvous));
     REQUIRE(advance_through(clock, std::chrono::milliseconds(500)));
     driver->set_right_ascension_rate(0.0);
     REQUIRE(driver->get_tracking());
