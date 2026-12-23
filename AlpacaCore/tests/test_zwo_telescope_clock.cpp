@@ -139,6 +139,12 @@ struct Rig {
         calls.push_back(std::async(std::launch::async, std::move(fn)));
         return calls.back();
     }
+    // call() for a call that advance_until() then steps to its end: returns once the call waits on the clock or has
+    // returned. Before its first wait the clock does not know the thread, and all the steps could pass without it.
+    std::future<void>& call_on_clock(std::function<void()> fn) {
+        calls.push_back(alpacacore::test::async_on_clock(clock, std::move(fn)));
+        return calls.back();
+    }
     void connect() {
         REQUIRE(mount.ok());
         driver->set_connected(true);
@@ -887,7 +893,7 @@ TEST_CASE("ZWO telescope clock - a Sync that cannot read the stop of a MoveAxis 
     rig.driver->move_axis(0, 1.0);
     rig.mount.override_reply(":SMMC", "e4", 1);  // the mount refuses a Sync while it moves
     rig.mount.override_reply(":GU", "e1");       // and answers every status read with an error
-    auto& sync = rig.call([&] { rig.driver->sync_to_coordinates(12.0, 46.0); });
+    auto& sync = rig.call_on_clock([&] { rig.driver->sync_to_coordinates(12.0, 46.0); });
     REQUIRE(rig.mount.wait_for_count(":Q", 1, kReal));
     rig.advance_until([&] { return ready(sync, 0ms); }, 200ms, 5s);
     REQUIRE(ready(sync, kReal));
@@ -2420,7 +2426,7 @@ TEST_CASE("ZWO telescope - a repeated time and site refusal reaches the synchron
     Rig rig;
     rig.connect();
     rig.mount.reject_goto("e7");
-    auto& slew = rig.call([&] { rig.driver->slew_to_coordinates(6.0, 30.0); });
+    auto& slew = rig.call_on_clock([&] { rig.driver->slew_to_coordinates(6.0, 30.0); });
     REQUIRE(rig.mount.wait_for_count(":MS", 2, kReal));
     rig.advance_until([&] { return ready(slew, 2ms); }, 200ms, 5s);
     REQUIRE(ready(slew, kReal));
