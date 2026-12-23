@@ -473,7 +473,7 @@ void start_slew_command(TelescopeDriver& driver, const std::string& name) {
 
 }  // namespace
 
-// #2263: a slew, park or home counts as running from its claim, not only once it has set its own state (goto_active_,
+// #2263: a slew, park or home counts as running from its claim, not only once it has set its own state (goto_claim_,
 // park_command_active_, the slew window). The initiator seam runs a PulseGuide in that gap, right after the claim:
 // before Park's ":GU" and ":Td", before FindHome arms its window, and where a SlewAsync waits for initiator_mutex_. It
 // is refused and no ":Mg" goes out.
@@ -807,6 +807,73 @@ TEST_CASE("ZWO telescope clock - a blocking slew outlasts another client's refus
     REQUIRE(ready(slew, kReal));
     CHECK_NOTHROW(slew.get());
     CHECK_FALSE(rig.mount.slewing());
+}
+
+// #3921: and when that first GOTO fails, its caller gets its own error, which Slewing raises too.
+TEST_CASE("ZWO telescope clock - a blocking slew that fails after another client's refused slew raises its own error",
+          "[zwo][telescope][unit][clock]") {
+    const bool overdue = GENERATE(false, true);
+    CAPTURE(overdue);
+    const std::string expected = overdue ? "did not end within 15 min" : "arcsec from the target";
+    Rig rig;
+    rig.connect();
+    rig.mount.set_slew_duration(overdue ? 60min : 20s);
+    rig.mount.set_land_short_by(3600.0);
+    auto& slew = rig.call([&] { rig.driver->slew_to_coordinates(6.0, 30.0); });
+    REQUIRE(rig.mount.wait_for_count(":MS", 1, kReal));
+    rig.await_poll_resumed();
+    rig.wait_for_blocked_caller();
+    rig.mount.reject_goto("e5", 1);
+    rig.driver->slew_to_coordinates_async(7.0, 35.0);
+    REQUIRE(rig.mount.wait_for_count(":MS", 2, kReal));
+    rig.await_poll_resumed();
+    if (overdue) {
+        for (int i = 0; i < 200; ++i) rig.advance(4s);
+        REQUIRE_FALSE(ready(slew));
+    }
+    rig.advance_until([&] { return ready(slew, 2ms); }, 250ms, overdue ? 160s : 40s);
+    REQUIRE(ready(slew, kReal));
+    std::string reason;
+    CHECK(alpacacore::test::error_code_of([&] { slew.get(); }, &reason) == AlpacaError::DriverException);
+    CHECK(reason.find(expected) != std::string::npos);
+    reason.clear();
+    CHECK(alpacacore::test::error_code_of([&] { (void)rig.driver->get_slewing(); }, &reason) ==
+          AlpacaError::DriverException);
+    CHECK(reason.find(expected) != std::string::npos);
+}
+
+// #3921: a GOTO the mount did not confirm fails its caller at once, and is watched until the mount is at rest.
+TEST_CASE("ZWO telescope clock - a blocking slew the mount did not confirm fails at once",
+          "[zwo][telescope][unit][clock]") {
+    const bool missed = GENERATE(false, true);  // the mount misses the ":Q", and runs on to the time limit
+    CAPTURE(missed);
+    Rig rig;
+    rig.connect();
+    rig.mount.set_slew_duration(60min);
+    rig.mount.ignore_stops(missed ? 1 : 0);
+    rig.mount.answer_started_goto("N/A");
+    auto& slew = rig.call([&] { rig.driver->slew_to_coordinates(6.0, 30.0); });
+    REQUIRE(rig.mount.wait_for_count(":Q", 1, kReal));
+    rig.await_poll_resumed();
+    rig.advance_until([&] { return ready(slew, 2ms); }, 250ms, 5s);
+    REQUIRE(ready(slew, kReal));
+    std::string reason;
+    CHECK(alpacacore::test::error_code_of([&] { slew.get(); }, &reason) == AlpacaError::DriverException);
+    CHECK(reason.find("GOTO not confirmed") != std::string::npos);
+    if (!missed) {
+        rig.advance(250ms);
+        CHECK_NOTHROW(rig.driver->set_site_latitude(12.0));  // at rest: the poll ended the watch
+        CHECK_NOTHROW(rig.driver->pulse_guide(0, 100));
+    }
+    for (int i = 0; i < 200; ++i) rig.advance(4s);
+    for (int i = 0; i < 480; ++i) rig.advance(250ms);  // past the time limit, in the poll's own steps
+    CHECK_FALSE(rig.mount.slewing());
+    CHECK(rig.mount.count(":Q") == (missed ? 2 : 1));
+    // The time limit's text replaces the first error only when the mount did run that long.
+    CHECK(alpacacore::test::error_code_of([&] { (void)rig.driver->get_slewing(); }, &reason) ==
+          AlpacaError::DriverException);
+    CHECK((reason.find("did not end within 15 min") != std::string::npos) == missed);
+    CHECK((reason.find("GOTO not confirmed") != std::string::npos) != missed);
 }
 
 // #3921: a Sync ends a GOTO it stopped, or one that landed before the driver saw it. The new coordinates are not a
@@ -2042,9 +2109,9 @@ TEST_CASE("ZWO hold window - a MoveAxis, FindHome or Park whose command fails le
     CHECK(rig.mount.count(initiator.label) == 0);
 }
 
-// decision 0022 rule 3 (#3693): a failed MoveAxis, FindHome or Park fences an accepted GOTO (goto_active_ false), so
-// the window it gives back has no owner left: Slewing then follows the mount, which lands the 1 s move at about 1 s,
-// not at the end of the GOTO's 5 s window.
+// decision 0022 rule 3 (#3693): a failed MoveAxis, FindHome or Park leaves an accepted GOTO running and gives its
+// window back (#3921). Slewing still follows the mount, which lands the 1 s move at about 1 s, not at the end of the
+// GOTO's 5 s window.
 TEST_CASE("ZWO hold window - a GOTO fenced by a failed MoveAxis, FindHome or Park lands on the mount's status (#3693)",
           "[zwo][telescope][unit][clock][hold-window]") {
     const auto initiator =
@@ -2092,8 +2159,8 @@ TEST_CASE("ZWO hold window - a MoveAxis that fails during a FindHome leaves the 
 
 // A rejected ":MS" started no slew, so the GOTO body ends its window when it keeps the failure, as a stopped body
 // does: the next poll publishes the mount's own Home flag instead of a forced "moving" frame for 5 s.
-// Falsified by: zwo_telescope_driver.cpp run_goto() fail(): removing slew_hold_.clear() in the branch that keeps the
-// failure, so the poll forces at_home false until the 5 s window ends.
+// Falsified by: zwo_telescope_driver.cpp run_goto() abandon(): removing slew_hold_.clear(), so the poll forces at_home
+// false until the 5 s window ends.
 TEST_CASE("ZWO hold window - a rejected GOTO leaves no slew window behind (#1834)",
           "[zwo][telescope][unit][clock][hold-window]") {
     Rig rig;

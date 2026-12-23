@@ -235,6 +235,11 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         alt_az_ = on;
     }
+    /// The next GOTO starts, and its ":MS" answers @p reply instead of "0" (scripted mode).
+    void answer_started_goto(std::string reply) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        goto_answer_ = std::move(reply);
+    }
     /// The mount moves with no GOTO, jog or park from the driver (a slew from the hand controller): ":GU" lacks 'N'
     /// until cleared.
     void set_moving(bool on) {
@@ -616,7 +621,7 @@ private:
             }
             park_state_ = park_state_ == 2 ? park_state_ : 0;
             start_slew_locked();
-            return "0#";
+            return std::exchange(goto_answer_, "0") + "#";
         }
         if (command == ":Q" && ignored_stops_ > 0) {
             --ignored_stops_;
@@ -903,13 +908,17 @@ private:
     };
     std::vector<Rule> rules_;
     bool moving_ = false;
+    std::string goto_answer_ = "0";
     bool hold_running_ = false;
     int ignored_stops_ = 0;
     bool slew_active_ = false;
     util::TaskClock::clock::time_point slew_end_{};
     double ra_hours_ = 12.0, dec_degrees_ = 45.0;
     double target_ra_ = 12.0, target_dec_ = 45.0;
-    double goto_ra_ = 12.0, goto_dec_ = 45.0;  // where the running slew lands: a refused ":MS" leaves it alone
+    // Where the running slew lands: a refused ":MS" leaves it alone.
+    // TODO(#3921): unknown on a real mount: whether ":Sr"/":Sd" for a target it then refuses move the end of a slew
+    // that is already running.
+    double goto_ra_ = 12.0, goto_dec_ = 45.0;
     bool tracking_ = true;
     bool ignore_park_while_tracking_;
     int tracking_rate_ = 0;
