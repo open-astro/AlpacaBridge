@@ -416,7 +416,10 @@ private:
              [](MountSequence& m, const ScenarioTable&) {
                  // Slower than the still tolerance (30 arcsec in 500 ms), so two position reads agree while it moves.
                  m.connect();
-                 m.call([&] { m.driver().move_axis(0, 0.005); });
+                 const auto [low, high] = m.driver().get_axis_rate_ranges(0).at(0);
+                 const double slow = std::clamp(0.005, low, high);  // a mount can offer fixed rates only (#3909)
+                 REQUIRE(slow < 60.0 / 3600.0);
+                 m.call([&] { m.driver().move_axis(0, slow); });
                  REQUIRE(m.state().axis_moving[0]);
                  m.lose_stops(true);
                  std::string kept;

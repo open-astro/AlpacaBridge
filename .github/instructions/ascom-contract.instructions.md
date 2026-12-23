@@ -118,7 +118,9 @@ A slew is complete when the mount has landed and `SlewSettleTime` has passed (IT
 the settle time ([decision 0022](../../docs/decisions/0022-hold-window.md) rule 6). A new driver holds a
 `util::SlewSettle` (`util/slew_settle.h`), arms it where the GOTO lands and clears it on AbortSlew, on each motion
 command, at connect and at disconnect. A driver whose slew body waits after the landing does so with
-`ctx.wait_for()` before it publishes the end. The driver's own waits for a landing never read the settle time.
+`ctx.wait_for()` before it publishes the end, and a synchronous slew that waits on the client's thread uses
+`util::wait_out_slew_settle()`, which a stop or a newer motion command ends. The driver's own waits for a
+landing never read the settle time.
 Every driver checks the value with `util::check_slew_settle_time()`: 0 to 300 s. A client waits for `Slewing` to read
 false, so a longer time looks like a slew that never ends; 300 s is also the longest slew the drivers allow
 (`util::kMaxSlewDuration`). The remotealpaca proxy passes the value on, because
