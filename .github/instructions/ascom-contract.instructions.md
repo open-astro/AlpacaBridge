@@ -160,7 +160,8 @@ Every telescope driver keeps these rules; the motion guards above (`util/motion_
   with no latched fault). Position reads do not confirm a stop that was not sent: a jog slower than the still
   tolerance reads as still, so `util::run_verified_stop()` verifies nothing until one stop went out. A check that
   follows a stop its caller sent, and that can start after a failed one, passes that result through
-  `util::caller_sent_first_stop()`. Two drivers wait until their stop check has verified the stop: SynScan after AbortSlew, and
+  `util::caller_sent_first_stop()`; Sky-Watcher does not need to, because it reads the running bit of each axis,
+  which a slow axis sets too. Two drivers wait until their stop check has verified the stop: SynScan after AbortSlew, and
   Bisque after AbortSlew and a MoveAxis stop (#3921). Until then Slewing reads true or raises the kept error, and the
   60 s cap still fires. A command that ends pulses only (Sync, Unpark) leaves the cap alone. SetPark is refused with
   `InvalidOperation` for as long as Slewing reads true, whoever started the motion and the settle time included

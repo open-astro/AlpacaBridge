@@ -4119,7 +4119,7 @@ private:
                     driver.pulse_send_cv_.notify_all();
                 }
             } end_stop{*this};
-            ALPACA_LOG_WARN("ZWO", "The mount still reports motion after a stop; sending :Q again");
+            ALPACA_LOG_WARN("ZWO", "The stop is not verified; sending :Q again");
             protocol_.abort_motion();
             stop_reached_mount();
         };

@@ -7086,15 +7086,17 @@ private:
     }
 
     // open-astro#2407 (#2396 AB-4), #2966: an accepted ":L" is not an axis at rest. The AbortSlew stop check runs
-    // util::run_verified_stop() on its own slot (abort_verify_), after AbortSlew released the driver locks: the stop
-    // already went out, so the first send_stop is skipped. It checks the axes that should be at rest (RA unless
-    // AbortSlew restored tracking, Dec unless that restore restarted a DeclinationRate offset): verified when ":f"
-    // reads them stopped and their angles hold still (util::StillnessCheck; an axis left running reads as pinned).
-    // A round that ends unverified sends ":L" to them again, util::kStopResendRounds stops in all. One that never
-    // verifies leaves util::kStopNotVerifiedText for Slewing and owes the next connect a stop. Any newer motion
-    // command or stop on an axis (motion_owner_.observe(), #2263), a disconnect or a newer AbortSlew ends the check:
-    // every hook then sends and reads nothing (decision 0006 rule 6), and the body never cancels its slot, since a
-    // cancel would reach the newer check. Each hook takes the locks for its own step only (decision 0016).
+    // util::run_verified_stop() on its own slot (abort_verify_), after AbortSlew released the driver locks. The caller
+    // already sent the stop, so the first send_stop is skipped, also when that stop failed (#3921): ":f" reads each
+    // axis's own running bit, which a slow axis sets too, so a stop that never went out does not verify. It checks the
+    // axes that should be at rest (RA unless AbortSlew restored tracking, Dec unless that restore restarted a
+    // DeclinationRate offset): verified when ":f" reads them stopped and their angles hold still (util::StillnessCheck;
+    // an axis left running reads as pinned). A round that ends unverified sends ":L" to them again,
+    // util::kStopResendRounds stops in all. One that never verifies leaves util::kStopNotVerifiedText for Slewing and
+    // owes the next connect a stop. Any newer motion command or stop on an axis (motion_owner_.observe(), #2263), a
+    // disconnect or a newer AbortSlew ends the check: every hook then sends and reads nothing (decision 0006 rule 6),
+    // and the body never cancels its slot, since a cancel would reach the newer check. Each hook takes the locks for
+    // its own step only (decision 0016).
     void run_abort_verify(util::OperationContext& ctx, const util::MotionClaim& abort_generation) {
         const auto owns_locked = [&] {
             return connected_ && ctx.stop_reason() == util::StopReason::None &&

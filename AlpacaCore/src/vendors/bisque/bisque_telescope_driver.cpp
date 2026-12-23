@@ -2503,7 +2503,7 @@ private:
             if (util::caller_sent_first_stop(first_call, !request.unanswered)) return;
             std::lock_guard<std::mutex> ilock(initiator_mutex_);  // order: initiator_mutex_, the wrapper, mutex_
             if (!owns()) return;
-            ALPACA_LOG_WARN("Bisque", "Stop check: the mount still moves; sending the stop again");
+            ALPACA_LOG_WARN("Bisque", "Stop check: the stop is not verified; sending the stop again");
             if (request.slew) protocol.abort();
             if (request.axes[0] || request.axes[1]) protocol.stop_open_loop_motion();
         };

@@ -3738,6 +3738,23 @@ TEST_CASE("ZWO goto-safety - a Disconnect after an AbortSlew that could not be s
     CHECK_FALSE(rig.mount.slewing());
 }
 
+// #3905, #3921: reads that show a still mount do not verify an AbortSlew that never went out.
+TEST_CASE("ZWO goto-safety - an AbortSlew that could not be sent is sent again although the mount reads still",
+          "[zwo][telescope][async][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    {
+        ZwoSendFault fault(EHOSTUNREACH, [](const std::string& command) { return command.rfind(":Q#", 0) == 0; });
+        fault.arm();
+        alpacacore::test::require_alpaca_error([&] { rig.driver->abort_slew(); },
+                                               alpacacore::AlpacaError::DriverException);
+    }
+    REQUIRE(count_exact(rig.mount, ":Q") == 0);
+    run_polls(rig, 4s, 250ms);
+    CHECK(count_exact(rig.mount, ":Q") == 1);
+    CHECK(read_slewing(*rig.driver) == SlewingRead::False);
+}
+
 // #3921: the request for a stop check stands until the check runs.
 TEST_CASE("ZWO goto-safety - a link lost while the stop check starts still owes the stop",
           "[zwo][telescope][async][goto-safety]") {
