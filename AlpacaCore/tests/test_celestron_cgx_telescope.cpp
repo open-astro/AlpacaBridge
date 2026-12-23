@@ -4219,18 +4219,24 @@ TEST_CASE("Celestron CGX USB Telescope Driver - unresolved guide failure cannot 
     mount.set_auto_complete_motions(true);
     auto info = test_info();
     info.port_path = mount.slave_path();
-    auto driver = alpacacore::test::create_cgx_telescope_poll_held(0, info);
+    alpacacore::test::FakeTaskClock clock;
+    clock.set_sleeps_advance(true);
+    auto driver = alpacacore::test::create_cgx_telescope_poll_held(0, info, clock);
+    alpacacore::test::CgxClockCleanup cleanup{driver, clock};
     driver->set_connected(true);
     driver->find_home();
     REQUIRE(wait_until([&] { return driver->get_at_home() && !driver->get_slewing(); }));
     driver->set_tracking(true);
 
     mount.set_hold_guide_until_completed(true);
+    clock.set_track_task_starts(true);  // so the settle below waits for the pulse's body to return
     mount.drop_next_reply(0x11, 0x26, true);
     mount.drop_next_reply(0x11, 0x27, false);
     require_alpaca_error([&] { driver->pulse_guide(0, 100); }, alpacacore::AlpacaError::DriverException);
     REQUIRE(wait_until([&] { return mount.count_command(0x11, 0x27) > 0; }));
-    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    // The body keeps its failure when its status read times out. IsPulseGuiding raises the link's fault before that,
+    // and a pulse then gets the refusal of an unacknowledged start, not the failure.
+    REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(10)));
     require_alpaca_error([&] { static_cast<void>(driver->get_is_pulse_guiding()); },
                          alpacacore::AlpacaError::DriverException);
     const int guide_commands = mount.count_command(0x11, 0x26);
