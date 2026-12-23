@@ -5,3 +5,4 @@
 ### Fixed
 - **Telescopes: SetPark during a move no longer stores a passing position** (AlpacaCore, issue #3921): the park position could end up wherever the mount happened to be at that moment. For what a client now sees, see Breaking changes.
 - **Celestron NexStar, SynScan and ZWO AM: an unset site answers InvalidOperation** (AlpacaCore, issue #3921): `SiteLatitude` and `SiteLongitude` answered `ValueNotSet`, as did `Tracking=true` on NexStar and SynScan, and ZWO's `SiderealTime` answered a driver error. All now use the code ASCOM asks for when the site is not known yet.
+- **Bisque/TheSkyX: a stop that fails is sent again** (AlpacaCore, issue #3921): when TheSkyX did not carry out an AbortSlew, a slew ran on to its target, and a Park or FindHome was no longer followed at all. The driver now sends the stop up to two more times, also for a `MoveAxis` stop. The client still gets the error, and Slewing keeps raising a failed AbortSlew until the next motion command.

@@ -222,6 +222,12 @@ struct ClockedBisque {
         REQUIRE_NOTHROW(driver->abort_slew());
         REQUIRE(clock.wait_for_wait_count(before + 1, std::chrono::seconds(5)));
     }
+    // AbortSlew of a mount the driver knows to be at rest: it owes no check.
+    void abort_idle() {
+        const auto before = clock.wait_count();
+        REQUIRE_NOTHROW(driver->abort_slew());
+        CHECK_FALSE(clock.wait_for_wait_count(before + 1, std::chrono::milliseconds(200)));
+    }
     // The same for a MoveAxis stop of a jogging axis (#3701).
     void stop(int axis) {
         const auto before = clock.wait_count();
@@ -3072,6 +3078,11 @@ TEST_CASE("Bisque slew - an unconfirmed slew whose stop cannot start sends Abort
     const auto failure = slewing_failure(*rig.driver);
     CHECK(contains(failure, "The slew stop could not start"));
     CHECK(contains(failure, "Abort refused") == abort_refused);
+    // #3921: an Abort() that failed goes out again 10 s later, as every other failed slew stop's does.
+    rig.mount.fail_abort = false;
+    rig.clock.advance(std::chrono::seconds(11));
+    poll_now(*rig.driver);
+    CHECK(rig.mount.abort_commands.load() == (abort_refused ? 2 : 1));
 }
 
 TEST_CASE("Bisque MoveAxis - a move not renewed within 60 s is stopped, and Slewing raises it",
@@ -3115,10 +3126,12 @@ TEST_CASE("Bisque MoveAxis - an unconfirmed start whose stop fails keeps Slewing
     CHECK(rig.mount.move_stops.load() == 1);
     CHECK(logs.warn_or_worse.load() == 1);
     CHECK(rig.driver->get_slewing());
+    REQUIRE(rig.clock.wait_for_wait_count(waits + 2, std::chrono::seconds(5)));  // the cap body and the stop check
+    rig.advance_caps(std::chrono::seconds(0));  // the check sends the stop twice more (#3921), refused as well
+    CHECK(rig.mount.move_stops.load() == 3);
     rig.mount.fail_move_stop = false;
-    REQUIRE(rig.clock.wait_for_wait_count(waits + 1, std::chrono::seconds(5)));  // the cap body
-    rig.advance_caps(std::chrono::seconds(61));
-    CHECK(rig.mount.move_stops.load() == 2);
+    rig.advance_caps(std::chrono::seconds(57));
+    CHECK(rig.mount.move_stops.load() == 4);
     CHECK(contains(slewing_failure(*rig.driver), "MoveAxis on axis 0 ran 60 s, the longest allowed"));
 }
 
@@ -3952,6 +3965,165 @@ TEST_CASE("Bisque AbortSlew - a stop it cannot verify fails, and Slewing raises 
     CHECK(rig.mount.abort_commands.load() == 3);
     CHECK(contains(slewing_failure(*rig.driver), alpacacore::util::kStopNotVerifiedText));
     rig.mount.fail_slew_polls = 0;
+}
+
+// #3921: an AbortSlew that failed cleared the claim and sent nothing more, so the GOTO ran to its target.
+TEST_CASE("Bisque AbortSlew - a stop that failed is sent again, and Slewing raises the failure until the next command",
+          "[bisque][telescope][goto-safety][taskclock]") {
+    ClockedBisque rig;
+    rig.mount.slew_polls_needed = 100000;
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
+    rig.mount.fail_abort = true;
+    const auto waits = rig.clock.wait_count();
+    CHECK_THROWS(rig.driver->abort_slew());
+    REQUIRE(rig.clock.wait_for_wait_count(waits + 1, std::chrono::seconds(5)));  // the check waits on the clock
+    SECTION("the resent stop works") {
+        rig.mount.fail_abort = false;
+        rig.advance_caps(std::chrono::seconds(0));
+        CHECK(rig.mount.abort_commands.load() == 2);
+        CHECK_FALSE(rig.mount.slewing.load());
+        const auto failure = slewing_failure(*rig.driver);
+        CHECK(contains(failure, "AbortSlew failed"));
+        CHECK_FALSE(contains(failure, alpacacore::util::kStopNotVerifiedText));
+        rig.abort_idle();  // the next command clears it: the check ended the slew
+        CHECK_FALSE(rig.driver->get_slewing());
+    }
+    SECTION("no stop is answered") {
+        rig.advance_caps(std::chrono::seconds(0));
+        CHECK(rig.mount.abort_commands.load() == 3);
+        const auto failure = slewing_failure(*rig.driver);
+        CHECK(contains(failure, "AbortSlew failed"));
+        CHECK(contains(failure, alpacacore::util::kStopNotVerifiedText));
+        rig.mount.fail_abort = false;
+    }
+    SECTION("a newer slew ends the check") {
+        rig.mount.fail_abort = false;
+        REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(6.0, 21.0));
+        rig.advance_caps(std::chrono::seconds(0));
+        CHECK(rig.mount.abort_commands.load() == 1);
+        CHECK(rig.mount.slewing.load());
+        CHECK(rig.driver->get_slewing());
+    }
+    SECTION("a MoveAxis stop does not leave the aborted GOTO running") {
+        rig.mount.fail_abort = false;
+        REQUIRE_NOTHROW(rig.driver->move_axis(0, 0.0));
+        CHECK(rig.driver->get_slewing());
+        static_cast<void>(rig.clock.wait_for_wait_count(waits + 2, std::chrono::seconds(5)));
+        rig.advance_caps(std::chrono::seconds(0));
+        CHECK_FALSE(rig.mount.slewing.load());
+        CHECK_FALSE(rig.driver->get_slewing());
+    }
+    SECTION("a Disconnect or a lost link leaves the stop to the next Connect") {
+        const bool lost = GENERATE(false, true);
+        CAPTURE(lost);
+        rig.mount.fail_abort = false;
+        lost ? lose_link(rig) : rig.driver->set_connected(false);
+        const auto before = rig.mount.ledger().size();
+        rig.connect();
+        const auto since = ledger_since(rig.mount, before);
+        REQUIRE_FALSE(since.empty());
+        CHECK(since[0] == "Abort");
+    }
+}
+
+// #3921: a jog reads "slew complete" and may creep below what two position reads show, so the still fake must not
+// count as stopped while no stop was answered.
+TEST_CASE("Bisque MoveAxis - a jog whose stop failed is stopped again, and counts as stopped only once answered",
+          "[bisque][telescope][goto-safety][taskclock][moveaxis]") {
+    ClockedBisque rig;
+    rig.move(0, 0.5);
+    rig.mount.fail_abort = true;
+    rig.mount.fail_move_stop = true;
+    const bool abort = GENERATE(true, false);
+    CAPTURE(abort);
+    const auto waits = rig.clock.wait_count();
+    CHECK_THROWS(abort ? rig.driver->abort_slew() : rig.driver->move_axis(0, 0.0));
+    REQUIRE(rig.clock.wait_for_wait_count(waits + 1, std::chrono::seconds(5)));
+    CHECK(rig.mount.move_stops.load() == (abort ? 0 : 1));  // AbortSlew's Abort() failed first
+    SECTION("the resent stop works") {
+        rig.mount.fail_abort = false;
+        rig.mount.fail_move_stop = false;
+        rig.advance_caps(std::chrono::seconds(0));
+        const int stops = rig.mount.move_stops.load();
+        CHECK(stops == (abort ? 1 : 2));
+        CHECK(contains(slewing_failure(*rig.driver), "AbortSlew failed") == abort);
+        rig.advance_caps(std::chrono::seconds(61));  // the jog is over, and so is its cap
+        CHECK(rig.mount.move_stops.load() == stops);
+        rig.abort_idle();
+        CHECK_FALSE(rig.driver->get_slewing());
+    }
+    SECTION("no stop is answered: the cap is left") {
+        rig.advance_caps(std::chrono::seconds(0));
+        CHECK(contains(slewing_failure(*rig.driver), alpacacore::util::kStopNotVerifiedText));
+        rig.mount.fail_abort = false;
+        rig.mount.fail_move_stop = false;
+        rig.advance_caps(std::chrono::seconds(57));
+        CHECK(contains(slewing_failure(*rig.driver), "ran 60 s"));
+    }
+}
+
+// #3921: the check of the answered stop went on as if no stop had been answered, and sent another.
+TEST_CASE("Bisque MoveAxis - a second stop that is answered after a failed one is not sent again",
+          "[bisque][telescope][goto-safety][taskclock][moveaxis]") {
+    ClockedBisque rig;
+    rig.move(0, 0.5);
+    rig.mount.fail_move_stop = true;
+    const auto waits = rig.clock.wait_count();
+    CHECK_THROWS(rig.driver->move_axis(0, 0.0));
+    REQUIRE(rig.clock.wait_for_wait_count(waits + 1, std::chrono::seconds(5)));
+    rig.mount.fail_move_stop = false;
+    rig.stop(0);
+    rig.advance_caps(std::chrono::seconds(0));
+    CHECK(rig.mount.move_stops.load() == 2);
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
+// #3921: AbortSlew had already retired the Park or FindHome body, so nothing bounded or reported the motion.
+TEST_CASE("Bisque AbortSlew - a stop that failed during a Park or a FindHome is sent again",
+          "[bisque][telescope][goto-safety][taskclock]") {
+    ClockedBisque rig;
+    const bool park = GENERATE(true, false);
+    CAPTURE(park);
+    rig.mount.park_polls_needed = 100000;
+    rig.mount.find_home_ms = 600000;
+    rig.mount.abort_ends_park = true;
+    const auto waits = rig.clock.wait_count();
+    park ? rig.driver->park() : rig.driver->find_home();
+    REQUIRE(rig.clock.wait_for_wait_count(waits + 1, std::chrono::seconds(5)));  // the poll body
+    rig.mount.fail_abort = true;
+    const auto before = rig.clock.wait_count();
+    CHECK_THROWS(rig.driver->abort_slew());
+    CHECK(contains(slewing_failure(*rig.driver), "AbortSlew failed"));
+    static_cast<void>(rig.clock.wait_for_wait_count(before + 1, std::chrono::seconds(5)));
+    rig.mount.fail_abort = false;
+    rig.advance_caps(std::chrono::seconds(0));
+    CHECK(rig.mount.abort_commands.load() == 2);
+    CHECK(contains(slewing_failure(*rig.driver), "AbortSlew failed"));
+    rig.abort_idle();
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
+// #3921: AbortSlew ended the Park or FindHome body and nothing checked its Abort(), so Slewing read false on a mount
+// that moved on.
+TEST_CASE("Bisque AbortSlew - the stop of a Park or a FindHome is checked, and sent again",
+          "[bisque][telescope][goto-safety][taskclock]") {
+    ClockedBisque rig;
+    const bool park = GENERATE(true, false);
+    CAPTURE(park);
+    rig.mount.park_polls_needed = 100000;
+    rig.mount.find_home_ms = 600000;
+    rig.mount.abort_ends_park = true;
+    const auto waits = rig.clock.wait_count();
+    park ? rig.driver->park() : rig.driver->find_home();
+    REQUIRE(rig.clock.wait_for_wait_count(waits + 1, std::chrono::seconds(5)));  // the poll body
+    rig.mount.ignore_aborts = 1;
+    const auto before = rig.clock.wait_count();
+    REQUIRE_NOTHROW(rig.driver->abort_slew());
+    CHECK(rig.driver->get_slewing());
+    static_cast<void>(rig.clock.wait_for_wait_count(before + 1, std::chrono::seconds(5)));
+    rig.advance_caps(std::chrono::seconds(0));
+    CHECK(rig.mount.abort_commands.load() == 2);
+    CHECK_FALSE(rig.driver->get_slewing());
 }
 
 TEST_CASE("Bisque link loss - a slew the lost link left running gets Abort() first from the reconnect",
