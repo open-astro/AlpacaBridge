@@ -665,8 +665,9 @@ TEST_CASE("Sky-Watcher telescope - an RA rate 1 % above the floor is duty-cycled
     call_stepping(rig.clock, [&] {
         rig.driver->set_right_ascension_rate((kSiderealDegPerSec - effective) / kRaRateSecondsToDegPerSec);
     });
-    CHECK(alpacacore::test::advance_verify_until(
-        rig.clock, [&] { return rig.mount.step_period(1) >= kFloorPeriodAtLeast; }, 2s));
+    // step_until() also waits for the duty body the write started to reach the clock.
+    CHECK(alpacacore::test::step_until(rig.clock, [&] { return rig.mount.step_period(1) >= kFloorPeriodAtLeast; },
+                                       {.limit = 2s}));
 }
 
 TEST_CASE("Sky-Watcher telescope - a Dec rate 1 % above the floor is duty-cycled, inside the floor's pad",
@@ -674,8 +675,9 @@ TEST_CASE("Sky-Watcher telescope - a Dec rate 1 % above the floor is duty-cycled
     Rig rig;
     call_stepping(rig.clock, [&] { rig.driver->set_tracking(true); });
     call_stepping(rig.clock, [&] { rig.driver->set_declination_rate(1.01 * kFloorDegPerSec * 3600.0); });
-    CHECK(alpacacore::test::advance_verify_until(
-        rig.clock, [&] { return rig.mount.step_period(2) >= kFloorPeriodAtLeast; }, 2s));
+    // step_until() also waits for the duty body the write started to reach the clock.
+    CHECK(alpacacore::test::step_until(rig.clock, [&] { return rig.mount.step_period(2) >= kFloorPeriodAtLeast; },
+                                       {.limit = 2s}));
 }
 
 // ── AutoHome command stream ───────────────────────────────────────────────────────────────────────────────────

@@ -746,6 +746,9 @@ TEST_CASE("SkyWatcher limits - MoveAxis carrying the tube below the floor is sto
     REQUIRE(std::abs(driver->get_altitude() - kGuardAltitudeDeg) < 0.2);
 
     driver->move_axis(1, -kMaxMoveAxisRate);
+    // The guard's polls count from here: a body that parked later polled at another phase, up to a poll's lead of the
+    // extrapolated position (0.1 deg) before the axis itself was past the floor.
+    REQUIRE(clock.wait_for_waiters(alpacacore::test::skywatcher_clock::kIdleWaiters, std::chrono::seconds(5)));
     REQUIRE(follow_until(clock, [&] { return mount.axis_running(2); }, std::chrono::milliseconds(2000)));
     // About 1.4 deg of altitude per second: the floor is reached in about a
     // second, and nothing but the guard stops the axis before the timeout.
@@ -1079,7 +1082,9 @@ TEST_CASE("SkyWatcher limits - AbortSlew restoring tracking after a MoveAxis kee
     REQUIRE(driver->get_tracking());
     REQUIRE(step_pump_until(clock, mount, [&] { return mount.axis_running(1); }, std::chrono::seconds(3)));
     step_pump_for(clock, mount, std::chrono::milliseconds(500));
-    CHECK(sw::detail::limit_guard_bodies_running() == 1);
+    // The restore may have started a new guard body, whose thread starts in real time.
+    CHECK(follow_until(
+        clock, [&] { return sw::detail::limit_guard_bodies_running() == 1; }, std::chrono::milliseconds(2000)));
     step_pumped(clock, mount, [&] { driver->set_tracking(false); });
     driver->set_connected(false);
 }
