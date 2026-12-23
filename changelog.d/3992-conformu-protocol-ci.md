@@ -1,0 +1,3 @@
+### Added (CI)
+
+- **The `ConformU fake` job also runs ConformU's Alpaca protocol check for every fake device** (CI, issue #3992): `scripts/run_fake_conformu.sh` runs `conformu alpacaprotocol` after the conformance test of each row, against the same server. The check tests the HTTP layer: paths, PUT parameter names and `ClientID` and `ClientTransactionID` values. A row fails on an error or an issue, and information messages do not fail it. The report is kept beside the conformance report, in the file whose name ends in `-protocol.txt`. `scripts/check_conformu_reports.py` accepts "Found 0 errors, 0 issues and N information messages." as a pass and names each error or issue of a protocol report that fails.

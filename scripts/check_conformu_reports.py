@@ -25,7 +25,10 @@ The two directories' reports come from different ConformU check types (a
 per-device driver check vs. a protocol-level check across all endpoints) and
 use different success wording -- SUCCESS_PATTERNS below covers both observed
 phrasings; if ConformU ever changes its wording again, add the new phrase
-here rather than looping this check.
+here rather than looping this check. A protocol check (`conformu
+alpacaprotocol`) that logged information messages prints no success phrase but
+a count line, "Found 0 errors, 0 issues and N information messages.":
+PROTOCOL_SUMMARY_RE reads it, and only its errors and issues fail a report.
 
 Pass criteria (the first two bullets match `/submit-pr`; the Fake* rule is checked here only):
   - JSON reports (*.json): ErrorCount, IssueCount and TimingIssuesCount must
@@ -33,7 +36,8 @@ Pass criteria (the first two bullets match `/submit-pr`; the Fake* rule is check
   - Text logs (*.txt): must NOT contain a line matching
     "OUTSIDE (FAST|STANDARD|EXTENDED) RESPONSE TIME TARGET" or
     "took longer than its target response time", AND MUST contain one of the
-    SUCCESS_PATTERNS strings.
+    SUCCESS_PATTERNS strings or a protocol count line with 0 errors and 0
+    issues. A protocol count line with an error or an issue always fails.
   - A report in a folder named "Fake" or a file named "Fake-*" (a run against a test double, never
     hardware validation) must be a .txt file whose first line starts with FAKE_MARKER.
     This rule is not in `/submit-pr`; this script is its only description.
@@ -53,6 +57,11 @@ SUCCESS_PATTERNS = (
     "Congratulations, no errors, warnings or issues found",
     "Congratulations there were no errors, issues or information alerts",
 )
+# ConformU 4.6.0-rc.1 AlpacaProtocolTestManager.cs: the last line of a protocol check that logged anything ("1 error",
+# "1 issue" and "1 information message" are singular). An information message is not a finding: a passing camera has 19.
+PROTOCOL_SUMMARY_RE = re.compile(r"Found (\d+) errors?, (\d+) issues? and (\d+) information messages?\.")
+# One logged error or issue of a protocol check: time, member (blank for an exception), level, message.
+PROTOCOL_FINDING_RE = re.compile(r"^\d\d:\d\d:\d\d\.\d{3} .*? (ISSUE|ERROR) {2,}\S")
 
 
 # A report made against a test double, not a device, lives in a folder named
@@ -211,12 +220,21 @@ def check_text(path):
         return ["%s: could not read file (%s)" % (path, e)]
 
     failures = (check_fake_marker(path, text) + check_committed_profile(path, text)) if is_fake_report(path) else []
+    confirmed = any(p in text for p in SUCCESS_PATTERNS)
+    protocol_findings = []
     for lineno, line in enumerate(text.splitlines(), start=1):
         if TIMING_OUTSIDE_RE.search(line):
             failures.append("%s:%d: %s" % (path, lineno, line.strip()))
         elif TIMING_LONGER_RE.search(line):
             failures.append("%s:%d: %s" % (path, lineno, line.strip()))
-    if not any(p in text for p in SUCCESS_PATTERNS):
+        elif PROTOCOL_FINDING_RE.search(line):
+            protocol_findings.append("%s:%d: %s" % (path, lineno, line.strip()))
+        summary = PROTOCOL_SUMMARY_RE.search(line)
+        if summary:
+            confirmed = True
+            if int(summary.group(1)) or int(summary.group(2)):
+                failures += protocol_findings + ["%s:%d: %s" % (path, lineno, line.strip())]
+    if not confirmed:
         failures.append(
             "%s: missing a required success line (looked for any of %r) -- "
             "report does not confirm a clean ASCOM validation pass" % (path, SUCCESS_PATTERNS)
@@ -360,6 +378,41 @@ def self_test():
         path = text_file("longer.txt", "%s\n%s\n" % (line, SUCCESS_PATTERNS[1]))
         check("check_text FAILS on a 'took longer than its target' line",
               check_text(path) == ["%s:1: %s" % (path, line)])
+        # A protocol check (issue #3992). The lines are ConformU 4.6.0-rc.1's own, from runs against the fakes: the
+        # iGuider camera, WeeWX with the #3991 fix taken out, the OnStep mount and the WandererCover.
+        info = ("04:27:48.836 GET PercentCompleted                INFO     Good ClientID and ClientTransactionID casing "
+                "- Received HTTP status 200 (OK) as expected but the device reported an ASCOM error: 'Device returned "
+                "a InvalidOperationException error (0x0000040B) for client transaction: 67890, server transaction: 756. "
+                "Error message: PercentCompleted is only valid while an exposure is in progress'")
+        protocol_head = "04:27:48.392 Check Alpaca Protocol - Conform Universal 4.6.0-rc.1 (Build 56430.825bb4e) \n"
+        summary = "04:27:59.908 Found 0 errors, 0 issues and 19 information messages."
+        check("check_text passes a protocol report whose only messages are information messages",
+              check_text(text_file("protocol.txt", "%s%s\n%s \n" % (protocol_head, info, summary))) == [])
+        check("check_text passes a protocol report with one information message (singular)",
+              check_text(text_file("protocol.txt", protocol_head
+                                   + summary.replace("19 information messages", "1 information message") + " \n")) == [])
+        casing = ("04:41:30.253 PUT AveragePeriod                   ISSUE    Parameter AveragePeriod (Bad casing) - "
+                  "Expected HTTP status: 400 (BadRequest) but received status: 200 (OK).")
+        summary = "04:41:30.359 Found 0 errors, 1 issue and 4 information messages."
+        path = text_file("protocol.txt", "%s%s\n%s \n" % (protocol_head, casing, summary))
+        check("check_text FAILS a protocol report with an issue and names it",
+              check_text(path) == ["%s:2: %s" % (path, casing), "%s:3: %s" % (path, summary)])
+        error = ("04:27:37.100                                     ERROR    ASCOM.DriverException: The GOTO ended 676 "
+                 "arcsec from its target; the driver stopped it")
+        summary = "04:27:37.102 Found 1 error, 0 issues and 26 information messages."
+        path = text_file("protocol.txt", "%s%s\n%s \n" % (protocol_head, error, summary))
+        check("check_text FAILS a protocol report with an error and names it",
+              check_text(path) == ["%s:2: %s" % (path, error), "%s:3: %s" % (path, summary)])
+        issue = ("04:29:52.654 WaitUntil                           ISSUE    The OpenCover operation timed out after "
+                 "10 seconds.")
+        summary = "04:29:52.666 Found 1 error, 1 issue and 0 information messages."
+        path = text_file("protocol.txt", "%s\n%s \n%s\n" % (issue, summary, SUCCESS_PATTERNS[1]))
+        check("check_text FAILS a protocol count line with findings even beside a success line",
+              check_text(path) == ["%s:1: %s" % (path, issue), "%s:2: %s" % (path, summary)])
+        found = check_text(text_file("protocol.txt", protocol_head
+                                     + "04:27:59.908 The Alpaca protocol checks were interrupted before completion. \n"))
+        check("check_text FAILS an interrupted protocol report",
+              len(found) == 1 and "missing a required success line" in found[0])
         # A near-miss must NOT fire: the tier word is part of the pattern.
         path = text_file("near.txt",
                          "%s\nOUTSIDE SLOW RESPONSE TIME TARGET\n" % SUCCESS_PATTERNS[0])
