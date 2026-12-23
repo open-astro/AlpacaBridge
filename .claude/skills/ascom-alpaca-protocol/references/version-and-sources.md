@@ -50,5 +50,5 @@ Never call the skill “current” without a dated verification. Do not silently
 - Emit canonical names and exact schemas even when tolerant parsing is allowed.
 - Accept request variations only when doing so is unambiguous and does not hide an invalid required value.
 
-One known wording difference concerns form-parameter casing: API Reference V12 tells clients to send canonical casing, while the verified Device API v1 introduction says parameter names are case-insensitive. For interoperability, clients emit canonical casing, devices accept parameter-name casing variations, and devices always emit canonical JSON key casing.
+One known wording difference concerns form-parameter casing: API Reference V12 tells clients to send canonical casing, while the verified Device API v1 introduction says parameter names are case-insensitive. AlpacaBridge follows the API Reference (sections 2.2.2 and 2.2.3) and ConformU, not that sentence of the Device API (issue #3991, decided 2026-12-23): a PUT form name matches in its exact canonical casing only, a GET query name matches in any casing, and devices always emit canonical JSON key casing.
 
