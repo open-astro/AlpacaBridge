@@ -477,6 +477,7 @@ TEST_CASE("ToupTek Camera Driver - a thermal read during a Disconnect answers No
     driver->start_exposure(600.0, true);
     REQUIRE(wait_until([&] { return fake.call_count("trigger") >= 1; }));
     clock.advance(11s);
+    REQUIRE(clock.wait_for_woken_settled(5s));  // a poller tick still running would read the camera after the exposure
     const int calls = alpacacore::test::thermal_calls(fake);
     int temperature = 0;
     int power = 0;
