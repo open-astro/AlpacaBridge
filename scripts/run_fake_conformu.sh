@@ -20,15 +20,27 @@
 # profile, and check_pr_profile_run() decides the pass. Other rows ignore it.
 # The wandererastro/rotator row runs `conformance-settings` in both profiles: every full test, with ConformU's rotator
 # timeout raised (see run_row). It passes by the full-run rule below, and its report's first line gives the timeout.
+# After the conformance run every row runs ConformU's Alpaca protocol check
+# (`conformu alpacaprotocol`: paths, PUT parameter names, ClientID and
+# ClientTransactionID, issue #3992) against the same server, in both profiles.
+# An error or an issue of that check fails the row; information messages do not.
+# A covercalibrator row runs it through `alpacaprotocol-settings` with a longer
+# response timeout, which its report's first line names (see run_row).
+# The added time, measured per row on the arm64 runners on 2026-12-24 (ConformU
+# 4.6.0-rc.1): most rows 0 to 31 s; the mounts 13 s (Celestron CGX) to 289 s
+# (SynScan), because the check parks, homes and slews; the covers up to 124 s
+# (Gemini rev2, on x86_64) and the dome 191 s, because it moves them. Each run
+# prints it.
 # Each row writes <output-dir>/<reportPath below AlpacaCore/conformu/>, whose
 # first line is "FAKE REPORT: ..." (see scripts/check_conformu_reports.py),
-# with its server.log, register.json and the raw ConformU log beside it.
+# with its server.log, register.json and the raw ConformU logs beside it, and
+# the protocol report, which has the same name with -protocol before .txt.
 # Every row runs even after one fails; the script exits non-zero when any
 # full-profile row's ConformU run exits non-zero or its log does not show a
 # clean pass, or when a PR-profile telescope row fails check_pr_profile_run()
 # (that run exits 2 on its two expected configuration alerts, so its exit
-# status is logged, not used). Run it on arm64 only: the pinned ConformU is the
-# linux-arm64 build.
+# status is logged, not used), or when a row's protocol check fails. Run it on arm64 only: the pinned ConformU is
+# the linux-arm64 build. Self-test: scripts/test_run_fake_conformu.sh.
 set -euo pipefail
 
 usage="usage: run_fake_conformu.sh <fake_conformu_server> <conformu> <output-dir> [run-list]"
@@ -94,10 +106,33 @@ with open(path, "w", encoding="utf-8") as fh:
 PY
 }
 
-# One run-list row: start the server on its fake, register device 0, run ConformU, write and check the report.
+# write_report <report> <first line> <raw ConformU log>
+write_report() {
+  {
+    echo "$2"
+    [ -f "$3" ] && cat "$3"
+  } >"$1"
+}
+
+# check_report <checker function> <argument>...
+# Runs that function of scripts/check_conformu_reports.py, prints its findings, fails when there is one.
+check_report() {
+  python3 - "$@" <<'PY'
+import sys
+sys.path.insert(0, "scripts")
+import check_conformu_reports as c
+failures = getattr(c, sys.argv[1])(*sys.argv[2:])
+for f in failures:
+    print(f, file=sys.stderr)
+sys.exit(1 if failures else 0)
+PY
+}
+
+# One run-list row: start the server on its fake, register device 0, run ConformU's conformance test and then its
+# Alpaca protocol check, write and check both reports.
 run_row() {
   local vendor="$1" device_type="$2" fake_header="$3" report_path="$4"
-  local row_dir description raw report status=0
+  local row_dir description raw report status=0 row_failed=0
   row_dir="$out_dir/$(dirname "${report_path#AlpacaCore/conformu/}")"
   report="$out_dir/${report_path#AlpacaCore/conformu/}"
   mkdir -p "$row_dir"
@@ -176,41 +211,47 @@ run_row() {
   else
     "$conformu_bin" conformance "$base/api/v1/${device_type}/0" -n "$raw" >"$row_dir/conformu-stdout.log" 2>&1 || status=$?
   fi
-  stop_server
+  write_report "$report" "$header" "$raw"
 
-  {
-    echo "$header"
-    [ -f "$raw" ] && cat "$raw"
-  } >"$report"
+  # The protocol check runs whatever the conformance result was, so one job shows both. It is the same in both profiles,
+  # so its report never names the PR profile.
+  local protocol_raw="$row_dir/conformu-protocol-raw.txt" protocol_report="${report%.txt}-protocol.txt"
+  local protocol_header="FAKE REPORT: ConformU Alpaca protocol check against ${description}, not hardware. Not hardware validation."
+  local protocol_status=0 started=$SECONDS
+  if [ "$device_type" = covercalibrator ]; then
+    # ConformU waits StandardResponseTimeout (10 s by default) for a cover to stop, and real covers take up to 21 s to
+    # open (the hardware reports under AlpacaCore/conformu/), so a correct driver fails with the default.
+    local response_timeout_s=30 protocol_settings="$row_dir/conformu-protocol-settings.json"
+    protocol_header="$protocol_header ConformU response timeout set to ${response_timeout_s} s (the default is 10 s)."
+    write_settings "$protocol_settings" CoverCalibrator \
+      "AlpacaConfiguration={\"ProtocolShowSuccessResponses\": false, \"StandardResponseTimeout\": ${response_timeout_s}}"
+    "$conformu_bin" alpacaprotocol-settings -s "$protocol_settings" -n "$protocol_raw" \
+      >"$row_dir/conformu-protocol-stdout.log" 2>&1 || protocol_status=$?
+  else
+    "$conformu_bin" alpacaprotocol "$base/api/v1/${device_type}/0" -n "$protocol_raw" \
+      >"$row_dir/conformu-protocol-stdout.log" 2>&1 || protocol_status=$?
+  fi
+  echo "ConformU protocol check: $((SECONDS - started)) s, exit status $protocol_status"
+  stop_server
+  write_report "$protocol_report" "$protocol_header" "$protocol_raw"
 
   if [ "$pr_run" -eq 1 ]; then
     # ConformU exits with its error + issue + configuration-alert count, and the two omitted tests are two alerts:
     # the results file, not the exit status, decides this run.
     echo "ConformU exited with status $status (PR profile: the two omitted tests count as alerts)" >&2
-    python3 - "$report" "$results" <<'PY'
-import sys
-sys.path.insert(0, "scripts")
-import check_conformu_reports as c
-failures = c.check_pr_profile_run(sys.argv[1], sys.argv[2])
-for f in failures:
-    print(f, file=sys.stderr)
-sys.exit(1 if failures else 0)
-PY
-    return
-  fi
-  if [ "$status" -ne 0 ]; then
+    check_report check_pr_profile_run "$report" "$results" || row_failed=1
+  elif [ "$status" -ne 0 ]; then
     echo "ConformU exited with status $status for $vendor $device_type ($fake_header)" >&2
-    return "$status"
+    row_failed=1
+  else
+    check_report check_text "$report" || row_failed=1
   fi
-  python3 - "$report" <<'PY'
-import sys
-sys.path.insert(0, "scripts")
-import check_conformu_reports as c
-failures = c.check_text(sys.argv[1])
-for f in failures:
-    print(f, file=sys.stderr)
-sys.exit(1 if failures else 0)
-PY
+  if [ "$protocol_status" -ne 0 ]; then
+    echo "The ConformU protocol check exited with status $protocol_status for $vendor $device_type ($fake_header)" >&2
+    row_failed=1
+  fi
+  check_report check_text "$protocol_report" || row_failed=1
+  return "$row_failed"
 }
 
 rows=0

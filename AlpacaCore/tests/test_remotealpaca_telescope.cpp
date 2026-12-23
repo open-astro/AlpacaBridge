@@ -1186,6 +1186,26 @@ TEST_CASE(
     CHECK(std::count(puts.begin(), puts.end(), "slewtoaltazasync") == 1);
 }
 
+// The motion model behind the ConformU row's upstream: an Alt/Az slew ends on the Alt/Az asked for, not on the RA that
+// Alt/Az had when the slew started.
+TEST_CASE("Remote Alpaca Telescope Driver - a modelled upstream lands an Alt/Az slew on its Alt/Az",
+          "[remotealpaca][telescope][unit]") {
+    Rig rig;
+    rig.upstream.enable_mount_motion([&clock = rig.clock] {
+        return std::chrono::sys_days{std::chrono::year{2026} / 1 / 1} + clock.now().time_since_epoch();
+    });
+    rig.connect();
+    auto& t = *rig.driver;
+    t.set_tracking(false);
+    t.slew_to_alt_az_async(30.0, 90.0);
+    rig.poll();
+    REQUIRE(t.get_slewing());
+    for (int i = 0; i < 60 && t.get_slewing(); ++i) rig.poll();
+    REQUIRE_FALSE(t.get_slewing());
+    CHECK(std::abs(t.get_altitude() - 30.0) < 0.01);
+    CHECK(std::abs(t.get_azimuth() - 90.0) < 0.01);
+}
+
 // A slew writes Slewing true; only a poll measured after it writes it false. A frame measured before a slew that ended
 // at once upstream is no proof either way, so it never reads false before the next poll.
 TEST_CASE("Remote Alpaca Telescope Driver - Slewing reads true after a slew until a poll measures the mount",

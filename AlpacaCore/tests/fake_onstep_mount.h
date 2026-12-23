@@ -35,6 +35,9 @@
 //     accepted, as ASCOM requires;
 //   - :hP# and :hC# while moving, :hQ# during a GOTO or a guide move (code 22), and :hR# on an unparked mount (code
 //     11) are refused;
+//   - a GOTO follows its RA only while tracking is on. With tracking off it holds the hour angle its target had at the
+//     :MS# (Goto.cpp poll() moves the axis targets only while mount.isTracking()), so an Alt/Az slew ends on its Alt/Az
+//     and its RA has moved with the sky; a tracking command during the GOTO switches between the two;
 //   - a MoveAxis (:Mn#, :Ms#, :Me#, :Mw#) ends on its own kGuideTimeLimit after its last command, so a driver that
 //     does not re-send it loses it (GUIDE_TIME_LIMIT, OnStepX Guide.cpp), and a move or a pulse is ignored while the
 //     mount is parked or slewing.
@@ -46,7 +49,8 @@
 //   - A move or a pulse the mount ignores leaves :GE# 00, where the firmware leaves the refusal of its startAxis
 //     (Guide.command.cpp:37-74, af1d26bf); so do a setter that does not parse and an unknown command.
 //   - The limit-driven general error digit in :GU# stays 0.
-//   - A GOTO leaves the tracking state as it was (the firmware's behaviour at its end is not on rig evidence here).
+//   - A GOTO leaves the tracking state as it was. The firmware turns tracking on for the first GOTO after a boot or a
+//     home reset (Goto.cpp, firstGoto); ScriptedOnStep::first_goto_tracks covers that one.
 //
 // Every command is logged. The model owns time: a ConformU row runs it on the real clock, a unit case injects a clock
 // it advances by hand. The responder is called from the FakeMountServer's handler threads; the mount's own state is
@@ -393,9 +397,19 @@ private:
         }
         if (moving_locked()) return refuse_goto(kInMotion, '8');
         if (model_.altitude_degrees_of(target_ra_, target_dec_) < 0.0) return refuse_goto(kBelowHorizon, '1');
-        (void)model_.goto_radec(target_ra_, target_dec_);
+        goto_ra_ = target_ra_;
+        goto_dec_ = target_dec_;
+        aim_goto_locked();
         park_pending_ = home_pending_ = false;
         return "0";
+    }
+    // The running GOTO's target: an RA while tracking, the hour angle that RA has now while not.
+    void aim_goto_locked() {
+        if (model_.tracking()) {
+            (void)model_.goto_radec(goto_ra_, goto_dec_);
+        } else {
+            model_.goto_held_hour_angle(goto_ra_, goto_dec_);
+        }
     }
     std::string refuse_goto(Error code, char digit) {
         last_error_ = code;
@@ -434,7 +448,10 @@ private:
 
     std::string set_tracking_locked(bool on) {
         if (on && model_.parked()) return numeric(false, kParked);  // only enabling is refused; off is a no-op
+        const auto before = model_.state();
+        const bool aims_again = before.slewing && !park_pending_ && !home_pending_ && before.tracking != on;
         model_.set_tracking(on);
+        if (aims_again) aim_goto_locked();
         return numeric(true, kNone);
     }
 
@@ -513,6 +530,7 @@ private:
     std::string pending_;
     std::vector<std::string> log_;
     double target_ra_ = 0.0, target_dec_ = 0.0;
+    double goto_ra_ = 0.0, goto_dec_ = 0.0;  // the target the last :MS# took
     int tracking_rate_ = 0;  // 0 sidereal, 1 lunar, 2 solar, 3 King
     int last_error_ = kNone;
     bool park_pending_ = false;
