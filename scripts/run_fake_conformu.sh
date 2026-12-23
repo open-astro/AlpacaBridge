@@ -28,8 +28,9 @@
 # response timeout, which its report's first line names (see run_row).
 # The added time, measured per row on the arm64 runners on 2026-12-24 (ConformU
 # 4.6.0-rc.1): most rows 0 to 31 s; the mounts 13 s (Celestron CGX) to 289 s
-# (SynScan), because the check parks, homes and slews; the covers up to 101 s
-# (Gemini v3) and the dome 191 s, because it moves them. Each run prints it.
+# (SynScan), because the check parks, homes and slews; the covers up to 124 s
+# (Gemini rev2, on x86_64) and the dome 191 s, because it moves them. Each run
+# prints it.
 # Each row writes <output-dir>/<reportPath below AlpacaCore/conformu/>, whose
 # first line is "FAKE REPORT: ..." (see scripts/check_conformu_reports.py),
 # with its server.log, register.json and the raw ConformU logs beside it, and
