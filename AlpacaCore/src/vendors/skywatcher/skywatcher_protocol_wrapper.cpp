@@ -1106,7 +1106,7 @@ private:
     // Open socket_fd_ as a datagram socket connect()ed to @p info's host and
     // port. On failure it stays -1 and @p failure says why.
     bool open_udp_socket(const ConnectionInfo& info, std::string& failure) {
-        socket_fd_ = socket(AF_INET, SOCK_DGRAM, 0);
+        socket_fd_ = os_.socket ? os_.socket(AF_INET, SOCK_DGRAM, 0) : ::socket(AF_INET, SOCK_DGRAM, 0);
         if (socket_fd_ < 0) {
             failure = "no network socket could be created (" + util::errno_string(errno) + ")";
             return false;

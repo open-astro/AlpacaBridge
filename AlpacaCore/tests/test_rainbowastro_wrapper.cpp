@@ -323,12 +323,15 @@ TEST_CASE("Rainbow Astro wrapper - malformed, overlong, late and extra frames", 
     w.mount.override_reply(":Sr", ":GR01:00:00.0#1", 1);
     CHECK(w.wire.set_target_ra(1.0).ok());
 
-    // More events than the mailbox holds before one take_events(): the oldest go.
+    // More events than the mailbox holds before one take_events(): the oldest go. On its own link with a long reply
+    // timeout: a loaded sanitizer build does not read 301 frames, a byte at a time, within 50 ms (#3996).
+    Wired burst;
+    REQUIRE(burst.connect(10000));
     std::string flood;
     for (int i = 0; i < 300; ++i) flood += ":MM0#";
-    w.mount.override_reply(":AT#", flood + ":AT1#", 1);
-    REQUIRE(w.wire.read_tracking().ok());
-    CHECK(w.wire.take_events().size() == 256);
+    burst.mount.override_reply(":AT#", flood + ":AT1#", 1);
+    REQUIRE(burst.wire.read_tracking().ok());
+    CHECK(burst.wire.take_events().size() == 256);
 }
 
 // Falsified by: rainbowastro_protocol_wrapper.cpp send_with_ack_locked() letting an earlier command's owed ack
