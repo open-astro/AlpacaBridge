@@ -820,6 +820,7 @@ TEST_CASE("iOptron AbortSlew - a stop that cannot be written keeps the stored sl
     auto fault = unwritable_stop();
     fault.arm();
     alpacacore::test::require_alpaca_error([&] { rig.driver->abort_slew(); }, alpacacore::AlpacaError::DriverException);
+    REQUIRE(fault.failed() == 1);
     CHECK(slewing_error(*rig.driver) == kStopNotVerified);
     rig.driver->set_connected(false);
 }

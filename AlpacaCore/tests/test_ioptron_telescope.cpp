@@ -1152,6 +1152,8 @@ TEST_CASE("iOptron Link - a pull mid-slew ends the slew body and loses the link"
     mount.unplug_on(on_command(":MS1#"));
     driver->slew_to_coordinates_async(12.0, 20.0);
     REQUIRE(wait_until([&] { return !driver->get_connected(); }));
+    // Connected drops before the slew body's thread has closed the port.
+    REQUIRE(wait_until([] { return io::iOptronProtocolWrapper::link_holder_for_testing() == nullptr; }));
     require_lost(*driver, "serial link lost (hangup)");
     // The body ended on its own (no hang); Disconnect reaps it and the session ends cleanly.
     driver->set_connected(false);

@@ -2105,10 +2105,10 @@ public:
         try {
             protocol.stop_slewing();
         } catch (const std::exception& e) {
+            throw_if_link_lost();
             // #3921: the motion goes on, so its claim (its deadline) and a stored error stay. An earlier stop's check
             // was joined by the reap above: start it again.
             if (stop_unverified_locked()) stop_verify_pending_.store(true);
-            throw_if_link_lost();
             throw AlpacaException(std::string("AbortSlew failed: ") + e.what(),
                                   AlpacaError::DriverException);
         }
