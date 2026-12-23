@@ -242,13 +242,15 @@ public:
         });
     }
 
-    // Static metadata read at Connect: it keeps answering while the link is faulted.
+    // Static metadata read at Connect: it keeps answering while the link is faulted, and after a Disconnect or a loss
+    // (ASCOM: SensorDescription works while disconnected). Until a Connect has read them the sensors are unknown.
     std::string get_sensor_description(std::string_view property_name) const override {
         const std::optional<std::size_t> index = sensor_index(property_name);
         if (!index) {
             throw AlpacaException("Unknown sensor property", AlpacaError::InvalidValue);
         }
-        return proxy_.with_connected([this, &index](const Proxy::State&) {
+        return proxy_.with_state([this, &index](const Proxy::State&) {
+            if (!probed_) throw AlpacaException("Device not connected", AlpacaError::NotConnected);
             if (!supported_[*index]) (void)probe_[*index].get();
             return descriptions_[*index].get();
         });
@@ -347,6 +349,7 @@ private:
             supported_ = supported;
             probe_ = std::move(probe);
             descriptions_ = std::move(descriptions);
+            probed_ = true;
         };
     }
 
@@ -354,10 +357,12 @@ private:
     RemoteAlpacaObservingConditionsSeams seams_;  // test seams, bound in the constructor; empty in production
 
     // Under the proxy's state lock (with_connected(), with_state(), the Connect's store): which sensors the upstream
-    // has, the Connect's answer served for one it lacks, and each sensor's description.
+    // has, the Connect's answer served for one it lacks, and each sensor's description. The last Connect's values stay
+    // through a Disconnect; probed_ is false until the first.
     std::array<bool, kSensorCount> supported_{};
     std::array<Answer<double>, kSensorCount> probe_;
     std::array<Answer<std::string>, kSensorCount> descriptions_;
+    bool probed_ = false;
 
     // Guards set_connected() against a concurrent set_connected() only (#528).
     std::mutex transition_mutex_;

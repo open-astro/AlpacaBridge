@@ -343,6 +343,31 @@ TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - Value range validation
     CHECK(offline->get_average_period() == 0.0);
 }
 
+// #3922: ASCOM wants SensorDescription answered while disconnected, and every ECCO has the same four sensors.
+TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - SensorDescription answers while disconnected",
+          "[primalucelab][ecco][observingconditions][fake]") {
+    EccoRig rig;
+    REQUIRE(rig.fake().ok());
+    auto& d = rig.driver();
+    const auto check_answers = [&d] {
+        CHECK(d.get_sensor_description("Temperature").find("Ta") != std::string::npos);
+        CHECK(d.get_sensor_description("Humidity").find("Ha") != std::string::npos);
+        CHECK(d.get_sensor_description("Pressure").find("not reduced to sea level") != std::string::npos);
+        CHECK(d.get_sensor_description("DewPoint").find("computed") != std::string::npos);
+        for (const char* name : {"CloudCover", "RainRate", "SkyBrightness", "SkyQuality", "SkyTemperature", "StarFWHM",
+                                 "WindDirection", "WindGust", "WindSpeed"}) {
+            INFO(name);
+            require_alpaca_error([&] { (void)d.get_sensor_description(name); }, AlpacaError::PropertyNotImplemented);
+        }
+    };
+    check_answers();
+    REQUIRE(rig.connect());
+    check_answers();
+    d.set_connected(false);
+    check_answers();
+    require_alpaca_error([&] { (void)d.get_temperature(); }, AlpacaError::NotConnected);
+}
+
 TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - State machine",
           "[primalucelab][ecco][observingconditions][fake]") {
     EccoRig rig;
