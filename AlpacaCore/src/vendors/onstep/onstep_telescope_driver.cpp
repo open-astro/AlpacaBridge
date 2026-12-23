@@ -2188,7 +2188,7 @@ public:
         StateLock lock(lock_gate_);
         const TargetWrites targets = target_writes_locked();  // before any check reads the mount
         util::check_equatorial_slew(kCommandLimits, ra, dec, "SlewToCoordinates",
-                                    GateChecks{*this, "SlewToCoordinates"});
+                                    SlewGateChecks{{*this, "SlewToCoordinates"}});
         start_slew_locked(ra, dec, "SlewToCoordinates", targets);
         wait_for_slew_complete_locked(lock);
     }
@@ -2197,7 +2197,7 @@ public:
         StateLock lock(lock_gate_);
         const TargetWrites targets = target_writes_locked();  // before any check reads the mount
         util::check_equatorial_slew(kCommandLimits, ra, dec, "SlewToCoordinatesAsync",
-                                    GateChecks{*this, "SlewToCoordinatesAsync"});
+                                    SlewGateChecks{{*this, "SlewToCoordinatesAsync"}});
         start_slew_locked(ra, dec, "SlewToCoordinatesAsync", targets);
     }
 
@@ -2207,7 +2207,7 @@ public:
         StateLock lock(lock_gate_);
         const TargetWrites targets = target_writes_locked();  // before any check reads the mount
         const auto [ra, dec] = target_or_throw_locked();
-        util::check_equatorial_slew(kCommandLimits, ra, dec, "SlewToTarget", GateChecks{*this, "SlewToTarget"});
+        util::check_equatorial_slew(kCommandLimits, ra, dec, "SlewToTarget", SlewGateChecks{{*this, "SlewToTarget"}});
         start_slew_locked(ra, dec, "SlewToTarget", targets);
         wait_for_slew_complete_locked(lock);
     }
@@ -2217,7 +2217,7 @@ public:
         const TargetWrites targets = target_writes_locked();  // before any check reads the mount
         const auto [ra, dec] = target_or_throw_locked();
         util::check_equatorial_slew(kCommandLimits, ra, dec, "SlewToTargetAsync",
-                                    GateChecks{*this, "SlewToTargetAsync"});
+                                    SlewGateChecks{{*this, "SlewToTargetAsync"}});
         start_slew_locked(ra, dec, "SlewToTargetAsync", targets);
     }
 
@@ -3960,7 +3960,7 @@ private:
         // ITelescopeV4: an equatorial slew with Tracking false is InvalidOperation (open-astro#1274). Read as the
         // getter does, from the polled frame (a control-path :GU# read only while the frame has no status), so a
         // Tracking=false just written counts as off; before any target or GOTO command is sent.
-        void check_tracking() const {
+        void require_tracking() const {
             if (!driver.tracking_as_served_locked()) {
                 throw AlpacaException(std::string(who) + " requires Tracking to be true",
                                       AlpacaError::InvalidOperation);
@@ -3983,6 +3983,10 @@ private:
         }
     };
 
+    struct SlewGateChecks : GateChecks {
+        void check_tracking() const { require_tracking(); }
+    };
+
     // A PulseGuide's (#3909): the Tracking check asks only the served frame. While a motion of this driver runs, or the
     // Tracking a GOTO dropped is still to be restored, the frame does not say that the client turned Tracking off.
     struct PulseGateChecks : GateChecks {
@@ -3992,7 +3996,7 @@ private:
                 driver.tracking_before_slew_ || driver.manual_axis_slewing_[0] || driver.manual_axis_slewing_[1]) {
                 return;
             }
-            GateChecks::check_tracking();
+            require_tracking();
         }
     };
 

@@ -1985,7 +1985,7 @@ public:
         // Validation only. The pier read, the guide write and the start below run with mutex_ free (decision 0006).
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            util::check_pulse_guide_state(kCommandLimits, GateChecks{*this, "PulseGuide", true});
+            util::check_pulse_guide_state(kCommandLimits, PulseGateChecks{{*this, "PulseGuide", true}});
             // #2263: refused while a slew, Park or FindHome runs, before the pier read; the claim below asks again.
             if (motion_owner_.slew_running()) {
                 throw AlpacaException(kPulseRefusedText, AlpacaError::InvalidOperation);
@@ -2028,7 +2028,7 @@ public:
         // clears it, and a guide write that fails puts it back (that pulse still owns it).
         util::HoldWindow prev_axis_position_hold;
         std::unique_lock<std::mutex> lock(mutex_);
-        util::check_pulse_guide_state(kCommandLimits, GateChecks{*this, "PulseGuide"});
+        util::check_pulse_guide_state(kCommandLimits, PulseGateChecks{{*this, "PulseGuide"}});
         // The pulse takes this axis (#2263): an older pulse on it is superseded and woken, never joined (decision 0006
         // rule 3), and sends nothing more, since its body checks its claim under mutex_ before every chunk. The other
         // axis's pulse keeps running. Refused here, changing nothing, while a slew, Park or FindHome runs.
@@ -4210,8 +4210,10 @@ private:
         }
         void check_not_parked(bool /*stop*/) const { driver.check_not_parked_locked(who); }
         void check_no_fault() const { driver.throw_if_link_faulted(); }
-        // PulseGuide's (#3909): the mode the driver holds, and the mount is not asked. During a motion of this driver
-        // it is no answer; such a pulse is refused, or accepted, for the motion.
+    };
+    // PulseGuide's (#3909): the mode the driver holds, and the mount is not asked. During a motion of this driver
+    // it is no answer; such a pulse is refused, or accepted, for the motion.
+    struct PulseGateChecks : GateChecks {
         void check_tracking() const {
             if (driver.motion_owner_.slew_running() || driver.manual_axis_slewing_[0] ||
                 driver.manual_axis_slewing_[1]) {

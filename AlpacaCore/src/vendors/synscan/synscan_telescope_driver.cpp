@@ -1443,7 +1443,7 @@ public:
         std::lock_guard<std::mutex> ilock(initiator_mutex_);
         {
             std::unique_lock<std::mutex> lock(mutex_);
-            util::check_pulse_guide_state(kCommandLimits, GateChecks{*this, "PulseGuide"});
+            util::check_pulse_guide_state(kCommandLimits, PulseGateChecks{{*this, "PulseGuide"}});
             // open-astro#775: ITelescopeV4 raises InvalidOperation for a
             // PulseGuide while a slew is in progress. The gate asks the handset, with mutex_ released.
             check_pulse_motion_locked(lock, axis, /*fresh=*/true);
@@ -1465,7 +1465,7 @@ public:
             check_pulse_motion_locked(lock, axis, /*fresh=*/false);
             if (axis == 0) {
                 refresh_tracking_mode_locked(lock);  // the pulse end restores this mode
-                GateChecks{*this, "PulseGuide"}.check_tracking();  // the keypad can have switched it off
+                PulseGateChecks{{*this, "PulseGuide"}}.check_tracking();  // the keypad can have switched it off
             }
             const double guide_rate = axis == 1 ? guide_rate_.dec : guide_rate_.ra;
             // RA: West (direction_sign +1) lowers RA, East raises it.
@@ -2887,9 +2887,11 @@ private:
         void check_connected() const { driver.check_connected(); }
         void check_not_parked(bool /*stop*/) const { driver.check_not_parked_locked(who); }
         void check_no_fault() const { driver.throw_if_link_faulted(); }
-        // PulseGuide's (#3909): the mode the driver holds, which takes no handset read from a moving mount
-        // (tracking_read_believed_locked()). After a restore that did not land Tracking reads false but is still owed,
-        // and the pulse's end sends it again, so that pulse is accepted.
+    };
+    // PulseGuide's (#3909): the mode the driver holds, which takes no handset read from a moving mount
+    // (tracking_read_believed_locked()). After a restore that did not land Tracking reads false but is still owed,
+    // and the pulse's end sends it again, so that pulse is accepted.
+    struct PulseGateChecks : GateChecks {
         void check_tracking() const {
             if (const auto held = driver.polled_.read(); held && held->value.tracking_mode == 0) {
                 throw AlpacaException(std::string(who) + " requires Tracking to be true",

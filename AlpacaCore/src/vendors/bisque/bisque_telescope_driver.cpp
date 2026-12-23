@@ -925,7 +925,7 @@ public:
         // long an AbortSlew or any other command can wait behind a guide, and keeps the frame under the loss bound.
         util::check_pulse_guide_arguments(kCommandLimits, direction, duration);
         std::unique_lock<std::mutex> lock(mutex_);
-        util::check_pulse_guide_state(kCommandLimits, GateChecks{*this, "PulseGuide"});
+        util::check_pulse_guide_state(kCommandLimits, PulseGateChecks{{*this, "PulseGuide"}});
         if (duration == 0) {
             return;
         }
@@ -1039,7 +1039,7 @@ public:
                 if (pulse_body_retired_locked(ctx, request)) return false;
                 if (!abort_verify_owed_) {
                     if (waited) {
-                        util::check_pulse_guide_state(kCommandLimits, GateChecks{*this, "PulseGuide"});
+                        util::check_pulse_guide_state(kCommandLimits, PulseGateChecks{{*this, "PulseGuide"}});
                         check_pulse_motion_locked(direction);
                     }
                     return true;
@@ -1543,8 +1543,10 @@ private:
         void check_connected() const { driver.check_connected(); }
         void check_not_parked(bool /*stop*/) const { driver.check_not_parked(who); }
         void check_no_fault() const { driver.check_no_fault_locked(); }
-        // PulseGuide's: the served value. What TheSkyX reports as IsTracking during a slew or an open-loop move is not
-        // documented, so a value read then is not off (#3909).
+    };
+    // PulseGuide's: the served value. What TheSkyX reports as IsTracking during a slew or an open-loop move is not
+    // documented, so a value read then is not off (#3909).
+    struct PulseGateChecks : GateChecks {
         void check_tracking() const {
             const auto held = driver.polled_.read();
             if (held && held->value.tracking_known && held->value.tracking_at_rest && !held->value.tracking) {

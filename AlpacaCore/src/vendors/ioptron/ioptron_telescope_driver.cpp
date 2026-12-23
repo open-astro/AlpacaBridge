@@ -2286,7 +2286,7 @@ public:
         std::chrono::nanoseconds budget{};
         {
             StateLock lock = initiator_lock();
-            util::check_equatorial_slew_state(kCommandLimits, GateChecks{*this, "SlewToCoordinates"});
+            util::check_equatorial_slew_state(kCommandLimits, SlewGateChecks{{*this, "SlewToCoordinates"}});
             double phys_ra = util::wrap_hours(ra - sync_offset_ra_hours_);
             double phys_dec = physical_goto_dec_locked(dec, "SlewToCoordinates");
             refuse_goto_on_altitude_limit_locked("SlewToCoordinates");
@@ -2310,7 +2310,7 @@ public:
         {
             StateLock lock = initiator_lock();
             previous_slew_error = last_slew_error_;
-            util::check_equatorial_slew_state(kCommandLimits, GateChecks{*this, "SlewToCoordinatesAsync"});
+            util::check_equatorial_slew_state(kCommandLimits, SlewGateChecks{{*this, "SlewToCoordinatesAsync"}});
             phys_ra = util::wrap_hours(ra - sync_offset_ra_hours_);
             phys_dec = physical_goto_dec_locked(dec, "SlewToCoordinatesAsync");
             refuse_goto_on_altitude_limit_locked("SlewToCoordinatesAsync");
@@ -3021,20 +3021,23 @@ private:
             fast_parked ? driver.ensure_not_parked_fast_locked(who) : driver.ensure_not_parked_locked(who);
         }
         void check_no_fault() const {}
-        // ITelescopeV4: an equatorial slew with Tracking false is InvalidOperation
-        // (open-astro#1274). Runs after the parked check and before the new slew
-        // supersedes a dispatch in flight, so a refusal leaves that motion alone.
-        // Not part of prepare_slew_state_locked(): the Alt/Az slews share it.
+        void check_site() const {
+            if (refresh_site || !driver.site_info_valid_) driver.ensure_site_info_cached_locked();
+        }
+        void check_not_tracking() const { driver.refuse_alt_az_slew_while_tracking_locked(who); }
+    };
+
+    // ITelescopeV4: an equatorial slew with Tracking false is InvalidOperation
+    // (open-astro#1274). Runs after the parked check and before the new slew
+    // supersedes a dispatch in flight, so a refusal leaves that motion alone.
+    // Not part of prepare_slew_state_locked(): the Alt/Az slews share it.
+    struct SlewGateChecks : GateChecks {
         void check_tracking() const {
             if (driver.tracking_off_for_slew_locked()) {
                 throw AlpacaException(std::string(who) + " requires Tracking to be true",
                                       AlpacaError::InvalidOperation);
             }
         }
-        void check_site() const {
-            if (refresh_site || !driver.site_info_valid_) driver.ensure_site_info_cached_locked();
-        }
-        void check_not_tracking() const { driver.refuse_alt_az_slew_while_tracking_locked(who); }
     };
 
     // A PulseGuide's (#3909): the Tracking check reads the held frame and asks the mount nothing.
