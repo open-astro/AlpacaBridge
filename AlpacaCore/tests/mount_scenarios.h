@@ -24,6 +24,7 @@
 #include <chrono>
 #include <cmath>
 #include <functional>
+#include <future>
 #include <memory>
 #include <string>
 #include <vector>
@@ -66,6 +67,9 @@ enum class Scenario {
     SecondEntryLeavesFirst,
     LostEntryLeavesOther,
     LostEntryKeepsOwedStop,
+    AbortHoldsSlewing,
+    StoppedParkRaises,
+    ParkDuringUnpark,
 };
 
 /// A scenario a mount does not run, and why.
@@ -185,6 +189,23 @@ private:
             }
         });
         REQUIRE(comes_to_rest(m));
+    }
+
+    /// #3907: the mount takes none of AbortSlew's stops. Slewing never reads false before the driver gives up on them.
+    static void require_abort_reports_motion(MountSequence& m) {
+        m.miss_stops(true);
+        m.call([&] { m.driver().abort_slew(); });
+        REQUIRE(m.until([&] {
+            const bool moves = MountSequence::moving(m.state());
+            const int code = error_code_of([&] {
+                const bool reported = m.driver().get_slewing();
+                if (moves) REQUIRE(reported);
+            });
+            return code != 0 || !MountSequence::moving(m.state());
+        }));
+        m.miss_stops(false);
+        m.call([&] { m.driver().abort_slew(); });
+        REQUIRE(m.until([&] { return stopped(m); }));
     }
 
     /// A Connect of `m` while another entry's mount is connected, with the answer the vendor gives.
@@ -530,6 +551,49 @@ private:
                  }
                  if (table.one_mount_per_bridge) m.connect();
                  REQUIRE(m.until([&] { return stopped(m); }));
+             }},
+            {Scenario::AbortHoldsSlewing, "Slewing reads true after AbortSlew until the stop is confirmed (#3907)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 m.connect();
+                 m.go_to(m.state());
+                 require_abort_reports_motion(m);
+                 m.jog(0);
+                 require_abort_reports_motion(m);
+             }},
+            {Scenario::StoppedParkRaises, "A Park the mount ends short of the park position is raised (#3907)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 // Away from the park position first: a fake can read parked from where its axes are.
+                 m.run(0, "GoTo");
+                 REQUIRE(m.until([&] { return stopped(m); }, std::chrono::minutes(1)));
+                 m.start_park();
+                 m.poll();
+                 REQUIRE(MountSequence::slewing(m.state()));
+                 m.stop_by_itself();
+                 REQUIRE(m.until(
+                     [&] {
+                         bool slewing = false;
+                         const int code = error_code_of([&] { slewing = m.driver().get_slewing(); });
+                         REQUIRE((code != 0 || slewing));
+                         return code != 0;
+                     },
+                     std::chrono::minutes(20)));  // a mount asked only for parked or not gets the whole Park budget
+                 bool parked = false;
+                 (void)error_code_of([&] { parked = m.driver().get_at_park(); });
+                 REQUIRE_FALSE(parked);
+                 m.park();
+                 REQUIRE(m.until([&] { return stopped(m); }));
+                 REQUIRE(m.driver().get_at_park());
+             }},
+            {Scenario::ParkDuringUnpark, "A Park sent while Unpark waits for its reply parks the mount (#3907)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 m.run(0, "Park");
+                 const auto unpark_sent = m.hold_unpark_reply();
+                 auto unpark = std::async(std::launch::async, [&] { m.driver().unpark(); });
+                 REQUIRE(wait_until(unpark_sent, MountSequence::kBound));
+                 m.call([&] { m.driver().park(); });
+                 REQUIRE_NOTHROW(unpark.get());
+                 REQUIRE(m.until([&] { return m.driver().get_at_park() && stopped(m); }, std::chrono::minutes(3)));
+                 REQUIRE(m.state().parked);
              }},
         };
     }

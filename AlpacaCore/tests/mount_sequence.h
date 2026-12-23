@@ -238,6 +238,13 @@ protected:
     virtual void lose_jog_reply() { no_such_step("lose_jog_reply"); }
     /// While on, the mount obeys its stops and answers no status read.
     virtual void lose_status_reads(bool /*on*/) { no_such_step("lose_status_reads"); }
+    /// The motion under way ends short of its target, as a hand controller's stop or a stalled axis ends it.
+    virtual void stop_by_itself() { no_such_step("stop_by_itself"); }
+    /// The mount answers the next Unpark a moment late. Returns whether it has got the command.
+    virtual std::function<bool()> hold_unpark_reply() {
+        no_such_step("hold_unpark_reply");
+        return {};
+    }
     /// The commands the mount's end of the link got since the last call. Empty from a mount that keeps no record.
     virtual std::vector<std::string> take_commands() { return {}; }
     /// Runs a driver call that may wait on the mount's clock.
@@ -621,6 +628,7 @@ struct WireMount {
     std::string stop_reply;                   // what the mount answers it
     std::string go_to;                        // in every GOTO the driver sends
     std::string jog_start{};                  // in every MoveAxis start; empty when the mount answers none
+    std::string unpark{};                     // in every Unpark; empty when the driver sends none
     std::chrono::milliseconds reply_timeout;  // the driver's, real time
     MountTraits traits{};
     std::function<MountSequence::State()> state{};  // for a fake that keeps some motion outside its model
@@ -654,6 +662,12 @@ protected:
     void lose_jog_reply() override {
         REQUIRE_FALSE(mount_.jog_start.empty());
         wire_.arm(Fault::Lost, mount_.jog_start, {});
+    }
+    void stop_by_itself() override { mount_.model->stop(); }
+    std::function<bool()> hold_unpark_reply() override {
+        REQUIRE_FALSE(mount_.unpark.empty());
+        wire_.arm(Fault::Late, mount_.unpark, std::chrono::milliseconds(200));  // real time, inside the reply timeout
+        return [this] { return wire_.hit(); };
     }
     void lose_status_reads(bool on) override { wire_.pass_only(on ? mount_.stops : std::vector<std::string>{}); }
 

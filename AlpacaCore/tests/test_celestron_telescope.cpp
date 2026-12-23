@@ -642,6 +642,59 @@ TEST_CASE("Celestron Telescope Driver - a Dec pulse does not cut the chunk chain
     driver->set_connected(false);
 }
 
+// #3907: a long pulse whose later chunk fails is not a completed pulse. IsPulseGuiding raises it until the next
+// PulseGuide or a reconnect, and the position no longer includes the part the mount never got.
+TEST_CASE("Celestron Telescope Driver - a failed pulse chunk is raised by IsPulseGuiding and leaves RA and Dec",
+          "[celestron][telescope][unit][pulseguide]") {
+    const int direction = GENERATE(0, 2);  // North (Dec), East (RA)
+    CAPTURE(direction);
+    std::atomic<int> guides{0};
+    std::atomic<bool> lose_later_chunks{true};
+    alpacacore::test::FakeMountServer server([&](const std::string& command) {
+        if (const auto idle = pulse_mount_idle_reply(command)) return *idle;
+        // The echo that proves the link in step again after the lost reply.
+        if (command.size() == 2 && command[0] == 'K') return std::string{command[1], '#'};
+        const bool guide = command.size() > 5 && command[0] == 'P' && command[3] == '\x26' && command[5] != 0;
+        if (guide && guides.fetch_add(1) > 0 && lose_later_chunks.load()) return std::string();
+        return std::string("00000000,00000000#");
+    });
+    REQUIRE(server.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = connect_pulse_guide_mount(server, clock);
+    alpacacore::vendor::celestron::set_status_poll_paused_for_testing(*driver, true);
+    REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(5)));
+    const std::size_t idle_waiters = clock.waiter_count();
+    guides.store(0);
+
+    driver->pulse_guide(direction, 5000);  // 255 cs now, 245 cs chained at 2.55 s
+    CHECK(driver->get_is_pulse_guiding());
+    REQUIRE(clock.wait_for_waiters(idle_waiters + 1, std::chrono::seconds(5)));
+    clock.advance(std::chrono::milliseconds(2550));
+    const auto raised = [&] { return alpacacore::test::error_code_of([&] { (void)driver->get_is_pulse_guiding(); }); };
+    REQUIRE(alpacacore::test::wait_until([&] { return raised() != 0; }, std::chrono::seconds(10)));
+    REQUIRE(guides.load() == 2);
+    lose_later_chunks.store(false);
+    CHECK(raised() == alpacacore::AlpacaError::DriverException);
+    // The canned mount stays at RA 0 h, Dec 0 degrees.
+    CHECK(driver->get_right_ascension() == 0.0);
+    CHECK(driver->get_declination() == 0.0);
+
+    SECTION("a refused PulseGuide keeps it and the next one clears it") {
+        require_alpaca_error([&] { driver->pulse_guide(7, 100); }, alpacacore::AlpacaError::InvalidValue);
+        CHECK(raised() == alpacacore::AlpacaError::DriverException);
+        driver->pulse_guide(direction, 100);
+        CHECK(driver->get_is_pulse_guiding());
+    }
+    SECTION("a reconnect clears it") {
+        driver->set_connected(false);
+        lose_later_chunks.store(false);  // the connect probes the AUX bus again
+        REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+        REQUIRE(driver->get_can_pulse_guide());
+        CHECK_FALSE(driver->get_is_pulse_guiding());
+    }
+    driver->set_connected(false);
+}
+
 TEST_CASE("Celestron Telescope Driver - a short Dec pulse does not end IsPulseGuiding of a running RA pulse",
           "[celestron][telescope][unit][pulseguide]") {
     alpacacore::test::FakeMountServer server([](const std::string& command) {

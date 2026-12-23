@@ -293,6 +293,10 @@ inline std::chrono::nanoseconds slew_time_budget(double distance_degrees,
     return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::duration<double>(seconds));
 }
 
+/// How long a mount that stopped at the end of a Park or FindHome may take to report parked or home (#3907). The status
+/// can follow the end of the motion by a poll or two. Past this the mount stopped short of the position.
+constexpr auto kArrivalStatusGrace = std::chrono::seconds(3);
+
 /// The deadline of a Park (#2824): slew_time_budget() with no known rate, which is the kMaxSlewDuration cap. No mount
 /// driver knows its slew rate, so the way to the park position does not shorten it.
 inline std::chrono::nanoseconds park_time_budget() { return slew_time_budget(0.0, std::nullopt); }

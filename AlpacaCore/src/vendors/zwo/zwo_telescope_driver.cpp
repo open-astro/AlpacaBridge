@@ -488,6 +488,7 @@ public:
                 last_mandatory_at_ = clock_.now();
                 poll_stop_.store(false);
                 clear_last_slew_error_locked();
+                last_pulse_error_.clear();
             }
             if (!keep_telemetry_caches) {
                 // open-astro#409: once per REAL connection. The
@@ -995,6 +996,7 @@ public:
         check_connected();
         const auto now = clock_.now();
         std::lock_guard<std::mutex> lock(mutex_);
+        if (!last_pulse_error_.empty()) throw AlpacaException(last_pulse_error_, AlpacaError::DriverException);
         return pulse_guiding_locked(now);
     }
 
@@ -2009,6 +2011,7 @@ public:
         clear_last_slew_error_locked();
         home_command_active_ = true;           // #2408: until the poll sees it end, for refuse_while_moving()
         home_command_started_ = clock_.now();  // #2823: the home-search bound runs from here
+        home_deadline_.reset();
     }
 
     void park() override {
@@ -2028,6 +2031,8 @@ public:
         clear_jog_for_initiator();
         seams_.initiator("Park");
         if (get_at_park()) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            clear_last_slew_error_locked();
             return;
         }
         auto& protocol = protocol_;
@@ -2193,6 +2198,7 @@ public:
             start_drain = !pulse.drain_active;
             if (start_drain) claim = motion_owner_.claim(util::MotionCommand::PulseGuide, axis);
             ++slew_error_epoch_;
+            last_pulse_error_.clear();
             const auto start_time = std::max(pulse.queue_end, now);
             pulse.queue_end = start_time + std::chrono::milliseconds(effective_duration);
             ra_offset_hours_ += expected_hours;
@@ -2718,8 +2724,11 @@ public:
 
     void unpark() override {
         check_connected();
-        fence_goto();
         stop_axes(util::MotionOwner::kBothAxes);
+        // The pulses and jogs stop first, then the lock, then the fence: AbortSlew's order. The lock is held to the
+        // end, so a Park that comes meanwhile follows this Unpark on the wire and in the state (#3907).
+        std::lock_guard<std::mutex> initiator_lock(initiator_mutex_);
+        fence_goto();
         seams_.initiator("Unpark");
         bump_motion_epoch();  // open-astro#1925: before ":Spu"
         auto& protocol = protocol_;
@@ -3381,8 +3390,17 @@ private:
             // or FindHome and clears the window; landing never waits on it. A sample begun before ":MS" acceptance or
             // ":hC" cannot get here: both write the snapshot, which drops it. On an AM5 the first ":GU#" after ":MS#"
             // and ":hC#" already reports motion (#3448); the other AM models are unchecked.
-            const bool lands =
-                !goto_setup_pending_ && (goto_active_ || home_command_active_) && status->stop_or_tracking;
+            // A FindHome that stops with no Home flag waits for it first, and then fails (#3907).
+            const bool home_owed = home_command_active_ && !status->at_home;
+            if (!status->stop_or_tracking) {
+                home_deadline_.reset();
+            } else if (home_owed && !home_deadline_) {
+                home_deadline_ = *frame.mandatory_at + util::kArrivalStatusGrace;
+            }
+            const bool home_waits = home_owed && home_deadline_ && *frame.mandatory_at < *home_deadline_;
+            if (home_waits) frame.status->stop_or_tracking = false;
+            const bool lands = !goto_setup_pending_ && (goto_active_ || home_command_active_) &&
+                               status->stop_or_tracking && !home_waits;
             if (lands) slew_hold_.clear();
             // Until then the window keeps the client's reads moving (rule 2); Park evaluation uses this sample too.
             if (slew_hold_.active(*frame.mandatory_at)) frame.status->stop_or_tracking = false;
@@ -3402,6 +3420,10 @@ private:
                 if (goto_active_) note_goto_landed_locked(*eq);
                 goto_active_ = false;
                 home_command_active_ = false;  // the same stopped sample ends a FindHome
+                if (home_owed) {
+                    last_slew_error_ = "FindHome failed: the mount stopped and does not report that it is at home";
+                    ALPACA_LOG_INFO("ZWO", last_slew_error_);  // a client-visible failure (decision 0007 rule 9)
+                }
             }
         }
         if (restored) ALPACA_LOG_INFO("ZWO", "Mount communications restored");
@@ -3544,7 +3566,7 @@ private:
         util::HoldWindow hold;
         // mutex_: a send stamp, not a deadline (decision 0022 rule 4). The end of the last ":Mg" step the drain sent
         // (clock_.now() at the send plus the step), so a failed ":Mg" after it keeps that step's completion hold in
-        // `hold` (release_failed_pulse_window()). Reset with the window by end_pulses(), connect (unless a kept drain
+        // `hold` (fail_pulse()). Reset with the window by end_pulses(), connect (unless a kept drain
         // still runs) and the disconnect teardown; min() while no step has been sent since.
         std::chrono::steady_clock::time_point sent_end = std::chrono::steady_clock::time_point::min();
         // mutex_, open-astro#2072, the pulse send gate: ":Mg" steps past their check and not yet sent, and the wait
@@ -3615,7 +3637,7 @@ private:
                 // pulses after it waits for this ":Mg" (end_pulses()).
                 ++pulse.sends_in_flight;
             }
-            bool sent = true;
+            std::string failure;  // why this ":Mg" did not go out; empty when it did
             {
                 struct EndPulseSend {
                     std::mutex& mutex;
@@ -3631,16 +3653,16 @@ private:
                     seams_.goto_send(":Mg");  // a hook that throws stands for a failed send
                     protocol.pulse_guide(task.direction, step);
                 } catch (const std::exception& e) {
-                    ALPACA_LOG_WARN("ZWO", "PulseGuide command failed: " + std::string(e.what()));
-                    sent = false;
+                    failure = "PulseGuide command failed: " + std::string(e.what());
+                    ALPACA_LOG_WARN("ZWO", failure);
                 }
             }
-            if (!sent) {
-                release_failed_pulse_window(ctx, axis, claim);
+            if (!failure.empty()) {
+                fail_pulse(ctx, axis, claim, task, remaining_ms, failure);
                 break;
             }
             {
-                // The completion hold a failed ":Mg" after this one keeps (release_failed_pulse_window()).
+                // The completion hold a failed ":Mg" after this one keeps (fail_pulse()).
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (!pulse_stopped(ctx, claim)) pulse.sent_end = clock_.now() + std::chrono::milliseconds(step);
             }
@@ -3705,7 +3727,10 @@ private:
     // rather than clear(), as end_pulses() does: its end is the link-staleness base after a guide pause. The queue end
     // and the task end move with it, so a PulseGuide or a redundant connect after this counts no time for the failed
     // pulse. A drain a command or a link loss stopped leaves the window to them.
-    void release_failed_pulse_window(util::OperationContext& ctx, int axis, const util::MotionClaim& claim) {
+    // #3907: IsPulseGuiding raises `failure` until the next PulseGuide or a connect, and the axis's offset gives back
+    // the `unsent_ms` of the task that never went out, before the caller rebases it on the mount's position.
+    void fail_pulse(util::OperationContext& ctx, int axis, const util::MotionClaim& claim, const PulseTask& task,
+                    int unsent_ms, const std::string& failure) {
         std::lock_guard<std::mutex> pulse_lock(pulse_mutex_);
         std::lock_guard<std::mutex> lock(mutex_);
         if (pulse_stopped(ctx, claim)) return;
@@ -3718,6 +3743,10 @@ private:
         const auto queue_until = pulse.queue.empty() ? now : now + queued + kPulseGuideHold;
         const auto sent_until = std::min(pulse.sent_end + kPulseGuideHold, pulse.hold.until());
         pulse.hold.arm(now, std::max(queue_until, sent_until) - now);
+        const double unsent = static_cast<double>(unsent_ms) / task.duration_ms;
+        ra_offset_hours_ -= task.expected_ra_hours * unsent;
+        dec_offset_deg_ = bound_dec_offset(dec_offset_deg_ - task.expected_dec_degrees * unsent);
+        last_pulse_error_ = failure;
     }
 
     // Stops both axes' pulse drains and drops what they had queued. The pulse slots' reapers are the disconnect
@@ -4375,6 +4404,8 @@ private:
     // A FindHome this driver started that the poll has not yet seen end (refuse_while_moving()).
     mutable bool home_command_active_ = false;
     std::chrono::steady_clock::time_point home_command_started_{};  // #2823: when ":hC" went out; under mutex_
+    // Under mutex_: until when a FindHome that stopped may still report home (#3907). Empty while the mount moves.
+    mutable std::optional<std::chrono::steady_clock::time_point> home_deadline_;
     // open-astro#575: an async slew that fails AFTER the initiator returned
     // (mount rejects the GOTO, logged and forgotten by the setup body) used
     // to leave Slewing read FALSE once slew_hold_ expired --
@@ -4383,6 +4414,7 @@ private:
     // stopped), cleared by the next slew initiator, AbortSlew, and
     // connect/disconnect. Consulted by get_slewing() before the force window.
     mutable std::string last_slew_error_;
+    std::string last_pulse_error_;  // under mutex_; the last ":Mg" that failed (fail_pulse()), else empty
     mutable bool park_failed_ = false;
     // Bumped by every clear_last_slew_error_locked() and by pulse_guide()'s queue section (#2093), under mutex_:
     // Sync's motion-ownership epoch, so an older Sync learns that a newer motion command owns the mount
@@ -4438,9 +4470,9 @@ private:
     // open-astro#2072: signalled when a ":Mg" send ends (PulseAxis::sends_in_flight); end_pulses() waits on it.
     std::condition_variable pulse_send_cv_;
     // Orders initiators (open-astro#2073): SlewAsync holds it across the claim and goto_slot_.start(); Park, FindHome,
-    // MoveAxis and AbortSlew from before fence_goto() until their own command is sent, so no GOTO claims in between.
-    // Lock order: first, then pulse_start_mutex_, target_write_mutex_, pulse_mutex_, the protocol mutex and mutex_
-    // last (the leaf). Not a state lock: no getter takes it, so it may be held across wire I/O, including the
+    // MoveAxis, Unpark and AbortSlew from before fence_goto() until their own command is sent, so no GOTO claims in
+    // between. Lock order: first, then pulse_start_mutex_, target_write_mutex_, pulse_mutex_, the protocol mutex and
+    // mutex_ last (the leaf). Not a state lock: no getter takes it, so it may be held across wire I/O, including the
     // pulse-send wait in end_pulses(). Never taken by a body, fence_goto(), a getter or set_connected(), except the
     // host clock re-sync body (run_clock_resync()) and the poll body's motion bounds (enforce_motion_bounds(),
     // #2408), which only try_lock it and so never wait for it.

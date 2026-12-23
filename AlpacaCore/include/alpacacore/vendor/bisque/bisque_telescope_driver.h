@@ -52,6 +52,9 @@ struct BisqueTelescopeSeams {
     /// On the SlewToCoordinates thread, once IsSlewComplete has answered true and the landing gate has its outcome,
     /// before the wait applies Slewing false, with no driver lock held.
     util::TestHook<void()> slew_complete;
+    /// In AbortSlew, once it has cleared the motion state and before its first stop goes out, with only the initiator
+    /// lock held.
+    util::TestHook<void()> stopping;
     /// Once a driver stop has been sent, before the driver takes its state lock again: in AbortSlew after its first
     /// stop, sent or failed, with only the initiator lock held (so it must not start or abort a motion), and on the
     /// body of a Park, FindHome or slew deadline once its stop has verified or failed, with no driver lock held.

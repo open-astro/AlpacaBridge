@@ -295,7 +295,7 @@ TEST_CASE("iOptron async - AbortSlew clears a stored slew failure (#575)", "[iop
     REQUIRE(wait_until([&] { return read_slewing(*driver) == SlewingRead::Threw; }, 10s));
 
     REQUIRE_NOTHROW(driver->abort_slew());
-    CHECK(read_slewing(*driver) == SlewingRead::False);
+    CHECK(alpacacore::test::slewing_ends_verified(*driver, clock));
     driver->set_connected(false);
 }
 

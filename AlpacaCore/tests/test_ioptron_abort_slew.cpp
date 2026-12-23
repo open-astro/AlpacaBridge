@@ -204,7 +204,6 @@ TEST_CASE("iOptron AbortSlew - an aborted equatorial GOTO finishes with Tracking
     REQUIRE_FALSE(driver->get_tracking());  // the firmware reports the GOTO as not tracking
 
     driver->abort_slew();
-    CHECK_FALSE(driver->get_slewing());
     CHECK(last_index(mount, ":ST1#") > last_index(mount, ":Q#"));
     CHECK(driver->get_tracking());
     clock.advance(std::chrono::seconds(3));  // past the read-back window: the mount itself says tracking
@@ -321,7 +320,7 @@ TEST_CASE("iOptron AbortSlew - the stop goes out when the status read for the pa
     const int stops_before = mount.count(":Q#");
     CHECK_NOTHROW(driver->abort_slew());
     CHECK(mount.count(":Q#") == stops_before + 1);
-    CHECK_FALSE(driver->get_slewing());
+    CHECK(alpacacore::test::slewing_ends_verified(*driver, clock));
     driver->set_connected(false);
 }
 
@@ -428,6 +427,27 @@ TEST_CASE("iOptron AbortSlew - a mount that ignores two stops is stopped by the 
     CHECK(rig.stops() == 3);
     CHECK_FALSE(rig.mount.moving());
     CHECK(slewing_error(*rig.driver).empty());  // verified: no failure kept
+    rig.driver->set_connected(false);
+}
+
+// #3907: until its stop is verified the mount may still move, whatever its status says.
+TEST_CASE("iOptron AbortSlew - Slewing reads true until the stop is verified",
+          "[ioptron][telescope][abort][unit][goto-safety]") {
+    RunningMount rig;
+    rig.mount.status_lies_until_stable();
+    rig.mount.ignore_stops(1);
+    rig.start_slew();
+    rig.driver->abort_slew();
+    CHECK(rig.driver->get_slewing());
+    REQUIRE(rig.check.parked(rig.clock));
+    CHECK(advance_verify_until(rig.clock, [&] {
+        const bool moves = rig.mount.moving();
+        const bool reported = rig.driver->get_slewing();
+        CHECK((reported || !moves));
+        return !reported;
+    }));
+    CHECK(rig.stops() == 2);
+    CHECK_FALSE(rig.mount.moving());
     rig.driver->set_connected(false);
 }
 

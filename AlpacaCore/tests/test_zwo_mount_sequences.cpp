@@ -48,6 +48,8 @@ using alpacacore::test::wait_until;
 namespace zwo = alpacacore::vendor::zwo;
 namespace error = alpacacore::AlpacaError;
 
+constexpr const char* kInfersParked =
+    "the driver takes a mount that moved after :hP# and then stopped for parked, for models whose :Gps# never says so";
 constexpr const char* kBlind = "the driver sends axis moves and stops blind, so it misses no reply";
 
 // The AM5 on its own fake's link controls. It steps the clock one poll at a time, so it can also check what each
@@ -242,6 +244,13 @@ protected:
         mount_.set_ignore_axis_stops(on);
     }
 
+    void stop_by_itself() override { model().stop(); }
+    std::function<bool()> hold_unpark_reply() override {
+        const int sent = mount_.count(":Spu");
+        mount_.delay_next(":Spu", 200ms);  // real time, inside the reply timeout
+        return [this, sent] { return mount_.count(":Spu") > sent; };
+    }
+
     void lose_go_tos(bool on) override { mount_.go_silent(":MS", on ? -1 : 0); }
 
     // Every status and position read, not the blind stops.
@@ -308,6 +317,7 @@ TEST_CASE("ZWO AM - shared motion scenarios", "[zwo][telescope][unit][mount-scen
                                                {Scenario::FailedAbortKeepsCap, kBlind},
                                                {Scenario::LostCapStopRaises, kBlind},
                                                {Scenario::LostJogReply, kBlind},
+                                               {Scenario::StoppedParkRaises, kInfersParked},
                                            }});
 }
 

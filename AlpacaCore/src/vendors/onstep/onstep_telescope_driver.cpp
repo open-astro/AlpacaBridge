@@ -1059,7 +1059,6 @@ public:
             status_read_since_move_ = false;
             begin_motion_command_locked();  // no stored motion failure or stop check outlives a session (#2406)
             if (relink_stop_error) {        // checked and sent again, as AbortSlew's (#3348)
-                relink_stop_check_ = true;
                 request_abort_verify_locked(relink_stop_error->empty());
             }
             synced_this_session_ = false;  // the first sync of a session is not bounded (#2406)
@@ -2089,7 +2088,7 @@ public:
         refresh_status_locked();  // a control-path read, written through (decision 0010)
         if (const MountStatus status = frame_status_locked(); status.is_at_home || status.is_homing) {
             motion_error_.reset();  // a new command: an earlier failure is not this call's
-            return;  // there, or on its way
+            return;                 // there, or on its way
         }
         read_home_geometry_locked();
         start_park_or_home_locked(lock, "FindHome", true);
@@ -2103,7 +2102,7 @@ public:
         refresh_status_locked();  // a control-path read, written through (decision 0010)
         if (const MountStatus status = frame_status_locked(); status.is_parked || status.is_parking) {
             motion_error_.reset();  // a new command: an earlier failure is not this call's
-            return;  // ASCOM: Park() on an already-parked mount is a no-op; one already parking too.
+            return;                 // ASCOM: Park() on an already-parked mount is a no-op; one already parking too.
         }
         start_park_or_home_locked(lock, "Park", false);
     }
@@ -2113,7 +2112,7 @@ public:
         util::check_pulse_guide_arguments(kCommandLimits, direction, duration);
         StateLock lock(lock_gate_);
         util::check_pulse_guide_state(kCommandLimits, GateChecks{*this, "PulseGuide"});
-        refuse_pulse_during_slew_locked();        // #2504: after the parked and fault checks, before anything is sent
+        refuse_pulse_during_slew_locked();  // #2504: after the parked and fault checks, before anything is sent
         alt_az_correction_.reset();
         const int axis = direction >= 2 ? 0 : 1;  // East/West is axis 0, North/South axis 1
         // The owner refuses the pulse during a jog on this axis or a slew, Park or FindHome (#2503, #2522).
@@ -2599,6 +2598,11 @@ public:
             manual_axis_resend_[0] = false;
             manual_axis_resend_[1] = false;
             throw AlpacaException("AbortSlew stop failed: " + stop_error, AlpacaError::DriverException);
+        }
+        // #3907: a :GU# from before the stops may be from before the motion too, so it does not show what they left
+        // moving.
+        if (manual_axis_slewing_[0] || manual_axis_slewing_[1] || slew_hold_.active(clock_.now())) {
+            status_read_since_move_ = false;
         }
         slew_hold_.clear();
         finish_slew_claim_locked();  // #2522: the stops went out, so PulseGuide is accepted again
@@ -3138,8 +3142,8 @@ private:
         // is current when it starts, so a newer Park or FindHome whose start()
         // lands first is still carried out by the body started last.
         park_home_request_ = ParkHomeRequest{claim, who, home, stopped, code};
-        give_up.handed_off = true;  // the body ends it, or the refusal below
-        lock.unlock();  // start() without mutex_: decision 0006 rule 4
+        give_up.handed_off = true;        // the body ends it, or the refusal below
+        lock.unlock();                    // start() without mutex_: decision 0006 rule 4
         seams_.park_home_before_start();  // test seam: lands a call in the gap
         try {
             park_home_.start([this](util::OperationContext& ctx) { run_park_or_home(ctx); });
@@ -4437,8 +4441,9 @@ private:
         // cleared the window and written the status; a reading from before the answer is never published over
         // the dispatch's write-through (decision 0010 token).
         const MountStatus status = served_status_locked();
-        // A MoveAxis the lost link left running is a guide move, which is_slewing does not show (#3348).
-        return status.is_slewing || (relink_stop_check_ && shows_motion(status));
+        // A MoveAxis is a guide move, which is_slewing does not show. One that a reconnect's or AbortSlew's stops have
+        // not verifiably ended still counts, and so does one no :GU# since the stops has answered for (#3348, #3907).
+        return status.is_slewing || (stop_unverified_ && (!status_read_since_move_ || shows_motion(status)));
     }
 
     static bool shows_motion(const MountStatus& status) {
@@ -5340,6 +5345,7 @@ private:
     // out (#3905).
     void request_abort_verify_locked(bool stops_went_out = true) const {
         abort_verify_stops_went_out_ = stops_went_out;
+        stop_unverified_ = true;
         abort_verify_pending_.store(true);
     }
 
@@ -5348,7 +5354,7 @@ private:
     // cancel() never blocks, so mutex_ may be held (rule 10).
     void end_abort_verify_locked() const {
         abort_verify_pending_.store(false);
-        relink_stop_check_ = false;
+        stop_unverified_ = false;
         ++abort_verify_epoch_;
         abort_verify_.cancel();
     }
@@ -5435,7 +5441,7 @@ private:
                         }})) {
                 ALPACA_LOG_DEBUG("OnStep", "AbortSlew: the stop is verified");
                 StateLock lock(lock_gate_, StateLock::Mode::State);
-                if (owns_locked()) relink_stop_check_ = false;
+                if (owns_locked()) stop_unverified_ = false;
             }
         } catch (const AlpacaException& ex) {
             StateLock lock(lock_gate_, StateLock::Mode::State);
@@ -5901,7 +5907,7 @@ private:
     std::chrono::steady_clock::time_point manual_axis_resend_due_[2]{};
     // :GU# has shown 'g' since this connect, so its absence ends a MoveAxis (#1378).
     mutable bool firmware_reports_guide_move_ = false;
-    // A real :GU# read has landed since the last MoveAxis start (#1378).
+    // A real :GU# read has landed since the last MoveAxis start (#1378) or the last stops with a check (#3907).
     mutable bool status_read_since_move_ = false;
     // Set only by a coordinate slew; consumed when that slew completes (#1218).
     mutable bool tracking_before_slew_ = false;
@@ -5946,8 +5952,8 @@ private:
         true;  // false: a stop to check could not be sent (#3905). Under mutex_.
     // #2698: the motion epoch a stop check owns; every motion command and a connect move it on. Under mutex_.
     mutable std::uint64_t abort_verify_epoch_ = 0;
-    // #3348: the check follows a reconnect's stops, and has not verified them. Under mutex_.
-    mutable bool relink_stop_check_ = false;
+    // Stops went out and their check has not verified them (#3348, #3907). Under mutex_.
+    mutable bool stop_unverified_ = false;
 
     bool does_refraction_ = false;
     // From :GXEE# at connect on OnStepX; empty when unknown or disconnected.

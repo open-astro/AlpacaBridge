@@ -281,7 +281,9 @@ datagrams before each send so replies cannot get off-by-one.
   wait must poll a hardware-only variant (`get_hardware_slewing_locked`).
 - **PulseGuide is also an async initiator**: the axis dispatch (stop-and-wait on a
   ramping axis + possible UDP retries) took 1.79 s synchronously; it now runs inside the
-  background pulse task with `IsPulseGuiding` already true at return.
+  background pulse task with `IsPulseGuiding` already true at return. A dispatch that fails there
+  is kept in `last_pulse_error_` and `IsPulseGuiding` raises it until the next PulseGuide or a
+  connect (#3907); a pulse the client ended meanwhile keeps nothing.
 - **AutoHome (home index sensors)**: the Wave reports feature bit 0x04 (":q" data
   0x000001 -> 0x100C) on both axes. FindHome ports the EQMod AutoHome procedure:
   arm the indexer (":W" data 0x000008), read it (":q" data 0x000000 -> 0 below /
