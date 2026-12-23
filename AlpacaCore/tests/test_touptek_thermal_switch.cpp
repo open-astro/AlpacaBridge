@@ -883,6 +883,16 @@ TEST_CASE("ToupTek Thermal Switch Driver - the test seams refuse another vendor'
 }
 #endif
 
+// Issue #3922. Falsified by: touptek_thermal_switch_driver.cpp set_switch_value() checking the connection before the
+// value.
+TEST_CASE("ToupTek Thermal Switch Driver - a value that is not finite is InvalidValue while disconnected",
+          "[touptek][switch][unit]") {
+    alpacacore::test::FakeToupTekSDK fake;
+    auto driver = alpacacore::vendor::touptek::create_touptek_thermal_switch(0, 0, fake);
+    require_alpaca_error([&]() { driver->set_switch_value(0, std::nan("")); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&]() { driver->set_switch_value(0, 5.0); }, alpacacore::AlpacaError::NotConnected);
+}
+
 // Issue #3922: the newer Disconnect wins, and of a lost link it still drops the reason (decision 0009 rule 5).
 // Falsified by: touptek_thermal_switch_driver.cpp set_connected() returning when consume_pending_disconnect() is true.
 TEST_CASE("ToupTek Thermal Switch Driver - a Disconnect that overtakes a lost switch's Connect clears the loss (#3922)",

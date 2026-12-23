@@ -33,6 +33,7 @@
 
 #include <alpacacore/alpaca_errors.h>
 #include <alpacacore/util/async_operation.h>
+#include <alpacacore/util/device_description.h>
 #include <alpacacore/util/device_name.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/fifo_mutex.h>
@@ -485,7 +486,7 @@ private:
         command_op_.start(std::move(body));
     }
 
-    std::string default_description() const { return type_name_ + " of the upstream Alpaca server " + label_; }
+    std::string default_description() const { return util::describe_device("Remote " + type_name_, {" on " + label_}); }
 
     [[noreturn]] void throw_not_connected() const {
         std::lock_guard<std::mutex> lock(mutex_);

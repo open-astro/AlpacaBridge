@@ -926,7 +926,7 @@ TEST_CASE("Player One Switch Driver - a write is refused when read-only, not fin
     CHECK(message == "Fan is read-only");
     CHECK(alpacacore::test::error_code_of([&] { driver->set_switch_value(0, std::nan("")); }, &message) ==
           alpacacore::AlpacaError::InvalidValue);
-    CHECK(message == "DewHeater value must be a finite number");
+    CHECK(message == "Switch value must be a finite number");
     CHECK(alpacacore::test::error_code_of([&] { driver->set_switch_value(0, 101.0); }, &message) ==
           alpacacore::AlpacaError::InvalidValue);
     CHECK(message == "DewHeater value out of range");
@@ -1380,6 +1380,15 @@ TEST_CASE("Player One Switch Driver - the test seams refuse another vendor's dri
     CHECK_THROWS_AS(alpacacore::vendor::playerone::seams_for_testing(*other), std::bad_cast);
 }
 #endif
+
+// Issue #3922. Falsified by: playerone_switch_driver.cpp set_switch_value() checking the connection before the value.
+TEST_CASE("Player One Switch Driver - a value that is not finite is InvalidValue while disconnected",
+          "[playerone][switch][unit]") {
+    FakePlayerOneSDK sdk;
+    auto driver = alpacacore::vendor::playerone::create_playerone_switch(0, 0, "", sdk);
+    require_alpaca_error([&] { driver->set_switch_value(0, std::nan("")); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&] { driver->set_switch_value(0, 10.0); }, alpacacore::AlpacaError::NotConnected);
+}
 
 // Issue #3922: the newer Disconnect wins, and of a lost link it still drops the reason (decision 0009 rule 5).
 // Falsified by: playerone_switch_driver.cpp set_connected() returning when consume_pending_disconnect() is true.

@@ -120,14 +120,13 @@ TEST_CASE("Conditions SafetyMonitor Driver - Device metadata", "[conditions][saf
     Site site;
     auto d = cs::create_conditions_safetymonitor(3, config(), site.source(), site.clock);
     CHECK(d->get_device_number() == 3);
-    CHECK(d->get_description() ==
-          "Safety rules over ObservingConditions 0 (weather) and ObservingConditions 1 (clouds)");
+    CHECK(d->get_description() == "Safety rules over ObservingConditions 0 and 1 (clouds)");
     CHECK(d->get_driver_info() == "AlpacaCore Conditions SafetyMonitor Driver");
     CHECK(d->get_driver_version() == alpacacore::kVersion);
     CHECK(d->get_interface_version() == 3);
     CHECK(d->get_unique_id() == "CONDITIONS_SAFETY_3");
     auto weather_only = cs::create_conditions_safetymonitor(3, config(false), site.source(), site.clock);
-    CHECK(weather_only->get_description() == "Safety rules over ObservingConditions 0 (weather)");
+    CHECK(weather_only->get_description() == "Safety rules over ObservingConditions 0");
 }
 
 TEST_CASE("Conditions SafetyMonitor Driver - safe only after the hold-off, unsafe at once",

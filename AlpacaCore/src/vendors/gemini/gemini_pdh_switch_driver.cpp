@@ -399,7 +399,10 @@ public:
     }
 
     void set_switch_value(int id, double value) override {
+        // InvalidValue precedes the connection check. A DEW output's range in its present mode needs the hub:
+        // set_switch_value_locked() checks it.
         validate_switch_id(id);
+        validate_value(id, value, kSwitches[static_cast<std::size_t>(id)].max);
         ensure_connected();
         ensure_link_up();
         std::lock_guard<std::mutex> write_lock(write_mutex_);
@@ -571,6 +574,18 @@ private:
         }
     }
 
+    static void validate_value(int id, double value, double max) {
+        const double min = kSwitches[static_cast<std::size_t>(id)].min;
+        if (!std::isfinite(value)) {
+            throw AlpacaException("Switch value must be a finite number", AlpacaError::InvalidValue);
+        }
+        if (value < min || value > max) {
+            throw AlpacaException(
+                "Switch value out of range [" + std::to_string(min) + ", " + std::to_string(max) + "]",
+                AlpacaError::InvalidValue);
+        }
+    }
+
     // Validate, quantise, send and record one write. Caller holds write_mutex_,
     // so the DEW outputs' mode-dependent max (effective_dew_mode()) cannot
     // change between the range check and the commanded-value record: a
@@ -582,23 +597,16 @@ private:
         if (!info.writable) {
             throw AlpacaException("Switch " + std::to_string(id) + " is read-only", AlpacaError::NotImplemented);
         }
-        if (!std::isfinite(value)) {
-            throw AlpacaException("Switch value must be a finite number", AlpacaError::InvalidValue);
-        }
-        if (value < info.min || value > max) {
-            throw AlpacaException(
-                "Switch value out of range [" + std::to_string(info.min) + ", " + std::to_string(max) + "]",
-                AlpacaError::InvalidValue);
-        }
+        validate_value(id, value, max);
         // Quantise to the switch step BEFORE commanding and recording, so the
         // reported value is exactly what went on the wire.
         const double quantised =
             std::clamp(info.min + std::round((value - info.min) / info.step) * info.step, info.min, max);
         dispatch_write(id, quantised, max);
-        // Quick writes each ask for a frame, so the answers to earlier ones can still be on their way.
+        // Read before this write asks for a frame of its own: the frames still due are the ones asked for earlier.
         const PdhState sent = protocol_.get_state();
-        const std::uint64_t earlier = std::max<std::uint64_t>(sent.frames_due, 1) - 1;  // without this write's own
-        const auto until = util::CommandedValue::first_frame_after(sent.frame_number, earlier);
+        const auto until = util::CommandedValue::first_frame_after(sent.frame_number, sent.frames_due);
+        request_fresh_frame();
         std::lock_guard<std::mutex> lock(state_mutex_);
         commanded_[static_cast<std::size_t>(id)] = util::CommandedValue{quantised, until};
         // A DEW output written in the old mode is in the old mode's scale.
@@ -651,6 +659,9 @@ private:
                 break;
             }
         }
+    }
+
+    void request_fresh_frame() {
         // Pull a fresh frame right after the write so the next status read
         // reflects the new state sooner than the periodic poll would.
         try {

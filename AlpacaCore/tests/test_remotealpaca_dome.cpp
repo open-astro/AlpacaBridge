@@ -150,7 +150,7 @@ TEST_CASE("Remote Alpaca Dome Driver - Defaults", "[remotealpaca][dome][unit]") 
 TEST_CASE("Remote Alpaca Dome Driver - Device metadata", "[remotealpaca][dome][unit]") {
     Rig rig(std::chrono::seconds(1), {}, 3);
     CHECK(rig.driver->get_device_number() == 3);
-    CHECK(rig.driver->get_description() == "Dome of the upstream Alpaca server 127.0.0.1:11111 device 0");
+    CHECK(rig.driver->get_description() == "Remote Dome on 127.0.0.1:11111 device 0");
     CHECK(rig.driver->get_driver_info() == "AlpacaCore Remote Alpaca Dome Driver");
     CHECK(rig.driver->get_driver_version() == alpacacore::kVersion);
     CHECK(rig.driver->get_interface_version() == 3);

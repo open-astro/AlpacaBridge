@@ -89,9 +89,7 @@ TEST_CASE("Sky-Watcher SynLink Switch Driver - Device metadata", "[skywatcher][s
     Rig rig(3);
     auto& d = *rig.driver;
     CHECK(d.get_device_number() == 3);
-    CHECK(d.get_description() ==
-          "Sky-Watcher SynLink dew heaters and sensors (/sys/class/pwm/pwmchip0, /sys/class/pwm/pwmchip1, "
-          "/sys/bus/iio/devices/iio:device0)");
+    CHECK(d.get_description() == "Sky-Watcher SynLink dew heaters and sensors");
     CHECK(d.get_driver_info() == "AlpacaCore Sky-Watcher SynLink Switch");
     CHECK(d.get_driver_version() == alpacacore::kVersion);
     CHECK(d.get_interface_version() == 3);
@@ -218,6 +216,20 @@ TEST_CASE("Sky-Watcher SynLink Switch Driver - every probe reading lies in its r
     CHECK(alpacacore::test::alpaca_error_message([&] { (void)d.get_switch_value(3); },
                                                  alpacacore::AlpacaError::DriverException) ==
           "The SynLink sensor port has no temperature probe, or one colder than about -10 degC");
+}
+
+// Issue #3922. Falsified by: power_port_switch_driver.h get_switch() comparing with 0 instead of the port's minimum.
+TEST_CASE("Sky-Watcher SynLink Switch Driver - GetSwitch is true for a temperature below 0 degC",
+          "[skywatcher][switch][unit]") {
+    Rig rig;
+    rig.sysfs.set("/sys/bus/iio/devices/iio:device0/in_voltage2_raw", "820");
+    rig.sysfs.set("/sys/class/thermal/thermal_zone0/temp", "-5000");
+    rig.connect();
+    REQUIRE(rig.driver->get_switch_value(3) < 0.0);
+    CHECK(rig.driver->get_switch(3));
+    CHECK(rig.driver->get_switch_value(4) == Approx(-5.0));
+    CHECK(rig.driver->get_switch(4));
+    CHECK_FALSE(rig.driver->get_switch(0));  // a heater at 0 %
 }
 
 TEST_CASE("Sky-Watcher SynLink Switch Driver - NTC and input conversions match the stock firmware",

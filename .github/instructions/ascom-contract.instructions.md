@@ -236,6 +236,15 @@ heater or thermal switch is the camera model plus `Dew Heater` or `Thermal Switc
 brand to `name_brands_of()` in `test_contract_sweep.cpp`, whose two name cases check every driver. The
 reasons are in [decision 0024](../../docs/decisions/0024-device-names.md).
 
+### Description is at most 64 characters (all drivers)
+
+ASCOM limits `Description` to 64 characters on every device interface, so that it fits one FITS header line. A fixed
+text is written short enough for its longest variant. A text with a port path or a serial goes through
+`util::describe_device()` (`alpacacore/util/device_description.h`), which leaves out a part that does not fit;
+`util::short_port_name()` cuts a by-id path to its link name. Firmware goes in `get_device_firmware()`, not here.
+`test_contract_sweep.cpp` checks every driver's disconnected text. Still longer in some states: the iOptron mount with
+its altitude limit warning, the ARCO rotator, and a connected remotealpaca device, which passes the upstream's text on.
+
 ### Action names are case-insensitive (all drivers with actions)
 
 ASCOM treats `SelectWheel`, `selectwheel` and `SELECTWHEEL` as the same action: the
@@ -632,6 +641,14 @@ notes carry only the pin map and per-board deltas.
   non-finite or out-of-range value answers `InvalidValue` while disconnected, and a valid
   one `NotConnected`. The order is id, finite value, range, connection, writability.
   Tests: the "value range is InvalidValue while disconnected" case of each board.
+  The same order holds for every switch whose range is static (Wanderer Box, Gemini PDH, SV241, SynLink, Celestron
+  dew heater, Jackery). Where the camera gives the range (ZWO, Player One and ToupTek thermal switches), and for a
+  Gemini DEW output's range in its present mode, only the finite check and the widest range come first.
+- **A write and the record of what was written are one step** under a write mutex that no getter takes: of two
+  concurrent `SetSwitchValue` calls the last one on the wire must also be the one reported and saved
+  (`PowerPortSwitchDriver::write_port()`, the Wanderer Box and the Gemini PDH `write_mutex_`, issue #3922).
+- **`GetSwitch` is `value > MinSwitchValue`**, never `value > 0`: ASCOM returns False only at the minimum, so a sensor
+  at -5 degC with a minimum of -11 reads True.
 - **Read-only pass-through ports** (e.g. iMate DC3): a write with a valid value checks the
   connection first (a disconnected write answers `NotConnected`), then throws
   `NotImplemented`; the capability is unit-tested on a connected fake.

@@ -242,7 +242,7 @@ struct BoxLink {
         require_alpaca_error([&]() { (void)driver.get_switch_value(14); }, AlpacaError::NotConnected);
         require_alpaca_error([&]() { (void)driver.get_switch(7); }, AlpacaError::NotConnected);
         require_alpaca_error([&]() { driver.set_switch(7, true); }, AlpacaError::NotConnected);
-        require_alpaca_error([&]() { driver.set_switch_value(10, 128.0); }, AlpacaError::NotConnected);
+        require_alpaca_error([&]() { driver.set_switch_value(10, 1.0); }, AlpacaError::NotConnected);
         require_alpaca_error([&]() { (void)driver.get_can_write(7); }, AlpacaError::NotConnected);
         CHECK(driver.get_max_switch() == 24);
         CHECK(driver.get_device_state().empty());

@@ -597,10 +597,21 @@ public:
             std::lock_guard<std::mutex> state_lock(state_mutex_);
             ++state_.frames_due;  // before the write, so the answer cannot land first
         }
-        send_command(">G#");
+        try {
+            send_command(">G#");
+        } catch (...) {
+            forget_frame_request();
+            throw;
+        }
     }
 
 private:
+    // A status request that was never sent brings no frame.
+    void forget_frame_request() {
+        std::lock_guard<std::mutex> state_lock(state_mutex_);
+        if (state_.frames_due > 0) --state_.frames_due;
+    }
+
     static void validate_dew_channel(int channel) {
         if (channel < kPdhDewChannelFirst || channel > kPdhDewChannelLast) {
             throw AlpacaException("Dew heater channel must be 6 or 7, got " + std::to_string(channel),
@@ -833,6 +844,7 @@ private:
                         }
                     }
                 }
+                if (!polled || write_error) forget_frame_request();
                 if (polled && record_poll_outcome(write_error)) {
                     // The link just latched faulted. If another program
                     // retuned the port (the #1202 flat panel scan left it at

@@ -125,8 +125,9 @@ public:
     std::string fallback_unique_id() const override { return "CONDITIONS_SAFETY_" + std::to_string(device_number_); }
     std::string get_description() const override {
         // One expression, no local: a local would leave its exception-only cleanup on the closing brace (#2894).
-        return "Safety rules over " + device_label(config_.weather_device) + " (weather)" +
-               (config_.cloud_device >= 0 ? " and " + device_label(config_.cloud_device) + " (clouds)" : std::string());
+        return "Safety rules over " + device_label(config_.weather_device) +
+               (config_.cloud_device >= 0 ? " and " + std::to_string(config_.cloud_device) + " (clouds)"
+                                          : std::string());
     }
     std::string get_driver_info() const override { return "AlpacaCore Conditions SafetyMonitor Driver"; }
     std::string get_driver_version() const override { return alpacacore::kVersion; }

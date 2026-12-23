@@ -23,6 +23,7 @@
 #include <alpacacore/util/auto_detect.h>
 #include <alpacacore/util/client_utc_warning.h>
 #include <alpacacore/util/connection_resolver.h>
+#include <alpacacore/util/device_description.h>
 #include <alpacacore/util/device_name.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/findhome_sensor_search.h>
@@ -574,20 +575,12 @@ public:
 
     DeviceType get_device_type() const override { return DeviceType::Telescope; }
 
-    // The endpoint and firmware the last connect published, or the configured endpoint before one; no I/O.
+    // The endpoint the last connect published, or the configured one before that; no I/O. The firmware does not fit in
+    // a Description: get_device_firmware() has it.
     std::string get_description() const override {
-        std::string endpoint;
-        std::string firmware;
-        {
-            const std::lock_guard<std::mutex> lock(firmware_mutex_);
-            endpoint = endpoint_text_;
-            firmware = firmware_text_;
-        }
-        std::string text = "Rainbow Astro " + std::string(model_row(options_.model).name) + " mount over " + endpoint;
-        if (!firmware.empty()) {
-            text += ", firmware " + firmware;
-        }
-        return text + " (Rainbow protocol)";
+        const std::lock_guard<std::mutex> lock(firmware_mutex_);
+        return util::describe_device("Rainbow Astro " + std::string(model_row(options_.model).name) + " mount",
+                                     {" over " + endpoint_text_});
     }
 
     std::string get_driver_info() const override { return "AlpacaCore Rainbow Astro RST/MC mount driver"; }
@@ -1328,7 +1321,8 @@ private:
     }
 
     static std::string endpoint_description(ConnectionType type, const std::string& endpoint) {
-        return (type == ConnectionType::Network ? "WiFi " : "USB serial ") + endpoint;
+        if (type == ConnectionType::Network) return "WiFi " + endpoint;
+        return "USB serial " + std::string(util::short_port_name(endpoint));
     }
 
     // ── Status poll (DESIGN C.3, decision 0010) ────────────────────────────────────────────────────────────────
