@@ -18,6 +18,7 @@
 #include <chrono>
 #include <cmath>
 #include <functional>
+#include <future>
 #include <limits>
 #include <memory>
 #include <semaphore>
@@ -225,6 +226,9 @@ protected:
     void lose_status_reads(bool on) override { mount_.go_silent(":G", on ? -1 : 0); }
 
     void call(const std::function<void()>& fn) override { call_stepping(clock_, fn); }
+    std::future<int> call_async(std::function<int()> fn) override {
+        return alpacacore::test::async_on_clock(clock_, std::move(fn));
+    }
 
     bool until(const std::function<bool()>& done, std::chrono::seconds limit = 15s) override {
         for (auto spent = 0ms; !done(); spent += 250ms) {

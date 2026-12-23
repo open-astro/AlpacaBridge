@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <functional>
 #include <future>
 #include <memory>
@@ -78,6 +79,7 @@ enum class Scenario {
     SettleOfSyncSlewEnds,
     PulseNeedsTracking,
     AxisRatesAreMoveAxisRates,
+    BlockingSlewEndsWithSession,
 };
 
 /// A scenario a mount does not run, and why.
@@ -127,6 +129,24 @@ private:
         }
         return true;
     }
+
+    // Steps the clock until a blocking slew has returned, so a failed check does not hang in its future's destructor.
+    // One that never returns aborts the run, as join_or_abort() does.
+    struct EndSlew {
+        MountSequence& m;
+        const std::function<bool()>& returned;
+        ~EndSlew() {
+            bool ended = false;
+            try {
+                ended = m.until(returned, std::chrono::minutes(3));
+            } catch (...) {  // NOLINT(bugprone-empty-catch): a failed step leaves `ended` false
+            }
+            if (!ended) {
+                FAIL_CHECK("a blocking slew did not return; aborting instead of hanging in its future's destructor");
+                std::abort();
+            }
+        }
+    };
 
     struct Entry {
         Scenario scenario;
@@ -781,6 +801,26 @@ private:
                      require_alpaca_error([&] { m.driver().move_axis(axis, below * 1.5); }, AlpacaError::InvalidValue);
                      REQUIRE_FALSE(MountSequence::moving(m.state()));
                  }
+             }},
+            // call() for both, not reconnect(): a step of the clock while disconnected would end the slew by itself.
+            {Scenario::BlockingSlewEndsWithSession,
+             "A blocking slew does not report success after a Disconnect and Connect (#3921)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 m.connect();
+                 const double ra = m.driver().get_right_ascension();
+                 // Parked on the clock first: a call() below steps it only for a caller that waits later.
+                 const auto slew = m.call_async([&] {
+                                        return worker_code_of([&] { m.driver().slew_to_coordinates(ra, -75); });
+                                    }).share();  // still valid after get()
+                 const std::function<bool()> returned = [&] {
+                     return slew.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+                 };
+                 const EndSlew end_slew{m, returned};
+                 REQUIRE(wait_until([&] { return m.state().slewing; }, MountSequence::kBound));
+                 m.call([&] { m.driver().set_connected(false); });
+                 m.call([&] { m.driver().set_connected(true); });
+                 REQUIRE(m.until(returned, std::chrono::minutes(3)));
+                 REQUIRE(slew.get() != 0);
              }},
         };
     }

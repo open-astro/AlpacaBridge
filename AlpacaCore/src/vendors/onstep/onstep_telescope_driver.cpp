@@ -3887,6 +3887,7 @@ private:
 
     // The per-session state a disconnect or a lost link leaves behind.
     void reset_session_state_locked() {
+        ++session_;
         cancel_motion_locked(util::MotionOwner::kBothAxes);
         alt_az_correction_.reset();
         finish_slew_claim_locked();
@@ -4668,6 +4669,20 @@ private:
         return correction_started;
     }
 
+    // Sleeps with the driver's locks released. Throws NotConnected when the session ended meanwhile, also when a
+    // reconnect has started another one: the caller's motion belonged to the old session (#3921).
+    void sleep_in_session_locked(StateLock& lock, std::chrono::nanoseconds duration) const {
+        const std::uint64_t session = session_;
+        lock.unlock();
+        clock_.sleep_for(duration);
+        lock.lock();
+        check_connected();
+        if (session != session_) {
+            throw AlpacaException("The connection to the OnStep mount was replaced while the slew was awaited",
+                                  AlpacaError::NotConnected);
+        }
+    }
+
     // Poll for a status condition, RELEASING the driver mutex around every
     // sleep so a synchronous Park/FindHome/SlewToCoordinates doesn't block
     // all GETs and Disconnect for the whole operation (Bisque/SynScan
@@ -4694,10 +4709,7 @@ private:
                 stop_overdue_goto_locked();
                 throw AlpacaException(bound_error_, AlpacaError::DriverException);
             }
-            lock.unlock();
-            clock_.sleep_for(std::chrono::milliseconds(250));
-            lock.lock();
-            check_connected();
+            sleep_in_session_locked(lock, std::chrono::milliseconds(250));
             refresh_status_locked();
         }
     }
@@ -4740,10 +4752,7 @@ private:
         }
         // An AbortSlew, a motion command or a disconnect ends the settle time and so this wait.
         while (settle_.active(clock_.now())) {
-            lock.unlock();
-            clock_.sleep_for(std::chrono::milliseconds(250));
-            lock.lock();
-            check_connected();
+            sleep_in_session_locked(lock, std::chrono::milliseconds(250));
         }
     }
 
@@ -5980,6 +5989,7 @@ private:
     mutable bool goto_seen_slewing_ = false;
     // #2406: a sync went out since the connect, so the next one is bounded (sync_locked()). Under mutex_.
     bool synced_this_session_ = false;
+    std::uint64_t session_ = 0;  // bumped by reset_session_state_locked() (#3921); under mutex_
     // #2406: a motion the driver had to stop itself (a GOTO past its bound, a MoveAxis past its cap, a mount
     // still moving after its stop check, util::kStopNotVerifiedText), or the tracking restore or stop a GOTO owed that
     // failed (#3806). Slewing raises it as DriverException until the

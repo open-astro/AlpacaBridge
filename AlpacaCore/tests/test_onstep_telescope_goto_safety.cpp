@@ -36,6 +36,7 @@ namespace {
 
 using alpacacore::test::error_code_of;
 using alpacacore::test::thrown_by;
+using alpacacore::test::worker_code_of;
 using alpacacore::test::onstep_telescope::base_rate;
 using alpacacore::test::onstep_telescope::connect_paused;
 using alpacacore::test::onstep_telescope::connect_rates;
@@ -661,4 +662,42 @@ TEST_CASE("OnStep goto-safety - a stop the driver sends that fails is logged at 
         (void)error_code_of([&] { rig.driver->set_connected(true); });
         CHECK(logged.error() >= 1);
     }
+}
+
+// A synchronous slew waits with the state lock released, so a client can disconnect and reconnect meanwhile. Its wait
+// ends with the session it started in: it neither reports that slew done nor judges the new session's state (#3921).
+TEST_CASE("OnStep goto safety - a synchronous slew's wait ends with its session", "[onstep][telescope][goto-safety]") {
+    Rig rig;
+    connect_paused(rig);
+    show(rig, "NpEW180#");
+    auto* mount = rig.mount.get();
+    rig.mount->set_on_command([mount](const std::string& c) {
+        if (c.rfind(":MS", 0) == 0) mount->set_status(kGotoStatus);
+    });
+    bool settling = false;
+    SECTION("while the GOTO runs") {}
+    SECTION("while it settles") {
+        settling = true;
+        rig.driver->set_slew_settle_time(5);
+    }
+    auto slew = alpacacore::test::async_on_clock(
+        rig.clock, [&] { return worker_code_of([&] { rig.driver->slew_to_coordinates(2.0, 20.0); }); });
+    const auto ended = [&] { return slew.wait_for(seconds(0)) == std::future_status::ready; };
+    if (settling) {
+        rig.mount->set_position(2.0, 20.0);
+        rig.mount->set_status("NpEW180#");
+        rig.clock.advance(milliseconds(250));  // the wait's next :GU# shows the landing, and the settle starts
+        CHECK(rig.clock.wait_for_woken_settled(seconds(5)));
+    }
+    CHECK_FALSE(ended());
+
+    rig.driver->set_connected(false);
+    rig.driver->set_connected(true);
+    CHECK(rig.driver->get_connected());
+    rig.mount->set_position(2.0, 20.0);
+    rig.mount->set_status("NpEW180#");
+    CHECK(alpacacore::test::step_until(rig.clock, ended, {.limit = seconds(10)}));
+    CHECK(slew.get() == alpacacore::AlpacaError::NotConnected);
+    CHECK(rig.driver->get_connected());
+    rig.mount->set_on_command({});
 }
