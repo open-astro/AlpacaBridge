@@ -334,6 +334,7 @@ if(TARGET alpacacore_rainbowastro)
     list(APPEND TEST_SOURCES test_rainbowastro_wrapper.cpp)
     list(APPEND TEST_SOURCES test_rainbowastro_clock_trust.cpp)
     list(APPEND TEST_SOURCES test_rainbowastro_telescope_deferred_connect.cpp)
+    list(APPEND TEST_SOURCES test_rainbowastro_mount_sequences.cpp)
     # The telescope [stress] registration (check_stress_registration.py rule 4: listed inside this block).
     list(APPEND TEST_SOURCES test_rainbowastro_concurrency_stress.cpp)
 endif()
