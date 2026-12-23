@@ -164,6 +164,40 @@ TEST_CASE("SkyWatcher state - an RA jog refused for its time limit leaves Tracki
     rig.driver->set_connected(false);
 }
 
+// AbortSlew has stopped the axes, and the cancelled body has not ended yet: nothing drives RA any more, so
+// Tracking=true starts it now, and the body's late end leaves it running.
+TEST_CASE("SkyWatcher state - Tracking=true right after AbortSlew starts the drive (#3903)",
+          "[skywatcher][async][abort][goto-safety]") {
+    alpacacore::test::Latch body;  // before the driver, which joins the held body
+    const std::string motion = GENERATE("goto", "Park", "FindHome");
+    CAPTURE(motion);
+    Rig rig(FakeMountProfile::eqm35_pro());
+    const alpacacore::test::ReleaseLatchOnExit release{body};
+    rig.mount.jump_axis_degrees(1, 40.0);
+    rig.mount.jump_axis_degrees(2, 20.0);
+    if (motion == "goto") {
+        rig.start_tracking_goto();
+        rig.driver->set_tracking(false);  // or AbortSlew would restart the drive itself
+    } else {
+        motion == "Park" ? rig.driver->park() : rig.driver->find_home();
+        REQUIRE(rig.until([&] { return rig.mount.axis_in_goto(1); }));
+        rig.run_for(500ms);
+    }
+    sw::seams_for_testing(*rig.driver).stopped_body_wake.set([&body] { body.block(); });
+    rig.call([&] { rig.driver->abort_slew(); });
+    REQUIRE(body.wait_entered());
+    rig.call([&] { rig.driver->set_tracking(true); });
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.ra_tracks());
+    body.release();
+    rig.run_for(5s);
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.ra_tracks());
+    CHECK_FALSE(rig.mount.axis_running(2));
+    CHECK(rig.idle());
+    rig.driver->set_connected(false);
+}
+
 // The jog arrives after the goto's start and before its body runs: the body finds its axes taken and sends nothing.
 TEST_CASE("SkyWatcher state - a goto whose axis a jog took before its body ran is never sent (#3903)",
           "[skywatcher][async][moveaxis][goto-safety]") {
@@ -183,13 +217,14 @@ TEST_CASE("SkyWatcher state - a goto whose axis a jog took before its body ran i
     CHECK(rig.mount.axis_running(1));  // the jog runs on
     rig.call([&] { rig.driver->move_axis(0, 0.0); });
     REQUIRE(rig.until([&] { return rig.idle(); }, 5s));
-    CHECK(rig.ra_tracks());
+    CHECK(rig.until([&] { return rig.ra_tracks(); }, 5s));  // the restore follows the end of Slewing
     rig.driver->set_connected(false);
 }
 
 // The home search goes on by phases, each with its own gotos. After a jog none follows, and FindHome says it failed.
 TEST_CASE("SkyWatcher state - an AutoHome that a jog interrupted sends no further phase (#3903)",
           "[skywatcher][async][moveaxis][homefailure][goto-safety]") {
+    const alpacacore::test::CaseLog log;
     Rig rig;
     rig.mount.jump_axis_degrees(2, 20.0);
     rig.driver->find_home();
@@ -203,10 +238,31 @@ TEST_CASE("SkyWatcher state - an AutoHome that a jog interrupted sends no furthe
     REQUIRE(rig.until([&] { return !rig.slewing_error().empty(); }, 10s));
     rig.run_for(15s);
     CHECK(rig.slewing_error().find("FindHome failed") != std::string::npos);
+    CHECK(log.count("FindHome failed", alpacacore::logging::LogLevel::Info) == 1);  // a client's jog is no fault
+    CHECK(log.count("FindHome failed", alpacacore::logging::LogLevel::Warn) == 0);
     CHECK(rig.mount.frames_seen('S') == targets);
     CHECK(rig.mount.start_count(2) == dec_starts);
     CHECK_FALSE(rig.mount.axis_running(1));
     CHECK_FALSE(rig.driver->get_at_home());
+    rig.driver->set_connected(false);
+}
+
+// Without home sensors FindHome is one goto. The jog leaves the mount away from home: FindHome fails, at INFO.
+TEST_CASE("SkyWatcher state - a FindHome goto that a jog interrupted fails without a warning (#3903)",
+          "[skywatcher][async][moveaxis][homefailure][goto-safety]") {
+    const alpacacore::test::CaseLog log;
+    Rig rig(FakeMountProfile::eqm35_pro());
+    rig.mount.jump_axis_degrees(1, 40.0);
+    rig.driver->find_home();
+    REQUIRE(rig.until([&] { return rig.mount.axis_in_goto(1); }));
+    rig.call([&] { rig.driver->move_axis(0, 1.0); });
+    rig.run_for(2s);
+    rig.call([&] { rig.driver->move_axis(0, 0.0); });
+    REQUIRE(rig.until([&] { return !rig.slewing_error().empty(); }, 60s));
+    CHECK(rig.slewing_error().find("FindHome failed") != std::string::npos);
+    CHECK_FALSE(rig.driver->get_at_home());
+    CHECK(log.count("FindHome failed", alpacacore::logging::LogLevel::Info) == 1);
+    CHECK(log.count("FindHome failed", alpacacore::logging::LogLevel::Warn) == 0);
     rig.driver->set_connected(false);
 }
 

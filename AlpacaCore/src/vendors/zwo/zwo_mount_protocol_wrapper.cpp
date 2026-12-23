@@ -12,6 +12,7 @@
 
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/network_endpoint_claim.h>
 #include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/util/serial_link.h>
@@ -43,7 +44,6 @@
 #include <cstring>
 #include <functional>
 #include <iomanip>
-#include <map>
 #include <mutex>
 #include <optional>
 #include <regex>
@@ -235,86 +235,6 @@ std::string format_utc_minutes_to_protocol_timezone(int utc_offset_minutes) {
 // device holds, and lists one a ZWO mount holds without opening it.
 constexpr const char* kSerialOwner = "ZWO mount";
 
-// Registry lock is a leaf: only memory operations, never DNS, socket I/O, other locks or joins.
-// Explicit pairs keep their existing sharing policy; Auto and probes require an unused endpoint.
-class NetworkEndpointClaim {
-public:
-    enum class Kind : std::uint8_t { Probe, AutoLink, ExplicitLink };
-    enum class Result : std::uint8_t { Acquired, Held, TimedOut, Cancelled };
-    ~NetworkEndpointClaim() {
-        auto& reg = registry();
-        {
-            std::lock_guard lock(reg.mutex);
-            reg.holders.erase(this);
-        }
-        reg.released.notify_all();
-    }
-    NetworkEndpointClaim() = default;
-    NetworkEndpointClaim(const NetworkEndpointClaim&) = delete;
-    NetworkEndpointClaim& operator=(const NetworkEndpointClaim&) = delete;
-
-    // A wait for a probe ends after 1500 ms or at @p latest (the caller's connect deadline), whichever is first.
-    Result claim(const sockaddr_in& address, Kind kind, const std::atomic<bool>* cancelled = nullptr,
-                 std::chrono::steady_clock::time_point latest = std::chrono::steady_clock::time_point::max()) {
-        auto& reg = registry();
-        std::unique_lock lock(reg.mutex);
-        std::optional<std::chrono::steady_clock::time_point> deadline;
-        for (;;) {
-            if (cancelled && cancelled->load()) return Result::Cancelled;
-            bool probe = false;
-            for (const auto& [owner, holder] : reg.holders) {
-                if (holder.address.sin_addr.s_addr != address.sin_addr.s_addr ||
-                    holder.address.sin_port != address.sin_port)
-                    continue;
-                if (kind != Kind::ExplicitLink || holder.kind == Kind::AutoLink) return Result::Held;
-                probe = probe || holder.kind == Kind::Probe;
-            }
-            // Never admit after the deadline, even if the probe released just before it.
-            if (deadline && std::chrono::steady_clock::now() >= *deadline) return Result::TimedOut;
-            if (!probe) {
-                reg.holders.emplace(this, Holder{address, kind});
-                return Result::Acquired;
-            }
-            if (!deadline) {
-                deadline = std::min(std::chrono::steady_clock::now() + std::chrono::milliseconds(1500), latest);
-                lock.unlock();
-                ALPACA_LOG_DEBUG("ZWO", "Waiting up to 1500 ms for a network discovery probe to release its endpoint");
-                lock.lock();
-                continue;  // Logging runs unlocked; recheck before waiting or admitting a link.
-            }
-            // Cancellation is lock-free; bounded slices avoid needing its caller to take the registry lock.
-            reg.released.wait_until(
-                lock, std::min(*deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(50)));
-        }
-    }
-
-private:
-    struct Holder {
-        sockaddr_in address;
-        Kind kind;
-    };
-    struct Registry {
-        std::mutex mutex;
-        std::condition_variable released;
-        std::map<const NetworkEndpointClaim*, Holder> holders;
-    };
-    static Registry& registry() {
-        // Static wrappers may release their claims at process exit.
-        static auto* reg = new Registry();  // NOLINT(cppcoreguidelines-owning-memory): never destroyed (exit order)
-        return *reg;
-    }
-};
-
-// The IPv4 address the endpoint claim is keyed on, looked up by @p deadline (#2711). "" or why there is none.
-std::string resolve_network_endpoint(const std::string& host, int port, sockaddr_in& address,
-                                     const util::TcpDeadline& deadline, const std::atomic<bool>* cancel = nullptr,
-                                     const util::TcpResolver& resolver = {}) {
-    const util::TcpLookup lookup = util::lookup_tcp_host(host, port, AF_INET, deadline, cancel, resolver);
-    if (!lookup.error.empty()) return lookup.error;
-    std::memcpy(&address, &lookup.addresses.front().storage, sizeof(address));
-    return "";
-}
-
 // 8N1 raw, no flow control.
 void configure_mount_line(struct termios& tty, speed_t speed) { util::make_raw_8n1(tty, speed); }
 
@@ -369,9 +289,9 @@ std::string probe_serial_mount(const std::string& port_path, int timeout_ms) {
 std::string probe_network_mount(const std::string& host, int port, int timeout_ms) {
     const auto deadline = util::TcpDeadline::in(timeout_ms);
     sockaddr_in addr{};
-    if (!resolve_network_endpoint(host, port, addr, deadline).empty()) return "";
-    NetworkEndpointClaim claim;
-    if (claim.claim(addr, NetworkEndpointClaim::Kind::Probe) != NetworkEndpointClaim::Result::Acquired) {
+    if (!util::resolve_ipv4_endpoint(host, port, addr, deadline).empty()) return "";
+    util::NetworkEndpointClaim claim{"ZWO"};
+    if (claim.claim(addr, util::NetworkEndpointClaim::Kind::Probe) != util::NetworkEndpointClaim::Result::Acquired) {
         ALPACA_LOG_DEBUG("ZWO", "Auto-detect: skipping held network endpoint " + host + ":" + std::to_string(port));
         return "";
     }
@@ -960,22 +880,25 @@ private:
         // shortcut: a driver's cancel flag replaces closing_ for the lookup, the claim and the TCP connect (one flag
         // per wait); nothing sets closing_ during a driver's connect. Upgrade if a caller ever needs both.
         const std::atomic<bool>* stop = connect_cancel_;
-        const std::string lookup_error = resolve_network_endpoint(host, port, addr, deadline, stop, resolver_);
+        const std::string lookup_error = util::resolve_ipv4_endpoint(host, port, addr, deadline, stop, resolver_);
         if (!lookup_error.empty()) return fail(lookup_error);
-        auto claim = std::make_unique<NetworkEndpointClaim>();
+        // Auto opens need an unused endpoint; explicit pairs keep their sharing policy (util/network_endpoint_claim.h).
+        auto claim = std::make_unique<util::NetworkEndpointClaim>("ZWO");
         const auto result = claim->claim(
-            addr, automatic ? NetworkEndpointClaim::Kind::AutoLink : NetworkEndpointClaim::Kind::ExplicitLink, stop,
-            deadline.at);
+            addr,
+            automatic ? util::NetworkEndpointClaim::Kind::ExclusiveLink : util::NetworkEndpointClaim::Kind::SharedLink,
+            stop, deadline.at);
         const bool out_of_time = std::chrono::steady_clock::now() >= deadline.at;
-        if (result != NetworkEndpointClaim::Result::Acquired) {
-            last_connect_error_ = "ZWO mount network endpoint is held by another ZWO entry or discovery probe";
-            if (result == NetworkEndpointClaim::Result::TimedOut)
+        if (result != util::NetworkEndpointClaim::Result::Acquired) {
+            last_connect_error_ =
+                "ZWO mount network endpoint is held by another entry on this server or a discovery probe";
+            if (result == util::NetworkEndpointClaim::Result::TimedOut)
                 last_connect_error_ =
                     out_of_time ? "ZWO mount network connect deadline (" + std::to_string(network_connect_timeout_ms_) +
                                       " ms) passed while a discovery probe held the endpoint; retry Connect"
                                 : "ZWO mount network endpoint claim deadline expired after waiting up to 1500 ms for a "
                                   "discovery probe; retry Connect";
-            if (result == NetworkEndpointClaim::Result::Cancelled)
+            if (result == util::NetworkEndpointClaim::Result::Cancelled)
                 last_connect_error_ = "ZWO mount connection cancelled";
             ALPACA_LOG_DEBUG("ZWO", "Skipping held network endpoint " + host + ":" + std::to_string(port));
             return false;
@@ -1154,7 +1077,7 @@ private:
     std::chrono::steady_clock::time_point owed_until_{};
 
     util::SerialLink link_;
-    std::unique_ptr<NetworkEndpointClaim> network_claim_;
+    std::unique_ptr<util::NetworkEndpointClaim> network_claim_;
     int serial_fd_;  // link_.fd() while connected over serial, else -1
     int socket_fd_;
     std::string last_connect_error_;
@@ -1453,7 +1376,11 @@ int ZWOMountProtocolWrapper::get_tracking_rate() {
         return 0;
     }
 
-    // TODO: Verify whether firmware reports 1=lunar/2=solar or 1=solar/2=lunar.
+    // TODO: Verify whether firmware reports 1=lunar/2=solar or 1=solar/2=lunar. The Chinese and the English text of
+    // the vendor's protocol document disagree. The reading that settles it, on a connected AM mount: ":TL#" then
+    // ":GT#", ":TS#" then ":GT#", ":TQ#" then ":GT#". "1#" after ":TL#" with "2#" after ":TS#" confirms this mapping;
+    // "2#" after ":TL#" with "1#" after ":TS#" means the two are swapped; "3#", or a sidereal answer other than "0#",
+    // means the document's 1-to-3 numbering.
     if (raw_rate == 3) {
         return 2;
     }

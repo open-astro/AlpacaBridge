@@ -394,8 +394,8 @@ void run_paths_and_camera_images(alpacahttp::Router& router) {
         const auto timestamp = nlohmann::json::parse(start_response.body());
         EXPECT(timestamp.at("ErrorNumber") == 0);
         EXPECT(timestamp.at("Value").is_string());
-        // format_utc currently emits seconds, without fractional digits or a timezone suffix.
-        EXPECT(timestamp.at("Value") == "2026-10-24T12:34:56");
+        // The FITS form ASCOM names: CCYY-MM-DDThh:mm:ss[.sss...], no timezone suffix (issue #3922).
+        EXPECT(timestamp.at("Value") == "2026-10-24T12:34:56.789");
         registry.unregister_device(alpacacore::DeviceType::Camera, kCameraNumber);
     }
 

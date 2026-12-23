@@ -3,7 +3,7 @@
   "sdks": [
     {"path": "AlpacaCore/external/PlayerOne/PlayerOne_Camera_SDK_Linux", "name": "playerone-camera-sdk", "version": "3.11.0", "source": "changelog.txt", "version_from": {"file": "changelog.txt", "pattern": "\\d{4}\\.\\d{2}\\.\\d{2}\\((\\d+\\.\\d+\\.\\d+)\\)"}, "sha256": "0d694c929e14214e8eb707ac768f35a3ef6b341372b9e21138dcfa8bbf12e614", "updates": {"provider": "release-page", "url": "https://player-one-astronomy.com/service/software/", "pattern": "Camera_SDK_Linux_V(\\d+\\.\\d+\\.\\d+)"}},
     {"path": "AlpacaCore/external/PlayerOne/PlayerOne_FilterWheel_SDK_Linux", "name": "playerone-filterwheel-sdk", "version": "1.2.3", "source": "changelog.txt", "version_from": {"file": "changelog.txt", "pattern": "\\d{4}\\.\\d{2}\\.\\d{2}\\((\\d+\\.\\d+\\.\\d+)\\)"}, "sha256": "d603cd0d02a8cdbdcf58da2e1b708212af26666e2aefd59e255a79b69fb9d5c8", "updates": {"provider": "release-page", "url": "https://player-one-astronomy.com/service/software/", "pattern": "FilterWheel_SDK_Linux_V(\\d+\\.\\d+\\.\\d+)"}},
-    {"path": "AlpacaCore/external/QHY/sdk_linux_arm64", "name": "qhy-sdk", "version": "26.07.28", "source": "usr/local/include/config.h", "version_from": {"file": "usr/local/include/config.h", "pattern": "version_year\\s+(\\d+)\\s+#define version_month\\s+(\\d+)\\s+#define version_day\\s+(\\d+)"}, "sha256": "bafbfd859647059e9efd7aa3a5625f99d6554a010efeae5e2295e4f926fe3ebd", "updates": {"provider": "release-page", "url": "https://www.qhyccd.com/html/prepub/log_en.md", "pattern": "sdk_linux_arm64_(\\d+\\.\\d+\\.\\d+)\\.tar\\.gz", "changelog": "https://www.qhyccd.com/html/prepub/log_en.md"}},
+    {"path": "AlpacaCore/external/QHY/sdk_linux_arm64", "name": "qhy-sdk", "version": "26.07.28", "source": "usr/local/include/config.h", "version_from": {"file": "usr/local/include/config.h", "pattern": "version_year\\s+(\\d+)\\s+#define version_month\\s+(\\d+)\\s+#define version_day\\s+(\\d+)"}, "sha256": "bafbfd859647059e9efd7aa3a5625f99d6554a010efeae5e2295e4f926fe3ebd", "updates": {"provider": "release-page", "url": "https://www.qhyccd.cn/html/prepub/log_en.md", "pattern": "sdk_linux_arm64_(\\d+\\.\\d+\\.\\d+)\\.tar\\.gz", "changelog": "https://www.qhyccd.cn/html/prepub/log_en.md"}},
     {"path": "AlpacaCore/external/ToupTek/toupcamsdk", "name": "toupcam-sdk", "version": "20260519", "source": "inc/toupcam.h", "version_from": {"file": "inc/toupcam.h", "pattern": "Version: \\d+\\.\\d+\\.(\\d{8})"}, "sha256": "305443a41639b911a48dfcdce8e3a413ce128cf28a4a85fa4c0dfb3602142aa3", "updates": {"provider": "release-page", "url": "https://www.touptekphotonics.com/download/?category=SDK", "pattern": "/downloads/software/toupcamsdk\\.(\\d{8})\\.zip"}},
     {"path": "AlpacaCore/external/Altair/altaircamsdk", "name": "altaircam-sdk", "version": "20260531", "source": "inc/altaircam.h", "version_from": {"file": "inc/altaircam.h", "pattern": "Version: \\d+\\.\\d+\\.(\\d{8})"}, "updates": {"provider": "release-page", "url": "https://www.altairastro.help/?s=Altair+Camera+SDK", "pattern": "Altair Camera SDK v \\d+\\.\\d+\\.(\\d{8})"}, "sha256": "9c9bed49b5e7f5e28bf5dca207edfe9f26a96d92def14eb51332235b275c1eda"},
     {"path": "AlpacaCore/external/ZWO/ASI_Camera_SDK", "name": "zwo-asi-camera-sdk", "version": "1.42", "source": "ASI_Camera_SDK/README.md; static libASICamera2.a and libASICamera2.so.1.42 both 1.42", "sha256": "d9f4d3a5e5792576269639be950a1546ebb037772cdc3e6653bd3734445bd07d", "updates": {"provider": "json", "url": "https://www.zwoastro.com/wp-json/wp/v2/zwo_software?slug=product-sdk", "path": "0.acf.software_downloads", "match": {"software_download_title": "ASI Camera SDK"}, "field": "software_version", "changelog_field": "software_update_log_url"}},
@@ -22,6 +22,7 @@
     "AlpacaCore/external/Losmandy",
     "AlpacaCore/external/OnStep",
     "AlpacaCore/external/PrimaLuceLab",
+    "AlpacaCore/external/RainbowAstro",
     "AlpacaCore/external/SVBONY-SV241",
     "AlpacaCore/external/SkyWatcher",
     "AlpacaCore/external/SynScan",
@@ -62,6 +63,9 @@
     {"name": "ascom-alpaca-api-reference", "check": {"provider": "hash", "url": "https://ascom-standards.org/AlpacaDeveloper/ASCOMAlpacaAPIReference.html"}, "baseline": "4e006dfd8956a2a4bf96eb63453adb70270a7b4278d2c166f37102018183299b", "path": ".claude/skills/ascom-alpaca-protocol/references/version-and-sources.md"},
     {"name": "indi-onstep", "check": {"provider": "github-file", "repo": "indilib/indi", "file": "drivers/telescope/lx200_OnStep.cpp"}, "baseline": "5ee0c37abbb443bd6831882e231e9b1efddf5230"},
     {"name": "onstepx-command-reference", "check": {"provider": "github-file", "repo": "hjd1964/OnStepX", "file": "docs/reference/commands.md"}, "baseline": "b5ec2dc828b6ade56fe89fcff54bb650e982815b", "path": "AlpacaCore/external/OnStep/COMMAND_REFERENCE.md"},
+    {"name": "rainbowastro-ascom-driver", "check": {"provider": "page", "url": "https://www.rainbowastro.com/software-2/", "pattern": "V (\\d+\\.\\d+\\.\\d+)<br"}, "baseline": "2.1.2", "path": "AlpacaCore/external/RainbowAstro/RST-protocol.md", "note": "The HUBO-i ASCOM driver the protocol summary was recovered from (V2.1.2). A new version means: review its changes against AlpacaCore/external/RainbowAstro/RST-protocol.md and the driver, then set the baseline."},
+    {"name": "rainbowastro-protocol-pdf", "check": {"provider": "github-file", "repo": "indigo-astronomy/indigo", "file": "indigo_drivers/mount_rainbow/RainbowAstro_200629.pdf"}, "baseline": "88f5d592d10aa79c6fe6dd8b23dbe09f2c83169c", "path": "AlpacaCore/external/RainbowAstro/RST-protocol.md"},
+    {"name": "indi-rainbow", "check": {"provider": "github-file", "repo": "indilib/indi", "file": "drivers/telescope/rainbow.cpp"}, "baseline": "bf9abb7e0b34bb66bf9f48c4efc63041810a370a"},
     {"name": "gphoto2-cli", "check": {"provider": "github-release", "repo": "gphoto/gphoto2"}, "baseline": "2.5.32"}
   ],
   "no_upstream": [
@@ -83,6 +87,7 @@
     "playerone": {"tracked": ["playerone-camera-sdk", "playerone-filterwheel-sdk"]},
     "primalucelab": {"tracked": ["indi-primaluca-commandset", "indi-esatto-arco", "indi-alto", "indi-giotto"]},
     "qhy": {"tracked": ["qhy-sdk"]},
+    "rainbowastro": {"tracked": ["rainbowastro-ascom-driver", "rainbowastro-protocol-pdf", "indi-rainbow"]},
     "remotealpaca": {"tracked": ["ascom-alpaca-device-api", "ascom-alpaca-api-reference"]},
     "skywatcher": {"tracked": ["skywatcher-motor-controller-command-set"]},
     "svbony": {"tracked": ["svbony-camera-sdk"]},

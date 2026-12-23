@@ -57,8 +57,8 @@ using detail::number_text;
 constexpr int kSwitchV3 = 3;
 
 // One switch in the polled frame (decision 0010): what the upstream answered, a value or its error. `complete` is
-// measured only for a switch whose CanAsync the Connect read true; any other switch's change is complete when its
-// write returns.
+// measured unless the Connect read the switch's CanAsync false; such a switch's change is complete when its write
+// returns.
 struct SwitchReading {
     Answer<bool> on;
     Answer<double> value;
@@ -98,7 +98,9 @@ struct Info {
     Answer<bool> can_write;
     Answer<bool> can_async;  // false, not asked, for an upstream older than ISwitchV3
 
-    bool polls_complete() const { return can_async.value.value_or(false); }
+    // The poll asks StateChangeComplete, unless the Connect read CanAsync false. A CanAsync that did not read says
+    // nothing about the switch, so the upstream is asked.
+    bool polls_complete() const { return can_async.value.value_or(true); }
 
     // Two states only: MaxSwitchValue one step above MinSwitchValue, all three read at Connect. ASCOM defines on as
     // MaxSwitchValue and off as MinSwitchValue (SetSwitch), so such a switch's GetSwitch is exactly its value at the
@@ -111,7 +113,7 @@ struct Info {
 
 // What the poll measures of one switch, from what the Connect read.
 struct SwitchPlan {
-    bool complete = false;   // StateChangeComplete: CanAsync read true
+    bool complete = false;   // StateChangeComplete: Info::polls_complete()
     bool two_state = false;  // Info::two_state()
     double min = 0.0;
     double max = 0.0;
@@ -154,6 +156,7 @@ public:
           proxy_({"switch", "Switch", kSwitchV3, [this] { return sample(); }}, config, std::move(http), std::move(self),
                  clock) {
         proxy_.set_command_waiting_hook([this] { seams_.command_waiting(); });
+        proxy_.set_disconnect_hook([this] { seams_.disconnect(); });
     }
 
     ~RemoteAlpacaSwitchDriver() override {
@@ -270,7 +273,7 @@ public:
             RemoteParams params = id_param(id);
             params.emplace_back("State", state ? "True" : "False");
             seams_.command();
-            proxy_.client().put("setswitch", params);
+            proxy_.checked_put("setswitch", params);
             write_through(ctx, [id, state, &i](Frame& frame) {
                 frame.edit(id, [state, &i](SwitchReading& r) {
                     r.on = {state, 0, {}};
@@ -291,7 +294,7 @@ public:
             RemoteParams params = id_param(id);
             params.emplace_back("Value", number_text(value));
             seams_.command();
-            proxy_.client().put("setswitchvalue", params);
+            proxy_.checked_put("setswitchvalue", params);
             // The value the device takes, on its step (snapped()), not the value as sent.
             const double taken = snapped(i, value);
             write_through(ctx, [id, taken, &i](Frame& frame) {
@@ -312,7 +315,7 @@ public:
             RemoteParams params = id_param(id);
             params.emplace_back("State", state ? "True" : "False");
             seams_.command();
-            proxy_.client().put("setasync", params);
+            proxy_.checked_put("setasync", params);
             started_through(ctx, id, i);
         });
     }
@@ -324,7 +327,7 @@ public:
             RemoteParams params = id_param(id);
             params.emplace_back("Value", number_text(value));
             seams_.command();
-            proxy_.client().put("setasyncvalue", params);
+            proxy_.checked_put("setasyncvalue", params);
             started_through(ctx, id, i);
         });
     }
@@ -351,7 +354,7 @@ public:
             RemoteParams params = id_param(id);
             params.emplace_back("Name", name);
             seams_.command();
-            proxy_.client().put("setswitchname", params);
+            proxy_.checked_put("setswitchname", params);
             proxy_.with_state([this, &ctx, id, &name](Proxy::State&) {
                 if (ctx.stop_reason() == util::StopReason::Superseded || !get_connected()) return;
                 if (static_cast<std::size_t>(id) < limits_.switches.size()) {

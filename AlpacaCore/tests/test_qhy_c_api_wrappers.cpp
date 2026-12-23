@@ -591,6 +591,48 @@ TEST_CASE("QHY C API wrapper - an exposure arms, reports what is left, downloads
     CHECK_FALSE(sdk().get_single_frame("QHY5III678M-1", buffer.data(), w, h, bpp, channels));  // cancelled
 }
 
+// Issue #3910: a call nobody wants any more once it owns the camera is not made.
+TEST_CASE("QHY C API wrapper - a frame read or a guide pulse no longer wanted is never started",
+          "[qhy][qhy-c-api][issue3910]") {
+    fq::reset();
+    auto& camera = add_camera("QHY5III678M-6", "QHY5III678M");
+    camera.frame = {1, 2};
+    camera.frame_w = 1;
+    camera.frame_h = 1;
+    camera.frame_bpp = 16;
+    camera.frame_channels = 1;
+    Open open("QHY5III678M-6");
+    sdk().init_camera("QHY5III678M-6");
+    std::vector<std::uint8_t> buffer(sdk().get_mem_length("QHY5III678M-6"), 0);
+    std::uint32_t w = 0;
+    std::uint32_t h = 0;
+    std::uint32_t bpp = 0;
+    std::uint32_t channels = 0;
+    REQUIRE_FALSE(sdk().start_single_frame("QHY5III678M-6"));
+    CHECK_FALSE(sdk().get_single_frame("QHY5III678M-6", buffer.data(), w, h, bpp, channels, [] { return false; }));
+    CHECK(camera.exposing);  // still armed: no read took the frame
+    CHECK(sdk().get_single_frame("QHY5III678M-6", buffer.data(), w, h, bpp, channels, [] { return true; }));
+
+    CHECK_FALSE(sdk().guide("QHY5III678M-6", guide::NORTH, 100, [] { return false; }));
+    CHECK(camera.guides.empty());
+    CHECK(sdk().guide("QHY5III678M-6", guide::NORTH, 100, [] { return true; }));
+    CHECK(camera.guides.size() == 1);
+}
+
+TEST_CASE("QHY C API wrapper - the frame timeout reaches the SDK, and a refused one is no error",
+          "[qhy][qhy-c-api][issue3910]") {
+    fq::reset();
+    auto& camera = add_camera("QHY5III678M-7", "QHY5III678M");
+    Open open("QHY5III678M-7");
+    sdk().set_single_frame_timeout("QHY5III678M-7", 90'000);
+    CHECK(camera.single_frame_timeout_ms == 90'000);
+    fq::qhy().script("SetQHYCCDSingleFrameTimeOut", {kError});
+    CHECK_NOTHROW(sdk().set_single_frame_timeout("QHY5III678M-7", 100'000));
+    CHECK(camera.single_frame_timeout_ms == 90'000);
+    fq::qhy().script("SetQHYCCDSingleFrameTimeOut", {kDeviceLost});
+    CHECK(error_code_of([] { sdk().set_single_frame_timeout("QHY5III678M-7", 100'000); }) == AlpacaError::NotConnected);
+}
+
 // Issue #3254: the removal code reaches the camera driver as NotConnected from the exposure calls too; a plain failure
 // of the frame read stays the bool the driver turns into its own failure.
 TEST_CASE("QHY C API wrapper - the removal code on an exposure call is NotConnected", "[qhy][qhy-c-api][issue3254]") {

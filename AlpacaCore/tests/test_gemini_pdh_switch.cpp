@@ -177,7 +177,7 @@ TEST_CASE("Gemini PDH Protocol Wrapper - Defaults and disconnected state", "[gem
 
     const auto state = wrapper.get_state();
     CHECK_FALSE(state.valid);
-    CHECK(state.input_voltage == 0.0);
+    CHECK_FALSE(state.input_voltage.has_value());
     CHECK_FALSE(state.usb[0]);
     CHECK(state.dew6.mode == PdhDewMode::Manual);
 
@@ -268,25 +268,35 @@ TEST_CASE("Gemini PDH Protocol Wrapper - Status frame parsing", "[gemini][switch
     CHECK(s.output_current == 0.85);
     CHECK(s.output_power == 11.2);
 
-    const auto nonfinite = parse_pdh_status_frame("*G1010U111000A1T1D1M0D0M2B25C60SinfH21.3V45.2P8.9DnanC0.85B11.2#");
-    REQUIRE(nonfinite.has_value());
-    CHECK(nonfinite->lens_temp == -127.0);
-    CHECK(nonfinite->input_voltage == 0.0);
+    const PdhState nonfinite =
+        parse_pdh_status_frame("*G1010U111000A1T1D1M0D0M2B25C60SinfH21.3V45.2P8.9DnanC0.85B11.2#").value_or(PdhState{});
+    REQUIRE(nonfinite.valid);
+    CHECK_FALSE(nonfinite.lens_temp.has_value());
+    CHECK_FALSE(nonfinite.input_voltage.has_value());
+    CHECK(nonfinite.ambient_temp == 21.3);
+    // An empty field, a number with trailing characters, and out-of-range readings.
+    const PdhState bounded =
+        parse_pdh_status_frame("*G1010U111000A1T1D1M0D0M2B25C60SH21.3V145.2P8.9D-1C0.85B11x#").value_or(PdhState{});
+    REQUIRE(bounded.valid);
+    CHECK_FALSE(bounded.lens_temp.has_value());
+    CHECK_FALSE(bounded.output_power.has_value());
+    CHECK(bounded.humidity == 100.0);
+    CHECK(bounded.input_voltage == 0.0);
     CHECK_FALSE(parse_pdh_status_frame("*G10x0U111000A1T1D1M0D0M2B25C60S1H2V3P4D5C6B7#").has_value());
 
-    // Absent sensors: the temperature fields take the -127 degC sentinel and
-    // humidity 0, whatever the firmware put in those fields (vendor shows NaN).
-    const auto no_sensors = parse_pdh_status_frame("*G0000U000000A0T0D0M1D0M1B0C0S99.9H99.9V99.9P99.9D12.0C0.1B1.2#");
-    REQUIRE(no_sensors.has_value());
-    CHECK_FALSE(no_sensors->aht20_attached);
-    CHECK_FALSE(no_sensors->ds18b20_attached);
-    CHECK(no_sensors->lens_temp == -127.0);
-    CHECK(no_sensors->ambient_temp == -127.0);
-    CHECK(no_sensors->humidity == 0.0);
-    CHECK(no_sensors->dew_point == -127.0);
-    CHECK_FALSE(no_sensors->dew6.enabled);
-    CHECK(no_sensors->dew6.mode == PdhDewMode::Manual);
-    CHECK(no_sensors->input_voltage == 12.0);
+    // Absent sensors: no reading, whatever the firmware put in those fields (vendor shows NaN).
+    const PdhState no_sensors =
+        parse_pdh_status_frame("*G0000U000000A0T0D0M1D0M1B0C0S99.9H99.9V99.9P99.9D12.0C0.1B1.2#").value_or(PdhState{});
+    REQUIRE(no_sensors.valid);
+    CHECK_FALSE(no_sensors.aht20_attached);
+    CHECK_FALSE(no_sensors.ds18b20_attached);
+    CHECK_FALSE(no_sensors.lens_temp.has_value());
+    CHECK_FALSE(no_sensors.ambient_temp.has_value());
+    CHECK_FALSE(no_sensors.humidity.has_value());
+    CHECK_FALSE(no_sensors.dew_point.has_value());
+    CHECK_FALSE(no_sensors.dew6.enabled);
+    CHECK(no_sensors.dew6.mode == PdhDewMode::Manual);
+    CHECK(no_sensors.input_voltage == 12.0);
 
     // Frame captured from real hardware (firmware 3.0.9, 2026-09-08): the tags
     // are SUFFIXES and the numbers are fixed-width with leading spaces, which
@@ -574,12 +584,13 @@ TEST_CASE("Gemini PDH Switch Driver - Writes go on the wire and read back as com
 TEST_CASE("Gemini PDH Switch Driver - commanded dew modes take precedence over stale status",
           "[gemini][switch][unit][fake]") {
     FakeGeminiPdh hub;
-    // Keep reporting Manual for both channels, even after the driver writes a new mode.
+    // Both channels are Manual in the frame the driver holds.
     hub.set_reply_override(">G#", "*G1111U111111A1T1D1M1D1M1B0C0S12.5H21.3V45.2P8.9D13.1C0.85B11.2#");
     auto driver = connect_fake_hub(hub);
     REQUIRE(driver->get_max_switch_value(11) == 100.0);
     REQUIRE(driver->get_max_switch_value(12) == 100.0);
 
+    hub.set_muted(true);                // the only frame the driver holds is older than the writes
     driver->set_switch_value(13, 0.0);  // DEW6 Auto
     driver->set_switch_value(14, 2.0);  // DEW7 Switch
     CHECK(driver->get_max_switch_value(11) == 1.0);
@@ -590,6 +601,143 @@ TEST_CASE("Gemini PDH Switch Driver - commanded dew modes take precedence over s
     REQUIRE(wait_until([&] { return hub.received(">Z11#") && hub.received(">Z20#"); }, std::chrono::milliseconds(500)));
     CHECK_FALSE(hub.received(">X100#"));
     CHECK_FALSE(hub.received(">Y0#"));
+}
+
+namespace {
+
+// One status frame with @p volts as the marker that says it has landed. DC2-DC5 and the USB outputs are on, the
+// sensors attached. @p dew is the frame's DEW6/DEW7 enable, mode and manual PWM part.
+bool land_frame(FakeGeminiPdh& hub, const alpacacore::SwitchDriver& driver, const std::string& volts,
+                const std::string& dew = "D1M1D1M1B0C0") {
+    hub.push_unsolicited("*G1111U111111A1T1" + dew + "S12.5H21.3V45.2P8.9D" + volts + "C0.85B11.2#");
+    return wait_until([&] { return driver.get_switch_value(15) == std::stod(volts); }, std::chrono::seconds(5));
+}
+
+}  // namespace
+
+TEST_CASE("Gemini PDH Switch Driver - a write reads back until the second frame after it, then the hub's state",
+          "[gemini][switch][unit][fake]") {
+    struct Write {
+        int id;
+        double written;
+        double reported;  // what the hub's frames keep saying: it took no write
+    };
+    // DC2 off, DEW6 PWM 40 %, DEW7 Auto (the hub stays in Manual, as one without both sensors may).
+    const auto write = GENERATE(Write{7, 0.0, 1.0}, Write{11, 40.0, 0.0}, Write{14, 0.0, 1.0});
+    CAPTURE(write.id);
+    FakeGeminiPdh hub;
+    auto driver = connect_fake_hub(hub);
+    hub.set_muted(true);  // only the pushed frames arrive
+    driver->set_switch_value(write.id, write.written);
+    CHECK(driver->get_switch_value(write.id) == write.written);
+
+    REQUIRE(land_frame(hub, *driver, "12.01"));  // may have begun before the write
+    CHECK(driver->get_switch_value(write.id) == write.written);
+    CHECK(driver->get_max_switch_value(12) == (write.id == 14 ? 1.0 : 100.0));
+
+    REQUIRE(land_frame(hub, *driver, "12.02"));  // began after it
+    CHECK(driver->get_switch_value(write.id) == write.reported);
+    CHECK(driver->get_max_switch_value(12) == 100.0);
+
+    driver->set_switch_value(write.id, write.written);  // a new write is served at once again
+    CHECK(driver->get_switch_value(write.id) == write.written);
+    driver->set_connected(false);
+}
+
+TEST_CASE("Gemini PDH Switch Driver - the frames earlier writes asked for do not end a later write",
+          "[gemini][switch][unit][fake]") {
+    FakeGeminiPdh hub;
+    auto driver = connect_fake_hub(hub);
+    hub.set_muted(true);  // the frame each write asks for is still on its way
+    driver->set_switch(8, false);
+    driver->set_switch(9, false);
+    driver->set_switch(7, false);
+    REQUIRE(land_frame(hub, *driver, "12.01"));  // asked for by the write to 8
+    REQUIRE(land_frame(hub, *driver, "12.02"));  // by the write to 9
+    REQUIRE(land_frame(hub, *driver, "12.03"));  // by the write to 7, or one the hub streamed before it
+    CHECK(driver->get_switch(8));
+    CHECK_FALSE(driver->get_switch(7));
+    REQUIRE(land_frame(hub, *driver, "12.04"));
+    CHECK(driver->get_switch(7));
+    driver->set_connected(false);
+}
+
+TEST_CASE("Gemini PDH Switch Driver - a mode write drops the DEW output value written in the old mode",
+          "[gemini][switch][unit][fake]") {
+    FakeGeminiPdh hub;
+    const int heater = GENERATE(0, 1);
+    CAPTURE(heater);
+    const int output = 11 + heater;
+    const int mode = 13 + heater;
+    hub.set_reply_override(">G#", "*G1111U111111A1T1D1M1D1M1B55C55S12.5H21.3V45.2P8.9D13.1C0.85B11.2#");
+    auto driver = connect_fake_hub(hub);
+    hub.set_muted(true);  // no frame lands after the writes
+    driver->set_switch_value(output, 80.0);
+    CHECK(driver->get_switch_value(output) == 80.0);
+
+    driver->set_switch_value(mode, 2.0);  // Switch: an on/off output
+    CHECK(driver->get_max_switch_value(output) == 1.0);
+    CHECK(driver->get_switch_value(output) == 1.0);  // the frame's enable flag
+
+    driver->set_switch_value(output, 0.0);
+    CHECK(driver->get_switch_value(output) == 0.0);
+    driver->set_switch_value(mode, 1.0);  // Manual again: the frame's PWM percent
+    CHECK(driver->get_max_switch_value(output) == 100.0);
+    CHECK(driver->get_switch_value(output) == 55.0);
+    driver->set_connected(false);
+}
+
+TEST_CASE("Gemini PDH Switch Driver - a DEW output stays inside its range when the hub changes the mode itself",
+          "[gemini][switch][unit][fake]") {
+    FakeGeminiPdh hub;
+    auto driver = connect_fake_hub(hub);
+    hub.set_muted(true);
+    driver->set_switch_value(11, 80.0);
+    REQUIRE(land_frame(hub, *driver, "12.01", "D1M2D1M1B0C0"));  // DEW6 now in Switch mode
+    CHECK(driver->get_max_switch_value(11) == 1.0);
+    CHECK(driver->get_switch_value(11) == 1.0);
+    driver->set_connected(false);
+}
+
+TEST_CASE("Gemini PDH Switch Driver - a sensor that is not there raises and leaves DeviceState without its id",
+          "[gemini][switch][unit][fake]") {
+    FakeGeminiPdh hub;
+    std::set<int> missing;
+    SECTION("no sensor attached") {
+        hub.set_sensors_attached(false);
+        missing = {18, 19, 20, 21};
+    }
+    SECTION("no lens probe") {
+        hub.set_reply_override(">G#", "*G1111U111111A1T0D1M1D1M1B0C0S12.5H21.3V45.2P8.9D13.1C0.85B11.2#");
+        missing = {21};
+    }
+    SECTION("no ambient sensor") {
+        hub.set_reply_override(">G#", "*G1111U111111A0T1D1M1D1M1B0C0S12.5H21.3V45.2P8.9D13.1C0.85B11.2#");
+        missing = {18, 19, 20};
+    }
+    SECTION("numbers that do not parse") {
+        hub.set_reply_override(">G#", "*G1111U111111A1T1D1M1D1M1B0C0SnanHV--P8.9DnanCxB#");
+        missing = {15, 16, 17, 18, 19, 21};
+    }
+    auto driver = connect_fake_hub(hub);
+    const auto state = driver->get_device_state();
+    const auto listed = [&](const std::string& name) {
+        return std::any_of(state.begin(), state.end(), [&](const auto& entry) { return entry.name == name; });
+    };
+    for (int id = 0; id < 24; ++id) {
+        INFO("switch " << id);
+        const bool absent = missing.count(id) != 0;
+        if (absent) {
+            require_alpaca_error([&] { (void)driver->get_switch_value(id); }, alpacacore::AlpacaError::DriverException);
+            require_alpaca_error([&] { (void)driver->get_switch(id); }, alpacacore::AlpacaError::DriverException);
+        } else {
+            CHECK_NOTHROW((void)driver->get_switch_value(id));
+        }
+        for (const char* member : {"GetSwitchValue", "GetSwitch", "StateChangeComplete"}) {
+            CHECK(listed(member + std::to_string(id)) == !absent);
+        }
+    }
+    driver->set_connected(false);
 }
 
 TEST_CASE("Gemini PDH Switch Driver - Reconnect reads each dew channel from the hub frame",
@@ -1384,7 +1532,7 @@ TEST_CASE("Gemini PDH Protocol Wrapper - CR/LF, a stray reply and an unparseable
     hub.push_unsolicited("x#");       // not a frame at all
     hub.push_unsolicited("*#");       // a start marker with no command letter
     CHECK(wait_until([&] { return rejected_short_frame.load(); }, std::chrono::seconds(1)));
-    wrapper.request_status();         // the next good frame
+    wrapper.request_status();  // the next good frame
     CHECK(wait_until([&] { return wrapper.get_state().input_voltage == 12.4; }, std::chrono::seconds(5)));
     hub.set_muted(true);  // from here only the pushed frame can carry 12.0 V: the 2 s re-polls go unanswered
     hub.push_unsolicited("\r\n*G1111U111111A1T1D0M1D0M1B0C0S12.5H21.3V45.2P8.9D12.00C0.85B11.2#\r\n");
@@ -1479,7 +1627,7 @@ TEST_CASE("Gemini PDH Protocol Wrapper - a status frame after a write lost the p
     CHECK(reason_latched_during_write.load());
     CHECK_FALSE(wrapper.link_alive());
     CHECK_FALSE(wrapper.get_state().valid);  // the frame read after the loss was dropped
-    CHECK(wrapper.get_state().input_voltage == 0.0);
+    CHECK_FALSE(wrapper.get_state().input_voltage.has_value());
     CHECK(wrapper.link_fault() == std::optional<std::string>("Serial link lost (errno 9)"));
     wrapper.disconnect();
 }
@@ -1977,7 +2125,7 @@ TEST_CASE("Gemini PDH scan - by-id and raw nodes in order, a held port counted o
     CHECK(ports[3].port_path == high_port.slave_path());
     CHECK(high_port.count(">H#") == 1);
     CHECK(rejected_box_warnings.load() == 2);
-    CHECK(sibling.count(">H#") == 1);      // the holder's own handshake only
+    CHECK(sibling.count(">H#") == 1);  // the holder's own handshake only
     CHECK(other.count(">H#") == 0);
     CHECK(not_candidate.count(">H#") == 0);
     CHECK(other_vendor.count(">H#") == 0);
@@ -2045,10 +2193,10 @@ TEST_CASE(
     require_alpaca_error([&] { driver->set_switch_value(11, std::nan("")); }, alpacacore::AlpacaError::InvalidValue);
     CHECK(driver->get_switch_value(11) == 0.0);
 
-    driver->set_switch_value(13, 0.0);  // DEW6 mode Auto: the post-write >G# brings the frame that says so
-    // No DEW6 output value was ever commanded, so the read is the frame's.
-    CHECK(wait_until([&] { return driver->get_switch_value(11) == 1.0; }, std::chrono::seconds(5)));
-    CHECK(hub.dew_mode(6) == 0);
+    driver->set_switch_value(13, 0.0);  // DEW6 mode Auto
+    // No DEW6 output value was ever commanded, so the read is the frame's, in the mode just written.
+    CHECK(driver->get_switch_value(11) == 1.0);
+    CHECK(wait_until([&] { return hub.dew_mode(6) == 0; }, std::chrono::seconds(5)));
     driver->set_connected(false);
 }
 

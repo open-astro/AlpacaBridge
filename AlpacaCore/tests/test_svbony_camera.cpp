@@ -291,7 +291,7 @@ TEST_CASE("SVBONY Camera Driver - A name refresh that overlapped a connect does 
     refresher.join();
 
     CHECK(camera->get_name() == "SVBONY Fake SVBONY Camera");
-    CHECK(camera->get_sensor_name() == "Fake SVBONY Camera");
+    CHECK(camera->get_sensor_name().empty());  // the SDK names the camera model, never the sensor part (#3911)
     camera->set_connected(false);
 }
 
@@ -2313,7 +2313,6 @@ TEST_CASE("SVBONY Camera Driver - a redundant Disconnect keeps the camera info r
     REQUIRE(camera->get_max_adu() == 4095);
     camera->set_connected(false);
     CHECK(camera->get_max_adu() == 4095);
-    CHECK(camera->get_sensor_name() == "Fake SVBONY Camera");
     CHECK(sdk.call_count("stop_video_capture") == 0);
 }
 
@@ -2926,7 +2925,7 @@ TEST_CASE("SVBONY Camera Driver - a Name refresh that overlapped a connect keeps
         sdk.set_camera_name("Stale");
         hold.holds.at("enumerate_cameras").release = true;
         refresher.join();
-        CHECK(camera->get_sensor_name() == "Fake SVBONY Camera");
+        CHECK(camera->get_name() == "SVBONY Fake SVBONY Camera");
     }
     SECTION("a connect is still inside the SDK open") {
         connector = std::thread(
@@ -2935,7 +2934,7 @@ TEST_CASE("SVBONY Camera Driver - a Name refresh that overlapped a connect keeps
         sdk.set_camera_name("Stale");
         hold.holds.at("enumerate_cameras").release = true;
         refresher.join();
-        CHECK(camera->get_sensor_name() == "Fake SVBONY Camera");
+        CHECK(camera->get_name() == "SVBONY Fake SVBONY Camera");
         hold.holds.at("open_camera").release = true;
         connector.join();
         CHECK(camera->get_connected());

@@ -144,7 +144,7 @@ The state-changing endpoints (`check`, `install`, `channel`) carry the cross-ori
 `Host` gets HTTP 403 with `ErrorMessage` "Cross-origin software update requests
 are not allowed". `GET status` is exempt, like every other GET.
 A verb a known sub-path does not take (a `GET` on `check`, a `POST` on `status`) is answered HTTP 405 with
-`Allow` and `ErrorNumber` 1036 (`InvalidOperation`), after the guard; an unknown sub-path is HTTP 200 with
+`Allow` and `ErrorNumber` 1035 (`InvalidOperation`), after the guard; an unknown sub-path is HTTP 200 with
 `ErrorNumber` 1025 and "Unknown update endpoint or method: <sub>".
 
 - `GET /management/v1/update/status` returns the last check result and the
@@ -225,11 +225,13 @@ answers 0x400 "Software update not configured".
 
 ## Configuration
 
-`update_packages_url` under `server:` in `default.yaml` (environment override
+`update_packages_url` under `server:` in the server config file (environment override
 `ALPACAHTTP_UPDATE_PACKAGES_URL`) is the index the check reads. The default is
 the arm64 Trixie `main` index at apt.openastro.net, which means "follow the
-update channel": leave the key out (it is a commented example in the shipped
-file) unless you mirror the repository. Any other non-empty value is an
+update channel": leave the key out unless you mirror the repository. On a package
+install the file is `/var/lib/alpacabridge/config/default.yaml`. The package does
+not ship it, so you may need to create it; see [how to edit it as the service
+user](troubleshooting.md#the-mount-stopped-by-itself-mid-slew-and-the-log-says-client-silence-motion-watchdog). Any other non-empty value is an
 override that pins the check and disables the channel selector. The URL must be
 `https://`: the fetch refuses a plain `http://` mirror ("Unsupported protocol"). Only the check
 uses it; the install always goes through the host's own apt sources. An empty
@@ -251,10 +253,8 @@ informational and never gate the install.
 
 ## Operator notes
 
-- The helper passes `--force-confold`, so a changed packaged `default.yaml`
-  conffile keeps the installed copy on upgrade, exactly as a manual
-  `apt install` with that option would; the new version's copy lands next to
-  it as `default.yaml.dpkg-dist`.
+- An upgrade does not change your server config file
+  (`/var/lib/alpacabridge/config/default.yaml`): the package does not ship it.
 - A dev build reporting a version newer than the repository reads as up to
   date. A dev build with the same version as the repository also reads as up
   to date; the check compares numbers, not commits.

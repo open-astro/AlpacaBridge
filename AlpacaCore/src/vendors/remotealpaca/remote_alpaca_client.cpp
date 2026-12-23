@@ -688,7 +688,8 @@ std::chrono::system_clock::time_point RemoteAlpacaClient::get_utc_time(std::stri
                                " is not a UTC time in the CCYY-MM-DDThh:mm:ss form");
 }
 
-ImageArray RemoteAlpacaClient::get_image_array(std::size_t max_body_bytes, std::chrono::milliseconds timeout) {
+ImageArray RemoteAlpacaClient::get_image_array(std::size_t max_body_bytes, std::chrono::milliseconds timeout,
+                                               const util::HttpAbort* abort) {
     const std::string name = "imagearray";
     std::string url;
     {
@@ -697,8 +698,12 @@ ImageArray RemoteAlpacaClient::get_image_array(std::size_t max_body_bytes, std::
         url = member_url(name) + "?" + encoded_locked({});
     }
     util::HttpResponse response;
+    util::HttpGetOptions options{"application/imagebytes", max_body_bytes};
+    options.abort = abort;
     try {
-        response = http_->get_with(url, timeout, util::HttpGetOptions{"application/imagebytes", max_body_bytes});
+        response = http_->get_with(url, timeout, options);
+    } catch (const util::HttpAborted& e) {
+        throw RemoteCallAborted(prefix_ + name + " was ended: " + e.what());
     } catch (const util::HttpConnectRefused& e) {
         throw RemoteConnectRefused(prefix_ + "no reply to " + name + ": " + e.what());
     } catch (const std::exception& e) {

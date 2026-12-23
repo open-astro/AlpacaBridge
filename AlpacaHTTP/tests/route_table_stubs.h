@@ -36,6 +36,9 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -190,6 +193,46 @@ private:
     std::optional<alpacacore::AlpacaException> image_array_error_;
     util::LastExposure last_exposure_;
     std::optional<alpacacore::AlpacaException> last_exposure_error_;
+};
+
+// A camera whose ImageArray waits for a stalled download until set_image_downloads_allowed(false), as the remote
+// camera's does (issue #3924), or for kStallLimit, so a server that never ends it still gets its worker back.
+class StalledCameraStub final : public CameraStub {
+public:
+    static constexpr std::chrono::seconds kStallLimit{8};
+    using CameraStub::CameraStub;
+
+    std::atomic<int> readers{0};  // requests inside ImageArray
+
+    ImageArray get_image_array() const override {
+        auto& self = const_cast<StalledCameraStub&>(*this);
+        ++self.readers;
+        bool ended = false;
+        {
+            std::unique_lock<std::mutex> lock(self.mutex_);
+            ended = self.changed_.wait_for(lock, kStallLimit, [this] { return !allowed_; });
+        }
+        --self.readers;
+        throw alpacacore::AlpacaException(
+            ended ? "ended" : "timed out",
+            ended ? alpacacore::AlpacaError::InvalidOperation : alpacacore::AlpacaError::DriverException);
+    }
+    void set_image_downloads_allowed(bool allowed) override {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            allowed_ = allowed;
+        }
+        changed_.notify_all();
+    }
+    bool downloads_allowed() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return allowed_;
+    }
+
+private:
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    bool allowed_ = true;
 };
 
 class TelescopeStub : public alpacacore::TelescopeDriver {

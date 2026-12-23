@@ -78,6 +78,7 @@ public:
           proxy_({"focuser", "Focuser", 4, [this] { return sample(); }}, config, std::move(http), std::move(self),
                  clock) {
         proxy_.set_command_waiting_hook([this] { seams_.command_waiting(); });
+        proxy_.set_disconnect_hook([this] { seams_.disconnect(); });
     }
 
     ~RemoteAlpacaFocuserDriver() override {
@@ -176,7 +177,7 @@ public:
         (void)proxy_.with_connected([](const Proxy::State& state) { return state.served().measured_at; });
         proxy_.run_command([this, temp_comp](util::OperationContext& ctx) {
             seams_.command();
-            proxy_.client().put("tempcomp", {{"TempComp", temp_comp ? "True" : "False"}});
+            proxy_.checked_put("tempcomp", {{"TempComp", temp_comp ? "True" : "False"}});
             write_through(ctx, [temp_comp](Frame& frame) { frame.temp_comp = {temp_comp, 0, {}}; });
         });
     }
@@ -213,7 +214,7 @@ public:
         const bool moves = seen.absolute || target != 0;
         proxy_.run_command([this, target, moves](util::OperationContext& ctx) {
             seams_.command();
-            proxy_.client().put("move", {{"Position", std::to_string(target)}});
+            proxy_.checked_put("move", {{"Position", std::to_string(target)}});
             // IsMoving reads true right after a Move; Position stays the measured one until the next poll, which also
             // drops any sample taken before the command (decision 0010 rule 4). A relative step of 0 writes nothing: an
             // earlier move may still run, so the polled IsMoving stands.

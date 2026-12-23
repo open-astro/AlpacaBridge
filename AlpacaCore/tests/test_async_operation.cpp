@@ -300,6 +300,52 @@ TEST_CASE("AsyncOperation - waiting for return does not cancel the body", "[util
     CHECK(p->reason.load() == StopReason::None);
 }
 
+// wake() ends a wait_for_wake() early, is kept for the next one while the body works, and never outranks a stop.
+TEST_CASE("AsyncOperation - wake ends one wait_for_wake and no other wait", "[util][async_operation][unit][3917]") {
+    Harness h;
+    h.op->wake();  // no body: nothing to wake, and nothing kept for the next one
+    auto waits = std::make_shared<std::atomic<int>>(0);
+    auto last = std::make_shared<std::atomic<bool>>(true);
+    auto gate = h.gate();
+    REQUIRE(h.start_within([waits, last, gate](OperationContext& ctx) {
+        *last = ctx.wait_for_wake(100ms);
+        ++*waits;
+        gate->wait();
+        while (*last) {
+            *last = ctx.wait_for_wake(100ms);
+            ++*waits;
+            if (!ctx.wait_for(10ms)) break;
+        }
+    }));
+    REQUIRE(h.clock.wait_for_wait_count(1, kBound));
+    CHECK(waits->load() == 0);
+    h.op->wake();  // while it waits
+    REQUIRE(wait_until([&] { return waits->load() == 1; }));
+    CHECK(last->load());
+    h.op->wake();  // while it works, twice: one wait ends at once
+    h.op->wake();
+    gate->open();
+    REQUIRE(h.clock.wait_for_wait_count(2, kBound));  // the plain wait_for(10ms)
+    CHECK(waits->load() == 2);
+    h.op->wake();  // does not end the plain wait, and is kept
+    CHECK(h.clock.waiter_count() == 1);
+    h.clock.advance(10ms);
+    REQUIRE(h.clock.wait_for_wait_count(3, kBound));
+    CHECK(waits->load() == 3);
+    h.clock.advance(10ms);
+    REQUIRE(h.clock.wait_for_wait_count(4, kBound));  // a wait_for_wake() with no wake left
+    h.clock.advance(100ms);                           // its full time
+    REQUIRE(h.clock.wait_for_wait_count(5, kBound));
+    CHECK(waits->load() == 4);
+    CHECK(last->load());
+    h.clock.advance(10ms);
+    REQUIRE(h.clock.wait_for_wait_count(6, kBound));
+    h.op->cancel();
+    REQUIRE(wait_until([&] { return !h.op->running(); }));
+    CHECK(waits->load() == 5);
+    CHECK_FALSE(last->load());
+}
+
 // Case 1: the three task_wait_for bodies' contract, through the slot.
 TEST_CASE("AsyncOperation - wait contract", "[util][async_operation][unit]") {
     Harness h;

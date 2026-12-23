@@ -50,6 +50,7 @@
 #include <condition_variable>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -2745,6 +2746,83 @@ TEST_CASE("OnStep link loss - acquire closes a lost link an exchange kept open b
     CHECK(fresh != lost);
     CHECK(fresh->link_alive());
     CHECK_FALSE(lost->link_alive());
+}
+
+// A connect that finds the last holder still closing the port waits for the close, instead of meeting that link's own
+// port claim (#3922).
+TEST_CASE("OnStep shared link - a connect waits for a link its last holder is still closing",
+          "[onstep][serial][connected][shared-link]") {
+    FakeOnStepSerialMount mount;
+    PortLink link(mount.slave_path());
+    const ConnectionInfo info = serial_info(link);
+    auto closing = OnStepProtocolWrapper::acquire(info);
+    REQUIRE(closing);
+
+    alpacacore::test::Latch close_may_go;
+    alpacacore::test::Latch waiting;
+    waiting.release();  // records the wait, holds nothing
+    std::atomic<bool> held{false};
+    alpacacore::vendor::onstep::detail::set_link_loss_hook([&](LinkLossHookPoint at) {
+        if (at == LinkLossHookPoint::DisconnectBeforeClose && !held.exchange(true)) close_may_go.block();
+        if (at == LinkLossHookPoint::AcquireWaits) waiting.block();
+    });
+    std::thread last_holder([&] { closing.reset(); });
+    JoinOnExit join_holder{last_holder};
+    const alpacacore::test::ReleaseLatchOnExit release{close_may_go};
+    REQUIRE(close_may_go.wait_entered());
+
+    std::string error;
+    auto next = std::async(std::launch::async, [&] { return OnStepProtocolWrapper::acquire(info, &error); });
+    CHECK(waiting.wait_entered(std::chrono::seconds(5)));
+    close_may_go.release();
+    const auto fresh = next.get();
+    INFO("acquire: " << error);
+    REQUIRE(fresh);
+    CHECK(fresh->link_alive());
+    alpacacore::vendor::onstep::detail::set_link_loss_hook(nullptr);
+}
+
+// One controller that does not answer holds up neither a connect to another controller nor, once their own clients
+// cancel, the connects to it: the one that opens the link and the one that waits for it (#3922).
+TEST_CASE("OnStep shared link - a pending open holds up no other controller, and a cancel ends its opener and waiter",
+          "[onstep][network][shared-link]") {
+    alpacacore::test::SilentListener silent;
+    REQUIRE(silent.ok());
+    WireFake other;
+    REQUIRE(other.server.ok());
+    ConnectionInfo pending = other.info();
+    pending.tcp_port = silent.port();
+    pending.response_timeout_ms = 8000;
+
+    alpacacore::test::Latch waiting;
+    waiting.release();  // records the wait, holds nothing
+    OneShotHook hook(LinkLossHookPoint::AcquireWaits, [&] { waiting.block(); });
+    std::atomic<bool> cancel{false};
+    std::string errors[2];
+    const auto connect = [&](std::string& error) {
+        return OnStepProtocolWrapper::acquire(pending, &error, &cancel) == nullptr;
+    };
+    // Either may be the opener; the other waits for it.
+    auto one = std::async(std::launch::async, [&] { return connect(errors[0]); });
+    auto two = std::async(std::launch::async, [&] { return connect(errors[1]); });
+    CHECK(waiting.wait_entered(std::chrono::seconds(3)));
+
+    auto elsewhere =
+        std::async(std::launch::async, [&] { return OnStepProtocolWrapper::acquire(other.info()) != nullptr; });
+    CHECK(elsewhere.wait_for(std::chrono::seconds(3)) == std::future_status::ready);
+    CHECK(one.wait_for(std::chrono::seconds(0)) == std::future_status::timeout);
+    CHECK(two.wait_for(std::chrono::seconds(0)) == std::future_status::timeout);
+
+    cancel.store(true);
+    CHECK(one.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    CHECK(two.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    CHECK(one.get());
+    CHECK(two.get());
+    CHECK(elsewhere.get());
+    for (const auto& error : errors) {
+        CAPTURE(error);
+        CHECK(error.find("cancelled") != std::string::npos);
+    }
 }
 
 // ── The serial auto-detect scan (#2885), over the scan seam: a temporary /dev, /dev/serial/by-id and sysfs tty tree

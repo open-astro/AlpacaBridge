@@ -47,6 +47,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -549,6 +550,29 @@ int main() {
     }
 
     {
+        // case: removing a camera ends its stalled image download, so the request lets the driver go (#3924)
+        auto camera = std::make_shared<route_table_stubs::StalledCameraStub>(9712);
+        const std::weak_ptr<route_table_stubs::StalledCameraStub> alive = camera;
+        EXPECT(alpacacore::management::DeviceRegistry::instance().register_device(camera));
+        alpacahttp::Router router;
+        std::string answer;
+        std::thread reader([&] { answer = error_message(route(router, "GET", "/api/v1/camera/9712/imagearray")); });
+        for (int i = 0; i < 500 && camera->readers.load() == 0; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        EXPECT(camera->readers.load() == 1);
+        camera.reset();
+        const auto began = std::chrono::steady_clock::now();
+        const auto removed =
+            route(router, "POST", "/management/v1/removedevice", R"({"deviceType":"camera","deviceNumber":9712})");
+        EXPECT(error_number(removed) == 0);
+        reader.join();
+        EXPECT(std::chrono::steady_clock::now() - began < std::chrono::seconds(4));
+        EXPECT(answer == "ended");
+        EXPECT(alive.expired());
+    }
+
+    {
         // case: a connect that throws keeps its error and drops the caller's registration
         auto probe = std::make_shared<ProbeDriver>(DeviceType::Focuser, 9706);
         const Registered registered(probe);
@@ -1002,6 +1026,64 @@ int main() {
             unregister(DeviceType::Focuser, 9734);
             fs::remove_all("config/secrets.json", ec);
         }
+    }
+
+    {
+        // case: a device added at the number while removedevice destroys the old driver keeps its stored entry
+        // Issue #3922: the driver's destructor runs the add, as another request does during a slow teardown.
+        static const catalog::Field<std::string> kToken{
+            .key = "token", .default_value = "", .required = true, .role = catalog::Role::Secret};
+        static const std::vector<catalog::FieldRef> fields{kCount.ref(), kToken.ref()};
+        struct SlowTeardown final : ProbeDriver {
+            using ProbeDriver::ProbeDriver;
+            ~SlowTeardown() override {
+                if (on_destroyed) on_destroyed();
+            }
+            std::function<void()> on_destroyed;
+        };
+        SlowTeardown* made = nullptr;
+        const ScratchCwd cwd("remove_readd");
+        const auto extend = [&made](catalog::DeviceCatalog& c) {
+            catalog::Schema schema = uuu_schema(DeviceType::Focuser);
+            schema.fields = fields;
+            c.add(std::move(schema));
+            catalog::Factory factory;
+            factory.key = {"uuu", DeviceType::Focuser};
+            factory.bind = [&made](const catalog::DeviceConfig&, int n, const catalog::BindContext&) {
+                auto driver = std::make_unique<SlowTeardown>(DeviceType::Focuser, n);
+                made = driver.get();
+                catalog::BindResult result;
+                result.driver = std::move(driver);
+                return result;
+            };
+            c.add(std::move(factory));
+        };
+        alpacahttp::Router router(extend);
+        const std::string body = R"({"vendor":"uuu","deviceType":"focuser","deviceNumber":9741,"token":)";
+        EXPECT(error_number(route(router, "POST", "/management/v1/configuredevice", body + R"("old-key"})")) == 0);
+        const auto stored_id = [&router] {
+            std::string id;  // of the stored entry; empty when only the running device is listed
+            const auto listed = json_of(route(router, "GET", "/management/v1/configureddevices"));
+            for (const auto& row : listed["Value"]) {
+                if (row.value("DeviceNumber", -1) != 9741) continue;
+                id = row.value("Config", nlohmann::json::object()).value("uniqueId", "");
+            }
+            return id;
+        };
+        const std::string id = stored_id();
+        EXPECT(!id.empty());
+        int added = -1;
+        made->on_destroyed = [&] {
+            added = error_number(route(router, "POST", "/management/v1/configuredevice",
+                                       body + R"("new-key","uniqueId":")" + id + R"("})"));
+        };
+        EXPECT(error_number(route(router, "POST", "/management/v1/removedevice",
+                                  R"({"deviceType":"focuser","deviceNumber":9741})")) == 0);
+        EXPECT(added == 0);
+        EXPECT(stored_id() == id);
+        EXPECT(read_text("config/registered_devices.json").find("9741") != std::string::npos);
+        EXPECT(read_text("config/secrets.json").find("new-key") != std::string::npos);
+        unregister(DeviceType::Focuser, 9741);
     }
 
     {

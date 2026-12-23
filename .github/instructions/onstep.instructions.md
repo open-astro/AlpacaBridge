@@ -110,7 +110,11 @@ The telescope and every OnStep focuser on one controller share ONE link, the iOp
 ([decision 0017](../../docs/decisions/0017-serial-port-ownership.md) adoption row).
 `OnStepProtocolWrapper::acquire(info)` returns the live link to the same controller, keyed by the serial
 port's canonical path or by `host:port`, or opens one (`util::SerialLink` under the owner name `OnStep`, or the
-TCP channel); the registry lock is held across the open, so two connects at once open it once. A joiner takes the
+TCP channel). One acquirer at a time opens or checks a controller's link, and the others for that controller wait for
+it, so two connects at once open it once; an acquirer also waits while the last holder still closes the link, which
+holds the port claim. The registry lock is held across no open, close or link check, so one controller that does not
+answer holds up no other. The wait and the TCP connect end within 50 ms of the driver's `connect_cancel()`, which the
+telescope, focuser, rotator and switch all pass (#3922). A joiner takes the
 link as the first device opened it (line settings and response timeout; a different baud is a WARN). Each driver
 holds a `shared_ptr` in an `std::atomic<std::shared_ptr>` (so `Connected` stays lock-free), and the link closes when
 the last holder lets go: a device's Disconnect only lets go, and the other device keeps the link and its poll.
@@ -150,7 +154,9 @@ standalone `OnStepProtocolWrapper` and calls `connect()`/`disconnect()` on it, a
   refuses them. `Move` clamps to `0..MaxStep`
   (the shared #2028 rule, not the `InvalidValue` #2214 first wrote) and sends `:F<n>s<p + min>#` on the caller's
   thread: one exchange answered at once, so a refusal throws from `Move` itself, and the motion is followed by the
-  poll (whose slot is the `AsyncOperation`); IsMoving is written through. `Halt` sends `:F<n>Q#` and writes
+  poll (whose slot is the `AsyncOperation`); IsMoving is written through: true unless the target is the position of a
+  poll that no `Move` or `Halt` has followed. After one, the position is out of date and `Move` reads moving until
+  the next poll (#3922, also the rotator). `Halt` sends `:F<n>Q#` and writes
   not-moving through; it is not refused for a fault. `TempCompAvailable` needs a temperature at connect as well as
   a `:F<n>c#` answer: OnStepX turns a compensation request into off while the sensor reads NAN
   (`Focuser.cpp` `setTcfEnable()`, af1d26bf), so a probe-less focuser would accept `TempComp=true` and read false.
@@ -178,7 +184,7 @@ poll and loss rules, `onstep_rotator_driver.cpp`), and is OnStepX only. Commands
   at `PM_LOW`). `MechanicalPosition` is it wrapped into 0-360, and `Position` is `MechanicalPosition` plus the Sync
   offset. A move (`Move`, `MoveAbsolute`, `MoveMechanical`) turns its target into a mechanical angle, then into the
   firmware coordinate inside `:rI#`..`:rM#` that reaches it nearest the current one
-  (`detail::rotator_angle_within_travel()`); none inside is `InvalidValue` with nothing sent, so a move never asks the
+  (`util::rotator_angle_within_travel()`); none inside is `InvalidValue` with nothing sent, so a move never asks the
   firmware to leave its travel or wrap a cable. Then, holding the link's sequence lock, it reads `:rT#`: `D`
   (derotation on) is `InvalidOperation` ("turn derotation off on the controller"), since a goto there sets the axis
   rate the derotator then fights; otherwise `:rS<sDDD*MM:SS>#` (an optional sign, then `Convert::dmsToDouble`'s

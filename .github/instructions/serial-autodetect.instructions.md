@@ -111,10 +111,22 @@ be hand-rolled in a wrapper. Use `alpacacore/util/serial_io.h`:
 
 - **`util::connect_tcp()`** (`util/tcp_connect.h`) for every new outbound TCP connect in a
   wrapper (every mount wrapper's connect uses it since #2712; iOptron's two discovery scans, which wait on many sockets together, do not), or `util::lookup_tcp_host()` + `util::connect_tcp_address()` when the address
-  is needed between the two (ZWO's endpoint claim). The host name lookup and the
+  is needed between the two (the endpoint claim below). The host name lookup and the
   non-blocking connect end by one deadline, a cancel flag is checked every 50 ms, and
   every failure has a reason text. A bare blocking `connect()` to a host that never
   answers waits the kernel's ~127 s TCP timeout with the wrapper's lock held (#2711).
+- **`util::NetworkEndpointClaim`** (`util/network_endpoint_claim.h`) when a mount wrapper must keep two
+  configured devices, or an auto-detect probe and a link, off one TCP endpoint (ZWO AM mount, Rainbow Astro;
+  promoted from ZWO's file-local class on its second user, decision 0013 section 3). Resolve with
+  `util::resolve_ipv4_endpoint()` (first IPv4 address, by the connect's deadline), claim before the
+  socket opens and hold the claim until the socket closes. Kinds: `Probe` and `ExclusiveLink` are
+  refused while anyone holds the endpoint; `SharedLink` shares with another `SharedLink`, is refused by
+  an `ExclusiveLink`, and waits for a probe up to 1500 ms or the caller's deadline, checking its
+  cancel flag every 50 ms. The registry is process-wide across vendors, so a ZWO entry and a Rainbow
+  Astro entry on one endpoint exclude each other. Its mutex is a leaf: memory work only, no DNS,
+  socket I/O, logging, other lock or join under it; the caller holds no driver state lock while it
+  waits. The caller names its log component (`NetworkEndpointClaim{"ZWO"}`). Not the Celestron
+  adapter claim, which stays vendor-local, and not decision 0017 (serial paths only).
 - **`util::write_all(fd, data, len)`** instead of a bare `write()`. `write()` may
   satisfy only part of the payload (`0 < n < len`) or be interrupted (`EINTR`);
   treating any non-negative return as success silently drops trailing bytes (e.g.

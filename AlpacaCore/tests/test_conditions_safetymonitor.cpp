@@ -26,6 +26,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <functional>
 #include <future>
 #include <map>
@@ -202,8 +203,8 @@ TEST_CASE("Conditions SafetyMonitor Driver - the cloudier source decides", "[con
     CHECK(status(*d) == "safe: clouds 40 % (ObservingConditions 0); ObservingConditions 1: 10 %");
     site.weather->set("cloudcover", 20.0);
 
-    // By day the camera has no CloudCover (ValueNotSet): the weather device's cover decides.
-    site.camera->fail("cloudcover", AlpacaError::ValueNotSet);
+    // By day the camera has no CloudCover: the weather device's cover decides.
+    site.camera->set_daylight();
     CHECK(d->get_is_safe());
     CHECK(status(*d) == "safe: clouds 20 % (ObservingConditions 0)");
     site.weather->set("cloudcover", 70.0);
@@ -217,6 +218,70 @@ TEST_CASE("Conditions SafetyMonitor Driver - the cloudier source decides", "[con
     weather_only->set_connected(true);
     CHECK(weather_only->get_is_safe());
     CHECK_FALSE(plain.camera->get_connected());  // a source that is not configured is never touched
+}
+
+// #3917: a cloud device that says nothing of the sky is unsafe, whatever the weather device reads: a camera that froze
+// or has no frame to compare yet, a device with no such sensor, a value that is no number. Daylight alone is none of
+// these.
+TEST_CASE("Conditions SafetyMonitor Driver - a missing cloud reading is unsafe, daylight is not",
+          "[conditions][safetymonitor][unit]") {
+    Site site;
+    const bool weather_has_clouds = GENERATE(true, false);
+    CAPTURE(weather_has_clouds);
+    if (!weather_has_clouds) site.weather->fail("cloudcover", AlpacaError::PropertyNotImplemented);
+    auto d = cs::create_conditions_safetymonitor(0, no_hold_off(), site.source(), site.clock);
+    d->set_connected(true);
+    CHECK(d->get_is_safe());
+    site.camera->fail("cloudcover", AlpacaError::ValueNotSet);
+    CHECK_FALSE(d->get_is_safe());
+    CHECK(status(*d) == "unsafe: no cloud reading from ObservingConditions 1: cloudcover scripted failure");
+    site.camera->set_daylight();
+    site.camera->set_age(12 * 3600.0);  // daytime capture is off: the last frame is from the night
+    CHECK(d->get_is_safe());
+    CHECK(status(*d) == (weather_has_clouds ? "safe: clouds 20 % (ObservingConditions 0)" : "safe: conditions fine"));
+    site.camera->set_age(0.0);
+    site.camera->fail("cloudcover", AlpacaError::PropertyNotImplemented);
+    CHECK_FALSE(d->get_is_safe());
+    site.camera->set("cloudcover", std::nan(""));
+    CHECK_FALSE(d->get_is_safe());
+    CHECK(status(*d) == "unsafe: no cloud reading from ObservingConditions 1: not a number");
+    site.camera->set("cloudcover", 10.0);
+    CHECK(d->get_is_safe());
+}
+
+// The weather device's own CloudCover: a station without the sensor has no cloud rule; one that has it and gives no
+// value is unsafe, unless the cloud device has just measured the sky.
+TEST_CASE("Conditions SafetyMonitor Driver - a weather device that lost its CloudCover is unsafe on its own",
+          "[conditions][safetymonitor][unit]") {
+    Site site;
+    site.weather->fail("cloudcover", AlpacaError::ValueNotSet);
+    auto alone = cs::create_conditions_safetymonitor(0, no_hold_off(false), site.source(), site.clock);
+    alone->set_connected(true);
+    CHECK_FALSE(alone->get_is_safe());
+    CHECK(status(*alone) == "unsafe: no cloud reading from ObservingConditions 0: cloudcover scripted failure");
+    auto both = cs::create_conditions_safetymonitor(1, no_hold_off(), site.source(), site.clock);
+    both->set_connected(true);
+    CHECK(both->get_is_safe());
+    site.camera->set_daylight();
+    CHECK_FALSE(both->get_is_safe());
+    site.weather->fail("cloudcover", AlpacaError::PropertyNotImplemented);
+    CHECK(both->get_is_safe());
+    CHECK(alone->get_is_safe());
+}
+
+// A frame that lands between the reads of the cover and its age (after a Refresh) does not make the old cover fresh.
+TEST_CASE("Conditions SafetyMonitor Driver - a new frame does not lend its age to the older cover",
+          "[conditions][safetymonitor][unit]") {
+    Site site;
+    auto d = cs::create_conditions_safetymonitor(0, no_hold_off(), site.source(), site.clock);
+    d->set_connected(true);
+    site.weather->fail("cloudcover", AlpacaError::PropertyNotImplemented);  // the camera's cover is the only one read
+    site.camera->set_age(16 * 60.0);
+    site.camera->set_read_hook([&](const std::string& sensor) {
+        if (sensor == "cloudcover") site.camera->set_age(0.0);
+    });
+    CHECK_FALSE(d->get_is_safe());
+    CHECK(d->get_is_safe());  // the next read takes the new frame's cover and age
 }
 
 TEST_CASE("Conditions SafetyMonitor Driver - old readings are unsafe", "[conditions][safetymonitor][unit]") {
@@ -331,7 +396,7 @@ void park_next_cloud_read(FakeObservingConditionsSource& camera, alpacacore::tes
 // IsSafe, the status action and the poll read the sources outside the monitor's lock and apply what they read after.
 // An all-clear read that started before rain was reported must not land after the rain's reading and win: with no
 // hold-off it would turn the monitor safe while it rains.
-// Falsified by: conditions_safetymonitor_driver.cpp:352 delete the stale-read return in apply_locked() (the parked
+// Falsified by: conditions_safetymonitor_driver.cpp:374 delete the stale-read return in apply_locked() (the parked
 // IsSafe then applies its older all-clear and answers true).
 TEST_CASE("Conditions SafetyMonitor Driver - an older all-clear never replaces a newer unsafe reading",
           "[conditions][safetymonitor][unit]") {
@@ -357,7 +422,7 @@ TEST_CASE("Conditions SafetyMonitor Driver - an older all-clear never replaces a
 }
 
 // An IsSafe that read the sources before a Disconnect and applies after it must not leave a verdict behind.
-// Falsified by: conditions_safetymonitor_driver.cpp:140 delete the read-number bump in set_connected(false) (the
+// Falsified by: conditions_safetymonitor_driver.cpp:149 delete the read-number bump in set_connected(false) (the
 // parked IsSafe then applies its all-clear to the disconnected monitor and answers true).
 TEST_CASE("Conditions SafetyMonitor Driver - a read in flight across a Disconnect is dropped",
           "[conditions][safetymonitor][unit]") {

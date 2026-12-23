@@ -21,7 +21,8 @@ Flash it. Plug in your gear. Image from anywhere on your network with N.I.N.A., 
 ## Why AlpacaBridge
 
 - **Proven, not promised.** Every driver is [validated with ASCOM ConformU](SUPPORTED-DRIVERS.md), on the actual hardware it supports.
-- **118 validated devices. Twenty brands. One server.** Altair, Astroasis, Celestron, Deep Sky Dad, Gemini, iOptron, Canon and Nikon DSLRs, Jackery, OnStep, OpenWeather, Player One Astronomy, PrimaLuceLab, QHY, Sky-Watcher, SVBONY, ToupTek Astro, Unihedron SQM-LE (WeeWX plugin), WandererAstro, WeeWX, and ZWO.
+- **119 validated devices. Twenty-one brands. One server.** Altair, Astroasis, Celestron, Deep Sky Dad, Gemini, iOptron, Canon and Nikon DSLRs, Jackery, OnStep, OpenWeather, Player One Astronomy, PrimaLuceLab, QHY, Rainbow Astro, Sky-Watcher, SVBONY, ToupTek Astro, Unihedron SQM-LE (WeeWX plugin), WandererAstro, WeeWX, and ZWO.
+- **Four brands are in the 7.0 beta only.** Deep Sky Dad, Jackery, OpenWeather and PrimaLuceLab come with 7.0.0; the stable 6.0.1 does not have them. Rainbow Astro is newer still and comes in the release after 7.0.0. The counts above include all of them. To try the beta, see [the beta channel](docs/beta-channel.md).
 - **Plug in and go.** Vendor SDKs and udev rules come bundled. USB and Wi-Fi devices are auto-detected. No port hunting.
 - **Manage it from a browser.** Configure every device from the built-in web UI, from any machine on your network.
 - **Set it and forget it.** Installs from the OpenAstro APT repository, runs as a systemd service, starts on boot, updates from the web UI or APT.

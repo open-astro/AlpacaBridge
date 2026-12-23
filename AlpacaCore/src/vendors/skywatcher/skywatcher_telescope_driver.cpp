@@ -1731,6 +1731,7 @@ public:
                     }
                     return;
                 }
+                bool taken = false;  // a client's motion command took the axes from the goto
                 try {
                     if (has_home_indexer_) {
                         // True AutoHome: hunt the home index sensors and re-anchor
@@ -1750,6 +1751,7 @@ public:
                         if (!owns_slew_state_locked(ctx)) {
                             return;  // superseded: the newer operation owns the axes
                         }
+                        taken = claim_lost_locked(claim_scope.claim);  // before set_tracking_locked() claims RA again
                         set_tracking_locked(lock, false);
                         // Verify we actually landed at home (an AbortSlew mid-home
                         // stops the axes wherever they are) before claiming AtHome.
@@ -1779,7 +1781,8 @@ public:
                     if (ctx.stop_reason() != util::StopReason::None) {
                         abandon_slew_body_locked(ctx, homing_);
                     } else {
-                        fail_async_phase_locked(ctx, homing_, std::string("FindHome failed: ") + ex.what());
+                        fail_async_phase_locked(ctx, homing_, std::string("FindHome failed: ") + ex.what(),
+                                                taken || claim_lost_locked(claim_scope.claim));
                     }
                 } catch (...) {
                     if (ctx.stop_reason() != util::StopReason::None) {
@@ -5415,9 +5418,10 @@ private:
         }
     }
 
-    // True while a goto still owns RA: no jog has taken an axis from it, and it has not landed.
+    // True while a goto still owns RA: no jog has taken an axis from it, no AbortSlew has stopped it (its body may
+    // still be ending), and it has not landed.
     bool goto_drives_ra_locked() const {
-        return motion_owner_.slew_running() && !parking_ && !homing_ && !restoring_tracking_;
+        return motion_owner_.slew_owns_axes() && !parking_ && !homing_ && !restoring_tracking_;
     }
 
     // Tracking written during a goto (open-astro#3903). RA is the goto's until it lands, so the write sends nothing:
@@ -7282,7 +7286,9 @@ private:
     // MoveAxis during a FindHome used to make this return before homing_ dropped, and Slewing stayed true with
     // nothing moving.
     // Every caller has checked under the lock it still holds that the body is neither cancelled nor superseded.
-    void fail_async_phase_locked(util::OperationContext& ctx, bool& phase_flag, const std::string& message) {
+    // `by_client`: a client's motion command took the axes, which is no fault to warn about (decision 0007 rule 9).
+    void fail_async_phase_locked(util::OperationContext& ctx, bool& phase_flag, const std::string& message,
+                                 bool by_client = false) {
         const std::string stop_error = stop_axes_after_operation_failure_locked();
         if (!owns_slew_state_locked(ctx) || ctx.stop_reason() != util::StopReason::None) {
             return;
@@ -7306,7 +7312,11 @@ private:
         }
         slew_hold_.clear();
         invalidate_position_cache_locked(false);
-        ALPACA_LOG_WARN("SkyWatcher", full_error);
+        if (by_client && stop_error.empty()) {
+            ALPACA_LOG_INFO("SkyWatcher", full_error);
+        } else {
+            ALPACA_LOG_WARN("SkyWatcher", full_error);
+        }
     }
 
     // #2824, #2823: a Park past util::park_time_budget() or an AutoHome past util::kMaxHomeSearchDuration. Both axes

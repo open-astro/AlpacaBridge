@@ -10,4 +10,4 @@
 - **Bisque/TheSkyX: MoveAxis at rate 0 ends the MoveAxis of both axes** (AlpacaCore, issue #3905). TheSkyX has one stop for both axes, so the other axis always stopped too, but `Slewing` went on reading true until the 60 s limit raised an error. A client that wants the other axis to go on sends its MoveAxis again.
 
 ### Added (tests)
-- **Ten shared mount scenarios for a MoveAxis whose stop, start or replacement fails** (issue #3905), run over every mount that can have the fault, and two ZWO cases.
+- **Ten shared mount scenarios for a MoveAxis whose stop, start or replacement fails** (issue #3905), run over every mount that can have the fault, and cases of their own for Bisque, iOptron, SynScan and ZWO.
