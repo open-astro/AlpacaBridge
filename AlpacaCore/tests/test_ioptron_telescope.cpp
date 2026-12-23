@@ -6727,9 +6727,10 @@ struct AltAzSlewRig {
                                             {.limit = std::chrono::seconds(5)});
     }
 
-    // The mount's own Tracking, past the read-back window of any write; the next Alt/Az slew is accepted.
+    // The mount's own Tracking, past the read-back window of any write; the next Alt/Az slew is accepted. Single poll
+    // ticks: the driver compares position samples.
     void check_ends_untracked() {
-        advance_polling(clock, std::chrono::seconds(5));
+        poll_ticks(clock, 20);
         CHECK(mount.count(":ST0#") > stops_before_landing);
         CHECK_FALSE(driver->get_tracking());
         mount.set_reject_goto(false);
@@ -6905,6 +6906,65 @@ TEST_CASE("iOptron Alt/Az slew - an equatorial slew in the settle wait after the
     rig.check_ends_untracked();
 }
 
+// A stop leaves the mount untracked (#2000), so the client's last write is sent again after it, as for an equatorial
+// GOTO.
+TEST_CASE("iOptron Alt/Az slew - a stop keeps the client's Tracking=true",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    const std::string model = GENERATE("0025", "0036");
+    const bool deadline = GENERATE(false, true);
+    CAPTURE(model, deadline);
+    AltAzSlewRig rig(model);
+    rig.mount.set_status_on_command(":ST1#", 2);  // the GOTO runs on
+    rig.driver->set_tracking(true);
+    rig.mount.set_status_on_command(":ST1#", 1);
+    rig.mount.set_status_on_command(":Q#", 0);
+    poll_ticks(rig.clock, 12);
+    const int on = rig.mount.count(":ST1#");
+    const int off = rig.mount.count(":ST0#");
+    alpacacore::test::MotionWorker check;
+    io::seams_for_testing(*rig.driver).stop_verify_spawn.set(check.spawn());
+    if (deadline) {
+        REQUIRE(alpacacore::test::step_until(rig.clock, [&] { return !slewing_failure(*rig.driver).empty(); },
+                                             {.limit = std::chrono::seconds(310)}));
+    } else {
+        rig.driver->abort_slew();
+    }
+    REQUIRE(check.parked(rig.clock));
+    CHECK(advance_verify_until(rig.clock, [&] { return rig.mount.count(":ST1#") == on + 1; }));
+    poll_ticks(rig.clock, 20);  // past the read-back window
+    CHECK(rig.mount.count(":ST1#") == on + 1);
+    CHECK(rig.mount.count(":ST0#") == off);
+    CHECK(rig.driver->get_tracking());
+    rig.driver->set_connected(false);
+}
+
+// The status can also read stopped and tracking while the GOTO still moves
+// (FakeIoptronMount::status_lies_until_stable(), the HAE29C over Wi-Fi). A :ST0# sent then comes before the landing,
+// which turns tracking on.
+TEST_CASE("iOptron Alt/Az slew - a status that reads tracking before the landing still ends with Tracking off",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    const std::string model = GENERATE("0025", "0036");
+    const bool followed = GENERATE(true, false);
+    CAPTURE(model, followed);
+    AltAzSlewRig rig(model);
+    if (!followed) {
+        rig.mount.set_reject_goto(true);
+        CHECK_THROWS_AS(rig.driver->slew_to_alt_az(80.0, 121.0), alpacacore::AlpacaException);
+        rig.mount.set_system_status(2);  // the first GOTO runs on
+        poll_ticks(rig.clock, 12);
+    }
+    rig.mount.set_status_on_command(":ST0#", 1);  // no effect: the landing decides
+    rig.mount.set_system_status(1);
+    for (int i = 0; i < 8; ++i) {
+        rig.mount.set_position(0.0, -80.0 + 0.5 * i);  // still moving
+        poll_ticks(rig.clock, 1);
+        CHECK_FALSE(rig.driver->get_tracking());
+    }
+    rig.mount.set_status_on_command(":ST0#", 0);
+    rig.land();
+    rig.check_ends_untracked();
+}
+
 // The mount tracks while the :ST0# waits for its ack, and a getter does not wait for that exchange (decision 0016).
 TEST_CASE("iOptron Alt/Az slew - Tracking stays false while the :ST0# is on the wire",
           "[ioptron][telescope][unit][fake][goto-safety]") {
@@ -7017,7 +7077,7 @@ TEST_CASE("iOptron Alt/Az slew - one with no reply that landed all the same ends
     CHECK_THROWS_AS(driver->slew_to_alt_az(80.0, 120.0), alpacacore::AlpacaException);
     CHECK(mount.count(":Q#") >= 1);
     CHECK_FALSE(driver->get_tracking());
-    advance_polling(clock, std::chrono::seconds(5));
+    poll_ticks(clock, 20);
     CHECK(mount.count(":ST0#") == stops + 1);
     CHECK_FALSE(driver->get_tracking());
     driver->set_connected(false);

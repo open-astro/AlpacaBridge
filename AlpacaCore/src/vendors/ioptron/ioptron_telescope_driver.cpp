@@ -1732,12 +1732,11 @@ public:
 
     // The :MS1# a slew sends turns tracking on when the GOTO lands, "regardless of previous tracking status" (RS-232
     // v3.10). An Alt/Az slew ran with Tracking off (#1377), and so does an equatorial one after a client's
-    // Tracking=false: :ST0# holds the mount where it is. Sent before Slewing reads false, or by
-    // run_poll_effects_locked() when the driver no longer follows that GOTO. Sent once, and only when the tick reads
+    // Tracking=false: :ST0# holds the mount where it is. Sent before Slewing reads false, and only when the tick reads
     // tracking. A failed send is kept for Slewing to raise. The tick publishes `frame`, so the stop is written there
-    // and into the read-back window, not into the held frame. The debt ends only after the exchange, which releases
-    // mutex_: until then Tracking reads false from it. A stopped status that does not track may be too early
-    // (wait_for_slew_completion()), so it keeps the debt, and the poll drops it when the mount has settled.
+    // and into the read-back window, not into the held frame. A stopped status may be too early, tracking or not
+    // (wait_for_slew_completion()), and the landing after it turns tracking on again. So the debt stays, also after the
+    // :ST0#, until run_poll_effects_locked() sees the mount at rest; Tracking reads false from it until then.
     void stop_tracking_after_slew_locked(PolledFrame& frame) const {
         if (!untrack_after_slew_ || !frame.status.is_tracking) return;
         try {
@@ -1754,7 +1753,6 @@ public:
         frame.status.system_status = 0;
         tracking_written_ = false;
         tracking_override_until_ = clock_.now() + std::chrono::seconds(2);
-        untrack_after_slew_ = false;
     }
 
     // HAE29C/HAE16 firmware quirk (hardware-verified 2026-07-14 / 2026-08-25): GOTO stops compensating sidereal motion
@@ -2155,8 +2153,8 @@ public:
         // Issue #2000, ITelescopeV4 AbortSlew: an equatorial slew ends with Tracking on, and an aborted MoveAxis
         // returns Tracking to its state before the motion. The firmware reports tracking off for a whole GOTO and
         // :Q# leaves it as it is, so a stopped GOTO would otherwise stay untracked. An Alt/Az slew needs Tracking
-        // off (#1377), and it may have landed and track already with no status read since, so it always gets the
-        // :ST0#, and so does a GOTO during which the client turned Tracking off. The :ST0# stays owed until the poll
+        // off (#1377), and it may have landed and track already with no status read since, so it gets the :ST0#. The
+        // client's Tracking write during a GOTO of either kind wins over both. The :ST0# stays owed until the poll
         // sees the mount at rest: a mount that missed the :Q# (#2760) can still land, and track, after it. Park and
         // FindHome end without it, so those are left as the stop leaves them.
         std::optional<bool> restore_tracking = tracking_to_restore_after_stop_locked();
@@ -3032,16 +3030,14 @@ private:
         }
         ingest_status_locked(frame.status, sampled_at);
         check_zero_search_started_locked(frame.status, sampled_at);
-        // A GOTO the driver no longer follows (a MoveAxis took over, the next slew was refused, a stop was sent, its
-        // status read stopped early) has ended: its :ST0# is still owed, whatever failure is stored. Two position
-        // samples that agree on a mount that does not track end the debt.
+        // A GOTO the driver no longer follows (it landed, a MoveAxis took over, the next slew was refused, a stop was
+        // sent) still owes its :ST0#, whatever failure is stored. The status can read stopped, tracking or not, while
+        // the mount moves, so two position samples that agree end the debt, with a :ST0# if the mount tracks then.
         if (untrack_after_slew_ && !slew_in_progress_ && !driver_motion_active_locked() && goto_seen_stopped_ &&
-            !reports_motion(frame.status)) {
+            !reports_motion(frame.status) &&
+            landing_sample_pair_agrees_locked(frame, sampled_at, kLandingStableArcsec, /*ra_on_sky=*/true)) {
             stop_tracking_after_slew_locked(frame);
-            if (untrack_after_slew_ &&
-                landing_sample_pair_agrees_locked(frame, sampled_at, kLandingStableArcsec, /*ra_on_sky=*/true)) {
-                untrack_after_slew_ = false;
-            }
+            untrack_after_slew_ = false;
         }
         if (!last_slew_error_.empty() || axis_move_active_primary_ || axis_move_active_secondary_ ||
             !goto_seen_stopped_ || reports_motion(frame.status) || pulse_window_open()) {
@@ -3928,12 +3924,12 @@ private:
         return true;
     }
 
-    // Issue #2000, #2762: the Tracking a stop restores, read before the motion flags are cleared: on after an
-    // equatorial GOTO unless the client turned it off since, the pre-move state after a MoveAxis, nothing otherwise
-    // (Park, FindHome, idle). The :ST0# a slew owes (untrack_after_slew_) is AbortSlew's own; after a bound's stop the
-    // poll sends it.
+    // Issue #2000, #2762: the Tracking a stop restores, read before the motion flags are cleared: on after a GOTO
+    // during which the client turned it on, and after an equatorial one unless the client turned it off, the pre-move
+    // state after a MoveAxis, nothing otherwise (Park, FindHome, idle). The :ST0# a slew owes (untrack_after_slew_) is
+    // AbortSlew's own; after a bound's stop the poll sends it.
     std::optional<bool> tracking_to_restore_after_stop_locked() const {
-        if (slew_in_progress_ && equatorial_slew_ && tracking_write_in_slew_.value_or(true)) return true;
+        if (slew_in_progress_ && tracking_write_in_slew_.value_or(equatorial_slew_)) return true;
         if (axis_move_active_primary_ || axis_move_active_secondary_) return tracking_state_before_move_;
         return std::nullopt;
     }
@@ -5298,9 +5294,9 @@ private:
     // Under mutex_: the GOTO that the mount runs owes a :ST0#: tracking the firmware turns on when it lands is turned
     // off again (stop_tracking_after_slew_locked()). Set when the mount takes (or may have taken) an Alt/Az GOTO, or by
     // a client's Tracking=false while a GOTO moves, never by a slew the mount refused. It outlives slew_in_progress_,
-    // since the GOTO can run on when the driver no longer follows it. Cleared when the :ST0# went out at the landing or
-    // the mount is at rest untracked, by a client's Tracking=true, an equatorial GOTO the mount took, a connect and a
-    // disconnect.
+    // since the GOTO can run on when the driver no longer follows it. Cleared when the poll sees the mount
+    // at rest, by a :ST0# that could not be sent, a client's Tracking=true, an AbortSlew that turns Tracking on, an
+    // equatorial GOTO the mount took, a connect and a disconnect.
     mutable bool untrack_after_slew_ = false;
     // Under mutex_: the client's last Tracking write since the last motion command, none after a new one. Read only for
     // a slew: a write between an async slew's initiator and its :MS1# must hold at the landing.
