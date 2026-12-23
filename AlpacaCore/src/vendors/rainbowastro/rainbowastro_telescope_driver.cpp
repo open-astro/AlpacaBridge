@@ -127,6 +127,12 @@ constexpr double kStartMoveToleranceArcsec = util::kStillToleranceArcsec;
 constexpr auto kExpectedMmeWindow = std::chrono::seconds(2);
 // Slewing reads true for this long after AbortSlew even before the stop check reads the mount (decision 0022 rule 2).
 constexpr auto kStopHold = std::chrono::seconds(5);
+// follow_dec_jog_locked(): the reported RA jumps by 12 h when the Dec axis passes a pole, so half of that tells.
+constexpr double kPoleCrossingRaHours = 6.0;
+// Nearer to a pole than this, a pointing model may spread the RA jump over several readings of a slow Dec jog.
+constexpr double kClearOfPoleDegrees = 89.0;
+// The Dec axis may still slow down through the pole after its jog's stop went out: it is watched this much longer.
+constexpr auto kDecJogRunOut = std::chrono::seconds(5);
 
 // The vendor's 1x (RST-protocol.md section 6). TODO(rainbowastro-hw): confirm the presets are 15.000"/s and not
 // 15.041"/s per 1x on a bare mount.
@@ -251,6 +257,14 @@ struct RateRegister {
 
 /// GOTO, Park and FindHome share one motion slot and one kept error (DESIGN C.7).
 enum class MotionFamily : std::uint8_t { Goto, Park, Home };
+
+/// The Dec axis of a MoveAxis as the position reads show it (follow_dec_jog_locked(), #3986).
+struct DecJogWatch {
+    double ra_hours = 0.0;                        // the RA that goes with `past_pole`
+    bool past_pole = false;                       // the pier side of the last reading
+    util::MotionTime seen_at;                     // that reading
+    std::optional<util::MotionTime> quiet_since;  // the first reading after the jog's stop
+};
 
 struct KeptMotionError {
     MotionFamily family = MotionFamily::Goto;
@@ -484,10 +498,10 @@ private:
         class Waiting {
         public:
             Waiting(const RainbowAstroTelescopeDriver& driver, bool stop) : driver_(driver), stop_(stop) {
-                driver_.client_io_waiting_.fetch_add(1);
                 if (stop_) {
-                    driver_.stop_waiting_.fetch_add(1);
+                    driver_.stop_waiting_.fetch_add(1);  // first: who sees the client count sees the stop too
                 }
+                driver_.client_io_waiting_.fetch_add(1);
             }
             ~Waiting() {
                 driver_.client_io_waiting_.fetch_sub(1);
@@ -997,6 +1011,7 @@ private:
         client_utc_warned_ = false;
         pier_side_fallback_warned_ = false;
         pier_side_latch_.reset();
+        dec_jog_watch_.reset();
         site_.reset();
         dec_axis_offset_.reset();
         axis_rate_range_.reset();
@@ -1304,8 +1319,9 @@ private:
     // client write or the re-sync: it yields to a waiting AbortSlew between exchanges. TODO(rainbowastro-hw): whether
     // :SG must precede :SC/:SL and whether the mount answers the time read at once after :SL.
     void write_mount_clock_locked(ClientIo* io, std::chrono::system_clock::time_point utc, int east_hours) {
+        const auto started = clock_.now();  // `utc` is the time now, before the reads below
+        end_dec_jog_watch_locked("UTCDate");
         const Wire w = wire();
-        const auto started = clock_.now();
         const auto elapsed_utc = [&] {
             return utc + std::chrono::duration_cast<std::chrono::system_clock::duration>(clock_.now() - started);
         };
@@ -1463,6 +1479,7 @@ private:
         apply_events_locked(wire_->take_events());
         if (polled_.publish(token, frame)) {
             note_frame_published_locked(frame);
+            follow_dec_jog_locked(frame);
             (void)past_pole_of_locked(frame);  // records the side read, or predicts it when none was ever read
         }
     }
@@ -1475,6 +1492,9 @@ private:
                                              const std::function<bool()>& stopped, bool diagnostics = true) {
         const Wire w = wire();
         const bool rst = model_row(options_.model).rst_series;
+        // Of an earlier tick: a Dec jog may have passed the pole since, also in the run-out after its stop. Kept, the
+        // old angle would write the old side over the one follow_dec_jog_locked() turned over (#3986).
+        if (dec_jog_watch_) frame.axis_angles.reset();
         // Between exchanges: give a waiting client command the I/O lock, then make sure the tick may go on.
         const auto between = [&]() -> bool {
             if (yield && client_io_waiting_.load() > 0) {
@@ -2611,6 +2631,7 @@ public:
         }
         // The wire direction, refused while the pier side is unknown, before the CU0 restore, the earlier pulse's stop,
         // the claim and the hold. A running pulse keeps the command it started with: tracking never changes the branch.
+        if (axis == 1) refresh_dec_jog_side_locked("PulseGuide");
         const Direction dir = axis == 0 ? (direction == 2 ? Direction::Positive : Direction::Negative)
                                         : dec_wire_direction(direction == 0, past_pole_or_throw_locked("PulseGuide"));
         // The guide speed is the CU0 preset at its connect-time value (GuideRate reports it). A slow MoveAxis that
@@ -2740,7 +2761,8 @@ private:
 
     // The Dec axis's branch from the mount: the mechanical :CY# Dec-axis angle less the :CG3# offset is past 90 degrees
     // (pierWest) or not (pierEast); nullopt while either is unread. It changes only when the Dec axis passes the pole
-    // (a GOTO, a flip, a Dec jog); tracking never changes it.
+    // (a GOTO, a flip, a Dec jog); tracking never changes it. TODO(rainbowastro-hw): what :CY# reads past the visible
+    // pole of a southern site (RST-protocol.md section 9 item 11): an angle under -90 or over 270 is not turned over.
     static std::optional<bool> dec_axis_past_pole(const PolledFrame& frame, const std::optional<double>& offset) {
         if (!frame.axis_angles || !offset) return std::nullopt;
         return frame.axis_angles->dec_axis_degrees - *offset > 90.0;
@@ -2756,10 +2778,11 @@ private:
     //     its handset limit), so a prediction made again on every call would flip SideOfPier and the Dec guide sense at
     //     hour angle 0 with no axis move. The side is predicted again only where a slew may have changed it: a GOTO,
     //     Park or FindHome that landed (a flip the mount chose included), or that failed or was stopped after the mount
-    //     was seen moving (repredict_pier_side_locked()). A Sync moves no axis, and MoveAxis and PulseGuide keep the
-    //     side too. A slew the driver did not command (the handset's) can leave it wrong until the next driver slew or
-    //     axis reading. One WARN per connection says the side is predicted; a reconnect logs it again, once (decision
-    //     0007 rule 9: a client can repeat it only by reconnecting).
+    //     was seen moving (repredict_pier_side_locked()). A MoveAxis on axis 1 turns it over when it passes a pole
+    //     (follow_dec_jog_locked()). A Sync moves no axis, and an RA MoveAxis and PulseGuide keep the side too. A slew
+    //     the driver did not command (the handset's) can leave it wrong until the next driver slew or axis reading. One
+    //     WARN per connection says the side is predicted; a reconnect logs it again, once (decision 0007 rule 9: a
+    //     client can repeat it only by reconnecting).
     //  3. nullopt when neither is known (no site or no mount clock, decision 0019).
     std::optional<bool> past_pole_locked() const { return past_pole_of_locked(served_frame_locked()); }
 
@@ -2800,8 +2823,82 @@ private:
     void repredict_pier_side_locked() {
         const auto held = polled_.read();
         if (!held) return;
+        dec_jog_watch_.reset();
         pier_side_latch_.reset();
         (void)past_pole_of_locked(held->value);
+    }
+
+    // #3986, under mutex_, before a MoveAxis on axis 1 goes out (the side is known: past_pole_or_throw_locked()).
+    void watch_dec_jog_locked() {
+        if (dec_jog_watch_) return;  // the last jog's, still followed
+        dec_jog_watch_ =
+            DecJogWatch{served_frame_locked().ra_hours, pier_side_latch_.value_or(false), clock_.now(), std::nullopt};
+    }
+
+    // #3986, under mutex_: what a new position reading says about the pole, from a MoveAxis on axis 1 until the axis
+    // is at rest again. The Dec axis passing a pole (either one, in either hemisphere) puts the reported RA on the
+    // other half of the hour circle, and nothing else moves it that far between two readings once the MoveAxis on
+    // axis 0 is allowed for. The hour-angle rule is no substitute: after tracking past the meridian it would turn the
+    // side over for a jog that passed no pole.
+    // TODO(rainbowastro-hw): the RA jump at the pole was seen on the fake only. A mount that reports |Dec| over 90
+    // with the RA unchanged instead (RST-protocol.md section 9 items 16 and 17) keeps the side it had.
+    void follow_dec_jog_locked(const PolledFrame& frame) {
+        if (!dec_jog_watch_) return;
+        DecJogWatch& watch = *dec_jog_watch_;
+        const auto now = clock_.now();
+        const double elapsed = std::chrono::duration<double>(now - watch.seen_at).count();
+        double expected = watch.ra_hours + jog_rate_[0] * elapsed / util::kPointingHoursToDegrees;
+        const bool crossed = std::abs(util::shortest_ra_delta_hours(expected, frame.ra_hours)) > kPoleCrossingRaHours;
+        if (crossed) {
+            expected += 12.0;
+            ALPACA_LOG_INFO(kLogTag, "MoveAxis took the Dec axis through the pole; the pier side changed");
+        }
+        watch.past_pole = crossed ? !watch.past_pole : pier_side_latch_.value_or(watch.past_pole);
+        pier_side_latch_ = watch.past_pole;
+        const bool ra_settled = std::abs(frame.dec_degrees) < kClearOfPoleDegrees || jog_[0];
+        watch.ra_hours = ra_settled ? frame.ra_hours : expected;
+        watch.seen_at = now;
+        if (jog_[1]) {
+            watch.quiet_since.reset();
+        } else if (!watch.quiet_since) {
+            watch.quiet_since = now;
+        } else if (now - *watch.quiet_since >= kDecJogRunOut) {
+            dec_jog_watch_.reset();
+        }
+    }
+
+    // #3986, under the I/O lock: while a Dec jog is watched, a fresh position (and :CY# where :CG3# is known), so the
+    // command that needs the pier side does not take the side of the last poll. Throws, with nothing else sent, when
+    // the mount does not report its position.
+    void refresh_dec_jog_side_locked(const char* who) {
+        if (!dec_jog_watch_) return;
+        const auto position = read_equatorial_locked(who);
+        if (!position) {
+            throw AlpacaException(std::string(who) +
+                                      ": the mount did not report its position after the MoveAxis on axis 1, so the "
+                                      "driver cannot tell the pier side; try again",
+                                  AlpacaError::DriverException);
+        }
+        std::optional<AxisAngles> angles;
+        if (dec_axis_offset_) {
+            const auto read =
+                wire().call([](RainbowAstroProtocolWrapper& protocol) { return protocol.read_axis_angles(); });
+            if (is_loss(read.status)) throw_reply_failure_locked(read, std::string(who) + " (:CY#)");
+            if (read.ok()) angles = read.value;
+        }
+        polled_.write([&](PolledFrame& frame) {
+            frame.ra_hours = position->position.ra_hours;
+            frame.dec_degrees = position->position.dec_degrees;
+            frame.axis_angles = angles;
+        });
+        follow_dec_jog_locked(served_frame_locked());
+    }
+
+    // #3986, under the I/O lock, before a command that moves the reported RA with no axis (a Sync, the mount clock,
+    // the site): the watched Dec jog is read a last time, then no longer followed.
+    void end_dec_jog_watch_locked(const char* who) {
+        refresh_dec_jog_side_locked(who);
+        dec_jog_watch_.reset();
     }
 
     // Under mutex_: whether past_pole_locked() answers from the mount's axis reading (Action("motionsafety")
@@ -4005,10 +4102,12 @@ private:
         // Sky-referenced, as Sky-Watcher (#297) and iOptron (#2424): a positive axis-0 rate raises RA (:Me#), a
         // positive axis-1 rate raises Dec on both pier sides (dec_wire_direction()). Refused while the side is
         // unknown, before anything is sent. The served :CY# is re-read at every GOTO, Park and FindHome landing, after
-        // a verified stop check and every fifth poll tick; the end of a jog, or a handset or external slew, can leave
-        // it up to one slow tick old.
+        // a verified stop check, for the next Dec command after a jog, and every fifth poll tick; a handset or
+        // external slew can leave it up to one slow tick old.
+        if (axis == 1) refresh_dec_jog_side_locked("MoveAxis");
         const Direction dir = axis == 0 ? (rate > 0.0 ? Direction::Positive : Direction::Negative)
                                         : dec_wire_direction(rate > 0.0, past_pole_or_throw_locked("MoveAxis"));
+        if (axis == 1) watch_dec_jog_locked();
         const auto current = slot_value_locked(slot);
         const bool write = !current || !same_rate(*current, rate_plan.encoded_times_sidereal);
         {
@@ -4450,6 +4549,7 @@ private:
         check_connected();
         refuse_while_faulted_locked(who);
         refuse_while_moving_locked(who);
+        end_dec_jog_watch_locked(who);
         const SendResult sent = wire().call([value, latitude_coordinate](RainbowAstroProtocolWrapper& protocol) {
             return latitude_coordinate ? protocol.set_site_latitude(value) : protocol.set_site_longitude(value);
         });
@@ -4483,6 +4583,7 @@ private:
         ClientIo io(*this);
         util::check_sync_state(kCommandLimits, gate(who));
         refuse_while_moving_locked(who);
+        end_dec_jog_watch_locked(who);
         const PolledFrame frame = served_frame_locked();
         util::check_sync_bound(who, util::MountPosition{frame.ra_hours, frame.dec_degrees},
                                util::MountPosition{ra, dec}, max_sync_offset_degrees());
@@ -4509,20 +4610,18 @@ private:
         }
         // A sync can move the Dec-axis zero the mount reports (:CG3#). A failed read drops the pre-sync value rather
         // than keep a zero the sync may have moved: the poll's slow tier asks again (sample_locked()), and
-        // pier_side_latch_ keeps the side until then: a sync moves no axis.
+        // pier_side_latch_ keeps the side until then: a sync moves no axis. Published with the :CY# angle below, in one
+        // locked step: the new zero does not go with the pre-sync angle (#3986).
         const auto offset =
             w.call([](RainbowAstroProtocolWrapper& protocol) { return protocol.read_dec_axis_offset(); });
-        if (offset.ok()) {
-            dec_axis_offset_ = offset.value;
-        } else if (is_loss(offset.status)) {
+        if (is_loss(offset.status)) {
             throw_reply_failure_locked(offset, std::string(who) + " (:CG3#)");
-        } else {
-            dec_axis_offset_.reset();
         }
         const auto angles = w.call([](RainbowAstroProtocolWrapper& protocol) { return protocol.read_axis_angles(); });
         if (is_loss(angles.status)) {
             throw_reply_failure_locked(angles, std::string(who) + " (:CY#)");
         }
+        dec_axis_offset_ = offset.ok() ? std::optional(offset.value) : std::nullopt;
         polled_.write([&](PolledFrame& held) {
             held.ra_hours = ra_read;
             held.dec_degrees = dec_read;
@@ -4725,8 +4824,10 @@ private:
     bool client_utc_warned_ = false;
     mutable bool pier_side_fallback_warned_ = false;  // past_pole_locked()'s WARN, once per connection
     // The side past_pole_locked() answers without an axis reading (true: pierWest): the side last read, else the
-    // hour-angle prediction. Predicted again when a slew ends (repredict_pier_side_locked()), never by a Sync.
+    // hour-angle prediction. Predicted again when a slew ends (repredict_pier_side_locked()), turned over when a Dec
+    // jog passes a pole (follow_dec_jog_locked()), never changed by a Sync.
     mutable std::optional<bool> pier_side_latch_;
+    std::optional<DecJogWatch> dec_jog_watch_;  // from a MoveAxis on axis 1 until kDecJogRunOut after its stop
     std::atomic<std::uint64_t> utc_write_generation_{0};
     std::optional<std::pair<double, double>> axis_rate_range_;
     RateRegister rates_;

@@ -15,9 +15,10 @@ decide (see **Hard stops**).
 
 A PR may target `stable/X.Y` (a fix during a beta) or be a merge-down PR `stable/X.Y` -> `main`
 (`docs/beta-channel.md`; its head is `merge-down/X.Y-to-<main|X.Z>`, cut from the stable branch, so the
-update-branch and conflict steps below act on that branch and never on `stable/X.Y`). For a PR whose base is `stable/X.Y`, read `main` / `origin/main` in the
-steps below as that base (`gh pr view <N> --json baseRefName` says which), including the behind
-check and the format and conformu-report diffs. Both kinds of PR land as a merge commit, through
+update-branch and conflict steps below act on that branch and never on `stable/X.Y`). The commands below that
+compare with the base use `$BASE` / `origin/$BASE`: set it for each PR, and again in each new shell, with
+`BASE=$(gh pr view <N> --json baseRefName --jq .baseRefName)`. Never put a literal `main` in its place: on a
+`stable/X.Y` PR that compares against, or merges in, the wrong branch. Both kinds of PR land as a merge commit, through
 the base branch's merge queue when the base has one (`main` does, and so does a `stable/X.Y` whose
 ruleset has the `merge_queue` rule; Step 1.3 reads which), otherwise with `gh pr merge <N> --merge`
 (Step 3). A merge-down PR is **never squashed**:
@@ -93,7 +94,7 @@ Checks to make before waiting on anything:
    (`gh pr view <N> --json mergeable --jq .mergeable` is `CONFLICTING`): resolve it locally as
    the `CONFLICTING` case at the end of this step says, then go to Step 2.
    **`QUEUE=false`** (a base with no queue): branch protection is strict, so a
-   branch whose `gh api "repos/open-astro/AlpacaBridge/compare/main...$OWNER:$BRANCH" --jq .behind_by`
+   branch whose `gh api "repos/open-astro/AlpacaBridge/compare/$BASE...$OWNER:$BRANCH" --jq .behind_by`
    is non-zero (`$OWNER`/`$BRANCH` validated in Step 0) must be updated before it can merge, and
    updating re-runs CI + the bot. Do this **now** rather than after the verdict so you do not pay
    for two bot rounds:
@@ -113,7 +114,7 @@ Checks to make before waiting on anything:
    echo "$m"
    ```
    `CONFLICTING` (or still `UNKNOWN` after the loop) -> resolve locally on the head branch now
-   (Step 3 mechanics: fetch the fork, `git merge origin/main`, keep both sides when two PRs
+   (Step 3 mechanics: fetch the fork and `origin`, `git merge "origin/$BASE"`, keep both sides when two PRs
    added adjacent CI jobs or gates, validate syntax, push), then poll. `MERGEABLE` -> Step 2.
    It is fine to update while a review is still in flight: the run on the old head is cancelled
    and a fresh one starts on the merged head, so nothing is lost.
@@ -280,10 +281,10 @@ finding, adopt it (reset your local branch to their head) and just poll again.
 
 ### Prove it before you push (test-first, per finding)
 
-Run `git fetch --prune origin` before anything below: every `origin/main` in this section is
+Run `git fetch --prune origin` before anything below: every `origin/$BASE` in this section is
 only as fresh as the last fetch, and a loop that merges PRs back to back makes it stale within
-the run. A stale `origin/main` moves the merge base backwards, and
-`git-clang-format` then reports lines merged from main that the PR never touched, a false
+the run. A stale `origin/$BASE` moves the merge base backwards, and
+`git-clang-format` then reports lines merged from the base that the PR never touched, a false
 hard block.
 
 The bot is the second pair of eyes, not the test suite. PR #281 (2026-09-10) took six rounds
@@ -311,13 +312,13 @@ For **every** Defect, in this order:
 5. **Run the exact CI gate for what changed**, not the whole pre-flight and not nothing. Use
    the same invocation and pass criterion as `scripts/ci_preflight.sh`, which mirrors
    `.github/workflows/ci.yml`:
-   - C/C++: `git-clang-format --commit "$(git merge-base origin/main HEAD)" --diff --extensions c,cc,cpp,cxx,h,hh,hpp,hxx`
+   - C/C++: `git-clang-format --commit "$(git merge-base "origin/$BASE" HEAD)" --diff --extensions c,cc,cpp,cxx,h,hh,hpp,hxx`
      is green only when it prints exactly `clang-format did not modify any files` or
      `no modified files to format` (the exit code is not the signal). Never omit
      `--extensions`: the default list includes `js`, and `AlpacaHTTP/web/app.js` is tracked.
-     Base on `origin/main` deliberately: the pre-flight defaults to the local `main`
-     (`PREFLIGHT_BASE`), which is stale in a long session; `PREFLIGHT_BASE=origin/main` makes
-     the two agree.
+     Base on `origin/$BASE` deliberately: the pre-flight defaults to the local `main`
+     (`PREFLIGHT_BASE`), which is stale in a long session and the wrong base for a `stable/X.Y` PR;
+     `PREFLIGHT_BASE="origin/$BASE"` makes the two agree.
    - `scripts/*.py`: run the script itself against the real repo, plus its own probe.
    - docs / skill / changelog fragment (and every branch, since CI runs these on every PR regardless of
      what changed): `python3 scripts/check_docs_drift.py --self-test && python3 scripts/check_docs_drift.py`,
@@ -328,9 +329,9 @@ For **every** Defect, in this order:
      (the self-test first, same as the stress-registration gate),
      `python3 scripts/check_layering.py --self-test && python3 scripts/check_layering.py`
      (self-test first; vendor-include baseline for AlpacaHTTP and the catalog), and on a PR also
-     `python3 scripts/check_conformu_reports.py --self-test && python3 scripts/check_conformu_reports.py origin/main`
+     `python3 scripts/check_conformu_reports.py --self-test && python3 scripts/check_conformu_reports.py "origin/$BASE"`
      (CI passes `origin/$GITHUB_BASE_REF`;
-     the pre-flight passes the merge base, which differs only when `origin/main` has moved
+     the pre-flight passes the merge base, which differs only when `origin/$BASE` has moved
      ahead). The exit code is the signal
      (each prints its own wording, `Docs drift check OK.`, `Unicode scan OK -- ...`, and so on).
    - shell: `shellcheck <file>`. Workflows: `zizmor --offline .github/workflows/`, resolving
@@ -388,8 +389,9 @@ git checkout -B "$BRANCH" "$REMOTE/$BRANCH"
 # shellcheck, javascript and zizmor included) when code, scripts or workflows
 # changed. Add step 5's vendor build to the C++ body when a driver changed;
 # CI runs the full build and test set either way, and the review waits for it.
-if git diff origin/main...HEAD --name-only | grep -qE '\.(c|cc|cpp|cxx|h|hh|hpp|hxx|js|sh|yml|yaml)$'; then
-  run_gates() { PREFLIGHT_BASE=origin/main ./scripts/ci_preflight.sh; }
+BASE=$(gh pr view <N> --json baseRefName --jq .baseRefName); : "${BASE:?no base branch read}"
+if git diff "origin/$BASE...HEAD" --name-only | grep -qE '\.(c|cc|cpp|cxx|h|hh|hpp|hxx|js|sh|yml|yaml)$'; then
+  run_gates() { PREFLIGHT_BASE="origin/$BASE" ./scripts/ci_preflight.sh; }
 else
   run_gates() { python3 scripts/check_docs_drift.py --self-test && python3 scripts/check_docs_drift.py \
     && python3 .github/scripts/check-unicode.py --self-test && python3 .github/scripts/check-unicode.py \
@@ -399,7 +401,7 @@ else
     && python3 scripts/check_layering.py --self-test \
     && python3 scripts/check_layering.py \
     && python3 scripts/check_conformu_reports.py --self-test \
-    && python3 scripts/check_conformu_reports.py origin/main; }
+    && python3 scripts/check_conformu_reports.py "origin/$BASE"; }
 fi
 run_gates > "$LOG" 2>&1 \
   && git fetch "$REMOTE" "$BRANCH" \
@@ -537,8 +539,8 @@ and can interrupt at any round. The guardrails that keep it safe are the ones ab
 input validated, every finding fixed in-PR rather than waived, every adopted contributor diff
 read in full, and the **Hard stops** below, which override this authorization.
 
-After a merge with `QUEUE=false`, every remaining PR in the list is now behind main: run Step 1.3
-on the **next** PR right away so its refresh round starts while you tidy up. With `QUEUE=true` there
+After a merge with `QUEUE=false`, every remaining PR in the list with the same base is now behind it: run Step 1.3
+on the **next** such PR right away so its refresh round starts while you tidy up. With `QUEUE=true` there
 is no refresh: move on to the next PR's verdict, and queue it as soon as it is clean, without
 waiting for the one ahead of it to land.
 
@@ -574,14 +576,14 @@ The loop ends only when every PR is merged or a **Hard stop** below applies. In 
   and Catch2 exits rc 2, and -- the quiet one -- a sanitized binary has different timing, so a
   concurrency flake can stop reproducing under it and get waved through as "passes in
   isolation". A separate build directory also keeps the probe from destroying the artifacts of
-  the gate that failed. If it passes in isolation and `git diff main...HEAD --name-only` shows no
+  the gate that failed. If it passes in isolation and `git diff "origin/$BASE...HEAD" --name-only` shows no
   file that could affect it, it is a flake: re-run the step 5 gate that failed once, push on
   green, and
   record the flake (test name, failure text, pass rate) in the wrap-up for the user. Two
   consecutive flakes on the same test still push if the isolated runs pass. Only a failure in
   code this branch changes, or a test that fails in isolation every time, blocks the push.
 - **A docs/skill-only branch** (no `.cpp`/`.h`/`.js`/`.sh`/workflow changes; check with
-  `git diff main...HEAD --name-only`) does not need even the quick `ci_preflight.sh`: it has
+  `git diff "origin/$BASE...HEAD" --name-only`) does not need even the quick `ci_preflight.sh`: it has
   nothing for the build and test gates to check, and CI runs them on the PR anyway. Its step 5 gates
   are the five Python checks (docs drift, unicode, stress registration, connect-error
   hook, ConformU reports).

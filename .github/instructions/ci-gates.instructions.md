@@ -58,8 +58,9 @@ author must do. Read the docstring before changing a gate.
   with its base before it merges: never rebase or update a PR because the base moved, only to
   resolve a real conflict. `main`'s queue is in its own ruleset; the stable queue is the ruleset
   "stable merge queue (6.0, 7.0)", which names each branch, so a new `stable/X.Y` gets a queue only
-  when it is added there (`docs/beta-channel.md`). Another `stable/X.Y` has no queue and must be up
-  to date to merge. `gh api repos/open-astro/AlpacaBridge/rules/branches/<base> --jq '[.[].type]'`
+  when it is added there. Exclude it from "stable branch protection" too, or its PRs must also be up
+  to date to merge (`docs/beta-channel.md`; the steps are in `/bump-release`). A `stable/X.Y` that is
+  not in the queue ruleset has no queue and must be up to date to merge. `gh api repos/open-astro/AlpacaBridge/rules/branches/<base> --jq '[.[].type]'`
   lists `merge_queue` for a base that has one. `sanitizers-tsan` and `package-deb` skip a PR into
   `main` and run in the queue; they still run on a PR into `stable/**`, and a stable queue runs
   them again (both are required checks there). A failure
