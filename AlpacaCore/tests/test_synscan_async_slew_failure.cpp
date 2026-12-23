@@ -4851,13 +4851,8 @@ TEST_CASE("SynScan deadline - AbortSlew taking over the timeout stop keeps its c
     driver->slew_to_coordinates_async(5.5, 20.0);
     REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
     // A stopped mount enters this path at the start grace; a moving mount reaches its slew deadline.
-    REQUIRE(wait_until(
-        [&] {
-            if (held.load()) return true;
-            if (clock.wait_for_waiter_thread(body_id.load(), 10ms)) clock.advance(1s);
-            return held.load();
-        },
-        10s));
+    // Each step waits for the poll as well as the body, or a poll that runs late lets the link look stale.
+    REQUIRE(advance_until(clock, [&] { return held.load(); }, 1s));
     REQUIRE(timeout_stop.wait_entered());
     alpacacore::vendor::synscan::seams_for_testing(*driver).wire_turn_wait.set([&] {
         abort_claimed = true;
@@ -5278,16 +5273,15 @@ TEST_CASE("SynScan deadline - AbortSlew claims the timeout stop before sending o
     });
     driver->slew_to_coordinates_async(5.5, 20.0);
     REQUIRE(wait_until([&] { return handset->goto_count.load() == 1; }, 5s));
-    REQUIRE(wait_until(
+    // Each step waits for the poll as well as the worker, or a poll that runs late lets the link look stale.
+    REQUIRE(advance_until(
+        clock,
         [&] {
-            if (before_stop && queued.load()) return true;
-            if (clock.wait_for_waiter_thread(worker.load(), 10ms)) {
-                if (!before_stop && handset->command_count('M') == 1) return true;  // first verifier wait
-                clock.advance(1s);
-            }
-            return false;
+            if (before_stop) return queued.load();
+            // The first verifier wait.
+            return handset->command_count('M') == 1 && clock.wait_for_waiter_thread(worker.load(), 0ms);
         },
-        10s));
+        1s));
     alpacacore::test::abort_slew_stepping(clock, *driver);
     alpacacore::vendor::synscan::seams_for_testing(*driver).wire_turn_wait.set({});
     CHECK_FALSE(driver->get_slewing());
@@ -5684,11 +5678,9 @@ TEST_CASE("SynScan SlewToCoordinates - an AbortSlew during the timeout stop of a
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
     auto driver = connect_with_hanging_goto(*st, server, clock);
-    std::atomic<std::thread::id> caller_id{};
     std::atomic<bool> done{false};
     std::string thrown;
     std::thread caller([&] {
-        caller_id = std::this_thread::get_id();
         try {
             driver->slew_to_coordinates(5.5, 20.0);
         } catch (const alpacacore::AlpacaException& ex) {
@@ -5696,25 +5688,24 @@ TEST_CASE("SynScan SlewToCoordinates - an AbortSlew during the timeout stop of a
         }
         done = true;
     });
-    REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
-    // 1 s steps while the caller waits, until its timeout stop has gone out and its verifier sleeps.
-    const bool stopped = wait_until(
-        [&] {
-            if (st->command_count('M') >= 1 && clock.wait_for_waiter_thread(caller_id.load(), 10ms)) return true;
-            if (clock.wait_for_waiter_thread(caller_id.load(), 10ms)) {
-                clock.advance(1s);
-                clock.wait_for_woken_settled(2s);
-            }
-            return false;
-        },
-        60s);
-    if (stopped) alpacacore::test::abort_slew_stepping(clock, *driver);
-    while (!done.load()) {
-        clock.advance(1s);  // release the caller (it may park again) so the thread can join
-        std::this_thread::sleep_for(5ms);
+    const auto caller_id = caller.get_id();
+    // 1 s steps from the caller's first wait, until its timeout stop has gone out and its verifier sleeps. Each step
+    // waits for the poll as well as the caller, or a poll that runs late lets the link look stale.
+    const bool stopped =
+        alpacacore::test::wait_for_caller(clock, caller_id, [&] { return done.load(); }) &&
+        advance_until(
+            clock, [&] { return st->command_count('M') >= 1 && clock.wait_for_waiter_thread(caller_id, 0ms); }, 1s);
+    std::string abort_error;  // kept until the caller is joined: an exception here would leave its thread joinable
+    if (stopped) {
+        try {
+            alpacacore::test::abort_slew_stepping(clock, *driver);
+        } catch (const std::exception& ex) {
+            abort_error = ex.what();
+        }
     }
-    caller.join();
+    alpacacore::test::join_or_abort(caller, [&] { return done.load(); }, clock, 1s);
     REQUIRE(stopped);
+    CHECK(abort_error == "");
     // The abort took the mount: the blocking slew ends as superseded, not as a timeout of its own.
     CHECK(thrown == "Slew superseded by a concurrent motion command");
     CHECK(read_slewing(*driver) == SlewingRead::False);
@@ -6087,6 +6078,9 @@ public:
         return inner.wait_for(lock, cv, timeout, ready);
     }
     void sleep_for(std::chrono::nanoseconds duration) override { inner.sleep_for(duration); }
+    // So wait_for_quiescent() on `inner` waits for a body that has not run yet.
+    void task_started(std::thread::id thread) override { inner.task_started(thread); }
+    void task_returned() override { inner.task_returned(); }
 };
 }  // namespace
 
@@ -6462,16 +6456,8 @@ TEST_CASE("SynScan MoveAxis - renewing after the old cap's final sample keeps th
     });
     observe.arm();
     driver->move_axis(1, 1.0);
-    REQUIRE(wait_until(
-        [&] {
-            if (at_verdict.load()) return true;
-            if (clock.inner.wait_for_waiter_thread(original.load(), 10ms)) {
-                clock.inner.advance(500ms);
-                clock.inner.wait_for_woken_settled(10ms);
-            }
-            return at_verdict.load();
-        },
-        10s));
+    // Each step waits for the poll as well as the cap body, or a poll that runs late lets the link look stale.
+    REQUIRE(advance_until(clock.inner, [&] { return at_verdict.load(); }, 500ms));
     driver->move_axis(1, 2.0);
     verdict.release();
     REQUIRE(wait_until([&] { return old_done.load(); }, 5s));

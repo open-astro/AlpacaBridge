@@ -310,25 +310,41 @@ TEST_CASE("iOptron iEAF Focuser Driver - A move outside 0..MaxStep goes to that 
 }
 
 // Issue #528: a synchronous disconnect that lands while a synchronous connect
-// is inside the wrapper's handshake (which sleeps 100 ms before the first
-// exchange) must not be dropped. Without transition_mutex_ thread B saw
-// "not connected" twice (nothing async in flight, idempotent) and returned as
-// a no-op while A went on to store true.
+// is inside the wrapper's handshake (the gate holds its first reply) must not
+// be dropped. Without transition_mutex_ thread B saw "not connected" twice
+// (nothing async in flight, idempotent) and returned as a no-op while A went
+// on to store true.
+// Falsified by: ioptron_ieaf_focuser_driver.cpp set_connected() not taking transition_mutex_.
 TEST_CASE("iOptron iEAF Focuser Driver - sync disconnect during sync connect is not dropped",
           "[ioptron][focuser][unit]") {
     alpacacore::test::FakeIoptronIeaf fake;
     auto driver = alpacacore::vendor::ioptron::create_ieaf_focuser(0, fake.slave_path());
 
+    alpacacore::test::ConnectHoldGate gate;
+    fake.hold_next_reply(std::chrono::milliseconds(1));  // held until the gate opens, not for this time
     std::thread a([&] {
         try {
             driver->set_connected(true);
         } catch (const std::exception&) {
         }
     });
-    std::this_thread::sleep_for(std::chrono::milliseconds(30));  // inside A's pre-handshake sleep
-    driver->set_connected(false);
+    const bool held = gate.wait_entered(std::chrono::seconds(4));
+    std::atomic<bool> b_returned{false};
+    int disconnect_code = 0;
+    std::thread b([&] {
+        disconnect_code = alpacacore::test::worker_code_of([&] { driver->set_connected(false); });
+        b_returned.store(true);
+    });
+    // Only a dropped disconnect returns while the connect is held: give it the time to do so.
+    const bool dropped =
+        alpacacore::test::wait_until([&] { return b_returned.load(); }, std::chrono::milliseconds(200));
+    gate.release();
     a.join();
+    b.join();
 
+    CHECK(held);
+    CHECK_FALSE(dropped);
+    CHECK(disconnect_code == 0);
     CHECK(driver->get_connected() == false);
     CHECK(fake.connects() == 1);
     driver->set_connected(false);

@@ -86,6 +86,9 @@ struct Rig {
     explicit Rig(std::chrono::seconds poll = std::chrono::seconds(1), remote::ServerAddressSource self = {},
                  int device_number = 0) {
         upstream.install(http);
+        // poll() then also waits for a MoveAxis cap body that has not reached the clock yet, so a loaded host cannot
+        // run the cap's 60 s out before its thread starts.
+        clock.set_track_task_starts(true);
         driver =
             remote::create_remotealpaca_telescope(device_number, config(poll), http.client(), std::move(self), clock);
     }
@@ -1470,6 +1473,7 @@ TEST_CASE("Remote Alpaca Telescope Driver - a Connect waits for a command body l
           "[remotealpaca][telescope][unit]") {
     Rig rig;
     rig.connect();
+    rig.clock.set_track_task_starts(false);  // the held body below never reaches the clock
     alpacacore::test::Latch body;
     remote::seams_for_testing(*rig.driver).command.set([&] { body.block(); });
     std::thread sync([&] { (void)error_code_of([&] { rig.driver->sync_to_alt_az(60.0, 90.0); }); });
@@ -1997,6 +2001,7 @@ TEST_CASE(
     t.move_axis(0, 1.0);
     rig.upstream.set_put_error("moveaxis", 0, "");  // the stops are answered and ignored: the mount keeps slewing
     run_to_cap(rig);                                // the cap sent its first stop and verifies
+    rig.clock.set_track_task_starts(false);         // the held body below never reaches the clock
     // A write held in its command body keeps the Disconnect waiting for the command slot with no upstream call open.
     std::mutex gate_mutex;
     std::condition_variable gate_cv;
@@ -2171,6 +2176,7 @@ TEST_CASE("Remote Alpaca Telescope motion - a slew body that starts after a Disc
     std::atomic<bool> held{false};
     Rig rig;
     rig.connect();
+    rig.clock.set_track_task_starts(false);  // the held body below never reaches the clock
     remote::seams_for_testing(*rig.driver).command.set([&] {
         if (!held.exchange(true)) body.block();
     });

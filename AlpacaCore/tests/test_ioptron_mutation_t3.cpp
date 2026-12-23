@@ -61,6 +61,7 @@ using alpacacore::test::age_past_connect_grace;
 using alpacacore::test::FakeIoptronMount;
 using alpacacore::test::FakeTaskClock;
 using alpacacore::test::require_alpaca_error;
+using alpacacore::test::run_stepping_clock;
 using alpacacore::test::wait_until;
 using namespace std::chrono_literals;
 
@@ -190,22 +191,6 @@ private:
     std::mutex mutex_;
     std::vector<std::string> lines_;
 };
-
-// Runs `call` on its own thread while stepping the task clock, as a synchronous slew needs.
-std::exception_ptr run_stepping_clock(FakeTaskClock& clock, const std::function<void()>& call) {
-    auto done = std::async(std::launch::async, [&]() -> std::exception_ptr {
-        try {
-            call();
-        } catch (...) {
-            return std::current_exception();
-        }
-        return nullptr;
-    });
-    for (int i = 0; i < 2000 && done.wait_for(5ms) != std::future_status::ready; ++i) {
-        advance_polling(clock, 500ms);
-    }
-    return done.get();
-}
 
 // iOptron wire units: 0.01 arcsec.
 std::string signed_eight(long long v) {

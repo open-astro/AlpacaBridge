@@ -742,8 +742,9 @@ TEST_CASE("Gemini flat panel protocol wrapper - a hangup before the reply throws
     wrapper.connect(config);
     panel.set_reply_delay(">S#",
                           std::chrono::milliseconds(300));  // the panel sits on the >S# reply while the cable is pulled
+    const int asked = panel.count(">S#");
     std::thread pull([&] {
-        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        static_cast<void>(alpacacore::test::wait_until([&] { return panel.count(">S#") > asked; }));
         panel.unplug();
     });
     const auto start = std::chrono::steady_clock::now();

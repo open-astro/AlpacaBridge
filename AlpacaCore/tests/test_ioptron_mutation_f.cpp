@@ -242,6 +242,8 @@ TEST_CASE("iOptron telescope - after AbortSlew a synchronous GOTO's landing wait
     LandingRig rig;
     auto& clock = rig.clock;
     io::set_state_poll_paused_for_testing(*rig.driver, true);
+    const alpacacore::test::MotionWorker check;
+    io::seams_for_testing(*rig.driver).stop_verify_spawn.set(check.spawn());
     std::atomic<bool> done{false};
     std::exception_ptr error;
     std::thread caller([&] {
@@ -257,6 +259,9 @@ TEST_CASE("iOptron telescope - after AbortSlew a synchronous GOTO's landing wait
     const bool parked = clock.wait_for_waiter_thread(caller.get_id(), 5s);
     rig.mount.set_position(7.5, 20.0);
     rig.driver->abort_slew();
+    // AbortSlew's stop check is on the clock before time runs: one that started late found its round over and sent the
+    // stop again.
+    const bool checking = check.parked(clock);
     const int stops = rig.mount.count(":Q#");
     const auto real_deadline = std::chrono::steady_clock::now() + 60s;
     while (!done.load() && std::chrono::steady_clock::now() < real_deadline) {
@@ -271,6 +276,7 @@ TEST_CASE("iOptron telescope - after AbortSlew a synchronous GOTO's landing wait
     }
     caller.join();
     REQUIRE(parked);
+    REQUIRE(checking);
     REQUIRE(returned);
     const std::string message = message_of(error);
     CHECK(contains(message, "from the target"));
@@ -350,6 +356,18 @@ TEST_CASE("iOptron AbortSlew - the stop check holds its resend while FindHomes w
     REQUIRE(clock.wait_for_waiter_thread(checker(), 5s));
     clock.advance(250ms);
     REQUIRE(mount.wait_until_holding(5s));
+    // The first FindHome that takes the lock stays in its status read until the check has decided on the resend. If it
+    // went on, it could claim the motion, or the other two could leave the queue, before the check looked for a waiting
+    // initiator.
+    mount.set_on_command([&](const std::string& command) {
+        if (command != ":GLS#") return;
+        static_cast<void>(wait_until(
+            [&] {
+                std::lock_guard<std::mutex> lock(log_mutex);
+                return resend_held;
+            },
+            5s));
+    });
     std::array<std::atomic<pid_t>, 3> tids{};
     std::vector<std::thread> homes;
     for (auto& tid : tids) {
@@ -379,6 +397,7 @@ TEST_CASE("iOptron AbortSlew - the stop check holds its resend while FindHomes w
             return resend_held;
         },
         5s));
+    mount.set_on_command({});
     driver->abort_slew();
     driver->set_connected(false);
 }

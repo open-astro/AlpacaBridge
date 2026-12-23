@@ -76,7 +76,10 @@ public:
     }
 
     /// The motion model of a ConformU-mode mount; null for the scripted default.
-    FakeMountMotionModel* motion() const { return motion_.get(); }
+    FakeMountMotionModel* motion() const {
+        static_cast<void>(server_.wait_received());  // the model has every command the driver sent, as count()
+        return motion_.get();
+    }
 
     /// The model setup of the fake ConformU row: the made-up Sydney Opera House site (never a real observing site),
     /// a 6 degree/s GOTO (the driver's top MoveAxis rate) and the zero position the mount parks and homes at, the
@@ -326,11 +329,15 @@ public:
         return holding_.load();
     }
 
+    // commands() and count() first wait until the fake has every command the driver sent: a blind command (:ST, :MP1#,
+    // :Z) returns after a short ack wait, answered or not, so on a busy host it returns before the fake reads it.
     std::vector<std::string> commands() const {
+        static_cast<void>(server_.wait_received());
         std::lock_guard<std::mutex> lock(mutex_);
         return commands_;
     }
     int count(const std::string& prefix) const {
+        static_cast<void>(server_.wait_received());
         std::lock_guard<std::mutex> lock(mutex_);
         int n = 0;
         for (const auto& c : commands_) {
@@ -360,11 +367,14 @@ private:
     std::string respond(const std::string& chunk) {
         // Read before the hold, so a delay set while a reply is held applies to the replies after it only.
         const int delay_ms = reply_delay_ms_.load();
+        // A held command is not in the log until the hold ends, and count() does not wait for it: note_taken().
         if (const int hold_ms = hold_ms_.exchange(0); hold_ms > 0) {
+            FakeMountServer::note_taken();
             holding_.store(true);
             alpacacore::test::connect_hold(std::chrono::milliseconds(hold_ms));  // connect_hold_gate.h
         }
         if (delay_ms > 0) {
+            FakeMountServer::note_taken();
             std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
         }
         if (hold_prefix_ms_.load() > 0) {
@@ -374,26 +384,27 @@ private:
                 match = chunk.rfind(hold_prefix_, 0) == 0;
             }
             if (const int hold_ms = match ? hold_prefix_ms_.exchange(0) : 0; hold_ms > 0) {
+                FakeMountServer::note_taken();
                 holding_.store(true);
                 std::this_thread::sleep_for(std::chrono::milliseconds(hold_ms));
             }
         }
         std::string out;
         std::string cmd;
-        for (char ch : chunk) {
-            cmd += ch;
-            if (ch == '#') {
-                out += handle(cmd);
+        for (std::size_t i = 0; i < chunk.size(); ++i) {
+            cmd += chunk[i];
+            if (chunk[i] == '#') {
+                out += handle(cmd, i + 1 == chunk.size());
                 cmd.clear();
             }
         }
         if (!cmd.empty()) {
-            out += handle(cmd + "#");
+            out += handle(cmd + "#", true);
         }
         return out;
     }
 
-    std::string handle(const std::string& cmd) {
+    std::string handle(const std::string& cmd, bool last) {
         int command_delay_ms = 0;
         std::function<void(const std::string&)> on_command;
         {
@@ -407,6 +418,10 @@ private:
                 command_delay_ms = delay->second;
             }
         }
+        // The whole chunk is in the log. Without a pause here the server counts it once handle() has returned, so a
+        // case that waits for ":MS1#" and then calls set_position() is not overwritten by that GOTO's own landing
+        // position.
+        if (last && (on_command || command_delay_ms > 0)) FakeMountServer::note_taken();
         if (on_command) on_command(cmd);
         if (command_delay_ms > 0) {
             std::this_thread::sleep_for(std::chrono::milliseconds(command_delay_ms));

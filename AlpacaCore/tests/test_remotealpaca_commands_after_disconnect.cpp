@@ -295,7 +295,9 @@ TEST_CASE("Remote Alpaca commands - an AbortSlew sent while a Disconnect joins t
           "[remotealpaca][unit][link]") {
     Latch returned;
     std::atomic<bool> armed{false};
-    std::atomic<int> code{-2};
+    std::atomic<int> answered{0};
+    std::atomic<bool> queued{false};
+    std::atomic<int> codes[2] = {-2, -2};
     Rig<alpacacore::TelescopeDriver> rig(Kind::Telescope, &remote::create_remotealpaca_telescope);
     auto& telescope = *rig.driver;
     // Holds the thread of the first body started once armed, after that body has answered: the slot's join waits for
@@ -313,12 +315,23 @@ TEST_CASE("Remote Alpaca commands - an AbortSlew sent while a Disconnect joins t
     // The pause lets the Disconnect begin the join, which the held thread keeps open: Connected stays true meanwhile.
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     CHECK(telescope.get_connected());
-    std::thread aborter([&] { code = worker_code_of([&] { telescope.abort_slew(); }); });
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    // Two AbortSlews: the second finds the first past its Connected check, and waits for it. That shows both are in
+    // before the Disconnect goes on, however late their threads start.
+    remote::seams_for_testing(telescope).command_waiting.set([&] { queued = true; });
+    const auto abort = [&](int i) {
+        codes[i] = worker_code_of([&] { telescope.abort_slew(); });
+        ++answered;
+    };
+    std::thread first([&] { abort(0); });
+    std::thread second([&] { abort(1); });
+    // `answered`: a Disconnect that has not begun its join yet lets both through at once.
+    CHECK(alpacacore::test::wait_until([&] { return queued.load() || answered.load() == 2; }));
     returned.release();
-    aborter.join();
+    first.join();
+    second.join();
     disconnecter.join();
-    CHECK(code.load() == 0);
-    CHECK(rig.sent("abortslew") == 1);
+    CHECK(codes[0].load() == 0);
+    CHECK(codes[1].load() == 0);
+    CHECK(rig.sent("abortslew") == 2);
     CHECK_FALSE(telescope.get_connected());
 }
