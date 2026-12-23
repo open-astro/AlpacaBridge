@@ -1579,9 +1579,12 @@ struct LongDecNudge {
     std::unique_ptr<alpacacore::TelescopeDriver> driver;
     std::size_t nudge_start = 0;  // the move's start in the wire log
     // `slew` starts the slew and returns: SlewToCoordinatesAsync, or a blocking one the case runs on its own thread.
-    explicit LongDecNudge(const std::function<void(alpacacore::TelescopeDriver&)>& slew = [](auto& d) {
-        REQUIRE_NOTHROW(d.slew_to_coordinates_async(kTargetRa, kTargetDec));
-    }) {
+    // The default is its own constructor: GCC 13 rejects a Catch2 macro in a default argument.
+    LongDecNudge()
+        : LongDecNudge([](alpacacore::TelescopeDriver& d) {
+              REQUIRE_NOTHROW(d.slew_to_coordinates_async(kTargetRa, kTargetDec));
+          }) {}
+    explicit LongDecNudge(const std::function<void(alpacacore::TelescopeDriver&)>& slew) {
         st->attach(clock);
         st->ra_offset_counts.store(0);        // RA lands on target
         st->dec_offset_script[0].store(150);  // Dec lands 11.6" off: inside a timed move's reach
