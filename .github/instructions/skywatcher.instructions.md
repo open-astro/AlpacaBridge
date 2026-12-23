@@ -175,6 +175,8 @@ datagrams before each send so replies cannot get off-by-one.
   - *Tracking and TrackingRate written during a goto* send nothing while the goto owns RA
     (`goto_drives_ra_locked()`, `set_tracking_during_goto_locked()`): the goto reaches its target, and the landing
     tracks at the new rate or leaves RA stopped. An RA stop there would take the goto's claim and end it short.
+    From AbortSlew on, RA is not the goto's (`util::MotionOwner::slew_owns_axes()`), although its body may still be
+    ending and `slew_running()` true: a `Tracking` write then goes to the mount at once.
     `Tracking` = false on a faulted link is the exception: its stop goes out at once (#2068) and ends the goto.
   - *A tracking restart that fails in the background* (after a jog, after a landing, in the post-slew rate check)
     goes through `fail_tracking_restore_locked()`: `Tracking` reads false when RA is left stopped, and `Slewing`
@@ -1220,7 +1222,10 @@ The SynLink (RK3566, AraOS image `araos-skywatcher-synlink-rk3566`) is a Switch 
   and gives the `gpio` group the attributes; it checks the device-tree model for `SynLink` first.
 - **Sensors** (1 s `util::PolledState` poll): SARADC `fe720000.saradc` (`iio:device0`) channel 1 is the 12 V input
   (`raw x scale / 1000 x 16.0376`), channel 2 the NTC jack (port 13: 10 k, beta 3950, `R = 10000 x adc / (1024 - adc)`,
-  as the stock unigo agent). No probe reads ~895 and answers DriverException (above 880; below 30 is a short).
+  as the stock unigo agent). No probe reads ~895. A count of 880 or more answers
+  DriverException, and so does a probe colder than about -10.7 degC, which reads the same; 30 or less is a short. The
+  published range, -11 to 131 degC, is what the counts between them convert to (issue #3915); the probe's own limits
+  are not known.
   `thermal_zone0` (`cpu-thermal`) is the SoC; zone 1 is the GPU, unused.
 - The four DC outputs have no GPIO or regulator in the device tree: always on, not Switch channels.
 

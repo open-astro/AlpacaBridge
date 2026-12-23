@@ -548,6 +548,29 @@
     ]
   },
   {
+    "vendor": "rainbowastro",
+    "deviceType": "telescope",
+    "displayName": "Rainbow Astro RST/MC mount",
+    "vendorLabel": "Rainbow Astro",
+    "available": true,
+    "buildOption": "ALPACACORE_ENABLE_RAINBOWASTRO",
+    "fields": [
+      {"key": "connectionType", "type": "string", "default": "auto", "required": false, "secret": false, "role": "Discriminator"},
+      {"key": "mountIndex", "type": "int", "default": 0, "required": false, "secret": false, "role": "EnumerationIndex"},
+      {"key": "portPath", "type": "string", "default": "", "required": false, "secret": false, "role": "PortPath", "appliesWhen": {"key": "connectionType", "value": "serial"}},
+      {"key": "host", "type": "string", "default": "192.168.5.1", "required": false, "secret": false, "role": "Host", "appliesWhen": {"key": "connectionType", "value": "network"}},
+      {"key": "tcpPort", "type": "int", "default": 7100, "required": false, "secret": false, "role": "Plain", "appliesWhen": {"key": "connectionType", "value": "network"}},
+      {"key": "model", "type": "string", "default": "RST-135", "required": false, "secret": false, "role": "Plain", "enum": ["RST-135", "RST-135E", "RST-150H", "RST-300", "RST-400", "RST-1500", "RST-2000F", "MC700GEII", "MC200GE", "MC300GE", "MC500GE", "MC700GE", "MC1300GE"]},
+      {"key": "siteElevation", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain", "range": {"min": -300.0, "max": 10000.0}},
+      {"key": "parkAltitude", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain", "range": {"min": -90.0, "max": 90.0}},
+      {"key": "parkAzimuth", "type": "double", "default": 270.0, "required": false, "secret": false, "role": "Plain", "range": {"min": 0.0, "max": 360.0}},
+      {"key": "apertureDiameter", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain"},
+      {"key": "focalLength", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain"},
+      {"key": "moveAxisTimeLimitSeconds", "type": "int", "default": 60, "required": false, "secret": false, "role": "Plain", "range": {"min": 5, "max": 300}},
+      {"key": "maxSyncOffsetDegrees", "type": "double", "default": 5.0, "required": false, "secret": false, "role": "Plain", "range": {"min": 1.0, "max": 30.0}}
+    ]
+  },
+  {
     "vendor": "remotealpaca",
     "deviceType": "camera",
     "displayName": "Remote Alpaca Camera",
@@ -892,7 +915,7 @@
     "available": true,
     "buildOption": "ALPACACORE_ENABLE_WEEWX",
     "fields": [
-      {"key": "weewxUrl", "type": "string", "default": "", "required": false, "secret": false, "role": "Plain"},
+      {"key": "weewxUrl", "type": "string", "default": "", "required": false, "secret": false, "role": "Url"},
       {"key": "pollIntervalSeconds", "type": "int", "default": 900, "required": false, "secret": false, "role": "Plain"},
       {"key": "timeoutMs", "type": "int", "default": 5000, "required": false, "secret": false, "role": "Plain"}
     ]

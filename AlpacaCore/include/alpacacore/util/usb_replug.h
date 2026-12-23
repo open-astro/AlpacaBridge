@@ -20,8 +20,10 @@
 // So the wrapper records, at the open, the device number of every USB device of the vendor's ID, and after a
 // failed call asks whether one of them has gone or been renumbered. Reads only sysfs files, never the SDK or the
 // bus. The devices are not matched to one camera (the SDKs expose no USB path), so a replug of another device of
-// the same vendor also reads as a replug; it is asked only after a call failed.
+// the same vendor also reads as changed(), which is asked only after a call failed. A check with no failed call
+// behind it asks all_changed(), which another device's replug cannot answer (issue #3526).
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -74,26 +76,28 @@ public:
     /// True when a recorded device's sysfs directory no longer exists, or answers another device number: the
     /// device left the bus since the snapshot, whether or not it came back. A file that exists but cannot be read
     /// is no evidence. Always false for an empty snapshot.
-    bool changed() const {
-        for (const auto& [dir, devnum] : devnums_) {
-            std::error_code ec;
-            const bool present = std::filesystem::exists(dir / "devnum", ec);
-            if (ec) {
-                continue;
-            }
-            if (!present) {
-                return true;
-            }
-            bool ok = false;
-            const std::string now = detail::read_usb_attribute(dir / "devnum", ok);
-            if (ok && now != devnum) {
-                return true;
-            }
-        }
-        return false;
-    }
+    bool changed() const { return std::any_of(devnums_.begin(), devnums_.end(), left_the_bus); }
+
+    /// True when every recorded device has left the bus since the snapshot, so the opened camera has too, whichever
+    /// of them it is. Always false for an empty snapshot.
+    bool all_changed() const { return !empty() && std::all_of(devnums_.begin(), devnums_.end(), left_the_bus); }
 
 private:
+    static bool left_the_bus(const std::pair<const std::filesystem::path, std::string>& device) {
+        const auto& [dir, devnum] = device;
+        std::error_code ec;
+        const bool present = std::filesystem::exists(dir / "devnum", ec);
+        if (ec) {
+            return false;
+        }
+        if (!present) {
+            return true;
+        }
+        bool ok = false;
+        const std::string now = detail::read_usb_attribute(dir / "devnum", ok);
+        return ok && now != devnum;
+    }
+
     explicit UsbDevnumSnapshot(std::map<std::filesystem::path, std::string> devnums) : devnums_(std::move(devnums)) {}
 
     std::map<std::filesystem::path, std::string> devnums_;

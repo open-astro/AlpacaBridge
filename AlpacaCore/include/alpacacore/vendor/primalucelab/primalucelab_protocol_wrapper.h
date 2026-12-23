@@ -13,6 +13,7 @@
 #pragma once
 
 #include <alpacacore/catalog/attached_devices.h>
+#include <alpacacore/util/shared_link_registry.h>
 
 #include <atomic>
 #include <cstdint>
@@ -151,7 +152,10 @@ public:
     std::optional<double> focuser_temperature();
     /// GOTO (the vendor driver's move); a unit that refuses it is sent INDI's MOVE_ABS {"STEP":n} instead, and
     /// keeps getting MOVE_ABS for the rest of the session. The caller clamps to 0..MaxStep.
-    PrimaLuceAck focuser_goto(std::int32_t position);
+    /// @p before_send runs under the I/O lock right before each of the two commands goes out, with no wait after it, so
+    /// what it checks still holds when the unit gets the move; when it throws nothing more is sent. It must take only
+    /// leaf locks and must not call back into this class.
+    PrimaLuceAck focuser_goto(std::int32_t position, const std::function<void()>& before_send = {});
     PrimaLuceAck focuser_stop();
     /// A get of ABS_POS, its value unused: after MOT_STOP an ESATTO (3.05.28) keeps every position key on a stale
     /// value until this get, and reads the real stop from then on (#3599). On a SESTO SENSO 3 ABS_POS is in
@@ -164,8 +168,8 @@ public:
     /// ARCO_SN, empty when the unit does not answer it.
     std::string arco_serial();
     PrimaLuceRotatorStatus rotator_status();
-    /// MOVE_ABS DEG, @p device_degrees in the ARCO's frame (-180..+180).
-    PrimaLuceAck rotator_move(double device_degrees);
+    /// MOVE_ABS DEG, @p device_degrees in the ARCO's frame (-180..+180). @p before_send as in focuser_goto().
+    PrimaLuceAck rotator_move(double device_degrees, const std::function<void()>& before_send = {});
     PrimaLuceAck rotator_stop();
 
     struct OpenTag {};
@@ -182,5 +186,8 @@ private:
 
 /// Test seam: forget every registered session (each holder keeps its own pointer).
 void reset_primalucelab_link_registry_for_testing();
+
+/// Test seams of the session registry; set only while no PrimaLuceLab focuser or ARCO connects or disconnects.
+util::SharedLinkSeams& primalucelab_link_registry_seams_for_testing();
 
 }  // namespace alpacacore::vendor::primalucelab

@@ -69,9 +69,6 @@ constexpr const char* kLog = "iGuider";
 constexpr int kWidth = 1280;
 constexpr int kHeight = 960;
 constexpr double kPixelSizeUm = 3.75;
-// Sensor figures from the vendor's ASCOM driver (ASCOM.iOptroniGuider.Camera 1.3.x).
-constexpr double kElectronsPerAdu = 1.28;
-constexpr double kFullWellCapacity = 14500.0;
 constexpr int kMaxAdu = 255;
 
 // Gain g in [0, 13] maps onto the UVC gain control's 64..480, step 32.
@@ -247,8 +244,9 @@ public:
     double get_pixel_size_x() const override { return connected_value(kPixelSizeUm); }
     double get_pixel_size_y() const override { return connected_value(kPixelSizeUm); }
     int get_max_adu() const override { return connected_value(kMaxAdu); }
-    double get_electrons_per_adu() const override { return connected_value(kElectronsPerAdu); }
-    double get_full_well_capacity() const override { return connected_value(kFullWellCapacity); }
+    // The camera reports neither. The vendor's ASCOM driver has one fixed number for each, whatever the gain.
+    double get_electrons_per_adu() const override { not_implemented_when_connected("ElectronsPerADU"); }
+    double get_full_well_capacity() const override { not_implemented_when_connected("FullWellCapacity"); }
     SensorType get_sensor_type() const override { return connected_value(SensorType::Monochrome); }
     // The vendor does not publish the sensor part number (an AR0130 by its
     // figures, unconfirmed); ASCOM asks for an empty string when it is unknown.

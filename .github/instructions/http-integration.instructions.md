@@ -104,6 +104,17 @@ vendor that ignores either ships a silently broken form:
   `sanitize_device_config` and no registration arm to edit any more (the last, iOptron, moved
   in #1228).
 
+- **A URL field is `Role::Url`.** The catalog then refuses another scheme and an endless one from the API, and the
+  router masks its password (`http://user:********@host/`, `util/url_password.h`) in `configureddevices` and
+  `faileddevices`. `configuredevice` puts the stored password back into a masked URL only for the scheme, user,
+  host and port it was saved for; for any other it asks for the password, so no client can send it elsewhere. Keep
+  the URL out of driver errors, descriptions and log lines. A key in the path or query is not masked.
+- **An edit is one `configuredevice` request with `replaces`** (`{"deviceType", "deviceNumber"}` of the saved
+  device, which the new config may move to another type or number). The server takes the old device out while the
+  new one registers and puts it back when the config is refused (`Router::DeviceBeingReplaced`). Never remove a
+  device first and add it after: a refused config, a closed browser or a server that stops then loses it. Tests:
+  the `replaces` case in `test_router_management.cpp` and the edit case in `sky_watcher_vendor.test.js`.
+
 ## Logging, Threading, and Errors
 
 - Use AlpacaCore logging sink flow; do not use ad-hoc stdout/stderr logging in runtime paths.

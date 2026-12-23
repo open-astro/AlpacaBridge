@@ -657,8 +657,8 @@ TEST_CASE("ZWO CAA Rotator Driver - a max degree read that fails keeps the info'
         sdk.fail_max_degree = true;
         auto driver = alpacacore::vendor::zwo::create_zwo_caa_rotator(0, sdk.id, sdk, clock);
         driver->set_connected(true);
-        driver->move_absolute(200.0);  // wraps at the info's 180
-        CHECK(sdk.last_move_absolute == Catch::Approx(20.0));
+        require_alpaca_error([&] { driver->move_absolute(200.0); }, alpacacore::AlpacaError::InvalidValue);
+        CHECK(sdk.move_calls == 0);  // past the info's 180
     }
     {
         FakeTaskClock clock;

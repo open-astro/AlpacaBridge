@@ -51,6 +51,12 @@ public:
     // leaves or goes stale. A rig has a handful of clients per device.
     static constexpr std::size_t kMaxClientsPerDevice = 256;
 
+    // The most of those one peer address holds, so that one host sending a new
+    // ClientID each time cannot take every place and lock the other clients
+    // out. An IPv6 peer counts by its /64 network, the block a host picks its
+    // own addresses from.
+    static constexpr std::size_t kMaxClientsPerAddress = 48;
+
     // `clock` stamps and ages the registrations; empty means
     // steady_clock::now(). A test clock must outlive the ledger.
     explicit ClientConnectionLedger(Clock clock = {});
@@ -65,7 +71,8 @@ public:
 
     // Registers (or refreshes) `client` on `device` after expiring its stale
     // entries. Returns the device's client count, or nullopt when it already
-    // holds kMaxClientsPerDevice other clients (#2292).
+    // holds kMaxClientsPerDevice other clients (#2292), or
+    // kMaxClientsPerAddress others of the same address.
     std::optional<std::size_t> register_client(const void* device, const std::string& client);
     // Drops `client` and expires stale entries; returns the clients left. 0
     // means the caller was the last one out and tears the link down.
@@ -73,6 +80,8 @@ public:
     // Whether `client` holds `device`. A lookup is client activity: it
     // refreshes the registration, so steady polling never goes stale.
     bool is_registered(const void* device, const std::string& client);
+    // As is_registered(), without the refresh: for a check no client asked for.
+    bool is_active(const void* device, const std::string& client) const;
     // Refreshes `client`'s registration on `device` if it has one.
     void touch(const void* device, const std::string& client);
 

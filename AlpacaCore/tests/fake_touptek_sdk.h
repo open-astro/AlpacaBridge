@@ -159,6 +159,8 @@ public:
         return sync_->wait_cv.wait_for(lock, timeout, [this] { return sync_->held_wait_entered && sync_->wait_hold; });
     }
     bool deliver_frame = false;
+    // The sensor temperature. Change it only while no driver thread reads it (the thermal poller parked on the clock).
+    int temperature_deciC = 210;
     // True: a trigger's frame event follows the exposure time (put_exposure_us) in real time, from a timer
     // thread, instead of at once, as the SDK's does; a stop() or the destructor ends the wait with no event.
     // The ConformU factories set it: a frame that is ready at once leaves the camera no Exposing state for
@@ -187,6 +189,9 @@ public:
     int tec_voltage_deciV = 0;
     int tec_voltage_max_deciV = 42;
     std::vector<std::uint8_t> frame_bytes;
+    // Set: a pulled frame holds sensor_pixel(x, y) for the sensor pixel at the top left of each delivered pixel, by the
+    // ROI and binning the camera has, so a case can tell where the image starts. It wins over frame_bytes.
+    std::function<std::uint16_t(unsigned, unsigned)> sensor_pixel;
     // Thread-safe view of `calls` (the driver's background threads hit the
     // fake concurrently with the test body).
     int call_count(const char* fn) const {
@@ -240,6 +245,12 @@ public:
     std::string last_opened_id;
 
     int ref_count(const std::string& id) const { return refs_.count(id); }
+
+    // The TEC state the camera starts with; set before a driver connects.
+    void set_tec_state(bool on, int target_deciC) {
+        tec_on_ = on;
+        tec_target_ = target_deciC;
+    }
 
     // Convenience: a plausible cooled mono camera with every capability the
     // drivers probe, so most tests only tweak what they care about.
@@ -297,7 +308,14 @@ public:
     void stop(HToupcam h) override {
         hit("stop");
         require_open(h);
-        release_wait_image();  // a held frame races the stop
+        bool holding_a_frame = false;
+        {
+            std::lock_guard<std::mutex> lock(sync_->wait_mutex);
+            holding_a_frame = sync_->frame_pending;
+        }
+        // A held frame races the stop. A hold with no frame yet stays for the next trigger: the first exposure after a
+        // connect restarts the stream before it.
+        if (holding_a_frame) release_wait_image();
         std::lock_guard<std::mutex> lock(sync_->wait_mutex);
         sync_->event_callback = nullptr;  // a stopped stream raises no more events
         ++sync_->timer_generation;        // and a timer thread still waiting out an exposure ends
@@ -372,6 +390,23 @@ public:
                                               alpacacore::AlpacaError::DriverException);
         }
         const std::size_t required = static_cast<std::size_t>(row_pitch) * actual_height;
+        if (buffer != nullptr && sensor_pixel) {
+            const auto step = static_cast<unsigned>(std::max(bin_, 1));
+            auto* const bytes = static_cast<std::uint8_t*>(buffer);
+            for (unsigned row = 0; row < actual_height; ++row) {
+                for (unsigned col = 0; col < actual_width; ++col) {
+                    const std::uint16_t value = sensor_pixel(roi_.start_x + col * step, roi_.start_y + row * step);
+                    const std::size_t row_start = static_cast<std::size_t>(row) * static_cast<std::size_t>(row_pitch);
+                    if (bits > 8) {
+                        bytes[row_start + col * 2U] = static_cast<std::uint8_t>(value & 0xFF);
+                        bytes[row_start + col * 2U + 1U] = static_cast<std::uint8_t>(value >> 8);
+                    } else {
+                        bytes[row_start + col] = static_cast<std::uint8_t>(value);
+                    }
+                }
+            }
+            return true;
+        }
         if (buffer != nullptr && !frame_bytes.empty()) {
             std::memcpy(buffer, frame_bytes.data(), std::min(required, frame_bytes.size()));
         }
@@ -487,7 +522,7 @@ public:
     int get_temperature_deciC(HToupcam h) override {
         hit("get_temperature_deciC");
         require_open(h);
-        return 210;
+        return temperature_deciC;
     }
     void put_tec_enable(HToupcam h, bool v) override {
         hit("put_tec_enable");

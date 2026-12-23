@@ -47,11 +47,15 @@ set(TEST_SOURCES
     test_rotator_sync_offset_store.cpp
     test_unique_id.cpp
     test_device_name.cpp
+    test_device_description.cpp
     test_polled_state.cpp
+    test_fifo_mutex.cpp
     test_link_epoch.cpp
     test_single_link.cpp
     # The bounded outbound TCP connect the mount wrappers share (#2711).
     test_tcp_connect.cpp
+    # The TCP endpoint claim the ZWO and Rainbow Astro mount wrappers share.
+    test_network_endpoint_claim.cpp
     test_stream_link_health.cpp
     # SDK-free ZWO open bookkeeping (issue #1500): runs on every host.
     test_zwo_shared_open_table.cpp
@@ -63,6 +67,7 @@ set(TEST_SOURCES
     test_filterwheel_slots.cpp
     test_utc_offset.cpp
     test_hold_window.cpp
+    test_shared_link_registry.cpp
     test_rate_offset_model.cpp
     test_pointing_math.cpp
     test_fake_mount_motion_model.cpp
@@ -143,7 +148,7 @@ if(TARGET alpacacore_zwo)
 endif()
 
 if(TARGET alpacacore_qhy)
-    list(APPEND TEST_SOURCES test_qhy_enumeration.cpp)
+    list(APPEND TEST_SOURCES test_qhy_enumeration.cpp test_qhy_unplug_gate.cpp)
     list(APPEND TEST_SOURCES test_qhy_camera.cpp)
     list(APPEND TEST_SOURCES qhy_camera_concurrency_stress.cpp)
     list(APPEND TEST_SOURCES test_qhy_filterwheel.cpp)
@@ -318,6 +323,22 @@ if(TARGET alpacacore_onstep)
     # The OnStepX auxiliary features as a Switch on the same link, with its [stress] cases (issue #2222).
     list(APPEND TEST_SOURCES test_onstep_switch.cpp)
 endif()
+if(TARGET alpacacore_rainbowastro)
+    # The Rainbow Astro RST/MC mount: the wire helpers and serial port enumeration, the fake mount's own cases, and
+    # the driver's required cases. In alpacacore_tests while the all-vendors binary links; if it reaches the arm64
+    # call-reach limit ("relocation truncated"), the driver cases move to a binary of their own as PrimaLuceLab's did,
+    # and the [stress] registration stays here.
+    list(APPEND TEST_SOURCES test_rainbowastro_protocol.cpp)
+    list(APPEND TEST_SOURCES test_rainbowastro_fake.cpp)
+    list(APPEND TEST_SOURCES test_rainbowastro_telescope.cpp)
+    list(APPEND TEST_SOURCES test_rainbowastro_motion.cpp)
+    list(APPEND TEST_SOURCES test_rainbowastro_failures.cpp)
+    list(APPEND TEST_SOURCES test_rainbowastro_wrapper.cpp)
+    list(APPEND TEST_SOURCES test_rainbowastro_clock_trust.cpp)
+    list(APPEND TEST_SOURCES test_rainbowastro_telescope_deferred_connect.cpp)
+    # The telescope [stress] registration (check_stress_registration.py rule 4: listed inside this block).
+    list(APPEND TEST_SOURCES test_rainbowastro_concurrency_stress.cpp)
+endif()
 if(TARGET alpacacore_http_client)
     # The util::HttpClient libcurl implementation against a loopback server, and its
     # test-only locked decorator (decision 0023, issue #1753).
@@ -331,7 +352,7 @@ if(TARGET alpacacore_remotealpaca)
          test_remotealpaca_safetymonitor.cpp test_remotealpaca_rotator.cpp test_remotealpaca_concurrency_stress.cpp
          test_remotealpaca_filterwheel.cpp test_remotealpaca_switch.cpp test_remotealpaca_telescope.cpp
          test_remotealpaca_focuser.cpp test_remotealpaca_covercalibrator.cpp
-         test_remotealpaca_dome.cpp test_remotealpaca_camera.cpp)
+         test_remotealpaca_dome.cpp test_remotealpaca_camera.cpp test_remotealpaca_commands_after_disconnect.cpp)
 endif()
 if(TARGET alpacacore_weewx)
     # ObservingConditions [stress] coverage over the scripted HTTP client, #271, #1070, #1753.
@@ -565,6 +586,11 @@ if(TARGET alpacacore_onstep)
     target_link_libraries(alpacacore_tests PRIVATE alpacacore_onstep)
     target_compile_definitions(alpacacore_tests PRIVATE ALPACACORE_ENABLE_ONSTEP)
 endif()
+if(TARGET alpacacore_rainbowastro)
+    # The guard is not inherited from the vendor target: without it contract_sweep.h compiles no Rainbow Astro entry.
+    target_link_libraries(alpacacore_tests PRIVATE alpacacore_rainbowastro)
+    target_compile_definitions(alpacacore_tests PRIVATE ALPACACORE_ENABLE_RAINBOWASTRO)
+endif()
 if(TARGET alpacacore_http_client)
     target_link_libraries(alpacacore_tests PRIVATE alpacacore_http_client)
 endif()
@@ -693,6 +719,16 @@ if(TARGET alpacacore_ioptron)
     target_link_options(alpacacore_iguider_v4l2_tests PRIVATE
         "LINKER:--wrap=open,--wrap=ioctl,--wrap=close,--wrap=mmap,--wrap=munmap,--wrap=poll")
     catch_discover_tests(alpacacore_iguider_v4l2_tests)
+endif()
+
+# The HTTP client with a resolver that never answers: its own executable, because it replaces getaddrinfo() (#3918).
+if(TARGET alpacacore_http_client)
+    add_executable(alpacacore_http_client_lookup_tests test_http_client_lookup.cpp)
+    target_link_libraries(alpacacore_http_client_lookup_tests PRIVATE alpacacore_http_client ${CATCH2_MAIN_TARGET}
+        ${CMAKE_DL_LIBS})
+    # Exports getaddrinfo(), so libcurl.so binds to it.
+    set_target_properties(alpacacore_http_client_lookup_tests PROPERTIES ENABLE_EXPORTS ON)
+    catch_discover_tests(alpacacore_http_client_lookup_tests)
 endif()
 
 # The PrimaLuceLab driver, link and JSON cases in their own executable. The all-vendors, coverage-instrumented

@@ -19,10 +19,17 @@ loader design: [decision 0012](../../../docs/decisions/0012-bundled-libgphoto2.m
 
 **How it is built:** `scripts/build_bundled_gphoto.sh` verifies the tarball
 against the pin, runs `configure --prefix=/usr/lib/alpacabridge/libgphoto2` with
-the default `standard` camlib set, installs, and generates
+one camlib, `ptp2` (`GPHOTO_CAMLIBS` in the script), installs, and generates
 `61-alpacabridge-libgphoto2.rules` from the built camera list. No network fetch
 anywhere in the build. `debian/rules` runs it for the .deb; CI, `build_and_run.sh`
 and `install_alpaca_service.sh` run it for development builds.
+
+**Why only `ptp2`:** it serves every Canon, Nikon and Sony body the gphoto driver
+supports. Upstream's `standard` set adds 18 camlibs for cameras that do not use PTP,
+and each one parses data from a USB device. Two of them have known defects in 2.5.34:
+`jl2005c` (CVE-2026-120451) and `sierra` (CVE-2026-138158). To support a camera that needs
+another camlib, add only that one to `GPHOTO_CAMLIBS`, after a check that its defects are
+fixed in the bundled version. `scripts/check_bundled_gphoto.sh` fails on any other set.
 
 **What the checksum does and does not protect:** with the tarball and the pin in
 the same repository, `sha256sum -c` guards against *corruption* (a bad checkout,
@@ -30,8 +37,8 @@ filter mangling, bit-rot), NOT against adversarial modification, since one commi
 can swap both the binary and the pin. Review changes to this directory like a
 dependency bump: re-download from the URL above, re-hash, and compare.
 
-**Licence:** LGPL-2.1-or-later (`COPYING` in the tarball); some camlibs carry
-their own GPL-2.0-or-later `COPYING`. See the stanza in `debian/copyright`.
+**Licence:** LGPL-2.1-or-later (`COPYING` in the tarball); some camlibs
+in it carry their own GPL-2.0-or-later `COPYING`. See the stanza in `debian/copyright`.
 
 ## Bumping the version
 

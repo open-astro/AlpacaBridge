@@ -226,9 +226,13 @@ public:
      * link on the key is returned as it is: its line settings and response
      * timeout are the first opener's. A lost one is closed and a fresh link
      * opened in its place; its holders keep it, and its loss reason, until they
-     * let go (decision 0009 rule 5). The registry lock is held across the open,
-     * so two connects at once open the port once. Returns null, with the
-     * operator-facing reason in @p error, when the open fails.
+     * let go (decision 0009 rule 5). Two connects at once on one key open the
+     * port once: the second waits for the first, and a connect on another key
+     * waits for neither. A connect also waits for a link whose last holder is
+     * still closing it, so it never meets that link's port claim (#3922).
+     * @p cancel (the driver's AsyncConnectable::connect_cancel()) ends either
+     * wait within 50 ms. Returns null, with the operator-facing reason in
+     * @p error, when the open fails or @p cancel is set.
      */
     static std::shared_ptr<OnStepProtocolWrapper> acquire(const ConnectionInfo& info, std::string* error = nullptr,
                                                           const std::atomic<bool>* cancel = nullptr);
@@ -784,7 +788,8 @@ enum class LinkLossHookPoint : std::uint8_t {
     BeforeLinkRead,         ///< a focuser, rotator or switch is about to read its shared link; no lock of a getter held
     AfterConnectionCheck,   ///< a focuser, rotator or switch member passed its connection check; no lock held
     WriteFailed,            ///< fail_write_locked(): a command's write failed, before the loss checks; mutex_ held
-    AcquireFoundLost,       ///< acquire(): the registered link reads lost, before it is closed; registry lock held
+    AcquireFoundLost,       ///< acquire(): the registered link reads lost, before it is closed; no lock held
+    AcquireWaits,           ///< acquire(): about to wait for the key's opener or closing link; no lock held
     ReadEndedQuiet,         ///< checked_read(): a serial read ended on silence, before the node check; mutex_ held
 };
 /// Test hook: lets a test land a Disconnect, a reconnect or a sibling's exchange at the points above.

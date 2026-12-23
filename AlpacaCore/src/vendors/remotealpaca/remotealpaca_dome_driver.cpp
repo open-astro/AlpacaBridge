@@ -131,6 +131,7 @@ public:
           // IDomeV3 is the first Dome with Connect; an older upstream gets Connected=true.
           proxy_({"dome", "Dome", 3, [this] { return sample(); }}, config, std::move(http), std::move(self), clock) {
         proxy_.set_command_waiting_hook([this] { seams_.command_waiting(); });
+        proxy_.set_disconnect_hook([this] { seams_.disconnect(); });
     }
 
     ~RemoteAlpacaDomeDriver() override {
@@ -182,14 +183,6 @@ public:
             proxy_.connect([this] { return read_limits(); });
             return;
         }
-        // Under transition_mutex_, so no other set_connected() sees the flag; cleared on every way out. From here no
-        // command body but AbortSlew's sends its PUT (checked_put()).
-        struct ClearDisconnecting {
-            std::atomic<bool>& flag;
-            ~ClearDisconnecting() { flag.store(false); }
-        } clear_disconnecting{disconnecting_};
-        disconnecting_.store(true);
-        seams_.disconnect();
         proxy_.disconnect();
     }
 
@@ -366,15 +359,10 @@ private:
         write_through(ctx, apply);
     }
 
-    // Every command PUT but AbortSlew's, in its body: NotConnected once a Disconnect has begun or ended, so a body
-    // queued behind another, or one whose caller passed its check before the Disconnect, sends nothing after it.
+    // Every command PUT but AbortSlew's.
     void checked_put(const char* member, const RemoteParams& params) {
         seams_.command();
-        if (disconnecting_.load()) {
-            throw AlpacaException("Device not connected: a Disconnect is in progress", AlpacaError::NotConnected);
-        }
-        proxy_.require_connected();  // after a Disconnect or a loss; the text says which
-        proxy_.client().put(member, params);
+        proxy_.checked_put(member, params);
     }
 
     void run(std::function<void(util::OperationContext&)> body) { proxy_.run_command(std::move(body)); }
@@ -439,9 +427,6 @@ private:
 
     const int device_number_;
     RemoteAlpacaDomeSeams seams_;  // test seams, bound in the constructor; empty in production
-
-    // Set by set_connected(false) for the length of the Disconnect: no command but AbortSlew sends (checked_put()).
-    std::atomic<bool> disconnecting_{false};
 
     // Under the proxy's state lock (with_connected(), with_state(), the Connect's store, the poll's copy).
     Limits limits_;

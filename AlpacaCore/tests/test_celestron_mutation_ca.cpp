@@ -1603,6 +1603,8 @@ TEST_CASE("Celestron telescope - a slew deadline stop check that cannot start is
         });
     REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
     REQUIRE(wait_until([&] { return rig.handset->goto_count.load() == 1; }, 5s));
+    // The handset counts the GOTO before the slew body reads the start of its deadline: wait until the body is parked.
+    REQUIRE(rig.clock.wait_for_quiescent(5s));
     alpacacore::test::advance_polling(rig.clock, std::chrono::seconds(125));
     (void)step_until(rig, [] { return false; }, 8);
     CHECK(slewing_text(*rig.driver).find("Slew timed out after 120s; ") != std::string::npos);

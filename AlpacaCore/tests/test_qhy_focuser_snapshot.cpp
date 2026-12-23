@@ -157,6 +157,33 @@ TEST_CASE("QHY Q-Focuser Snapshot - IsMoving is true right after a Move and fals
     CHECK_FALSE(rig.driver().get_is_moving());
 }
 
+// #3922: after a command, the frame's position is from before it, so it does not show that the motor is at the target.
+TEST_CASE("QHY Q-Focuser Snapshot - a Move back to the last polled position reads moving until the next poll",
+          "[qhy][focuser][snapshot][unit][fake]") {
+    QhyRig rig;
+    rig.fake().set_steps_per_poll(1);
+    (void)rig.connect();
+    REQUIRE(rig.driver().get_position() == 1000);
+    rig.driver().move(4000);
+    SECTION("after a Move") {}
+    SECTION("after a Move and a Halt") {
+        rig.driver().halt();
+        CHECK_FALSE(rig.driver().get_is_moving());
+    }
+    rig.fake().set_position(1003);  // the motor has left the polled position
+    rig.driver().move(1000);
+    CHECK(rig.driver().get_position() == 1000);
+    CHECK(rig.driver().get_is_moving());
+    rig.tick();
+    CHECK(rig.driver().get_position() == 1002);
+    CHECK(rig.driver().get_is_moving());
+    rig.fake().set_position(1000);
+    rig.tick();
+    CHECK_FALSE(rig.driver().get_is_moving());
+    rig.driver().move(1000);  // measured at rest there since the last command
+    CHECK_FALSE(rig.driver().get_is_moving());
+}
+
 TEST_CASE("QHY Q-Focuser Snapshot - a stale frame is served until the link-loss bound, then Connected drops",
           "[qhy][focuser][snapshot][unit][fake]") {
     QhyRig rig;

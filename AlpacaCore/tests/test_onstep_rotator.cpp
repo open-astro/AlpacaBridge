@@ -17,6 +17,7 @@
 #include <alpacacore/rotator_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/rotator_sync_offset_store.h>
+#include <alpacacore/util/rotator_travel.h>
 #include <alpacacore/util/unique_id.h>
 #include <alpacacore/vendor/onstep/onstep_protocol_wrapper.h>
 #include <alpacacore/vendor/onstep/onstep_rotator_driver.h>
@@ -119,10 +120,10 @@ TEST_CASE("OnStep Rotator Driver - a non-finite position is InvalidValue while d
 }
 
 // The move target is the angle inside the travel that reaches the requested one, nearest where the rotator is.
-// Falsified by: onstep_rotator_driver.cpp rotator_angle_within_travel() returning `mechanical` without trying the
+// Falsified by: util/rotator_travel.h rotator_angle_within_travel() returning `mechanical` without trying the
 // turns k (no -10 for 350 in -180..180).
 TEST_CASE("OnStep Rotator Driver - a mechanical angle maps into the firmware's travel", "[onstep][rotator][unit]") {
-    using onstep::detail::rotator_angle_within_travel;
+    using alpacacore::util::rotator_angle_within_travel;
     CHECK(rotator_angle_within_travel(90.0, 0.0, -180.0, 180.0) == std::optional<double>(90.0));
     CHECK(rotator_angle_within_travel(350.0, 0.0, -180.0, 180.0) == std::optional<double>(-10.0));
     CHECK(rotator_angle_within_travel(180.0, 0.0, -180.0, 180.0).has_value());
@@ -309,6 +310,39 @@ TEST_CASE("OnStep Rotator Driver - State machine", "[onstep][rotator][unit]") {
     require_alpaca_error([&] { (void)driver->get_is_moving(); }, AlpacaError::NotConnected);
 }
 
+// #3922: after a command, the frame's angle is from before it, so it does not show that the rotator is at the target.
+TEST_CASE("OnStep Rotator Driver - a move back to the last polled angle reads moving until the next poll",
+          "[onstep][rotator][unit]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    Controller controller;
+    set_rotator(controller, 0.0);
+    auto driver = controller.rotator();
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    onstep::set_onstep_rotator_poll_paused_for_testing(*driver, true);
+    driver->move_mechanical(90.0);
+    SECTION("after a move") {}
+    SECTION("after a move and a Halt") {
+        driver->halt();
+        CHECK_FALSE(driver->get_is_moving());
+    }
+    {
+        std::lock_guard<std::mutex> lock(controller.state->mutex);
+        controller.state->rotator_angle = 30.0;  // the rotator has left the polled angle
+        controller.state->rotator_target = 30.0;
+    }
+    driver->move_mechanical(0.0);
+    CHECK(driver->get_mechanical_position() == Catch::Approx(0.0));
+    CHECK(driver->get_is_moving());
+    onstep::poll_onstep_rotator_now_for_testing(*driver);
+    CHECK(driver->get_mechanical_position() == Catch::Approx(10.0));
+    CHECK(driver->get_is_moving());
+    onstep::poll_onstep_rotator_now_for_testing(*driver);
+    CHECK_FALSE(driver->get_is_moving());
+    driver->move_mechanical(0.0);  // measured at rest there since the last command
+    CHECK_FALSE(driver->get_is_moving());
+}
+
 // A move while the firmware's derotator runs (:rT# 'D') is InvalidOperation, read on the wire right before the move,
 // and no :rS goes out. Falsified by: onstep_rotator_driver.cpp move_mechanical_to() without its derotating check.
 TEST_CASE("OnStep Rotator Driver - a move while derotating is InvalidOperation", "[onstep][rotator][unit]") {
@@ -332,6 +366,30 @@ TEST_CASE("OnStep Rotator Driver - a move while derotating is InvalidOperation",
     }
     driver->move_absolute(90.0);
     CHECK(count_moves(controller) == 1);
+    driver->set_connected(false);
+}
+
+// Issue #3922: a poll that reads the derotator running is still a measurement with no command after it.
+TEST_CASE("OnStep Rotator Driver - a move to the polled angle after derotation reads not moving",
+          "[onstep][rotator][unit]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    Controller controller;
+    set_rotator(controller, 0.0);
+    auto driver = controller.rotator();
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    onstep::set_onstep_rotator_poll_paused_for_testing(*driver, true);
+    {
+        std::lock_guard<std::mutex> lock(controller.state->mutex);
+        controller.state->derotating = true;
+    }
+    onstep::poll_onstep_rotator_now_for_testing(*driver);
+    {
+        std::lock_guard<std::mutex> lock(controller.state->mutex);
+        controller.state->derotating = false;  // switched off at the controller after that poll
+    }
+    driver->move_mechanical(0.0);
+    CHECK_FALSE(driver->get_is_moving());
     driver->set_connected(false);
 }
 

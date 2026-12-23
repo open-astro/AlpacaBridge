@@ -155,6 +155,11 @@ public:
         if (!connected && record_disconnect_if_connect_in_flight(link_.is_open())) {
             return;
         }
+        // A Disconnect that arrived after this connect was requested but before this thread took the transition lock
+        // is newer: it wins and runs below. Of a lost link it still drops the reason (issue #3922).
+        if (connected && consume_pending_disconnect(link_.is_open())) {
+            connected = false;
+        }
         // A Disconnect of a lost link (Connected already reads false) still runs: it drops the kept loss reason
         // (decision 0009 rule 5).
         if (connected == link_.is_open() && (connected || link_.reason().empty())) {
@@ -166,13 +171,6 @@ public:
         if (connected) {
             // waiting_for_slot_ is false here: it is set and cleared inside one hold of
             // transition_mutex_, which this call holds, so a second connect cannot double-open.
-            if (consume_pending_disconnect(link_.is_open())) {
-                // A disconnect arrived AFTER this connect was requested but before
-                // this thread took the transition lock (the spawner publishes the in-flight
-                // state first). The disconnect is newer, so it supersedes this connect:
-                // consume the flag and stay disconnected instead of opening the wheel.
-                return;
-            }
             // A new epoch first, the loss reason cleared with it (decision 0009 rule 5): a read that captured the
             // old link can no longer drop this one. The relink consumes the loss stamp (rule 3).
             (void)link_.begin_connect();
@@ -322,9 +320,9 @@ public:
             throw_closed();
         }
         // The SDK returns -1 while the wheel is in motion, the ASCOM "moving" sentinel. A -1 read is never cached, so
-        // the next poll reads the wheel again. The driver adds its own -1 on top (#3420): a move held inside the open
-        // settle reads -1 until it is sent, and a move that has reached its slot reads -1 for kMoveSettle while the
-        // wheel centres (judge_move_locked()).
+        // the next poll reads the wheel again. The driver adds its own -1 on top: Position reads -1 for the whole open
+        // settle (#3913) and until a move held inside it is sent (#3420), and a move that has reached its slot reads -1
+        // for kMoveSettle while the wheel centres (judge_move_locked()).
         if (status.position == kMovingPosition) {
             status_cache_.invalidate();
         }
@@ -453,6 +451,9 @@ private:
                 fresh.closed = true;
                 return fresh;
             }
+            // Sampled before the read: a read that starts inside the open settle is not a slot, even if the settle ends
+            // meanwhile (issue #3913).
+            const bool settling = open_settling();
             fresh.position = sdk_.get_filter_wheel_position(handle);
             // Issue #3635: the SDK can answer a pulled device's reads from the open handle with success (the AAF's
             // read 0), so this device read is what fails while the cable is out. Before the move judgment, so a
@@ -464,13 +465,21 @@ private:
                 fresh.position = kMovingPosition;  // read before the held move went out
                 return fresh;
             }
-            fresh.position = judge_move_locked(fresh.position);
+            // TODO(touptek): the AFW-M reads slot 0 right after an open wherever it sits. Which slot it reads once the
+            // settle has ended, from a slot other than 0, is not measured on a rig yet (issue #3913).
+            fresh.position = settling ? kMovingPosition : judge_move_locked(fresh.position);
             return fresh;
         });
     }
 
-    // Issue #3420: a move held during the open settle. While the settle runs, Position reads -1 if a move is held
-    // and the wheel's slot otherwise; once it has ended, the held move is sent here and timed like set_position()'s.
+    // True inside the settle that follows an open (kOpenSettle).
+    bool open_settling() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return open_settle_until_ && clock_.now() < *open_settle_until_;
+    }
+
+    // Issue #3420: a move held during the open settle. Position reads -1 while the settle runs, held move or not
+    // (#3913); once it has ended, the held move is sent here and timed like set_position()'s.
     // Returns true while a move is held or when one was just sent. Caller holds io_mutex_; the SDK call runs
     // without mutex_ (decision 0016). A refused send is kept as a failed move for Position to raise.
     bool send_deferred_move_locked(HToupcam handle) const {

@@ -14,6 +14,7 @@
 
 #include <alpacacore/switch_driver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 #include <alpacacore/util/thermal_camera_choice.h>
 #include <alpacacore/vendor/zwo/zwo_sdk_wrapper.h>
 
@@ -135,5 +136,16 @@ std::unique_ptr<SwitchDriver> create_zwo_dew_heater_switch_by_index(
 /// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
 /// come from the factories above (anything else throws std::bad_cast).
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(SwitchDriver& driver);
+
+/// Test seams of the dew heater switch. Empty in production.
+struct ZwoDewHeaterSeams {
+    /// In a heater read, after its connection check and before the read cache, with no driver lock held, so a case can
+    /// reconnect there.
+    util::TestHook<void()> before_refill;
+};
+
+/// The seams of a dew heater switch from the factories above, valid for its lifetime. Throws std::bad_cast on any other
+/// driver.
+ZwoDewHeaterSeams& seams_for_testing(SwitchDriver& driver);
 
 } // namespace alpacacore::vendor::zwo

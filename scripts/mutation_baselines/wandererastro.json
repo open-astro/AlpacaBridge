@@ -552,7 +552,7 @@
       "((void)(fd), (void)(TCIFLUSH), 0)"
     ],
     "classification": "equivalent",
-    "reason": "There is no further read after that flush until move_relative flushes again. Autodetect probes close immediately."
+    "reason": "There is no further read after that flush until move_to flushes again. Autodetect probes close immediately."
   },
   {
     "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_protocol_wrapper.cpp",
@@ -567,7 +567,7 @@
       "((void)(fd), (void)(TCIFLUSH), 42)"
     ],
     "classification": "equivalent",
-    "reason": "There is no further read after that flush until move_relative flushes again. Autodetect probes close immediately."
+    "reason": "There is no further read after that flush until move_to flushes again. Autodetect probes close immediately."
   },
   {
     "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_protocol_wrapper.cpp",

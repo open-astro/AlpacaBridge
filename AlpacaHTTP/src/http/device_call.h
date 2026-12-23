@@ -60,8 +60,7 @@ void log_alpaca_exception(const std::string& context, const alpacacore::AlpacaEx
 // per request by Router::handle_device and handed to the device-type
 // dispatchers. It owns the three things every dispatcher used to repeat:
 //  - parameters: get_*()/find_*() read one parameter by name, query first, then
-//    the JSON body (the name, then "Value"), then the form body (the name, then
-//    "Value"); the body is parsed at most once;
+//    the JSON body, then the form body; the body is parsed at most once;
 //  - the envelope: ok()/ok_void() build the success response with both
 //    transaction ids;
 //  - the error policy: run() is the one place that decides a missing or

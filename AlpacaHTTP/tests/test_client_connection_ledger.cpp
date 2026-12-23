@@ -90,11 +90,13 @@ int main() {
         TestClock clock;
         ClientConnectionLedger ledger(clock.fn());
         int mount = 0;
+        // 32 clients on each of 8 addresses.
+        const auto address = [](std::size_t id) { return "10.0.0." + std::to_string(2 + (id - 1) / 32); };
         for (std::size_t id = 1; id <= ClientConnectionLedger::kMaxClientsPerDevice; ++id) {
-            EXPECT(ledger.register_client(&mount, key("10.0.0.2", std::to_string(id))) ==
+            EXPECT(ledger.register_client(&mount, key(address(id), std::to_string(id))) ==
                    std::optional<std::size_t>(id));
         }
-        const auto late = key("10.0.0.2", "9999");
+        const auto late = key("10.0.1.1", "9999");
         EXPECT(!ledger.register_client(&mount, late).has_value());
         EXPECT(!ledger.is_registered(&mount, late));
         EXPECT(ledger.register_client(&mount, key("10.0.0.2", "1")) ==
@@ -106,6 +108,39 @@ int main() {
         // Every entry gone stale frees the device for a new client.
         clock.now += ClientConnectionLedger::kStaleAfter + 1s;
         EXPECT(ledger.register_client(&mount, key("10.0.0.2", "10000")) == std::optional<std::size_t>(1));
+    }
+    {
+        // case: one address holds at most kMaxClientsPerAddress registrations and leaves the rest to others
+        TestClock clock;
+        ClientConnectionLedger ledger(clock.fn());
+        int mount = 0;
+        for (std::size_t id = 1; id <= ClientConnectionLedger::kMaxClientsPerAddress; ++id) {
+            EXPECT(ledger.register_client(&mount, key("10.0.0.2", std::to_string(id))).has_value());
+        }
+        EXPECT(!ledger.register_client(&mount, key("10.0.0.2", "9999")).has_value());
+        EXPECT(ledger.register_client(&mount, key("10.0.0.2", "1")).has_value());  // a holder still refreshes
+        EXPECT(ledger.register_client(&mount, key("10.0.0.3", "9999")).has_value());
+
+        // An IPv6 host picks its own addresses, so its /64 counts as one.
+        for (std::size_t id = 1; id <= ClientConnectionLedger::kMaxClientsPerAddress; ++id) {
+            EXPECT(ledger.register_client(&mount, key("2001:db8::" + std::to_string(id), "1")).has_value());
+        }
+        EXPECT(!ledger.register_client(&mount, key("2001:db8::a:b:c:d", "1")).has_value());
+        EXPECT(ledger.register_client(&mount, key("2001:db8:0:1::1", "1")).has_value());
+    }
+    {
+        // case: is_active reads a registration without refreshing it
+        TestClock clock;
+        ClientConnectionLedger ledger(clock.fn());
+        int mount = 0;
+        const auto client = key("10.0.0.2", "1");
+        EXPECT(!ledger.is_active(&mount, client));
+        ledger.register_client(&mount, client);
+        EXPECT(!ledger.is_active(&mount, key("10.0.0.2", "2")));
+        clock.now += ClientConnectionLedger::kStaleAfter - 1s;
+        EXPECT(ledger.is_active(&mount, client));
+        clock.now += 2s;
+        EXPECT(!ledger.is_active(&mount, client));
     }
     {
         // case: a client that stops polling expires after kStaleAfter and a lookup or touch keeps it alive

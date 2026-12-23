@@ -276,8 +276,7 @@ TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - Device specifics once 
 
     CHECK(d.get_name() == "PrimaLuceLab ECCO2");
     CHECK(d.get_device_firmware() == std::optional<std::string>("2.0"));
-    CHECK(d.get_description().find(rig.fake().slave_path()) != std::string::npos);
-    CHECK(d.get_description().find("serial ECCO2FAKE01") != std::string::npos);
+    CHECK(d.get_description() == "PrimaLuceLab ECCO sensor on " + rig.fake().slave_path() + ", serial ECCO2FAKE01");
     CHECK(d.get_temperature() == Catch::Approx(22.12));
     CHECK(d.get_humidity() == Catch::Approx(39.51));
     CHECK(d.get_pressure() == Catch::Approx(972.26));

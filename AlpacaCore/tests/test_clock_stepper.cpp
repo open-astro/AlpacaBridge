@@ -305,6 +305,7 @@ TEST_CASE("wait_for_caller - reports a caller that neither parks on the clock no
     caller.join();
 }
 
+// [!shouldfail]: async_on_clock() aborts the test case at its bound, so the case passes only while it does.
 TEST_CASE("async_on_clock - a call that never reaches the clock fails the case",
           "[util][task-clock][driver_rig][!shouldfail]") {
     FakeTaskClock clock;
