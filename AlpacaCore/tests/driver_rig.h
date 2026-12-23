@@ -431,6 +431,20 @@ auto async_on_clock(FakeTaskClock& clock, Fn fn, std::chrono::milliseconds bound
     return call;
 }
 
+// std::async() for a call a case times: returns once its thread runs, so a wait_for() after it measures the call and
+// not the time a loaded host takes to start the thread.
+template <typename Fn>
+auto async_running(Fn fn) {
+    auto entered = std::make_shared<std::promise<void>>();
+    auto running = entered->get_future();
+    auto call = std::async(std::launch::async, [entered, fn = std::move(fn)]() mutable {
+        entered->set_value();
+        return fn();
+    });
+    running.wait();
+    return call;
+}
+
 // Joins `worker` once `done()` holds, stepping `clock` by `step` for up to `grace` of real time so a late worker
 // still gets its wakes. A worker that has not returned by then is stuck (a deadlock a mutant made, say): the case
 // fails and the binary aborts, since the thread holds the case's fixtures and can be neither joined nor abandoned
