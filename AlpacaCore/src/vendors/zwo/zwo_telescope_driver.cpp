@@ -3969,7 +3969,7 @@ private:
                     std::unique_lock<std::mutex> lock(mutex_);
                     // A Sync or a Disconnect, which take no initiator_mutex_, can end the watch or let a retarget's
                     // ":MS" replace it since the decision, and during the ":Q".
-                    if (decide_bound_locked() != BoundAction::GotoOverdue) return;
+                    if (decide_bound_locked() != BoundAction::GotoOverdue || !goto_watch_) return;
                     const std::uint64_t overdue = goto_watch_->claim;
                     goto_watch_->target.reset();
                     stop_unsent_ = true;
