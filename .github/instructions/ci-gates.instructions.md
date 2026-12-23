@@ -174,8 +174,9 @@ author must do. Read the docstring before changing a gate.
   ConformU's full-test settings without the extended rate-offset and pulse-guide tests, which pass only with exactly
   those two configuration alerts (`check_pr_profile_run()`); its report names the profile on its first line and
   `check_text()` refuses it in a commit, so a committed telescope report comes from the nightly or a dispatched run. The WandererAstro rotator row runs every full test through `conformance-settings` with `RotatorTimeout` 120 s, because its bounded travel makes one step a 270 degree turn (about 65 s, #3912) and ConformU waits 60 s by default; it passes by the full-run rule, and its report names the timeout on its first line. After the
-  conformance run every row also runs ConformU's Alpaca protocol check (`conformu alpacaprotocol`, #3992) against the same server, in both profiles; an error or
-  an issue in it fails the row, an information message does not, and its report ends in `-protocol.txt` beside the conformance report. On a PR the `runs` job keeps only the rows the PR's
+  conformance run every row also runs ConformU's Alpaca protocol check (`conformu alpacaprotocol`, #3992) against the same server, in both profiles; its report ends in `-protocol.txt` beside the conformance report.
+  With `FAKE_CONFORMU_PROTOCOL=gate` (the script's default and a dispatched run) an error or an issue in it fails the row, an information message does not. A pull request and the
+  nightly run set `report`: the row prints the findings as a warning. Change them to `gate` in the workflow when each finding of a dispatched run has its issue (`scripts/test_run_fake_conformu.sh` is the script's self-test). On a PR the `runs` job keeps only the rows the PR's
   files reach: a shared file the `paths:` list names (the core, the HTTP layer, the server, the run list, the
   workflow) runs every row. A vendor's sources, reports or fakes (`fake_<vendor>_*.h`) select that vendor's rows by
   default. Celestron device-specific fakes select their corresponding rows, and `cgx_motion_bridge.h` and the CGX

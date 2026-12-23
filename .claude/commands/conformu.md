@@ -283,7 +283,7 @@ The slowest-member line is helpful even on a pass — call it out if any member 
 
 ## The Alpaca protocol check (`alpacaprotocol`) — a separate run, on request
 
-ConformU has a second check. Steps 1 to 9 run `conformu conformance`, which tests the device interface. `conformu alpacaprotocol` tests the HTTP layer: paths in the wrong case, members that do not exist, PUT parameter names in the wrong case, and bad `ClientID` and `ClientTransactionID` values. It needs no hardware: the `ConformU fake` workflow runs it for every `run` row of `scripts/conformu_fake_runs.tsv` (issue #3992), and a row fails on an error or an issue. Run it by hand when the user asks for it, or when a change to the router must be checked before CI.
+ConformU has a second check. Steps 1 to 9 run `conformu conformance`, which tests the device interface. `conformu alpacaprotocol` tests the HTTP layer: paths in the wrong case, members that do not exist, PUT parameter names in the wrong case, and bad `ClientID` and `ClientTransactionID` values. It needs no hardware: the `ConformU fake` workflow runs it for every `run` row of `scripts/conformu_fake_runs.tsv` (issue #3992). A row fails on an error or an issue in a dispatched run; on a pull request and in the nightly run it is a warning until each known finding has its issue. Run it by hand when the user asks for it, or when a change to the router must be checked before CI.
 
 **Against a fake**, with the row key `<vendor>/<deviceType>/<fakeHeader>` from the run list. This runs the conformance test first and then the protocol check. The pinned ConformU is the linux-arm64 build, so do this on arm64:
 
@@ -295,11 +295,13 @@ scripts/run_fake_conformu.sh AlpacaHTTP/build-fake/fake_conformu_server <path to
 
 The protocol report is the file that ends in `-protocol.txt`, beside the conformance report.
 
-**Against a device on the SBC**, after the checks of Step 2:
+**Against a device on the SBC**, after the checks of Step 2: use the Step 3 block, with one word changed. In its `run.sh`, write `conformu alpacaprotocol` in place of `conformu conformance`:
 
 ```bash
-ssh astro@<host> '~/conformu/conformu alpacaprotocol "http://localhost:6800/api/v1/<type>/<n>" -n ~/cu/conformu-protocol.txt'
+/home/astro/conformu/conformu alpacaprotocol "http://localhost:6800/api/v1/<type>/<n>" -n "$D/conformu.txt" > "$D/stdout.log" 2>&1 &
 ```
+
+Keep all the rest of Step 3: the detached launch (`setsid nohup`), the stop at the first issue for a telescope, dome or rotator, the poll for the `done` marker, the copy with `scp`, and the return to home after a stop. Never run the check in the foreground of an `ssh` call: it can take 5 minutes on a mount, and a shell that ends kills ConformU in the middle of a slew. Step 3 deletes the files of the run before it in `~/cu`, so copy a conformance log first.
 
 - **It moves the device.** On a telescope it parks, finds home, and sends slews, syncs and pulse guides; it also opens covers and dome shutters, moves focusers, filter wheels and rotators, writes switches and starts exposures. The SAFETY section above applies: a bare mount only.
 - **A pass** is `Congratulations there were no errors, issues or information alerts` or `Found 0 errors, 0 issues and N information messages.` Information messages do not fail it: a passing camera has 19. Check a saved report with `python3 -c 'import sys; sys.path.insert(0, "scripts"); import check_conformu_reports as c; print(c.check_text(sys.argv[1]))' <report>`, which prints `[]` on a pass.

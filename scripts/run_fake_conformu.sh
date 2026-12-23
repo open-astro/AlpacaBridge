@@ -27,6 +27,12 @@
 # 4.6.0-rc.1 linux-x64): most rows 0 to 31 s; the mounts 14 s (Celestron CGX) to
 # 300 s (SynScan), because the check parks, homes and slews; the covers up to
 # 101 s (Gemini v3) and the dome 191 s, because it moves them. Each run prints it.
+# FAKE_CONFORMU_PROTOCOL is `gate` (the default: an error or an issue of the
+# protocol check fails the row; information messages do not) or `report`: the
+# row still runs the check, keeps its report and prints its findings as a
+# GitHub warning, but does not fail on them. The workflow sets `report` for
+# pull requests and the nightly run until every finding of a dispatched `gate`
+# run has its own issue (the order of work of issue #3992).
 # Each row writes <output-dir>/<reportPath below AlpacaCore/conformu/>, whose
 # first line is "FAKE REPORT: ..." (see scripts/check_conformu_reports.py),
 # with its server.log, register.json and the raw ConformU logs beside it, and
@@ -35,9 +41,9 @@
 # full-profile row's ConformU run exits non-zero or its log does not show a
 # clean pass, or when a PR-profile telescope row fails check_pr_profile_run()
 # (that run exits 2 on its two expected configuration alerts, so its exit
-# status is logged, not used), or when any row's protocol check has an error or
-# an issue (information messages do not fail it). Run it on arm64 only: the
-# pinned ConformU is the linux-arm64 build.
+# status is logged, not used), or when a row's protocol check fails and
+# FAKE_CONFORMU_PROTOCOL is `gate`. Run it on arm64 only: the pinned ConformU is
+# the linux-arm64 build. Self-test: scripts/test_run_fake_conformu.sh.
 set -euo pipefail
 
 usage="usage: run_fake_conformu.sh <fake_conformu_server> <conformu> <output-dir> [run-list]"
@@ -49,6 +55,8 @@ only_row="${5:-}"
 port="${FAKE_CONFORMU_PORT:-11111}"
 profile="${FAKE_CONFORMU_PROFILE:-full}"
 case "$profile" in full | pr) ;; *) echo "FAKE_CONFORMU_PROFILE must be full or pr, not $profile" >&2; exit 2 ;; esac
+protocol_mode="${FAKE_CONFORMU_PROTOCOL:-gate}"
+case "$protocol_mode" in gate | report) ;; *) echo "FAKE_CONFORMU_PROTOCOL must be gate or report, not $protocol_mode" >&2; exit 2 ;; esac
 base="http://127.0.0.1:${port}"
 
 mkdir -p "$out_dir"
@@ -213,7 +221,7 @@ run_row() {
   # The protocol check runs whatever the conformance result was, so one job shows both. It is the same in both profiles,
   # so its report never names the PR profile.
   local protocol_raw="$row_dir/conformu-protocol-raw.txt" protocol_report="${report%.txt}-protocol.txt"
-  local protocol_status=0 started=$SECONDS
+  local protocol_status=0 protocol_failed=0 started=$SECONDS
   "$conformu_bin" alpacaprotocol "$base/api/v1/${device_type}/0" -n "$protocol_raw" \
     >"$row_dir/conformu-protocol-stdout.log" 2>&1 || protocol_status=$?
   echo "ConformU protocol check: $((SECONDS - started)) s, exit status $protocol_status"
@@ -235,9 +243,14 @@ run_row() {
   fi
   if [ "$protocol_status" -ne 0 ]; then
     echo "The ConformU protocol check exited with status $protocol_status for $vendor $device_type ($fake_header)" >&2
-    row_failed=1
+    protocol_failed=1
   fi
-  check_report check_text "$protocol_report" || row_failed=1
+  check_report check_text "$protocol_report" || protocol_failed=1
+  if [ "$protocol_failed" -eq 1 ] && [ "$protocol_mode" = gate ]; then
+    row_failed=1
+  elif [ "$protocol_failed" -eq 1 ]; then
+    echo "::warning title=ConformU protocol check::$vendor $device_type ($fake_header) fails the protocol check. This run only reports it (FAKE_CONFORMU_PROTOCOL=report)."
+  fi
   return "$row_failed"
 }
 

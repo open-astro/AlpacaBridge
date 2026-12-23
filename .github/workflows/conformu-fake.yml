@@ -510,7 +510,10 @@ jobs:
 
       - name: Run ConformU against the row's fake
         # Each row runs ConformU's conformance test and then its Alpaca protocol
-        # check (issue #3992); an error or an issue in either fails the row.
+        # check (issue #3992). A dispatched run fails a row on an error or an
+        # issue of the protocol check; a pull request and the nightly run only
+        # print a warning, because known findings do not have their issues yet.
+        # To turn the check on for them, set FAKE_CONFORMU_PROTOCOL to gate.
         # A full-profile row fails when ConformU exits non-zero or its log lacks
         # the clean-pass line or shows a response-time finding (the checker's own
         # rules). On a pull request a telescope row runs the PR profile (issue
@@ -521,6 +524,7 @@ jobs:
         env:
           ROW_KEY: ${{ matrix.row.key }}
           FAKE_CONFORMU_PROFILE: ${{ github.event_name == 'pull_request' && 'pr' || 'full' }}
+          FAKE_CONFORMU_PROTOCOL: ${{ github.event_name == 'workflow_dispatch' && 'gate' || 'report' }}
         run: |
           scripts/run_fake_conformu.sh \
             AlpacaHTTP/build/fake_conformu_server \

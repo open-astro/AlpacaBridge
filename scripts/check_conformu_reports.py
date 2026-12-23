@@ -57,8 +57,9 @@ SUCCESS_PATTERNS = (
     "Congratulations, no errors, warnings or issues found",
     "Congratulations there were no errors, issues or information alerts",
 )
-# ConformU 4.6.0-rc.1 AlpacaProtocolTestManager.cs: the last line of a protocol check that logged anything ("1 error",
-# "1 issue" and "1 information message" are singular). An information message is not a finding: a passing camera has 19.
+# ConformU 4.6.0-rc.1 AlpacaProtocolTestManager.cs: the count line of a protocol check that logged anything ("1 error",
+# "1 issue" and "1 information message" are singular). Its Error, Issue and Information Message Summary blocks follow
+# it. An information message is not a finding: a passing camera has 19.
 PROTOCOL_SUMMARY_RE = re.compile(r"Found (\d+) errors?, (\d+) issues? and (\d+) information messages?\.")
 # One logged error or issue of a protocol check: time, member (blank for an exception), level, message.
 PROTOCOL_FINDING_RE = re.compile(r"^\d\d:\d\d:\d\d\.\d{3} .*? (ISSUE|ERROR) {2,}\S")

@@ -1586,6 +1586,12 @@ jobs:
         # stops before any build step under GITHUB_ACTIONS, so a sanitized .deb is never published (#3430).
         run: ./scripts/test_build_deb.sh
 
+      - name: ShellCheck - run_fake_conformu.sh self-test (what fails a row)
+        if: ${{ !cancelled() }}
+        # run_fake_conformu.sh over a stub server and a stub ConformU: a protocol finding fails the
+        # row in gate mode and only warns in report mode; a conformance failure fails it in both (#3992).
+        run: ./scripts/test_run_fake_conformu.sh
+
       - name: JavaScript - Syntax-check web UI JavaScript
         if: ${{ !cancelled() }}
         # The web UI is hand-written static JS served as-is (no bundler/build
