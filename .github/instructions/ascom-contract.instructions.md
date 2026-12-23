@@ -468,8 +468,9 @@ the driver's own `move_axis(axis, 0)`, one ERROR line naming the device, axis an
 - **The value.** An integer 1 to 30 (bare, or a JSON string; a JSON-body value arrives with its quotes) sets the
   caller's lease and answers it; `0` clears it; `""`, `"{}"` (no Parameters) or an empty JSON string reads it
   (`"0"` when none). Anything else is `InvalidValue`, before the connection check; a set or a read while disconnected is
-  `NotConnected`. The name matches case-insensitively. A telescope holds at most 256 leases (`InvalidOperation` past
-  it), and the web UI's own requests (`X-AlpacaBridge-Client: web-ui`) never hold one.
+  `NotConnected`. The name matches case-insensitively. A telescope holds at most 256 leases; a full
+  book drops those of clients the Connected registry no longer holds. The web UI's own requests
+  (`X-AlpacaBridge-Client: web-ui`) never hold one.
 - **The client.** The key is the Connected registry's address + ClientID (`extract_client_key`, `router_helpers.h`).
   Only a MoveAxis from that key renews a lease; another client's requests, its polling included, do not. A MoveAxis
   from a client with no lease takes the axis over and drops its entry. A client's `Connected=false` or Disconnect drops

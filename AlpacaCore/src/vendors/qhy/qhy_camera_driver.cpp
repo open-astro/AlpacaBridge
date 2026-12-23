@@ -39,6 +39,7 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -148,11 +149,13 @@ class QHYCameraDriver : public CameraDriver, protected alpacacore::AsyncConnecta
         }
     };
 
+    // A failed read is kept as the property's error; a lost link is not (decision 0009): the caller ends on it.
     template <typename Read>
     static CachedInt cache_read(Read&& read) {
         try {
             return {read(), {}};
-        } catch (...) {
+        } catch (const std::exception& e) {
+            if (util::is_link_loss(e)) throw;
             return {{}, std::current_exception()};
         }
     }
@@ -173,7 +176,8 @@ class QHYCameraDriver : public CameraDriver, protected alpacacore::AsyncConnecta
                 throw AlpacaException(std::string(name) + " range not available", AlpacaError::PropertyNotImplemented);
             }
             return {{param_to_int(range.min, name), {}}, {param_to_int(range.max, name), {}}};
-        } catch (...) {
+        } catch (const std::exception& e) {
+            if (util::is_link_loss(e)) throw;
             return {{{}, std::current_exception()}, {{}, std::current_exception()}};
         }
     }
@@ -884,7 +888,8 @@ public:
         std::lock_guard<std::mutex> io_lock(io_mutex_);
         check_configuration_write();
         const auto id = camera_id_value();
-        auto range = sdk_.get_param_range(id, control::GAIN);
+        const auto link_word = link_.load();
+        const auto range = on_link(link_word, id, [&] { return sdk_.get_param_range(id, control::GAIN); });
         if (range.available &&
             (gain < param_to_int(range.min, "GainMin") || gain > param_to_int(range.max, "GainMax"))) {
             throw AlpacaException("Gain value out of range", AlpacaError::InvalidValue);
@@ -894,8 +899,10 @@ public:
             ensure_connected();
             gain_state_.value = {};  // A throwing write may already have changed hardware.
         }
-        on_link(link_.load(), id, [&] { sdk_.set_param(id, control::GAIN, static_cast<double>(gain)); });
-        const auto applied = read_control(id, control::GAIN, "Gain");
+        const auto applied = on_link(link_word, id, [&] {
+            sdk_.set_param(id, control::GAIN, static_cast<double>(gain));
+            return read_control(id, control::GAIN, "Gain");
+        });
         std::lock_guard<std::mutex> lock(mutex_);
         ensure_connected();
         if (disconnecting_) throw AlpacaException("Camera is disconnecting", AlpacaError::NotConnected);
@@ -1022,7 +1029,8 @@ public:
         std::lock_guard<std::mutex> io_lock(io_mutex_);
         check_configuration_write();
         const auto id = camera_id_value();
-        auto range = sdk_.get_param_range(id, control::OFFSET);
+        const auto link_word = link_.load();
+        const auto range = on_link(link_word, id, [&] { return sdk_.get_param_range(id, control::OFFSET); });
         if (range.available &&
             (offset < param_to_int(range.min, "OffsetMin") || offset > param_to_int(range.max, "OffsetMax"))) {
             throw AlpacaException("Offset value out of range", AlpacaError::InvalidValue);
@@ -1032,8 +1040,10 @@ public:
             ensure_connected();
             offset_state_.value = {};
         }
-        on_link(link_.load(), id, [&] { sdk_.set_param(id, control::OFFSET, static_cast<double>(offset)); });
-        const auto applied = read_control(id, control::OFFSET, "Offset");
+        const auto applied = on_link(link_word, id, [&] {
+            sdk_.set_param(id, control::OFFSET, static_cast<double>(offset));
+            return read_control(id, control::OFFSET, "Offset");
+        });
         std::lock_guard<std::mutex> lock(mutex_);
         ensure_connected();
         if (disconnecting_) throw AlpacaException("Camera is disconnecting", AlpacaError::NotConnected);
@@ -1131,7 +1141,7 @@ public:
             lost_on(e);
             throw;
         }
-        const auto range = read_exposure_range(id);
+        const auto range = on_link(link_word, id, [&] { return read_exposure_range(id); });
 
         // set_readout_mode() re-runs InitQHYCCD on the same handle to fix
         // "Linearity HDR"'s slow download (see its own comment). Switching
@@ -1172,7 +1182,7 @@ public:
         }
 
         // After changing readout mode, refresh chip info as dimensions may change
-        const bool info_valid = sdk_.get_chip_info(id, updated_info);
+        const bool info_valid = on_link(link_word, id, [&] { return sdk_.get_chip_info(id, updated_info); });
         // Keep the client's binning (open-astro#1678): the re-initialization may
         // reset the SDK bin mode, and the ROI is in binned pixels.
         const int new_max_w = static_cast<int>(updated_info.max_width) / bin;
@@ -1192,9 +1202,10 @@ public:
                 lost_on(e);
             }
         }
-        const auto applied_gain = read_control(id, control::GAIN, "Gain");
-        const auto applied_offset = read_control(id, control::OFFSET, "Offset");
-        const auto max_bin = cache_read([&] { return max_supported_bin(sdk_, id); });
+        const auto [applied_gain, applied_offset, max_bin] = on_link(link_word, id, [&] {
+            return std::tuple(read_control(id, control::GAIN, "Gain"), read_control(id, control::OFFSET, "Offset"),
+                              cache_read([&] { return max_supported_bin(sdk_, id); }));
+        });
         lock.lock();
         ensure_connected();
         if (disconnecting_) throw AlpacaException("Camera is disconnecting", AlpacaError::NotConnected);

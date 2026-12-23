@@ -107,8 +107,9 @@ Copyright: 1999-2026 Scott Fritzinger, Lutz Mueller, Marcus Meissner and
 License: LGPL-2.1-or-later and GPL-2.0-or-later
 Comment: libgphoto2 is LGPL-2.1-or-later (COPYING in the tarball); some of its
  camlibs carry their own GPL-2.0-or-later COPYING. Redistributed as an
- unmodified upstream source tarball and built at package build time into
- /usr/lib/alpacabridge/libgphoto2 for the gphoto camera driver.
+ unmodified upstream source tarball and built at package build time, with the
+ ptp2 camlib only, into /usr/lib/alpacabridge/libgphoto2 for the gphoto camera
+ driver.
  .
  On Debian systems, the complete text of the GNU Lesser General Public
  License version 2.1 can be found in

@@ -792,6 +792,50 @@ TEST_CASE("A host over 253 bytes or a port path over 4095 bytes is refused from 
     }
 }
 
+TEST_CASE("A URL that is over 8192 bytes or not http is refused from the API and kept when saved", "[catalog]") {
+    static const Field<std::string> kFeed{.key = "feed", .default_value = "", .role = Role::Url};
+    static const std::vector<FieldRef> fields{kFeed.ref()};
+    const DeviceKey key{"feeds", DeviceType::Switch};
+    DeviceCatalog catalog;
+    Schema schema;
+    schema.key = key;
+    schema.display_name = "Feeds";
+    schema.build_option = "ALPACACORE_ENABLE_FEEDS";
+    schema.fields = fields;
+    catalog.add(std::move(schema));
+    const auto normalized = [&](const std::string& url, Source source) {
+        DeviceConfig config;
+        config.set("feed", url);
+        return catalog.normalize(key, config, source);
+    };
+
+    const std::string base = "http://h/";
+    for (const std::string& url :
+         {std::string{}, std::string("http://weewx.test/a.json"), std::string("HTTPS://weewx.test/a.json"),
+          std::string("weewx.test:8080/a.json"), std::string("weewx.test/a?next=ftp://b"),
+          base + std::string(kMaxUrlBytes - base.size(), 'a')}) {
+        INFO(url);
+        CHECK_FALSE(normalized(url, Source::Api).rejection.has_value());
+        CHECK(normalized(url, Source::Persisted).warnings.empty());
+    }
+    const std::string other_scheme = "feed must be an http or https address";
+    for (const auto& [url, message] : std::vector<std::pair<std::string, std::string>>{
+             {"file:///etc/passwd", other_scheme},
+             {"ftp://weewx.test/a.json", other_scheme},
+             {"://weewx.test/a.json", other_scheme},
+             {base + std::string(kMaxUrlBytes - base.size() + 1, 'a'), "feed is 8193 bytes; the limit is 8192"}}) {
+        INFO(url);
+        const auto api = normalized(url, Source::Api);
+        REQUIRE(api.rejection.has_value());
+        CHECK(*api.rejection == message);
+        const auto saved = normalized(url, Source::Persisted);
+        CHECK_FALSE(saved.rejection.has_value());
+        REQUIRE(saved.warnings.size() == 1);
+        CHECK(saved.warnings[0] == message);
+        CHECK(saved.config.get(kFeed) == url);
+    }
+}
+
 TEST_CASE("A network port reads as itself from 1 to 65535 and as 0 outside it (#2292)", "[catalog]") {
     CHECK(network_port_or_zero(1) == 1);
     CHECK(network_port_or_zero(4030) == 4030);

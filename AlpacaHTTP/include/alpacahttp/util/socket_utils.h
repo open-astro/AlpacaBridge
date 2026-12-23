@@ -65,6 +65,11 @@ inline int socket_recv(SocketHandle handle, char* buffer, int length) {
     return static_cast<int>(recv(handle, buffer, static_cast<size_t>(length), 0));
 }
 
+// As above, but fails with EAGAIN instead of waiting when nothing has arrived.
+inline int socket_recv_nowait(SocketHandle handle, char* buffer, int length) {
+    return static_cast<int>(recv(handle, buffer, static_cast<size_t>(length), MSG_DONTWAIT));
+}
+
 // Set receive and send timeouts on an accepted client socket so a slow or
 // stalled peer (slowloris) cannot pin a worker thread indefinitely. Returns
 // false if either setsockopt fails.

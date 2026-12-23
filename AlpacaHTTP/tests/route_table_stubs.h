@@ -87,6 +87,9 @@ public:
     }
     // Atomic: a threaded test calls the getters from several router threads (#1716).
     mutable std::atomic<int> image_getter_calls{0};
+    // get_image_array() alone.
+    mutable std::atomic<int> image_array_calls{0};
+    std::atomic<bool> image_ready{false};
     // get_image_array() sleeps this long, so parallel requests overlap.
     std::chrono::milliseconds image_array_delay{0};
 
@@ -126,6 +129,7 @@ public:
     double get_heat_sink_temperature() const override { return double{}; }
     ImageArray get_image_array() const override {
         ImageArray frame = image_array_;  // the frame at call time, not after the delay
+        ++image_array_calls;
         ++image_getter_calls;             // counted after the copy: a test may wait on it, then replace the member
         std::this_thread::sleep_for(image_array_delay);
         if (image_array_error_) throw *image_array_error_;
@@ -137,7 +141,7 @@ public:
     }
     bool get_image_ready() const override {
         ++image_getter_calls;
-        return bool{};
+        return image_ready;
     }
     bool get_is_pulse_guiding() const override { return bool{}; }
     double get_last_exposure_duration() const override {

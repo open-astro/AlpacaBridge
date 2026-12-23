@@ -915,7 +915,7 @@
     "available": true,
     "buildOption": "ALPACACORE_ENABLE_WEEWX",
     "fields": [
-      {"key": "weewxUrl", "type": "string", "default": "", "required": false, "secret": false, "role": "Plain"},
+      {"key": "weewxUrl", "type": "string", "default": "", "required": false, "secret": false, "role": "Url"},
       {"key": "pollIntervalSeconds", "type": "int", "default": 900, "required": false, "secret": false, "role": "Plain"},
       {"key": "timeoutMs", "type": "int", "default": 5000, "required": false, "secret": false, "role": "Plain"}
     ]

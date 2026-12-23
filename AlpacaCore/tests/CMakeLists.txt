@@ -146,7 +146,7 @@ if(TARGET alpacacore_zwo)
 endif()
 
 if(TARGET alpacacore_qhy)
-    list(APPEND TEST_SOURCES test_qhy_enumeration.cpp)
+    list(APPEND TEST_SOURCES test_qhy_enumeration.cpp test_qhy_unplug_gate.cpp)
     list(APPEND TEST_SOURCES test_qhy_camera.cpp)
     list(APPEND TEST_SOURCES qhy_camera_concurrency_stress.cpp)
     list(APPEND TEST_SOURCES test_qhy_filterwheel.cpp)

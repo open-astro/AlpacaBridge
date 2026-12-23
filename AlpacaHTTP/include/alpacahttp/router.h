@@ -487,6 +487,7 @@ private:
     // web UI's only source of devices -- then cannot show it, leaving no way
     // to edit the entry that is at fault. Persisted configs are registered
     // anyway and left for the driver's connect-time guard to refuse.
+    class DeviceBeingReplaced;  // router.cpp
     enum class ConfigSource : std::uint8_t { Api, Persisted };
 
     //
@@ -496,9 +497,11 @@ private:
     // with the entry: this function never writes the persisted list itself,
     // because the API path has not added the entry to it yet. \p warning, when
     // given, receives the bind hook's warnings for a device that registered (#1969).
+    // \p replaces, when given, is the stored entry an edit moves here: it is no
+    // peer of the new device.
     bool register_device_from_config(const nlohmann::json& config, std::string& error_message,
                                      ConfigSource source = ConfigSource::Api, nlohmann::json* learned_config = nullptr,
-                                     std::string* warning = nullptr);
+                                     std::string* warning = nullptr, const nlohmann::json* replaces = nullptr);
 
     nlohmann::json sanitize_device_config(const nlohmann::json& config) const;
     // Loads persisted_store_ once, then registers its entries, prunes the
@@ -567,12 +570,17 @@ private:
     std::unique_ptr<PersistedConfigStore> persisted_store_;
     // config/secrets.json (issue #3195, decision 0004 rule 5): the Secret fields persisted_store_ never holds.
     std::unique_ptr<SecretStore> secret_store_;
-    // The keys of the Secret fields the catalog declares for `config`'s vendor and type; empty when it declares none
-    // or does not know the pair.
-    std::vector<std::string> secret_field_keys(const nlohmann::json& config) const;
+    // The keys of the fields with `role` the catalog declares for `config`'s vendor and type; empty when it declares
+    // none or does not know the pair.
+    std::vector<std::string> field_keys(const nlohmann::json& config, alpacacore::catalog::Role role) const;
     // Fills each Secret field `config` leaves out or sends empty with the value stored for its unique ID, and drops
     // an empty one with nothing stored: an edit that does not retype a key keeps it.
     void fill_stored_secrets(nlohmann::json& config) const;
+    // `config` as a client may see it: the password in each Url field is masked (decision 0007 rule 8).
+    nlohmann::json with_masked_passwords(nlohmann::json config) const;
+    // Puts the stored password back into each Url field `config` sends masked, as the edit form does. The key of a
+    // field whose address is not the one the password was saved for, or for which none is stored; else empty.
+    std::string fill_stored_url_passwords(nlohmann::json& config) const;
     // Stores the non-empty Secret fields of a device that registered. False when the file could not be written.
     bool store_secrets(const nlohmann::json& config);
     // A driver can outlive this Router in the device registry, so its connect-time store goes through this.

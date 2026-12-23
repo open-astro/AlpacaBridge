@@ -440,6 +440,24 @@ int main() {
     }
 
     {
+        // case: a deeply nested request body is refused on every path that reads JSON
+        auto telescope = std::make_shared<route_table_stubs::TelescopeStub>(9721);
+        telescope->set_connected(true);
+        const Registered registered(telescope);
+        alpacahttp::Router router;
+        const std::string deep = std::string(30000, '[') + std::string(30000, ']');
+        const std::string body = R"({"Action":"x","Parameters":)" + deep + R"(,"vendor":"x","deviceType":"telescope"})";
+        const auto action = route(router, "PUT", "/api/v1/telescope/9721/action", body);
+        EXPECT(action.status_code() == 400);  // nothing readable, so no Action
+        for (const char* path : {"configuredevice", "removedevice"}) {
+            const auto refused = route(router, "POST", std::string("/management/v1/") + path, body);
+            EXPECT(error_message(refused) == "Invalid JSON: nested deeper than 64 levels");
+        }
+        const auto updated = route(router, "POST", "/management/v1/updatedevice", body);
+        EXPECT(error_message(updated) == "Invalid JSON body: expected an object");
+    }
+
+    {
         // case: a moveaxislease value with surrounding spaces is read as its number
         auto telescope = std::make_shared<route_table_stubs::TelescopeStub>(9701);
         telescope->set_connected(true);
@@ -454,25 +472,25 @@ int main() {
     }
 
     {
-        // case: a moveaxislease past the book's 256 leases is InvalidOperation
+        // case: leases of clients that went stale make room in a full moveaxislease book
         auto telescope = std::make_shared<route_table_stubs::TelescopeStub>(9720);
         telescope->set_connected(true);
         const Registered registered(telescope);
-        auto now = std::chrono::steady_clock::now();
-        alpacahttp::Router router([](catalog::DeviceCatalog&) {}, 0, [&now] { return now; });
+        alpacahttp::Router router;
         const std::string base = "/api/v1/telescope/9720/";
         const auto lease = [&](int client) {
             const std::string id = "&ClientID=" + std::to_string(client);
             EXPECT(error_number(route(router, "PUT", base + "connected", "Connected=true" + id)) == 0);
             return route(router, "PUT", base + "action", "Action=moveaxislease&Parameters=30" + id);
         };
-        for (int client = 0; client < 256; ++client) {
-            EXPECT(error_number(lease(client)) == 0);
+        EXPECT(error_number(lease(1)) == 0);
+        // 255 clients that set a lease and were never heard from again.
+        for (int gone = 0; gone < 255; ++gone) {
+            EXPECT(telescope->move_axis_leases().set_lease("8#10.0.0.9#" + std::to_string(gone), 30));
         }
-        now += std::chrono::minutes(11);  // the registrations go stale; the leases stay in the book
-        const auto refused = lease(1000);
-        EXPECT(error_number(refused) == 0x40B);
-        EXPECT(error_message(refused) == "moveaxislease: 256 clients already hold a MoveAxis lease on this telescope");
+        EXPECT(json_of(lease(1000)).value("Value", "") == "30");
+        const auto held = telescope->move_axis_leases().leased_clients();
+        EXPECT(held == std::vector<std::string>({"0##1", "0##1000"}));
     }
 
     {
@@ -878,6 +896,171 @@ int main() {
         EXPECT(sink.level_of("register_device_from_config: ignoring a stored Persisted uuu focuser 9715 as a peer") ==
                LogLevel::Debug);
         unregister(DeviceType::Focuser, 9716);
+    }
+
+    {
+        // case: an edit that names the device it replaces keeps that device when the new config is refused
+        static const catalog::Field<bool> kFail{.key = "fail", .default_value = false};
+        static const std::vector<catalog::FieldRef> fields{kCount.ref(), kFail.ref()};
+        auto peers = std::make_shared<std::vector<int>>();
+        const auto extend = [peers](catalog::DeviceCatalog& c) {
+            for (const DeviceType type : {DeviceType::Focuser, DeviceType::Rotator}) {
+                catalog::Schema schema = uuu_schema(type);
+                schema.fields = fields;
+                c.add(std::move(schema));
+                catalog::Factory factory;
+                factory.key = {"uuu", type};
+                factory.bind = [peers, type](const catalog::DeviceConfig& config, int n,
+                                             const catalog::BindContext& context) {
+                    peers->clear();
+                    for (const auto& peer : context.peers) peers->push_back(peer.device_number);
+                    if (config.get(kFail)) throw std::runtime_error("factory refused");
+                    catalog::BindResult result;
+                    result.driver = std::make_unique<ProbeDriver>(type, n);
+                    return result;
+                };
+                c.add(std::move(factory));
+            }
+        };
+        const ScratchCwd cwd("replaces");
+        const CaseSink sink;
+        alpacahttp::Router router(extend);
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        const auto configure = [&router](const std::string& fields_text) {
+            return route(router, "POST", "/management/v1/configuredevice", R"({"vendor":"uuu",)" + fields_text + "}");
+        };
+        const auto stored = [] {
+            nlohmann::json devices = nlohmann::json::parse(read_text("config/registered_devices.json"));
+            return devices.is_object() ? devices["devices"] : devices;
+        };
+        EXPECT(error_number(configure(R"("deviceType":"focuser","deviceNumber":9740,"count":1)")) == 0);
+        EXPECT(error_number(configure(R"("deviceType":"focuser","deviceNumber":9741,"count":2)")) == 0);
+        const auto original = registry.get_device(DeviceType::Focuser, 9740);
+        const nlohmann::json before = stored();
+        const std::string unique_id = original->get_unique_id();
+        const std::string replaces =
+            R"("replaces":{"deviceType":"focuser","deviceNumber":9740},"uniqueId":")" + unique_id + '"';
+
+        // Refused by the factory, and because another device holds the number.
+        EXPECT(error_number(configure(R"("deviceType":"rotator","deviceNumber":9742,"fail":true,)" + replaces)) != 0);
+        EXPECT(error_number(configure(R"("deviceType":"focuser","deviceNumber":9741,)" + replaces)) != 0);
+        EXPECT(registry.get_device(DeviceType::Focuser, 9740) == original);
+        EXPECT(registry.get_device(DeviceType::Rotator, 9742) == nullptr);
+        EXPECT(stored() == before);
+
+        // Accepted at the same place, with the ID kept and the old entry no peer.
+        EXPECT(error_number(configure(R"("deviceType":"focuser","deviceNumber":9740,"count":7,)" + replaces)) == 0);
+        const auto edited = registry.get_device(DeviceType::Focuser, 9740);
+        EXPECT(edited != nullptr && edited != original);
+        EXPECT(edited->get_unique_id() == unique_id);
+        EXPECT(*peers == std::vector<int>{9741});
+        EXPECT(stored().size() == 2);
+        EXPECT(stored()[0]["count"] == 7);
+        EXPECT(!stored()[0].contains("replaces"));
+
+        // Accepted with another type and number: the old entry goes.
+        EXPECT(error_number(configure(R"("deviceType":"rotator","deviceNumber":9742,"count":8,)" + replaces)) == 0);
+        EXPECT(registry.get_device(DeviceType::Focuser, 9740) == nullptr);
+        EXPECT(registry.get_device(DeviceType::Rotator, 9742)->get_unique_id() == unique_id);
+        EXPECT(stored().size() == 2);
+        EXPECT(stored()[1]["deviceType"] == "rotator");
+
+        // A device that is gone is no error: the edit adds it.
+        EXPECT(error_number(configure(R"("deviceType":"focuser","deviceNumber":9743,)" + replaces)) == 0);
+
+        for (const char* bad : {R"("replaces":3)", R"("replaces":{"deviceType":"focuser"})",
+                                R"("replaces":{"deviceType":"focuser","deviceNumber":-1})"}) {
+            EXPECT(error_message(configure(R"("deviceType":"focuser","deviceNumber":9744,)" + std::string(bad))) ==
+                   "Field 'replaces' must be an object with a deviceType and a deviceNumber");
+        }
+        EXPECT(error_message(configure(R"("deviceType":"focuser","deviceNumber":9744,)"
+                                       R"("replaces":{"deviceType":"toaster","deviceNumber":0})")) ==
+               "Invalid device type: toaster");
+        unregister(DeviceType::Focuser, 9741);
+        unregister(DeviceType::Focuser, 9743);
+        unregister(DeviceType::Rotator, 9742);
+    }
+
+    {
+        // case: the password in a device address is masked for clients and kept through an edit
+        static const catalog::Field<std::string> kFeed{.key = "feed", .default_value = "", .role = catalog::Role::Url};
+        static const std::vector<catalog::FieldRef> fields{kCount.ref(), kFeed.ref()};
+        auto seen = std::make_shared<std::vector<std::string>>();  // the address each bind received
+        const auto extend = [seen](catalog::DeviceCatalog& c) {
+            catalog::Schema schema = uuu_schema(DeviceType::Focuser);
+            schema.fields = fields;
+            c.add(std::move(schema));
+            catalog::Factory factory;
+            factory.key = {"uuu", DeviceType::Focuser};
+            factory.bind = [seen](const catalog::DeviceConfig& config, int n, const catalog::BindContext&) {
+                seen->push_back(config.get(kFeed));
+                if (config.get(kCount) == 13) throw std::runtime_error("factory refused");
+                catalog::BindResult result;
+                result.driver = std::make_unique<ProbeDriver>(DeviceType::Focuser, n);
+                return result;
+            };
+            c.add(std::move(factory));
+        };
+        const ScratchCwd cwd("url-password");
+        const CaseSink sink;
+        const std::string kPassword = "hunter2-p@ss";
+        const std::string kStored = "http://joe:" + kPassword + "@feed.test/a.json";
+        const std::string kMasked = "http://joe:********@feed.test/a.json";
+        const auto shown = [&](alpacahttp::Router& router, const char* path) {
+            const auto response = route(router, "GET", path);
+            EXPECT(response.body().find("hunter2") == std::string::npos);
+            const nlohmann::json listed = json_of(response);
+            for (const auto& device : listed["Value"]) {
+                if (device.value("DeviceNumber", -1) == 9745) return device["Config"];
+            }
+            return nlohmann::json();
+        };
+        const auto configure = [](alpacahttp::Router& router, const std::string& feed, const std::string& more) {
+            return route(
+                router, "POST", "/management/v1/configuredevice",
+                R"({"vendor":"uuu","deviceType":"focuser","deviceNumber":9745,"feed":")" + feed + '"' + more + "}");
+        };
+        {
+            alpacahttp::Router router(extend);
+            // A mask with nothing stored is not a password.
+            EXPECT(error_number(configure(router, kMasked, "")) == 0x401);
+            EXPECT(error_number(configure(router, kStored, "")) == 0);
+            const nlohmann::json config = shown(router, "/management/v1/configureddevices");
+            EXPECT(config["feed"] == kMasked);
+            const std::string edit = R"(,"replaces":{"deviceType":"focuser","deviceNumber":9745},"uniqueId":")" +
+                                     config.value("uniqueId", "") + '"';
+
+            // The edit form sends back what it was shown, here with another path.
+            EXPECT(error_number(configure(router, "http://joe:********@feed.test/b.json", edit + R"(,"count":2)")) ==
+                   0);
+            EXPECT(seen->back() == "http://joe:" + kPassword + "@feed.test/b.json");
+            EXPECT(read_text("config/registered_devices.json").find("********") == std::string::npos);
+            // Not to another host, and not into a device of another ID.
+            const auto elsewhere = configure(router, "http://joe:********@evil.test/a.json", edit);
+            EXPECT(error_number(elsewhere) == 0x401);
+            EXPECT(
+                error_message(elsewhere) ==
+                "Enter the password in feed again: the server keeps a password only for the address it was saved with");
+            EXPECT(error_number(configure(router, kMasked, R"(,"uniqueId":"6f1c2b9e-0000-4000-8000-000000001818")")) ==
+                   0x401);
+            // A new password replaces it, and an address without one drops it.
+            EXPECT(error_number(configure(router, "http://joe:other@feed.test/", edit)) == 0);
+            EXPECT(seen->back() == "http://joe:other@feed.test/");
+            EXPECT(error_number(configure(router, "http://feed.test/", edit)) == 0);
+            EXPECT(seen->back() == "http://feed.test/");
+            // Saved for the next part: a device whose factory refuses it at the next start.
+            EXPECT(error_number(configure(router, kStored, edit)) == 0);
+            std::string text = read_text("config/registered_devices.json");
+            const std::string feed_key = "\"feed\"";
+            text.insert(text.find(feed_key), "\"count\": 13, ");
+            std::ofstream("config/registered_devices.json") << text;
+            unregister(DeviceType::Focuser, 9745);
+        }
+        {
+            alpacahttp::Router router(extend);
+            EXPECT(shown(router, "/management/v1/faileddevices")["feed"] == kMasked);
+        }
+        EXPECT(!sink.any_contains("hunter2"));
     }
 
     {
