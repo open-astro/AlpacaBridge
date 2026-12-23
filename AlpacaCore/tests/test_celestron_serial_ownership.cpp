@@ -52,14 +52,14 @@ TEST_CASE("Celestron serial - a connect refuses a port another device holds", "[
 TEST_CASE("Celestron serial - the link holds its port and releases it on disconnect",
           "[celestron][serial][issue1202]") {
     alpacacore::test::PtyResponder device(alpacacore::test::answer_handset_echo, "Celestron handset");
-    cases::wrapper_holds_and_releases_port(CelestronProtocolWrapper::instance(), serial_info(device.slave_path()),
-                                           device.slave_path());
+    CelestronProtocolWrapper wrapper;
+    cases::wrapper_holds_and_releases_port(wrapper, serial_info(device.slave_path()), device.slave_path());
 }
 
 TEST_CASE("Celestron serial - a command on a retuned port times out and the line settings come back",
           "[celestron][serial][issue1202]") {
     alpacacore::test::PtyResponder device(alpacacore::test::answer_handset_echo, "Celestron handset");
-    auto& wrapper = CelestronProtocolWrapper::instance();
+    CelestronProtocolWrapper wrapper;
     cases::retuned_port_times_out_and_recovers(wrapper, serial_info(device.slave_path()), device,
                                                [&] { (void)wrapper.send_command("V", true, 300); });
 }

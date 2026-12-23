@@ -72,7 +72,7 @@ private:
     alpacacore::test::PtyResponder device_;
 };
 
-// The NexStar wrapper (a process singleton) connected to a pty that answers every chunk with the reply set last.
+// A NexStar wrapper connected to a pty that answers every chunk with the reply set last.
 class Wire {
 public:
     explicit Wire(int response_timeout_ms = 500)
@@ -100,7 +100,7 @@ public:
         return fresh;
     }
 
-    cel::CelestronProtocolWrapper& wrapper = cel::CelestronProtocolWrapper::instance();
+    cel::CelestronProtocolWrapper wrapper;
 
 private:
     std::string reply_now() {
@@ -199,7 +199,7 @@ TEST_CASE("Celestron scan - the probe sets 9600 baud, flushes stale input and ke
 // held link as a second mount), not clearing the last connect error, or not clearing the last loss reason.
 TEST_CASE("Celestron NexStar wrapper - connect checks its target first and starts with no stale error or fault",
           "[celestron][telescope][protocol][unit][mutation]") {
-    auto& wrapper = cel::CelestronProtocolWrapper::instance();
+    cel::CelestronProtocolWrapper wrapper;
     {
         Wire wire;
         cel::ConnectionInfo serial;
@@ -208,7 +208,7 @@ TEST_CASE("Celestron NexStar wrapper - connect checks its target first and start
         cel::ConnectionInfo empty_host;
         empty_host.type = cel::ConnectionType::Network;
         CHECK_FALSE(wrapper.connect(empty_host));
-        CHECK(wrapper.is_connected());
+        CHECK(wire.wrapper.is_connected());
     }
 
     cel::ConnectionInfo missing;
@@ -253,7 +253,7 @@ TEST_CASE("Celestron NexStar wrapper - a disconnect closes the TCP connection",
     REQUIRE(::listen(listener, 1) == 0);
     REQUIRE(::getsockname(listener, reinterpret_cast<sockaddr*>(&address), &size) == 0);
 
-    auto& wrapper = cel::CelestronProtocolWrapper::instance();
+    cel::CelestronProtocolWrapper wrapper;
     wrapper.disconnect();
     REQUIRE(::close(STDIN_FILENO) == 0);  // give the client's socket descriptor zero
     REQUIRE(wrapper.connect(network(ntohs(address.sin_port))));
@@ -291,7 +291,7 @@ TEST_CASE("Celestron NexStar wrapper - the TCP socket has 200 ms send and receiv
 
     alpacacore::test::FakeMountServer server;
     REQUIRE(server.ok());
-    auto& wrapper = cel::CelestronProtocolWrapper::instance();
+    cel::CelestronProtocolWrapper wrapper;
     wrapper.disconnect();
     REQUIRE(wrapper.connect(network(server.port())));
     g_rcv_usec.store(-1);
@@ -315,7 +315,7 @@ TEST_CASE("Celestron NexStar wrapper - a TCP send that fails without a hangup ke
           "[celestron][telescope][protocol][tcp][mutation]") {
     alpacacore::test::FakeMountServer server;
     REQUIRE(server.ok());
-    auto& wrapper = cel::CelestronProtocolWrapper::instance();
+    cel::CelestronProtocolWrapper wrapper;
     wrapper.disconnect();
     REQUIRE(wrapper.connect(network(server.port())));
     int code = -1;
@@ -342,7 +342,7 @@ TEST_CASE("Celestron NexStar wrapper - a binary reply's terminator is awaited fo
         return chunk == "m" ? std::string("\x17") : std::string("#");  // no terminator after the model byte
     });
     REQUIRE(server.ok());
-    auto& wrapper = cel::CelestronProtocolWrapper::instance();
+    cel::CelestronProtocolWrapper wrapper;
     wrapper.disconnect();
     REQUIRE(wrapper.connect(network(server.port(), 50)));
     const auto started = std::chrono::steady_clock::now();
@@ -360,7 +360,7 @@ TEST_CASE("Celestron NexStar wrapper - a reply that reaches 65536 bytes without 
         return chunk == "Q" || chunk == "B" ? oversized : std::string("#");
     });
     REQUIRE(server.ok());
-    auto& wrapper = cel::CelestronProtocolWrapper::instance();
+    cel::CelestronProtocolWrapper wrapper;
     wrapper.disconnect();
     REQUIRE(wrapper.connect(network(server.port(), 5000)));
     std::string message;

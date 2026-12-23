@@ -18,6 +18,7 @@
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/util/serial_read.h>
 #include <alpacacore/util/serial_scan.h>
+#include <alpacacore/util/single_link.h>
 #include <alpacacore/util/synscan_handset_probe.h>
 #include <alpacacore/util/tcp_connect.h>
 #include <alpacacore/vendor/synscan/synscan_protocol_wrapper.h>
@@ -207,7 +208,14 @@ using util::parse_mode_byte;
 
 class SynScanProtocolWrapper::Impl {
 public:
-    Impl() : connected_(false), connection_type_(ConnectionType::Serial) {
+    // One SynScan mount per bridge.
+    static util::SingleLink<SynScanProtocolWrapper>& the_link() {
+        static util::SingleLink<SynScanProtocolWrapper> link;
+        return link;
+    }
+
+    explicit Impl(SynScanProtocolWrapper& owner)
+        : owner_(owner), connected_(false), connection_type_(ConnectionType::Serial) {
         serial_fd_ = -1;
         socket_fd_ = -1;
     }
@@ -226,15 +234,12 @@ public:
             return false;
         }
 
+        std::lock_guard<std::mutex> one_connect(the_link().connect_mutex());
         std::lock_guard<std::mutex> lock(mutex_);
 
-        if (connected_) {
-            // The protocol wrapper is a per-vendor singleton: a second device
-            // connecting through it would silently steal/tear down the first
-            // device's connection. Refuse instead.
-            throw AlpacaException(
-                "Only one SynScan mount per bridge: the shared SynScan "
-                "protocol wrapper is already connected");
+        // Before this wrapper's own state is touched: a refused Connect leaves the loss it still reports.
+        if (the_link().holder() != nullptr) {
+            throw AlpacaException("Only one SynScan mount per bridge: another SynScan mount is connected");
         }
 
         connection_type_ = info.type;
@@ -253,6 +258,7 @@ public:
         }
 
         connected_ = success;
+        if (success) the_link().hold(&owner_);
         return success;
     }
 
@@ -275,6 +281,7 @@ public:
         } else {
             disconnect_network();
         }
+        the_link().release(&owner_);
     }
 
     bool is_connected() const {
@@ -291,7 +298,7 @@ public:
 
     void set_interrupt(bool interrupt) noexcept { interrupt_.store(interrupt); }
 
-    void set_send_fault(std::function<int(const std::string&)> hook) {
+    static void set_send_fault(std::function<int(const std::string&)> hook) {
         std::lock_guard<std::mutex> lock(send_fault_mutex_);
         send_fault_ = std::move(hook);
     }
@@ -889,7 +896,7 @@ private:
         return util::send_all(socket_fd_, data.c_str(), data.length(), MSG_NOSIGNAL);
     }
 
-    int send_fault_for(const std::string& data) const {
+    static int send_fault_for(const std::string& data) {
         std::function<int(const std::string&)> hook;
         {
             std::lock_guard<std::mutex> lock(send_fault_mutex_);
@@ -1044,6 +1051,7 @@ private:
 
 private:
     mutable std::mutex mutex_;
+    SynScanProtocolWrapper& owner_;
     bool connected_;
     std::atomic<bool> link_lost_{false};  // set by fail_link_locked(), cleared by the next connect()
     // set_interrupt(): read without mutex_ by every reply read (ReadSpec::cancel), so a disconnect ends one in flight
@@ -1054,9 +1062,10 @@ private:
     // leaf mutex, never held across an exchange, so a getter never waits on the wire.
     mutable std::mutex fault_mutex_;
     std::string fault_;
-    // set_send_fault_for_testing() (#2753); empty in production. Its own leaf mutex, never held across the hook.
-    mutable std::mutex send_fault_mutex_;
-    std::function<int(const std::string&)> send_fault_;
+    // set_send_fault_for_testing() (#2753), for every wrapper; empty in production. Its own leaf mutex, never held
+    // across the hook.
+    static inline std::mutex send_fault_mutex_;
+    static inline std::function<int(const std::string&)> send_fault_;
     ConnectionType connection_type_;
     ConnectionInfo connection_info_;
     // The last command's reply never came or came broken: the next command but a stop resynchronises first (#3710).
@@ -1070,13 +1079,10 @@ private:
     std::string last_connect_error_;
 };
 
-SynScanProtocolWrapper::SynScanProtocolWrapper() : pimpl_(std::make_unique<Impl>()) {}
+SynScanProtocolWrapper::SynScanProtocolWrapper() : pimpl_(std::make_unique<Impl>(*this)) {}
 SynScanProtocolWrapper::~SynScanProtocolWrapper() = default;
 
-SynScanProtocolWrapper& SynScanProtocolWrapper::instance() {
-    static SynScanProtocolWrapper wrapper;
-    return wrapper;
-}
+SynScanProtocolWrapper* SynScanProtocolWrapper::link_holder_for_testing() noexcept { return Impl::the_link().holder(); }
 
 bool SynScanProtocolWrapper::connect(const ConnectionInfo& info, const std::atomic<bool>* cancel) {
     return pimpl_->connect(info, cancel);
@@ -1099,7 +1105,7 @@ bool SynScanProtocolWrapper::link_alive() const noexcept { return pimpl_->link_a
 std::string SynScanProtocolWrapper::link_fault() const { return pimpl_->link_fault(); }
 
 void SynScanProtocolWrapper::set_send_fault_for_testing(std::function<int(const std::string& command)> hook) {
-    pimpl_->set_send_fault(std::move(hook));
+    Impl::set_send_fault(std::move(hook));
 }
 
 std::string SynScanProtocolWrapper::send_command(const std::string& command,

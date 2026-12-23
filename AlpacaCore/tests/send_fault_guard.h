@@ -21,7 +21,7 @@ namespace alpacacore::test {
 
 /// A send that fails with a chosen errno over TCP while the socket stays up (#2753), for a mount wrapper's
 /// set_send_fault_for_testing(): the failure a send timeout or EHOSTUNREACH makes in production, which the fakes'
-/// hangups cannot build (decision 0009 rule 2a). `Wrapper` is the vendor's protocol wrapper singleton.
+/// hangups cannot build (decision 0009 rule 2a). `Wrapper` is the vendor's protocol wrapper; the fault is in every one.
 ///
 /// Fails each command @p matches accepts with @p err while armed, and clears the seam when it dies, so a failing
 /// REQUIRE cannot leave it set for the next case. `failed()` counts the sends it failed.
@@ -29,7 +29,7 @@ template <class Wrapper>
 class SendFaultGuard {
 public:
     SendFaultGuard(int err, std::function<bool(const std::string&)> matches) : err_(err), matches_(std::move(matches)) {
-        Wrapper::instance().set_send_fault_for_testing([this](const std::string& command) {
+        Wrapper::set_send_fault_for_testing([this](const std::string& command) {
             if (armed_.load() && matches_(command)) {
                 failed_.fetch_add(1);
                 return err_;
@@ -37,7 +37,7 @@ public:
             return 0;
         });
     }
-    ~SendFaultGuard() { Wrapper::instance().set_send_fault_for_testing({}); }
+    ~SendFaultGuard() { Wrapper::set_send_fault_for_testing({}); }
     SendFaultGuard(const SendFaultGuard&) = delete;
     SendFaultGuard& operator=(const SendFaultGuard&) = delete;
 

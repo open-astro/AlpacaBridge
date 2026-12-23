@@ -482,6 +482,23 @@ and delegates. `connect()` calls `disconnect_locked()`; external callers call
 `disconnect()`. All protocol wrappers follow this (gemini/ioptron/synscan/
 celestron/bisque/zwo-mount).
 
+### A driver owns its link: no shared wrapper object (#3906)
+
+A mount driver owns its protocol wrapper as a member and never reaches one through `instance()`. Its destructor joins
+every thread that uses the wrapper before the members are destroyed. While the iOptron, Celestron NexStar and SynScan mounts shared one wrapper per
+process, a second configured entry closed the port, sent stops and commands to the mount, and cleared the loss of the
+entry in use.
+
+- A vendor that allows one mount per bridge keeps which wrapper has the link in a `util::SingleLink`
+  (`util/single_link.h`). `connect()` holds its `connect_mutex()` before the wrapper's own lock and throws when another
+  wrapper is the holder; `disconnect_locked()` releases it after the port closes, on a lost link too. A refused Connect
+  changes nothing on the mount in use.
+- A stop owed after a lost link (`util::RelinkMotionStop`) belongs to its own driver. A refused Connect and a Disconnect
+  keep it, the entry's next successful Connect sends it, and it never goes to another entry's mount. It ends with the
+  driver when the entry is removed; the loss is in the log.
+- Bisque still shares its wrapper and checks a session number on connect, close and `link_alive()`.
+- Tests: the `#3906` scenarios in `mount_scenarios.h` and `test_single_link.cpp`.
+
 ### Arduino-class serial devices reset when the port opens (QHYCFW3)
 
 A USB-serial bridge (CP2102, CH340, FTDI) asserts DTR on `open()`, and an

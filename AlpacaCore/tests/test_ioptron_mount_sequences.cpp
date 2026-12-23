@@ -65,9 +65,11 @@ TEST_CASE("iOptron - seeded commands keep the reported motion consistent with th
 
 TEST_CASE("iOptron - shared motion scenarios", "[ioptron][telescope][unit][mount-scenarios]") {
     alpacacore::test::MountScenarios::run([] { return std::make_unique<WireSequence>(make_mount); },
-                                          {.skips = {
-                                               {Scenario::FailedStopKeepsCap, kBlind},
-                                               {Scenario::FailedAbortKeepsCap, kBlind},
-                                               {Scenario::LostJogReply, kBlind},
-                                           }});
+                                          {.skips =
+                                               {
+                                                   {Scenario::FailedStopKeepsCap, kBlind},
+                                                   {Scenario::FailedAbortKeepsCap, kBlind},
+                                                   {Scenario::LostJogReply, kBlind},
+                                               },
+                                           .one_mount_per_bridge = true});
 }

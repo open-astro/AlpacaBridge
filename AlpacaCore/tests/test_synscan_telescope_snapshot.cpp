@@ -282,7 +282,7 @@ struct SerialRig : SynScanRig<SerialHandset> {
               response_timeout_ms) {}
 };
 
-// The wrapper is a process-wide singleton, and ~PolledRig disconnects only a driver that still reads Connected: a
+// One SynScan link per process, and ~PolledRig disconnects only a driver that still reads Connected: a
 // serial case declares this right after its rig, so the driver is disconnected first whatever it reads, and the port
 // is released for the next case. It swallows a throw as ~PolledRig does: it runs while a failed REQUIRE unwinds, and a
 // throw then would reach std::terminate.
@@ -493,7 +493,7 @@ TEST_CASE("SynScan snapshot - past the staleness bound DeviceState is empty with
     rig.clock().advance(alpacacore::util::kLinkStalenessBound + seconds(1));
     rig.poll_now();
     CHECK_FALSE(driver->get_connected());
-    CHECK_FALSE(sc::SynScanProtocolWrapper::instance().is_connected());  // the loss from silence releases the port
+    CHECK(sc::SynScanProtocolWrapper::link_holder_for_testing() == nullptr);  // the loss from silence releases the port
     CHECK(driver->get_device_state().empty());
     CHECK_FALSE(has_entry(*driver, "TimeStamp"));
     try {
@@ -1353,6 +1353,8 @@ void disconnect_interrupts_a_silent_read(Rig& rig) {
     auto* const driver = &rig.driver();
     REQUIRE(rig.timeout_ms == 5000);  // the default, not a test-shortened one
     REQUIRE(rig.connect());           // the poll is parked on the task clock
+    const auto* const wrapper = sc::SynScanProtocolWrapper::link_holder_for_testing();
+    REQUIRE(wrapper != nullptr);
     REQUIRE(driver->get_connected());
     st->mute = true;
     const int before = st->transactions.load();
@@ -1367,7 +1369,7 @@ void disconnect_interrupts_a_silent_read(Rig& rig) {
     CHECK(elapsed < seconds(1));
     CHECK_FALSE(driver->get_connected());
     CHECK(driver->get_link_fault().empty());
-    CHECK(sc::SynScanProtocolWrapper::instance().link_fault().empty());
+    CHECK(wrapper->link_fault().empty());
 
     st->mute = false;
     driver->set_connected(true);
@@ -1392,7 +1394,7 @@ TEST_CASE("SynScan snapshot - a disconnect interrupts a read a silent handset ne
     disconnect_interrupts_a_silent_read(rig);
 }
 
-// The wrapper is one per process: only a driver with a session of its own raises its interrupt (#2070). A second
+// Each driver interrupts only its own wrapper (#2070, #3906). A second
 // SynScan device that never connected, disconnected or destroyed while the first one's exchange is on the wire, must
 // leave that exchange to finish, or the connected mount takes a failed read for another device's teardown. The
 // exchange is a direct wrapper call, the same read the connected driver's poll and bodies make.
@@ -1416,7 +1418,7 @@ TEST_CASE("SynScan snapshot - a never-connected second device's teardown leaves 
     std::atomic<bool> threw{false};
     std::thread exchange([&threw] {
         try {
-            (void)sc::SynScanProtocolWrapper::instance().is_goto_in_progress();
+            (void)sc::SynScanProtocolWrapper::link_holder_for_testing()->is_goto_in_progress();
         } catch (const std::exception&) {
             threw = true;
         }
@@ -1434,7 +1436,7 @@ TEST_CASE("SynScan snapshot - a never-connected second device's teardown leaves 
     CHECK_FALSE(threw.load());
     CHECK(connected->get_connected());
     CHECK(connected->get_link_fault().empty());
-    CHECK(sc::SynScanProtocolWrapper::instance().link_fault().empty());
+    CHECK(sc::SynScanProtocolWrapper::link_holder_for_testing()->link_fault().empty());
     st->latency_ms = 0;
     connected->set_connected(false);
 }
@@ -1490,7 +1492,7 @@ std::function<bool(const std::string&)> after_goto() {
 // Rule 3: Connected false, operations NotConnected, DeviceState empty, the port released.
 void check_lost(alpacacore::TelescopeDriver& driver) {
     CHECK_FALSE(driver.get_connected());
-    CHECK_FALSE(sc::SynScanProtocolWrapper::instance().is_connected());
+    CHECK(sc::SynScanProtocolWrapper::link_holder_for_testing() == nullptr);
     CHECK(driver.get_device_state().empty());
     require_alpaca_error([&] { (void)driver.get_right_ascension(); }, err::NotConnected);
     require_alpaca_error([&] { (void)driver.get_slewing(); }, err::NotConnected);
@@ -1722,7 +1724,7 @@ TEST_CASE("SynScan Link - a cable pulled during the connect fails the Connect wi
     rig.fake().handset->unplug_on(on_command('V'));  // the first handshake query; the connect swallows its failure
     require_alpaca_error([&] { driver.set_connected(true); }, err::NotConnected);
     CHECK_FALSE(driver.get_connected());
-    CHECK_FALSE(sc::SynScanProtocolWrapper::instance().is_connected());
+    CHECK(sc::SynScanProtocolWrapper::link_holder_for_testing() == nullptr);
     rig.fake().replug();
     driver.set_connected(true);
     CHECK(driver.get_connected());

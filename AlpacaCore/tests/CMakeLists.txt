@@ -51,6 +51,7 @@ set(TEST_SOURCES
     test_polled_state.cpp
     test_fifo_mutex.cpp
     test_link_epoch.cpp
+    test_single_link.cpp
     # The bounded outbound TCP connect the mount wrappers share (#2711).
     test_tcp_connect.cpp
     # The TCP endpoint claim the ZWO and Rainbow Astro mount wrappers share.

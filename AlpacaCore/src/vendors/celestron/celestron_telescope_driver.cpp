@@ -246,7 +246,7 @@ public:
         cancel_async_tasks();
         if (connected_) stop_jogs_before_close();
         if (connected_.exchange(false)) {
-            CelestronProtocolWrapper::instance().disconnect();  // noexcept; idle siblings do not own the wrapper
+            wrapper_.disconnect();  // noexcept
         }
     }
 
@@ -299,7 +299,7 @@ public:
     // the wrapper keeps until the next Connect; a Disconnect hides it with connected_.
     std::string get_link_fault() const override {
         if (connected_.load()) {
-            std::string lost = CelestronProtocolWrapper::instance().link_fault();
+            std::string lost = wrapper_.link_fault();
             if (!lost.empty()) return lost;
         }
         return polled_.fault();
@@ -342,12 +342,12 @@ public:
             ilock.lock();
             // Cancel + join the status poll and the background slew/pulse task
             // threads BEFORE closing: the task threads take mutex_ and send on the
-            // shared wrapper, so leaving them running across the protocol
+            // wrapper, so leaving them running across the protocol
             // disconnect would race it.
             stop_status_poller();
             cancel_async_tasks();
         }
-        auto& protocol = CelestronProtocolWrapper::instance();
+        auto& protocol = wrapper_;
         if (relink) {
             clear_session_state();
             protocol.disconnect();
@@ -443,7 +443,7 @@ public:
             }
         }
         // The pass-through exchanges run outside mutex_ (the wrapper serialises the wire).
-        const auto reading = CelestronProtocolWrapper::instance().get_gps_reading();
+        const auto reading = wrapper_.get_gps_reading();
         if (!reading.linked) return util::format_gps_status(false, std::nullopt, std::nullopt);
         return util::format_gps_status(true, reading.latitude_degrees, reading.longitude_degrees);
     }
@@ -467,9 +467,9 @@ public:
         if (util::allowed_raw_read(util::RawCommandProtocol::NexStar, wire)) {
             // A read has a reply. Sent blind, a reply later than the drain would answer the next exchange (#2858),
             // so it goes out as an exchange and the reply is dropped.
-            (void)CelestronProtocolWrapper::instance().send_command(wire);
+            (void)wrapper_.send_command(wire);
         } else {
-            CelestronProtocolWrapper::instance().send_command_blind(wire);
+            wrapper_.send_command_blind(wire);
         }
         return "";
     }
@@ -480,7 +480,7 @@ public:
         check_connected();
         const std::string wire = util::checked_raw_command(util::RawCommandProtocol::NexStar, util::kCommandBoolMember,
                                                            command, allow_raw_motion_commands());
-        return CelestronProtocolWrapper::instance().send_command(wire) == "1";
+        return wrapper_.send_command(wire) == "1";
     }
 
     std::string command_string(std::string_view command, bool raw) override {
@@ -488,7 +488,7 @@ public:
         check_connected();
         const std::string wire = util::checked_raw_command(
             util::RawCommandProtocol::NexStar, util::kCommandStringMember, command, allow_raw_motion_commands());
-        return CelestronProtocolWrapper::instance().send_command(wire);
+        return wrapper_.send_command(wire);
     }
 
     AlignmentMode get_alignment_mode() const override {
@@ -688,8 +688,7 @@ public:
             // commits the write. A Park that already sent its tracking stop (or published AtPark) refuses it, so a
             // nonzero mode never lands after Park's T 0; a write that goes out first is overridden by that T 0.
             const auto owns = [this] { return connected_ && !parked_ && !(parking_ && park_stopped_tracking_); };
-            if (!send_motion_locked(lock, owns,
-                                    [mode] { CelestronProtocolWrapper::instance().set_tracking_mode(mode); })) {
+            if (!send_motion_locked(lock, owns, [this, mode] { wrapper_.set_tracking_mode(mode); })) {
                 check_connected();
                 throw AlpacaException("Tracking is not allowed while parked", AlpacaError::InvalidWhileParked);
             }
@@ -702,7 +701,7 @@ public:
             std::lock_guard<std::mutex> lock(mutex_);
             check_connected();
         }
-        CelestronProtocolWrapper::instance().set_tracking_mode(mode);
+        wrapper_.set_tracking_mode(mode);
         std::lock_guard<std::mutex> lock(mutex_);
         if (connected_) {
             set_tracking_mode_cached_locked(mode);
@@ -745,7 +744,7 @@ public:
         }
         double ra_percent = (rate.ra / kSiderealDegPerSec) * 100.0;
         double dec_percent = (rate.dec / kSiderealDegPerSec) * 100.0;
-        auto& protocol = CelestronProtocolWrapper::instance();
+        auto& protocol = wrapper_;
         protocol.set_autoguide_rate(0, ra_percent);
         protocol.set_autoguide_rate(1, dec_percent);
         std::lock_guard<std::mutex> lock(mutex_);
@@ -907,7 +906,7 @@ public:
         seams_.clock_resync(ClockResyncStep::ClientWriting);
         LocationInfo info = current_location();
         info.latitude_degrees = latitude;
-        CelestronProtocolWrapper::instance().set_location(info);
+        wrapper_.set_location(info);
         std::lock_guard<std::mutex> lock(mutex_);
         site_latitude_cached_ = latitude;
         site_longitude_cached_ = info.longitude_degrees;
@@ -932,7 +931,7 @@ public:
         seams_.clock_resync(ClockResyncStep::ClientWriting);
         LocationInfo info = current_location();
         info.longitude_degrees = longitude;
-        CelestronProtocolWrapper::instance().set_location(info);
+        wrapper_.set_location(info);
         std::lock_guard<std::mutex> lock(mutex_);
         site_latitude_cached_ = info.latitude_degrees;
         site_longitude_cached_ = longitude;
@@ -1073,9 +1072,9 @@ private:
     };
 
     // The mount's clock, or nothing when it does not answer. Touches no driver state: the caller has mutex_ free.
-    static std::optional<MountClock> read_mount_clock() {
+    std::optional<MountClock> read_mount_clock() {
         try {
-            TimeInfo info = CelestronProtocolWrapper::instance().get_time();
+            TimeInfo info = wrapper_.get_time();
             using namespace std::chrono;
             int year = 2000 + info.year;
             sys_days date = sys_days{std::chrono::year{year} / std::chrono::month{static_cast<unsigned>(info.month)} /
@@ -1117,7 +1116,7 @@ public:
         // before this reaches the wire leaves the mount clock to it, and whichever time write is later on the wire
         // is the one UTCDate publishes, whatever order the two publish in.
         std::uint64_t sequence = 0;
-        CelestronProtocolWrapper::instance().set_time_if([&]() -> std::optional<TimeInfo> {
+        wrapper_.set_time_if([&]() -> std::optional<TimeInfo> {
             std::lock_guard<std::mutex> lock(mutex_);
             ++utc_write_generation_;
             sequence = ++time_write_sequence_;
@@ -1252,7 +1251,7 @@ private:
             if (!known_moving) seams_.clock_resync(ClockResyncStep::Exchange);
             try {
                 if (!known_moving)
-                    CelestronProtocolWrapper::instance().set_time_if_alignment_checked(
+                    wrapper_.set_time_if_alignment_checked(
                         [&](const CelestronProtocolWrapper::AlignmentAnswer& alignment) -> std::optional<TimeInfo> {
                             std::lock_guard<std::mutex> lock(mutex_);
                             if (!connected_ || link_lost() || ctx.stop_reason() != util::StopReason::None) {
@@ -1345,8 +1344,8 @@ public:
         try {
             send_motion_locked(
                 lock, [] { return true; },
-                [] {
-                    auto& protocol = CelestronProtocolWrapper::instance();
+                [this] {
+                    auto& protocol = wrapper_;
                     protocol.level_start(0);
                     protocol.level_start(1);
                 });
@@ -1465,8 +1464,7 @@ public:
                 hooks.poll_slewing = [&] { return poll_hardware_slewing(lock, park_claim); };
                 const auto stop_tracking = [&] {
                     const bool sent = send_motion_locked(
-                        lock, [&] { return still_mine(ctx); },
-                        [] { CelestronProtocolWrapper::instance().set_tracking_mode(0); });
+                        lock, [&] { return still_mine(ctx); }, [this] { wrapper_.set_tracking_mode(0); });
                     if (sent) {
                         set_tracking_mode_cached_locked(0);  // the mount was told, whoever owns the slot now
                         park_stopped_tracking_ = true;       // #3109: set_tracking(true) refuses from here on
@@ -1531,7 +1529,7 @@ public:
     // The stop exchanges: cancel the GOTO, then both axes to rate 0. Each stop is tried on its own so one failure
     // does not skip the others. Returns the first failure's message, or an empty string when every stop was
     // answered (#742). The wrapper's per-link lock serialises them, so the caller has mutex_ free (decision 0016).
-    static std::string stop_park_slew_wire() { return util::stop_goto_and_axes(CelestronProtocolWrapper::instance()); }
+    std::string stop_park_slew_wire() const { return util::stop_goto_and_axes(wrapper_); }
 
     void clear_motion_errors_locked() {
         last_slew_error_.clear();
@@ -1674,13 +1672,13 @@ public:
     }
 
     // With mutex_ free, inside the send gate. A both-axes stop is the GOTO cancel and both rates 0, as AbortSlew's.
-    static void send_cap_stop(int axis, std::uint8_t axes) {
+    void send_cap_stop(int axis, std::uint8_t axes) {
         if (axes == util::MotionOwner::kBothAxes) {
             const std::string error = stop_park_slew_wire();
             if (!error.empty()) throw AlpacaException(error, AlpacaError::DriverException);
             return;
         }
-        CelestronProtocolWrapper::instance().move_axis_variable_rate(axis, 0.0);
+        wrapper_.move_axis_variable_rate(axis, 0.0);
     }
 
     // True while the cap body of `axis` still owns its move: connected, not cancelled or superseded, no newer command
@@ -1716,7 +1714,7 @@ public:
                 }
                 hc = hc_available_;
             }
-            auto& protocol = CelestronProtocolWrapper::instance();
+            auto& protocol = wrapper_;
             // As AbortSlew's verification reads it: the hand controller's GOTO flag, else this axis's slew-done.
             const bool moving = hc ? protocol.is_goto_in_progress() : !protocol.is_slew_done(axis);
             return util::MotionStatusReading{moving, clock_.now()};
@@ -1735,7 +1733,7 @@ public:
                 } catch (const AlpacaException&) {  // NOLINT(bugprone-empty-catch): an unknown model reads RA/Dec
                 }
             }
-            auto& protocol = CelestronProtocolWrapper::instance();
+            auto& protocol = wrapper_;
             const int bits = precise ? 24 : 16;
             // The axis's coordinate: axis 0 reports it as hours (the field axis_miss_arcsec scales back by 15).
             double first = 0.0;
@@ -1973,7 +1971,7 @@ public:
         // The MC_AUX_GUIDE duration byte counts 10 ms steps, 255 per command, chained up to 25.5 s.
         util::check_pulse_guide_arguments(kCommandLimits, direction, duration);
         std::lock_guard<std::mutex> ilock(initiator_mutex_);
-        auto& protocol = CelestronProtocolWrapper::instance();
+        auto& protocol = wrapper_;
 
         int axis = -1;
         int velocity = 0;
@@ -2117,7 +2115,7 @@ public:
                             std::unique_lock<std::mutex> chunk_lock(mutex_);
                             const bool sent = send_motion_locked(
                                 chunk_lock, [&] { return pulse_owns_locked(ctx, claim); },
-                                [&] { CelestronProtocolWrapper::instance().pulse_guide_axis(axis, velocity, chunk); });
+                                [&] { wrapper_.pulse_guide_axis(axis, velocity, chunk); });
                             if (!sent) {
                                 return;  // superseded or cancelled: the newer command owns this axis
                             }
@@ -2304,7 +2302,7 @@ public:
                         const bool sent = send_motion_locked(
                             lock, [&] { return body_owns_locked(ctx); },
                             [&] {
-                                auto& protocol = CelestronProtocolWrapper::instance();
+                                auto& protocol = wrapper_;
                                 if (use_passthrough) {
                                     protocol.mc_goto_fast(0, ra_raw);
                                     protocol.mc_goto_fast(1, dec_raw);
@@ -2333,7 +2331,7 @@ public:
                 auto start_grace = std::chrono::seconds(2);
                 bool saw_slewing = false;
                 int completion_poll_failures = 0;
-                auto& protocol = CelestronProtocolWrapper::instance();
+                auto& protocol = wrapper_;
                 while (true) {
                     if (!ctx.wait_for(std::chrono::milliseconds(250))) {
                         // Cancelled (AbortSlew, disconnect / destruction, or a superseding motion):
@@ -2502,9 +2500,9 @@ public:
         // is not bounded. A failed alignment query bounds the Sync.
         bool sets_reference = false;
         if (!sync_completed_this_session_) {
-            sets_reference = !hc_available_ || without_lock(lock, [] {
+            sets_reference = !hc_available_ || without_lock(lock, [this] {
                 try {
-                    return !CelestronProtocolWrapper::instance().is_aligned();
+                    return !wrapper_.is_aligned();
                 } catch (const std::exception&) {
                     return false;
                 }
@@ -2520,7 +2518,7 @@ public:
         const bool hc = hc_available_;
         const bool precise = use_precise_commands_;
         without_lock(lock, [&] {
-            auto& protocol = CelestronProtocolWrapper::instance();
+            auto& protocol = wrapper_;
             if (hc) {
                 int bits = precise ? 24 : 16;
                 uint32_t ra_raw = encode_ra_raw(ra, bits);
@@ -2684,8 +2682,7 @@ public:
             // command out, and the cap's own stop waits its turn in the send gate and finds the jog gone.
             try {
                 send_motion_locked(
-                    lock, [] { return true; },
-                    [axis] { CelestronProtocolWrapper::instance().move_axis_variable_rate(axis, 0.0); });
+                    lock, [] { return true; }, [this, axis] { wrapper_.move_axis_variable_rate(axis, 0.0); });
             } catch (const std::exception& ex) {
                 last_home_error_.clear();
                 last_slew_error_ = std::string("MoveAxis stop failed: ") + ex.what();
@@ -2722,7 +2719,7 @@ public:
             try {
                 const bool sent = send_motion_locked(
                     lock, [this, &mine] { return !lost_locked(mine); },
-                    [&] { CelestronProtocolWrapper::instance().move_axis_variable_rate(axis, rate); });
+                    [&] { wrapper_.move_axis_variable_rate(axis, rate); });
                 if (sent) jog.confirm();
             } catch (const std::exception&) {
                 // A rate command that threw (a timeout) may still have reached the mount, and Slewing stays true: the
@@ -2884,7 +2881,7 @@ public:
                 if (!owns()) return std::nullopt;
                 hc = hc_available_;
             }
-            auto& protocol = CelestronProtocolWrapper::instance();
+            auto& protocol = wrapper_;
             // As the slew body polls: the hand controller's GOTO flag, else both motor controllers' slew-done.
             // The flag alone never verifies: the position must also hold still.
             const bool moving =
@@ -2964,7 +2961,7 @@ private:
         }
         if (!ra && !dec) return;
         try {
-            CelestronProtocolWrapper::instance().stop_axes_before_close(ra, dec, kDisconnectStopBudget);
+            wrapper_.stop_axes_before_close(ra, dec, kDisconnectStopBudget);
         } catch (const std::exception& e) {
             ALPACA_LOG_WARN("Celestron", std::string("Disconnect: stopping MoveAxis failed: ") + e.what());
             std::lock_guard<std::mutex> lock(mutex_);
@@ -3262,7 +3259,7 @@ private:
 
     // Decision 0009: lost when the module latched the loss (a fault stood past the staleness bound, or the probe saw
     // the port gone), or at once on positive evidence: the wrapper saw the serial port gone and released it. Lock-free.
-    bool link_lost() const { return polled_.link_lost() || !CelestronProtocolWrapper::instance().link_alive(); }
+    bool link_lost() const { return polled_.link_lost() || !wrapper_.link_alive(); }
 
     // NotConnected before a NotImplemented answer (ASCOM contract precedence).
     void ensure_connected() const {
@@ -3497,7 +3494,7 @@ private:
     // Throws what the protocol throws for the slewing flag or the equatorial pair; the slow fields keep their last
     // value when the mount does not answer them.
     Sample sample_raw(const SamplePlan& plan) const {
-        auto& protocol = CelestronProtocolWrapper::instance();
+        auto& protocol = wrapper_;
         Sample sample;
         if (plan.read_slewing) {
             if (plan.hc_slewing) {
@@ -3637,7 +3634,7 @@ private:
         if (frame.value.tracking_mode >= 0) {
             return frame.value.tracking_mode;
         }
-        const int mode = without_lock(lock, [] { return CelestronProtocolWrapper::instance().get_tracking_mode(); });
+        const int mode = without_lock(lock, [this] { return wrapper_.get_tracking_mode(); });
         polled_.write([mode](PolledFrame& held) { held.tracking_mode = mode; });
         return mode;
     }
@@ -3815,7 +3812,7 @@ private:
         } catch (...) {
             // Positive evidence (decision 0009 rule 2a): the wrapper saw the serial port gone, in this tick or in an
             // earlier exchange. The loss latches at once, so the poll ends after this tick.
-            if (!CelestronProtocolWrapper::instance().link_alive()) {
+            if (!wrapper_.link_alive()) {
                 polled_.lose_link();
             }
             throw;
@@ -3825,7 +3822,7 @@ private:
     // The poll's on_lost(), once per loss: the stamp (decision 0009 rule 3, the task clock) and the transport release.
     void release_lost_link() {
         link_lost_at_.note(clock_.now());
-        CelestronProtocolWrapper::instance().disconnect();
+        wrapper_.disconnect();
     }
 
 public:
@@ -3862,7 +3859,7 @@ private:
         const int axis = leftover.watch.axes == util::MotionOwner::kPrimaryAxis ? 0 : 1;
         bool done = false;
         try {
-            auto& protocol = CelestronProtocolWrapper::instance();
+            auto& protocol = wrapper_;
             done = leftover.home ? protocol.is_level_done(axis) : protocol.is_slew_done(axis);
         } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): still driven until a read says done
         }
@@ -3956,7 +3953,7 @@ private:
         if (read_site) {
             std::optional<LocationInfo> site;
             try {
-                site = CelestronProtocolWrapper::instance().get_location();
+                site = wrapper_.get_location();
             } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): the null site below fails the tick
             }
             std::lock_guard<std::mutex> lock(mutex_);
@@ -4082,7 +4079,7 @@ private:
         try {
             const SamplePlan landed_plan = sample_plan_locked(true);
             std::tie(hardware_slewing, landed) = without_lock(lock, [&] {
-                auto& protocol = CelestronProtocolWrapper::instance();
+                auto& protocol = wrapper_;
                 bool slewing = false;
                 if (hc_slewing) {
                     slewing = protocol.is_goto_in_progress();
@@ -4135,9 +4132,9 @@ private:
         std::optional<std::string> error;  // the exchange failed: what it threw
     };
 
-    static HomeProbe probe_homing_complete() {
+    HomeProbe probe_homing_complete() {
         try {
-            auto& protocol = CelestronProtocolWrapper::instance();
+            auto& protocol = wrapper_;
             const bool ra_done = protocol.is_level_done(0);
             const bool dec_done = protocol.is_level_done(1);
             return {ra_done && dec_done, std::nullopt};
@@ -4275,9 +4272,7 @@ private:
                                    : std::make_pair(util::wrap_hours(lst), 90.0 + latitude);
         }
         // The same live pier read as check_goto_pier_side(), so the gate always finds the side it reads.
-        const char hw_side =
-            hc_available_ ? without_lock(lock, [] { return CelestronProtocolWrapper::instance().get_pier_side(); })
-                          : '0';
+        const char hw_side = hc_available_ ? without_lock(lock, [this] { return wrapper_.get_pier_side(); }) : '0';
         check_connected();
         const double hour_angle = hw_side == 'E' ? -6.0 : 6.0;
         return {util::wrap_hours(lst - hour_angle), latitude < 0.0 ? -90.0 : 90.0};
@@ -4314,9 +4309,9 @@ private:
             return false;
         }
         last_site_info_attempt_ = now;
-        const auto info = without_lock(lock, [] {
+        const auto info = without_lock(lock, [this] {
             try {
-                return std::optional<LocationInfo>(CelestronProtocolWrapper::instance().get_location());
+                return std::optional<LocationInfo>(wrapper_.get_location());
             } catch (...) {
                 return std::optional<LocationInfo>();
             }
@@ -4342,7 +4337,7 @@ private:
                 return info;
             }
         }
-        return CelestronProtocolWrapper::instance().get_location();
+        return wrapper_.get_location();
     }
 
     // Centralized pier-safety gate used by both sync and async slew paths.
@@ -4351,7 +4346,7 @@ private:
         bool aligned = false;
         std::string aligned_detail;
         try {
-            aligned = without_lock(lock, [] { return CelestronProtocolWrapper::instance().is_aligned(); });
+            aligned = without_lock(lock, [this] { return wrapper_.is_aligned(); });
             aligned_detail = aligned ? "J=truthy" : "J=false";
         } catch (const std::exception& e) {
             aligned_detail = std::string("J-query-failed: ") + e.what();
@@ -4386,7 +4381,7 @@ private:
         if (mode == 0) {
             return;
         }
-        if (send_motion_locked(lock, owns, [mode] { CelestronProtocolWrapper::instance().set_tracking_mode(mode); })) {
+        if (send_motion_locked(lock, owns, [this, mode] { wrapper_.set_tracking_mode(mode); })) {
             set_tracking_mode_cached_locked(mode);
         }
     }
@@ -4446,7 +4441,7 @@ private:
         const bool have_site = ensure_site_info_cached(lock);
         check_connected();
         if (!have_site) return false;
-        const char hw_side = without_lock(lock, [] { return CelestronProtocolWrapper::instance().get_pier_side(); });
+        const char hw_side = without_lock(lock, [this] { return wrapper_.get_pier_side(); });
         check_connected();
         const int current = hw_side == 'W' ? 0 : (hw_side == 'E' ? 1 : -1);
         if (current < 0) return false;
@@ -4559,7 +4554,7 @@ private:
         bool sent = false;
         try {
             sent = send_motion_locked(lock, still_mine, [&] {
-                auto& protocol = CelestronProtocolWrapper::instance();
+                auto& protocol = wrapper_;
                 if (hc) {
                     protocol.goto_ra_dec_raw(ra_raw_target, dec_raw_target, precise);
                 } else {
@@ -4712,6 +4707,9 @@ private:
     }
 
     int device_number_;
+    // This entry's own link (#3906): nothing sent, stopped or closed here can reach another entry's mount. mutable:
+    // a getter's read is an exchange too.
+    mutable CelestronProtocolWrapper wrapper_;
     ConnectionInfo connection_info_;
     // Set by the auto-detect factory; empty for an explicit port or host.
     // connection_resolved_ is true once a connect has run the resolver, so a

@@ -93,5 +93,6 @@ TEST_CASE("SynScan - shared motion scenarios", "[synscan][telescope][unit][mount
                                                    {Scenario::LostJogReply, kBlind},
                                                    {Scenario::JogOverHome, "the handset protocol has no FindHome"},
                                                },
-                                           .relink_stop_fails_connect = true});
+                                           .relink_stop_fails_connect = true,
+                                           .one_mount_per_bridge = true});
 }

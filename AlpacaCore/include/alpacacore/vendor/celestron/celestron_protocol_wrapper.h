@@ -77,7 +77,17 @@ struct TimeInfo {
 
 class CelestronProtocolWrapper {
 public:
-    static CelestronProtocolWrapper& instance();
+    /// Each driver owns its wrapper: the port, the loss latch and the lock are this object's own, so no call of one
+    /// configured entry reaches or closes another entry's mount (#3906). connect() refuses while another wrapper has
+    /// the vendor's one link per bridge (util::SingleLink).
+    CelestronProtocolWrapper();
+    /// Disconnects.
+    ~CelestronProtocolWrapper();
+    CelestronProtocolWrapper(const CelestronProtocolWrapper&) = delete;
+    CelestronProtocolWrapper& operator=(const CelestronProtocolWrapper&) = delete;
+
+    /// The connected wrapper, or null: a case reaches the wrapper of the driver under test through it.
+    static CelestronProtocolWrapper* link_holder_for_testing() noexcept;
 
     /// Over TCP the lookup and the connect go through util::connect_tcp() (#2712): they end within 7000 ms,
     /// or within 50 ms of @p cancel being set (the driver's AsyncConnectable::connect_cancel()).
@@ -207,9 +217,6 @@ public:
     bool set_time_if_alignment_checked(const std::function<std::optional<TimeInfo>(const AlignmentAnswer&)>& prepare);
 
 private:
-    CelestronProtocolWrapper();
-    ~CelestronProtocolWrapper();
-
     class Impl;
     std::unique_ptr<Impl> pimpl_;
 };

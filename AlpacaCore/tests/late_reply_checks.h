@@ -34,7 +34,7 @@
 
 namespace alpacacore::test {
 
-/// A wrapper (the process-wide singleton) connected to a scripted hand controller, over TCP or a pty.
+/// A wrapper connected to a scripted hand controller, over TCP or a pty.
 template <typename Wrapper, typename Info, typename Type>
 class LateReplyRig {
 public:
@@ -62,7 +62,7 @@ public:
     LateReplyRig(const LateReplyRig&) = delete;
     LateReplyRig& operator=(const LateReplyRig&) = delete;
 
-    static Wrapper& wrapper() { return Wrapper::instance(); }
+    Wrapper& wrapper() { return wrapper_; }
 
     /// The next `command` is answered only after its timeout: its reply comes in front of the next non-stop one's.
     void answer_late(char command) {
@@ -177,6 +177,7 @@ private:
     bool silent_ = false;
     std::unique_ptr<FakeMountServer> server_;
     std::unique_ptr<PtyResponder> pty_;
+    Wrapper wrapper_;
 };
 
 /// A reply that comes after its command timed out answers no later command, and costs one echo.

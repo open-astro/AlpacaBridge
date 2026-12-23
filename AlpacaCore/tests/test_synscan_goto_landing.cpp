@@ -4103,7 +4103,7 @@ TEST_CASE("SynScan GOTO landing - a Disconnect ends a tick waiting on the hold o
     std::atomic<bool> ended_while_hunt_holds{false};
     std::atomic<bool> hook_done{false};
     alpacacore::vendor::synscan::seams_for_testing(*h.driver).closing.set([&] {
-        alpacacore::vendor::synscan::SynScanProtocolWrapper::instance().set_interrupt(false);
+        alpacacore::vendor::synscan::SynScanProtocolWrapper::link_holder_for_testing()->set_interrupt(false);
         ended_while_hunt_holds =
             alpacacore::test::wait_until([&] { return probe_ended.load(); }, std::chrono::seconds(3));
         hook_done = true;

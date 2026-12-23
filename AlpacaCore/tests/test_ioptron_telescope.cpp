@@ -938,7 +938,7 @@ using alpacacore::test::wait_until;
 void require_lost(alpacacore::TelescopeDriver& driver, std::string_view reason) {
     CHECK_FALSE(driver.get_connected());
     CHECK(driver.get_device_state().empty());
-    CHECK_FALSE(io::iOptronProtocolWrapper::instance().is_connected());  // the port is released
+    CHECK(io::iOptronProtocolWrapper::link_holder_for_testing() == nullptr);  // the port is released
     require_alpaca_error([&] { (void)driver.get_right_ascension(); }, AlpacaError::NotConnected);
     require_alpaca_error([&] { (void)driver.get_slewing(); }, AlpacaError::NotConnected);
     require_alpaca_error([&] { (void)driver.get_at_park(); }, AlpacaError::NotConnected);
@@ -1233,7 +1233,7 @@ TEST_CASE("iOptron Link - a loss during Connect fails it with NotConnected and k
     CHECK_FALSE(driver->get_connected());
     CHECK(driver->get_link_fault().empty());
     CHECK_FALSE(io::consume_mount_link_lost_at_for_testing(*driver).has_value());
-    CHECK_FALSE(io::iOptronProtocolWrapper::instance().is_connected());
+    CHECK(io::iOptronProtocolWrapper::link_holder_for_testing() == nullptr);
 }
 
 TEST_CASE("iOptron Link - the loss reason stays until Disconnect", "[ioptron][telescope][unit][fake][link-lost]") {
@@ -1345,7 +1345,7 @@ TEST_CASE("iOptron Link - an exchange that starts after link loss does not stamp
     bool lost_before_exchange = false;
     clock.on_now = [&] {
         clock.on_now = {};
-        io::iOptronProtocolWrapper::instance().lose_link("Link went away before the Sync exchange");
+        io::iOptronProtocolWrapper::link_holder_for_testing()->lose_link("Link went away before the Sync exchange");
         lost_before_exchange = true;
     };
     require_alpaca_error([&] { driver->sync_to_coordinates(0.0, 0.0); }, AlpacaError::NotConnected);
@@ -1750,7 +1750,7 @@ TEST_CASE("iOptron Telescope Driver - configured UTC sync publishes only a succe
     if (fail_write) {
         alpacacore::vendor::ioptron::seams_for_testing(*driver).clock_sync_body.set([] {
             // A closed transport makes the blind write throw; silence alone is permitted by this protocol.
-            alpacacore::vendor::ioptron::iOptronProtocolWrapper::instance().disconnect();
+            alpacacore::vendor::ioptron::iOptronProtocolWrapper::link_holder_for_testing()->disconnect();
         });
     }
     driver->set_connected(true);
@@ -2053,7 +2053,7 @@ TEST_CASE("iOptron Link - a reconnect whose stop for the running GOTO cannot be 
     CHECK(mount.unplugged());
     CHECK(mount.model().count(":Q#") == 1);
     CHECK_FALSE(driver->get_connected());
-    CHECK_FALSE(io::iOptronProtocolWrapper::instance().is_connected());  // the port is closed
+    CHECK(io::iOptronProtocolWrapper::link_holder_for_testing() == nullptr);  // the port is closed
     driver->set_connected(false);
 }
 
@@ -2227,7 +2227,7 @@ TEST_CASE("iOptron teardown releases the mount and warns when its disconnect not
     });
     driver.reset();
     CHECK(warnings == 1);
-    CHECK_FALSE(io::iOptronProtocolWrapper::instance().is_connected());
+    CHECK(io::iOptronProtocolWrapper::link_holder_for_testing() == nullptr);
 }
 
 TEST_CASE("iOptron reconnect stops a GOTO that may have been accepted before the cable was pulled",
@@ -2518,7 +2518,7 @@ TEST_CASE("iOptron mount serial - the connected port is claimed exclusively and 
         return;
     }
     alpacacore::test::PtyPair pty("iOptron mount exclusive test");
-    auto& protocol = alpacacore::vendor::ioptron::iOptronProtocolWrapper::instance();
+    alpacacore::vendor::ioptron::iOptronProtocolWrapper protocol;
     alpacacore::vendor::ioptron::ConnectionInfo info;
     info.type = alpacacore::vendor::ioptron::ConnectionType::Serial;
     info.port_path = pty.slave_path();
@@ -5010,7 +5010,7 @@ TEST_CASE("iOptron Telescope Driver - Slewing stays true for a PulseGuide after 
 // declination jump with the mount still. The next command now drains the late reply first.
 TEST_CASE("iOptron mount wrapper - a reply that arrives after its timeout is not read as the next command's reply",
           "[ioptron][telescope][unit][fake][late-reply]") {
-    auto& protocol = io::iOptronProtocolWrapper::instance();
+    io::iOptronProtocolWrapper protocol;
     const auto check_exchange = [&](FakeIoptronMount& mount, io::ConnectionInfo info) {
         info.response_timeout_ms = 1000;
         REQUIRE(protocol.connect(info));
@@ -5040,7 +5040,7 @@ TEST_CASE("iOptron mount wrapper - a position reply of the wrong shape is refuse
           "[ioptron][telescope][unit][fake][late-reply]") {
     alpacacore::test::FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);
     REQUIRE(mount.ok());
-    auto& protocol = alpacacore::vendor::ioptron::iOptronProtocolWrapper::instance();
+    alpacacore::vendor::ioptron::iOptronProtocolWrapper protocol;
     REQUIRE(protocol.connect(loopback_endpoint(mount.port())));
     // A :GLS# reply (23 characters, site longitude first; its latitude field is low enough that the nine digits
     // read as RA are in range), a bad pier digit, a non-digit, an RA of 360 degrees and one digit too many. Each fails
@@ -5059,7 +5059,7 @@ TEST_CASE("iOptron mount wrapper only removes acknowledgment bytes before a sign
           "[ioptron][telescope][unit][fake]") {
     FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
     REQUIRE(mount.ok());
-    auto& protocol = io::iOptronProtocolWrapper::instance();
+    io::iOptronProtocolWrapper protocol;
     REQUIRE(protocol.connect(loopback_endpoint(mount.port())));
 
     const std::string payload = "+0846720000000000001#";
@@ -5078,7 +5078,7 @@ TEST_CASE("iOptron mount wrapper clears its transport fault on explicit disconne
           "[ioptron][telescope][unit][fake][link-loss]") {
     FakeIoptronMount mount("0036", 0.0);
     REQUIRE(mount.ok());
-    auto& protocol = io::iOptronProtocolWrapper::instance();
+    io::iOptronProtocolWrapper protocol;
     const auto endpoint = loopback_endpoint(mount.port());
     REQUIRE(protocol.connect(endpoint));
 
@@ -5100,7 +5100,7 @@ TEST_CASE("iOptron mount wrapper clears its transport fault on explicit disconne
 
 TEST_CASE("iOptron mount wrapper refuses missing endpoints and preserves the first connected mount",
           "[ioptron][telescope][unit][fake]") {
-    auto& protocol = io::iOptronProtocolWrapper::instance();
+    io::iOptronProtocolWrapper protocol;
     io::ConnectionInfo missing;
     CHECK_FALSE(protocol.connect(missing));
     missing.type = io::ConnectionType::Network;
@@ -5122,7 +5122,7 @@ TEST_CASE("iOptron mount wrapper rejects a partial numeric field in either park 
           "[ioptron][telescope][unit][fake]") {
     FakeIoptronMount mount("0012", 0.0);
     REQUIRE(mount.ok());
-    auto& protocol = io::iOptronProtocolWrapper::instance();
+    io::iOptronProtocolWrapper protocol;
     REQUIRE(protocol.connect(loopback_endpoint(mount.port())));
 
     mount.set_park_position_reply("0360000x072000000#");
@@ -5140,7 +5140,7 @@ TEST_CASE("iOptron mount wrapper rejects a guide-rate field containing trailing 
           "[ioptron][telescope][unit][fake]") {
     FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
     REQUIRE(mount.ok());
-    auto& protocol = io::iOptronProtocolWrapper::instance();
+    io::iOptronProtocolWrapper protocol;
     REQUIRE(protocol.connect(loopback_endpoint(mount.port())));
 
     for (const char* reply : {"5x70#", "507x#", "5070x#", "+570#", "50-7#", " 570#"}) {
@@ -5203,7 +5203,7 @@ TEST_CASE("iOptron mount wrapper - bytes already queued before a command are dis
           "[ioptron][telescope][unit][fake][late-reply]") {
     alpacacore::test::FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);
     REQUIRE(mount.ok());
-    auto& protocol = alpacacore::vendor::ioptron::iOptronProtocolWrapper::instance();
+    alpacacore::vendor::ioptron::iOptronProtocolWrapper protocol;
     REQUIRE(protocol.connect(loopback_endpoint(mount.port())));
     // One :GEP# answered with two position replies: the second stays queued.
     mount.set_position_reply("+0000000000000000001#+0000000000000000001#");
@@ -7877,7 +7877,7 @@ TEST_CASE("iOptron Connect releases the mount when the state poll thread cannot 
         CHECK(contains(failure, "the state poll did not start"));
     }
     CHECK_FALSE(driver->get_connected());
-    CHECK_FALSE(io::iOptronProtocolWrapper::instance().is_connected());
+    CHECK(io::iOptronProtocolWrapper::link_holder_for_testing() == nullptr);
     driver->set_connected(true);
     CHECK(driver->get_connected());
     CHECK(driver->get_name() != "iOptron Telescope");
