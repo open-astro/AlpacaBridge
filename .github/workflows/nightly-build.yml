@@ -376,6 +376,8 @@ jobs:
             option: CELESTRON
           - mount: skywatcher
             option: SKYWATCHER
+          - mount: rainbowastro
+            option: RAINBOWASTRO
     steps:
       - name: Install build dependencies
         run: |
