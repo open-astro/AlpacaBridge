@@ -545,12 +545,12 @@ private:
                  const double slow = std::clamp(0.005, low, high);  // a mount can offer fixed rates only (#3909)
                  REQUIRE(slow < 60.0 / 3600.0);
                  m.call([&] { m.driver().move_axis(0, slow); });
-                 REQUIRE(m.state().axis_moving[0]);
+                 REQUIRE(MountSequence::moving(m.state()));  // Sky-Watcher's sequence reads a jog this slow as a pulse
                  m.lose_stops(true);
                  std::string kept;
                  REQUIRE(m.until([&] { return error_code_of([&] { (void)m.driver().get_slewing(); }, &kept) != 0; },
                                  std::chrono::seconds(90)));
-                 CHECK(m.state().axis_moving[0]);
+                 CHECK(MountSequence::moving(m.state()));
                  CHECK(kept.find(util::kStopNotVerifiedText) != std::string::npos);
              }},
             {Scenario::JogOverHome, "Slewing reads false after a MoveAxis over FindHome was stopped (#3905)",
