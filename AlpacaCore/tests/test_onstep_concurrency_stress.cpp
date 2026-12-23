@@ -159,9 +159,11 @@ TEST_CASE("OnStep telescope - concurrent connect/disconnect/slew/pulse stress", 
     // to be named. A real driver defect would show up as a code outside this
     // set, and guard.report() names every distinct one it saw.
     alpacacore::test::StressCallGuard guard{
-        alpacacore::AlpacaError::NotConnected,      alpacacore::AlpacaError::InvalidValue,
-        alpacacore::AlpacaError::InvalidOperation,  alpacacore::AlpacaError::ValueNotSet,
-        alpacacore::AlpacaError::NotImplemented,    alpacacore::AlpacaError::DriverException,
+        alpacacore::AlpacaError::NotConnected,
+        alpacacore::AlpacaError::InvalidValue,
+        alpacacore::AlpacaError::InvalidOperation,
+        alpacacore::AlpacaError::NotImplemented,
+        alpacacore::AlpacaError::DriverException,
         alpacacore::AlpacaError::InvalidWhileParked};  // a slew racing the storm's own Park
     alpacacore::test::run_lifecycle_stress(*driver, [&guard](AlpacaDriver& d) { telescope_operate(guard, d); });
 
@@ -282,10 +284,9 @@ TEST_CASE("OnStep telescope - Park and FindHome race the getters and a reconnect
     // once the fake has parked), and the canned fake answers some reads with what the
     // driver reports as DriverException.
     alpacacore::test::StressCallGuard guard{
-        alpacacore::AlpacaError::NotConnected,      alpacacore::AlpacaError::InvalidValue,
-        alpacacore::AlpacaError::InvalidOperation,  alpacacore::AlpacaError::ValueNotSet,
-        alpacacore::AlpacaError::NotImplemented,    alpacacore::AlpacaError::DriverException,
-        alpacacore::AlpacaError::InvalidWhileParked};
+        alpacacore::AlpacaError::NotConnected,     alpacacore::AlpacaError::InvalidValue,
+        alpacacore::AlpacaError::InvalidOperation, alpacacore::AlpacaError::NotImplemented,
+        alpacacore::AlpacaError::DriverException,  alpacacore::AlpacaError::InvalidWhileParked};
     std::atomic<bool> stop{false};
     std::vector<std::thread> readers;
     // Joins every reader on every way out.

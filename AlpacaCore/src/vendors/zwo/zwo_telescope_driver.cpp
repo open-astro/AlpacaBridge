@@ -387,11 +387,12 @@ public:
             }
             poll_stop_.store(true);
             protocol_.cancel_pending_io();
-            if (was_connected) stop_jogs_before_close(fault);
+            if (was_connected) stop_motion_before_close(fault);
             // open-astro#720: fence before teardown, so a pending GOTO setup
             // cannot send ":MS" after Connected=false returns. Disconnect is a
             // stop path, so it also reaps the body (decision 0006 rule 3).
             fence_goto();
+            end_goto_session();  // the mount runs an accepted GOTO on, unwatched
             goto_slot_.cancel_all_and_join();
             // A cap body sends nothing once connected_ is false (its gate checks it); join it before the link closes.
             move_axis_cap_.join();
@@ -402,8 +403,9 @@ public:
             // The teardown runs in its own slot, never detached: the destructor
             // (and the next connect) reaps it, so it can never touch a destroyed
             // driver (C2). Reap the previous teardown first, so two never run
-            // at once. A disconnect stops a MoveAxis only (above): an accepted
-            // GOTO keeps running after Connected=false.
+            // at once. A disconnect stops a MoveAxis, and a GOTO whose stop
+            // was not sent (above): any other accepted GOTO keeps running
+            // after Connected=false.
             teardown_slot_.cancel_all_and_join();
             // The body ignores its stop reason: the wipe and the close always run.
             teardown_slot_.start([this](util::OperationContext&) {
@@ -521,8 +523,8 @@ public:
                 parked_cached_ = false;
                 park_state_cached_.reset();
                 tracking_state_valid_ = false;
+                tracking_rate_valid_ = false;  // only a full connect reads it again
             }
-            tracking_rate_valid_ = false;
             target_ra_hours_ = 0.0;
             target_dec_degrees_ = 0.0;
             target_ra_set_ = false;
@@ -709,6 +711,7 @@ public:
             stop_poll_thread();
             stop_pulse_drain();
             fence_goto();
+            end_goto_session();
             goto_slot_.cancel_all_and_join();
             move_axis_cap_.join();
             clock_resync_slot_.cancel_all_and_join();  // a re-sync of the lost session never reaches this one
@@ -1045,12 +1048,10 @@ public:
         auto& protocol = protocol_;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (!tracking) {
-                goto_active_ = false;  // a commanded Tracking=false is off, GOTO or not
-            }
-            if (const auto frame = fresh_frame_locked(); frame && frame->tracking == tracking) {
-                return;  // a no-op write changes nothing, so it must not drop the poll in flight
-            }
+            const auto frame = fresh_frame_locked();
+            const bool no_op = frame && frame->tracking == tracking;
+            if (!tracking || no_op) goto_tracking_off_ = !tracking;  // turning it on counts once the mount took it
+            if (no_op) return;  // it changes nothing, so it must not drop the poll in flight
             snapshot_.write([](PolledFrame&) {});
         }
         auto wait_for_pulse_completion = [this](std::chrono::milliseconds max_wait) {
@@ -1082,40 +1083,36 @@ public:
             }
         };
 
+        // #3921: a ":Te" never lands between a Park's ":Td" and its ":hP" (#2097), nor on a mount that parked during
+        // the waits here. Park sends its own Tracking=false with initiator_mutex_ held, so only Tracking=true takes it,
+        // and not during the pulse wait, which would hold up an AbortSlew.
+        std::unique_lock<std::mutex> initiator_lock(initiator_mutex_, std::defer_lock);
         if (tracking) {
             wait_for_pulse_completion(std::chrono::milliseconds(1500));
+            initiator_lock.lock();
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (park_command_active_) {
+                    throw AlpacaException("Tracking cannot be turned on while the mount parks",
+                                          AlpacaError::InvalidOperation);
+                }
+            }
+            ensure_not_parked("Tracking");  // after the check above: a Park still running can end between the two
         }
 
-        std::optional<AlpacaException> last_error;
-        bool command_ok = false;
+        std::optional<AlpacaException> refused;
         try {
             protocol.set_tracking_enabled(tracking);
-            command_ok = true;
         } catch (const AlpacaException& e) {
-            last_error = e;
+            refused = e;
         }
-
         // Verification is control-path I/O, never a public getter's fallback.
-        const std::optional<bool> current_state = infer_tracking_from_status();
-
-        if (current_state.has_value() && current_state.value() == tracking) {
-            std::lock_guard<std::mutex> lock(mutex_);
-            tracking_state_cached_ = tracking;
-            tracking_state_valid_ = true;
-            write_frame_locked();
-            return;
-        }
-
-        if (command_ok) {
-            std::lock_guard<std::mutex> lock(mutex_);
-            tracking_state_cached_ = tracking;
-            tracking_state_valid_ = true;
-            write_frame_locked();
-            return;
-        }
-
-        // command_ok is false only when the write threw, which set last_error.
-        throw last_error.value();
+        if (infer_tracking_from_status() != tracking && refused) throw *refused;
+        std::lock_guard<std::mutex> lock(mutex_);
+        goto_tracking_off_ = !tracking;
+        tracking_state_cached_ = tracking;
+        tracking_state_valid_ = true;
+        write_frame_locked();
     }
 
     double get_focal_length() const override {
@@ -1315,7 +1312,7 @@ public:
             sidereal_at = sidereal_instant_locked();
         }
         if (!has_longitude) {
-            throw AlpacaException("SiteLongitude is not available for SiderealTime", AlpacaError::DriverException);
+            throw AlpacaException("SiteLongitude is not available for SiderealTime", AlpacaError::InvalidOperation);
         }
         return util::local_sidereal_hours(sidereal_at, longitude);
     }
@@ -1356,7 +1353,7 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         check_connected_locked();
         if (!site_coords_valid_) {
-            throw AlpacaException("Site coordinates not available", AlpacaError::ValueNotSet);
+            throw AlpacaException("Site coordinates not available", AlpacaError::InvalidOperation);
         }
         return site_latitude_deg_;
     }
@@ -1404,7 +1401,7 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         check_connected_locked();
         if (!site_coords_valid_) {
-            throw AlpacaException("Site coordinates not available", AlpacaError::ValueNotSet);
+            throw AlpacaException("Site coordinates not available", AlpacaError::InvalidOperation);
         }
         return site_longitude_deg_;
     }
@@ -1521,11 +1518,13 @@ public:
                     park_command_active_ = false;
                     park_motion_seen_ = false;
                 }
-                settle_.clear();
                 // decision 0022 rule 2: the ":Q" above is an abort, as AbortSlew's is, so it ends the window (this
                 // jog's, or that of the GOTO or Park it stopped) and Slewing reads the mount from here on. With the
                 // other axis still jogging no ":Q" went out and that jog keeps the window.
-                if (!other_axis_jogging) slew_hold_.clear();
+                if (!other_axis_jogging) {
+                    slew_hold_.clear();
+                    end_goto_watch_locked();
+                }
                 write_frame_locked();
             }
             initiator_lock.unlock();
@@ -1603,6 +1602,7 @@ public:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             jog.confirm();
+            end_goto_watch_locked();
             manual_axis_slewing_[axis] = true;
             // #2408, #2651: each non-zero MoveAxis restarts the dead-man, from the command's return.
             cap = move_axis_cap_.arm(axis, move_axis_time_limit());
@@ -1674,6 +1674,10 @@ public:
         try {
             set_tracking(*saved);
         } catch (const std::exception& ex) {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (park_command_active_ || parked_cached_) return;  // the Park that took over ends tracking
+            }
             ALPACA_LOG_WARN("ZWO", "Unable to restore tracking state after MoveAxis stop: " + std::string(ex.what()));
         }
     }
@@ -1846,7 +1850,7 @@ public:
             if (slew_hold_.active(now)) {
                 return true;
             }
-            if (goto_active_) return true;
+            if (own_goto_in_flight_locked()) return true;
         }
 
         std::lock_guard<std::mutex> lock(mutex_);
@@ -1860,7 +1864,7 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         check_connected_locked();
         if (!target_dec_set_) {
-            throw AlpacaException("TargetDeclination has not been set", AlpacaError::ValueNotSet);
+            throw AlpacaException::asked_too_early("TargetDeclination has not been set");
         }
         return target_dec_degrees_;
     }
@@ -1886,7 +1890,7 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         check_connected_locked();
         if (!target_ra_set_) {
-            throw AlpacaException("TargetRightAscension has not been set", AlpacaError::ValueNotSet);
+            throw AlpacaException::asked_too_early("TargetRightAscension has not been set");
         }
         return target_ra_hours_;
     }
@@ -2004,6 +2008,7 @@ public:
         }
         seams_.initiator("FindHome sent");
         std::lock_guard<std::mutex> lock(mutex_);
+        end_goto_watch_locked();
         parked_cached_ = false;
         park_command_active_ = false;
         park_motion_seen_ = false;
@@ -2066,6 +2071,7 @@ public:
         seams_.initiator("Park sent");
 
         std::lock_guard<std::mutex> lock(mutex_);
+        end_goto_watch_locked();
         parked_cached_ = false;
         park_command_active_ = true;
         park_command_started_ = clock_.now();
@@ -2092,11 +2098,23 @@ public:
         // claiming between the fence and ":Q".
         std::lock_guard<std::mutex> initiator_lock(initiator_mutex_);
         fence_goto();
+        {
+            // #3921: before the ":Q", which can fail: the stop check then sends it again. Not during a jog, a Park or a
+            // FindHome, which keep their own limit when it fails: a later ":Q" would stop a Park that then reads as
+            // parked, and a jog whose flag stays.
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!jog_park_or_home_locked()) {
+                if (goto_watch_) goto_watch_->target.reset();  // where this GOTO stops is no missed target
+                stop_unsent_ = true;
+                request_stop_verify_locked();
+            }
+        }
         seams_.initiator("AbortSlew");
         protocol_.abort_motion();
         std::unique_lock<std::mutex> lock(mutex_);
         end_caps(lock, util::MotionOwner::kBothAxes);  // #3905: a ":Q" that threw leaves the jogs and their caps
         clear_jogs_locked();
+        end_goto_watch_locked();
         manual_axis_tracking_restore_[0] = std::nullopt;
         manual_axis_tracking_restore_[1] = std::nullopt;
         park_command_active_ = false;
@@ -2117,6 +2135,9 @@ public:
 
         // 0..kDefaultMaxPulseGuideMs: the gate refuses a longer pulse (#2292); it is no longer clamped.
         const int effective_duration = duration;
+        if (effective_duration <= 0) {
+            return;
+        }
         double guide_rate_deg_per_sec = 0.0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -2124,12 +2145,9 @@ public:
         }
         guide_rate_deg_per_sec = std::abs(guide_rate_deg_per_sec);
         if (guide_rate_deg_per_sec <= 0.0) {
-            ALPACA_LOG_WARN("ZWO", "PulseGuide requested with zero guide rate; no motion will be applied");
-            return;
-        }
-
-        if (effective_duration <= 0) {
-            return;
+            // ITelescopeV4: a pulse that cannot move the mount is refused (#3921). Only the mount's own ":Ggr" reads 0.
+            throw AlpacaException("PulseGuide requires a guide rate above zero; set a GuideRate first",
+                                  AlpacaError::InvalidOperation);
         }
 
         {
@@ -2243,6 +2261,21 @@ public:
 
     void set_park() override {
         check_connected();
+        // Held to the end: no motion starts between the check and the mount storing its position.
+        std::lock_guard<std::mutex> initiator_lock(initiator_mutex_);
+        {
+            // As Slewing. A guide pulse does not count: stop_axes() ends it.
+            std::lock_guard<std::mutex> lock(mutex_);
+            const auto reading = snapshot_.read();
+            const bool reads_moving = reading && reading->value.status && !reading->value.parked.value_or(false) &&
+                                      !reading->value.status->stop_or_tracking;
+            const auto now = clock_.now();
+            if (own_command_moving_locked() || slew_hold_.active(now) || settle_.active(now) ||
+                (reads_moving && !pulse_guiding_locked(now))) {
+                throw AlpacaException("SetPark is not allowed while the mount is moving",
+                                      AlpacaError::InvalidOperation);
+            }
+        }
         stop_axes(util::MotionOwner::kBothAxes);
         if (!protocol_.set_custom_park_here()) {
             throw AlpacaException("Mount rejected set park request", AlpacaError::InvalidOperation);
@@ -2250,203 +2283,54 @@ public:
     }
 
     void slew_to_coordinates(double ra, double dec) override {
-        // slew_to_target() -> slew_to_target_async() handles ensure_not_parked and
-        // claim_slew(); avoid redundant mount queries here. The Tracking
-        // gate runs first, though: the target setters below write to the mount.
-        util::check_equatorial_slew(kCommandLimits, ra, dec, "SlewToCoordinates",
-                                    GateChecks{*this, "SlewToCoordinates"});
-        set_target_right_ascension(ra);
-        set_target_declination(dec);
-        slew_to_target();
+        wait_for_slew(start_slew_to_coordinates(ra, dec, "SlewToCoordinates"));
     }
 
     void slew_to_coordinates_async(double ra, double dec) override {
-        // slew_to_target_async() handles claim_slew() and the target
-        // checks. The parked and Tracking gate runs here too, before the target
-        // is replaced: both read cached state, and Tracking reads the mount (":GAT")
-        // only when its 2 s cache has aged out.
-        util::check_equatorial_slew(kCommandLimits, ra, dec, "SlewToCoordinatesAsync",
-                                    GateChecks{*this, "SlewToCoordinatesAsync"});
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            target_ra_hours_ = ra;
-            target_dec_degrees_ = dec;
-            target_ra_set_ = true;
-            target_dec_set_ = true;
-        }
-        slew_to_target_async();
+        start_slew_to_coordinates(ra, dec, "SlewToCoordinatesAsync");
     }
 
-    void slew_to_target() override {
-        // slew_to_target_async() handles ensure_not_parked and claim_slew().
-        slew_to_target_async();
+    void slew_to_target() override { wait_for_slew(start_slew_to_target()); }
 
-        // #2408 (#2396 AB-8): the poll loop stops a GOTO still running kDefaultSlewTimeout after ":MS" was accepted,
-        // and Slewing then raises that, so this wait outlasts the bound by a few polls and reports the stop.
-        const auto deadline = clock_.now() + kDefaultSlewTimeout + std::chrono::seconds(5);
-        while (clock_.now() < deadline) {
-            if (!slewing_without_settle()) {
-                wait_out_settle_time();
-                return;
-            }
-            clock_.sleep_for(std::chrono::milliseconds(200));
-        }
+    void slew_to_target_async() override { start_slew_to_target(); }
 
-        throw AlpacaException("Slew operation timed out", AlpacaError::DriverException);
-    }
-
-    // The synchronous slew's wait after the landing. An AbortSlew, a motion command or a disconnect ends the settle
-    // time and so this wait.
-    void wait_out_settle_time() {
-        for (;;) {
-            check_connected();
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                if (!settle_.active(clock_.now())) return;
-            }
-            clock_.sleep_for(std::chrono::milliseconds(200));
-        }
-    }
-
-    void slew_to_target_async() override {
+    // Returns the GOTO's claim, for wait_for_slew().
+    std::uint64_t start_slew_to_target() {
         check_connected();
-        // Pause the poll thread early so its protocol reads don't hold the
-        // protocol mutex while we set up the GOTO.  ensure_not_parked and
-        // claim_slew() use only cached state / atomics, so pausing
-        // the poll thread first is safe and avoids contention on Wi-Fi links.
-        poll_pause_.store(true);
-        // Sibling of the move_axis M9 fix: every gate below can throw -- never
-        // leave poll_pause_ stuck true.
-        double target_ra = 0.0;
-        double target_dec = 0.0;
-        // Until this call returns: past the initiator_mutex_ wait and the arm.
-        PendingCommand pending(*this);
-        try {
-            ensure_not_parked("SlewToTargetAsync");
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                if (!target_ra_set_ || !target_dec_set_) {
-                    throw AlpacaException("Target coordinates not set", AlpacaError::ValueNotSet);
-                }
-                target_ra = target_ra_hours_;
-                target_dec = target_dec_degrees_;
-            }
-            util::validate_ra_dec(target_ra, target_dec, "SlewToTargetAsync");
-            // ITelescopeV4: an equatorial slew with Tracking false is
-            // InvalidOperation (open-astro#1274; see require_tracking),
-            // checked before claim_slew() cancels a pulse in
-            // flight, so a refused slew leaves that motion alone.
-            require_tracking("SlewToTargetAsync");
-            claim_slew(pending);
-            seams_.initiator("SlewToTargetAsync");
-        } catch (...) {
-            poll_pause_.store(false);
-            throw;
-        }
-
-        // decision 0006 "Claim": initiator_mutex_ makes the claim and the start one step per initiator, so the body
-        // started last is always the one that holds goto_claim_. Only slew initiators take it; no body, fence, getter,
-        // connect or disconnect does, so holding it across start() cannot block a stale body.
-        std::lock_guard<std::mutex> initiator_lock(initiator_mutex_);
-        // #3905: the jogs are stopped before the first GOTO exchange, because the GOTO may never start.
-        // TODO: no rig evidence says what the firmware does with ":MS" over a directional move. The stops make it
-        // irrelevant.
-        try {
-            clear_jog_for_initiator();
-        } catch (...) {
-            poll_pause_.store(false);
-            throw;
-        }
-        std::uint64_t claim = 0;
-        bool setup_was_pending = false;
-        bool goto_was_active = false;
-        util::HoldWindow hold_before;
+        ensure_not_parked("SlewToTargetAsync");
+        double ra = 0.0;
+        double dec = 0.0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            // Race (b): a disconnect that fenced after check_connected() above.
-            if (!connected_.load()) {
-                poll_pause_.store(false);
-                throw AlpacaException("Telescope is not connected", AlpacaError::NotConnected);
+            if (!target_ra_set_ || !target_dec_set_) {
+                throw AlpacaException::asked_too_early("Target coordinates not set");
             }
-            // The claim comes before the flags (decision 0006 rule 3); a superseded body waiting at the send
-            // gate wakes and leaves.
-            claim = goto_generation_.bump();
-            goto_claim_ = claim;
-            goto_send_cv_.notify_all();
-            setup_was_pending = goto_setup_pending_;
-            goto_was_active = goto_active_;
-            hold_before = slew_hold_;
-            slew_hold_.arm(clock_.now(), std::chrono::seconds(5));
-            goto_active_ = true;
-            goto_setup_pending_ = true;
-            // open-astro#575: a fresh initiator is a clean start -- a client
-            // that retries a rejected goto must not be told the OLD goto
-            // failed.
-            clear_last_slew_error_locked();
-            parked_cached_ = false;
-            park_command_active_ = false;
-            park_motion_seen_ = false;
-            cached_equatorial_.reset();
-            write_frame_locked();
+            ra = target_ra_hours_;
+            dec = target_dec_degrees_;
         }
-
-        // The slot starts the new body without waiting for the one it replaces (decision 0006 rule 2).
-        try {
-            goto_slot_.start([this, target_ra, target_dec, claim](util::OperationContext& ctx) {
-                run_goto(ctx, claim, target_ra, target_dec);
-            });
-        } catch (...) {
-            // decision 0006 "Thread refusal": no body runs, so release the poll pause this call set and publish the
-            // stopped state, unless a fence took the claim meanwhile (initiator_mutex_ keeps other slews out).
-            poll_pause_.store(false);
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (goto_claim_ == claim) {
-                goto_setup_pending_ = false;
-                goto_active_ = setup_was_pending ? false : goto_was_active;
-                if (setup_was_pending) {
-                    slew_hold_.clear();
-                } else {
-                    slew_hold_ = hold_before;
-                }
-                write_frame_locked();
-            }
-            if (!connected_.load()) {
-                throw AlpacaException("Telescope is not connected", AlpacaError::NotConnected);
-            }
-            throw;
-        }
+        return start_slew(ra, dec, "SlewToTargetAsync");
     }
 
-    // The GOTO body: site/time sync, then ":Sr"/":Sd"/":MS" with the e3/e5/e7 retries. Every wire call goes through
+    // The GOTO body: site/time sync, then ":Sr"/":Sd"/":MS" with the one e7 retry. Every wire call goes through
     // the send gate (send_goto_locked()). decision 0006 "Claim": the body writes driver state only while it holds the
     // claim it was started for, and releases the poll pause in the same mutex_ section as its flag block; a body that
-    // lost the claim writes nothing, because the fence that took it already cleaned up.
+    // lost the claim writes nothing but the watch over a GOTO the mount took (send_goto_start(), #3921), because the
+    // fence that took the claim already cleaned up.
     void run_goto(util::OperationContext& ctx, std::uint64_t claim, double target_ra, double target_dec) {
         // open-astro#720: a GOTO that stops before ":MS" (or after the mount rejected it) started no slew, so it must
-        // not leave its 5 s Slewing force window behind.
-        auto abandon = [&]() {
+        // not leave its 5 s Slewing force window behind. A GOTO it was to replace runs on (#3921).
+        // decision 0022 rule 2: that window ends here, and Slewing raises a kept error.
+        auto abandon = [&](const std::string& error = {}) {
             std::lock_guard<std::mutex> lock(mutex_);
             if (goto_claim_ != claim) return;
-            slew_hold_.clear();
-            goto_active_ = false;
-            goto_setup_pending_ = false;
-            poll_pause_.store(false);
-        };
-        // open-astro#575: a stopped body (a fence, a newer GOTO, a lost link, Connected=false) is not a failure.
-        auto fail = [&](const std::string& what) {
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                if (goto_claim_ == claim && ctx.stop_reason() == util::StopReason::None && connected_.load()) {
-                    last_slew_error_ = "SlewToTargetAsync failed: " + what;
-                    // decision 0022 rule 2: a failed dispatch (a rejected or thrown ":MS", a failed setup) started
-                    // no slew, so its window ends here, as abandon()'s does; Slewing raises the kept error.
-                    slew_hold_.clear();
-                    goto_setup_pending_ = false;
-                    poll_pause_.store(false);
-                    return;
-                }
+            // open-astro#575: a stopped body (a fence, a newer GOTO, a lost link, Connected=false) is not a failure.
+            if (!error.empty() && ctx.stop_reason() == util::StopReason::None && connected_.load()) {
+                last_slew_error_ = "SlewToTargetAsync failed: " + error;
+                last_slew_error_claim_ = claim;
             }
-            abandon();
+            slew_hold_.clear();
+            goto_claim_ = 0;
+            poll_pause_.store(false);
         };
         auto send = [&](std::string_view label, auto&& fn) {
             std::unique_lock<std::mutex> lock(mutex_);
@@ -2465,37 +2349,25 @@ public:
                     bool accepted = false;
                     if (!send(":Sr", [&] { protocol.set_target_ra(target_ra); }) ||
                         !send(":Sd", [&] { protocol.set_target_dec(target_dec); }) ||
-                        !send(":MS", [&] { accepted = protocol.goto_target(); })) {
+                        !send(":MS", [&] { accepted = send_goto_start(claim, target_ra, target_dec); })) {
                         abandon();
                         return;
                     }
                     if (!accepted) {
                         throw AlpacaException("Mount rejected GOTO request", AlpacaError::InvalidOperation);
                     }
-                    std::lock_guard<std::mutex> lock(mutex_);
-                    if (goto_claim_ == claim) {
-                        goto_setup_pending_ = false;
-                        slew_hold_.arm(clock_.now(), std::chrono::seconds(5));
-                        // #2408: the slew bound and the landing check run from here, on this target.
-                        goto_bound_claim_ = claim;
-                        goto_accepted_at_ = clock_.now();
-                        goto_bound_ra_ = target_ra;
-                        goto_bound_dec_ = target_dec;
-                        // A stopped sample taken before MS acceptance cannot finish this GOTO.
-                        snapshot_.write([](PolledFrame&) {});
-                        poll_pause_.store(false);
-                    }
                     return;
                 } catch (const AlpacaException& ex) {
                     // #2408 (#2396 AB-2): ":MS" with no reply or "N/A" is not acceptance, and the mount may have
-                    // started: stop it and fail.
+                    // started: stop it and fail. The mount may miss that ":Q" too, so the watch send_goto_start() began
+                    // stays until a poll sees the mount at rest (#3921).
                     if (is_ms_unconfirmed_error(ex)) {
                         ALPACA_LOG_WARN("ZWO", std::string(ex.what()) + "; stopping the mount");
                         if (!send(":Q", [&] { protocol.abort_motion(); })) {
                             abandon();
                             return;
                         }
-                        fail(ex.what());
+                        abandon(ex.what());
                         return;
                     }
                     // #2408: e3 (busy) is a refusal too, never a stop-and-resend: nothing shows it is transient.
@@ -2522,13 +2394,13 @@ public:
                     } else {
                         ALPACA_LOG_WARN("ZWO", "GOTO failed: " + std::string(ex.what()));
                     }
-                    fail(ex.what());
+                    abandon(ex.what());
                     return;
                 }
             }
         } catch (const std::exception& ex) {
             ALPACA_LOG_WARN("ZWO", "GOTO failed: " + std::string(ex.what()));
-            fail(ex.what());
+            abandon(ex.what());
         }
     }
 
@@ -2555,7 +2427,7 @@ public:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (!target_ra_set_ || !target_dec_set_) {
-                throw AlpacaException("Target coordinates not set", AlpacaError::ValueNotSet);
+                throw AlpacaException::asked_too_early("Target coordinates not set");
             }
             target_ra = target_ra_hours_;
             target_dec = target_dec_degrees_;
@@ -2579,7 +2451,7 @@ public:
         }
         util::check_sync_bound(operation, reported, {target_ra, target_dec}, max_sync_offset_degrees());
         // A pending setup/retry must not consume the target registers replaced by Sync.
-        // This clears setup ownership/errors, not an accepted physical slew; moving-response recovery below stops it.
+        // An accepted GOTO stays watched until the mount takes the sync, which it refuses while it moves (e4).
         fence_goto();
         // The epoch is read in the reset's section (#2093): a pulse queued before it is dropped, one queued after it
         // moves the epoch this Sync checks.
@@ -2594,12 +2466,19 @@ public:
         // (open-astro#1925), and PulseGuide in the section that queues its pulse (#2093), so each check below and the
         // wire call it guards land wholly before that command or not at all.
         // Caller holds target_write_mutex_: a newer GOTO holds it across each MS attempt and clears
-        // goto_setup_pending_ on acceptance under it, so the check and MS acceptance cannot interleave.
+        // goto_claim_ on acceptance under it, so the check and MS acceptance cannot interleave.
         auto require_ownership = [&]() {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (slew_error_epoch_ != sync_epoch && !goto_setup_pending_) {
+            if (slew_error_epoch_ != sync_epoch && goto_claim_ == 0) {
                 throw AlpacaException("Sync superseded by a newer command", AlpacaError::InvalidOperation);
             }
+        };
+
+        // The mount took the sync, so it is at rest: a GOTO it ran is over, and its target means nothing in the new
+        // coordinates. Under target_write_mutex_, so a newer GOTO is not accepted yet.
+        auto goto_at_rest = [&]() {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (goto_watch_) end_goto_watch_locked();
         };
 
         auto attempt_sync = [&]() {
@@ -2607,6 +2486,7 @@ public:
             require_ownership();
             try {
                 protocol.sync_target_equatorial(target_ra, target_dec);
+                goto_at_rest();
                 return true;
             } catch (const AlpacaException& ex) {
                 if (is_equipment_moving_error(ex)) {
@@ -2619,18 +2499,24 @@ public:
                 protocol.set_target_ra(target_ra);
                 protocol.set_target_dec(target_dec);
                 protocol.sync_target();
+                goto_at_rest();
                 return true;
             }
+        };
+
+        // The ":Q" of this Sync. Where it stops a GOTO is no missed target.
+        auto stop_motion = [&]() {
+            std::lock_guard<std::mutex> target_lock(target_write_mutex_);
+            require_ownership();
+            protocol.abort_motion();
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (goto_watch_) goto_watch_->target.reset();
         };
 
         // :SMMC can fail with e4 (equipment moving) if the mount is still settling
         // from a prior slew.  Wait for motion to stop and retry.
         if (!attempt_sync()) {
-            {
-                std::lock_guard<std::mutex> target_lock(target_write_mutex_);
-                require_ownership();
-                protocol.abort_motion();
-            }
+            stop_motion();
             for (int retry = 0; retry < 5; ++retry) {
                 clock_.sleep_for(std::chrono::milliseconds(200));
                 end_jogs_sync_stopped(sync_epoch);
@@ -2643,11 +2529,7 @@ public:
             }
             if (!attempt_sync()) {
                 // Last resort: abort again and try the set-target + :CM path.
-                {
-                    std::lock_guard<std::mutex> target_lock(target_write_mutex_);
-                    require_ownership();
-                    protocol.abort_motion();
-                }
+                stop_motion();
                 clock_.sleep_for(std::chrono::milliseconds(300));
                 end_jogs_sync_stopped(sync_epoch);
                 std::lock_guard<std::mutex> target_lock(target_write_mutex_);
@@ -2655,6 +2537,7 @@ public:
                 protocol.set_target_ra(target_ra);
                 protocol.set_target_dec(target_dec);
                 protocol.sync_target();
+                goto_at_rest();
             }
         }
         // open-astro#2492: the offset is taken from a position read after the sync command. A cached sample can be
@@ -2782,8 +2665,8 @@ public:
             write_frame_locked();
             // open-astro#575: a fresh initiator is a clean start -- a client
             // that unparks after a failed GOTO must not be told the OLD
-            // goto failed.
-            clear_last_slew_error_locked();
+            // goto failed. It moves nothing: a GOTO, a FindHome or a stop check still running goes on (#3921).
+            clear_failure_locked();
         } catch (...) {
             // protocol.unpark()/get_park_status() can throw (serial/mount error):
             // always clear the guard so the poll thread's park-state warm is not
@@ -2901,15 +2784,165 @@ private:
         return message.find("e4") != std::string::npos;
     }
 
+    // The parked and Tracking gate runs before the target is replaced, so a refused slew leaves it alone. Both read
+    // cached state, and Tracking reads the mount (":GAT") only when its 2 s cache has aged out.
+    std::uint64_t start_slew_to_coordinates(double ra, double dec, const char* who) {
+        util::check_equatorial_slew(kCommandLimits, ra, dec, who, GateChecks{*this, who});
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            target_ra_hours_ = ra;
+            target_dec_degrees_ = dec;
+            target_ra_set_ = true;
+            target_dec_set_ = true;
+        }
+        return start_slew(ra, dec, who);
+    }
+
+    // Every slew starts here, on the pair its caller gave: a target another client writes meanwhile does not redirect
+    // it (#3921). Returns the GOTO's claim, for wait_for_slew().
+    std::uint64_t start_slew(double target_ra, double target_dec, const char* who) {
+        seams_.initiator("Slew start");
+        check_connected();
+        // Pause the poll thread early so its protocol reads don't hold the
+        // protocol mutex while we set up the GOTO.  ensure_not_parked and
+        // claim_slew() use only cached state / atomics, so pausing
+        // the poll thread first is safe and avoids contention on Wi-Fi links.
+        poll_pause_.store(true);
+        // Sibling of the move_axis M9 fix: every gate below can throw -- never
+        // leave poll_pause_ stuck true.
+        // Until this call returns: past the initiator_mutex_ wait and the arm.
+        PendingCommand pending(*this);
+        try {
+            ensure_not_parked(who);
+            util::validate_ra_dec(target_ra, target_dec, who);
+            // ITelescopeV4: an equatorial slew with Tracking false is
+            // InvalidOperation (open-astro#1274; see require_tracking),
+            // checked before claim_slew() cancels a pulse in
+            // flight, so a refused slew leaves that motion alone.
+            require_tracking(who);
+            claim_slew(pending);
+            seams_.initiator("SlewToTargetAsync");
+        } catch (...) {
+            poll_pause_.store(false);
+            throw;
+        }
+
+        // decision 0006 "Claim": initiator_mutex_ makes the claim and the start one step per initiator, so the body
+        // started last is always the one that holds goto_claim_. No body, fence, getter, connect or disconnect takes
+        // it, so holding it across start() cannot block a stale body.
+        std::lock_guard<std::mutex> initiator_lock(initiator_mutex_);
+        // #3905: the jogs are stopped before the first GOTO exchange, because the GOTO may never start.
+        // TODO: no rig evidence says what the firmware does with ":MS" over a directional move. The stops make it
+        // irrelevant.
+        try {
+            clear_jog_for_initiator();
+        } catch (...) {
+            poll_pause_.store(false);
+            throw;
+        }
+        std::uint64_t claim = 0;
+        bool setup_was_pending = false;
+        util::HoldWindow hold_before;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            // Race (b): a disconnect that fenced after check_connected() above.
+            if (!connected_.load()) {
+                poll_pause_.store(false);
+                throw AlpacaException("Telescope is not connected", AlpacaError::NotConnected);
+            }
+            // The claim comes before the flags (decision 0006 rule 3); a superseded body waiting at the send
+            // gate wakes and leaves.
+            claim = goto_generation_.bump();
+            setup_was_pending = std::exchange(goto_claim_, claim) != 0;
+            goto_send_cv_.notify_all();
+            hold_before = slew_hold_;
+            slew_hold_.arm(clock_.now(), std::chrono::seconds(5));
+            goto_tracking_off_ = false;
+            // open-astro#575: a fresh initiator is a clean start -- a client
+            // that retries a rejected goto must not be told the OLD goto
+            // failed.
+            clear_last_slew_error_locked();
+            parked_cached_ = false;
+            park_command_active_ = false;
+            park_motion_seen_ = false;
+            cached_equatorial_.reset();
+            write_frame_locked();
+        }
+
+        // The slot starts the new body without waiting for the one it replaces (decision 0006 rule 2).
+        try {
+            goto_slot_.start([this, target_ra, target_dec, claim](util::OperationContext& ctx) {
+                run_goto(ctx, claim, target_ra, target_dec);
+            });
+        } catch (...) {
+            // decision 0006 "Thread refusal": no body runs, so release the poll pause this call set and publish the
+            // stopped state, unless a fence took the claim meanwhile (initiator_mutex_ keeps other slews out).
+            poll_pause_.store(false);
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (goto_claim_ == claim) {
+                goto_claim_ = 0;
+                if (setup_was_pending) {
+                    slew_hold_.clear();
+                } else {
+                    slew_hold_ = hold_before;
+                }
+                write_frame_locked();
+            }
+            if (!connected_.load()) {
+                throw AlpacaException("Telescope is not connected", AlpacaError::NotConnected);
+            }
+            throw;
+        }
+        return claim;
+    }
+
+    // Waits for the GOTO started with `claim`, not for Slewing: a command that took the mount or a new session ends the
+    // wait with an error (#3921), also during the settle time.
+    void wait_for_slew(std::uint64_t claim) {
+        // #2408 (#2396 AB-8): the poll loop stops a GOTO still running kDefaultSlewTimeout after ":MS" was accepted,
+        // and Slewing then raises that, so this wait outlasts the bound by a few polls and reports the stop.
+        const auto deadline = clock_.now() + kDefaultSlewTimeout + std::chrono::seconds(5);
+        bool landed = false;
+        while (true) {
+            const auto now = clock_.now();
+            if (!landed && now >= deadline) {
+                throw AlpacaException("Slew operation timed out", AlpacaError::DriverException);
+            }
+            check_connected();
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                landed = goto_landed_claim_ == claim;
+                if (landed) {
+                    if (!settle_.active(now)) return;
+                } else if (last_slew_error_claim_ == claim ||
+                           (goto_claim_ != claim && !(goto_watch_ && goto_watch_->claim == claim))) {
+                    throw_slew_ended_locked(claim);
+                }
+            }
+            clock_.sleep_for(std::chrono::milliseconds(200));
+        }
+    }
+
+    // Why the GOTO started with `claim` ended without landing. Under mutex_.
+    [[noreturn]] void throw_slew_ended_locked(std::uint64_t claim) const {
+        if (claim <= ended_session_claim_) {
+            throw AlpacaException("The connection to the ZWO mount was replaced while the slew was awaited",
+                                  AlpacaError::NotConnected);
+        }
+        if (last_slew_error_claim_ == claim) throw AlpacaException(last_slew_error_);
+        throw AlpacaException("Slew stopped or superseded by another motion command", AlpacaError::InvalidOperation);
+    }
+
     // ITelescopeV4: an equatorial slew (open-astro#1274) or a PulseGuide (#3909) with Tracking false is
     // InvalidOperation. Read as the Tracking getter reads it, except during
     // this driver's own GOTO: ":GU" may drop the tracking flag while a GOTO
-    // runs, and a retarget of it must not be refused for that. A PulseGuide during a GOTO is refused as that, later.
+    // runs, and a retarget of it must not be refused for that. A commanded
+    // Tracking=false is off, GOTO or not. A PulseGuide during a GOTO is refused as that, later.
     void require_tracking(const char* who) const {
         check_connected();
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (own_goto_in_flight_locked()) {
+            if (own_goto_in_flight_locked() && !goto_tracking_off_) {
                 return;
             }
         }
@@ -2918,10 +2951,9 @@ private:
         }
     }
 
-    // Set by slew_to_target_async(); the force window covers the GOTO's start,
-    // then the polled ":GU" (no 'N': the mount is slewing) its flight. A
-    // rejected GOTO (last_slew_error_) is not in flight.
-    bool own_goto_in_flight_locked() const { return goto_active_ && last_slew_error_.empty(); }
+    // A GOTO of this driver is being set up, or the mount runs one (open-astro#1274). A rejected GOTO is not in flight,
+    // but the one it was to replace is (#3921). Under mutex_.
+    bool own_goto_in_flight_locked() const { return goto_claim_ != 0 || goto_watch_; }
 
     // The command gate's state checks in ZWO's words (#2258), called without mutex_. A slew runs them before it
     // writes the target to the mount, which a refused slew must not.
@@ -2940,7 +2972,7 @@ private:
     // (end_pulses()) and returns slew_error_epoch_ as read in that section (sync_to_pair(), #2093).
     //
     // A slew, park or home counts as running from its claim (`pending`, in the claim's section) until its call ends,
-    // on the throw path too: between the claim and its own state (goto_active_, park_command_active_, the slew window)
+    // on the throw path too: between the claim and its own state (goto_claim_, park_command_active_, the slew window)
     // it does wire I/O or waits for initiator_mutex_, and a PulseGuide there must be refused (#2263). A jog in that gap
     // takes an axis from the slew claim, so the refusal reads this count itself (#2459).
     class PendingCommand {
@@ -3200,11 +3232,13 @@ private:
         }
     }
 
-    // A GOTO, a MoveAxis, a Park or a FindHome this driver started is running. Under mutex_.
-    bool own_command_moving_locked() const {
-        return goto_active_ || manual_axis_slewing_[0] || manual_axis_slewing_[1] || park_command_active_ ||
-               home_command_active_;
+    // A MoveAxis, a Park or a FindHome this driver started is running. Under mutex_.
+    bool jog_park_or_home_locked() const {
+        return manual_axis_slewing_[0] || manual_axis_slewing_[1] || park_command_active_ || home_command_active_;
     }
+
+    // The same, or a GOTO. Under mutex_.
+    bool own_command_moving_locked() const { return own_goto_in_flight_locked() || jog_park_or_home_locked(); }
 
     // #2408 (#2396 AB-10): the site and the clock feed the mount's limit and pier maths, so they are not changed under
     // a GOTO, a MoveAxis or a Park/FindHome this driver started.
@@ -3249,8 +3283,10 @@ private:
         if (loss_reason_.empty())
             loss_reason_ = transport_lost ? "ZWO mount transport lost" : "ZWO mount telemetry stalled for 30 s";
         // #2408 (#2396 AB-9): motion that was running when the link dropped is stopped by the next connect.
-        // A stop still being checked counts: the mount may not have obeyed it (#3348).
-        relink_stop_.note_link_lost(own_command_moving_locked() || stop_verify_pending_ || stop_verify_slot_.running());
+        // A stop still being checked counts: the mount may not have obeyed it (#3348). So does a GOTO wire call in
+        // flight: a fence took its claim, and the mount may take its ":MS" all the same (#3921).
+        relink_stop_.note_link_lost(own_command_moving_locked() || stop_unsent_ || stop_verify_pending_ ||
+                                    stop_verify_slot_.running() || goto_sends_in_flight_ != 0);
         connected_.store(false);
         caches_ready_.store(false);
         mount_identity_.reset();
@@ -3315,7 +3351,7 @@ private:
             frame.equatorial = cached_equatorial_;
             frame.tracking = tracking_state_valid_ ? std::optional<bool>(tracking_state_cached_) : std::nullopt;
             frame.parked = park_command_active_ ? std::optional<bool>(false) : park_state_cached_;
-            if (frame.status && (goto_active_ || park_command_active_ || manual_axis_slewing_[0] ||
+            if (frame.status && (own_goto_in_flight_locked() || park_command_active_ || manual_axis_slewing_[0] ||
                                  manual_axis_slewing_[1] || slew_hold_.active(clock_.now()))) {
                 frame.status->at_home = false;
                 frame.status->stop_or_tracking = false;
@@ -3405,8 +3441,8 @@ private:
             }
             const bool home_waits = home_owed && home_deadline_ && *frame.mandatory_at < *home_deadline_;
             if (home_waits) frame.status->stop_or_tracking = false;
-            const bool lands = !goto_setup_pending_ && (goto_active_ || home_command_active_) &&
-                               status->stop_or_tracking && !home_waits;
+            const bool lands =
+                goto_claim_ == 0 && (goto_watch_ || home_command_active_) && status->stop_or_tracking && !home_waits;
             if (lands) slew_hold_.clear();
             // Until then the window keeps the client's reads moving (rule 2); Park evaluation uses this sample too.
             if (slew_hold_.active(*frame.mandatory_at)) frame.status->stop_or_tracking = false;
@@ -3423,11 +3459,7 @@ private:
             restored = health_.on_reply();
             // Setup/retries are not arrival; after MS acceptance, completion still needs the final pair.
             if (lands) {
-                if (goto_active_) {
-                    note_goto_landed_locked(*eq);
-                    if (last_slew_error_.empty()) settle_.landed(clock_.now());
-                }
-                goto_active_ = false;
+                note_goto_landed_locked(*eq);
                 home_command_active_ = false;  // the same stopped sample ends a FindHome
                 if (home_owed) {
                     last_slew_error_ = "FindHome failed: the mount stopped and does not report that it is at home";
@@ -3787,11 +3819,16 @@ private:
     // open-astro#575: every clear of the stored slew failure (new initiator,
     // AbortSlew, reconnect) starts a new epoch; see slew_error_epoch_.
     void clear_last_slew_error_locked() {
-        last_slew_error_.clear();
-        settle_.clear();
-        park_failed_ = false;
         end_stop_verify_locked();      // a newer command or a connect owns the motion: no stop is verified any more
         home_command_active_ = false;  // FindHome sets it again after its own clear
+        clear_failure_locked();
+    }
+
+    // The failure alone, for an Unpark, which owns no motion.
+    void clear_failure_locked() {
+        last_slew_error_.clear();
+        last_slew_error_claim_ = 0;
+        park_failed_ = false;
         ++slew_error_epoch_;
         write_frame_locked();
     }
@@ -3831,9 +3868,8 @@ private:
 
     // decision 0022 rule 2 for MoveAxis (jog), FindHome and Park: the slew window is armed before the command goes
     // out, so a Slewing read during the write is true. The arm keeps the window it replaced: a failed command gives it
-    // back (restore_slew_hold()) to an earlier motion that still runs (a Park, a FindHome, the other axis's jog), since
-    // a send that threw started nothing new; a GOTO the fence took gets none (#3693). The caller holds
-    // initiator_mutex_, so no other initiator arms in between.
+    // back (restore_slew_hold()) to an earlier motion that still runs, since a send that threw started nothing new. The
+    // caller holds initiator_mutex_, so no other initiator arms in between.
     struct SlewHoldArm {
         util::HoldWindow before;
         util::HoldWindow::mono armed_until;
@@ -3848,27 +3884,18 @@ private:
     }
 
     // Unless a connect or a disconnect has replaced the window since the arm. The window goes back only to an owner
-    // that still runs (a Park, a FindHome, the other axis's jog). A GOTO the fence took (goto_active_ false) has no
+    // that still runs (an accepted GOTO, a Park, a FindHome, the other axis's jog): a GOTO the fence revoked has no
     // flag left for a stopped status to land (decision 0022 rule 3, #3693), so the mount's status decides Slewing.
     void restore_slew_hold(const SlewHoldArm& arm) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (slew_hold_.until() != arm.armed_until) return;
-        const bool owned =
-            park_command_active_ || home_command_active_ || manual_axis_slewing_[0] || manual_axis_slewing_[1];
-        if (owned) {
+        if (own_command_moving_locked()) {
             slew_hold_ = arm.before;
         } else {
             slew_hold_.clear();
         }
     }
 
-    // open-astro#720 fence, for MoveAxis, FindHome, Park, AbortSlew, Sync and Unpark, and before the GOTO slot's
-    // reap on disconnect, connect and destruction. One mutex_ section: take the claim from any GOTO body, clean up
-    // what a body that never sent ":MS" leaves (its force window and its poll pause), cancel() the slot (never a
-    // join, decision 0006 rule 3), then wait for the calls in flight. On return no body started before the call
-    // owns the mount and none has a call on the wire, so the caller's own command is the next one. Call without
-    // pulse_mutex_, target_write_mutex_, site_write_mutex_ or the protocol mutex held: a body holds the count while
-    // it waits for those.
     // Great-circle distance in arcsec between two RA (hours) / Dec (degrees) points.
     static double separation_arcsec(double ra1_hours, double dec1_deg, double ra2_hours, double dec2_deg) {
         constexpr double kDegToRad = 3.14159265358979323846 / 180.0;
@@ -3882,12 +3909,18 @@ private:
 
     // #2408 (#2396 AB-7): the GOTO this driver started came to rest. Farther than util::kLandingFarMissArcsec from its
     // target it failed, and Slewing raises it until the next motion command or a reconnect. The mount is at rest, so
-    // nothing is sent. Under mutex_.
+    // nothing is sent. A GOTO that was stopped has no target to miss. Under mutex_.
     void note_goto_landed_locked(const EquatorialCoordinates& at) const {
-        if (!goto_accepted_at_ || goto_bound_claim_ != goto_claim_) return;
-        goto_accepted_at_.reset();
-        const double miss = separation_arcsec(at.ra_hours, at.dec_degrees, goto_bound_ra_, goto_bound_dec_);
-        if (miss <= util::kLandingFarMissArcsec || !last_slew_error_.empty()) return;
+        const auto landed = std::exchange(goto_watch_, std::nullopt);
+        if (!landed || !landed->target) return;
+        const double miss =
+            separation_arcsec(at.ra_hours, at.dec_degrees, landed->target->ra_hours, landed->target->dec_degrees);
+        if (miss <= util::kLandingFarMissArcsec) {
+            goto_landed_claim_ = landed->claim;
+            settle_.landed(clock_.now());
+            return;
+        }
+        last_slew_error_claim_ = landed->claim;  // it replaces the refusal of a later GOTO (#3921)
         last_slew_error_ =
             "The slew failed: the mount stopped " + std::to_string(std::lround(miss)) + " arcsec from the target";
         ALPACA_LOG_WARN("ZWO", last_slew_error_);
@@ -3900,8 +3933,7 @@ private:
 
     BoundAction decide_bound_locked() {
         const auto now = clock_.now();
-        if (goto_active_ && !goto_setup_pending_ && goto_claim_ != 0 && goto_bound_claim_ == goto_claim_ &&
-            goto_accepted_at_ && now - *goto_accepted_at_ >= kDefaultSlewTimeout) {
+        if (goto_watch_ && goto_claim_ == 0 && now - goto_watch_->accepted_at >= kDefaultSlewTimeout) {
             return BoundAction::GotoOverdue;
         }
         // #2824: a Park still running at util::park_time_budget() after ":hP" is stopped the same way.
@@ -3931,20 +3963,31 @@ private:
         try {
             switch (action) {
                 case BoundAction::None:
+                    bound_stop_failed_ = false;
                     return;
                 case BoundAction::GotoOverdue: {
-                    fence_goto();
-                    protocol_.abort_motion();
-                    std::lock_guard<std::mutex> lock(mutex_);
-                    goto_accepted_at_.reset();  // this GOTO's bound is spent
-                    request_stop_verify_locked();  // #2408, #2966: checked and sent again (run_stop_verify())
+                    // #3921: before the ":Q", which can fail: the bound then stays due for the next poll.
+                    std::unique_lock<std::mutex> lock(mutex_);
+                    // A Sync or a Disconnect, which take no initiator_mutex_, can end the watch or let a retarget's
+                    // ":MS" replace it since the decision, and during the ":Q".
+                    if (decide_bound_locked() != BoundAction::GotoOverdue || !goto_watch_) return;
+                    const std::uint64_t overdue = goto_watch_->claim;
+                    goto_watch_->target.reset();
+                    stop_unsent_ = true;
+                    last_slew_error_claim_ = overdue;
                     last_slew_error_ =
                         "The slew did not end within " +
                         std::to_string(std::chrono::duration_cast<std::chrono::minutes>(kDefaultSlewTimeout).count()) +
                         " min; the driver stopped it";
                     slew_hold_.clear();
                     write_frame_locked();
-                    ALPACA_LOG_WARN("ZWO", last_slew_error_);
+                    if (!bound_stop_failed_) ALPACA_LOG_WARN("ZWO", last_slew_error_);
+                    lock.unlock();
+                    protocol_.abort_motion();
+                    lock.lock();
+                    stop_unsent_ = false;
+                    if (goto_watch_ && goto_watch_->claim == overdue) goto_watch_.reset();
+                    request_stop_verify_locked();  // #2408, #2966: checked and sent again (run_stop_verify())
                     return;
                 }
                 case BoundAction::ParkOverdue: {
@@ -3979,18 +4022,20 @@ private:
                 }
             }
         } catch (const std::exception& e) {
-            // The next poll decides again; a stop that never reaches the mount keeps the bound due.
+            // The bound stays due: the next poll decides again and sends the stop again. Logged once, not per poll.
+            if (std::exchange(bound_stop_failed_, true)) return;
             ALPACA_LOG_ERROR("ZWO", std::string("Could not stop the mount for a motion bound: ") + e.what());
         }
     }
 
     // ── The stop check (#2408, #2966) ─────────────────────────────────────────────────────────────────────────────
-    // A ":Q" that went out (AbortSlew's, or the one a GOTO, Park or FindHome bound sent) is not a stopped mount, so the
-    // stop check follows it on its own slot (stop_verify_slot_), through util::run_verified_stop(). Under mutex_ a stop
-    // only notes the request with the motion epoch it belongs to; the caller starts the check with no driver lock held
-    // (StopVerifyStarter, decision 0006 rule 4). The next motion claim (claim_slew(), claim_move_axis()) or any clear
-    // of the stored failure (clear_last_slew_error_locked(): a new initiator, AbortSlew, a connect or a disconnect)
-    // ends it. A stop alone (Sync, SetPark, MoveAxis(axis, 0)) does not: a ":Q" after it stops nothing new.
+    // A ":Q" (AbortSlew's, or the one a GOTO, Park or FindHome bound sent) is not a stopped mount, and AbortSlew's may
+    // not even have gone out (stop_unsent_, #3921), so the stop check follows it on its own slot
+    // (stop_verify_slot_), through util::run_verified_stop(). Under mutex_ a stop only notes the request with the
+    // motion epoch it belongs to; the caller starts the check with no driver lock held (StopVerifyStarter, decision
+    // 0006 rule 4). The next motion claim (claim_slew(), claim_move_axis()) or any clear of the stored failure
+    // (clear_last_slew_error_locked(): a new initiator, AbortSlew, a connect or a disconnect) ends it. Unpark and a
+    // stop alone (Sync, SetPark, MoveAxis(axis, 0)) do not: a ":Q" after them stops nothing new.
 
     void request_stop_verify_locked() { stop_verify_pending_ = true; }
 
@@ -3998,28 +4043,35 @@ private:
     // held.
     void end_stop_verify_locked() {
         stop_verify_pending_ = false;
+        stop_unsent_ = false;
         ++stop_verify_epoch_;
         stop_verify_slot_.cancel();
     }
 
-    // Starts the stop check a locked stop asked for. Call with no driver lock held. A start the slot refuses is logged:
-    // the stop went out, and the check is the safety net on top of it.
+    // Starts the stop check a locked stop asked for. Call with no driver lock held. The request stands until the slot
+    // took the check, so a link lost meanwhile owes the stop, and a start the slot refuses is tried again after the
+    // next poll (#3921); it is logged once per request.
     void start_pending_stop_verify() noexcept {
+        const std::lock_guard<std::mutex> start_lock(stop_verify_start_mutex_);
+        std::uint64_t epoch = 0;
+        const auto refused = [&](const char* why) {
+            if (std::exchange(stop_verify_refused_epoch_, epoch) == epoch) return;
+            ALPACA_LOG_WARN("ZWO", std::string("The stop check did not start: ") + why);
+        };
         try {
-            const std::lock_guard<std::mutex> start_lock(stop_verify_start_mutex_);
-            std::uint64_t epoch = 0;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (!stop_verify_pending_ || !connected_.load()) return;
                 epoch = stop_verify_epoch_;
-                stop_verify_pending_ = false;
             }
             seams_.stop_verify("before_start");  // test seam
             stop_verify_slot_.start([this, epoch](util::OperationContext& ctx) { run_stop_verify(ctx, epoch); });
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (stop_verify_epoch_ == epoch) stop_verify_pending_ = false;
         } catch (const std::exception& ex) {
-            ALPACA_LOG_WARN("ZWO", std::string("The stop check did not start: ") + ex.what());
+            refused(ex.what());
         } catch (...) {
-            ALPACA_LOG_WARN("ZWO", "The stop check did not start: unknown exception");
+            refused("unknown exception");
         }
     }
 
@@ -4029,7 +4081,7 @@ private:
         ~StopVerifyStarter() { driver.start_pending_stop_verify(); }
     };
 
-    // The body of the stop check: the ":Q" already went out, so the first send_stop is skipped. Every
+    // The body of the stop check: its caller sent the ":Q" or tried to, so the first send_stop is skipped. Every
     // util::kStopVerifyPollInterval it reads ":GU" and RA/Dec; the stop is verified when ":GU" shows no motion and two
     // position reads util::kStillSampleSpacing apart agree. ":Q" goes out again when a round ends unverified,
     // util::kStopResendRounds stops in all; one that never verifies makes Slewing raise util::kStopNotVerifiedText.
@@ -4042,9 +4094,18 @@ private:
         const auto owns_locked = [&] {
             return connected_.load() && ctx.stop_reason() == util::StopReason::None && stop_verify_epoch_ == epoch;
         };
-        bool first_stop_already_sent = true;
+        bool first_call = true;
+        bool stop_went_out = true;  // false: AbortSlew's ":Q" could not be sent, so no read verifies before a resend
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stop_went_out = !stop_unsent_;
+        }
+        const auto stop_reached_mount = [&] {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (stop_verify_epoch_ == epoch) stop_unsent_ = false;
+        };
         const auto send_stop = [&] {
-            if (std::exchange(first_stop_already_sent, false)) return;
+            if (util::caller_sent_first_stop(first_call, stop_went_out)) return;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (!owns_locked()) return;
@@ -4058,8 +4119,9 @@ private:
                     driver.pulse_send_cv_.notify_all();
                 }
             } end_stop{*this};
-            ALPACA_LOG_WARN("ZWO", "The mount still reports motion after a stop; sending :Q again");
+            ALPACA_LOG_WARN("ZWO", "The stop is not verified; sending :Q again");
             protocol_.abort_motion();
+            stop_reached_mount();
         };
         const auto read_status = [&]() -> std::optional<util::MotionStatusReading> {
             seams_.stop_verify("read_status");  // test seam, no lock held
@@ -4080,11 +4142,15 @@ private:
         };
         const util::StopVerifyHooks hooks{std::cref(send_stop), std::cref(read_status), std::cref(read_position)};
         try {
-            if (util::run_verified_stop(ctx, clock_, hooks)) ALPACA_LOG_DEBUG("ZWO", "The stop is verified");
+            if (util::run_verified_stop(ctx, clock_, hooks)) {
+                stop_reached_mount();
+                ALPACA_LOG_DEBUG("ZWO", "The stop is verified");
+            }
         } catch (const AlpacaException& ex) {
             std::lock_guard<std::mutex> lock(mutex_);
             if (!owns_locked()) return;
             last_slew_error_ = ex.what();
+            if (goto_watch_) last_slew_error_claim_ = goto_watch_->claim;  // the GOTO that was to stop runs on
             write_frame_locked();
             ALPACA_LOG_ERROR("ZWO", last_slew_error_);
         }
@@ -4115,20 +4181,21 @@ private:
         manual_axis_tracking_restore_[1] = std::nullopt;
     }
 
-    // #3904: a MoveAxis has no end of its own, so a Disconnect (and the destructor, through it) stops it, with what
-    // MoveAxis(axis, 0) sends: the directional stops, ":Q" unless a GOTO, Park or FindHome runs, and ":Te" when the jog
-    // found Tracking on. Called after cancel_pending_io(), so a MoveAxis still at its send is refused by the wrapper
-    // and one already sent has its claim here. A stop that failed, or one sent to a mount whose telemetry is failing
-    // (`fault`; the commands are blind), is owed by the next Connect.
-    void stop_jogs_before_close(std::string fault) {
+    // #3904: a MoveAxis has no end of its own, and a GOTO whose AbortSlew never reached the mount was to be stopped
+    // (stop_unsent_, #3921), so a Disconnect (and the destructor, through it) stops them, with what MoveAxis(axis, 0)
+    // sends: the directional stops, ":Q" unless a GOTO, Park or FindHome runs that nobody asked to stop, and ":Te" when
+    // the jog found Tracking on. Called after cancel_pending_io(), so a MoveAxis still at its send is refused by the
+    // wrapper and one already sent has its claim here. A stop that failed, or one sent to a mount whose telemetry is
+    // failing (`fault`; the commands are blind), is owed by the next Connect.
+    void stop_motion_before_close(std::string fault) {
         std::vector<std::string> stops;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             const auto jogging = [this](int axis) { return manual_axis_slewing_[axis] || motion_owner_.jogging(axis); };
             if (jogging(0)) stops.insert(stops.end(), {":Qe", ":Qw"});
             if (jogging(1)) stops.insert(stops.end(), {":Qn", ":Qs"});
-            if (stops.empty()) return;
-            if (!own_goto_in_flight_locked() && !park_command_active_ && !home_command_active_) {
+            if (stops.empty() && !stop_unsent_) return;
+            if (stop_unsent_ || (!own_goto_in_flight_locked() && !park_command_active_ && !home_command_active_)) {
                 stops.emplace_back(":Q");
                 if (manual_axis_tracking_restore_[0].value_or(false) ||
                     manual_axis_tracking_restore_[1].value_or(false))
@@ -4141,23 +4208,81 @@ private:
             fault = e.what();
         }
         if (fault.empty()) return;
-        ALPACA_LOG_WARN("ZWO", "Disconnect: stopping MoveAxis failed: " + fault);
+        ALPACA_LOG_WARN("ZWO", "Disconnect: stopping the mount failed: " + fault);
         std::lock_guard<std::mutex> lock(mutex_);
         relink_stop_.note_link_lost(true);
     }
 
+    // open-astro#720 fence, for MoveAxis, FindHome, Park, AbortSlew, Sync and Unpark, and before the GOTO slot's
+    // reap on disconnect, connect and destruction. One mutex_ section: take the claim from a GOTO still being set up,
+    // clean up what it leaves without its ":MS" (its force window and its poll pause), cancel() the slot (never a
+    // join, decision 0006 rule 3), then wait for the calls in flight. On return no body started before the call
+    // owns the mount and none has a call on the wire, so the caller's own command is the next one. A GOTO the mount
+    // accepted, one accepted during this wait too, stays watched (watch_goto_locked()): the caller's command may be
+    // refused or stop nothing (#3921). Call without pulse_mutex_, target_write_mutex_, site_write_mutex_ or the
+    // protocol mutex held: a body holds the count while it waits for those.
     void fence_goto() {
         std::unique_lock<std::mutex> lock(mutex_);
-        if (goto_claim_ != 0 && goto_setup_pending_) {
+        if (goto_claim_ != 0) {
             slew_hold_.clear();
             poll_pause_.store(false);
+            goto_claim_ = 0;
         }
-        goto_active_ = false;
-        goto_setup_pending_ = false;
-        goto_claim_ = 0;
         goto_slot_.cancel();
         goto_send_cv_.notify_all();
+        if (goto_sends_in_flight_ != 0) {
+            lock.unlock();
+            seams_.initiator("fence waits");
+            lock.lock();
+        }
         goto_send_cv_.wait(lock, [this] { return goto_sends_in_flight_ == 0; });
+    }
+
+    // The watch over a GOTO the mount runs (#2408, #3921): Slewing, the 15 min bound and the landing check of the poll
+    // loop, and the stop a lost link owes. It starts at the ":MS" the mount accepted and ends when the poll sees the
+    // mount at rest, or in the section where another command took the mount over or stopped it. Under mutex_.
+    void watch_goto_locked(std::uint64_t claim, std::optional<util::MountPosition> target) {
+        goto_watch_ = GotoWatch{clock_.now(), claim, target};
+        goto_landed_claim_ = 0;
+        settle_.clear();
+        // A stopped sample taken before MS acceptance cannot finish this GOTO.
+        snapshot_.write([](PolledFrame&) {});
+    }
+
+    // A GOTO still being set up goes on. Under mutex_.
+    void end_goto_watch_locked() {
+        goto_watch_.reset();
+        goto_landed_claim_ = 0;
+        settle_.clear();
+    }
+
+    // After fence_goto(), at a Disconnect and before a new link opens.
+    void end_goto_session() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        end_goto_watch_locked();
+        ended_session_claim_ = goto_generation_.current();
+    }
+
+    // The ":MS" of the GOTO body, inside its send gate, so a fence that waits for it finds the GOTO watched. With no
+    // reply, "N/A" or a link lost under the exchange the mount may move too, but nobody knows whether to the target.
+    bool send_goto_start(std::uint64_t claim, double target_ra, double target_dec) {
+        try {
+            if (!protocol_.goto_target()) return false;
+        } catch (const AlpacaException& ex) {
+            if (is_ms_unconfirmed_error(ex) || ex.error_code() == AlpacaError::NotConnected) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                watch_goto_locked(claim, std::nullopt);
+            }
+            throw;
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        watch_goto_locked(claim, util::MountPosition{target_ra, target_dec});
+        if (goto_claim_ == claim) {
+            goto_claim_ = 0;
+            slew_hold_.arm(clock_.now(), std::chrono::seconds(5));
+            poll_pause_.store(false);
+        }
+        return true;
     }
 
     // Under transition_mutex_ and no other driver lock: starts a host clock re-sync for a connected mount with a
@@ -4363,7 +4488,8 @@ private:
     mutable bool site_coords_valid_;
     std::optional<double> site_elevation_m_;  // nullopt until set or configured
 
-    // SlewSettleTime and the settle time after a GOTO lands (decision 0022 rule 6). The window is under mutex_.
+    // SlewSettleTime and the settle time after a GOTO lands (decision 0022 rule 6). The window is under mutex_ and
+    // lives as long as goto_landed_claim_, so a command that is refused or cannot be sent leaves it (#3921).
     mutable util::SlewSettle settle_;
 
     mutable GuideRate guide_rate_;
@@ -4396,20 +4522,25 @@ private:
     // get_slewing() and the frame until the first mandatory status after the command; landing never reads it (#3693).
     // Under mutex_.
     mutable util::HoldWindow slew_hold_;
-    // A GOTO this driver started may still be in flight (open-astro#1274):
-    // see own_goto_in_flight_locked(). Under mutex_.
-    mutable bool goto_active_ = false;
-    bool goto_setup_pending_ = false;  // mutex_: retries remain setup until MS succeeds
-    // #2408: what the poll loop's bounds read (enforce_motion_bounds(), the landing check), all under mutex_. The
-    // accepted GOTO's claim, the time ":MS" was accepted (empty while no GOTO bound runs) and its target.
-    mutable std::uint64_t goto_bound_claim_ = 0;
-    mutable std::optional<std::chrono::steady_clock::time_point> goto_accepted_at_;
-    double goto_bound_ra_ = 0.0;
-    double goto_bound_dec_ = 0.0;
+    bool goto_tracking_off_ = false;  // mutex_: Tracking=false was commanded since the last GOTO started
+    // The GOTO the mount runs (watch_goto_locked(), #2408), under mutex_. A newer GOTO being set up leaves it (#3921).
+    struct GotoWatch {
+        std::chrono::steady_clock::time_point accepted_at;
+        std::uint64_t claim = 0;
+        std::optional<util::MountPosition> target;  // empty once it was stopped, or when nobody knows it
+    };
+    mutable std::optional<GotoWatch> goto_watch_;
+    // Under mutex_: the GOTO that came to rest on its target, until another command moves or stops the mount (0: none).
+    mutable std::uint64_t goto_landed_claim_ = 0;
+    // Under mutex_: the last GOTO claim of an ended session (wait_for_slew()).
+    std::uint64_t ended_session_claim_ = 0;
     // #2966: a pending stop check belongs to the current epoch. Ending the epoch clears the request under the
     // same mutex. A started worker keeps its captured epoch and checks it before each exchange.
     bool stop_verify_pending_ = false;
     std::uint64_t stop_verify_epoch_ = 0;
+    // mutex_: a ":Q" for the running GOTO (AbortSlew's or its bound's) has not gone out (#3921). A Disconnect sends it.
+    bool stop_unsent_ = false;
+    bool bound_stop_failed_ = false;  // initiator_mutex_: the stop of a bound that is still due failed, and was logged
     // A link that dropped while a GOTO or a MoveAxis ran: the next connect stops the mount first (#2396 AB-9).
     mutable util::RelinkMotionStop relink_stop_;
     // A FindHome this driver started that the poll has not yet seen end (refuse_while_moving()).
@@ -4425,6 +4556,7 @@ private:
     // stopped), cleared by the next slew initiator, AbortSlew, and
     // connect/disconnect. Consulted by get_slewing() before the force window.
     mutable std::string last_slew_error_;
+    mutable std::uint64_t last_slew_error_claim_ = 0;  // mutex_: the GOTO it belongs to (0: none), for wait_for_slew()
     std::string last_pulse_error_;  // under mutex_; the last ":Mg" that failed (fail_pulse()), else empty
     mutable bool park_failed_ = false;
     // Bumped by every clear_last_slew_error_locked() and by pulse_guide()'s queue section (#2093), under mutex_:
@@ -4467,9 +4599,9 @@ private:
     std::optional<double> pending_site_elevation_;
     bool sync_time_on_connect_;
 
-    // The GOTO send gate (send_goto_locked(), fence_goto()), all under mutex_: the claim of the body that owns the
-    // mount (0: none; only the slew claim sets it, only fence_goto() zeroes it), the wire calls GOTO bodies have
-    // committed, and the wait for them.
+    // The GOTO send gate (send_goto_locked(), fence_goto()), all under mutex_: the claim of the GOTO being set up
+    // (0: none; only the slew claim sets it; a fence, the accepted ":MS" and a setup that failed zero it), the wire
+    // calls GOTO bodies have committed, and the wait for them.
     std::uint64_t goto_claim_ = 0;
     unsigned goto_sends_in_flight_ = 0;
     // #2651: the MoveAxis cap stops (send_move_axis_cap_stop()) between their gate and the end of their wire calls,
@@ -4482,11 +4614,12 @@ private:
     std::condition_variable pulse_send_cv_;
     // Orders initiators (open-astro#2073): SlewAsync holds it across the claim and goto_slot_.start(); Park, FindHome,
     // MoveAxis, Unpark and AbortSlew from before fence_goto() until their own command is sent, so no GOTO claims in
-    // between. Lock order: first, then pulse_start_mutex_, target_write_mutex_, pulse_mutex_, the protocol mutex and
-    // mutex_ last (the leaf). Not a state lock: no getter takes it, so it may be held across wire I/O, including the
-    // pulse-send wait in end_pulses(). Never taken by a body, fence_goto(), a getter or set_connected(), except the
-    // host clock re-sync body (run_clock_resync()) and the poll body's motion bounds (enforce_motion_bounds(),
-    // #2408), which only try_lock it and so never wait for it.
+    // between; Tracking=true across its ":Te" and SetPark across its check and its command (#3921). Lock order: first,
+    // then pulse_start_mutex_, target_write_mutex_, pulse_mutex_, the protocol mutex and mutex_ last (the leaf). Not a
+    // state lock: no getter takes it, so it may be held across wire I/O, including the pulse-send wait in end_pulses().
+    // Never taken by a body, fence_goto(), a getter or set_connected(), except the host clock re-sync body
+    // (run_clock_resync()) and the poll body's motion bounds (enforce_motion_bounds(), #2408), which only try_lock it
+    // and so never wait for it.
     std::mutex initiator_mutex_;
     // Test seams, bound in the constructor; empty in production. The destructor joins every body that runs a hook
     // before any member dies.
@@ -4501,6 +4634,7 @@ private:
     // start_pending_stop_verify() holds it from its epoch check across stop_verify_slot_.start(), so a start with an
     // older epoch never supersedes a newer check. Taken before mutex_; no body, getter or other lock holder takes it.
     std::mutex stop_verify_start_mutex_;
+    std::optional<std::uint64_t> stop_verify_refused_epoch_;  // stop_verify_start_mutex_: the refusal that was logged
     util::OperationGeneration stop_verify_generation_;
     // Declared last, so they are destroyed (and join) before any member their bodies touch; the teardown slot
     // first, because its body joins the pulse slot.

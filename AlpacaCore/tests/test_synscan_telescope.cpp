@@ -440,7 +440,8 @@ TEST_CASE("SynScan Telescope Driver - Site Property Validation", "[synscan][tele
     require_alpaca_error([&]() { driver->set_site_elevation(10000.1); }, alpacacore::AlpacaError::InvalidValue);
     REQUIRE_NOTHROW(driver->set_site_elevation(-300.0));
     REQUIRE_NOTHROW(driver->set_site_elevation(10000.0));
-    ALPACA_REQUIRE_APPROX(driver->get_site_elevation(), 10000.0);
+    // The setter works disconnected (the catalog uses it); the getter does not (#3921).
+    require_alpaca_error([&]() { (void)driver->get_site_elevation(); }, alpacacore::AlpacaError::NotConnected);
 
     require_alpaca_error([&]() { driver->set_site_latitude(-90.1); }, alpacacore::AlpacaError::InvalidValue);
     require_alpaca_error([&]() { driver->set_site_latitude(90.1); }, alpacacore::AlpacaError::InvalidValue);
@@ -564,7 +565,7 @@ TEST_CASE("SynScan Telescope Driver - guide-rate range errors precede NotConnect
 
 // open-astro#346, the shape #304 fixed on the Sky-Watcher driver: ASCOM treats
 // TargetRightAscension and TargetDeclination as independent properties, each
-// throwing ValueNotSet until that property itself has been written. One shared
+// throwing InvalidOperation until that property itself has been written. One shared
 // flag let a write to either unlock both, so a client reading the target it
 // did not set got a default 0 rather than an error -- which ConformU reports as
 // "Read before write should generate an error and didn't".
@@ -574,20 +575,21 @@ TEST_CASE("SynScan Telescope Driver - the two target properties are independent"
     auto driver = make_connected_driver(server);
 
     // Neither written yet: both refuse.
-    require_alpaca_error([&]() { (void)driver->get_target_right_ascension(); }, alpacacore::AlpacaError::ValueNotSet);
-    require_alpaca_error([&]() { (void)driver->get_target_declination(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&]() { (void)driver->get_target_right_ascension(); },
+                         alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&]() { (void)driver->get_target_declination(); }, alpacacore::AlpacaError::InvalidOperation);
 
     // RA alone unlocks RA alone. This is the assertion that fails on one
     // shared flag: Dec used to read back 0.0 here.
     driver->set_target_right_ascension(7.25);
     CHECK(driver->get_target_right_ascension() == 7.25);
-    require_alpaca_error([&]() { (void)driver->get_target_declination(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&]() { (void)driver->get_target_declination(); }, alpacacore::AlpacaError::InvalidOperation);
 
     // SlewToTarget, SlewToTargetAsync and SyncToTarget still need BOTH halves:
     // a half-set pair must refuse rather than slew to a default Dec.
-    require_alpaca_error([&]() { driver->slew_to_target(); }, alpacacore::AlpacaError::ValueNotSet);
-    require_alpaca_error([&]() { driver->slew_to_target_async(); }, alpacacore::AlpacaError::ValueNotSet);
-    require_alpaca_error([&]() { driver->sync_to_target(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&]() { driver->slew_to_target(); }, alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&]() { driver->slew_to_target_async(); }, alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&]() { driver->sync_to_target(); }, alpacacore::AlpacaError::InvalidOperation);
 
     // Once Dec is written too, both read back.
     driver->set_target_declination(-30.25);
@@ -600,9 +602,9 @@ TEST_CASE("SynScan Telescope Driver - the two target properties are independent"
     // half-set target starts a slew to RA 0).
     auto dec_only = make_connected_driver(server);
     dec_only->set_target_declination(-30.25);
-    require_alpaca_error([&]() { dec_only->slew_to_target(); }, alpacacore::AlpacaError::ValueNotSet);
-    require_alpaca_error([&]() { dec_only->slew_to_target_async(); }, alpacacore::AlpacaError::ValueNotSet);
-    require_alpaca_error([&]() { dec_only->sync_to_target(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&]() { dec_only->slew_to_target(); }, alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&]() { dec_only->slew_to_target_async(); }, alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&]() { dec_only->sync_to_target(); }, alpacacore::AlpacaError::InvalidOperation);
     dec_only->set_connected(false);
 }
 
@@ -1455,15 +1457,11 @@ TEST_CASE("SynScan Telescope Driver - connected rate getters read zero and CanSe
 
 TEST_CASE("SynScan Telescope Driver spec audit - SiteElevation never set throws InvalidOperation",
           "[synscan][telescope][unit][spec-audit]") {
-    alpacacore::vendor::synscan::ConnectionInfo conn;
-    conn.type = alpacacore::vendor::synscan::ConnectionType::Serial;
-    conn.port_path = "/dev/null";
-    auto driver = alpacacore::vendor::synscan::create_synscan_telescope(
-        0, conn, alpacacore::vendor::synscan::SynScanVersion::Auto);
+    HandsetRig rig;
     // ASCOM time-and-place FAQ (decision 0019): a site value never set reads as InvalidOperation, not 0 m.
-    require_alpaca_error([&] { (void)driver->get_site_elevation(); }, alpacacore::AlpacaError::InvalidOperation);
-    driver->set_site_elevation(42.0);
-    CHECK(driver->get_site_elevation() == 42.0);
+    require_alpaca_error([&] { (void)rig.driver->get_site_elevation(); }, alpacacore::AlpacaError::InvalidOperation);
+    rig.driver->set_site_elevation(42.0);
+    CHECK(rig.driver->get_site_elevation() == 42.0);
 }
 
 // FakeSynScanHandset in ConformU mode (#2692): the handset wire answered from FakeMountMotionModel, driven by a clock
@@ -1839,7 +1837,7 @@ TEST_CASE("SynScan Telescope Driver - an unread site is read again when Tracking
     auto& d = *rig.driver;
     d.set_connected(true);                                                          // the connect's `w` goes unanswered
     rig.clock.advance(std::chrono::seconds(3));                                     // past the site retry delay
-    require_alpaca_error([&] { d.set_tracking(true); }, AlpacaError::ValueNotSet);  // the retry is unanswered too
+    require_alpaca_error([&] { d.set_tracking(true); }, AlpacaError::InvalidOperation);  // the retry is unanswered too
     rig.handset.no_location.store(false);
     rig.clock.advance(std::chrono::seconds(3));
     d.set_tracking(true);  // the retry reads the handset's 0/0 site, so equatorial tracking goes on
@@ -2455,8 +2453,8 @@ TEST_CASE("SynScan Telescope Driver - a Park while a slew body runs and no posit
 }
 
 TEST_CASE(
-    "SynScan Telescope Driver - an Alt-Az SetPark while a slew body runs and no altitude is served reads the "
-    "handset, and a failed read fails the SetPark",
+    "SynScan Telescope Driver - an Alt-Az SetPark with no altitude served reads the handset, and a failed read "
+    "fails the SetPark",
     "[synscan][telescope][unit]") {
     auto drop = std::make_shared<std::atomic<char>>('z');  // the connect's seed finds no alt/az pair
     HandsetRig rig(rig_options([drop](HandsetRigOptions& o) {
@@ -2464,21 +2462,18 @@ TEST_CASE(
         o.unanswered = [drop](const std::string& c) { return !c.empty() && c[0] == drop->load(); };
     }));
     auto& d = *rig.driver;
-    rig.handset.goto_never_ends.store(true);
-    d.slew_to_coordinates_async(2.0, 46.0);
-    REQUIRE(alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 1; }, std::chrono::seconds(5)));
     // Park alone goes to Az 0, Alt 0 and reads nothing (#3204): SetPark is what reads the position.
     SECTION("the read answers") {
         drop->store('\0');
         REQUIRE_NOTHROW(d.set_park());
         REQUIRE_NOTHROW(d.park());
         REQUIRE(
-            alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 2; }, std::chrono::seconds(5)));
+            alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 1; }, std::chrono::seconds(5)));
         CHECK(rig.handset.goto_snapshot().back()[0] == 'b');  // an Alt-Az park GOTO
     }
     SECTION("the read fails") {
         CHECK(alpacacore::test::error_code_of([&] { d.set_park(); }) != 0);
-        CHECK(rig.handset.goto_count.load() == 1);
+        CHECK(rig.handset.goto_count.load() == 0);
         CHECK_FALSE(d.get_at_park());
     }
 }

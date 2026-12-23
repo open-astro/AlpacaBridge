@@ -701,7 +701,7 @@ TEST_CASE("SynScan snapshot - a faulted or lost link refuses the targets and the
     rig.poll_now();
     REQUIRE(driver->get_link_fault().empty());
     CHECK(driver->get_target_right_ascension() == 5.0);  // the refused writes stored nothing
-    require_alpaca_error([&] { (void)driver->get_target_declination(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&] { (void)driver->get_target_declination(); }, alpacacore::AlpacaError::InvalidOperation);
     driver->set_target_declination(10.0);
     CHECK(driver->get_target_declination() == 10.0);
     CHECK(driver->get_target_right_ascension() == 5.0);
@@ -878,7 +878,7 @@ TEST_CASE("SynScan snapshot - an unread site refuses SiteLatitude and SiteLongit
             read();
             FAIL("an unread site must not read as 0.0");
         } catch (const alpacacore::AlpacaException& e) {
-            CHECK(e.error_code() == alpacacore::AlpacaError::ValueNotSet);
+            CHECK(e.error_code() == alpacacore::AlpacaError::InvalidOperation);
             CHECK(std::string(e.what()).find("not known yet") != std::string::npos);
         }
     }
@@ -901,8 +901,8 @@ TEST_CASE("SynScan snapshot - a poll retry of the site read that fails leaves th
         rig.poll_now();  // a full sample, which retries the site, comes every fourth tick
     }
     CHECK(st->w_count.load() > w_before);
-    require_alpaca_error([&] { (void)driver->get_site_latitude(); }, alpacacore::AlpacaError::ValueNotSet);
-    require_alpaca_error([&] { (void)driver->get_site_longitude(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&] { (void)driver->get_site_latitude(); }, alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&] { (void)driver->get_site_longitude(); }, alpacacore::AlpacaError::InvalidOperation);
     driver->set_connected(false);
 }
 
@@ -972,7 +972,7 @@ TEST_CASE("SynScan snapshot - two SetParks within the retry delay send one site 
     driver->set_connected(false);
 }
 
-TEST_CASE("SynScan snapshot - SetPark during a slew sends no site read behind the slew",
+TEST_CASE("SynScan snapshot - SetPark or Park during a slew sends no site read behind the slew",
           "[synscan][telescope][snapshot]") {
     enum class Action { SetLegacy, SetHourAngle, Park };
     const auto action = GENERATE(Action::SetLegacy, Action::SetHourAngle, Action::Park);
@@ -991,8 +991,8 @@ TEST_CASE("SynScan snapshot - SetPark during a slew sends no site read behind th
         driver->park();  // no SetPark yet, so Park computes its default
     } else {
         const int e_before = st->e_count.load();
-        driver->set_park();
-        CHECK(st->e_count.load() == e_before);  // both hour-angle and legacy SetPark use the polled position
+        require_alpaca_error([&] { driver->set_park(); }, alpacacore::AlpacaError::InvalidOperation);  // #3921
+        CHECK(st->e_count.load() == e_before);
     }
     CHECK(st->w_count.load() == w_before);
     driver->set_connected(false);
@@ -1036,7 +1036,7 @@ TEST_CASE("SynScan snapshot - a configured, handset-read or set site is served",
         driver->set_connected(true);
         REQUIRE(driver->get_connected());
         rig.pause(true);
-        require_alpaca_error([&] { (void)driver->get_site_latitude(); }, alpacacore::AlpacaError::ValueNotSet);
+        require_alpaca_error([&] { (void)driver->get_site_latitude(); }, alpacacore::AlpacaError::InvalidOperation);
         st->w_site = true;
         rig.clock().advance(seconds(3));  // past the site retry delay
         for (int tick = 0; tick < 20 && !site_served(*driver); ++tick) {

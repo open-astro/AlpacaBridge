@@ -50,12 +50,9 @@ The Rainbow Astro RST driver follows the same convention. A positive rate on axi
 
 ASCOM treats the two target properties as separate: each getter must refuse a read
 until **that property itself** has been written. The current Master Interfaces
-documentation (revision 1.0.27) specifies `InvalidOperation`; this is a documentation
-revision, not a new telescope interface version. The direct CGX backend follows it.
-The existing Celestron NexStar, SynScan, iOptron, OnStep, ZWO, Bisque and SkyWatcher
-backends and their tests still use `ValueNotSet`, a known migration gap not repaired
-by the CGX PR. Do not copy that legacy error into new implementations.
-Every driver therefore carries `target_ra_set_`
+documentation (revision 1.0.27) specifies `InvalidOperation`, and every backend answers it (#3921). A driver throws
+it with `AlpacaException::asked_too_early()`, so that the router logs it at DEBUG; remotealpaca passes the upstream's
+error on unchanged. Every driver therefore carries `target_ra_set_`
 **and** `target_dec_set_`, each set only by its own setter. One flag for both is a
 review-blocking regression — it was the original shape in all seven drivers and took two
 passes to remove (#304, then #346).
@@ -71,9 +68,7 @@ The paths that legitimately define both coordinates at once set or clear both: t
 and sync *coordinate* forms, the post-slew position-override and arrival reads, and the
 connect/disconnect resets. A pulse-guide position estimate is internal state, not either
 public target property (SynScan keeps it separately). `SlewToTarget`,
-`SlewToTargetAsync` and `SyncToTarget` require the pair when supported. CGX reports
-`InvalidOperation` for unset targets; the legacy backends retain `ValueNotSet` pending
-migration — Celestron and SynScan were both missing that check on the
+`SlewToTargetAsync` and `SyncToTarget` require the pair when supported: Celestron and SynScan were both missing that check on the
 synchronous form, which one shared flag hid, since any target write made it pass.
 
 Hardware-free coverage per driver: while connected, read each property before any write
@@ -128,7 +123,7 @@ the upstream mount owns the limit. A Park, a FindHome and a MoveAxis have no set
 
 ### Telescope refusal order (all mount drivers)
 
-A telescope member refuses in this order: argument (`InvalidValue`), connected, parked, link fault, tracking (#2257). Out of range always throws `InvalidValue`; no mount driver clamps a client argument (drivers that still drift are listed in `kProbeExemptions` until their fix lands). The parked-against-fault order is per driver (Sky-Watcher checks the fault first). The contract sweep probes PulseGuide, MoveAxis, SlewToCoordinates(Async), the guide-rate setters (#2257) and SideOfPier, TrackingRate, the target setters, SlewToAltAz(Async), SyncToCoordinates, SyncToAltAz, the rate-offset setters and DestinationSideOfPier (#2287) disconnected, connected and parked; `kProbeExemptions` in `test_contract_sweep.cpp` lists each known failure (deleted by the fix) and each member a driver does not implement. A PulseGuide `Duration` above the driver's bound is `InvalidValue`, on a camera too; a driver whose hardware sets no bound of its own uses `kDefaultMaxPulseGuideMs` (60 s, `alpaca_defs.h`, #2292), and none clamps it.
+A telescope member refuses in this order: argument (`InvalidValue`), connected, parked, link fault, tracking (#2257). A slew to valid coordinates that the driver itself refuses for a mount limit (altitude, pole, meridian) is `InvalidOperation` (ITelescopeV4, #3921), after the argument and connection checks. A refusal by the mount after the GOTO was sent keeps the vendor's own error. Out of range always throws `InvalidValue`; no mount driver clamps a client argument (drivers that still drift are listed in `kProbeExemptions` until their fix lands). The parked-against-fault order is per driver (Sky-Watcher checks the fault first). The contract sweep probes PulseGuide, MoveAxis, SlewToCoordinates(Async), the guide-rate setters (#2257) and SideOfPier, TrackingRate, the target setters, SlewToAltAz(Async), SyncToCoordinates, SyncToAltAz, the rate-offset setters and DestinationSideOfPier (#2287) disconnected, connected and parked; `kProbeExemptions` in `test_contract_sweep.cpp` lists each known failure (deleted by the fix) and each member a driver does not implement. A PulseGuide `Duration` above the driver's bound is `InvalidValue`, on a camera too; a driver whose hardware sets no bound of its own uses `kDefaultMaxPulseGuideMs` (60 s, `alpaca_defs.h`, #2292), and none clamps it.
 
 The order lives in one module, `util/telescope_command_gate.h` (#2258): `check_pulse_guide`, `check_move_axis`, `check_equatorial_slew`, `check_guide_rate`, `check_tracking_rate`, `check_destination_side_of_pier` and the target setters' `check_target_right_ascension` and `check_target_declination` and the rate offsets' `check_rate_offset`, the Alt/Az members' `check_alt_az_slew` and `check_alt_az_sync` and `check_sync` for SyncToCoordinates (#2418), each also as an `_arguments` half and a `_state` half. The argument half takes the driver's `TelescopeCommandLimits` only: the protocol limits and the InvalidValue texts (each driver keeps its own words) are data, so a driver replaces its argument helpers with a limits value. The state half calls the driver's own connected, parked, fault and Tracking checks in order, through a checks object of the driver's, because those checks read the mount or its link (OnStep's `:GU#` read for an unread status, a fault check that closes a stale link); the parked-against-fault order per member family, the MoveAxis stop epsilon and whether a stop skips the fault check are limits too. The gate does no I/O and takes no lock. All nine mount drivers call it: OnStep, Sky-Watcher, NexStar, SynScan, iOptron, ZWO AM, Bisque, Celestron CGX and Rainbow Astro; the seven that implement a TrackingRate write call `check_tracking_rate` for it (Sky-Watcher and CGX its argument half only, NexStar and SynScan do not implement the write). All nine call `check_destination_side_of_pier_arguments`; NexStar, SynScan, ZWO AM and Rainbow Astro also call its state half, and the other five keep their own state checks for it (Sky-Watcher and CGX check no fault there, OnStep refuses a fault in its read text, iOptron serves it through its cache helper, Bisque checks the link in its served frame). All nine call the target setters' argument halves; SynScan, iOptron, Bisque and Rainbow Astro also call `check_target_state`, and the other five keep their own state checks for them (NexStar, OnStep and ZWO AM store a target while disconnected, Sky-Watcher checks writability, CGX refuses a parked write and checks no fault). The two drivers that implement the rate-offset writes, Sky-Watcher and OnStep (10.30d and later, #3815), call `check_rate_offset_arguments` and keep their own state checks, because each runs one more check inside the gate's connected, fault, TrackingRate order: Sky-Watcher the site (decision 0019) after the fault, OnStep the firmware (`PropertyNotImplemented` before 10.30d) before it. The argument check also applies on read-only OnStep firmware. The three drivers that implement the Alt/Az slews, OnStep, iOptron and Rainbow Astro, call `check_alt_az_slew` (Rainbow Astro its two halves) for both forms, and OnStep, the one that implements SyncToAltAz, calls `check_alt_az_sync`; the gate adds a site check (the conversion to RA/Dec needs it) after the fault, or right after the connection check where the driver's limits say so (iOptron), and a slew's Tracking-on refusal last. All nine call `check_sync_arguments` for SyncToCoordinates; NexStar, SynScan, iOptron, ZWO AM, Bisque, OnStep and Rainbow Astro also call `check_sync_state`, its parked-against-fault order in `sync_order` (ZWO AM in `sync_to_pair()`, after its own connection check and the target store, where its parked check ran), and Sky-Watcher and CGX keep their own state checks for it (Sky-Watcher checks writability and then the site and a running MoveAxis after the parked check, CGX the site between connected and parked). The sync bound (`util::check_sync_bound`) stays the driver's, after the state half.
 
@@ -165,10 +160,17 @@ Every telescope driver keeps these rules; the motion guards above (`util/motion_
   with no latched fault). Position reads do not confirm a stop that was not sent: a jog slower than the still
   tolerance reads as still, so `util::run_verified_stop()` verifies nothing until one stop went out. A check that
   follows a stop its caller sent, and that can start after a failed one, passes that result through
-  `util::caller_sent_first_stop()`. Until then Slewing reads true or raises the kept error, and the 60 s cap still fires. A command that ends pulses
-  only (Sync, SetPark, Unpark) leaves the cap alone. A command that replaces the jog (a slew, Park, FindHome) stops
-  it before its own first exchange, because that command may be refused. A start whose reply is lost counts as a
-  start. The `#3905` cases in `AlpacaCore/tests/mount_scenarios.h` hold every mount to this.
+  `util::caller_sent_first_stop()`; Sky-Watcher does not need to, because it reads the running bit of each axis,
+  which a slow axis sets too. Two drivers wait until their stop check has verified the stop: SynScan after AbortSlew, and
+  Bisque after AbortSlew and a MoveAxis stop (#3921). Until then Slewing reads true or raises the kept error, and the
+  60 s cap still fires. A command that ends pulses only (Sync, Unpark) leaves the cap alone. SetPark is refused with
+  `InvalidOperation` for as long as Slewing reads true, whoever started the motion and the settle time included
+  (ITelescopeV4, #3921), so it never stores a passing position and the jog and its cap run on. Bisque is the
+  exception: its Slewing covers only a slew of this session, so a GOTO from before a reconnect does not refuse it. A
+  guide pulse does not refuse it, except on OnStep, whose firmware does, and on
+  Rainbow Astro, whose driver does. CGX has no SetPark, and remotealpaca leaves
+  the decision to the upstream. A command that replaces the jog (a slew, Park, FindHome) stops it before its own first
+  exchange, because that command may be refused. A start whose reply is lost counts as a start. The `#3905` cases in `AlpacaCore/tests/mount_scenarios.h` hold every mount with a sequence test to this.
 - A Disconnect stops a running MoveAxis (#3904), and so do a device removal and a service shutdown, which reach the driver only through its destructor: nobody is left to end the jog, and the MoveAxis cap goes with the session. The driver sends the stop of each jogging axis before the link closes, never a stop that would end a GOTO: an accepted GOTO runs on (Sky-Watcher direct, whose driver runs the GOTO itself, stops both axes). The stop is best effort with a short bound, so a silent mount does not hold up the Disconnect, and it takes the locks of any other exchange. A stop that could not be sent, was not answered where the protocol answers it, or went to a mount whose poll was failing is owed by the next Connect through the driver's relink stop.
 - Raw pass-through never carries motion, limit, site or time commands by default (#2818, below).
 - A client treats a raised `Slewing` as a failed move.

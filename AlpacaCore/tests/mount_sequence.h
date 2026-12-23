@@ -33,6 +33,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <functional>
+#include <future>
 #include <initializer_list>
 #include <iterator>
 #include <memory>
@@ -254,6 +255,8 @@ protected:
     virtual std::vector<std::string> take_commands() { return {}; }
     /// Runs a driver call that may wait on the mount's clock.
     virtual void call(const std::function<void()>& fn) { fn(); }
+    /// Starts a blocking driver call on its own thread and returns once it waits on the mount's clock.
+    virtual std::future<int> call_async(std::function<int()> fn) = 0;
     /// Lets the mount run until `done` holds, for at most `limit` of the mount's time.
     virtual bool until(const std::function<bool()>& done, std::chrono::seconds limit = std::chrono::seconds(15)) = 0;
     /// Lets the mount move and the driver's poll read it.
@@ -600,6 +603,7 @@ protected:
     void check_budget() override { REQUIRE(clock_.now().time_since_epoch() <= std::chrono::minutes(30)); }
 
     void call(const std::function<void()>& fn) override { call_stepping(clock_, fn); }
+    std::future<int> call_async(std::function<int()> fn) override { return async_on_clock(clock_, std::move(fn)); }
 
     void step_clock(std::chrono::milliseconds d) {
         constexpr std::chrono::milliseconds kStep{250};
