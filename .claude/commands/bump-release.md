@@ -19,8 +19,8 @@ Pick the mode from the argument and the branch (ask when unclear):
 
 - **Beta** (`/bump-release beta` or `X.Y.0-beta.N`): on `main`, cut `stable/X.Y` for the first beta
   (`git checkout main && git pull --ff-only && git checkout -b stable/X.Y && git push -u origin
-  stable/X.Y`; branch protection and pushes to `stable/*` are the maintainer's); on `stable/X.Y`,
-  the next beta. Follow the steps below with these differences: the release PR branch
+  stable/X.Y`; branch protection and pushes to `stable/*` are the maintainer's), then give the new branch its merge
+  queue (**New stable branch** below); on `stable/X.Y`, the next beta. Follow the steps below with these differences: the release PR branch
   `release/X.Y.Z-beta.N` is cut from `stable/X.Y` and its PR targets `stable/X.Y`; `VERSION` and the
   README badge are `X.Y.0~betaN` (Step 2.1-2.2; the badge date is the beta date); skip Step 2.3: the
   fragments are NOT consumed and `CHANGELOG.md` keeps its entries; the one edit there is a legacy
@@ -50,6 +50,27 @@ Pick the mode from the argument and the branch (ask when unclear):
   (a stable tag is not branch-checked by `release.yml`; a beta tag must sit on its own `stable/X.Y` or the
   workflow refuses it).
 
+**New stable branch** (once, right after `stable/X.Y` is pushed and before its first release PR): a new
+branch has no merge queue until the maintainer adds it to the queue ruleset by name; until then it gets
+"stable branch protection", which has no queue and requires each PR to be up to date (`docs/beta-channel.md`,
+"Rules for the stable branch"). Ask the maintainer to make both changes in the GitHub settings, in this order,
+so that the branch is never without protection:
+
+1. Ruleset 30092241, "stable merge queue (...)": add `refs/heads/stable/X.Y` to the included branches, and
+   the version to the ruleset name.
+2. Ruleset 24766374, "stable branch protection": add `refs/heads/stable/X.Y` to the excluded branches. A
+   branch in both rulesets has a queue and must also be up to date.
+
+Then confirm it, and do not open the release PR until both lines are right:
+
+```bash
+gh api "repos/open-astro/AlpacaBridge/rules/branches/stable/X.Y" --jq '[.[].type] | index("merge_queue") != null'   # true
+gh api "repos/open-astro/AlpacaBridge/rules/branches/stable/X.Y" --jq '[.[].ruleset_id] | unique'   # [30092241] only
+```
+
+The next docs PR into `main` adds the branch to the lists and to the ruleset name in `docs/beta-channel.md` and in
+`.github/instructions/ci-gates.instructions.md` ("Merge queue").
+
 **Merge down** (after every beta tag, after the stable tag, after a hotfix): open a PR from
 `stable/X.Y` into `main` (and, for a hotfix while `stable/X.Z` is in beta, a second one into
 `stable/X.Z`), each from its own short-lived `merge-down/X.Y-to-<main|X.Z>` head (never
@@ -57,10 +78,11 @@ Pick the mode from the argument and the branch (ask when unclear):
 (`/submit-pr --merge-down stable/X.Y [--into stable/X.Z]`, then `/pr-checker`). Two repository
 settings decide whether that is safe, and neither is in this repo: before the first merge down
 confirm `gh api repos/open-astro/AlpacaBridge --jq .allow_merge_commit` prints `true` (it did on
-2026-10-09 NZ) and that an active ruleset covers `refs/heads/stable/**` with `deletion` and
-`non_fast_forward` rules (the `/submit-pr` merge-down section has the commands;
-`delete_branch_on_merge` is on). Ruleset 24766374, "stable branch protection", has covered it
-since 2026-10-09 (#924). If the query no longer lists it, stop and ask the maintainer to restore it. **Version files:** the receiving branch keeps its own `VERSION` and README badge, so `main`
+2026-10-09 NZ) and that the active rules of `stable/X.Y` include `deletion` and `non_fast_forward`
+(the `/submit-pr` merge-down section has the command; `delete_branch_on_merge` is on). They come
+from ruleset 30092241 for a branch in the stable merge queue, and from ruleset 24766374 for every
+other stable branch. If the command does not print `true`, stop and ask the maintainer to restore the
+protection. **Version files:** the receiving branch keeps its own `VERSION` and README badge, so `main`
 never carries a beta `VERSION` and dev builds from `main` never report one; the exception is a
 merge into `main` that brings a stable release newer than `main`'s `VERSION` (the promotion, or a
 hotfix before the next promotion), which takes the stable side's `VERSION` and badge. The first
@@ -76,7 +98,8 @@ release PR branch name; never name a long-lived branch `release/...`.
 ```bash
 git branch --show-current
 git status --porcelain
-git fetch origin main --quiet && git log --oneline HEAD..origin/main | head
+CUR=$(git branch --show-current)   # main for the first beta, otherwise stable/X.Y
+git fetch origin "$CUR" --quiet && git log --oneline "HEAD..origin/$CUR" | head   # prints nothing when up to date
 grep -n '^## \[' CHANGELOG.md | head -2
 ls changelog.d
 cat VERSION
