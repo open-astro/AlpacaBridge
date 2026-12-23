@@ -803,6 +803,11 @@ void run_connection_check_hook();
 void run_link_read_hook();
 /// The live registered link on @p info's key, or null; opens nothing. For tests that inspect a driver's link.
 std::shared_ptr<OnStepProtocolWrapper> registered_link_for_testing(const ConnectionInfo& info);
+/// Test seam, the shape of the iOptron and SynScan ones (#2753): @p hook sees each command before it is written and
+/// returns 0 to write it or an errno to fail that write with, nothing written and the link left up, as a send timeout
+/// or EHOSTUNREACH fails on a live link. An empty function clears it. The hook runs under the link's exchange lock and
+/// must not call the link.
+void set_send_fault_for_testing(std::function<int(const std::string& command)> hook);
 /// The read slice over TCP: the drain after a blind command waits it for a first byte and ends after one quiet slice,
 /// so each blind command costs at least one slice. Production keeps 200 ms (the socket timeout); a test binary that
 /// connects thousands of times sets a shorter one (#3274). Zero puts the production slice back. Real time throughout
