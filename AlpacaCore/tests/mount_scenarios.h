@@ -40,6 +40,7 @@ enum class Scenario {
     PulseDuringGoTo,
     ParkEndsJog,
     RelinkStopsGoTo,
+    RelinkStopsGoToTrackingOff,
     DisconnectKeepsOwedStop,
     IgnoredRelinkStopRaises,
     AbortKeepsTracking,
@@ -272,6 +273,20 @@ private:
              }},
             {Scenario::RelinkStopsGoTo, "A Connect after a link lost during a GOTO stops the mount (#3709)",
              [](MountSequence& m, const ScenarioTable&) { m.run(0, "GoTo fault=drop"); }},
+            {Scenario::RelinkStopsGoToTrackingOff,
+             "A Connect after a link lost during a GOTO stops the mount after Tracking=false too (#3921)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 m.connect();
+                 m.go_to(m.state());
+                 m.call([&] { m.driver().set_tracking(false); });
+                 const double target = m.driver().get_target_declination();
+                 m.drop_link();
+                 INFO("Dec at the loss " << m.state().dec_degrees << ", target " << target);
+                 REQUIRE(MountSequence::slewing(m.state()));
+                 m.connect();
+                 REQUIRE(m.until([&] { return stopped(m); }));
+                 REQUIRE(std::abs(m.state().dec_degrees - target) > 0.5);  // stopped on the way, not landed
+             }},
             {Scenario::DisconnectKeepsOwedStop,
              "A Disconnect over a lost link keeps the stop the next Connect owes (#3738, #3739)",
              [](MountSequence& m, const ScenarioTable&) {

@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -43,6 +44,7 @@
 #include "driver_rig.h"
 #include "fake_task_clock.h"
 #include "fake_zwo_mount.h"
+#include "send_fault_guard.h"
 
 namespace {
 
@@ -3285,4 +3287,52 @@ TEST_CASE("ZWO goto-safety - telemetry loss after an unconfirmed GOTO transfers 
     rig.connect();
     CHECK(count_exact(rig.mount, ":Q") == 1);
     CHECK_FALSE(rig.driver->get_slewing());
+}
+
+// #3921: AbortSlew ends the GOTO for the driver before its ":Q" goes out. When that ":Q" cannot be sent, the mount
+// still gets a stop: from the stop check on a live link, from the next connect after a lost one.
+TEST_CASE("ZWO goto-safety - a stop that cannot be sent is still owed to a GOTO",
+          "[zwo][telescope][async][goto-safety]") {
+    const int err = GENERATE(EHOSTUNREACH, EPIPE);  // the link stays up, the link is lost
+    CAPTURE(err);
+    Rig rig;
+    rig.connect();
+    start_held_goto(rig);
+    std::atomic<bool> first{true};
+    alpacacore::test::SendFaultGuard<alpacacore::vendor::zwo::ZWOMountProtocolWrapper> fault(
+        err, [&](const std::string& command) { return command.rfind(":Q#", 0) == 0 && first.exchange(false); });
+    fault.arm();
+    alpacacore::test::require_alpaca_error([&] { rig.driver->abort_slew(); }, alpacacore::AlpacaError::DriverException);
+    REQUIRE(fault.failed() == 1);
+    REQUIRE(count_exact(rig.mount, ":Q") == 0);
+    if (err == EPIPE) {
+        for (int i = 0; i < 40 && rig.driver->get_connected(); ++i) rig.tick();
+        REQUIRE_FALSE(rig.driver->get_connected());
+        rig.connect();
+    }
+    run_stop_check(rig, std::chrono::seconds(6));
+    CHECK(count_exact(rig.mount, ":Q") >= 1);
+    CHECK_FALSE(rig.mount.slewing());
+    CHECK(read_slewing(*rig.driver) == SlewingRead::False);
+}
+
+// #3921: the same for the driver's own stop of a GOTO that ran past its time limit.
+TEST_CASE("ZWO goto-safety - a GOTO past its time limit is stopped although the first stop cannot be sent",
+          "[zwo][telescope][async][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    start_held_goto(rig);
+    std::atomic<bool> first{true};
+    alpacacore::test::SendFaultGuard<alpacacore::vendor::zwo::ZWOMountProtocolWrapper> fault(
+        EHOSTUNREACH,
+        [&](const std::string& command) { return command.rfind(":Q#", 0) == 0 && first.exchange(false); });
+    fault.arm();
+    run_polls(rig, std::chrono::minutes(15) + std::chrono::seconds(8));
+    REQUIRE(fault.failed() == 1);
+    run_stop_check(rig, std::chrono::seconds(6));
+    CHECK(count_exact(rig.mount, ":Q") >= 1);
+    CHECK_FALSE(rig.mount.slewing());
+    std::string message;
+    CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
+    CHECK(message.find("did not end within") != std::string::npos);
 }

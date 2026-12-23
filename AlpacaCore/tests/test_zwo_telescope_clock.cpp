@@ -1237,6 +1237,7 @@ TEST_CASE("ZWO telescope clock - Tracking is not turned on under a Park that sta
     std::atomic<bool> hold_second_park{false};
     Rig rig;
     rig.connect();
+    const auto poll = rig.poll_thread();
     rig.driver->set_tracking(true);
     rig.advance(250ms);
     if (jog_stop) rig.driver->move_axis(0, 1.0);
@@ -1271,9 +1272,11 @@ TEST_CASE("ZWO telescope clock - Tracking is not turned on under a Park that sta
     REQUIRE(held.wait_entered());
     if (parked) {
         // Not rig.advance(): the caller wakes too and then waits for the lock, not on the clock.
-        const auto at_park = [&] { return rig.driver->get_at_park(); };
-        for (int i = 0; i < 40 && !alpacacore::test::wait_until(at_park, 50ms); ++i) rig.clock.advance(250ms);
-        REQUIRE(at_park());
+        for (int i = 0; i < 40 && !rig.driver->get_at_park(); ++i) {
+            rig.clock.advance(250ms);
+            REQUIRE(rig.clock.wait_for_thread_settled(poll, kReal));
+        }
+        REQUIRE(rig.driver->get_at_park());
     } else {
         rig.clock.advance(1500ms);
         static_cast<void>(rig.mount.wait_for_count(":Te", enables + 1, 300ms));  // comes only with the defect

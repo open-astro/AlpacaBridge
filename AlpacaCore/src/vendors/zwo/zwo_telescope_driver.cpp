@@ -2089,6 +2089,12 @@ public:
         // claiming between the fence and ":Q".
         std::lock_guard<std::mutex> initiator_lock(initiator_mutex_);
         fence_goto();
+        {
+            // #3921: before the ":Q", which can fail: the fenced GOTO has no other stop left. The stop check sends it
+            // again, and a link lost here owes it to the next connect.
+            std::lock_guard<std::mutex> lock(mutex_);
+            request_stop_verify_locked();
+        }
         seams_.initiator("AbortSlew");
         protocol_.abort_motion();
         std::unique_lock<std::mutex> lock(mutex_);
@@ -2832,8 +2838,8 @@ private:
         }
 
         // decision 0006 "Claim": initiator_mutex_ makes the claim and the start one step per initiator, so the body
-        // started last is always the one that holds goto_claim_. Only slew initiators take it; no body, fence, getter,
-        // connect or disconnect does, so holding it across start() cannot block a stale body.
+        // started last is always the one that holds goto_claim_. No body, fence, getter, connect or disconnect takes
+        // it, so holding it across start() cannot block a stale body.
         std::lock_guard<std::mutex> initiator_lock(initiator_mutex_);
         // #3905: the jogs are stopped before the first GOTO exchange, because the GOTO may never start.
         // TODO: no rig evidence says what the firmware does with ":MS" over a directional move. The stops make it
@@ -3954,8 +3960,8 @@ private:
                     return;
                 case BoundAction::GotoOverdue: {
                     fence_goto();
-                    protocol_.abort_motion();
-                    std::lock_guard<std::mutex> lock(mutex_);
+                    // #3921: all of it before the ":Q", which can fail: the fence ended this bound.
+                    std::unique_lock<std::mutex> lock(mutex_);
                     goto_accepted_at_.reset();  // this GOTO's bound is spent
                     request_stop_verify_locked();  // #2408, #2966: checked and sent again (run_stop_verify())
                     last_slew_error_ =
@@ -3965,6 +3971,8 @@ private:
                     slew_hold_.clear();
                     write_frame_locked();
                     ALPACA_LOG_WARN("ZWO", last_slew_error_);
+                    lock.unlock();
+                    protocol_.abort_motion();
                     return;
                 }
                 case BoundAction::ParkOverdue: {

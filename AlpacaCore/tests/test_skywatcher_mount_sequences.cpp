@@ -158,6 +158,7 @@ TEST_CASE("Sky-Watcher - shared motion scenarios", "[skywatcher][telescope][unit
     alpacacore::test::MountScenarios::run(
         [] { return std::make_unique<SkyWatcherSequence>(); },
         {.skips = {
+             {Scenario::RelinkStopsGoToTrackingOff, "the board lands its GOTO before the driver finds the link lost"},
              {Scenario::FailedGoToEndsJog, kNoSuchFault},
              {Scenario::StopWithoutStatus, kNoSuchFault},
              {Scenario::FailedStopKeepsCap, "a failed stop drops the cap (#3921)"},
