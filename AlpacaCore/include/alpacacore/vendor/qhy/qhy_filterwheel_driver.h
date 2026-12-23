@@ -21,6 +21,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 
 namespace alpacacore::vendor::qhy {
 
@@ -73,5 +74,10 @@ std::unique_ptr<FilterWheelDriver> create_qhy_filterwheel(int device_number, con
 /// stamped. `driver` must come from the factories above (anything else throws std::bad_cast).
 std::optional<util::TaskClock::clock::time_point> consume_integrated_wheel_link_lost_at_for_testing(
     FilterWheelDriver& driver);
+
+/// Test seam: replaces the thread factory of the slot that releases the shared handle after an idle pull (issue #3526),
+/// so a case can refuse the thread. Call before the loss. `driver` as above.
+void set_integrated_wheel_release_spawn_for_testing(FilterWheelDriver& driver,
+                                                    std::function<std::thread(std::function<void()>)> spawn);
 
 }  // namespace alpacacore::vendor::qhy

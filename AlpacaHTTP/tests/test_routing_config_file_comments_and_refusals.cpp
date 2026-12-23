@@ -607,6 +607,21 @@ void run_config_file_comments_and_refusals() {
     }
 #endif
 
+#ifndef ALPACACORE_ENABLE_RAINBOWASTRO
+    {
+        // case: Rainbow Astro vendors-OFF refusal text
+        // The schema's vendor_label, not the display name's first word ("Rainbow"), names the vendor.
+        alpacahttp::Router router;
+        const auto off = api_attempt(
+            router, nlohmann::json{{"vendor", "rainbowastro"}, {"deviceType", "telescope"}, {"deviceNumber", 9743}},
+            "Telescope");
+        EXPECT(!off.ok);
+        EXPECT(off.message == "Rainbow Astro support not enabled. Rebuild with -DALPACACORE_ENABLE_RAINBOWASTRO=ON");
+        EXPECT(off.error_number == 0x400);  // NotImplemented
+        EXPECT(listed_entry(router, "Telescope", 9743).is_null());
+    }
+#endif
+
 #ifndef ALPACACORE_ENABLE_PLAYERONE
     // With the vendor built out, the catalog path reports the deleted arms' text
     // for each Player One type: the two-word label comes from Schema::vendor_label.

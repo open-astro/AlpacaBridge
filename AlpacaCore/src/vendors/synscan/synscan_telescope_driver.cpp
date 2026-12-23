@@ -202,6 +202,9 @@ constexpr double kNudgeMaxSeconds = 8.0;
 constexpr int kMaxLandingRounds = 3;
 // #2412: how long a 16-bit (V3) GOTO may take to come to rest after the handset reports it done.
 constexpr auto kLandingSettleBudget = std::chrono::seconds(10);
+
+// #3904: what a silent handset's replies to the MoveAxis stop may add to a Disconnect.
+constexpr auto kDisconnectStopBudget = std::chrono::milliseconds(500);
 constexpr auto kPulseGuideCompletionDelay = std::chrono::milliseconds(1000);
 constexpr auto kPulseGuidePositionGrace = std::chrono::milliseconds(3000);
 
@@ -451,8 +454,8 @@ public:
         const bool relink = connected && connected_.load() && link_lost();
         {
             // #2412 (#2396 AB-9): before the teardown clears the motion flags, on a Connect or a Disconnect over the
-            // lost link. A Disconnect over a live link records nothing: the client left the motion on a link it could
-            // still command.
+            // lost link. A Disconnect over a live link records only a MoveAxis stop the handset did not answer
+            // (stop_jogs_before_close(), #3904): a GOTO the client left running goes on.
             std::lock_guard<std::mutex> lock(mutex_);
             note_motion_on_lost_link_locked(relink_motion_locked());
         }
@@ -496,6 +499,7 @@ public:
             return;
         }
         if (!connected) {
+            stop_jogs_before_close();
             teardown_session();
             return;
         }
@@ -1826,7 +1830,6 @@ public:
         bool prev_slewing = false;
         bool prev_at_home = false;
         bool prev_guide_valid = false;
-        std::array<bool, 2> prev_manual{};
         std::optional<util::MotionClaim> prev_refining;
         auto prev_override = util::TaskClock::clock::time_point::min();
         {
@@ -1851,7 +1854,6 @@ public:
             prev_slewing = slewing_cached_;
             prev_at_home = at_home_;
             prev_guide_valid = guide_position_valid_;
-            prev_manual = manual_axis_slewing_;
             prev_override = position_override_until_;
             set_slewing_locked(true);
             // open-astro#575: a fresh initiator is a clean start -- a client
@@ -1865,8 +1867,7 @@ public:
             target_dec_degrees_ = dec;
             target_ra_set_ = true;
             target_dec_set_ = true;
-            set_manual_motion_locked({});
-            move_axis_cap_.cancel_all();  // the jogs this GOTO ends have no cap to run
+            // #3905: a jog keeps its flag and its cap until the body has stopped it, right before the GOTO.
             parked_ = false;
             at_home_ = false;
             clear_pulse_guiding_locked();
@@ -1883,9 +1884,34 @@ public:
                 try {
                     // Sent in its turn with mutex_ released: a newer initiator must not wait for this body, and the
                     // GOTO never goes out behind the commands of the initiator that replaced the body.
+                    // #3905: a refused or lost GOTO ends no jog, so the jogs are stopped first, in the same turn.
+                    bool stop_jogs = false;
+                    int restore_mode = 0;
+                    const auto end_jogs = [&] {
+                        std::string stop_error;
+                        std::string restore_error;
+                        stop_and_restore_tracking_wire(restore_mode, stop_error, restore_error);
+                        if (!stop_error.empty()) {
+                            throw AlpacaException("the running MoveAxis could not be stopped: " + stop_error,
+                                                  AlpacaError::DriverException);
+                        }
+                        const std::lock_guard<std::mutex> state(mutex_);
+                        if (slot_stopped(&ctx)) return;  // the newer command owns the flags
+                        note_tracking_restore_locked(stop_error, restore_error, restore_mode, "MoveAxis");
+                        set_manual_motion_locked({});
+                        move_axis_cap_.cancel_all();
+                    };
                     if (!send_in_turn(
-                            lock, [&] { return !slot_stopped(&ctx); },
-                            [&] { SynScanProtocolWrapper::instance().goto_ra_dec_raw(ra_raw, dec_raw, precise); }) ||
+                            lock,
+                            [&] {
+                                stop_jogs = manual_axis_slewing_[0] || manual_axis_slewing_[1];
+                                restore_mode = tracking_mode_cached_;  // read at the turn, as AbortSlew's restore
+                                return !slot_stopped(&ctx);
+                            },
+                            [&] {
+                                if (stop_jogs) end_jogs();
+                                SynScanProtocolWrapper::instance().goto_ra_dec_raw(ra_raw, dec_raw, precise);
+                            }) ||
                         slot_stopped(&ctx)) {
                         return;  // superseded (or cancelled) before or during the exchange: the newer operation owns
                                  // the state
@@ -1922,10 +1948,6 @@ public:
             [&] {
                 set_slewing_locked(prev_slewing);
                 at_home_ = prev_at_home;
-                // TODO: a jog flag with no running cap (cap restart where a restored jog flag is set): the cap bodies
-                // were cancelled when the flags were taken over, so a restored jog has no 60 s limit until it is
-                // renewed.
-                set_manual_motion_locked(prev_manual);
                 position_override_until_ = prev_override;
                 slew_hold_.clear();
                 guide_position_valid_ = prev_guide_valid;
@@ -2268,7 +2290,6 @@ public:
             // A stop claims nothing (#2263). The cancel also ends a synchronous slew's landing nudge at once, so the
             // stops below wait for its stop only.
             cancel_motion_locked(util::MotionOwner::kBothAxes);
-            move_axis_cap_.cancel_all();
         }
         join_pulse_bodies();
         {
@@ -2338,6 +2359,9 @@ public:
                 // The mount may still be moving: leave Slewing and the rest of the slew state as they were.
                 throw AlpacaException("AbortSlew stop failed: " + stop_error, AlpacaError::DriverException);
             }
+            // #3905: only answered stops end the caps. mutex_ has been held since the turn ended, so a cap stop queued
+            // behind it finds its body cancelled.
+            move_axis_cap_.cancel_all();
             hold_tracking_reads_locked();  // the stops went out: the handset reads a moving mode while the axes settle
             if (was_moving) {
                 quiet_polls_after_stop_locked();
@@ -2749,6 +2773,31 @@ private:
         client_disagreement_warned_ = false;
         last_site_info_attempt_ = util::TaskClock::clock::time_point::min();
         park_poll_failures_ = 0;
+    }
+
+    // #3904: a MoveAxis has no end of its own, so a Disconnect (and the destructor, through it) stops it before the
+    // close as MoveAxis(axis, 0) does, RA's tracking mode restored included: a GOTO runs on. With mutex_ free, after
+    // the bodies are joined and under initiator_mutex_. The wrapper sends it although the interrupt is on. A stop the
+    // handset did not answer within kDisconnectStopBudget is owed by the next Connect, over a lost link too.
+    void stop_jogs_before_close() {
+        bool ra = false;
+        bool dec = false;
+        int mode = 0;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            ra = manual_axis_slewing_[0];
+            dec = manual_axis_slewing_[1];
+            mode = tracking_mode_valid_ ? tracking_mode_cached_ : 0;
+        }
+        if (!ra && !dec) return;
+        try {
+            SynScanProtocolWrapper::instance().stop_axes_before_close(ra, dec, ra ? mode : 0, kDisconnectStopBudget);
+        } catch (const std::exception& e) {
+            ALPACA_LOG_WARN("SynScan", std::string("Disconnect: stopping MoveAxis failed: ") + e.what());
+            std::lock_guard<std::mutex> lock(mutex_);
+            relink_stop_.note_link_lost(true);
+            relink_tracking_mode_ = mode;
+        }
     }
 
     // The disconnect body, also the first half of a relink: the poll and the bodies are already joined. State is

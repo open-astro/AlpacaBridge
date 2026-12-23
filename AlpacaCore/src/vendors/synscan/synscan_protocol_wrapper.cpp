@@ -55,6 +55,10 @@ constexpr std::size_t kMaxReplyLen = 65536;
 // the read slice over TCP: the window of the old byte-at-a-time recv() loop.
 constexpr int kSocketTimeoutMs = 200;
 
+// One reply's wait in stop_axes_before_close(): well over a handset's answer at 9600 baud, and short enough to leave
+// the echo its share of the budget.
+constexpr int kFinalStopReplyMs = 200;
+
 // Operator-facing owner of this wrapper's ports, for both the auto-detect
 // probe and the connected link (issue #1202): a probe skips a port another
 // device holds, and lists one a SynScan mount holds without opening it.
@@ -625,6 +629,46 @@ public:
         send_variable(direction_code, scaled_rate);
     }
 
+    void stop_axes_before_close(bool ra, bool dec, int tracking_mode, std::chrono::milliseconds budget) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!connected_) throw AlpacaException("Not connected to mount", AlpacaError::NotConnected);
+        struct IgnoreInterrupt {
+            const std::atomic<bool>*& cancel;
+            const std::atomic<bool>* saved;
+            explicit IgnoreInterrupt(const std::atomic<bool>*& c) : cancel(c), saved(std::exchange(c, nullptr)) {}
+            ~IgnoreInterrupt() { cancel = saved; }
+        } ignore_interrupt(read_cancel_);
+        std::vector<std::string> commands;
+        for (const int axis : {0, 1}) {
+            if (!(axis == 0 ? ra : dec)) continue;
+            const auto stops = util::axis_stop_commands(axis);
+            commands.insert(commands.end(), stops.begin(), stops.end());
+        }
+        if (tracking_mode > 0) commands.push_back(std::string{'T', static_cast<char>(tracking_mode)});
+        const auto deadline = std::chrono::steady_clock::now() + budget;
+        const auto left_ms = [&] {
+            const auto left =
+                std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+            return static_cast<int>(std::max<std::int64_t>(left.count(), 0));
+        };
+        bool answering = true;
+        for (const auto& command : commands) {
+            discard_input_locked();
+            if (!write_data(command)) {
+                fail_link_if_gone_locked(errno);
+                throw AlpacaException("Failed to send command to mount");
+            }
+            if (!answering) continue;
+            try {
+                (void)read_response(true, std::min(left_ms(), kFinalStopReplyMs));
+            } catch (const AlpacaException&) {
+                if (link_lost_.load()) throw;
+                answering = false;
+            }
+        }
+        if (!answering) resync_locked(left_ms());
+    }
+
     std::pair<uint32_t, uint32_t> get_ra_dec_raw(bool precise) {
         const char* cmd = precise ? "e" : "E";
         for (int attempt = 0; attempt < 2; ++attempt) {
@@ -931,7 +975,7 @@ private:
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
         util::ReadSpec spec;
         spec.max_len = kMaxReplyLen;
-        spec.cancel = &interrupt_;  // a disconnect ends the read at once (#2070)
+        spec.cancel = read_cancel_;  // a disconnect ends the read at once (#2070)
         // When binary_bytes > 0, read exactly that many raw bytes first
         // (no CR/LF filtering, no '#' detection) then drain the '#' terminator.
         // This prevents binary values like 0x23 ('#') or 0x0A/0x0D from being
@@ -986,7 +1030,7 @@ private:
         spec.stop = util::ReadSpec::Stop::Length;
         spec.length = 1;
         spec.skip.clear();
-        spec.cancel = &interrupt_;  // a cancelled drain leaves the payload valid, like a missing '#'
+        spec.cancel = read_cancel_;  // a cancelled drain leaves the payload valid, like a missing '#'
         (void)read_reply(spec, deadline);
     }
 
@@ -1005,6 +1049,7 @@ private:
     // set_interrupt(): read without mutex_ by every reply read (ReadSpec::cancel), so a disconnect ends one in flight
     // without waiting for the lock that read holds (#2070). Cleared by set_interrupt(false) and the next connect().
     std::atomic<bool> interrupt_{false};
+    const std::atomic<bool>* read_cancel_ = &interrupt_;  // null while stop_axes_before_close() reads; under mutex_
     // The loss reason for the driver's get_link_fault() (decision 0009 rule 5), cleared by the next connect(). Its own
     // leaf mutex, never held across an exchange, so a getter never waits on the wire.
     mutable std::mutex fault_mutex_;
@@ -1113,6 +1158,11 @@ void SynScanProtocolWrapper::move_axis_fixed_rate(int axis, int rate) {
 
 void SynScanProtocolWrapper::move_axis_variable_rate(int axis, double rate_deg_per_sec) {
     pimpl_->move_axis_variable_rate(axis, rate_deg_per_sec);
+}
+
+void SynScanProtocolWrapper::stop_axes_before_close(bool ra, bool dec, int tracking_mode,
+                                                    std::chrono::milliseconds budget) {
+    pimpl_->stop_axes_before_close(ra, dec, tracking_mode, budget);
 }
 
 std::pair<uint32_t, uint32_t> SynScanProtocolWrapper::get_ra_dec_raw(bool precise) {

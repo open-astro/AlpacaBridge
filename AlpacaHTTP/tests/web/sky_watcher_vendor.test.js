@@ -261,9 +261,9 @@ function submitHandler(scope) {
     return new Function('scope', `with (scope) { ${helpers} return (${handler}); }`)(scope);
 }
 
-// Editing switches the device to the other driver: decision 0018's remove-then-
-// configure carries the saved UniqueID to the new key. (A configure the server
-// rejects after the remove loses the entry: that holds for any vendor change.)
+// Editing switches the device to the other driver in one request, which names
+// the device it replaces and carries the saved UniqueID. A removedevice request
+// first would lose the saved device when the server refuses the new config.
 test('an edit that switches the Sky-Watcher connection submits the new key with the original uniqueId', async () => {
     const form = vendorForm({ keepVendor: 'synscan', vendor: 'synscan' });
     form.fns.updateVendorOptions();
@@ -298,10 +298,10 @@ test('an edit that switches the Sky-Watcher connection submits the new key with 
     });
     await handler.call({ dataset }, { preventDefault: () => {} });
 
-    assert.deepEqual(posts.map((p) => p.url), ['/management/v1/removedevice', '/management/v1/configuredevice']);
-    assert.deepEqual(posts[0].body, { deviceType: 'telescope', deviceNumber: 0, vendor: 'synscan', keepSecrets: true });
-    assert.equal(posts[1].body.vendor, 'skywatcher');
-    assert.equal(posts[1].body.uniqueId, dataset.originalUniqueId);
+    assert.deepEqual(posts.map((p) => p.url), ['/management/v1/configuredevice']);
+    assert.deepEqual(posts[0].body.replaces, { deviceType: 'telescope', deviceNumber: 0 });
+    assert.equal(posts[0].body.vendor, 'skywatcher');
+    assert.equal(posts[0].body.uniqueId, dataset.originalUniqueId);
 });
 
 test('an edit with a missing catalog descriptor reports the error before removing the saved device', async () => {

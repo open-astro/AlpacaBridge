@@ -218,10 +218,26 @@ protected:
     /// With `ignored` the mount misses every stop until the next abort(false), and the driver gives up verifying.
     virtual void abort(bool ignored) = 0;
     virtual void reconnect() = 0;
+    /// Loses the link for good, or until the next Connect. The driver finds out
+    /// by itself.
+    virtual void lose_link() = 0;
+    /// The mount hears and answers nothing while on; the link itself stays up.
+    virtual void go_silent(bool on) = 0;
+    /// Hands the driver over, for a test that destroys it. The sequence takes no driver step after it.
+    virtual std::unique_ptr<TelescopeDriver> release_driver() = 0;
     /// Loses the link and returns once the driver reads it lost. Nothing connects again.
     virtual void drop_link() = 0;
     /// The mount misses every stop while on; the driver still reads an acknowledgement.
     virtual void miss_stops(bool on) = 0;
+    // The steps below serve single scenarios (#3905). A mount without one skips the scenario.
+    /// Each stop is lost on the way while on: the mount never sees it and the driver reads no reply.
+    virtual void lose_stops(bool /*on*/) { no_such_step("lose_stops"); }
+    /// Each GOTO is lost on the way while on, as lose_stops() loses the stops.
+    virtual void lose_go_tos(bool /*on*/) { no_such_step("lose_go_tos"); }
+    /// The mount obeys the next MoveAxis start, and its reply is lost.
+    virtual void lose_jog_reply() { no_such_step("lose_jog_reply"); }
+    /// While on, the mount obeys its stops and answers no status read.
+    virtual void lose_status_reads(bool /*on*/) { no_such_step("lose_status_reads"); }
     /// Runs a driver call that may wait on the mount's clock.
     virtual void call(const std::function<void()>& fn) { fn(); }
     /// Lets the mount run until `done` holds, for at most `limit` of the mount's time.
@@ -234,6 +250,8 @@ protected:
     virtual void check_budget() = 0;
 
 private:
+    static void no_such_step(const char* step) { FAIL("This mount has no " << step << "(): skip the scenario"); }
+
     struct Command {
         Step step;
         int axis;
@@ -346,6 +364,12 @@ public:
         swallowed_ = std::move(texts);
         swallow_reply_ = std::move(reply);
     }
+    /// The mount sees only the commands that hold one of `texts`, and the driver reads no reply to any other. Empty
+    /// lets every command through.
+    void pass_only(std::vector<std::string> texts) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        passed_ = std::move(texts);
+    }
 
 private:
     struct Armed {
@@ -360,6 +384,7 @@ private:
             std::lock_guard<std::mutex> lock(mutex_);
             const auto holds = [&](const std::string& text) { return command.find(text) != std::string::npos; };
             if (std::any_of(swallowed_.begin(), swallowed_.end(), holds)) return swallow_reply_;
+            if (!passed_.empty() && std::none_of(passed_.begin(), passed_.end(), holds)) return {};
             if (armed_ && holds(armed_->text)) armed = std::exchange(armed_, std::nullopt);
         }
         auto reply = respond_(command);
@@ -379,6 +404,7 @@ private:
     std::optional<Armed> armed_;
     std::vector<std::string> swallowed_;
     std::string swallow_reply_;
+    std::vector<std::string> passed_;
     bool delivered_ = false;
     FakeMountServer server_;  // last: its threads use the members above
 };
@@ -424,9 +450,6 @@ protected:
     SteppedSequence() { clock_.set_track_task_starts(true); }
 
     virtual double lst_hours() = 0;
-    /// Loses the link for good, or until the next Connect. The driver finds out
-    /// by itself.
-    virtual void lose_link() = 0;
     /// Puts `fault` on one reply, most often to the status poll (on Sky-Watcher,
     /// to the next frame of any kind), and returns once the driver has had it.
     virtual void spoil_reply(Fault fault) = 0;
@@ -586,6 +609,8 @@ struct WireMount {
                                               // reply to the next one in turn
     std::vector<std::string> stops;           // one of them in every stop the driver sends
     std::string stop_reply;                   // what the mount answers it
+    std::string go_to;                        // in every GOTO the driver sends
+    std::string jog_start{};                  // in every MoveAxis start; empty when the mount answers none
     std::chrono::milliseconds reply_timeout;  // the driver's, real time
     MountTraits traits{};
     std::function<MountSequence::State()> state{};  // for a fake that keeps some motion outside its model
@@ -612,7 +637,21 @@ protected:
         wire_.swallow(on ? mount_.stops : std::vector<std::string>{}, mount_.stop_reply);
     }
 
+    void lose_stops(bool on) override { wire_.swallow(on ? mount_.stops : std::vector<std::string>{}, {}); }
+    void lose_go_tos(bool on) override {
+        wire_.swallow(on ? std::vector<std::string>{mount_.go_to} : std::vector<std::string>{}, {});
+    }
+    void lose_jog_reply() override {
+        REQUIRE_FALSE(mount_.jog_start.empty());
+        wire_.arm(Fault::Lost, mount_.jog_start, {});
+    }
+    void lose_status_reads(bool on) override { wire_.pass_only(on ? mount_.stops : std::vector<std::string>{}); }
+
     void lose_link() override { REQUIRE(wire_.server().drop_connections()); }
+    void go_silent(bool on) override {
+        wire_.swallow(on ? std::vector<std::string>{""} : std::vector<std::string>{}, "");
+    }
+    std::unique_ptr<TelescopeDriver> release_driver() override { return std::move(driver_); }
 
     void spoil_reply(Fault fault) override {
         wire_.arm(fault, mount_.poll_reads[faults_++ % mount_.poll_reads.size()],

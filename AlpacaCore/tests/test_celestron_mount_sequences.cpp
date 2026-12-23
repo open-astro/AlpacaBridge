@@ -55,6 +55,8 @@ WireMount make_mount(FakeTaskClock& clock) {
             .poll_reads = {"e"},
             .stops = {"M", {"P\x02\x10", 3}, {"P\x02\x11", 3}, {"P\x03\x10", 3}, {"P\x03\x11", 3}},
             .stop_reply = "#",
+            .go_to = "r",
+            .jog_start = "P\x03",
             .reply_timeout = 800ms,
             .traits = {.connect_unparks = true},
             .state = [fake] { return alpacacore::test::state_parked_at_pole(*fake->motion()); }};

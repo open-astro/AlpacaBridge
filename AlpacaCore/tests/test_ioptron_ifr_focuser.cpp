@@ -49,6 +49,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <typeinfo>
 #include <utility>
 #include <vector>
 
@@ -58,6 +59,7 @@
 #include "fake_ioptron_ifr.h"
 #include "fake_task_clock.h"
 #include "fake_usb_serial_tree.h"
+#include "foreign_driver_stubs.h"
 
 namespace {
 
@@ -210,8 +212,9 @@ TEST_CASE("iOptron iFR session fails to open if the cable is pulled during firmw
     FakeIoptronIfr fake;
     fake.override_reply(":FW1#", "");
     std::string message;
+    const std::string path = fake.slave_path();  // read here: unplug() below changes the fake while the thread runs
     auto connection = std::async(std::launch::async, [&] {
-        return alpacacore::test::error_code_of([&] { (void)ifr::IfrLink::acquire({fake.slave_path()}); }, &message);
+        return alpacacore::test::error_code_of([&] { (void)ifr::IfrLink::acquire({path}); }, &message);
     });
     const bool waiting = alpacacore::test::wait_until([&] { return fake.count(":FW1#") == 1; });
     fake.unplug();
@@ -1757,4 +1760,85 @@ TEST_CASE("iOptron iFR focuser - a lost link is stamped once on the task clock a
     require_alpaca_error([&] { (void)driver->get_position(); }, AlpacaError::NotConnected);
     CHECK_FALSE(ifr::consume_ifr_focuser_link_lost_at_for_testing(*driver).has_value());
     ifr::reset_ifr_link_registry_for_testing();
+}
+
+// Issue #3922: the iFR rotator's rule (#3913) for the focuser.
+// Falsified by: ioptron_ifr_focuser_driver.cpp move() dropping its motion_generation_ check, reading the generation
+// after initiator_mutex_, or halt() or teardown_locked() not counting it up (:FM goes out).
+TEST_CASE("iOptron iFR Focuser Driver - a Halt or a Disconnect cancels a move that was not sent yet",
+          "[ioptron][ifr][focuser][unit][halt-race]") {
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    auto driver = connected_focuser(fake, clock);
+    auto rotator = ifr::create_ifr_rotator(0, fake.slave_path(), "ifr3", clock);
+    rotator->set_connected(true);  // keeps the session open, so only the focuser's own check can stop the move
+    auto& seams = ifr::seams_for_testing(*driver);
+    SECTION("Halt while the move waits for another move") {
+        seams.move_before_lock.set([&] { driver->halt(); });
+        require_alpaca_error([&] { driver->move(5000); }, AlpacaError::InvalidOperation);
+        CHECK_FALSE(driver->get_is_moving());
+    }
+    SECTION("Halt before the move has the wire") {
+        seams.move_before_send.set([&] { driver->halt(); });
+        require_alpaca_error([&] { driver->move(5000); }, AlpacaError::InvalidOperation);
+        CHECK_FALSE(driver->get_is_moving());
+    }
+    SECTION("Disconnect") {
+        seams.move_before_send.set([&] { driver->set_connected(false); });
+        require_alpaca_error([&] { driver->move(5000); }, AlpacaError::NotConnected);
+    }
+    SECTION("Disconnect and Connect") {
+        seams.move_before_send.set([&] {
+            driver->set_connected(false);
+            driver->set_connected(true);
+        });
+        require_alpaca_error([&] { driver->move(5000); }, AlpacaError::InvalidOperation);
+    }
+    CHECK(fake.count(":FM") == 0);
+
+    seams.move_before_lock.set({});
+    seams.move_before_send.set({});
+    if (!driver->get_connected()) driver->set_connected(true);
+    driver->move(5000);  // the next move is not affected
+    CHECK(fake.count(":FM0005000#") == 1);
+}
+
+// Falsified by: ioptron_ifr_focuser_driver.cpp seams_for_testing() casting without a check.
+TEST_CASE("iOptron iFR Focuser Driver - the test seams refuse another vendor's focuser",
+          "[ioptron][ifr][focuser][unit]") {
+    alpacacore::test::ForeignFocuser other;
+    CHECK_THROWS_AS(ifr::seams_for_testing(other), std::bad_cast);
+}
+
+// Issue #3922: a Connect that came while the last holder was closing the shared port met this service's own claim on it
+// and was refused with "already in use".
+// Falsified by: shared_link_registry.h free_locked() not looking at open_id (the Connect is refused).
+TEST_CASE("iOptron iFR session - a Connect while the last holder closes the port waits and connects",
+          "[ioptron][ifr][unit][close-race]") {
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    auto leaving = ifr::create_ifr_focuser(0, fake.slave_path(), "ifr3", clock);
+    auto arriving = ifr::create_ifr_rotator(0, fake.slave_path(), "ifr3", clock);
+    leaving->set_connected(true);
+    auto& seams = ifr::ifr_link_registry_seams_for_testing();
+    std::atomic<bool> waits{false};
+    seams.waiting.set([&] { waits.store(true); });
+    std::string message;
+    std::future<int> code;
+    seams.closing.set([&] {
+        seams.closing.set({});
+        code = std::async(std::launch::async, [&] {
+            return alpacacore::test::error_code_of([&] { arriving->set_connected(true); }, &message);
+        });
+        (void)alpacacore::test::wait_until(
+            [&] { return waits.load() || code.wait_for(std::chrono::seconds(0)) == std::future_status::ready; });
+    });
+    leaving->set_connected(false);
+    REQUIRE(code.valid());
+    CHECK(code.get() == 0);
+    seams.waiting.set({});
+    CHECK(message.empty());
+    CHECK(arriving->get_connected());
+    CHECK(fake.handshakes() == 2);
+    arriving->set_connected(false);
 }

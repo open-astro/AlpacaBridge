@@ -13,6 +13,7 @@
 #pragma once
 
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/vendor/qhy/detail/qhy_enumeration.h>
 #include <alpacacore/vendor/qhy/qhy_sdk_wrapper.h>
 
 #include <algorithm>
@@ -207,6 +208,27 @@ public:
         sync_.replugged = replugged;
     }
 
+    /// The open found no QHY USB device in sysfs (#3878): camera_replugged() never answers true, and the wheel calls
+    /// reach the SDK on a pulled camera, as before the presence check.
+    void set_no_usb_snapshot(bool none) {
+        std::lock_guard<std::mutex> lock(sync_.calls_mutex);
+        sync_.no_usb_snapshot = none;
+    }
+
+    /// Another QHY camera was on USB at the open and has been replugged since (#3526): camera_replugged() answers true,
+    /// this camera works on, and camera_left_usb() answers false even for a pull of this camera, whose device cannot be
+    /// told from the other one.
+    void set_other_camera_replugged(bool replugged) {
+        std::lock_guard<std::mutex> lock(sync_.calls_mutex);
+        sync_.other_replugged = replugged;
+    }
+
+    /// Wheel calls the wrapper refused because the camera left USB, before any SDK call (#3878).
+    int cfw_calls_refused() {
+        std::lock_guard<std::mutex> lock(sync_.calls_mutex);
+        return sync_.cfw_refused;
+    }
+
     /// Test-only hook, run at the top of every forward (open-astro#339).
     /// Null in every ordinary case. See hit(). Read by hit() with NO
     /// synchronisation, like every other knob here: assign and clear it only
@@ -336,6 +358,7 @@ public:
     std::string last_guide_id;
     uint32_t last_guide_direction = 0;
     uint16_t last_guide_duration_ms = 0;
+    uint32_t last_single_frame_timeout_ms = 0;
     double last_temp_target = 0.0;
     /// How far control_temp() moves CURTEMP toward its target per call. The
     /// real ControlQHYCCDTemp is a PID that converges over many calls
@@ -437,10 +460,19 @@ public:
         return known_id(camera_id);
     }
 
+    // A pull takes the device's sysfs directory away, and a replug renumbers it: the wrapper's check reads both as
+    // a change (#3688, #3878), unless the open found no QHY device in sysfs (set_no_usb_snapshot).
     bool camera_replugged(const std::string&) override {
         hit("camera_replugged");
         std::lock_guard<std::mutex> lock(sync_.calls_mutex);
-        return sync_.replugged;
+        return (sync_.pulled || sync_.replugged || sync_.other_replugged) && !sync_.no_usb_snapshot;
+    }
+
+    // Every QHY device of the open's snapshot has left (#3526): a second one still there, or back, leaves this unknown.
+    bool camera_left_usb(const std::string&) override {
+        hit("camera_left_usb");
+        std::lock_guard<std::mutex> lock(sync_.calls_mutex);
+        return left_usb_locked();
     }
 
     bool get_camera_model(const std::string& camera_id, std::string& model) override {
@@ -680,7 +712,9 @@ public:
     }
 
     bool get_single_frame(const std::string& camera_id, uint8_t* buffer, uint32_t& width, uint32_t& height,
-                          uint32_t& bpp, uint32_t& channels) override {
+                          uint32_t& bpp, uint32_t& channels,
+                          const vendor::qhy::StillWanted& still_wanted = nullptr) override {
+        if (!wanted("wait for get_single_frame", still_wanted)) return false;
         hit("get_single_frame");
         require_open(camera_id);
         if (frame_throw) throw AlpacaException(*frame_throw, AlpacaError::NotConnected);
@@ -721,6 +755,12 @@ public:
         return frame_ok;
     }
 
+    void set_single_frame_timeout(const std::string& camera_id, uint32_t timeout_ms) override {
+        hit("set_single_frame_timeout");
+        require_open(camera_id);
+        last_single_frame_timeout_ms = timeout_ms;
+    }
+
     void cancel_exposure(const std::string& camera_id) override {
         hit("cancel_exposure");
         // Matches QHYSDKWrapper::cancel_exposure(): a missing/closed handle
@@ -734,7 +774,9 @@ public:
         static_cast<void>(camera_id);
     }
 
-    void guide(const std::string& camera_id, uint32_t qhy_direction, uint16_t duration_ms) override {
+    bool guide(const std::string& camera_id, uint32_t qhy_direction, uint16_t duration_ms,
+               const vendor::qhy::StillWanted& still_wanted = nullptr) override {
+        if (!wanted("wait for guide", still_wanted)) return false;
         hit("guide");
         require_open(camera_id);
         last_guide_id = camera_id;
@@ -742,6 +784,7 @@ public:
         last_guide_duration_ms = duration_ms;
         // The real call blocks for the full pulse; this does only on a timing clock (rule 1).
         timing_.block_for(std::chrono::milliseconds(duration_ms));
+        return true;
     }
 
     void control_temp(const std::string& camera_id, double target_temp_c) override {
@@ -778,6 +821,7 @@ public:
     }
 
     void move_cfw(const std::string& camera_id, int position) override {
+        refuse_if_left_usb(camera_id);
         hit("move_cfw");
         // Mirror the wrapper's single-digit range and validate it before
         // looking up the handle, including for a closed camera (#324, #2899).
@@ -809,6 +853,7 @@ public:
     }
 
     int get_cfw_position(const std::string& camera_id) override {
+        refuse_if_left_usb(camera_id);
         hit("get_cfw_position");
         require_open(camera_id);
         if (cfw_position_script.empty()) {
@@ -887,7 +932,10 @@ private:
     struct Sync {
         mutable std::mutex calls_mutex;
         bool pulled = false;
+        bool other_replugged = false;
         bool replugged = false;
+        bool no_usb_snapshot = false;
+        int cfw_refused = 0;
         std::string removing_fn;
         std::string failing_fn;  // fail_from(), guarded by calls_mutex
 
@@ -905,10 +953,32 @@ private:
     };
     Sync sync_;
 
+    // Caller holds calls_mutex.
+    bool left_usb_locked() const {
+        return (sync_.pulled || sync_.replugged) && !sync_.no_usb_snapshot && !sync_.other_replugged;
+    }
+
+    // The wrapper's wheel calls ask its sysfs snapshot before the SDK (#3878): a camera that left USB is NotConnected
+    // with no SDK call, so hit() does not count it.
+    void refuse_if_left_usb(const std::string& camera_id) {
+        std::lock_guard<std::mutex> lock(sync_.calls_mutex);
+        if (left_usb_locked()) {
+            ++sync_.cfw_refused;
+            throw AlpacaException(vendor::qhy::detail::left_usb_reason(camera_id), AlpacaError::NotConnected);
+        }
+    }
+
     // The old handle's calls answer the same way after a pull and after a pull and replug (#3688).
     bool pulled_now() {
         std::lock_guard<std::mutex> lock(sync_.calls_mutex);
         return sync_.pulled || sync_.replugged;
+    }
+
+    // The wrapper's wait for its call mutex, then its StillWanted check. before_call sees the wait under its own name,
+    // so a case can hold a call there; a call that is no longer wanted is not counted as made (#3910).
+    bool wanted(const char* wait, const vendor::qhy::StillWanted& still_wanted) {
+        if (before_call) before_call(wait);
+        return !still_wanted || still_wanted();
     }
 
     void hit(const char* fn) {
@@ -931,9 +1001,10 @@ private:
             std::lock_guard<std::mutex> lock(sync_.calls_mutex);
             failing = sync_.failing_fn == fn ||
                       ((sync_.pulled || sync_.replugged) && std::string_view(fn) != "enumerate_cameras" &&
-                       std::string_view(fn) != "camera_replugged" && std::string_view(fn) != "is_camera_listed" &&
-                       std::string_view(fn) != "close_camera" && std::string_view(fn) != "is_control_available" &&
-                       std::string_view(fn) != "control_temp" && std::string_view(fn) != "get_param_range");
+                       std::string_view(fn) != "camera_replugged" && std::string_view(fn) != "camera_left_usb" &&
+                       std::string_view(fn) != "is_camera_listed" && std::string_view(fn) != "close_camera" &&
+                       std::string_view(fn) != "is_control_available" && std::string_view(fn) != "control_temp" &&
+                       std::string_view(fn) != "get_param_range");
         }
         if (failing || throw_from.count(fn) != 0) {
             throw AlpacaException(std::string("fake: injected failure in ") + fn, AlpacaError::DriverException);

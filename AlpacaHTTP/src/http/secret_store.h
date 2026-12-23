@@ -15,7 +15,7 @@
 // (issue #3195, decision 0004 rule 5). registered_devices.json never holds them, because people attach that file to
 // bug reports, and no response returns them. A record is found by the device's type, number and unique ID (decision
 // 0018), so a device moved to another number has no key until one is entered for it. A removal deletes the record,
-// except the web UI's edit, which removes a device and adds it again and says so (removedevice's keepSecrets); the
+// except an edit, by a client that removes a device and adds it again and says so (removedevice's keepSecrets); the
 // start-up prune drops the record of an edit that never added the device again.
 //
 // The file is written with mode 0600 (util::write_file_atomic's mode overload), so only the service account reads it.

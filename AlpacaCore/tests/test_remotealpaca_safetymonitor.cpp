@@ -108,7 +108,7 @@ TEST_CASE("Remote Alpaca SafetyMonitor Driver - Defaults", "[remotealpaca][safet
 TEST_CASE("Remote Alpaca SafetyMonitor Driver - Device metadata", "[remotealpaca][safetymonitor][unit]") {
     Rig rig(std::chrono::seconds(1), {}, 3);
     CHECK(rig.driver->get_device_number() == 3);
-    CHECK(rig.driver->get_description() == "SafetyMonitor of the upstream Alpaca server 127.0.0.1:11111 device 0");
+    CHECK(rig.driver->get_description() == "Remote SafetyMonitor on 127.0.0.1:11111 device 0");
     CHECK(rig.driver->get_driver_info() == "AlpacaCore Remote Alpaca SafetyMonitor Driver");
     CHECK(rig.driver->get_driver_version() == alpacacore::kVersion);
     CHECK(rig.driver->get_interface_version() == 3);
@@ -324,6 +324,30 @@ TEST_CASE("Remote Alpaca SafetyMonitor Driver - a stalled upstream faults IsSafe
     CHECK_FALSE(sm.get_link_fault().empty());  // the reason it was lost, kept until the next Connect or Disconnect
     // The latched fault is the reason, not the frame's age.
     CHECK(sm.get_link_fault().find("no valid reply to the state poll") != std::string::npos);
+}
+
+// Issue #3922: the getter finds the loss of a faulted link between two polls, and the upstream answers again before
+// the next poll: that poll neither says so in the log nor takes the fault from the reason.
+TEST_CASE("Remote Alpaca SafetyMonitor Driver - a loss a getter latched on a faulted link keeps the fault text",
+          "[remotealpaca][safetymonitor][unit]") {
+    alpacacore::test::CaseLog log;
+    Rig rig;
+    rig.connect();
+    auto& sm = *rig.driver;
+    rig.http.fail_next(3);
+    for (int i = 0; i < 3; ++i) rig.poll();
+    const std::string fault = sm.get_link_fault();
+    REQUIRE(fault.find("no valid reply to the state poll") != std::string::npos);
+    remote::set_poll_paused_for_testing(sm, true);
+    rig.poll(alpacacore::util::kLinkStalenessBound);
+    CHECK_FALSE(sm.get_is_safe());  // this read latches the loss
+    remote::set_poll_paused_for_testing(sm, false);
+    const int calls = rig.http.calls();
+    rig.poll();
+    CHECK(rig.http.calls() == calls);
+    CHECK_FALSE(sm.get_connected());
+    CHECK(sm.get_link_fault() == fault);
+    CHECK(log.count("Communications restored") == 0);
 }
 
 // The getter, not the poll, finds the loss here: the poll is paused, so the frame ages past the bound with no failed

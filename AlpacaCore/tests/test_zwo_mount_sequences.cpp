@@ -39,10 +39,13 @@ using alpacacore::test::FakeTaskClock;
 using alpacacore::test::FakeZwoMount;
 using alpacacore::test::MountSequence;
 using alpacacore::test::require_alpaca_error;
+using alpacacore::test::Scenario;
 using alpacacore::test::tick;
 using alpacacore::test::wait_until;
 namespace zwo = alpacacore::vendor::zwo;
 namespace error = alpacacore::AlpacaError;
+
+constexpr const char* kBlind = "the driver sends axis moves and stops blind, so it misses no reply";
 
 // The AM5 on its own fake's link controls. It steps the clock one poll at a time, so it can also check what each
 // poll sent; WireSequence has the looser waits the other mounts share.
@@ -180,8 +183,15 @@ protected:
         REQUIRE(driver_->get_link_fault().empty());
     }
 
+    void lose_link() override { REQUIRE(mount_.drop_link()); }
+    void go_silent(bool on) override {
+        miss_stops(on);
+        mount_.go_silent("", on ? -1 : 0);
+    }
+    std::unique_ptr<alpacacore::TelescopeDriver> release_driver() override { return std::move(driver_); }
+
     void drop_link() override {
-        REQUIRE(mount_.drop_link());
+        lose_link();
         clock_.advance(250ms);  // The poll exits on loss, so tick() cannot wait for another waiter.
         REQUIRE(clock_.wait_for_woken_settled(kBound));
         REQUIRE_FALSE(driver_->get_connected());
@@ -194,11 +204,20 @@ protected:
         mount_.set_ignore_axis_stops(on);
     }
 
+    void lose_go_tos(bool on) override { mount_.go_silent(":MS", on ? -1 : 0); }
+
+    // Every status and position read, not the blind stops.
+    void lose_status_reads(bool on) override { mount_.go_silent(":G", on ? -1 : 0); }
+
     void call(const std::function<void()>& fn) override { call_stepping(clock_, fn); }
 
     bool until(const std::function<bool()>& done, std::chrono::seconds limit = 15s) override {
         for (auto spent = 0ms; !done(); spent += 250ms) {
             if (spent >= limit) return false;
+            if (!driver_->get_connected()) {  // no poll that tick() could wait for
+                clock_.advance(250ms);
+                continue;
+            }
             tick(clock_, 250ms, kBound);
         }
         return true;
@@ -225,5 +244,39 @@ TEST_CASE("ZWO AM - seeded commands keep the reported motion consistent with the
 }
 
 TEST_CASE("ZWO AM - shared motion scenarios", "[zwo][telescope][unit][mount-scenarios]") {
-    alpacacore::test::MountScenarios::run([] { return std::make_unique<ZwoSequence>(); }, {});
+    alpacacore::test::MountScenarios::run([] { return std::make_unique<ZwoSequence>(); },
+                                          {.skips = {
+                                               {Scenario::FailedStopKeepsCap, kBlind},
+                                               {Scenario::FailedAbortKeepsCap, kBlind},
+                                               {Scenario::LostJogReply, kBlind},
+                                           }});
+}
+
+// #3904: the jog drops Tracking on this mount, so the Disconnect's stop brings it back, as MoveAxis(axis, 0) does.
+TEST_CASE("ZWO AM - a Disconnect during a MoveAxis gives Tracking back", "[zwo][telescope][unit][goto-safety]") {
+    FakeTaskClock clock;
+    const auto config = alpacacore::test::sequence_motion(FakeZwoMount::conformu_motion_config(), clock);
+    FakeZwoMount mount{clock, config, "AM5"};
+    REQUIRE(mount.ok());
+    mount.motion()->set_tracking(true);
+    zwo::ConnectionInfo info;
+    info.type = zwo::ConnectionType::Network;
+    info.host = "127.0.0.1";
+    info.tcp_port = mount.port();
+    auto driver = zwo::create_zwo_telescope_with_site(0, info, config.latitude_degrees, config.longitude_degrees, 42.0,
+                                                      false, clock);
+    REQUIRE(connect_and_park(*driver, clock, 5s));
+    REQUIRE(driver->get_tracking());
+    const int stops = mount.count(":Q");
+    const int enables = mount.count(":Te");
+    int axis = 0;
+    SECTION("RA") { axis = 0; }
+    SECTION("Dec") { axis = 1; }
+    driver->move_axis(axis, 1.0);
+    driver->set_connected(false);
+    REQUIRE(wait_until([&] { return mount.count(":Te") == enables + 1; }, 5s));
+    CHECK(mount.count(axis == 0 ? ":Qe" : ":Qn") == 1);
+    CHECK(mount.count(axis == 0 ? ":Qn" : ":Qe") == 0);
+    CHECK(mount.count(":Q") > stops);
+    CHECK(mount.motion()->tracking());
 }

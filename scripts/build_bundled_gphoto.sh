@@ -25,6 +25,10 @@ set -euo pipefail
 LIBGPHOTO2_VER=2.5.34
 LIBGPHOTO2_SHA256=51993f5d9bfb6b4e5925cbbe5883085791bff6f81bcacb8ffe1b783ce76d586a
 GPHOTO_PREFIX=/usr/lib/alpacabridge/libgphoto2
+# The camera drivers (camlibs) to build: comma-separated, sorted. ptp2 serves every
+# Canon, Nikon and Sony body the gphoto driver supports. Each camlib parses data
+# from a USB device, so one that no supported camera needs stays out.
+GPHOTO_CAMLIBS=ptp2
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TARBALL="${REPO_ROOT}/AlpacaCore/external/libgphoto2/libgphoto2-${LIBGPHOTO2_VER}.tar.xz"
@@ -39,8 +43,8 @@ die() { echo "build_bundled_gphoto.sh: $*" >&2; exit 1; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --print-pins)
-      printf 'LIBGPHOTO2_VER=%s\nLIBGPHOTO2_SHA256=%s\nGPHOTO_PREFIX=%s\n' \
-        "${LIBGPHOTO2_VER}" "${LIBGPHOTO2_SHA256}" "${GPHOTO_PREFIX}"
+      printf 'LIBGPHOTO2_VER=%s\nLIBGPHOTO2_SHA256=%s\nGPHOTO_PREFIX=%s\nGPHOTO_CAMLIBS=%s\n' \
+        "${LIBGPHOTO2_VER}" "${LIBGPHOTO2_SHA256}" "${GPHOTO_PREFIX}" "${GPHOTO_CAMLIBS}"
       exit 0 ;;
     --destdir) [ $# -ge 2 ] || die "--destdir needs a directory"; DESTDIR="$2"; shift 2 ;;
     --build-dir) [ $# -ge 2 ] || die "--build-dir needs a directory"; BUILD_DIR="$2"; shift 2 ;;
@@ -79,12 +83,21 @@ tar -xf "${TARBALL}" -C "${BUILD_DIR}"
   # -z relro -z now gives full RELRO, as Debian's own libgphoto2 build has; the
   # caller's LDFLAGS (debian/rules exports dpkg-buildflags) are kept in front.
   ./configure --prefix="${GPHOTO_PREFIX}" --disable-static --disable-nls --disable-docs \
-    --with-camlibs=standard --with-libexif=auto --with-libxml-2.0=no \
+    --with-camlibs="${GPHOTO_CAMLIBS}" --with-libexif=auto --with-libxml-2.0=no \
     --with-libcurl=no --with-gdlib=no --with-libtiff-4=no \
     LDFLAGS="${LDFLAGS:-} -Wl,-z,relro -Wl,-z,now -Wl,-rpath,${GPHOTO_PREFIX}/lib -Wl,--disable-new-dtags"
   make -j"${JOBS}"
+  # make install removes nothing: without this, the camlibs of an earlier build with
+  # another set stay in the prefix and the library loads them.
+  rm -rf "${STAGE_PREFIX}/lib/libgphoto2"
   make install DESTDIR="${DESTDIR}"
 )
+
+# configure can leave out a camlib whose dependency is missing.
+built_camlibs="$(find "${STAGE_PREFIX}/lib/libgphoto2/${LIBGPHOTO2_VER}" -name '*.so' -printf '%f\n' \
+  | sed 's/\.so$//' | LC_ALL=C sort | paste -sd, -)"
+[ "${built_camlibs}" = "${GPHOTO_CAMLIBS}" ] \
+  || die "built the camlibs '${built_camlibs}', expected '${GPHOTO_CAMLIBS}'"
 
 # --- Step 3: udev rules generated from the staged build ----------------------
 # print-camera-list carries a DT_RPATH to the final prefix, which beats
@@ -125,7 +138,6 @@ mv "${rules}.tmp" "${rules}"
 
 grep -q '\*:060101:\*' "${rules}" || die "${rules}: no PTP interface-class (*:060101:*) line"
 grep -q 'GROUP="plugdev"' "${rules}" || die "${rules}: no GROUP=\"plugdev\" assignment"
-[ "$(wc -l < "${rules}")" -gt 20 ] || die "${rules}: fewer than 21 lines, the camera list is missing"
 
 # --- Step 4: drop what the package must not ship ------------------------------
 find "${STAGE_PREFIX}/lib" -name '*.la' -delete

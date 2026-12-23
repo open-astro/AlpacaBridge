@@ -529,6 +529,15 @@ TEST_CASE("Jackery BlueZ adapter - next_advert ends at its deadline, on cancel, 
         rig.bus.properties_changed(kDevicePath, kDeviceIface, {{"RSSI", DBusValue::n(-58)}});
         CHECK(rig.ble->next_advert(Rig::soon(), nullptr));
     }
+    SECTION("devices that refuse GetAll past the deadline") {
+        // BlueZ holds none of these objects, so each GetAll is refused. The first is asked; the deadline ends the rest.
+        for (const char* device : {"F1", "F2", "F3"}) {
+            rig.bus.properties_changed(std::string(kAdapterPath) + "/dev_AA_BB_CC_DD_EE_" + device, kDeviceIface,
+                                       {{"RSSI", DBusValue::n(-58)}});
+        }
+        CHECK_FALSE(rig.ble->next_advert(Clock::now() - 1s, nullptr));
+        CHECK(rig.count("GetAll") == 1);
+    }
     SECTION("a wait-delivered advert") {
         rig.bus.later([&] { rig.bus.interfaces_added(kDevicePath); });
         CHECK(rig.ble->next_advert(Rig::soon(), nullptr));

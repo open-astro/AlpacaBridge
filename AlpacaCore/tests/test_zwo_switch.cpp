@@ -113,6 +113,9 @@ TEST_CASE("ZWO Dew Heater Switch Driver - ASCOM Error Codes", "[zwo][switch][uni
     require_alpaca_error([&]() { driver->set_switch_value(0, 0.0); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { driver->get_switch(0); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { driver->set_switch(0, false); }, alpacacore::AlpacaError::NotConnected);
+    // InvalidValue precedes the connection check. The range itself is the camera's, so 500 is NotConnected.
+    require_alpaca_error([&]() { driver->set_switch_value(0, std::nan("")); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&]() { driver->set_switch_value(0, 500.0); }, alpacacore::AlpacaError::NotConnected);
 }
 
 TEST_CASE("ZWO Dew Heater Switch Driver - Disconnected DeviceState", "[zwo][switch][unit]") {
@@ -227,6 +230,38 @@ TEST_CASE("ZWO Dew Heater Switch Driver - a dead link is not served from the cac
 
     sdk.fail_reads = false;
     CHECK(driver->get_switch_value(0) == 40.0);
+}
+
+// Issue #3922: a read that passed its connection check, then the camera came back under another SDK id.
+// Falsified by: zwo_switch_driver.cpp fetch_status() taking camera_id_value() before the before_refill seam and using
+// it with open_link_ (the new link is then dropped as lost and its open never closed).
+TEST_CASE("ZWO Dew Heater Switch Driver - a read across a reconnect under a new SDK id keeps the new link",
+          "[zwo][switch][unit]") {
+    FakeDewSdk sdk;
+    alpacacore::vendor::zwo::ZWOCameraInfo cam;
+    cam.camera_id = 3;
+    cam.name = "ZWO ASI2600MM Pro";
+    cam.slot_index = 0;
+    sdk.cameras = {cam};
+    sdk.serial_by_id = {{3, "2e18870f28000900"}, {9, "2e18870f28000900"}};
+    auto driver = alpacacore::vendor::zwo::create_zwo_dew_heater_switch_by_index(0, 0, sdk);
+    driver->set_connected(true);
+    auto& seams = alpacacore::vendor::zwo::seams_for_testing(*driver);
+    seams.before_refill.set([&] {
+        seams.before_refill.set(nullptr);
+        driver->set_connected(false);
+        sdk.cameras[0].camera_id = 9;
+        driver->set_connected(true);
+    });
+    CHECK(driver->get_switch_value(0) == 40.0);
+    CHECK(sdk.last_read_id == 9);
+    CHECK(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+
+    int closes = 0;
+    sdk.before_call = [&](const std::string& call) { closes += call == "close" ? 1 : 0; };
+    driver->set_connected(false);
+    CHECK(closes == 1);  // the new open is still this driver's to close
 }
 
 // Falsified by: zwo_switch_driver.cpp resolve_camera_id, index into the list (cameras[index]) instead of

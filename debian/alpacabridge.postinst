@@ -52,23 +52,33 @@ case "$1" in
         usermod -aG gpio alpacabridge || true
 
         # Runtime state lives in /var/lib/alpacabridge (the systemd unit's
-        # StateDirectory/WorkingDirectory). Create it and the state file.
-        mkdir -p /var/lib/alpacabridge/config
+        # StateDirectory/WorkingDirectory). The service user owns all of it, so
+        # it could plant a symlink there: root changes only the ownership, and
+        # every write below runs as the service user.
+        # -h/--no-dereference: /var/lib/alpacabridge/web is a symlink into
+        # dpkg-owned /usr/share/alpacabridge — a plain chown -R would follow
+        # it and re-chown packaged files.
+        mkdir -p /var/lib/alpacabridge
+        chown -R -h alpacabridge:alpacabridge /var/lib/alpacabridge
+        write_state() {
+            # shellcheck disable=SC2016  # $1 is for the inner sh to expand
+            runuser -u alpacabridge -- sh -c \
+                'umask 022 && mkdir -p "${1%/*}" && cat > "$1"' \
+                sh /var/lib/alpacabridge/config/registered_devices.json
+        }
 
         # Migrate pre-3.0.1 state from /etc/alpacabridge (the old working
         # directory). Move, don't copy, so there is a single source of truth;
-        # never overwrite state that already exists at the new location.
-        if [ -f /etc/alpacabridge/config/registered_devices.json ] && \
-           [ ! -f /var/lib/alpacabridge/config/registered_devices.json ]; then
-            mv /etc/alpacabridge/config/registered_devices.json \
-               /var/lib/alpacabridge/config/registered_devices.json
-        fi
-        # Very old layout shipped the file at the directory top level.
-        if [ -f /etc/alpacabridge/registered_devices.json ] && \
-           [ ! -f /var/lib/alpacabridge/config/registered_devices.json ]; then
-            mv /etc/alpacabridge/registered_devices.json \
-               /var/lib/alpacabridge/config/registered_devices.json
-        fi
+        # never overwrite state that already exists at the new location. The
+        # second path is a very old layout, with the file at the top level.
+        for old_state in /etc/alpacabridge/config/registered_devices.json \
+                         /etc/alpacabridge/registered_devices.json; do
+            if [ -f "$old_state" ] && \
+               [ ! -f /var/lib/alpacabridge/config/registered_devices.json ]; then
+                write_state < "$old_state"
+                rm -f "$old_state"
+            fi
+        done
         # Tidy the old location (only if now empty apart from the packaged
         # web symlink); leave anything user-added alone.
         rm -f /etc/alpacabridge/web
@@ -76,14 +86,9 @@ case "$1" in
         rmdir /etc/alpacabridge 2>/dev/null || true
 
         if [ ! -f /var/lib/alpacabridge/config/registered_devices.json ]; then
-            echo '[]' > /var/lib/alpacabridge/config/registered_devices.json
-            chmod 644 /var/lib/alpacabridge/config/registered_devices.json
+            echo '[]' | write_state || \
+                echo "alpacabridge: could not create config/registered_devices.json" >&2
         fi
-
-        # -h/--no-dereference: /var/lib/alpacabridge/web is a symlink into
-        # dpkg-owned /usr/share/alpacabridge — a plain chown -R would follow
-        # it and re-chown packaged files.
-        chown -R -h alpacabridge:alpacabridge /var/lib/alpacabridge
 
         # Create log directory. systemd LogsDirectory= handles this when the
         # service starts, but having it pre-created lets the binary write logs

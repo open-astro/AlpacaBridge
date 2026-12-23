@@ -156,6 +156,9 @@ public:
     bool is_connected() const;
     bool link_lost() const;
     void cancel_pending_io();
+    /// The last commands before disconnect() (#3904), sent after cancel_pending_io(), which every other exchange obeys:
+    /// each of @p commands blind, with a 40 ms drain. Throws at the first failed write, or when the link is lost.
+    void send_final_stops(const std::vector<std::string>& commands);
     void try_disconnect();
     /// Test-only (#3371): called before an exchange waits for the I/O lock, with false once a client exchange is
     /// counted as waiting and with true once a background exchange has yielded (set it while no exchange runs).

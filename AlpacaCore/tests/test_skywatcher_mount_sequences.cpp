@@ -32,7 +32,10 @@ namespace {
 
 using namespace std::chrono_literals;
 using alpacacore::test::FakeSkyWatcherMount;
+using alpacacore::test::Scenario;
 namespace sw = alpacacore::vendor::skywatcher;
+
+constexpr const char* kNoSuchFault = "a move is a series of motor frames, and the board fake loses all or none";
 
 constexpr double kLatitude = -33.856784;  // made-up site (Sydney Opera House),
                                           // never a real observing site
@@ -120,6 +123,9 @@ protected:
         board_.set_silent(false);
     }
 
+    void go_silent(bool on) override { board_.set_silent(on); }
+    std::unique_ptr<alpacacore::TelescopeDriver> release_driver() override { return std::move(driver_); }
+
     void spoil_reply(Fault fault) override {
         auto sent = std::make_shared<std::atomic<bool>>(false);
         board_.edit_next_reply([fault, sent](const std::string& reply) -> std::vector<std::string> {
@@ -149,5 +155,16 @@ TEST_CASE(
 }
 
 TEST_CASE("Sky-Watcher - shared motion scenarios", "[skywatcher][telescope][unit][mount-scenarios]") {
-    alpacacore::test::MountScenarios::run([] { return std::make_unique<SkyWatcherSequence>(); }, {});
+    alpacacore::test::MountScenarios::run(
+        [] { return std::make_unique<SkyWatcherSequence>(); },
+        {.skips = {
+             {Scenario::FailedGoToEndsJog, kNoSuchFault},
+             {Scenario::StopWithoutStatus, kNoSuchFault},
+             {Scenario::FailedStopKeepsCap, "a failed stop drops the cap (#3921)"},
+             {Scenario::FailedAbortKeepsCap, "a failed stop drops the cap (#3921)"},
+             {Scenario::JogOverHome, "a MoveAxis fails the AutoHome it interrupts, and Slewing raises that (#3903)"},
+             {Scenario::LostJogReply, kNoSuchFault},
+             {Scenario::DisconnectKeepsGoTo, "the driver runs a GOTO itself, and its Disconnect stops both axes"},
+             {Scenario::SilentMountDisconnect, "its verified stop of both axes takes longer on a silent board"},
+         }});
 }

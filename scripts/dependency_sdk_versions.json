@@ -13,7 +13,7 @@
     {"path": "AlpacaCore/external/SVBONY", "name": "svbony-camera-sdk", "version": "1.13.4", "source": "readme.txt, newest changelog entry", "sha256": "4379f3e0b26a9a571f5072f56fca6106d6519627419fe6af11ded80da620340c", "updates": {"provider": "release-page", "url": "https://www.svbony.com/downloads/software-driver", "pattern": "(?i)linux[-_]SVBCameraSDK[-_]v(\\d+\\.\\d+\\.\\d+)"}},
     {"path": "AlpacaCore/external/libgpiod", "name": "libgpiod", "version": "2.3.2", "source": "libgpiod-2.3.2.tar.xz", "updates": {"provider": "release-page", "url": "https://mirrors.edge.kernel.org/pub/software/libs/libgpiod/", "pattern": "libgpiod-(\\d[\\d.]*\\d)\\.tar\\.xz", "changelog": "https://git.kernel.org/pub/scm/libs/libgpiod/libgpiod.git/tree/NEWS"}, "sha256": "dd767bb7f125059d5dbc21bed4abf704ea7c709f2bf43869593e5d4fecabfc25"},
     {"path": "AlpacaCore/external/stb", "name": "stb-image", "version": "2.34", "source": "stb_image.h", "version_from": {"file": "stb_image.h", "pattern": "stb_image - v(\\d+)\\.(\\d+)"}, "updates": {"provider": "release-page", "url": "https://raw.githubusercontent.com/nothings/stb/master/stb_image.h", "pattern": "stb_image - v(\\d+\\.\\d+)"}, "sha256": "8eb591abc245830631944553c3855a7d25bf28c0bdeb91c812b94424972213ad"},
-    {"path": "AlpacaCore/external/libgphoto2", "name": "libgphoto2", "version": "2.5.34", "source": "libgphoto2-2.5.34.tar.xz", "updates": {"provider": "release-page", "url": "https://github.com/gphoto/libgphoto2/tags", "pattern": "releases/tag/v(\\d+\\.\\d+\\.\\d+)\"", "changelog": "https://github.com/gphoto/libgphoto2/blob/master/NEWS"}, "sha256": "14e184af8d0fd0e6b72128f28344fad0ba22c13b27b8a391ca08ea7dade02cf1"}
+    {"path": "AlpacaCore/external/libgphoto2", "name": "libgphoto2", "version": "2.5.34", "source": "libgphoto2-2.5.34.tar.xz", "updates": {"provider": "release-page", "url": "https://github.com/gphoto/libgphoto2/tags", "pattern": "releases/tag/v(\\d+\\.\\d+\\.\\d+)\"", "changelog": "https://github.com/gphoto/libgphoto2/blob/master/NEWS"}, "sha256": "f798672e79d0a40ccb032b60dcdf24ac1ee3519429a852d733e882c691381811"}
   ],
   "doc_only": [
     "AlpacaCore/external/Bisque",
@@ -22,6 +22,7 @@
     "AlpacaCore/external/Losmandy",
     "AlpacaCore/external/OnStep",
     "AlpacaCore/external/PrimaLuceLab",
+    "AlpacaCore/external/RainbowAstro",
     "AlpacaCore/external/SVBONY-SV241",
     "AlpacaCore/external/SkyWatcher",
     "AlpacaCore/external/SynScan",
@@ -62,6 +63,9 @@
     {"name": "ascom-alpaca-api-reference", "check": {"provider": "hash", "url": "https://ascom-standards.org/AlpacaDeveloper/ASCOMAlpacaAPIReference.html"}, "baseline": "4e006dfd8956a2a4bf96eb63453adb70270a7b4278d2c166f37102018183299b", "path": ".claude/skills/ascom-alpaca-protocol/references/version-and-sources.md"},
     {"name": "indi-onstep", "check": {"provider": "github-file", "repo": "indilib/indi", "file": "drivers/telescope/lx200_OnStep.cpp"}, "baseline": "5ee0c37abbb443bd6831882e231e9b1efddf5230"},
     {"name": "onstepx-command-reference", "check": {"provider": "github-file", "repo": "hjd1964/OnStepX", "file": "docs/reference/commands.md"}, "baseline": "b5ec2dc828b6ade56fe89fcff54bb650e982815b", "path": "AlpacaCore/external/OnStep/COMMAND_REFERENCE.md"},
+    {"name": "rainbowastro-ascom-driver", "check": {"provider": "page", "url": "https://www.rainbowastro.com/software-2/", "pattern": "V (\\d+\\.\\d+\\.\\d+)<br"}, "baseline": "2.1.2", "path": "AlpacaCore/external/RainbowAstro/RST-protocol.md", "note": "The HUBO-i ASCOM driver the protocol summary was recovered from (V2.1.2). A new version means: review its changes against AlpacaCore/external/RainbowAstro/RST-protocol.md and the driver, then set the baseline."},
+    {"name": "rainbowastro-protocol-pdf", "check": {"provider": "github-file", "repo": "indigo-astronomy/indigo", "file": "indigo_drivers/mount_rainbow/RainbowAstro_200629.pdf"}, "baseline": "88f5d592d10aa79c6fe6dd8b23dbe09f2c83169c", "path": "AlpacaCore/external/RainbowAstro/RST-protocol.md"},
+    {"name": "indi-rainbow", "check": {"provider": "github-file", "repo": "indilib/indi", "file": "drivers/telescope/rainbow.cpp"}, "baseline": "bf9abb7e0b34bb66bf9f48c4efc63041810a370a"},
     {"name": "gphoto2-cli", "check": {"provider": "github-release", "repo": "gphoto/gphoto2"}, "baseline": "2.5.32"}
   ],
   "no_upstream": [
@@ -83,6 +87,7 @@
     "playerone": {"tracked": ["playerone-camera-sdk", "playerone-filterwheel-sdk"]},
     "primalucelab": {"tracked": ["indi-primaluca-commandset", "indi-esatto-arco", "indi-alto", "indi-giotto"]},
     "qhy": {"tracked": ["qhy-sdk"]},
+    "rainbowastro": {"tracked": ["rainbowastro-ascom-driver", "rainbowastro-protocol-pdf", "indi-rainbow"]},
     "remotealpaca": {"tracked": ["ascom-alpaca-device-api", "ascom-alpaca-api-reference"]},
     "skywatcher": {"tracked": ["skywatcher-motor-controller-command-set"]},
     "svbony": {"tracked": ["svbony-camera-sdk"]},

@@ -189,10 +189,13 @@ TEST_CASE("MotionOwner - PulseGuide is refused until the slew finishes or loses 
     }
     SECTION("a cancelled slew still runs until it finishes") {
         const MotionClaim slew = owner.claim(MotionCommand::Slew);
+        CHECK(owner.slew_owns_axes());
         owner.cancel(MotionOwner::kBothAxes);
         CHECK(owner.slew_running());
+        CHECK_FALSE(owner.slew_owns_axes());  // the stop took the axes; only the body is still to end
         owner.finished(slew);
         CHECK_FALSE(owner.slew_running());
+        CHECK_FALSE(owner.slew_owns_axes());
     }
     SECTION("superseded by a MoveAxis") {
         (void)owner.claim(MotionCommand::Slew);

@@ -43,10 +43,42 @@ AlpacaResponse from_json(const nlohmann::json& j) {
     return {client_transaction_id, server_transaction_id, error_number, std::move(error_message), std::move(value)};
 }
 
-std::optional<nlohmann::json> parse_json(std::string_view json_str) {
+namespace {
+// Whether `text` opens more than kMaxJsonDepth arrays and objects at once,
+// brackets inside strings not counted. Text that is not JSON may get either
+// answer; the parser refuses it.
+bool nested_too_deep(std::string_view text) {
+    std::size_t depth = 0;
+    bool in_string = false;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        if (in_string) {
+            if (c == '\\') {
+                ++i;
+            } else if (c == '"') {
+                in_string = false;
+            }
+        } else if (c == '"') {
+            in_string = true;
+        } else if (c == '[' || c == '{') {
+            if (++depth > kMaxJsonDepth) return true;
+        } else if ((c == ']' || c == '}') && depth > 0) {
+            --depth;
+        }
+    }
+    return false;
+}
+}  // namespace
+
+std::optional<nlohmann::json> parse_json(std::string_view json_str, std::string* error) {
+    if (nested_too_deep(json_str)) {
+        if (error) *error = "nested deeper than " + std::to_string(kMaxJsonDepth) + " levels";
+        return std::nullopt;
+    }
     try {
         return nlohmann::json::parse(json_str);
-    } catch (const nlohmann::json::exception&) {
+    } catch (const nlohmann::json::exception& e) {
+        if (error) *error = e.what();
         return std::nullopt;
     }
 }

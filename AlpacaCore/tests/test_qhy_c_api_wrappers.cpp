@@ -17,17 +17,22 @@
 
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/vendor/qhy/detail/qhy_unplug_gate.h>
 #include <alpacacore/vendor/qhy/qhy_sdk_wrapper.h>
+#include <dlfcn.h>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <functional>
+#include <future>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -46,9 +51,11 @@ namespace {
 
 using alpacacore::test::CaseLogSink;
 using alpacacore::test::error_code_of;
+using alpacacore::test::wait_until;
 using alpacacore::vendor::qhy::CoolerOffAction;
 using alpacacore::vendor::qhy::QHYCameraInfo;
 using alpacacore::vendor::qhy::QHYSDKWrapper;
+using alpacacore::vendor::qhy::QHYUnplugLimits;
 namespace AlpacaError = alpacacore::AlpacaError;
 namespace fq = alpacacore::test::fake_qhy_c;
 namespace guide = alpacacore::vendor::qhy::guide_direction;
@@ -591,6 +598,48 @@ TEST_CASE("QHY C API wrapper - an exposure arms, reports what is left, downloads
     CHECK_FALSE(sdk().get_single_frame("QHY5III678M-1", buffer.data(), w, h, bpp, channels));  // cancelled
 }
 
+// Issue #3910: a call nobody wants any more once it owns the camera is not made.
+TEST_CASE("QHY C API wrapper - a frame read or a guide pulse no longer wanted is never started",
+          "[qhy][qhy-c-api][issue3910]") {
+    fq::reset();
+    auto& camera = add_camera("QHY5III678M-6", "QHY5III678M");
+    camera.frame = {1, 2};
+    camera.frame_w = 1;
+    camera.frame_h = 1;
+    camera.frame_bpp = 16;
+    camera.frame_channels = 1;
+    Open open("QHY5III678M-6");
+    sdk().init_camera("QHY5III678M-6");
+    std::vector<std::uint8_t> buffer(sdk().get_mem_length("QHY5III678M-6"), 0);
+    std::uint32_t w = 0;
+    std::uint32_t h = 0;
+    std::uint32_t bpp = 0;
+    std::uint32_t channels = 0;
+    REQUIRE_FALSE(sdk().start_single_frame("QHY5III678M-6"));
+    CHECK_FALSE(sdk().get_single_frame("QHY5III678M-6", buffer.data(), w, h, bpp, channels, [] { return false; }));
+    CHECK(camera.exposing);  // still armed: no read took the frame
+    CHECK(sdk().get_single_frame("QHY5III678M-6", buffer.data(), w, h, bpp, channels, [] { return true; }));
+
+    CHECK_FALSE(sdk().guide("QHY5III678M-6", guide::NORTH, 100, [] { return false; }));
+    CHECK(camera.guides.empty());
+    CHECK(sdk().guide("QHY5III678M-6", guide::NORTH, 100, [] { return true; }));
+    CHECK(camera.guides.size() == 1);
+}
+
+TEST_CASE("QHY C API wrapper - the frame timeout reaches the SDK, and a refused one is no error",
+          "[qhy][qhy-c-api][issue3910]") {
+    fq::reset();
+    auto& camera = add_camera("QHY5III678M-7", "QHY5III678M");
+    Open open("QHY5III678M-7");
+    sdk().set_single_frame_timeout("QHY5III678M-7", 90'000);
+    CHECK(camera.single_frame_timeout_ms == 90'000);
+    fq::qhy().script("SetQHYCCDSingleFrameTimeOut", {kError});
+    CHECK_NOTHROW(sdk().set_single_frame_timeout("QHY5III678M-7", 100'000));
+    CHECK(camera.single_frame_timeout_ms == 90'000);
+    fq::qhy().script("SetQHYCCDSingleFrameTimeOut", {kDeviceLost});
+    CHECK(error_code_of([] { sdk().set_single_frame_timeout("QHY5III678M-7", 100'000); }) == AlpacaError::NotConnected);
+}
+
 // Issue #3254: the removal code reaches the camera driver as NotConnected from the exposure calls too; a plain failure
 // of the frame read stays the bool the driver turns into its own failure.
 TEST_CASE("QHY C API wrapper - the removal code on an exposure call is NotConnected", "[qhy][qhy-c-api][issue3254]") {
@@ -765,4 +814,449 @@ TEST_CASE("QHY C API wrapper - the replug check reads no replug unless an open c
     }
     CHECK_FALSE(sdk().camera_replugged("QHY600M-1"));  // closed again
     fq::reset();
+}
+
+// Issue #3878: libqhyccd crashed the server when a pull landed in GetQHYCCDCFWStatus (rig, miniCam8M). The wheel calls
+// ask the open's sysfs snapshot first: a QHY device gone from the bus, or back under a new device number, is
+// NotConnected with no SDK call. The snapshot is the open's own, so a second shared open does not refresh it.
+// Falsified by: qhy_sdk_wrapper.cpp get_cfw_position() or move_cfw() reaching the SDK without refuse_if_left_usb().
+TEST_CASE("QHY C API wrapper - a wheel call on a camera that left USB is refused before the SDK (#3878)",
+          "[qhy][qhy-c-api][issue3878]") {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / ("ab-qhy-sysfs-" + std::to_string(::getpid()));
+    const fs::path device = root / "bus" / "usb" / "devices" / "8-1";
+    const auto plug = [&](const char* devnum) {
+        fs::create_directories(device);
+        std::ofstream(device / "idVendor") << "1618\n";
+        std::ofstream(device / "devnum") << devnum << '\n';
+    };
+    plug("2");
+    fq::reset();
+    sdk().set_sysfs_root_for_testing(root);
+    // The sysfs root is process-wide: put it back on every exit, a failed REQUIRE included.
+    struct RestoreSysfs {
+        fs::path root;
+        ~RestoreSysfs() {
+            sdk().set_sysfs_root_for_testing("/sys");
+            std::error_code ec;
+            fs::remove_all(root, ec);
+        }
+    } restore{root};
+    auto& camera = add_camera("QHYminiCam8M-3", "QHYminiCam8M");
+    {
+        Open open("QHYminiCam8M-3");
+        camera.cfw_status = "4";
+        CHECK(sdk().get_cfw_position("QHYminiCam8M-3") == 4);
+        CHECK_FALSE(sdk().camera_replugged("QHYminiCam8M-3"));
+
+        fs::remove_all(device);  // pulled
+        const auto status_reads = fq::qhy().count("GetQHYCCDCFWStatus");
+        auto [code, message] = failure_of([] { (void)sdk().get_cfw_position("QHYminiCam8M-3"); });
+        CHECK(code == AlpacaError::NotConnected);
+        CHECK(message == "QHY camera QHYminiCam8M-3 left USB since it was connected");
+        CHECK(fq::qhy().count("GetQHYCCDCFWStatus") == status_reads);
+        std::tie(code, message) = failure_of([] { sdk().move_cfw("QHYminiCam8M-3", 1); });
+        CHECK(code == AlpacaError::NotConnected);
+        CHECK(fq::qhy().count("SendOrder2QHYCCDCFW") == 0);
+        CHECK(sdk().camera_replugged("QHYminiCam8M-3"));
+        CHECK(sdk().camera_left_usb("QHYminiCam8M-3"));
+
+        plug("3");  // back, renumbered: the open handle is still the old plug's
+        std::tie(code, message) = failure_of([] { (void)sdk().get_cfw_position("QHYminiCam8M-3"); });
+        CHECK(code == AlpacaError::NotConnected);
+        CHECK(fq::qhy().count("GetQHYCCDCFWStatus") == status_reads);
+    }
+    {
+        Open fresh("QHYminiCam8M-3");  // a fresh open snapshots the new plug
+        CHECK(sdk().get_cfw_position("QHYminiCam8M-3") == 4);
+        CHECK_FALSE(sdk().camera_replugged("QHYminiCam8M-3"));
+        CHECK_FALSE(sdk().camera_left_usb("QHYminiCam8M-3"));
+    }
+    // A second QHY camera on the bus (#3526): its replug refuses nothing here, also not on a shared reopen, which keeps
+    // the first open's snapshot. With both gone the wheel's camera has certainly left.
+    const fs::path guider = root / "bus" / "usb" / "devices" / "1-2";
+    fs::create_directories(guider);
+    std::ofstream(guider / "idVendor") << "1618\n";
+    std::ofstream(guider / "devnum") << "5\n";
+    {
+        Open first("QHYminiCam8M-3");
+        fs::remove_all(guider);
+        CHECK(sdk().camera_replugged("QHYminiCam8M-3"));
+        CHECK_FALSE(sdk().camera_left_usb("QHYminiCam8M-3"));
+        Open shared("QHYminiCam8M-3");
+        CHECK(sdk().get_cfw_position("QHYminiCam8M-3") == 4);
+        fs::remove_all(device);
+        CHECK(sdk().camera_left_usb("QHYminiCam8M-3"));
+        CHECK(failure_of([] { (void)sdk().get_cfw_position("QHYminiCam8M-3"); }).first == AlpacaError::NotConnected);
+    }
+    fq::reset();
+}
+
+// ---- Unplug during a call (issue #3878) ------------------------------------------------------------------------
+
+namespace {
+
+using std::chrono_literals::operator""ms;
+using std::chrono_literals::operator""s;
+
+// The wrapper on the fake libusb, put back on every exit. Limits a passing case never reaches, unless it names them.
+struct FakeLibusb {
+    explicit FakeLibusb(const QHYUnplugLimits& limits = {std::chrono::seconds(30), std::chrono::seconds(30)}) {
+        fq::reset();
+        sdk().set_libusb_for_testing(fq::fake_libusb(), limits);
+    }
+    ~FakeLibusb() { sdk().set_libusb_for_testing({}); }
+    FakeLibusb(const FakeLibusb&) = delete;
+    FakeLibusb& operator=(const FakeLibusb&) = delete;
+};
+
+// Unplugs the first camera from another thread while the next @p fn is in progress, waits until @p seen (our callback
+// has begun), and checks that the SDK's teardown has not run by the time the call goes on.
+struct UnplugDuring {
+    std::future<void> unplug;
+    bool waited = false;
+    explicit UnplugDuring(const std::string& fn, std::function<bool()> seen = {}) {
+        fq::qhy().during = [this, fn, seen = std::move(seen)](const std::string& called) {
+            if (called != fn || unplug.valid()) return;
+            const int before = fq::progress().unplugs;
+            unplug = std::async(std::launch::async, [] { fq::unplug(0); });
+            const bool begun = wait_until([&] { return fq::progress().unplugs > before && (!seen || seen()); });
+            waited = begun && unplug.wait_for(100ms) == std::future_status::timeout;
+        };
+    }
+    ~UnplugDuring() { fq::qhy().during = nullptr; }
+    UnplugDuring(const UnplugDuring&) = delete;
+    UnplugDuring& operator=(const UnplugDuring&) = delete;
+};
+
+}  // namespace
+
+// Falsified by: qhy_sdk_wrapper.cpp HandleCall not entering the unplug gate, so the SDK deletes the camera under the
+// status read (the SIGSEGV of #3878).
+TEST_CASE("QHY C API wrapper - an unplug during a wheel status read waits for it, and the next is refused (#3878)",
+          "[qhy][qhy-c-api][issue3878]") {
+    FakeLibusb libusb;
+    add_camera("QHYminiCam8M-4", "QHYminiCam8M").cfw_status = "4";
+    {
+        Open open("QHYminiCam8M-4");
+        UnplugDuring pull("GetQHYCCDCFWStatus", [] { return sdk().camera_left_usb("QHYminiCam8M-4"); });
+        CHECK(sdk().get_cfw_position("QHYminiCam8M-4") == 4);
+        REQUIRE(pull.unplug.valid());
+        pull.unplug.get();
+        CHECK(pull.waited);
+        CHECK_FALSE(fq::hotplug().torn_down_during_a_call);
+
+        CHECK(sdk().camera_left_usb("QHYminiCam8M-4"));
+        CHECK(sdk().camera_replugged("QHYminiCam8M-4"));
+        const auto [code, message] = failure_of([] { (void)sdk().get_cfw_position("QHYminiCam8M-4"); });
+        CHECK(code == AlpacaError::NotConnected);
+        CHECK(message == "QHY camera QHYminiCam8M-4 left USB since it was connected");
+        CHECK(fq::qhy().count("GetQHYCCDCFWStatus") == 1);
+    }
+    CHECK(fq::qhy().count("CloseQHYCCD") == 0);  // the SDK closed it itself
+    fq::reset();
+}
+
+// Falsified by: qhy_sdk_wrapper.cpp get_single_frame() not entering the gate as a frame, or on_usb_left() not
+// cancelling the download.
+TEST_CASE("QHY C API wrapper - an unplug during a frame download cancels it and waits for it (#3878)",
+          "[qhy][qhy-c-api][issue3878]") {
+    FakeLibusb libusb;
+    auto& camera = add_camera("QHY600M-4", "QHY600M");
+    {
+        Open open("QHY600M-4");
+        sdk().init_camera("QHY600M-4");
+        (void)sdk().start_single_frame("QHY600M-4");
+        std::vector<std::uint8_t> buffer(camera.mem_length);
+        std::uint32_t w = 0;
+        std::uint32_t h = 0;
+        std::uint32_t bpp = 0;
+        std::uint32_t channels = 0;
+        const auto download = [&] { return sdk().get_single_frame("QHY600M-4", buffer.data(), w, h, bpp, channels); };
+        {
+            const int cancels = fq::progress().cancels;
+            UnplugDuring pull("GetQHYCCDSingleFrame", [&] { return fq::progress().cancels > cancels; });
+            CHECK_FALSE(download());  // cancelled: no frame
+            REQUIRE(pull.unplug.valid());
+            pull.unplug.get();
+            CHECK(pull.waited);
+        }
+        CHECK(camera.cancels == 1);
+        CHECK_FALSE(fq::hotplug().torn_down_during_a_call);
+        CHECK(error_code_of([&] { (void)download(); }) == AlpacaError::NotConnected);
+        sdk().cancel_exposure("QHY600M-4");
+        CHECK(fq::qhy().count("CancelQHYCCDExposingAndReadout") == 1);  // no call on a camera that left
+    }
+    fq::reset();
+}
+
+// Falsified by: qhy_sdk_wrapper.cpp move_cfw() taking the call lock without the gate: its own left-USB check comes
+// before the order and does not hold the unplug off during it.
+TEST_CASE("QHY C API wrapper - an unplug during a wheel order waits for it (#3878)", "[qhy][qhy-c-api][issue3878]") {
+    FakeLibusb libusb;
+    add_camera("QHYminiCam8M-8", "QHYminiCam8M");
+    {
+        Open open("QHYminiCam8M-8");
+        UnplugDuring pull("SendOrder2QHYCCDCFW", [] { return sdk().camera_left_usb("QHYminiCam8M-8"); });
+        sdk().move_cfw("QHYminiCam8M-8", 2);
+        REQUIRE(pull.unplug.valid());
+        pull.unplug.get();
+        CHECK(pull.waited);
+        CHECK_FALSE(fq::hotplug().torn_down_during_a_call);
+    }
+    fq::reset();
+}
+
+// Falsified by: qhy_sdk_wrapper.cpp: any one of the four not taking enter_table(), or enter_table() not registering the
+// callback when no open has.
+TEST_CASE("QHY C API wrapper - an unplug during a scan or an open waits for it (#3878)",
+          "[qhy][qhy-c-api][issue3878]") {
+    const std::string id = "QHY600M-9";
+    std::string model;
+    const std::vector<std::pair<std::string, std::function<void()>>> calls = {
+        {"ScanQHYCCD", [&] { (void)sdk().enumerate_cameras(); }},
+        {"ScanQHYCCD", [&] { (void)sdk().is_camera_listed(id); }},
+        {"GetQHYCCDModel", [&] { (void)sdk().get_camera_model(id, model); }},
+        {"OpenQHYCCD", [&] { sdk().open_camera(id); }},
+    };
+    for (std::size_t i = 0; i < calls.size(); ++i) {
+        INFO("call " << i << ", " << calls[i].first);
+        FakeLibusb libusb;
+        add_camera(id, "QHY600M");
+        {
+            UnplugDuring pull(calls[i].first);
+            calls[i].second();
+            REQUIRE(pull.unplug.valid());
+            pull.unplug.get();
+            CHECK(pull.waited);
+            CHECK_FALSE(fq::hotplug().torn_down_during_a_call);
+        }
+        if (calls[i].first == "OpenQHYCCD") {
+            // Opened, and unplugged meanwhile: refused from the first call on.
+            CHECK(sdk().camera_left_usb(id));
+            CHECK(error_code_of([&] { sdk().init_camera(id); }) == AlpacaError::NotConnected);
+            CHECK(fq::qhy().count("InitQHYCCD") == 0);
+            sdk().close_camera(id);
+            CHECK(fq::qhy().count("CloseQHYCCD") == 0);
+        }
+    }
+    fq::reset();
+}
+
+// Falsified by: qhy_sdk_wrapper.cpp's handle deleter not holding the gate across CloseQHYCCD.
+TEST_CASE("QHY C API wrapper - an unplug during our own close waits for it (#3878)", "[qhy][qhy-c-api][issue3878]") {
+    FakeLibusb libusb;
+    add_camera("QHY600M-10", "QHY600M");
+    sdk().open_camera("QHY600M-10");
+    {
+        UnplugDuring pull("CloseQHYCCD");
+        sdk().close_camera("QHY600M-10");
+        REQUIRE(pull.unplug.valid());
+        pull.unplug.get();
+        CHECK(pull.waited);
+        CHECK_FALSE(fq::hotplug().torn_down_during_a_call);
+    }
+    fq::reset();
+}
+
+// Falsified by: qhy_sdk_wrapper.cpp's handle deleter asking for the SDK's teardown without waiting for it.
+TEST_CASE("QHY C API wrapper - a close while the SDK tears the camera down waits and makes no close call (#3878)",
+          "[qhy][qhy-c-api][issue3878]") {
+    FakeLibusb libusb;
+    add_camera("QHY600M-11", "QHY600M");
+    sdk().open_camera("QHY600M-11");
+    std::future<void> close;
+    bool waited = false;
+    fq::hotplug().before_out = [&] {
+        close = std::async(std::launch::async, [] { sdk().close_camera("QHY600M-11"); });
+        waited = close.wait_for(100ms) == std::future_status::timeout;
+    };
+    fq::unplug(0);
+    REQUIRE(close.valid());
+    close.get();
+    CHECK(waited);
+    CHECK(fq::qhy().count("CloseQHYCCD") == 0);
+    fq::reset();
+}
+
+// The SDK's simulated camera and its array cameras answer a handle that is not libusb's.
+// Falsified by: qhy_sdk_wrapper.cpp has_usb_handle() losing either check (libusb would read an address from it).
+TEST_CASE("QHY C API wrapper - libusb is not asked about a handle that is not its own (#3878)",
+          "[qhy][qhy-c-api][issue3878]") {
+    for (const bool demo : {true, false}) {
+        INFO((demo ? "simulated camera" : "array camera"));
+        FakeLibusb libusb;
+        const std::string id = demo ? "QHY-DEMO-1" : "QHY4A_411-00000000000000000";
+        auto& camera = add_camera(id, "QHY411");
+        if (demo) camera.type = DEVICETYPE_QHY_DEMO;
+        {
+            Open open(id);
+            fq::unplug(0);  // matched to no open, because this one's address was never read
+            CHECK_FALSE(sdk().camera_left_usb(id));
+        }
+        fq::reset();
+    }
+}
+
+// Falsified by: qhy_sdk_wrapper.cpp: any one of the listed methods taking the call lock without the gate (HandleCall).
+TEST_CASE("QHY C API wrapper - every call on a camera that left USB is refused before the SDK (#3878)",
+          "[qhy][qhy-c-api][issue3878]") {
+    FakeLibusb libusb;
+    const std::string id = "QHY600M-5";
+    add_camera(id, "QHY600M");
+    {
+        Open open(id);
+        CoolerOffAction cooler_off = sdk().prepare_cooler_off(id, std::make_shared<std::atomic<bool>>(false));
+        fq::unplug(0);
+        fq::qhy().calls.clear();
+        QHYCameraInfo info;
+        const std::vector<std::pair<std::string, std::function<void()>>> methods = {
+            {"init_camera", [&] { sdk().init_camera(id); }},
+            {"cooler off", [&] { cooler_off(); }},
+            {"get_chip_info", [&] { (void)sdk().get_chip_info(id, info); }},
+            {"is_control_available", [&] { (void)sdk().is_control_available(id, 0); }},
+            {"get_param", [&] { (void)sdk().get_param(id, 0); }},
+            {"get_param_range", [&] { (void)sdk().get_param_range(id, 0); }},
+            {"set_param", [&] { sdk().set_param(id, 0, 1.0); }},
+            {"set_resolution", [&] { sdk().set_resolution(id, 0, 0, 8, 8); }},
+            {"set_bin_mode", [&] { sdk().set_bin_mode(id, 1, 1); }},
+            {"set_bits_mode", [&] { sdk().set_bits_mode(id, 16); }},
+            {"get_mem_length", [&] { (void)sdk().get_mem_length(id); }},
+            {"start_single_frame", [&] { (void)sdk().start_single_frame(id); }},
+            {"get_exposure_remaining", [&] { (void)sdk().get_exposure_remaining(id); }},
+            {"guide", [&] { sdk().guide(id, 0, 10); }},
+            {"control_temp", [&] { sdk().control_temp(id, -10.0); }},
+            {"move_cfw", [&] { sdk().move_cfw(id, 1); }},
+            {"get_cfw_position", [&] { (void)sdk().get_cfw_position(id); }},
+            {"get_num_readout_modes", [&] { (void)sdk().get_num_readout_modes(id); }},
+            {"get_readout_mode_name", [&] { (void)sdk().get_readout_mode_name(id, 0); }},
+            {"set_readout_mode", [&] { sdk().set_readout_mode(id, 0); }},
+        };
+        for (const auto& [name, call] : methods) {
+            INFO(name);
+            CHECK(error_code_of(call) == AlpacaError::NotConnected);
+        }
+        CHECK(fq::qhy().calls.empty());
+    }
+    fq::reset();
+}
+
+// The sysfs check cannot tell two QHY cameras apart (#3526); the unplug callback names the device.
+// Falsified by: qhy_sdk_wrapper.cpp open_camera() not recording the handle's USB address.
+TEST_CASE("QHY C API wrapper - an unplug is matched to its own camera of two (#3878)", "[qhy][qhy-c-api][issue3878]") {
+    FakeLibusb libusb;
+    add_camera("QHY5III-guide", "QHY5III");
+    add_camera("QHYminiCam8M-5", "QHYminiCam8M").cfw_status = "2";
+    {
+        Open guide("QHY5III-guide");
+        Open main("QHYminiCam8M-5");
+        fq::unplug(0);
+        CHECK(sdk().camera_left_usb("QHY5III-guide"));
+        CHECK_FALSE(sdk().camera_left_usb("QHYminiCam8M-5"));
+        CHECK(sdk().get_cfw_position("QHYminiCam8M-5") == 2);
+    }
+    CHECK(fq::qhy().calls_of("QHYminiCam8M-5").back() == "CloseQHYCCD");
+    fq::reset();
+}
+
+// libusb runs the newest callback first, and the SDK's listener thread registers its own at an unknown moment after
+// InitQHYCCDResource.
+// Falsified by: qhy_sdk_wrapper.cpp watch_unplug() registering only once, or not removing the callback it replaces.
+TEST_CASE("QHY C API wrapper - each physical open makes the one unplug callback the newest (#3878)",
+          "[qhy][qhy-c-api][issue3878]") {
+    FakeLibusb libusb;
+    add_camera("QHY600M-6", "QHY600M");
+    {
+        Open first("QHY600M-6");
+        Open shared("QHY600M-6");  // the wheel's open of the same handle
+        REQUIRE(fq::hotplug().callbacks.size() == 1);
+        CHECK(fq::hotplug().callbacks.front().id == 1);
+        CHECK(fq::hotplug().callbacks.front().vendor == LIBUSB_HOTPLUG_MATCH_ANY);  // the SDK opens others than 1618
+    }
+    {
+        Open again("QHY600M-6");
+        REQUIRE(fq::hotplug().callbacks.size() == 1);
+        CHECK(fq::hotplug().callbacks.front().id == 2);
+    }
+    fq::reset();
+}
+
+// Falsified by: qhy_sdk_wrapper.cpp's handle deleter returning without CloseQHYCCD when the SDK never reported its own
+// teardown.
+TEST_CASE("QHY C API wrapper - a camera that left is closed by us when the SDK did not tear it down (#3878)",
+          "[qhy][qhy-c-api][issue3878]") {
+    FakeLibusb libusb({30s, 20ms});
+    add_camera("QHY600M-7", "QHY600M");
+    fq::hotplug().reports_out = false;
+    {
+        Open open("QHY600M-7");
+        fq::unplug(0);
+    }
+    CHECK(fq::qhy().count("CloseQHYCCD") == 1);
+    fq::reset();
+}
+
+// Falsified by: qhy_sdk_wrapper.cpp on_usb_left() waiting without a limit, or saying nothing when it gives up.
+TEST_CASE("QHY C API wrapper - an SDK call that does not return holds an unplug only until the limit (#3878)",
+          "[qhy][qhy-c-api][issue3878]") {
+    FakeLibusb libusb({20ms, 30s});
+    add_camera("QHYminiCam8M-6", "QHYminiCam8M");
+    std::vector<std::string> warnings;
+    CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
+                     [&](alpacacore::logging::LogLevel, std::string_view message) { warnings.emplace_back(message); });
+    {
+        Open open("QHYminiCam8M-6");
+        fq::qhy().during = [](const std::string&) {
+            fq::qhy().during = nullptr;
+            fq::unplug(0);  // on this thread: the call cannot return before the limit
+        };
+        (void)sdk().get_cfw_position("QHYminiCam8M-6");
+    }
+    CHECK(warnings == std::vector<std::string>{
+                          "A USB device was unplugged and a QHY SDK call does not return; the SDK now goes on, and "
+                          "releases the camera under the call if it was a QHY camera"});
+    fq::reset();
+}
+
+// Falsified by: qhy_sdk_wrapper.cpp watch_unplug() throwing, or staying silent, without a working hotplug callback.
+TEST_CASE("QHY C API wrapper - a camera opens without the unplug callback, with a warning (#3878)",
+          "[qhy][qhy-c-api][issue3878]") {
+    std::vector<std::string> warnings;
+    CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
+                     [&](alpacacore::logging::LogLevel, std::string_view message) { warnings.emplace_back(message); });
+    FakeLibusb libusb;
+    add_camera("QHYminiCam8M-7", "QHYminiCam8M").cfw_status = "3";
+    fq::hotplug().refuse_registration = true;
+    {
+        Open open("QHYminiCam8M-7");
+        CHECK(sdk().get_cfw_position("QHYminiCam8M-7") == 3);
+        CHECK_FALSE(sdk().camera_left_usb("QHYminiCam8M-7"));
+        (void)sdk().enumerate_cameras();  // tries again, and does not warn again
+    }
+    CHECK(fq::qhy().count("CloseQHYCCD") == 1);
+    REQUIRE(warnings.size() == 1);
+    CHECK(warnings[0] == "libusb refused the unplug callback (-99); unplugging a camera during a call can crash");
+    fq::reset();
+}
+
+// Falsified by: qhy_sdk_wrapper.cpp loaded_libusb() naming a function the system libusb does not have, or loading a
+// library the process does not have.
+TEST_CASE("QHY C API wrapper - the libusb calls come from the library already loaded (#3878)",
+          "[qhy][qhy-c-api][issue3878]") {
+    if (!in_fresh_process()) {
+        REQUIRE(run_alone(Catch::getResultCapture().getCurrentTestName()) == 0);
+        return;
+    }
+    using alpacacore::vendor::qhy::detail::loaded_libusb;
+    std::vector<std::string> warnings;
+    CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
+                     [&](alpacacore::logging::LogLevel, std::string_view message) { warnings.emplace_back(message); });
+    CHECK_FALSE(loaded_libusb().complete());  // this executable links none
+    add_camera("QHY600M-8", "QHY600M");
+    { Open open("QHY600M-8"); }
+    CHECK(warnings ==
+          std::vector<std::string>{"libusb hotplug is not available; unplugging a camera during a call can crash"});
+    void* library = dlopen("libusb-1.0.so.0", RTLD_LAZY);
+    REQUIRE(library != nullptr);
+    CHECK(loaded_libusb().complete());
 }

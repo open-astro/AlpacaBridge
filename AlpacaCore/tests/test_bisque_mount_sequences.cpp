@@ -44,6 +44,8 @@ WireMount make_mount(FakeTaskClock& clock) {
             .poll_reads = {"GetRaDec"},
             .stops = {"Abort()", "DoCommand(10,"},
             .stop_reply = "|No error. Error = 0.OK#",
+            .go_to = "SlewToRaDec",
+            .jog_start = "DoCommand(9,",
             .reply_timeout = 800ms};
 }
 

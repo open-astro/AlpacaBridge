@@ -23,11 +23,14 @@
 #include <alpacacore/vendor/zwo/zwo_sdk_wrapper.h>
 #include <alpacacore/vendor/zwo/zwo_switch_driver.h>
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -744,6 +747,32 @@ TEST_CASE("ZWO C API camera - ROI, start position, exposure, download and guide 
     // The removal code scripted on the download above is still queued: it retires the link at the end.
     CHECK(link.code([&] { sdk.get_data_after_exposure(3, buffer.data(), 8); }) == AlpacaError::NotConnected);
     CHECK_FALSE(camera.open);
+}
+
+// Issue #3910: ASIStopExposure can block for seconds, and another camera's guide output must still turn off on time.
+// The fake library stays single-threaded: the stop waits while the other thread makes its call.
+TEST_CASE("ZWO C API camera - a turn-off on another camera goes out while a stop runs", "[zwo][zwo-c-api][issue3910]") {
+    fz::reset();
+    add_camera(3, "ZWO ASI2600MM Pro", 0x10);
+    auto& guider = add_camera(4, "ZWO ASI120MM Mini", 0x20);
+    guider.info.ST4Port = ASI_TRUE;
+    auto& sdk = camera_sdk();
+    CameraLink imager(sdk, 3);
+    CameraLink guide(sdk, 4);
+    std::atomic<bool> off{false};
+    bool off_during_stop = false;
+    std::thread other;
+    fz::asi().inside_stop = [&] {
+        other = std::thread([&] {
+            guide.in([&] { sdk.pulse_guide_off(4, ZWOGuideDirection::North); });
+            off = true;
+        });
+        off_during_stop = alpacacore::test::wait_until([&] { return off.load(); }, std::chrono::seconds(5));
+    };
+    imager.in([&] { sdk.stop_exposure(3); });
+    REQUIRE(other.joinable());
+    other.join();
+    CHECK(off_during_stop);
 }
 
 TEST_CASE("ZWO C API camera - unterminated SDK names are read to their array size", "[zwo][zwo-c-api]") {

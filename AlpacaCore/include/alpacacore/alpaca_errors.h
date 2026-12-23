@@ -38,6 +38,7 @@ namespace AlpacaError {
     constexpr int OperationCancelled = 0x40E;     // 1038 (ISwitchV3 StateChangeComplete after CancelAsync)
     constexpr int UnspecifiedError = 0x4FF;       // 1279
     constexpr int DriverException = 0x500;        // 1280 (generic driver error)
+    constexpr int DriverSpecificLast = 0xFFF;     // 4095 (the last driver-specific number)
 }
 
 } // namespace alpacacore

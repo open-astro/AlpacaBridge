@@ -11,7 +11,7 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 // Allsky camera cloud cover (issue #3761). The camera's server is a FakeHttpClient responder and the time is a
-// FakeTaskClock, with the wall clock fixed at Connect, so the cases run with no network and decide night or day
+// FakeTaskClock, with a wall clock that runs with it, so the cases run with no network and decide night or day
 // themselves. Synthetic star fields are encoded to JPEG here with the vendored stb_image_write, as the camera would
 // serve them. One case runs the real libcurl client against the loopback server, for the abort on Disconnect.
 
@@ -84,7 +84,10 @@ using alpacacore::test::require_alpaca_error;
 using Catch::Approx;
 using SysClock = std::chrono::system_clock;
 
-constexpr std::chrono::milliseconds kRendezvous{30000};  // a bound: a big frame takes seconds without optimization
+// A bound, not a wait: a passing case never reaches it. A big frame takes seconds without optimization, and far longer
+// in the arm64 ASan + UBSan nightly under the full parallel run: there the other allsky cases ran about 20 times
+// slower than on an x86 desktop, and a 1600 x 1600 Connect missed 30 s (nightly 51030945354, #3942).
+constexpr std::chrono::milliseconds kRendezvous{300000};
 
 // 2026-11-24 22:00 UTC: night at the Isartalsternwarte (47.83 N, 11.46 E), the sun far below -6 degrees.
 const SysClock::time_point kNight = SysClock::time_point(std::chrono::seconds(1795557600));
@@ -217,16 +220,21 @@ as::AllskyCameraConfig camera_config(std::chrono::seconds poll = std::chrono::mi
     return c;
 }
 
-// The camera behind `fake`, its wall clock fixed at `wall`.
+// The camera behind `fake`. Its wall clock starts at `wall` and runs with the task clock, as a host's does, and
+// `wall_step` steps it, as NTP does.
 struct Rig {
     FakeTaskClock clock;  // first: it and the fake outlive the driver
     FakeHttpClient fake;
     Camera camera;
+    std::atomic<SysClock::duration> wall_step{SysClock::duration::zero()};
     std::unique_ptr<alpacacore::ObservingConditionsDriver> driver;
 
     explicit Rig(SysClock::time_point wall = kNight, as::AllskyCameraConfig config = camera_config()) {
         fake.set_responder(camera.responder());
-        driver = as::create_allsky_observingconditions(0, config, fake.client(), clock, [wall] { return wall; });
+        const auto start = clock.now();
+        driver = as::create_allsky_observingconditions(0, config, fake.client(), clock, [this, wall, start] {
+            return wall + std::chrono::duration_cast<SysClock::duration>(clock.now() - start) + wall_step.load();
+        });
     }
     ~Rig() { driver.reset(); }
 
@@ -575,8 +583,8 @@ TEST_CASE("Allsky ObservingConditions Driver - a reconnect keeps the star positi
     rig.driver->set_connected(false);
 }
 
-// The sun is computed from the wall clock read at Connect plus the task clock's time since: in daylight and in
-// twilight there is no value, and the same connection gets one once the task clock has carried the sun below -6.
+// The sun is computed from the wall clock last read plus the task clock's time since: in daylight and in twilight
+// there is no value, and the same connection gets one once the time has carried the sun below -6.
 TEST_CASE("Allsky ObservingConditions Driver - no CloudCover in daylight or twilight; the sun moves on the task clock",
           "[allsky][observingconditions][unit]") {
     SECTION("daylight") {
@@ -600,10 +608,36 @@ TEST_CASE("Allsky ObservingConditions Driver - no CloudCover in daylight or twil
             rig.camera.set(star_field_jpeg(150, 30, 7, false, shift));
             rig.poll();
         }
-        // 20 minutes after Connect on the task clock: the sun at -6.3, with no wall clock read since.
+        // 20 minutes after Connect: the sun at -6.3.
         CHECK(rig.driver->get_cloud_cover() <= 10.0);
         rig.driver->set_connected(false);
     }
+}
+
+// A host clock stepped while connected (#3970): a board with no battery-backed clock boots hours behind, a client
+// connects, and NTP steps the clock. The next poll reads the wall clock again, so the sun is computed from the new
+// time; nothing reconnects a device a Conditions Safety monitor holds.
+TEST_CASE("Allsky ObservingConditions Driver - a host clock step while connected counts from the next poll",
+          "[allsky][observingconditions][unit]") {
+    Rig rig(kNoon);  // the boot time: midday
+    rig.camera.set(star_field_jpeg(150, 30, 7, false, 0));
+    rig.connect();
+    rig.camera.set(star_field_jpeg(150, 30, 7, false, 6));
+    rig.poll();
+    std::string message;
+    CHECK(rig.code([&] { (void)rig.driver->get_cloud_cover(); }, &message) == AlpacaError::ValueNotSet);
+    CHECK(message == "Cloud cover is only measured at night (sun below -6 degrees)");
+    rig.wall_step = kNight - kNoon;  // NTP steps the clock to the real time, in the night
+    rig.camera.set(star_field_jpeg(150, 30, 7, false, 12));
+    rig.poll();
+    CHECK(rig.driver->get_cloud_cover() <= 10.0);
+    // And back into daylight, with the camera serving the same frame (daytime capture off): the poll reads the
+    // clock even when the frame is no new reading, and the held night value is not served by day.
+    rig.wall_step = SysClock::duration::zero();
+    rig.poll();
+    CHECK(rig.code([&] { (void)rig.driver->get_cloud_cover(); }, &message) == AlpacaError::ValueNotSet);
+    CHECK(message == "Cloud cover is only measured at night (sun below -6 degrees)");
+    rig.driver->set_connected(false);
 }
 
 // Overlay text, a logo or hot pixels inside the sky circle stay on their pixels; the counter alone takes them for
@@ -886,6 +920,66 @@ TEST_CASE("Allsky ObservingConditions Driver - unsupported sensors, AveragePerio
     d.set_connected(false);
     CHECK(rig.code([&] { (void)d.get_cloud_cover(); }) == AlpacaError::NotConnected);
     CHECK(rig.code([&] { d.refresh(); }) == AlpacaError::NotConnected);
+}
+
+// Falsified by: alpacadriver.h command_string() returning an empty string instead of throwing.
+TEST_CASE("Allsky ObservingConditions Driver - Commands and Actions are refused and ask the camera nothing",
+          "[allsky][observingconditions][unit]") {
+    const bool connected = GENERATE(false, true);
+    CAPTURE(connected);
+    Rig rig;
+    auto& d = *rig.driver;
+    if (connected) rig.connect();
+    const auto asked = rig.fake.requests().size();
+    CHECK(d.get_supported_actions().empty());
+    CHECK_FALSE(d.can_action("anything"));
+    require_alpaca_error([&] { (void)d.action("anything", ""); }, AlpacaError::ActionNotImplemented);
+    for (const bool raw : {false, true}) {
+        require_alpaca_error([&] { (void)d.command_blind("x", raw); }, AlpacaError::MethodNotImplemented);
+        require_alpaca_error([&] { (void)d.command_bool("x", raw); }, AlpacaError::MethodNotImplemented);
+        require_alpaca_error([&] { (void)d.command_string("x", raw); }, AlpacaError::MethodNotImplemented);
+    }
+    CHECK(rig.fake.requests().size() == asked);
+}
+
+// Falsified by: allsky_observingconditions_driver.cpp get_wind_gust() returning 0.0 (a sensor the camera does not have
+// reads as a value).
+TEST_CASE("Allsky ObservingConditions Driver - every sensor but CloudCover is NotConnected, then not implemented",
+          "[allsky][observingconditions][unit]") {
+    using Driver = alpacacore::ObservingConditionsDriver;
+    struct Sensor {
+        const char* name;
+        double (Driver::*read)() const;
+    };
+    const Sensor sensors[] = {
+        {"DewPoint", &Driver::get_dew_point},
+        {"Humidity", &Driver::get_humidity},
+        {"Pressure", &Driver::get_pressure},
+        {"RainRate", &Driver::get_rain_rate},
+        {"SkyBrightness", &Driver::get_sky_brightness},
+        {"SkyQuality", &Driver::get_sky_quality},
+        {"SkyTemperature", &Driver::get_sky_temperature},
+        {"StarFWHM", &Driver::get_star_fwhm},
+        {"Temperature", &Driver::get_temperature},
+        {"WindDirection", &Driver::get_wind_direction},
+        {"WindGust", &Driver::get_wind_gust},
+        {"WindSpeed", &Driver::get_wind_speed},
+    };
+    Rig rig;
+    const Driver& d = *rig.driver;
+    const auto refuse_all = [&](int code) {
+        for (const auto& sensor : sensors) {
+            CAPTURE(sensor.name);
+            CHECK(rig.code([&] { (void)(d.*sensor.read)(); }) == code);
+            CHECK(rig.code([&] { (void)d.get_time_since_last_update(sensor.name); }) == code);
+            CHECK(rig.code([&] { (void)d.get_sensor_description(sensor.name); }) == code);
+        }
+    };
+    refuse_all(AlpacaError::NotConnected);
+    rig.connect();
+    refuse_all(AlpacaError::PropertyNotImplemented);
+    CHECK_NOTHROW(d.get_sensor_description("CloudCover"));
+    CHECK_NOTHROW(d.get_time_since_last_update("CloudCover"));
 }
 
 // Decision 0009 rule 1: only a scheduled poll counts towards the latch, and a Refresh does not move the next one. A

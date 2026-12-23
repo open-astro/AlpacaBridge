@@ -88,6 +88,7 @@ public:
           proxy_({"covercalibrator", "CoverCalibrator", 2, [this] { return sample(); }}, config, std::move(http),
                  std::move(self), clock) {
         proxy_.set_command_waiting_hook([this] { seams_.command_waiting(); });
+        proxy_.set_disconnect_hook([this] { seams_.disconnect(); });
     }
 
     ~RemoteAlpacaCoverCalibratorDriver() override {
@@ -257,7 +258,7 @@ public:
         require_frame();
         run([this, brightness](util::OperationContext& ctx) {
             seams_.command();
-            proxy_.client().put("calibratoron", {{"Brightness", std::to_string(brightness)}});
+            proxy_.checked_put("calibratoron", {{"Brightness", std::to_string(brightness)}});
             const bool changing_members = has_changing_members();
             write_through(ctx, [changing_members, brightness](Frame& frame) {
                 frame.calibrator_state = {static_cast<int>(CalibratorState::NotReady), 0, {}};
@@ -275,7 +276,7 @@ public:
         require_frame();
         run([this](util::OperationContext& ctx) {
             seams_.command();
-            proxy_.client().put("calibratoroff");
+            proxy_.checked_put("calibratoroff");
             const bool changing_members = has_changing_members();
             write_through(ctx, [changing_members](Frame& frame) {
                 frame.calibrator_state = {static_cast<int>(CalibratorState::NotReady), 0, {}};
@@ -354,7 +355,7 @@ private:
         require_frame();
         run([this, path](util::OperationContext& ctx) {
             seams_.command();
-            proxy_.client().put(path);
+            proxy_.checked_put(path);
             const bool changing_members = has_changing_members();
             write_through(ctx, [changing_members](Frame& frame) {
                 frame.cover_state = {static_cast<int>(CoverState::Moving), 0, {}};

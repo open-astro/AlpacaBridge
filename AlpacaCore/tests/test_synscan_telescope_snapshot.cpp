@@ -85,6 +85,7 @@ struct Handset {
     std::function<void()> on_third_request;  // installed before starting Connect
     std::atomic<int> latency_ms{0};
     std::atomic<bool> mute{false};
+    std::atomic<bool> dead{false};     // it answers nothing, the echo included
     std::atomic<bool> garbage{false};  // every command but the echo and `V` gets an unparseable "?#" at once
     std::atomic<bool> slewing{false};
     std::atomic<int> tracking_mode{1};
@@ -116,6 +117,7 @@ std::string position_reply(const Handset& st) {
 std::string reply(Handset& st, const std::string& chunk) {
     if (st.transactions.fetch_add(1) == 2 && st.on_third_request) st.on_third_request();
     if (chunk.empty()) return "0#";
+    if (st.dead.load()) return "";
     if (st.mute.load() && chunk[0] != 'K' && chunk[0] != 'V') return "";
     if (st.garbage.load() && chunk[0] != 'K' && chunk[0] != 'V') return "?#";
     if (st.latency_ms.load() > 0) std::this_thread::sleep_for(milliseconds(st.latency_ms.load()));
@@ -1960,11 +1962,42 @@ TEST_CASE("SynScan Link - a Connect after a clean Disconnect sends no relink sto
     auto& driver = rig.driver();
     connect_serial(rig);
     REQUIRE_NOTHROW(driver.move_axis(0, 1.0));
-    driver.set_connected(false);  // a live link: the client left the move on a link it could command
+    driver.set_connected(false);  // a live link: the Disconnect itself stopped the move (#3904)
+    // The RA stop also stops tracking, so the mode goes back after it, as MoveAxis(0, 0) sends it.
+    REQUIRE(alpacacore::test::wait_until([&] {
+        const std::string sent = rig.fake().handset->received();
+        const auto stop = sent.find(std::string("P\x03\x10\x06\0\0\0\0", 8));
+        return stop != std::string::npos && sent.find(std::string("T\x01", 2), stop) != std::string::npos;
+    }));
     rig.fake().replug();
     driver.set_connected(true);
     REQUIRE(driver.get_connected());
     CHECK_FALSE(relink_stops_first(rig.fake().handset->received()));
+}
+
+// #3904: the handset falls silent with the cable in, right before the Disconnect, so nothing has read the link as lost:
+// only the unanswered stop itself tells the next Connect that the axis may still turn.
+TEST_CASE("SynScan Link - a Disconnect whose MoveAxis stop is not answered owes it to the next Connect",
+          "[synscan][telescope][unit][fake][link-lost][goto-safety]") {
+    SerialRig rig;
+    ReleasePort release_port{rig.driver()};
+    auto& driver = rig.driver();
+    connect_serial(rig);
+    REQUIRE_NOTHROW(driver.move_axis(0, 1.0));
+    rig.fake().st->dead = true;
+    REQUIRE(driver.get_connected());
+    REQUIRE(driver.get_link_fault().empty());
+    CHECK(timed([&] { driver.set_connected(false); }) < seconds(2));
+
+    rig.fake().st->dead = false;
+    rig.fake().replug();
+    alpacacore::test::call_stepping(rig.clock(), [&] { driver.set_connected(true); });  // the relink stop is verified
+    REQUIRE(driver.get_connected());
+    const std::string received = rig.fake().handset->received();
+    CHECK(relink_stops_first(received));
+    const auto restore = received.find(std::string("T\x01", 2));
+    CHECK(restore != std::string::npos);  // the RA stop dropped tracking
+    CHECK(restore < received.find('V'));
 }
 
 TEST_CASE("SynScan Link - a relink stop that went out is not owed again by the next Connect",
