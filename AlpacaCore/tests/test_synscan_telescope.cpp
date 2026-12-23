@@ -1911,12 +1911,7 @@ TEST_CASE("SynScan Telescope Driver - a Dec pulse whose end stop fails is tried 
     });
     d.pulse_guide(0, 2000);  // North: Dec
     // Small steps: the stop gives up well inside the pulse's 1 s completion window, which the failure must end.
-    for (int i = 0; i < 4000 && !d.get_slewing(); ++i) {
-        rig.clock.wait_for_waiters(1, std::chrono::milliseconds(100));
-        rig.clock.advance(std::chrono::milliseconds(5));
-        rig.clock.wait_for_woken_settled(std::chrono::seconds(2));
-    }
-    REQUIRE(d.get_slewing());
+    REQUIRE(drive_until(rig, [&] { return d.get_slewing(); }, std::chrono::milliseconds(5)));
     CHECK(stops.load() == 3);
     CHECK(d.get_tracking());  // no RA restore is owed for a Dec pulse
     CHECK_FALSE(d.get_is_pulse_guiding());
