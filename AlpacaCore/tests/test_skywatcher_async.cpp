@@ -8946,6 +8946,41 @@ TEST_CASE("SkyWatcher async - a pulse dispatch failure after the live :I restore
     driver->set_connected(false);
 }
 
+// #3921: a stop waits for room in its slot with the locks free, and a new jog takes the axis there. The stop's body
+// starts after it and must leave the new jog its Slewing and its time limit.
+TEST_CASE("SkyWatcher async - a MoveAxis stop that starts its check late leaves a newer jog alone (#3921)",
+          "[skywatcher][async][moveaxis][slot][goto-safety]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    FakeSlotGate gate;
+    auto driver = connected_driver(mount, clock);
+    driver->set_move_axis_time_limit(std::chrono::seconds(5));
+    gate.close();
+    sw::seams_for_testing(*driver).move_axis_stop_spawn.set(gate.spawn());
+    const auto jog = [&](double rate) { call_stepping(clock, [&] { driver->move_axis(1, rate); }); };
+    for (int i = 0; i < 4; ++i) {  // three stale bodies and a current one
+        jog(1.0);
+        jog(0.0);
+    }
+    jog(1.0);
+    std::thread stop([&] { driver->move_axis(1, 0.0); });
+    const bool waiting = clock.wait_for_waiter_thread(stop.get_id(), kRendezvous);
+    std::thread newer([&] { driver->move_axis(1, 2.0); });
+    newer.join();
+    gate.release();
+    stop.join();
+    sw::seams_for_testing(*driver).move_axis_stop_spawn.set(nullptr);
+    REQUIRE(waiting);
+    REQUIRE(mount.axis_running(2));
+    const auto start = clock.now();
+    REQUIRE(run_clock_until(clock, [&] { return clock.now() >= start + 1s; }, std::chrono::milliseconds(2000)));
+    CHECK(mount.axis_running(2));
+    CHECK(driver->get_slewing());
+    CHECK(run_clock_until(clock, [&] { return !mount.axis_running(2); }, std::chrono::milliseconds(15000)));
+    driver->set_connected(false);
+}
+
 // #3921: the recovery is a start. Tracking=false, or a link that faulted, leaves it the stop alone.
 TEST_CASE("SkyWatcher async - a pulse dispatch failure restarts no RA drive after Tracking=false or a fault (#3921)",
           "[skywatcher][async][pulse]") {

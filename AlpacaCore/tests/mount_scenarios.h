@@ -60,6 +60,7 @@ enum class Scenario {
     FailedStopKeepsCap,
     FailedAbortKeepsCap,
     FailedAbortStopsGoTo,
+    LostRenewalKeepsCap,
     JogOverHome,
     TrackingEndsHome,
     LostJogReply,
@@ -511,6 +512,15 @@ private:
                  const double dec = m.state().dec_degrees;
                  INFO("The mount came to rest at Dec " << dec);
                  REQUIRE(dec > -74);  // short of the target: stopped, not landed
+             }},
+            {Scenario::LostRenewalKeepsCap, "A second MoveAxis whose stop is lost leaves the axis bounded (#3921)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 m.run(0, "MoveAxis axis=0");
+                 m.lose_stops(true);
+                 // Refused where the driver stops the axis first; a mount that changes the rate in flight takes it.
+                 (void)error_code_of([&] { m.call([&] { m.driver().move_axis(0, m.jog_rate() / 2); }); });
+                 m.lose_stops(false);
+                 require_capped(m);
              }},
             {Scenario::JogOverHome, "Slewing reads false after a MoveAxis over FindHome was stopped (#3905)",
              [](MountSequence& m, const ScenarioTable&) {

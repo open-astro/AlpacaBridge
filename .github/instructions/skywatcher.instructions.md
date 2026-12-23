@@ -167,8 +167,12 @@ datagrams before each send so replies cannot get off-by-one.
     the same way. The other axis's leg runs on until it lands or the jog ends (#3306), and `axis_busy_locked()`
     counts it, so a rate write there waits. The end of a Dec jog restarts the RA drive the goto had stopped
     (`ra_drive_missing_locked()`). The MoveAxis cap restores nothing: `Tracking` then reads false
-    (`note_ra_left_stopped_locked()`). A jog whose start is refused after it took the goto's axis stops both axes;
-    an RA jog refused over plain tracking leaves RA stopped, and `Tracking` then reads false.
+    (`note_ra_left_stopped_locked()`). A jog whose start fails for any other reason than a newer command (a failed
+    AbortSlew that cancelled it counts as such a failure) stops
+    its axis, and the goto's other one, through `stop_jog_locked()`, and `Tracking` reads false when that leaves RA
+    stopped. When that stop fails too, the jog keeps `Slewing` and gets a new cap (#3921).
+    A renewal that a slew or a Tracking write overtook ends the jog: that command owns the axis. `jog_serial_[axis]`
+    (`take_over_axis_locked()`) names the MoveAxis command that has the axis; the cap and the stop body check it.
     An AutoHome checks its claim in `autohome_sleep()`: after a jog it waits for the jog to end, sends no further
     phase and fails with "FindHome failed". A FindHome body still dispatches its first move after a jog that came
     before it ran.
@@ -346,8 +350,10 @@ datagrams before each send so replies cannot get off-by-one.
   `check_writable_locked()` refusal (`check_stop_allowed_locked()` keeps only the `NotConnected` check, so a lost link still
   sends nothing) and send their stop frames best effort. A reply that comes clears the latch as for any exchange and the
   call succeeds; a stop whose reply fails ends the call with the fault `DriverException`, sent but unconfirmed.
-  `AbortSlew` tries both axes' `:L`; before them it cancels the MoveAxis stop bodies, cancels both axes' motion claims and cancels
-  the rate verify, and when a stop fails it leaves its commanded-state and tracking flags untouched. Its tracking restore is
+  `AbortSlew` tries both axes' `:L`; before them it cancels both axes' motion claims and the rate verify, and when a stop
+  fails it leaves its commanded-state and tracking flags, the MoveAxis caps and the MoveAxis stop bodies untouched, owes
+  the next connect a stop (an answered AbortSlew settles it) and keeps an interrupted goto's other axis with the jog
+  (`leftover_`, #3921). Its tracking restore is
   a start: skipped while faulted, and after an acked `:L` clears the latch the position read-back before the gate
   (`invalidate_position_cache_locked()`, eager) runs the board-restart check, so a restarted board is latched and sent
   no `:G`/`:I`/`:J`. A pulse whose dispatch failed or that ends runs the same check before each drive restore and before
@@ -466,7 +472,7 @@ datagrams before each send so replies cannot get off-by-one.
     reach the board, or an AbortSlew check that ran out of stops, is no link loss and sets
     `driver_stop_unverified_` instead (#3072 review). Both survive `reset_runtime_state_locked()`, and the next
     connect stops every axis it finds running, however short the outage, and clears both only once every such stop
-    went out (a relink stop that fails stays owed); a disconnect whose two stops are acked clears both. A stop that fails, or
+    went out (a relink stop that fails stays owed); a disconnect whose two stops are acked, or an answered AbortSlew (#3921), clears both. A stop that fails, or
     an axis still running after the 2 s connect budget, is handed to AbortSlew's stop check
     (`relink_stop_unverified_`, #3348): Slewing reads true until it verifies and raises when it does not. The check
     stops both axes, so it does not run beside an axis the window kept running. A GOTO-mode axis found running after a link loss is stopped too: it is never
@@ -474,8 +480,9 @@ datagrams before each send so replies cannot get off-by-one.
     cannot attribute (tracking, most likely); a first connect with no loss stamp still stops nothing.
   - *MoveAxis cap* (#2651). One MoveAxis call keeps its axis running for `move_axis_time_limit()` (#2642: config key `moveAxisTimeLimitSeconds`, 5 to 300 s, default `util::kMaxMoveAxisDuration`, 60 s) at
     most. Each non-zero MoveAxis starts a body in that axis's own slot (`util::MoveAxisCap`, #3304) that waits on the
-    task clock until the window the move armed has passed; a new MoveAxis call on the axis, `MoveAxis(axis, 0)`, a
-    stop-completion body or AbortSlew supersedes it, and a disconnect joins it. On expiry the body runs
+    task clock until the window the move armed has passed; a new MoveAxis call on the axis, or a
+    `MoveAxis(axis, 0)` or AbortSlew that the board answered, ends it, a slew, Park or FindHome cancels it, and a
+    disconnect joins it. A stop that failed leaves it running (#3921). On expiry the body runs
     `util::run_motion_deadline()`: `:L` on that axis, verified by its running bit and its own axis angle, up to 3
     stops in all. A verified stop leaves RA's drive off (no tracking restore: the client that owned the jog is gone)
     and Slewing raises why (INFO). A stop that does not verify keeps the axis reading as moving, sets
@@ -528,7 +535,8 @@ datagrams before each send so replies cannot get off-by-one.
     and claim both axes, clear `parking_`/`homing_`), then sets its flags, then
     calls `start_slew_body()` WITHOUT `mutex_`. A replaced body is Superseded: it
     checks `owns_slew_state_locked(ctx)` under `mutex_` before touching a flag or
-    the axes. `MoveAxis` bumps `stop_generation_[axis]` under `mutex_` the same way.
+    the axes. `MoveAxis` moves `jog_serial_[axis]` on under `mutex_` the same way (`take_over_axis_locked()`);
+    only the stop slot's own start bumps `stop_generation_[axis]`, with no driver lock held.
   - The four goto initiators (`SlewToCoordinates[Async]`, `SlewToTarget[Async]`)
     share one start path, `start_goto()`, which is also where the #436 altitude
     check runs; Park and FindHome claim the slot themselves and are exempt.
