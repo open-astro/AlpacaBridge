@@ -21,8 +21,12 @@ WeeWX deltas ([decision 0009](../../docs/decisions/0009-link-loss-and-relink-pol
 - **The staleness bound is `max(util::kLinkStalenessBound, 2 x poll_interval)`**, from the latch stamp on the task
   clock, checked after each failed poll. The 30 s default would lose a 15-minute feed at its first poll after the
   latch. With the default interval the feed latches at the third failed poll and is lost at the fifth: `Connected`
-  false, every member `NotConnected`, the poll ends and the cached snapshot is dropped. Only the client's Connect
-  relinks; `get_link_fault()` keeps the fault text until the next Connect or Disconnect.
+  false, every member but `SensorDescription` `NotConnected`, the poll ends and the cached snapshot is dropped. Only the
+  client's Connect relinks; `get_link_fault()` keeps the fault text until the next Connect or Disconnect.
+
+**`SensorDescription` while disconnected** (#3922): a sensor the feed has reported since the driver started keeps its
+description. One the feed has not reported is `NotConnected`, because only a Connect can find it. One WeeWX never serves
+(CloudCover, RainRate, SkyBrightness, StarFWHM, WindDirection, WindGust) is `PropertyNotImplemented`.
 
 `weewxUrl` is a `Role::Url` field, so the API refuses a scheme other than http and https, or more than 8192 bytes,
 and a client sees its password masked (http-integration instructions).

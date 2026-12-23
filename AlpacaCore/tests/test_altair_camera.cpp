@@ -28,6 +28,7 @@
 #include <thread>
 
 #include "../src/catalog/builtin_descriptors.h"
+#include "camera_pulse_guide_checks.h"
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_task_clock.h"
@@ -271,6 +272,13 @@ TEST_CASE("Altair Camera Driver - Value range validation", "[altair][camera][uni
 
     driver->set_connected(false);
     CHECK(fake_cam.physical_opens == fake_cam.physical_closes);
+}
+
+TEST_CASE("Altair Camera Driver - IsPulseGuiding without a guide port is not implemented", "[altair][camera][unit]") {
+    auto fake = make_fake_with_178m();
+    fake.cameras.front().supports_pulse_guide = false;
+    auto camera = alpacacore::vendor::altair::create_altair_camera(0, 0, fake);
+    alpacacore::test::check_is_pulse_guiding_without_port(*camera);
 }
 
 TEST_CASE("Altair Camera Driver - State machine", "[altair][camera][unit]") {

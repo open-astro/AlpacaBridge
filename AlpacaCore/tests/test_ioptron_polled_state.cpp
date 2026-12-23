@@ -579,7 +579,7 @@ TEST_CASE("iOptron polled state - a fault that stands for the staleness bound dr
     for (int i = 0; i < bound_steps; ++i)
         step(clock, seconds(5));  // the fault now stands past the bound, no client call
     CHECK_FALSE(driver.get_connected());
-    CHECK_FALSE(ioptron::iOptronProtocolWrapper::instance().is_connected());  // the port is released
+    CHECK(ioptron::iOptronProtocolWrapper::link_holder_for_testing() == nullptr);  // the port is released
     CHECK(saw_release_warning.load() == notification_throws);
     require_all_members_not_connected(driver);
     CHECK_FALSE(driver.get_link_fault().empty());  // the reason is kept until the next Connect
@@ -603,7 +603,7 @@ TEST_CASE("iOptron polled state - a cable pulled between polls loses the link at
     rig.fake().unplug();
     tick(rig.clock());
     CHECK_FALSE(rig.driver().get_connected());
-    CHECK_FALSE(ioptron::iOptronProtocolWrapper::instance().is_connected());
+    CHECK(ioptron::iOptronProtocolWrapper::link_holder_for_testing() == nullptr);
     require_all_members_not_connected(rig.driver());
 }
 

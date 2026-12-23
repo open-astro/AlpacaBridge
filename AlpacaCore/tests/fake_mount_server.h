@@ -103,8 +103,7 @@ public:
         if (accept_thread_.joinable()) {
             accept_thread_.join();
         }
-        // Unblock every handler recv() first: the vendor protocol wrappers
-        // are process-lifetime singletons, so a still-connected wrapper can
+        // Unblock every handler recv() first: a still-connected wrapper can
         // legitimately outlive the test that owns this server — without the
         // shutdown() the matching handler would block in recv() forever and
         // the join below would hang.

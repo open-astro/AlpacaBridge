@@ -207,7 +207,7 @@ ioptron::ConnectionInfo mount_serial(const std::string& path) {
 
 }  // namespace
 
-// --- Mount (serial path of the shared protocol wrapper) ---
+// --- Mount (serial path of the protocol wrapper) ---
 
 TEST_CASE("iOptron serial discovery releases the probe claim when the model request cannot be written",
           "[ioptron][telescope][serial][probe-write]") {
@@ -398,7 +398,7 @@ TEST_CASE("iOptron iFR serial connect configures its port and preserves input on
 TEST_CASE("iOptron mount serial discards a queued reply before the next query",
           "[ioptron][telescope][serial][late-reply]") {
     alpacacore::test::PtyIoptronMount mount("0036");
-    auto& wrapper = ioptron::iOptronProtocolWrapper::instance();
+    ioptron::iOptronProtocolWrapper wrapper;
     REQUIRE(wrapper.connect(mount_serial(mount.slave_path())));
 
     const std::string position_reply = "+0000000000000000001#";
@@ -419,7 +419,7 @@ TEST_CASE("iOptron mount serial discards a queued reply before the next query",
 TEST_CASE("iOptron mount serial drains a blind reply past a hash until the line is idle",
           "[ioptron][telescope][serial][late-reply]") {
     alpacacore::test::PtyIoptronMount mount("0036");
-    auto& wrapper = ioptron::iOptronProtocolWrapper::instance();
+    ioptron::iOptronProtocolWrapper wrapper;
     REQUIRE(wrapper.connect(mount_serial(mount.slave_path())));
 
     // Use a harmless read command to simulate a terminated reply followed by a stray
@@ -451,7 +451,7 @@ TEST_CASE("iOptron mount serial - a port another connected device holds is refus
 TEST_CASE("iOptron mount serial - holds its port while connected and releases it on disconnect",
           "[ioptron][serial][issue1202]") {
     alpacacore::test::PtyPair pty("ioptron-mount-hold");
-    auto& wrapper = ioptron::iOptronProtocolWrapper::instance();
+    ioptron::iOptronProtocolWrapper wrapper;
     REQUIRE(wrapper.connect(mount_serial(pty.slave_path())));
     CHECK(is_serial_port_in_use(pty.slave_path()));
     wrapper.disconnect();
@@ -464,7 +464,7 @@ TEST_CASE("iOptron mount serial - holds its port while connected and releases it
 TEST_CASE("iOptron mount serial - a command on a port retuned to VMIN=1 times out and the settings come back",
           "[ioptron][serial][issue1202]") {
     alpacacore::test::PtyPair pty("ioptron-mount-retune");  // a mount that never answers
-    auto& wrapper = ioptron::iOptronProtocolWrapper::instance();
+    ioptron::iOptronProtocolWrapper wrapper;
     REQUIRE(wrapper.connect(mount_serial(pty.slave_path())));
     retune_to_blocking_read(pty.keepalive_fd());
 
@@ -828,7 +828,7 @@ TEST_CASE("iOptron mount serial scan - finds mounts by by-id name and raw node a
                         (tree.dev() / "ttyUSB9").string());                             // unplugged mid-scan
     tree.add_by_id_link("usb-Arduino_Mega_2560_75-if00", connected_port.slave_path());  // not a mount adapter
 
-    auto& wrapper = ioptron::iOptronProtocolWrapper::instance();
+    ioptron::iOptronProtocolWrapper wrapper;
     REQUIRE(wrapper.connect(mount_serial(connected_port.slave_path())));
     auto other = SerialPortClaim::acquire(held_port.slave_path(), SerialClaimKind::Link, "Other device");
     REQUIRE(other);
@@ -856,7 +856,7 @@ TEST_CASE("iOptron mount wrapper rejects an unterminated 64 KiB reply without lo
     info.type = ioptron::ConnectionType::Network;
     info.host = "127.0.0.1";
     info.tcp_port = mount.port();
-    auto& wrapper = ioptron::iOptronProtocolWrapper::instance();
+    ioptron::iOptronProtocolWrapper wrapper;
     REQUIRE(wrapper.connect(info));
     mount.set_position_reply(std::string(65536, '0'));
     CHECK(thrown_message([&] { (void)wrapper.send_command(":GEP", true, 15000); }) ==
@@ -875,7 +875,7 @@ TEST_CASE("iOptron mount wrapper - out-of-range arguments are refused before the
     info.host = "127.0.0.1";
     info.tcp_port = mount.port();
     info.response_timeout_ms = 0;  // unset: a command waits the 5 s default
-    auto& wrapper = ioptron::iOptronProtocolWrapper::instance();
+    ioptron::iOptronProtocolWrapper wrapper;
     REQUIRE(wrapper.connect(info));
     const int before = static_cast<int>(mount.commands().size());
 
@@ -932,7 +932,7 @@ TEST_CASE("iOptron mount protocol - custom tracking accepts and encodes both end
     info.type = ioptron::ConnectionType::Network;
     info.host = "127.0.0.1";
     info.tcp_port = mount.port();
-    auto& wrapper = ioptron::iOptronProtocolWrapper::instance();
+    ioptron::iOptronProtocolWrapper wrapper;
     REQUIRE(wrapper.connect(info));
 
     CHECK_NOTHROW(wrapper.set_custom_tracking_rate(0.1000));
@@ -984,7 +984,7 @@ TEST_CASE("iOptron mount protocol - Park finalizes only a confirmed zero-distanc
         info.type = ioptron::ConnectionType::Network;
         info.host = "127.0.0.1";
         info.tcp_port = mount.port();
-        auto& wrapper = ioptron::iOptronProtocolWrapper::instance();
+        ioptron::iOptronProtocolWrapper wrapper;
         REQUIRE(wrapper.connect(info));
         CHECK(wrapper.park(scenario.workaround));
         wrapper.disconnect();
@@ -1006,7 +1006,7 @@ TEST_CASE("iOptron mount protocol - site coordinates preserve sign and hundredth
     info.type = ioptron::ConnectionType::Network;
     info.host = "127.0.0.1";
     info.tcp_port = mount.port();
-    auto& wrapper = ioptron::iOptronProtocolWrapper::instance();
+    ioptron::iOptronProtocolWrapper wrapper;
     REQUIRE(wrapper.connect(info));
 
     wrapper.set_longitude(-73.25);
@@ -1025,7 +1025,7 @@ TEST_CASE("iOptron mount serial - each configured baud rate sets its line speed 
           "[ioptron][serial][unit]") {
     const std::pair<int, speed_t> rates[] = {{9600, B9600},   {19200, B19200},   {38400, B38400},
                                              {57600, B57600}, {115200, B115200}, {4800, B9600}};
-    auto& wrapper = ioptron::iOptronProtocolWrapper::instance();
+    ioptron::iOptronProtocolWrapper wrapper;
     for (const auto& [baud, speed] : rates) {
         alpacacore::test::PtyPair pty("ioptron-mount-baud");
         auto info = mount_serial(pty.slave_path());

@@ -148,7 +148,7 @@ struct ClockRig {
         });
     }
     ~ClockRig() {
-        if (driver) CHECK_NOTHROW(driver->set_connected(false));  // the wrapper is a process-wide singleton
+        if (driver) CHECK_NOTHROW(driver->set_connected(false));  // one Celestron link per process
     }
     ClockRig(const ClockRig&) = delete;
     ClockRig& operator=(const ClockRig&) = delete;

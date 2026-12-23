@@ -250,6 +250,7 @@ private:
     void start_cover_move(bool open) {
         (void)unit_.served();
         std::lock_guard<std::mutex> command(command_mutex_);
+        unit_.ensure_connected();  // a Disconnect that came in meanwhile: send nothing
         const int target = open ? kAltoOpenPosition : kAltoClosedPosition;
         // A Silent answer is no error: the move is watched through the status frame (INDI's set reads no reply).
         if (unit_.link().move_to(target) == PrimaLuceAck::Refused) {

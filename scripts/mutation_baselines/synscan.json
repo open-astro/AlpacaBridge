@@ -103,14 +103,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_protocol_wrapper.cpp",
-    "at": 313,
-    "mutator": "cxx_remove_void_call",
-    "line": "disconnect();",
-    "classification": "equivalent",
-    "reason": "~Impl() runs only at static destruction of the process-lifetime singleton (SynScanProtocolWrapper::instance()). Without disconnect() the SerialLink member still closes in its own destructor and the OS closes a TCP socket at exit. Nothing a test can observe."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_protocol_wrapper.cpp",
     "at": 344,
     "mutator": "cxx_init_const",
     "line": "bool success = false;",
@@ -378,9 +370,9 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 343,
+    "at": 370,
     "mutator": "cxx_remove_void_call",
-    "line": "if (interrupt) SynScanProtocolWrapper::instance().set_interrupt(false);",
+    "line": "if (interrupt) wrapper_.set_interrupt(false);",
     "classification": "equivalent",
     "reason": "The destructor's set_connected(false) already clears the interrupt through ClosingScope::end() (line 2668), and wrapper connect() clears it again (synscan_protocol_wrapper.cpp:341). The trailing set_interrupt(false) only matters if connected_ turned false between lines 325 and 335, which needs a concurrent disconnect on a driver being destroyed."
   },
@@ -1245,9 +1237,9 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 2675,
+    "at": 2851,
     "mutator": "cxx_remove_void_call",
-    "line": "SynScanProtocolWrapper::instance().set_interrupt(false);",
+    "line": "driver_.wrapper_.set_interrupt(false);",
     "classification": "equivalent",
     "reason": "Same as the interrupting_ mutants: the wire interrupt is cleared by the next protocol connect() (synscan_protocol_wrapper.cpp:341), and until then the link is closed (teardown_session() runs on every path where begin(true) ran), so a stale raised flag has no exchange to cut."
   },

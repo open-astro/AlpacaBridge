@@ -102,7 +102,7 @@ struct RainbowAstroTelescopeSeams {
     /// gap: "goto_before_start" (a GOTO, Park or FindHome is dispatched, its body not started), "goto_body_tick" (each
     /// motion body poll), "pulse_before_start", "pulse_before_turn_off", "move_axis_cap_before_start",
     /// "move_axis_cap_before_outcome", "abort_before_verify", "abort_read_status", "stop_check_before_restore" (a
-    /// verified stop about to restore presets and Tracking), "park_after_pre_stop", "disconnect_before_pulse_turn_off".
+    /// verified stop about to restore presets and Tracking), "park_after_pre_stop", "disconnect_before_axis_stop".
     util::TestHook<void(const char* where)> motion;
     /// Runs at the start of each host clock re-sync body, with no driver lock held.
     util::TestHook<void()> clock_resync_before_lock;

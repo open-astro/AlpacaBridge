@@ -935,9 +935,9 @@ TEST_CASE("SynScan host clock - a re-sync whose clock write fails logs it and wr
     rig.connect();
     REQUIRE(rig.handset.count('H') == 1);
     struct ClearFault {
-        ~ClearFault() { sc::SynScanProtocolWrapper::instance().set_send_fault_for_testing({}); }
+        ~ClearFault() { sc::SynScanProtocolWrapper::set_send_fault_for_testing({}); }
     } clear_fault;
-    sc::SynScanProtocolWrapper::instance().set_send_fault_for_testing(
+    sc::SynScanProtocolWrapper::set_send_fault_for_testing(
         [](const std::string& command) { return !command.empty() && command[0] == 'H' ? EHOSTUNREACH : 0; });
 
     rig.driver->on_host_clock_changed(HostClockEvent{HostClockEvent::Kind::Stepped, milliseconds(5000)});

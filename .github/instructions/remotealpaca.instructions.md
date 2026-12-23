@@ -68,10 +68,11 @@ Config (`remotealpaca_fields.h`, the same four fields for every proxied device t
   poll period, start to start; `max_age` is two periods. The driver holds no `PolledLinkHealth`, poll slot or loss
   latch of its own. A stale frame is served, never refused: the sensor getters, `AveragePeriod` and
   `TimeSinceLastUpdate` (the upstream's value plus the frame's age on the task clock). `SensorDescription`, `Name` and
-  `Description` are read at Connect. An upstream error on one member is kept in the frame and thrown unchanged by its
-  getter; it is an answer, not a failed poll. `DeviceState` is the base class's, from the same getters: the upstream's
-  values, omitted while this server's link is faulted and empty while it is lost (the base class is `final`, so no
-  extra member is added).
+  `Description` are read at Connect. `SensorDescription` keeps the last Connect's answer after a Disconnect or a loss,
+  and is `NotConnected` until a Connect has read the sensors (#3922). An upstream error on one member is kept in the
+  frame and thrown unchanged by its getter; it is an answer, not a failed poll. `DeviceState` is the base class's, from
+  the same getters: the upstream's values, omitted while this server's link is faulted and empty while it is lost (the
+  base class is `final`, so no extra member is added).
 - **Link (decision 0009).** A poll with no usable reply is one failed exchange; three in a row latch the fault
   (`Connected` stays true, the frame is refused with `DriverException`, the next good poll clears it), and a fault
   standing, or a frame no poll or `Refresh` refreshed, for `max(util::kLinkStalenessBound, 3 x poll period)` (the
@@ -338,7 +339,8 @@ bound. The upstream runs the exposure: no exposure body runs here, so there is n
   writes and are not polled: a change another client of the upstream makes shows at the next Connect. The `Can*`
   flags also answer while disconnected: the last Connect's value, false before any. Connect also asks
   `CCDTemperature`, `CoolerPower`, `HeatSinkTemperature` and `IsPulseGuiding` once: an upstream `NotImplemented`
-  leaves that member out of the poll, its getter answering that error unchanged.
+  leaves that member out of the poll, its getter answering that error unchanged. With the upstream's `CanPulseGuide`
+  false, `IsPulseGuiding` is never asked and is `PropertyNotImplemented` here, whatever the upstream would say (#3922).
 - **Members by version.** ICameraV2 added the Bayer offsets, `CanFastReadout`, `ExposureMax`/`Min`/`Resolution`,
   `FastReadout`, `Gain*`, `Gains`, `PercentCompleted`, `ReadoutMode(s)`, `SensorName` and `SensorType`; ICameraV3
   `Offset*`, `Offsets` and `SubExposureDuration`. An older upstream is never asked them: each answers `NotImplemented`
@@ -364,7 +366,7 @@ bound. The upstream runs the exposure: no exposure body runs here, so there is n
   `ElectronsPerADU` and `FullWellCapacity`; the image bounds follow the new sensor size. A `Gain` write reads the last two only. The first read-back with no reply ends
   it: the values not read stay as held, and the write does not fail. **PulseGuide** (direction 0 to 3, a duration of 0 to
   `kDefaultMaxPulseGuideMs`, #2292) writes `IsPulseGuiding` true through, as the Telescope's does; the next poll
-  serves the upstream's answer.
+  serves the upstream's answer. An `IsPulseGuiding` that is not polled keeps its error.
 - **AbortExposure and StopExposure** are forwarded even while the link is faulted (refused only for a lost link) and
   read `CameraState` back. They reach the upstream after an earlier command (the caller order), and they end an image
   download that runs (next bullet), also when the upstream then refuses the command.

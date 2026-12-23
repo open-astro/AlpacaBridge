@@ -51,6 +51,7 @@ set(TEST_SOURCES
     test_polled_state.cpp
     test_fifo_mutex.cpp
     test_link_epoch.cpp
+    test_single_link.cpp
     # The bounded outbound TCP connect the mount wrappers share (#2711).
     test_tcp_connect.cpp
     # The TCP endpoint claim the ZWO and Rainbow Astro mount wrappers share.
@@ -335,6 +336,7 @@ if(TARGET alpacacore_rainbowastro)
     list(APPEND TEST_SOURCES test_rainbowastro_wrapper.cpp)
     list(APPEND TEST_SOURCES test_rainbowastro_clock_trust.cpp)
     list(APPEND TEST_SOURCES test_rainbowastro_telescope_deferred_connect.cpp)
+    list(APPEND TEST_SOURCES test_rainbowastro_mount_sequences.cpp)
     # The telescope [stress] registration (check_stress_registration.py rule 4: listed inside this block).
     list(APPEND TEST_SOURCES test_rainbowastro_concurrency_stress.cpp)
 endif()

@@ -2336,14 +2336,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_protocol_wrapper.cpp",
-    "at": 190,
-    "mutator": "cxx_remove_void_call",
-    "line": "disconnect();",
-    "classification": "equivalent",
-    "reason": "~Impl() runs only at process exit (the wrapper is a function-local static singleton); its SerialLink member still closes the port in its own destructor and exit closes a socket. No test outlives it."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_protocol_wrapper.cpp",
     "at": 220,
     "mutator": "cxx_remove_void_call",
     "line": "link_.clear_loss();",
@@ -5203,32 +5195,32 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 3617,
+    "at": 3637,
     "mutator": "cxx_replace_scalar_call_zr",
-    "line": "const int mode = without_lock(lock, [] { return CelestronProtocolWrapper::instance().get_tracking_mode(); });",
+    "line": "const int mode = without_lock(lock, [this] { return wrapper_.get_tracking_mode(); });",
     "classification": "equivalent",
     "reason": "The wire read is reached only with the frame's tracking mode unknown (-1), but every slew is refused while it is unknown (check_tracking_for_slew reads it first) and a known mode never returns to -1 within a session (a failed `t` read keeps the last value), so restore_tracking_after_slew() never takes this branch.",
     "identity": [
       1,
       26,
       0,
-      117,
-      "((void)(lock), (void)([] { return CelestronProtocolWrapper::instance().get_tracking_mode(); }), 0)"
+      93,
+      "((void)(lock), (void)([this] { return wrapper_.get_tracking_mode(); }), 0)"
     ]
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 3617,
+    "at": 3637,
     "mutator": "cxx_replace_scalar_call_zr",
-    "line": "const int mode = without_lock(lock, [] { return CelestronProtocolWrapper::instance().get_tracking_mode(); });",
+    "line": "const int mode = without_lock(lock, [this] { return wrapper_.get_tracking_mode(); });",
     "classification": "equivalent",
     "reason": "The wire read is reached only with the frame's tracking mode unknown (-1), but every slew is refused while it is unknown (check_tracking_for_slew reads it first) and a known mode never returns to -1 within a session (a failed `t` read keeps the last value), so restore_tracking_after_slew() never takes this branch.",
     "identity": [
       1,
-      57,
+      61,
       0,
-      113,
-      "((void)(CelestronProtocolWrapper::instance()), 0)"
+      89,
+      "((void)(wrapper_), 0)"
     ]
   },
   {
@@ -5325,9 +5317,9 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 3805,
+    "at": 3825,
     "mutator": "cxx_remove_void_call",
-    "line": "CelestronProtocolWrapper::instance().disconnect();",
+    "line": "wrapper_.disconnect();",
     "classification": "skipped-gap",
     "reason": "release_lost_link() closes the transport after a staleness loss; the hangup and pty-unplug cases release it in the wrapper already, so the close finds nothing open (the targeted hand run of test_celestron_telescope.cpp decides)"
   },

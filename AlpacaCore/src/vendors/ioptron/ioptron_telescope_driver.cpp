@@ -175,7 +175,7 @@ public:
     using StateLock = util::StateLock;
 
 private:
-    // Every exchange with the mount goes through this gate (the process-wide protocol wrapper behind it). The
+    // Every exchange with the mount goes through this gate (the driver's protocol wrapper behind it). The
     // caller holds the operation lock; it gives up the state lock for the call, if it holds it, and takes it
     // back after (also when the call throws). A caller without the operation lock is a defect: it throws
     // DriverException instead of reaching the wire.
@@ -185,7 +185,7 @@ private:
 
         template <typename F>
         decltype(auto) call(F&& f) const {
-            auto& wrapper = iOptronProtocolWrapper::instance();
+            auto& wrapper = driver_.wrapper_;
             const util::LockGate& gate = driver_.lock_gate_;
             if (!gate.holds_io()) {
                 throw AlpacaException("iOptron: a mount exchange without the operation lock",
@@ -201,8 +201,8 @@ private:
         }
 
         // Text under the wrapper's small mutexes, no I/O and never held across an exchange: called directly.
-        std::string last_connect_error() const { return iOptronProtocolWrapper::instance().last_connect_error(); }
-        std::string link_fault() const { return iOptronProtocolWrapper::instance().link_fault(); }
+        std::string last_connect_error() const { return driver_.wrapper_.last_connect_error(); }
+        std::string link_fault() const { return driver_.wrapper_.link_fault(); }
 
         bool connect(const ConnectionInfo& info, const std::atomic<bool>* cancel) const {
             return call([&](auto& p) { return p.connect(info, cancel); });
@@ -503,7 +503,7 @@ public:
     // latched fault, empty when none. The wrapper's text mutex and the module's health mutex are leaves no exchange
     // holds.
     std::string get_link_fault() const override {
-        std::string lost = iOptronProtocolWrapper::instance().link_fault();
+        std::string lost = wrapper_.link_fault();
         if (!lost.empty()) {
             return lost;
         }
@@ -2610,7 +2610,7 @@ private:
     // Decision 0009 rule 2a: the wrapper saw the serial port gone (or lose_link() ran) and released it; or rule 2b: the
     // poll's fault stood for util::kLinkStalenessBound, or no frame was published for it (the module's loss latch, set
     // before on_state_poll_lost() releases the port). Lock-free.
-    bool link_lost() const { return polled_.link_lost() || !iOptronProtocolWrapper::instance().link_alive(); }
+    bool link_lost() const { return polled_.link_lost() || !wrapper_.link_alive(); }
 
     // A lost link is NotConnected with the loss reason: never a DriverException, and never a value read before the
     // loss. Called first in every catch that turns a failed exchange into a DriverException or into a value or "slew
@@ -2619,7 +2619,7 @@ private:
     // loss check) and the slew body, which records its failed dispatch, leave a loss to the next call through
     // check_connected(); Connected reads false at once either way.
     void throw_if_link_lost() const {
-        const auto& link = iOptronProtocolWrapper::instance();  // link_alive() and link_fault() do no I/O
+        const auto& link = wrapper_;  // link_alive() and link_fault() do no I/O
         if (!polled_.link_lost() && link.link_alive()) {
             return;
         }
@@ -2900,7 +2900,7 @@ private:
                 try {
                     read();
                 } catch (const std::exception&) {
-                    if (!seed || poll_stop_.load() || !iOptronProtocolWrapper::instance().link_alive()) throw;
+                    if (!seed || poll_stop_.load() || !wrapper_.link_alive()) throw;
                 }
             };
             mandatory([&] {
@@ -2923,7 +2923,7 @@ private:
                 run_poll_effects_locked(frame, frame.status_sampled_at);
             } catch (const std::exception&) {
                 if (poll_stop_.load()) throw;
-                if (!iOptronProtocolWrapper::instance().link_alive()) polled_.lose_link();
+                if (!wrapper_.link_alive()) polled_.lose_link();
                 ALPACA_LOG_DEBUG("iOptron", "A state poll effect did not complete; the tick's frame is published");
             }
             throw_if_poll_stopped();
@@ -2932,7 +2932,7 @@ private:
         } catch (...) {
             // Positive evidence (decision 0009 rule 2a): the wrapper saw the serial port gone, in this probe or in an
             // earlier exchange. The loss latch is set at once, so the poll ends after this tick.
-            if (!iOptronProtocolWrapper::instance().link_alive()) polled_.lose_link();
+            if (!wrapper_.link_alive()) polled_.lose_link();
             throw;
         }
     }
@@ -2955,7 +2955,7 @@ private:
             frame.az_degrees = altaz.azimuth_degrees;
             frame.altaz_known = true;
         } catch (const std::exception&) {
-            if (poll_stop_.load() || !iOptronProtocolWrapper::instance().link_alive()) throw;
+            if (poll_stop_.load() || !wrapper_.link_alive()) throw;
             if (std::chrono::steady_clock::now() - began > kStatePollPeriod) {
                 altaz_skip_ticks_ = kAltAzBackoffTicks - 1;
             }
@@ -5002,6 +5002,9 @@ private:
     // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect.
     mutable util::LinkLostStamp link_lost_at_;
     int device_number_;
+    // This entry's own link (#3906): nothing sent, stopped or closed here can reach another entry's mount. mutable:
+    // a getter's read is an exchange too.
+    mutable iOptronProtocolWrapper wrapper_;
     ConnectionInfo connection_info_;
     // Set by the auto-detect factories; empty for an explicit port or host.
     // connection_resolved_ is true once a connect has run the resolver, so a

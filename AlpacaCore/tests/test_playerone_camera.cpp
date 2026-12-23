@@ -2723,6 +2723,13 @@ TEST_CASE("Player One Camera Driver - PulseGuide refuses a camera without ST4, a
     driver->set_connected(false);
 }
 
+TEST_CASE("Player One Camera Driver - IsPulseGuiding without a guide port is not implemented",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;  // no ST4 port unless a case adds one
+    auto camera = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    alpacacore::test::check_is_pulse_guiding_without_port(*camera);
+}
+
 // Each ASCOM direction drives its own ST4 line, and a PulseGuide while one runs is refused.
 TEST_CASE("Player One Camera Driver - PulseGuide drives each direction and refuses a second pulse",
           "[playerone][camera][unit][taskclock]") {

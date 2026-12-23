@@ -250,9 +250,11 @@ vendor-agnostic; do them in the driver from the start.
 **ASCOM contract precedence (ConformU enforces this)**
 - Parameter/range validation (`InvalidValue`) precedes the connection check — an
   out-of-range id/index is `InvalidValue` even while disconnected. Every property
-  otherwise throws `NotConnected` when disconnected (no early-return that skips it). The one
-  exception is a SafetyMonitor's `IsSafe` on a lost link, which returns `false`
-  ([decision 0009](../../docs/decisions/0009-link-loss-and-relink-policy.md) rule 3, #1753).
+  otherwise throws `NotConnected` when disconnected (no early-return that skips it). The two
+  exceptions are a SafetyMonitor's `IsSafe` on a lost link, which returns `false`
+  ([decision 0009](../../docs/decisions/0009-link-loss-and-relink-policy.md) rule 3, #1753), and an
+  ObservingConditions `SensorDescription`, which answers while disconnected
+  ([ASCOM contract](ascom-contract.instructions.md#ascom-exception-vocabulary-pick-the-right-one--conformu-checks-it), #3922).
 
 **Config round-trip (silent data loss on save)**
 - Every persisted field declared per device type in the vendor's catalog schema
@@ -479,6 +481,23 @@ lock (caller must already hold `mutex_`), and a public `disconnect()` that locks
 and delegates. `connect()` calls `disconnect_locked()`; external callers call
 `disconnect()`. All protocol wrappers follow this (gemini/ioptron/synscan/
 celestron/bisque/zwo-mount).
+
+### A driver owns its link: no shared wrapper object (#3906)
+
+A mount driver owns its protocol wrapper as a member and never reaches one through `instance()`. Its destructor joins
+every thread that uses the wrapper before the members are destroyed. While the iOptron, Celestron NexStar and SynScan mounts shared one wrapper per
+process, a second configured entry closed the port, sent stops and commands to the mount, and cleared the loss of the
+entry in use.
+
+- A vendor that allows one mount per bridge keeps which wrapper has the link in a `util::SingleLink`
+  (`util/single_link.h`). `connect()` holds its `connect_mutex()` before the wrapper's own lock and throws when another
+  wrapper is the holder; `disconnect_locked()` releases it after the port closes, on a lost link too. A refused Connect
+  changes nothing on the mount in use.
+- A stop owed after a lost link (`util::RelinkMotionStop`) belongs to its own driver. A refused Connect and a Disconnect
+  keep it, the entry's next successful Connect sends it, and it never goes to another entry's mount. It ends with the
+  driver when the entry is removed; the loss is in the log.
+- Bisque still shares its wrapper and checks a session number on connect, close and `link_alive()`.
+- Tests: the `#3906` scenarios in `mount_scenarios.h` and `test_single_link.cpp`.
 
 ### Arduino-class serial devices reset when the port opens (QHYCFW3)
 

@@ -56,7 +56,7 @@ namespace {
 
 using alpacacore::test::require_alpaca_error;
 
-} // namespace
+}  // namespace
 
 TEST_CASE("SVBONY Camera Driver - Defaults", "[svbony][camera][unit]") {
     auto driver = alpacacore::vendor::svbony::create_svbony_camera(0, 0);
@@ -2115,8 +2115,15 @@ TEST_CASE("SVBONY Camera Driver - PulseGuide on a camera without guiding support
     CHECK(code == alpacacore::AlpacaError::NotImplemented);
     CHECK(text == "Pulse guide not supported");
     require_alpaca_error([&] { camera->pulse_guide(4, 0); }, alpacacore::AlpacaError::InvalidValue);
-    CHECK_FALSE(camera->get_is_pulse_guiding());
     CHECK(sdk.call_count("pulse_guide") == 0);
+}
+
+TEST_CASE("SVBONY Camera Driver - IsPulseGuiding without a guide port is not implemented",
+          "[svbony][camera][unit][fake-sdk]") {
+    alpacacore::test::FakeSVBSDK sdk;
+    sdk.edit_camera([](auto& info) { info.supports_pulse_guide = false; });
+    auto camera = alpacacore::vendor::svbony::create_svbony_camera(0, 0, sdk);
+    alpacacore::test::check_is_pulse_guiding_without_port(*camera);
 }
 
 TEST_CASE("SVBONY Camera Driver - a pulse failure that is no AlpacaException is raised as a DriverException",

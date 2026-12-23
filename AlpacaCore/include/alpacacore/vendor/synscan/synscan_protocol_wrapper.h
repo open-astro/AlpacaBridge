@@ -75,7 +75,17 @@ struct TimeInfo {
 
 class SynScanProtocolWrapper {
 public:
-    static SynScanProtocolWrapper& instance();
+    /// Each driver owns its wrapper: the port, the loss latch and the lock are this object's own, so no call of one
+    /// configured entry reaches or closes another entry's mount (#3906). connect() refuses while another wrapper has
+    /// the vendor's one link per bridge (util::SingleLink).
+    SynScanProtocolWrapper();
+    /// Disconnects.
+    ~SynScanProtocolWrapper();
+    SynScanProtocolWrapper(const SynScanProtocolWrapper&) = delete;
+    SynScanProtocolWrapper& operator=(const SynScanProtocolWrapper&) = delete;
+
+    /// The connected wrapper, or null: a case reaches the wrapper of the driver under test through it.
+    static SynScanProtocolWrapper* link_holder_for_testing() noexcept;
 
     /// Over TCP the lookup and the connect go through util::connect_tcp() (#2712): they end within 7000 ms,
     /// or within 50 ms of @p cancel being set (the driver's AsyncConnectable::connect_cancel()).
@@ -147,16 +157,13 @@ public:
     TimeInfo get_time();
     void set_time(const TimeInfo& info);
 
-    /// Test seam (#2753): over TCP, @p hook sees each command before it is sent and returns 0 to send it or an errno
-    /// to fail that send with, nothing written and the socket left up, as a send timeout or EHOSTUNREACH fails on a
-    /// live link. A hangup errno (EPIPE, ECONNRESET, ...) loses the link as in production. An empty function clears
-    /// it. The hook runs under the wrapper's exchange lock and must not call the wrapper. No effect over serial.
-    void set_send_fault_for_testing(std::function<int(const std::string& command)> hook);
+    /// Test seam (#2753): over TCP, @p hook sees each command of every wrapper before it is sent and returns 0 to send
+    /// it or an errno to fail that send with, nothing written and the socket left up, as a send timeout or EHOSTUNREACH
+    /// fails on a live link. A hangup errno (EPIPE, ECONNRESET, ...) loses the link as in production. An empty function
+    /// clears it. The hook runs under the wrapper's exchange lock and must not call the wrapper. No effect over serial.
+    static void set_send_fault_for_testing(std::function<int(const std::string& command)> hook);
 
 private:
-    SynScanProtocolWrapper();
-    ~SynScanProtocolWrapper();
-
     class Impl;
     std::unique_ptr<Impl> pimpl_;
 };
