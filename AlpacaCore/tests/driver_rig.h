@@ -740,6 +740,13 @@ inline std::string time_stamp_of(const std::vector<alpacacore::DeviceState>& sta
     return {};
 }
 
+/// The names in the driver's DeviceState, in order.
+inline std::vector<std::string> device_state_names(const alpacacore::AlpacaDriver& driver) {
+    std::vector<std::string> names;
+    for (const auto& entry : driver.get_device_state()) names.push_back(entry.name);
+    return names;
+}
+
 inline std::string time_stamp_of(const alpacacore::AlpacaDriver& driver) {
     return time_stamp_of(driver.get_device_state());
 }

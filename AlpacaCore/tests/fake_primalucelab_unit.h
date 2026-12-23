@@ -23,6 +23,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -74,10 +75,11 @@ public:
         refused_.emplace_back(needle, why);
     }
     void set_text_errors(bool on) { text_errors_.store(on); }
-    /// Requests containing @p needle are recorded and left unanswered (a line that loses them), as refuse() refuses.
-    void ignore(const std::string& needle) {
+    /// Requests containing @p needle are recorded and left unanswered (a line that loses them), as refuse() refuses:
+    /// the next @p count of them, or every one.
+    void ignore(const std::string& needle, int count = std::numeric_limits<int>::max()) {
         std::lock_guard<std::mutex> lock(mutex_);
-        ignored_.push_back(needle);
+        ignored_.emplace_back(needle, count);
     }
     /// Every request is answered again.
     void clear_ignored() {
@@ -213,8 +215,11 @@ private:
         if (silent_.load()) return;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            for (const auto& needle : ignored_) {
-                if (has(req, needle)) return;
+            for (auto& [needle, left] : ignored_) {
+                if (left > 0 && has(req, needle)) {
+                    --left;
+                    return;
+                }
             }
         }
         if (hang_up_.exchange(false)) {
@@ -244,7 +249,7 @@ private:
     std::string serial_;
     std::vector<std::string> requests_;
     std::vector<std::pair<std::string, std::string>> refused_;  // needle, reason
-    std::vector<std::string> ignored_;
+    std::vector<std::pair<std::string, int>> ignored_;          // needle, requests left to lose
     std::vector<std::pair<std::string, std::string>> overrides_;
 };
 

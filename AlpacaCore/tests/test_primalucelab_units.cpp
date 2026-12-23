@@ -106,7 +106,9 @@ struct Alto {
     static void check_idle(Driver& d) { CHECK(d.get_cover_state() == CoverState::Closed); }
     static void check_faulted(Driver& d) {
         CHECK(d.get_cover_state() == CoverState::Unknown);
+        require_alpaca_error([&]() { (void)d.get_cover_moving(); }, AlpacaError::DriverException);
         require_alpaca_error([&]() { d.open_cover(); }, AlpacaError::DriverException);
+        CHECK_FALSE(d.get_calibrator_changing());                        // static: still answers
         CHECK(d.get_calibrator_state() == CalibratorState::NotPresent);  // static: still answers
     }
     static void check_lost(Driver& d) {
@@ -146,7 +148,8 @@ struct Giotto {
     static void check_idle(Driver& d) { CHECK(d.get_calibrator_state() == CalibratorState::Off); }
     static void check_faulted(Driver& d) {
         CHECK(d.get_calibrator_state() == CalibratorState::Unknown);
-        CHECK_FALSE(d.get_calibrator_changing());  // a faulted frame is no fade
+        require_alpaca_error([&]() { (void)d.get_calibrator_changing(); }, AlpacaError::DriverException);
+        CHECK_FALSE(d.get_cover_moving());  // static: still answers
         require_alpaca_error([&]() { (void)d.get_brightness(); }, AlpacaError::DriverException);
         require_alpaca_error([&]() { d.calibrator_on(1); }, AlpacaError::DriverException);
         CHECK(d.get_cover_state() == CoverState::NotPresent);  // static: still answers

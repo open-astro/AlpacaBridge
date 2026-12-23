@@ -151,16 +151,10 @@ public:
     }
 
     // ICoverCalibratorV2: true while CalibratorState is NotReady, i.e. while the panel fades to a new level. A
-    // faulted frame is not a fade (CalibratorState Unknown).
+    // faulted link throws: false would say the light has settled (decision 0030).
     bool get_calibrator_changing() const override {
-        try {
-            const auto reading = unit_.served();
-            return reading.value.light && in_fade(reading.value);
-        } catch (const AlpacaException& e) {
-            if (e.error_code() != AlpacaError::DriverException) throw;
-            unit_.ensure_connected();
-            return false;
-        }
+        const auto reading = unit_.served();
+        return reading.value.light && in_fade(reading.value);
     }
 
     // Brightness 0 is "on at zero", not off: ICoverCalibratorV2 wants CalibratorState Ready after CalibratorOn(0).

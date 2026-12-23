@@ -440,8 +440,10 @@ bound.
   `NotImplemented` after the connection check, and none of them is asked of the upstream again. A state answered with an
   error counts as present. `MaxBrightness` is the upstream's value or error, served unchanged. All of it is static: it
   keeps answering while the link is faulted.
-- **Members by version.** An `ICoverCalibratorV1` upstream has no `CoverMoving` or `CalibratorChanging`: each answers
-  `NotImplemented` naming the upstream's version, after the connection check, and is never called.
+- **Members by version.** An `ICoverCalibratorV1` upstream has no `CoverMoving` or `CalibratorChanging`: neither is
+  called. This driver is an `ICoverCalibratorV2`, so it answers them from the frame: `CoverMoving` is `CoverState`
+  `Moving`, `CalibratorChanging` is `CalibratorState` `NotReady`, and a state of `Error` or the upstream's own error
+  throws.
 - **Snapshot.** The frame is `CoverState`, `CoverMoving`, `CalibratorState`, `CalibratorChanging` and `Brightness`, each
   a value or the upstream's error (a state number outside the ASCOM enumeration is a `DriverException` answer). A stale
   frame is served, never refused (decision 0010 rule 6): each getter answers the last poll's value until the loss bound.
