@@ -162,9 +162,10 @@ protected:
         driver_->abort_slew();
         // The wire stop is blind. Check before time advances so a pulse cannot simply expire.
         if (!ignored) REQUIRE(wait_until([&] { return !moving(state()); }, kBound));
-        // Wait until the stop check is parked. A new waiter is not always the stop check: it can be the MoveAxis cap
-        // that AbortSlew cancelled.
+        // Wait until the MoveAxis cap that AbortSlew cancelled is gone and each remaining thread is parked. These must
+        // be the poll and the stop check: with the poll alone, AbortSlew did not start a check.
         REQUIRE(clock_.wait_for_quiescent(kBound));
+        REQUIRE(clock_.waiter_count() == 2);
         // A successful stop takes two still samples 500 ms apart. A failure takes three one-second rounds.
         const auto budget = ignored ? alpacacore::util::kStopVerifyBudget : 750ms;
         for (auto elapsed = 0ms; elapsed < budget; elapsed += 250ms) tick(clock_, 250ms, kBound);
