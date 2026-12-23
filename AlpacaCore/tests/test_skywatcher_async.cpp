@@ -5162,6 +5162,9 @@ TEST_CASE("SkyWatcher async - a MoveAxis whose lock is refused after its stop-wa
     mount.hold_running(1, false);
     CHECK_FALSE(armed.load());
     CHECK(code.load() == static_cast<int>(alpacacore::AlpacaError::DriverException));
+    // The jog stopped the drive, so Tracking reads false; a PulseGuide needs it on (#3909).
+    CHECK_FALSE(driver->get_tracking());
+    REQUIRE(call_on_clock(clock, [&] { driver->set_tracking(true); }, 10000ms));
     CHECK_NOTHROW(driver->pulse_guide(2, 100));  // East: RA
     driver->set_connected(false);
     clock.set_before_sleep(nullptr);

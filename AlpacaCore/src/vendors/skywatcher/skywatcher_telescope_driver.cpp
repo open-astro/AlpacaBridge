@@ -2717,7 +2717,7 @@ public:
                 last_goto_dispatch_time_ = std::chrono::steady_clock::time_point{};
             }
             if (verify_stop) {
-                start_deadline_stop_check(lock);
+                start_stop_check(lock);
             }
             throw;
         }
@@ -2826,7 +2826,7 @@ public:
                 } catch (const SlewTimedOut& ex) {
                     if (fail_async_slew_locked(ctx, slew_epoch,
                                                std::string("SlewToCoordinatesAsync failed: ") + ex.what())) {
-                        start_deadline_stop_check(lock);
+                        start_stop_check(lock);
                     }
                     ALPACA_LOG_WARN("SkyWatcher", std::string("Async slew failed: ") + ex.what());
                 } catch (const std::exception& ex) {
@@ -3323,6 +3323,16 @@ public:
         // sending new motor commands (the cancel flag alone only catches it
         // after the re-dispatch).
         const std::uint8_t leftover = leftover_axes_locked();
+        // A slew that no jog has interrupted, or what an earlier AbortSlew left of one. Read before the cancel, which
+        // ends that one's stop check. A read that raises (a latched fault) must not keep the stops below from going out
+        // (open-astro#2068); our own slew flags answer before it, so there is no slew of ours then.
+        const bool was_slewing = !manual_axis_slewing_[0] && !manual_axis_slewing_[1] && [&] {
+            try {
+                return get_slewing_locked();
+            } catch (const AlpacaException&) {
+                return false;
+            }
+        }();
         motion_owner_.cancel_keep_jogs(util::MotionOwner::kBothAxes);
         cancel_rate_verify_locked();  // AbortSlew stops RA too: no resend into it
         const Wire protocol = wire();
@@ -3347,6 +3357,13 @@ public:
             driver_stop_unverified_ = true;
             if (leftover != 0) {
                 leftover_ = motion_owner_.observe(leftover);
+            }
+            if (was_slewing) {
+                // The slew's body is cancelled, so nobody else ends what still moves: the stop check sends the stop
+                // again and holds Slewing. RA is one of the axes to stop, so Tracking goes off.
+                tracking_ = false;
+                restore_tracking_after_slew_ = false;
+                start_stop_check(lock);
             }
             try {
                 std::rethrow_exception(stop_error);
@@ -7123,6 +7140,10 @@ private:
             last_slew_error_ = failure;
             driver_stop_unverified_ = true;  // unverified: the next connect still owes a stop
             ALPACA_LOG_ERROR("SkyWatcher", last_slew_error_);
+        } else {
+            // Both are at rest: a stop that failed, or that a relink could not send, is made good (#3921).
+            relink_stop_.stop_sent();
+            driver_stop_unverified_ = false;
         }
     }
 
@@ -7579,12 +7600,13 @@ private:
         return answered;
     }
 
-    // #2699: a GoTo past its 180 s deadline whose stop of both axes was answered. An answered ":L" is not an axis at
-    // rest, so the AbortSlew stop check (run_abort_verify()) confirms it: Slewing holds true until the axes read
-    // stopped and still (abort_braking_watch_), ":L" is sent again as util::StopVerifier asks, and a stop that never
-    // verifies leaves util::kStopNotVerifiedText for Slewing and owes the next connect a stop. Any newer motion
-    // command or stop ends the check. `lock` is held on entry and on return, released around the start.
-    void start_deadline_stop_check(StateLock& lock) {
+    // #2699: a GoTo past its 180 s deadline whose stop of both axes was answered, and #3921: a slew whose AbortSlew
+    // failed. An answered ":L" is not an axis at rest, so the AbortSlew stop check (run_abort_verify()) confirms it:
+    // Slewing holds true until the axes read stopped and still (abort_braking_watch_), ":L" is sent again as
+    // util::StopVerifier asks, and a stop that never verifies leaves util::kStopNotVerifiedText for Slewing and owes
+    // the next connect a stop. Any newer motion command or stop ends the check. `lock` is held on entry and on return,
+    // released around the start.
+    void start_stop_check(StateLock& lock) {
         const util::MotionClaim watch = motion_owner_.observe(util::MotionOwner::kBothAxes);
         abort_braking_watch_ = watch;
         lock.unlock();
@@ -7941,8 +7963,8 @@ private:
     mutable bool homing_ = false;
     // open-astro#2407: a driver motion was under way when the link dropped or a disconnect's stop failed, so the next
     // connect stops any axis it finds running. Survives reset_runtime_state_locked() on purpose;
-    // adopt_surviving_motion_locked() clears it once its stops went out, as do an answered AbortSlew and a disconnect
-    // whose stops are acked.
+    // adopt_surviving_motion_locked() clears it once its stops went out, as do an answered AbortSlew, the stop check
+    // once it verifies the stop, and a disconnect whose stops are acked.
     util::RelinkMotionStop relink_stop_;
     // A driver stop (a failure, cancelled-body, Unpark, AbortSlew or cap stop) that did not reach or did not verify on
     // the board, with no link loss (#3072 review): the next connect stops any axis it finds running, as for

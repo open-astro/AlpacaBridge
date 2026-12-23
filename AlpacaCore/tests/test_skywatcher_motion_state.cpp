@@ -80,6 +80,33 @@ struct Rig {
         done.get();
     }
 
+    // With no status poll the frame ages past the bound, which is a lost link.
+    void lose_link() {
+        sw::set_status_poll_paused_for_testing(*driver, true);
+        run_for(alpacacore::util::kLinkStalenessBound + 1s);
+        REQUIRE_FALSE(driver->get_connected());
+    }
+    void reconnect() {
+        call([&] { driver->set_connected(true); });
+        sw::set_status_poll_paused_for_testing(*driver, false);
+    }
+    // The link is lost during a Dec jog, and the board refuses the stop that the next connect sends.
+    void reconnect_with_refused_stop() {
+        driver->move_axis(1, 1.0);
+        lose_link();
+        mount.reject_ramped_stops(2, 1);
+        reconnect();
+        REQUIRE(mount.axis_running(2));
+    }
+    // A short link loss while RA tracks: nothing is owed, so the connect sends RA no stop.
+    void require_tracks_through_link_loss() {
+        lose_link();
+        const int stops = mount.stop_count(1);
+        reconnect();
+        CHECK(mount.stop_count(1) == stops);
+        CHECK(ra_tracks());
+    }
+
     // A goto two hours west of the meridian, both axes under way.
     void start_goto() {
         target_ra = std::fmod(driver->get_sidereal_time() - 2.0 + 24.0, 24.0);
@@ -185,7 +212,7 @@ TEST_CASE("SkyWatcher state - a goto whose axis a jog took before its body ran i
     CHECK(rig.mount.axis_running(1));  // the jog runs on
     rig.call([&] { rig.driver->move_axis(0, 0.0); });
     REQUIRE(rig.until([&] { return rig.idle(); }, 5s));
-    CHECK(rig.ra_tracks());
+    CHECK(rig.until([&] { return rig.ra_tracks(); }, 1s));  // the stop drops Slewing just before it starts the drive
     rig.driver->set_connected(false);
 }
 
@@ -661,24 +688,8 @@ TEST_CASE("SkyWatcher state - an answered AbortSlew settles the stop an earlier 
     const bool relink = GENERATE(false, true);
     CAPTURE(relink);
     Rig rig;
-    // With no status poll the frame ages past the bound, which is a lost link.
-    const auto lose_link = [&] {
-        sw::set_status_poll_paused_for_testing(*rig.driver, true);
-        rig.run_for(alpacacore::util::kLinkStalenessBound + 1s);
-        REQUIRE_FALSE(rig.driver->get_connected());
-    };
-    const auto connect = [&] {
-        rig.call([&] { rig.driver->set_connected(true); });
-        sw::set_status_poll_paused_for_testing(*rig.driver, false);
-    };
-    if (relink) {
-        rig.driver->move_axis(1, 1.0);
-        lose_link();
-        rig.mount.reject_ramped_stops(2, 1);
-        connect();
-        REQUIRE(rig.until([&] { return !rig.mount.axis_running(2) && rig.idle(); }, 30s));  // by the stop check
-    }
-    rig.call([&] { rig.driver->set_tracking(true); });
+    if (relink) rig.reconnect_with_refused_stop();
+    rig.call([&] { rig.driver->set_tracking(true); });  // ends the relink's stop check
     if (!relink) {
         rig.mount.reject_instant_stop(2, 1);
         CHECK(error_code_of([&] { rig.call([&] { rig.driver->abort_slew(); }); }) != 0);
@@ -686,11 +697,27 @@ TEST_CASE("SkyWatcher state - an answered AbortSlew settles the stop an earlier 
     rig.call([&] { rig.driver->abort_slew(); });
     REQUIRE(rig.until([&] { return rig.idle() && rig.ra_tracks(); }, 5s));
     rig.run_for(5s);  // the stop check has ended
-    lose_link();
-    const int stops = rig.mount.stop_count(1);
-    connect();
-    CHECK(rig.mount.stop_count(1) == stops);
-    CHECK(rig.ra_tracks());
+    rig.require_tracks_through_link_loss();
+    rig.driver->set_connected(false);
+}
+
+// #3921: the stop check sent the refused stop again and saw both axes at rest, so nothing is owed any more.
+TEST_CASE("SkyWatcher state - a stop that the stop check verified is no longer owed (#3921)",
+          "[skywatcher][async][linkloss][goto-safety]") {
+    const bool relink = GENERATE(false, true);
+    CAPTURE(relink);
+    Rig rig;
+    if (relink) {
+        rig.reconnect_with_refused_stop();
+    } else {
+        rig.start_tracking_goto();
+        for (const int axis : {1, 2}) rig.mount.reject_instant_stop(axis, 2);  // the AbortSlew's and the body's
+        CHECK(error_code_of([&] { rig.call([&] { rig.driver->abort_slew(); }); }) != 0);
+    }
+    REQUIRE(rig.until([&] { return !rig.mount.axis_running(1) && !rig.mount.axis_running(2) && rig.idle(); }, 5s));
+    rig.call([&] { rig.driver->set_tracking(true); });
+    REQUIRE(rig.until([&] { return rig.ra_tracks(); }, 5s));
+    rig.require_tracks_through_link_loss();
     rig.driver->set_connected(false);
 }
 
@@ -712,6 +739,26 @@ TEST_CASE("SkyWatcher state - a MoveAxis whose start and stop go unanswered keep
     REQUIRE(rig.mount.axis_running(2));
     CHECK(rig.driver->get_slewing());
     CHECK(rig.until([&] { return !rig.mount.axis_running(2); }, 10s));
+    rig.driver->set_connected(false);
+}
+
+// #3921: both legs run on after two AbortSlews whose stops the board refused. The driver stops them itself, and Slewing
+// says so until they rest. The goto took RA from the drive, so Tracking is off after it.
+TEST_CASE("SkyWatcher state - a goto whose AbortSlew was refused twice is stopped by the driver (#3921)",
+          "[skywatcher][async][abort][goto-safety]") {
+    Rig rig;
+    rig.start_tracking_goto();
+    for (const int axis : {1, 2}) rig.mount.reject_instant_stop(axis, 3);  // each AbortSlew's and the body's
+    for (int i = 0; i < 2; ++i) {
+        CHECK(error_code_of([&] { rig.call([&] { rig.driver->abort_slew(); }); }) != 0);
+        rig.run_for(200ms);  // the cancelled body has ended
+        REQUIRE(rig.mount.axis_in_goto(1));
+        REQUIRE(rig.mount.axis_in_goto(2));
+        CHECK_FALSE(rig.idle());
+    }
+    CHECK(rig.until([&] { return !rig.mount.axis_running(1) && !rig.mount.axis_running(2); }, 3s));
+    CHECK(rig.until([&] { return rig.idle(); }, 3s));
+    CHECK_FALSE(rig.driver->get_tracking());
     rig.driver->set_connected(false);
 }
 

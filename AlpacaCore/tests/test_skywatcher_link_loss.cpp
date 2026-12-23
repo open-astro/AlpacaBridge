@@ -753,6 +753,17 @@ TEST_CASE("SkyWatcher link loss - AbortSlew sends its stop while the link fault 
     CHECK(r.frames_since(from, "L") >= 1);
 }
 
+// #3921: no motion of ours is flagged, so AbortSlew asks the polled frame, and that read raises the fault. A goto that
+// failed on the same fault leaves this state, with its axes perhaps still running.
+TEST_CASE("SkyWatcher link loss - AbortSlew sends its stop on a latched fault with no motion flagged (#3921)",
+          "[skywatcher][linkloss][serial][stop-while-faulted]") {
+    RestartedBoardRig r;
+    latch_fault_then_unmute(r);
+    const std::size_t from = r.board.frames().size();
+    CHECK_NOTHROW(r.driver->abort_slew());
+    CHECK(r.frames_since(from, "L") >= 1);
+}
+
 // Falsified by: invalidate_position_cache_locked(false) in abort_slew (the lazy read-back skips the
 // board-restart check, so the restore sends 3 G/I/J frames to the restarted board).
 TEST_CASE("SkyWatcher link loss - AbortSlew restores no tracking on a board that restarted while the link was muted",

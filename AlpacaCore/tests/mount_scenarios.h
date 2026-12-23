@@ -512,7 +512,8 @@ private:
             {Scenario::FailedAbortStopsGoTo, "A GOTO whose AbortSlew was lost is stopped by the driver itself (#3921)",
              [](MountSequence& m, const ScenarioTable&) {
                  m.connect();
-                 m.go_to(m.state());  // from Dec -55 to -75
+                 m.go_to(m.state());
+                 const double target = m.driver().get_target_declination();
                  m.lose_stops(true);
                  // 0 from a driver that sends its stops blind: only its stop check can find out.
                  const int code = error_code_of([&] { m.call([&] { m.driver().abort_slew(); }); });
@@ -523,7 +524,7 @@ private:
                  REQUIRE(m.until([&] { return !MountSequence::moving(m.state()); }, std::chrono::minutes(1)));
                  const double dec = m.state().dec_degrees;
                  INFO("The mount came to rest at Dec " << dec);
-                 REQUIRE(dec > -74);  // short of the target: stopped, not landed
+                 REQUIRE(std::abs(dec - target) > 1);  // short of the target: stopped, not landed
              }},
             {Scenario::LostRenewalKeepsCap, "A second MoveAxis whose stop is lost leaves the axis bounded (#3921)",
              [](MountSequence& m, const ScenarioTable&) {

@@ -351,9 +351,10 @@ datagrams before each send so replies cannot get off-by-one.
   sends nothing) and send their stop frames best effort. A reply that comes clears the latch as for any exchange and the
   call succeeds; a stop whose reply fails ends the call with the fault `DriverException`, sent but unconfirmed.
   `AbortSlew` tries both axes' `:L`; before them it cancels both axes' motion claims and the rate verify, and when a stop
-  fails it leaves its commanded-state and tracking flags, the MoveAxis caps and the MoveAxis stop bodies untouched, owes
-  the next connect a stop (an answered AbortSlew settles it) and keeps an interrupted goto's other axis with the jog
-  (`leftover_`, #3921). Its tracking restore is
+  fails it leaves its commanded-state flags, the MoveAxis caps and the MoveAxis stop bodies untouched, owes
+  the next connect a stop (an answered AbortSlew, or the stop check once it verifies the stop, settles it) and keeps an interrupted goto's other axis with the jog
+  (`leftover_`, #3921). A slew that no jog interrupted has nobody else to end it: Tracking goes off and AbortSlew's stop
+  check (`start_stop_check()`) sends the stop again to both axes and holds Slewing until they rest. Its tracking restore is
   a start: skipped while faulted, and after an acked `:L` clears the latch the position read-back before the gate
   (`invalidate_position_cache_locked()`, eager) runs the board-restart check, so a restarted board is latched and sent
   no `:G`/`:I`/`:J`. A pulse whose dispatch failed or that ends runs the same check before each drive restore and before
@@ -472,7 +473,8 @@ datagrams before each send so replies cannot get off-by-one.
     reach the board, or an AbortSlew check that ran out of stops, is no link loss and sets
     `driver_stop_unverified_` instead (#3072 review). Both survive `reset_runtime_state_locked()`, and the next
     connect stops every axis it finds running, however short the outage, and clears both only once every such stop
-    went out (a relink stop that fails stays owed); a disconnect whose two stops are acked, or an answered AbortSlew (#3921), clears both. A stop that fails, or
+    went out (a relink stop that fails stays owed); a disconnect whose two stops are
+    acked, an answered AbortSlew, or the stop check once it verifies the stop (#3921), clears both. A stop that fails, or
     an axis still running after the 2 s connect budget, is handed to AbortSlew's stop check
     (`relink_stop_unverified_`, #3348): Slewing reads true until it verifies and raises when it does not. The check
     stops both axes, so it does not run beside an axis the window kept running. A GOTO-mode axis found running after a link loss is stopped too: it is never
@@ -519,7 +521,7 @@ datagrams before each send so replies cannot get off-by-one.
     A cancelled goto body that wakes in that wait clears the slew flags, so the restore has its own flag.
   - *GoTo deadline* (#2699). A GoTo leg still running 180 s after it started (`wait_for_slew_complete()`'s
     `SlewTimedOut`; the deadline is unchanged, not `util::slew_time_budget()`'s 300 s) is stopped with the `:L` pair
-    as before, and an answered pair then gets the same check (`start_deadline_stop_check()`, on the async body and
+    as before, and an answered pair then gets the same check (`start_stop_check()`, on the async body and
     the blocking SlewToCoordinates alike): Slewing holds true through `abort_braking_watch_` until the axes read
     stopped and still, and one that never verifies leaves `util::kStopNotVerifiedText`. The async body's failure text
     stays on Slewing while the check runs. The count-frame FindHome's GOTO (no home sensors) past the same 180 s goes
