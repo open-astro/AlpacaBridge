@@ -110,6 +110,7 @@ TEST_CASE("Rainbow Astro - shared motion scenarios", "[rainbowastro][telescope][
                                                    {Scenario::JogOverHome, kNoJogInGoTo},
                                                    {Scenario::FailedStopKeepsCap, kBlind},
                                                    {Scenario::FailedAbortKeepsCap, kBlind},
+                                                   {Scenario::LostCapStopRaises, kBlind},
                                                    {Scenario::LostJogReply, kBlind},
                                                    {Scenario::ParkDuringUnpark, kBlindUnpark},
                                                },
