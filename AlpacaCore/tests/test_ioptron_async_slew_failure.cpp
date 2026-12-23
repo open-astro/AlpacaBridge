@@ -1102,9 +1102,9 @@ TEST_CASE("iOptron GOTO deadline - a synchronous GOTO follows a maximum slewing 
     driver->set_connected(false);
 }
 
-// Issue #2396: a synchronous wait that another client's GOTO superseded does not own the mount. When it times out,
-// it sends no :Q# and leaves the newer GOTO's state alone: the newer GOTO keeps slewing.
-TEST_CASE("iOptron goto-safety - a superseded synchronous GOTO that times out does not stop the newer GOTO",
+// Issue #3921: a synchronous slew whose GOTO something else ended returned as if it had arrived. It fails, and sends no
+// stop into the motion that followed it (#2396). A new session is the shared scenario BlockingSlewEndsWithSession.
+TEST_CASE("iOptron goto-safety - a synchronous GOTO that something else ended fails and sends no stop (#3921)",
           "[ioptron][telescope][slewfailure][goto-safety]") {
     alpacacore::test::FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
     REQUIRE(mount.ok());
@@ -1112,33 +1112,98 @@ TEST_CASE("iOptron goto-safety - a superseded synchronous GOTO that times out do
     alpacacore::test::FakeTaskClock clock;
     auto driver = safety_driver(mount, clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
-    const int stops_before = mount.count(":Q#");
-    // The newer async GOTO starts with the synchronous one, so its own deadline (#2396 AB-8, the motion bound
-    // watchdog) would stop it about when the waiter gives up. Refusing that slot leaves this case about the waiter
-    // alone.
-    alpacacore::vendor::ioptron::seams_for_testing(*driver).motion_bound_watchdog_spawn.set(
-        [](std::function<void()>) -> std::thread {
-            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
-        });
 
+    bool newer_goto = false;
+    std::function<void()> end_it;
+    SECTION("another client's GOTO") {
+        newer_goto = true;
+        end_it = [&] { driver->slew_to_coordinates_async(6.0, 25.0); };
+    }
+    SECTION("AbortSlew") {
+        end_it = [&] { driver->abort_slew(); };
+    }
+    int stops_after = -1;
     const std::exception_ptr error = run_stepping_clock(clock, [&] {
-        auto newer = std::async(std::launch::async, [&] {
-            // No REQUIRE off the test thread; the count check below catches a GOTO that never went out.
+        auto other = std::async(std::launch::async, [&] {
+            // No REQUIRE off the test thread; the checks below catch a command that never ran.
             if (wait_until([&] { return mount.count(":MS1#") == 1; }, 10s)) {
-                driver->slew_to_coordinates_async(6.0, 25.0);  // another client
+                end_it();
+                stops_after = mount.count(":Q#");
             }
         });
-        driver->slew_to_coordinates(5.5, 20.0);
+        const auto joined = [&] { other.get(); };
+        try {
+            driver->slew_to_coordinates(5.5, 20.0);
+        } catch (...) {
+            joined();
+            throw;
+        }
+        joined();
     });
     int code = 0;
     const std::string message = message_of(error, &code);
-    CHECK(code == alpacacore::AlpacaError::DriverException);
-    CHECK(contains(message, "SlewToCoordinates timed out"));
-    CHECK(contains(message, "a newer motion owns the mount, so no stop was sent"));
-    CHECK(mount.count(":MS1#") == 2);
-    CHECK(mount.count(":Q#") == stops_before);
-    CHECK(read_slewing(*driver) == SlewingRead::True);
-    driver->abort_slew();
+    CAPTURE(message);
+    CHECK(code == alpacacore::AlpacaError::InvalidOperation);
+    // The newer GOTO goes out on its own thread, perhaps after the replaced call has returned.
+    if (newer_goto) CHECK(wait_until([&] { return mount.count(":MS1#") == 2; }, 10s));
+    CHECK(mount.count(":Q#") == stops_after);
+    if (newer_goto) {
+        CHECK(read_slewing(*driver) == SlewingRead::True);
+        driver->abort_slew();
+    }
+    driver->set_connected(false);
+}
+
+// Issue #3921: Unpark on a mount that is not parked ended the claim of a running GOTO, and its deadline with it.
+TEST_CASE("iOptron goto-safety - a GOTO keeps its deadline through an Unpark (#3921)",
+          "[ioptron][telescope][slewfailure][goto-safety]") {
+    alpacacore::test::FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_goto_tracks_off(true);  // the accepted GOTO reads status 2 (slewing) until it is stopped
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = safety_driver(mount, clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    driver->slew_to_coordinates_async(6.0, 25.0);
+    REQUIRE(wait_until([&] { return mount.count(":MS1#") == 1; }, 10s));
+    driver->unpark();
+    const int stops = mount.count(":Q#");
+    for (int i = 0; i < 1000 && mount.count(":Q#") == stops; ++i) {
+        advance_polling(clock, std::chrono::milliseconds(500));
+    }
+    CHECK(mount.count(":Q#") > stops);
+    driver->set_connected(false);
+}
+
+// Issue #3921: the poll ends slew_in_progress_ at the landing, before the blocking call returns. An Unpark in the
+// settle time ended the slew's claim, so a slew that had arrived failed.
+TEST_CASE("iOptron goto-safety - an Unpark while a blocking slew settles does not fail it (#3921)",
+          "[ioptron][telescope][slewfailure][goto-safety][settle-time]") {
+    alpacacore::test::FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = safety_driver(mount, clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    driver->set_slew_settle_time(60);
+    auto slew = alpacacore::test::async_on_clock(clock, [&] {
+        try {
+            driver->slew_to_coordinates(5.5, 20.0);
+        } catch (const std::exception& e) {
+            return std::string(e.what());
+        }
+        return std::string("arrived");
+    });
+    const auto returned = [&] { return slew.wait_for(std::chrono::seconds(0)) == std::future_status::ready; };
+    // The fake lands a GOTO within seconds, so 25 s later the call waits out its settle time.
+    for (int i = 0; i < 100; ++i) {
+        advance_polling(clock, std::chrono::milliseconds(250));
+    }
+    CHECK(read_slewing(*driver) == SlewingRead::True);  // for SlewSettleTime (#3909)
+    CHECK_FALSE(returned());
+    CHECK_NOTHROW(driver->unpark());
+    for (int i = 0; i < 400 && !returned(); ++i) {
+        advance_polling(clock, std::chrono::milliseconds(250));
+    }
+    CHECK(slew.get() == "arrived");
     driver->set_connected(false);
 }
 

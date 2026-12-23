@@ -2511,8 +2511,13 @@ public:
             throw AlpacaException(std::string("Failed to unpark mount: ") + e.what(),
                                   AlpacaError::DriverException);
         }
-        motion_owner_.cancel_keep_jogs(util::MotionOwner::kBothAxes);  // ends a Park's claim, as a stop
-        supersede_slew_dispatch_locked();
+        // Ends a Park's claim and AbortSlew's stop check, as a stop. A GOTO (Unpark on a mount that is not parked) runs
+        // on, so it keeps its claim and with it its deadline, also while a blocking slew settles after
+        // slew_in_progress_ has ended (#3921).
+        if (driver_motion_ != DriverMotion::None || stop_unverified_locked()) {
+            motion_owner_.cancel_keep_jogs(util::MotionOwner::kBothAxes);
+        }
+        if (!slew_in_progress_) supersede_slew_dispatch_locked();
         write_motion_started_locked();
         park_override_until_ = clock_.now() + kUnparkGrace;
         park_finalize_pending_ = false;
@@ -3134,8 +3139,8 @@ private:
         reset_landing_sample_locked();
     }
 
-    // Issue #2522: true while @p claim still owns its axes: no newer claim and no stop (MoveAxis, AbortSlew, Unpark,
-    // a connect or a disconnect) reached them.
+    // Issue #2522: true while @p claim still owns its axes: no newer claim and no stop (MoveAxis, AbortSlew, an Unpark
+    // that ends a Park, a connect or a disconnect) reached them.
     bool owns_locked(const util::MotionClaim& claim) const {
         return motion_owner_.stop_reason(claim) == util::StopReason::None;
     }
@@ -3408,9 +3413,7 @@ private:
     // has taken or stopped an axis, the mount is that motion's, and neither the stop nor the state clear runs.
     [[noreturn]] void fail_synchronous_slew(std::string failure, const util::MotionClaim& claim) {
         StateLock lock(lock_gate_);
-        if (!owns_locked(claim)) {
-            throw AlpacaException(failure + "; a newer motion owns the mount, so no stop was sent");
-        }
+        require_own_slew_locked(claim);
         settle_.clear();
         slew_in_progress_ = false;
         clear_slew_hold_locked();
@@ -3426,11 +3429,21 @@ private:
         throw AlpacaException(failure);
     }
 
+    // #3921: a synchronous slew never reports success for a GOTO that something else ended.
+    void require_own_slew_locked(const util::MotionClaim& claim) const {
+        check_connected(/*allow_fault=*/true);
+        if (owns_locked(claim)) return;
+        throw AlpacaException("The slew was ended by another motion command, a stop or a new connection",
+                              AlpacaError::InvalidOperation);
+    }
+
     void wait_for_slew_completion(const char* label, const util::MotionClaim& claim, std::chrono::nanoseconds budget) {
         const auto deadline = clock_.now() + budget;
-        const auto slewing = [this] {
+        const auto slewing = [this, &claim] {
             StateLock lock(lock_gate_, StateLock::Mode::State);
-            return slewing_without_settle_locked();
+            const bool moving = slewing_without_settle_locked();  // first: it raises a stored slew error
+            if (moving) require_own_slew_locked(claim);
+            return moving;
         };
         while (slewing()) {
             if (clock_.now() > deadline) {
@@ -3465,6 +3478,7 @@ private:
                 double target_ra = 0, target_dec = 0;
                 {
                     StateLock lock(lock_gate_);
+                    require_own_slew_locked(claim);
                     target_reached = slew_target_reached_locked(cur_ra, cur_dec);
                     target_ra = slew_target_ra_hours_;
                     target_dec = slew_target_dec_degrees_;
@@ -3533,14 +3547,15 @@ private:
 
         {
             StateLock lock(lock_gate_, StateLock::Mode::State);
-            if (!owns_locked(claim)) return;  // a newer motion owns slew_in_progress_ and the settle time
+            require_own_slew_locked(claim);  // a newer motion owns slew_in_progress_ and the settle time
             slew_in_progress_ = false;
             settle_.landed(clock_.now());
         }
-        // An AbortSlew, a motion command or a disconnect ends the settle time and so this wait.
-        const auto settling = [this] {
+        // A disconnect or another command that takes the mount fails the slew during the settle time too (#3921).
+        const auto settling = [this, &claim] {
             StateLock lock(lock_gate_, StateLock::Mode::State);
             check_connected();
+            require_own_slew_locked(claim);
             return settle_.active(clock_.now());
         };
         while (settling()) {
@@ -5204,7 +5219,7 @@ private:
     // from a GOTO whose dispatch a MoveAxis superseded: keeps get_slewing() true for a Park or FindHome
     // and when a PulseGuide arrives mid-motion. Set by park()/find_home() and move_axis(), cleared by
     // ingest_status_locked() on the landing, and by AbortSlew, any new initiator but MoveAxis
-    // (supersede_slew_dispatch_locked, which Unpark also calls) and disconnect.
+    // (supersede_slew_dispatch_locked, which Unpark also calls when no GOTO runs) and disconnect.
     // HomeSearch (issue #2420) is a FindHome running the :MSH# zero sensor search: MoveAxis keeps it like the others,
     // and it ends only on a status 7 after a status 2, on its bound (home_search_deadline_) or on AbortSlew, a new
     // initiator or a disconnect.
@@ -5274,8 +5289,9 @@ private:
     mutable std::string last_slew_error_;
     // The per-axis motion owner (#2263, #2522), under mutex_. A slew, Park or FindHome claims both axes
     // (claim_slew_locked(), kept in slew_claim_), a moving MoveAxis its own axis; MoveAxis(axis, 0) cancels its axis,
-    // and AbortSlew, Unpark, a connect and a disconnect cancel both. The mount runs every motion itself, so no body
-    // calls finished() and a PulseGuide claims nothing (the "Motion claims" bullet in ioptron.instructions.md).
+    // and AbortSlew, a connect, a disconnect and an Unpark (not of a GOTO, #3921) cancel both. The mount runs every
+    // motion itself, so no body calls finished() and a PulseGuide claims nothing (the "Motion claims" bullet in
+    // ioptron.instructions.md).
     mutable util::MotionOwner motion_owner_;
     util::MotionClaim slew_claim_;
     // Motion initiators waiting for the operation lock (InitiatorWaiting); the stop check holds a resend while any is.
