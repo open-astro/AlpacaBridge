@@ -10208,16 +10208,14 @@ TEST_CASE("SkyWatcher UDP - a Wi-Fi connect names why it failed", "[skywatcher][
         CHECK(proto.connect_failure() == "the mount did not reply to the handshake");
     }
     SECTION("no socket") {
-        bool connected = true;
-        bool limited = false;
-        {
-            NoFreeDescriptors none;
-            limited = none.ok();
-            if (limited) connected = proto.connect(udp_endpoint(mount));
-        }
-        REQUIRE(limited);
-        CHECK_FALSE(connected);
-        CHECK(proto.connect_failure().find("no network socket could be created (") == 0);
+        sw::SkyWatcherOsCalls os;
+        os.socket = [](int, int, int) {
+            errno = EMFILE;
+            return -1;
+        };
+        sw::SkyWatcherProtocolWrapper socketless({}, {}, {}, os);
+        CHECK_FALSE(socketless.connect(udp_endpoint(mount)));
+        CHECK(socketless.connect_failure().find("no network socket could be created (") == 0);
     }
     proto.disconnect();
 }
