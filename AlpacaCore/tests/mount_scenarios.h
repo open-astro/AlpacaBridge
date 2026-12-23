@@ -38,6 +38,7 @@ namespace alpacacore::test {
 
 enum class Scenario {
     PulseDuringGoTo,
+    PulseAfterGoTo,
     ParkEndsJog,
     RelinkStopsGoTo,
     RelinkStopsGoToTrackingOff,
@@ -266,6 +267,20 @@ private:
                  const auto code = error_code_of([&] { m.driver().pulse_guide(0, 500); });
                  REQUIRE(code == AlpacaError::InvalidOperation);
                  m.abort(false);
+             }},
+            {Scenario::PulseAfterGoTo, "A PulseGuide after a GOTO reports the position the GOTO reached (#3921)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 m.connect();
+                 for (int direction : {2, 0}) {  // Dec is held during the RA pulse, and moves during its own
+                     CAPTURE(direction);
+                     (void)m.driver().get_declination();  // what the client read before the slew
+                     m.go_to(m.state());
+                     REQUIRE(m.until([&] { return stopped(m); }, std::chrono::minutes(1)));
+                     m.poll();  // no position read between the landing and the pulse
+                     m.pulse_guide(direction);
+                     REQUIRE(std::abs(m.driver().get_declination() - m.state().dec_degrees) < 0.1);
+                     REQUIRE(m.until([&] { return stopped(m) && !m.driver().get_is_pulse_guiding(); }));
+                 }
              }},
             {Scenario::ParkEndsJog, "Park ends a MoveAxis, and a PulseGuide after Unpark is accepted (#3700)",
              [](MountSequence& m, const ScenarioTable&) {
