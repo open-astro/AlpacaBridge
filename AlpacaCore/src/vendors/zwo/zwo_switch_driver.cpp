@@ -259,13 +259,7 @@ public:
                 std::vector<ZwoDewHeaterCamera> listing;
                 std::string listed_name;
                 const int resolved_id = resolve_camera_id(listing, listed_name);
-                SharedOpenTable::Opened opened;
-                try {
-                    opened = sdk.open_camera_link(resolved_id);
-                } catch (...) {
-                    forget_unbound_camera_id();
-                    throw;
-                }
+                const SharedOpenTable::Opened opened = sdk.open_camera_link(resolved_id);
                 // Guard everything after the open: an open left unreleased by a throw is never balanced.
                 try {
                     open_id_ = resolved_id;
@@ -274,7 +268,6 @@ public:
                     sdk.with_link(resolved_id, opened.link, publish);
                 } catch (...) {
                     release_open_locked(true);
-                    forget_unbound_camera_id();
                     throw;
                 }
             }
@@ -421,10 +414,9 @@ public:
         {
             std::lock_guard<std::mutex> io(io_mutex_);
             ensure_connected();  // a disconnect that won the I/O lock has closed the camera
-            const int camera_id = camera_id_value();
             try {
-                sdk_.with_link(camera_id, open_link_, [&] {
-                    sdk_.set_control_value(camera_id, ZWOControlType::AntiDewHeater, value_long, false);
+                sdk_.with_link(open_id_, open_link_, [&] {
+                    sdk_.set_control_value(open_id_, ZWOControlType::AntiDewHeater, value_long, false);
                 });
             } catch (const std::exception& e) {
                 if (!util::is_link_loss(e)) {
@@ -542,10 +534,9 @@ private:
     }
 
     // Caller holds mutex_. What a Disconnect forgets: a camera resolved by index or serial (an id-only binding keeps
-    // its id).
+    // its camera).
     void forget_camera_locked() {
         if (!camera_bound_by_id_only()) {
-            camera_id_.reset();
             camera_name_ = "ZWO Camera";
             serial_number_.clear();
         }
@@ -575,12 +566,11 @@ private:
     // id without listing (a listing opens every attached camera, and an id-only
     // switch must open only its own); an index or serial binding lists the
     // attached cameras into `listing`, which the capability refusal names too.
-    // Caller holds io_mutex_ (the listing opens cameras); the bound id publishes under mutex_. The listed camera's
-    // name goes to `listed_name`, not camera_name_: the Name shows it only once the connect completes (decision 0016
-    // rule 3).
+    // Caller holds io_mutex_ (the listing opens cameras). The listed camera's name goes to `listed_name`, not
+    // camera_name_: the Name shows it only once the connect completes (decision 0016 rule 3).
     int resolve_camera_id(std::vector<ZwoDewHeaterCamera>& listing, std::string& listed_name) {
         if (camera_bound_by_id_only()) {
-            return camera_id_value();
+            return camera_id_.value();
         }
 
         std::vector<ZwoUnreadableSlot> unreadable;
@@ -602,8 +592,6 @@ private:
         const auto& camera = listing[choice.chosen.value()];
         ALPACA_LOG_INFO("ZWO", "Dew heater using " + util::describe_thermal_camera(camera.candidate));
         listed_name = camera.candidate.name;
-        std::lock_guard<std::mutex> lock(mutex_);
-        camera_id_ = camera.camera_id;
         return camera.camera_id;
     }
 
@@ -621,14 +609,6 @@ private:
                 throw;
             }
             ALPACA_LOG_WARN("ZWO", "dew heater close_camera_link failed: " + printable(e.what()));
-        }
-    }
-
-    // A failed connect forgets a camera it resolved by index or serial; an id-only binding keeps its id.
-    void forget_unbound_camera_id() {
-        if (!camera_bound_by_id_only()) {
-            std::lock_guard<std::mutex> lock(mutex_);
-            camera_id_.reset();
         }
     }
 
@@ -678,14 +658,6 @@ private:
         throw AlpacaException(message, AlpacaError::NotImplemented);
     }
 
-    int camera_id_value() const {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (!camera_id_.has_value()) {
-            throw AlpacaException("Camera ID not set", AlpacaError::NotConnected);
-        }
-        return camera_id_.value();
-    }
-
     ZWODewHeaterSdk& sdk_;
     ZwoDewHeaterSeams seams_;  // test seams; empty in production
     mutable util::TtlStatusCache<DewStatus> status_cache_;
@@ -693,7 +665,7 @@ private:
     // Connected, the loss reason (decision 0009 rule 5) and the loss stamp (rule 3) as one value (issue #3308).
     mutable util::LostLinkLatch link_;
     int device_number_;
-    std::optional<int> camera_id_;
+    const std::optional<int> camera_id_;  // the id-only binding; open_id_ is the camera in use
     std::optional<int> camera_index_;
     std::string bound_serial_;
     std::string serial_number_;
