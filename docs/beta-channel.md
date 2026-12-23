@@ -194,9 +194,8 @@ passes: a failure fails the run and publishes nothing, and the previous nightly 
 
   Neither enforces status
   checks on branch creation, so cutting `stable/X.Y` from `main` is not blocked. Classic branch
-  protection is not enough for the merge downs: `/submit-pr --merge-down` checks that an active
-  ruleset on `refs/heads/stable/**` has the `deletion` and `non_fast_forward` rules and stops
-  without it.
+  protection is not enough for the merge downs: `/submit-pr --merge-down` checks that the active
+  rules of the stable branch include `deletion` and `non_fast_forward`, and stops without them.
 
 ## Promotion criteria
 

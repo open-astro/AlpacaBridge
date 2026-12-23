@@ -51,7 +51,7 @@ Pick the mode from the argument and the branch (ask when unclear):
   workflow refuses it).
 
 **New stable branch** (once, right after `stable/X.Y` is pushed and before its first release PR): a new
-branch has no merge queue until the maintainer adds it to the rulesets by name; until then it gets
+branch has no merge queue until the maintainer adds it to the queue ruleset by name; until then it gets
 "stable branch protection", which has no queue and requires each PR to be up to date (`docs/beta-channel.md`,
 "Rules for the stable branch"). Ask the maintainer to make both changes in the GitHub settings, in this order,
 so that the branch is never without protection:
@@ -78,10 +78,11 @@ The next docs PR into `main` adds the branch to the lists and to the ruleset nam
 (`/submit-pr --merge-down stable/X.Y [--into stable/X.Z]`, then `/pr-checker`). Two repository
 settings decide whether that is safe, and neither is in this repo: before the first merge down
 confirm `gh api repos/open-astro/AlpacaBridge --jq .allow_merge_commit` prints `true` (it did on
-2026-10-09 NZ) and that an active ruleset covers `refs/heads/stable/**` with `deletion` and
-`non_fast_forward` rules (the `/submit-pr` merge-down section has the commands;
-`delete_branch_on_merge` is on). Ruleset 24766374, "stable branch protection", has covered it
-since 2026-10-09 (#924). If the query no longer lists it, stop and ask the maintainer to restore it. **Version files:** the receiving branch keeps its own `VERSION` and README badge, so `main`
+2026-10-09 NZ) and that the active rules of `stable/X.Y` include `deletion` and `non_fast_forward`
+(the `/submit-pr` merge-down section has the command; `delete_branch_on_merge` is on). They come
+from ruleset 30092241 for a branch in the stable merge queue, and from ruleset 24766374 for every
+other stable branch. If the command does not print `true`, stop and ask the maintainer to restore the
+protection. **Version files:** the receiving branch keeps its own `VERSION` and README badge, so `main`
 never carries a beta `VERSION` and dev builds from `main` never report one; the exception is a
 merge into `main` that brings a stable release newer than `main`'s `VERSION` (the promotion, or a
 hotfix before the next promotion), which takes the stable side's `VERSION` and badge. The first
