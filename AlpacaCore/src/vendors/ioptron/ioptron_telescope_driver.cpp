@@ -2517,7 +2517,8 @@ public:
         if (driver_motion_ != DriverMotion::None || stop_unverified_locked()) {
             motion_owner_.cancel_keep_jogs(util::MotionOwner::kBothAxes);
         }
-        if (!slew_in_progress_) supersede_slew_dispatch_locked();
+        // Nor does it end the settle time of a landed one.
+        if (!slew_in_progress_ && !settle_.active(clock_.now())) supersede_slew_dispatch_locked();
         write_motion_started_locked();
         park_override_until_ = clock_.now() + kUnparkGrace;
         park_finalize_pending_ = false;

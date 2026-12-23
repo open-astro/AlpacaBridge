@@ -2607,6 +2607,34 @@ TEST_CASE("OnStep Telescope Driver - Park during a GOTO stops the GOTO and parks
     driver->set_connected(false);
 }
 
+// The mount comes to rest between two status reads of the Park body and would take a :hQ#: it would then park where it
+// stopped, and the stored park position would be lost.
+TEST_CASE("OnStep Telescope Driver - SetPark while a Park still stops the mount is refused (#3921)",
+          "[onstep][telescope][unit]") {
+    auto mount = std::make_shared<ParkHomeFake>();
+    alpacacore::test::FakeMountServer server([mount](const std::string& chunk) { return mount->reply(chunk); });
+    REQUIRE(server.ok());
+    auto driver = connect_park_home_fake(server, *mount);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+    {
+        std::lock_guard<std::mutex> lock(mount->mutex);
+        mount->goto_active = true;
+    }
+    const auto waits_before = mount->clock.wait_count();
+    REQUIRE_NOTHROW(driver->park());
+    REQUIRE(
+        mount->clock.wait_for_wait_count(waits_before + 1, std::chrono::seconds(5)));  // the body waits for the stop
+    {
+        std::lock_guard<std::mutex> lock(mount->mutex);
+        mount->goto_active = false;
+    }
+    CHECK(alpacacore::test::error_code_of([&] { driver->set_park(); }) == alpacacore::AlpacaError::InvalidOperation);
+    CHECK(mount->count(":hQ#") == 0);
+    CHECK_NOTHROW(settle(*mount, *driver, waits_before));
+    CHECK(mount->count(":hP#") >= 1);
+    driver->set_connected(false);
+}
+
 // #1430 (review): OnStepX also refuses a park while a home ('h') or a pulse
 // guide ('G') runs (Park::request: guide.state != GU_NONE, a home running), so
 // Park stops those first too.

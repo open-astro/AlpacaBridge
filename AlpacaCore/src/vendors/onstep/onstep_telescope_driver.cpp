@@ -2187,8 +2187,9 @@ public:
         StateLock lock(lock_gate_);
         check_connected();
         refuse_while_faulted_locked("SetPark");
-        // The mount refuses it while it moves, but does not know the settle time, which Slewing counts too (#3921).
-        if (settle_.active(clock_.now())) {
+        // As Slewing (#3921). The mount refuses it only while it moves: not in the settle time, and not once it has
+        // stopped for a Park that is still to be sent, which would then go to the place where it stopped.
+        if (park_home_request_ || get_slewing_locked() || settling_locked()) {
             throw AlpacaException("SetPark is not allowed while the mount is slewing", AlpacaError::InvalidOperation);
         }
         // OnStepX refuses :hQ# while parked, during a GOTO or a guide move, or on a

@@ -929,6 +929,37 @@ TEST_CASE("Celestron telescope - AbortSlew during a blocking slew's settle time 
     CHECK(verifying);
 }
 
+TEST_CASE("Celestron telescope - SetPark during a blocking slew's settle time is refused (#3921)",
+          "[celestron][telescope][mutation]") {
+    Rig rig;
+    rig.handset->model_id.store('0');
+    rig.handset->pier_side.store('0');
+    rig.build();
+    rig.connect();
+    REQUIRE_NOTHROW(rig.driver->set_slew_settle_time(5));
+    std::atomic<bool> at_landing{false};
+    cel::nexstar_seams_for_testing(*rig.driver).slewing_read.set([&](cel::SlewingReadStep step) {
+        if (step == cel::SlewingReadStep::BlockingLanding) at_landing.store(true);
+    });
+    BlockingSlew slew(rig);
+    REQUIRE(wait_until([&] { return rig.handset->goto_count.load() == 1; }, 5s));
+    slew.await_parked();
+    const bool landed = step_until(rig, [&] { return at_landing.load(); }, 40);
+    bool slewing = false;
+    int code = 0;
+    if (landed) {
+        slew.await_parked();  // in the settle time
+        slewing = rig.driver->get_slewing();
+        code = alpacacore::test::error_code_of([&] { rig.driver->set_park(); });
+    }
+    (void)step_until(rig, [&] { return slew.done.load(); }, 200);
+    if (!slew.done.load()) rig.driver->set_connected(false);
+    slew.join();
+    REQUIRE(landed);
+    CHECK(slewing);
+    CHECK(code == alpacacore::AlpacaError::InvalidOperation);
+}
+
 TEST_CASE("Celestron telescope - an abandoned Park body leaves a newer Park running",
           "[celestron][telescope][mutation][park]") {
     std::atomic<int> reads{0};

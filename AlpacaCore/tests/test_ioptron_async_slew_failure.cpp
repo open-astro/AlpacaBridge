@@ -1176,8 +1176,9 @@ TEST_CASE("iOptron goto-safety - a GOTO keeps its deadline through an Unpark (#3
 
 // Issue #3921: the poll ends slew_in_progress_ at the landing, before the blocking call returns. An Unpark in the
 // settle time ended the slew's claim, so a slew that had arrived failed.
-TEST_CASE("iOptron goto-safety - an Unpark while a blocking slew settles does not fail it (#3921)",
-          "[ioptron][telescope][slewfailure][goto-safety][settle-time]") {
+TEST_CASE(
+    "iOptron goto-safety - an Unpark while a blocking slew settles ends neither the slew nor its settle time (#3921)",
+    "[ioptron][telescope][slewfailure][goto-safety][settle-time]") {
     alpacacore::test::FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
     REQUIRE(mount.ok());
     alpacacore::test::FakeTaskClock clock;
@@ -1200,6 +1201,12 @@ TEST_CASE("iOptron goto-safety - an Unpark while a blocking slew settles does no
     CHECK(read_slewing(*driver) == SlewingRead::True);  // for SlewSettleTime (#3909)
     CHECK_FALSE(returned());
     CHECK_NOTHROW(driver->unpark());
+    // Past the 2 s hold of the Unpark, and well inside the settle time: it moved nothing, so it ended nothing.
+    for (int i = 0; i < 40; ++i) {
+        advance_polling(clock, std::chrono::milliseconds(250));
+    }
+    CHECK(read_slewing(*driver) == SlewingRead::True);
+    CHECK_FALSE(returned());
     for (int i = 0; i < 400 && !returned(); ++i) {
         advance_polling(clock, std::chrono::milliseconds(250));
     }

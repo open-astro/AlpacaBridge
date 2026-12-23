@@ -164,6 +164,7 @@ TEST_CASE("Sky-Watcher - shared motion scenarios", "[skywatcher][telescope][unit
              {Scenario::JogOverHome, "a MoveAxis fails the AutoHome it interrupts, and Slewing raises that (#3903)"},
              {Scenario::LostJogReply, "the driver sends a frame with no reply again, so one lost reply fails no start"},
              {Scenario::DisconnectKeepsGoTo, "the driver runs a GOTO itself, and its Disconnect stops both axes"},
+             {Scenario::SetParkAfterReconnect, "its Disconnect stops both axes, so no GOTO runs on"},
              {Scenario::SilentMountDisconnect, "its verified stop of both axes takes longer on a silent board"},
              {Scenario::StoppedParkRaises, "a Park whose axes stop short ends as parked: no landing check (#3987)"},
              {Scenario::ParkDuringUnpark, "the board has no park command, so an Unpark sends none"},

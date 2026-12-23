@@ -2176,6 +2176,9 @@ public:
         refuse_while_moving("SetPark");
         std::unique_lock<std::mutex> lock(mutex_);
         check_connected();
+        if (get_slewing_locked()) {  // also a GOTO this session did not start, and the settle time (#3921)
+            throw AlpacaException("SetPark is not allowed while the mount is slewing", AlpacaError::InvalidOperation);
+        }
         std::tie(park_ra_hours_, park_dec_degrees_) = measure_equatorial(lock);
         park_position_set_ = true;
     }

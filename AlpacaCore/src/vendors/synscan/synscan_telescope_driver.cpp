@@ -1784,6 +1784,9 @@ public:
         std::unique_lock<std::mutex> lock(mutex_);
         check_connected();
         refuse_while_moving_locked("SetPark: the park position");
+        if (get_slewing_locked()) {  // also a GOTO this session did not start: a passing position (#3921)
+            throw AlpacaException("SetPark is not allowed while the mount is slewing", AlpacaError::InvalidOperation);
+        }
         store_park_position(lock);
     }
 

@@ -55,6 +55,7 @@ enum class Scenario {
     SyncKeepsCap,
     SetParkKeepsCap,
     SetParkWhileMoving,
+    SetParkAfterReconnect,
     UnparkKeepsCap,
     StopWithoutStatus,
     FailedStopKeepsCap,
@@ -471,6 +472,17 @@ private:
                  m.call([&] { m.driver().abort_slew(); });
                  REQUIRE(m.until([&] { return stopped(m); }));
                  REQUIRE(set_park_code() == 0);
+             }},
+            {Scenario::SetParkAfterReconnect, "SetPark is refused while a GOTO from before a Connect runs on (#3921)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 m.connect();
+                 m.go_to(m.state());
+                 m.call([&] { m.driver().set_connected(false); });
+                 m.connect();
+                 REQUIRE(m.until([&] { return m.driver().get_slewing(); }));
+                 REQUIRE(m.state().slewing);
+                 REQUIRE(error_code_of([&] { m.call([&] { m.driver().set_park(); }); }) ==
+                         AlpacaError::InvalidOperation);
              }},
             {Scenario::UnparkKeepsCap, "An Unpark during a MoveAxis leaves the axis bounded (#3905)",
              [](MountSequence& m, const ScenarioTable&) {
