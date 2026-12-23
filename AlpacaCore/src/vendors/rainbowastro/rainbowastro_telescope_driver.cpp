@@ -2078,7 +2078,7 @@ public:
         StateLock lock(lock_gate_, StateLock::Mode::State);
         check_connected();
         if (!target_dec_) {
-            throw AlpacaException("TargetDeclination has not been set", AlpacaError::InvalidOperation);
+            throw AlpacaException::asked_too_early("TargetDeclination has not been set");
         }
         return *target_dec_;
     }
@@ -2094,7 +2094,7 @@ public:
         StateLock lock(lock_gate_, StateLock::Mode::State);
         check_connected();
         if (!target_ra_) {
-            throw AlpacaException("TargetRightAscension has not been set", AlpacaError::InvalidOperation);
+            throw AlpacaException::asked_too_early("TargetRightAscension has not been set");
         }
         return *target_ra_;
     }
@@ -2271,8 +2271,8 @@ public:
             StateLock lock(lock_gate_, StateLock::Mode::State);
             check_connected();
             if (!target_ra_ || !target_dec_) {
-                throw AlpacaException("SyncToTarget needs TargetRightAscension and TargetDeclination; set both first",
-                                      AlpacaError::InvalidOperation);
+                throw AlpacaException::asked_too_early(
+                    "SyncToTarget needs TargetRightAscension and TargetDeclination; set both first");
             }
             ra = *target_ra_;
             dec = *target_dec_;
@@ -2812,9 +2812,8 @@ private:
         StateLock lock(lock_gate_, StateLock::Mode::State);
         check_connected();  // before the unset target (#2075)
         if (!target_ra_ || !target_dec_) {
-            throw AlpacaException(
-                std::string(who) + " needs TargetRightAscension and TargetDeclination; set both first",
-                AlpacaError::InvalidOperation);
+            throw AlpacaException::asked_too_early(std::string(who) +
+                                                   " needs TargetRightAscension and TargetDeclination; set both first");
         }
         return {*target_ra_, *target_dec_};
     }
