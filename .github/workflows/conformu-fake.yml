@@ -509,6 +509,8 @@ jobs:
           ./conformu --version | tail -1
 
       - name: Run ConformU against the row's fake
+        # Each row runs ConformU's conformance test and then its Alpaca protocol
+        # check (issue #3992); an error or an issue of either fails the row.
         # A full-profile row fails when ConformU exits non-zero or its log lacks
         # the clean-pass line or shows a response-time finding (the checker's own
         # rules). On a pull request a telescope row runs the PR profile (issue
