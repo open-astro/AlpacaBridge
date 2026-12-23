@@ -551,6 +551,33 @@ TEST_CASE("Rainbow Astro Telescope Driver - the synchronous slews wait for the l
     CHECK(rig.mount.protocol_violations().empty());
 }
 
+// Falsified by: rainbowastro_telescope_driver.cpp wait_for_motion() not comparing session_ after its sleep.
+TEST_CASE("Rainbow Astro Telescope Driver - a synchronous slew does not report success after a reconnect (#3921)",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.mount.set_tracking(true);
+    rig.mount.set_position(std::fmod(rig.mount.motion().lst_hours() + 23.0, 24.0), -50.0);
+    rig.connect();
+    const auto [ra, dec] = rig.meridian_target(-85.0);
+    int code = 0;
+    std::atomic<bool> finished{false};
+    std::thread caller([&] {
+        (void)error_text([&] { d.slew_to_coordinates(ra, dec); }, &code);
+        finished.store(true);
+    });
+    const bool waiting = rig.clock.wait_for_waiter_thread(caller.get_id(), 10s);
+    // In 1 ms steps, so that the caller sleeps through both.
+    rig.call_stepping([&] { d.set_connected(false); }, 1ms);
+    rig.call_stepping([&] { d.set_connected(true); }, 1ms);
+    const bool slept_through = !finished.load();
+    alpacacore::test::join_or_abort(caller, [&finished] { return finished.load(); }, rig.clock, 50ms);
+    CHECK(waiting);
+    CHECK(slept_through);
+    CHECK(code == AlpacaError::NotConnected);
+}
+
 namespace {
 
 // A GOTO, Park or FindHome on a paused rig with a fault armed on the wire: the body must meet it.

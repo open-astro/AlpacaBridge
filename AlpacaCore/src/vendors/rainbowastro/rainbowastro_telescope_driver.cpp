@@ -947,6 +947,7 @@ private:
     // Under mutex_: the session state a connect and a disconnect both clear (DESIGN C.8 "Clears at connect").
     // RateRegister.written and relink_stop_ survive (A.6, decision 0009).
     void clear_session_state_locked() {
+        ++session_;
         target_ra_.reset();
         target_dec_.reset();
         motion_error_.reset();
@@ -2186,6 +2187,9 @@ public:
             throw_reply_failure_locked(sent, "Tracking");
         }
         polled_.write([tracking](PolledFrame& frame) { frame.tracking = tracking; });
+        if (tracking) {
+            at_home_ = false;  // the drive leaves the home position (#3921)
+        }
         if (jog_[0] || jog_[1]) {
             tracking_before_move_ = tracking;  // the client's choice is what a jog's end puts back
         }
@@ -3258,12 +3262,20 @@ private:
     }
 
     // A synchronous slew: waits on the task clock, with no driver lock held, until its body ends; the body's failure
-    // is the call's. An AbortSlew from another client ends the wait without an error.
+    // is the call's. An AbortSlew from another client ends the wait without an error. NotConnected when the session
+    // ended meanwhile, also when a reconnect has started another one: the slew belonged to the old one (#3921).
     void wait_for_motion(const util::MotionClaim& claim) {
+        std::optional<std::uint64_t> session;
         for (;;) {
             {
                 StateLock lock(lock_gate_, StateLock::Mode::State);
                 check_connected();
+                if (session.value_or(session_) != session_) {
+                    throw AlpacaException(
+                        "The connection to the Rainbow Astro mount was replaced while the slew was awaited",
+                        AlpacaError::NotConnected);
+                }
+                session = session_;
                 if (!watch_is_locked(claim)) {
                     if (motion_error_ && motion_error_->family == MotionFamily::Goto) {
                         throw AlpacaException(motion_error_->text, AlpacaError::DriverException);
@@ -4679,6 +4691,7 @@ private:
     bool at_park_ = false;
     bool parking_ = false;
     bool at_home_ = false;
+    std::uint64_t session_ = 0;     // under mutex_: moves on with every connect, disconnect and link loss
     double park_altitude_degrees_;  // the SetPark position (Park slews there with :Sa/:Sz/:MA#)
     double park_azimuth_degrees_;
     std::optional<Site> site_;
