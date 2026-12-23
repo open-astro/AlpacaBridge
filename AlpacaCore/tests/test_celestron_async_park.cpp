@@ -1080,10 +1080,11 @@ TEST_CASE("Celestron initiator supersede - AbortSlew during a held Park GOTO lea
     auto held = std::make_shared<HeldBody>();
     CHECK(second_initiator_with_held_body([](auto& d) { d.park(); }, [](auto& d) { d.abort_slew(); }, rig, held) ==
           kSuperseded);
-    // The superseded dispatch wrote no target: the getters throw ValueNotSet, not some other failure.
+    // The superseded dispatch wrote no target: the getters throw InvalidOperation, not some other failure.
     CHECK(error_code_of([&] { (void)rig.driver->get_target_right_ascension(); }) ==
-          alpacacore::AlpacaError::ValueNotSet);
-    CHECK(error_code_of([&] { (void)rig.driver->get_target_declination(); }) == alpacacore::AlpacaError::ValueNotSet);
+          alpacacore::AlpacaError::InvalidOperation);
+    CHECK(error_code_of([&] { (void)rig.driver->get_target_declination(); }) ==
+          alpacacore::AlpacaError::InvalidOperation);
 }
 
 // ---- The Park body's dispatch writes state around two reads (decision 0006, rule 6) ----

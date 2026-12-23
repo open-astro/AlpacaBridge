@@ -529,7 +529,7 @@ TEST_CASE("ZWO telescope - a sync refused on a faulted link publishes no target"
     rig.mount.override_reply(":GU", "", 0);
     rig.tick();
     REQUIRE(rig.driver->get_link_fault().empty());
-    CHECK(error_code_of([&] { (void)rig.driver->get_target_right_ascension(); }) == AlpacaError::ValueNotSet);
+    CHECK(error_code_of([&] { (void)rig.driver->get_target_right_ascension(); }) == AlpacaError::InvalidOperation);
 }
 
 TEST_CASE("ZWO telescope - DestinationSideOfPier before a connect is NotConnected",

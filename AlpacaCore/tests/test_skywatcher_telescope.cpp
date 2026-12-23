@@ -145,7 +145,7 @@ TEST_CASE("SkyWatcher Telescope Driver - Target and site members while disconnec
     auto driver = make_driver(0);
 
     // open-astro#391: the target getters answer NotConnected before
-    // ValueNotSet, like every other property. The set/independence logic is
+    // InvalidOperation, like every other property. The set/independence logic is
     // covered on a connected driver in test_skywatcher_async.cpp.
     require_alpaca_error([&] { driver->get_target_right_ascension(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&] { driver->get_target_declination(); }, alpacacore::AlpacaError::NotConnected);
@@ -184,13 +184,13 @@ TEST_CASE("SkyWatcher Telescope Driver - half-set target refuses the target-base
     REQUIRE(driver->get_connected());
 
     // SlewToTarget and SyncToTarget need both halves, so a half-set pair
-    // still reports ValueNotSet rather than slewing to a default Dec. A
+    // still reports InvalidOperation rather than slewing to a default Dec. A
     // target write needs the connection (decision 0009 rule 3), so this
     // runs on a connected driver.
     driver->set_target_right_ascension(7.25);
-    require_alpaca_error([&] { driver->slew_to_target(); }, alpacacore::AlpacaError::ValueNotSet);
-    require_alpaca_error([&] { driver->slew_to_target_async(); }, alpacacore::AlpacaError::ValueNotSet);
-    require_alpaca_error([&] { driver->sync_to_target(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&] { driver->slew_to_target(); }, alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&] { driver->slew_to_target_async(); }, alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&] { driver->sync_to_target(); }, alpacacore::AlpacaError::InvalidOperation);
     driver->set_connected(false);
 }
 

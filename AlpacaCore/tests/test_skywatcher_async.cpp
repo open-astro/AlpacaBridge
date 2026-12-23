@@ -2870,7 +2870,7 @@ TEST_CASE("SkyWatcher async - NaN slew is rejected before any motion command (#5
     REQUIRE_FALSE(driver->get_slewing());
     REQUIRE(mount.start_count(1) == ra_starts_before);
     REQUIRE(mount.start_count(2) == dec_starts_before);
-    require_alpaca_error([&] { driver->get_target_declination(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&] { driver->get_target_declination(); }, alpacacore::AlpacaError::InvalidOperation);
 
     driver->set_connected(false);
 }
@@ -6050,20 +6050,20 @@ TEST_CASE("SkyWatcher - a host clock step drops the client UTCDate offset (#291 
 TEST_CASE("SkyWatcher async - target properties are independently set (#304, #391)", "[skywatcher][async]") {
     // Moved here from the unit file when the getters gained check_connected()
     // (#391): ASCOM treats the two target properties as independent, each
-    // throwing ValueNotSet until that property itself has been written.
+    // throwing InvalidOperation until that property itself has been written.
     FakeSkyWatcherMount mount;
     REQUIRE(mount.ok());
     auto driver = connected_driver(mount);
     REQUIRE(driver->get_connected());
 
-    require_alpaca_error([&] { driver->get_target_right_ascension(); }, alpacacore::AlpacaError::ValueNotSet);
-    require_alpaca_error([&] { driver->get_target_declination(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&] { driver->get_target_right_ascension(); }, alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&] { driver->get_target_declination(); }, alpacacore::AlpacaError::InvalidOperation);
 
     // Writing RA must not unlock Dec.
     driver->set_target_right_ascension(7.25);
     CHECK(driver->get_target_right_ascension() == 7.25);
-    require_alpaca_error([&] { driver->get_target_declination(); }, alpacacore::AlpacaError::ValueNotSet);
-    require_alpaca_error([&] { driver->slew_to_target(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&] { driver->get_target_declination(); }, alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&] { driver->slew_to_target(); }, alpacacore::AlpacaError::InvalidOperation);
 
     // Writing Dec unlocks the second property without disturbing the first.
     driver->set_target_declination(-12.5);
@@ -6086,7 +6086,7 @@ TEST_CASE("SkyWatcher async - Dec written first leaves RA unset (#304)", "[skywa
     auto driver = connected_driver(mount);
     driver->set_target_declination(41.0);
     CHECK(driver->get_target_declination() == 41.0);
-    require_alpaca_error([&] { driver->get_target_right_ascension(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&] { driver->get_target_right_ascension(); }, alpacacore::AlpacaError::InvalidOperation);
     driver->set_connected(false);
 }
 
@@ -6229,7 +6229,7 @@ TEST_CASE("SkyWatcher async - syncing by coordinates sets both target flags (#30
     // The split half of #304 that the unit cases do not reach: the three
     // writers that set BOTH coordinates at once must keep doing so. A future
     // edit that dropped one assignment would leave the other target property
-    // throwing ValueNotSet after a sync, and nothing else in the suite would
+    // throwing InvalidOperation after a sync, and nothing else in the suite would
     // notice -- the unit cases only exercise the per-property setters.
     FakeSkyWatcherMount mount;
     REQUIRE(mount.ok());
@@ -6237,8 +6237,9 @@ TEST_CASE("SkyWatcher async - syncing by coordinates sets both target flags (#30
 
     // Nothing is set on a fresh connect: reset_runtime_state_locked() clears
     // both, which is what makes ConformU's read-before-write check pass.
-    require_alpaca_error([&] { (void)driver->get_target_right_ascension(); }, alpacacore::AlpacaError::ValueNotSet);
-    require_alpaca_error([&] { (void)driver->get_target_declination(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&] { (void)driver->get_target_right_ascension(); },
+                         alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&] { (void)driver->get_target_declination(); }, alpacacore::AlpacaError::InvalidOperation);
 
     // Sync rather than slew: it sets the same pair through the same locked
     // path and returns without leaving a task running.
@@ -6254,8 +6255,9 @@ TEST_CASE("SkyWatcher async - syncing by coordinates sets both target flags (#30
     CHECK_FALSE(driver->get_connected());
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
-    require_alpaca_error([&] { (void)driver->get_target_right_ascension(); }, alpacacore::AlpacaError::ValueNotSet);
-    require_alpaca_error([&] { (void)driver->get_target_declination(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&] { (void)driver->get_target_right_ascension(); },
+                         alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&] { (void)driver->get_target_declination(); }, alpacacore::AlpacaError::InvalidOperation);
     driver->set_connected(false);
 }
 

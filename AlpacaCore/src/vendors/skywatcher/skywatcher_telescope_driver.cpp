@@ -1570,14 +1570,14 @@ public:
 
     // open-astro#391: the target pair is written under mutex_ by the slew,
     // sync and reset paths, so the accessors take it too (no I/O behind
-    // them), and the getters answer NotConnected before ValueNotSet like
+    // them), and the getters answer NotConnected before InvalidOperation like
     // every other property here.
     double get_target_declination() const override {
         StateLock lock(lock_gate_, StateLock::Mode::State);
         check_connected();
         throw_if_link_faulted_locked();  // decision 0009 rule 1: commanded state, not a wire read
         if (!target_dec_set_) {
-            throw AlpacaException("Target declination has not been set", AlpacaError::ValueNotSet);
+            throw AlpacaException::asked_too_early("Target declination has not been set");
         }
         return target_dec_degrees_;
     }
@@ -1595,7 +1595,7 @@ public:
         check_connected();
         throw_if_link_faulted_locked();  // decision 0009 rule 1: commanded state, not a wire read
         if (!target_ra_set_) {
-            throw AlpacaException("Target right ascension has not been set", AlpacaError::ValueNotSet);
+            throw AlpacaException::asked_too_early("Target right ascension has not been set");
         }
         return target_ra_hours_;
     }
@@ -2863,7 +2863,7 @@ public:
         StateLock lock(lock_gate_);
         check_connected();  // before the unset target (#2075)
         if (!target_ra_set_ || !target_dec_set_) {
-            throw AlpacaException("Target coordinates have not been set", AlpacaError::ValueNotSet);
+            throw AlpacaException::asked_too_early("Target coordinates have not been set");
         }
         return {target_ra_hours_, target_dec_degrees_};
     }

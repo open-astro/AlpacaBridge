@@ -1042,7 +1042,7 @@ public:
         check_connected();  // decision 0009 rules 1 and 3: commanded state, refused on a lost or faulted link
         throw_if_link_faulted();
         if (!target_dec_set_) {
-            throw AlpacaException("Target declination has not been set", AlpacaError::ValueNotSet);
+            throw AlpacaException::asked_too_early("Target declination has not been set");
         }
         return target_dec_degrees_;
     }
@@ -1061,7 +1061,7 @@ public:
         check_connected();  // decision 0009 rules 1 and 3: commanded state, refused on a lost or faulted link
         throw_if_link_faulted();
         if (!target_ra_set_) {
-            throw AlpacaException("Target right ascension has not been set", AlpacaError::ValueNotSet);
+            throw AlpacaException::asked_too_early("Target right ascension has not been set");
         }
         return target_ra_hours_;
     }
@@ -1975,7 +1975,7 @@ public:
             std::lock_guard<std::mutex> lock(mutex_);
             check_connected();  // before the unset target (#2075)
             if (!target_ra_set_ || !target_dec_set_) {
-                throw AlpacaException("Target coordinates have not been set", AlpacaError::ValueNotSet);
+                throw AlpacaException::asked_too_early("Target coordinates have not been set");
             }
             ra = target_ra_hours_;
             dec = target_dec_degrees_;
@@ -1989,7 +1989,7 @@ public:
             std::lock_guard<std::mutex> lock(mutex_);
             check_connected();  // before the unset target (#2075)
             if (!target_ra_set_ || !target_dec_set_) {
-                throw AlpacaException("Target coordinates have not been set", AlpacaError::ValueNotSet);
+                throw AlpacaException::asked_too_early("Target coordinates have not been set");
             }
             ra = target_ra_hours_;
             dec = target_dec_degrees_;
@@ -2047,7 +2047,7 @@ public:
             std::lock_guard<std::mutex> lock(mutex_);
             check_connected();  // before the unset target (#2075)
             if (!target_ra_set_ || !target_dec_set_) {
-                throw AlpacaException("Target coordinates have not been set", AlpacaError::ValueNotSet);
+                throw AlpacaException::asked_too_early("Target coordinates have not been set");
             }
             ra = target_ra_hours_;
             dec = target_dec_degrees_;
@@ -5613,7 +5613,7 @@ private:
     util::StopVerifier motion_stop_check_{util::MotionTime{}};  // what the polls since the failure have shown
     // open-astro#346 (the shape #304 fixed on the Sky-Watcher driver): ASCOM
     // treats the two target properties as independent, so each must throw
-    // ValueNotSet until that property itself has been written. One shared flag
+    // InvalidOperation until that property itself has been written. One shared flag
     // let a write to either unlock both, and a client reading the one it did
     // not set got a default 0 instead of an error. The paths that legitimately
     // define both coordinates at once -- the slew and sync coordinate forms,

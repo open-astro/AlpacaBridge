@@ -166,8 +166,8 @@ TEST_CASE("OnStep Telescope Driver - Device-specific behavior", "[onstep][telesc
     auto driver = make_driver(0);
 
     // Target coordinates are stored without a live connection, but reading them back needs one: NotConnected
-    // precedes ValueNotSet (#2075). The sweep's target-flags case checks ValueNotSet, independence and the round trip
-    // on a connected driver.
+    // precedes InvalidOperation (#2075). The sweep's target-flags case checks InvalidOperation, independence and the
+    // round trip on a connected driver.
     driver->set_target_right_ascension(12.5);
     driver->set_target_declination(-30.0);
     require_alpaca_error([&]() { (void)driver->get_target_right_ascension(); }, alpacacore::AlpacaError::NotConnected);
@@ -244,14 +244,14 @@ TEST_CASE("OnStep Telescope Driver - Unsupported methods", "[onstep][telescope][
 
 // open-astro#346, the shape #304 fixed on the Sky-Watcher driver: ASCOM treats
 // TargetRightAscension and TargetDeclination as independent properties, each
-// throwing ValueNotSet until that property itself has been written. One shared
+// throwing InvalidOperation until that property itself has been written. One shared
 // flag let a write to either unlock both, so a client reading the target it
 // did not set got a default 0 rather than an error -- which ConformU reports as
 // "Read before write should generate an error and didn't".
 TEST_CASE("OnStep Telescope Driver - the two target properties are independent", "[onstep][telescope][unit]") {
     auto driver = make_driver(0);
 
-    // Disconnected, a read answers NotConnected before it can answer ValueNotSet (#2075), so the getters'
+    // Disconnected, a read answers NotConnected before it can answer InvalidOperation (#2075), so the getters'
     // independence is checked on a connected driver below.
     driver->set_target_right_ascension(7.25);
 
@@ -267,26 +267,29 @@ TEST_CASE("OnStep Telescope Driver - the two target properties are independent",
     ConnectedRig mount;
     auto& connected = *mount.driver;
     // Neither written yet: both refuse.
-    require_alpaca_error([&]() { (void)connected.get_target_right_ascension(); }, alpacacore::AlpacaError::ValueNotSet);
-    require_alpaca_error([&]() { (void)connected.get_target_declination(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&]() { (void)connected.get_target_right_ascension(); },
+                         alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&]() { (void)connected.get_target_declination(); },
+                         alpacacore::AlpacaError::InvalidOperation);
 
     // RA alone unlocks RA alone. This is the assertion that fails on one
     // shared flag: Dec used to read back 0.0 here.
     connected.set_target_right_ascension(7.25);
     CHECK(connected.get_target_right_ascension() == 7.25);
-    require_alpaca_error([&]() { (void)connected.get_target_declination(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&]() { (void)connected.get_target_declination(); },
+                         alpacacore::AlpacaError::InvalidOperation);
 
     // Dec alone is no target either. Falsified by: onstep_telescope_driver.cpp target_or_throw_locked drop the
     // "!target_ra_set_" half (the mount is sent to RA 0, which no client asked for).
     ConnectedRig dec_only;
     dec_only.driver->set_target_declination(-30.25);
-    require_alpaca_error([&]() { dec_only.driver->slew_to_target_async(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&]() { dec_only.driver->slew_to_target_async(); }, alpacacore::AlpacaError::InvalidOperation);
 
     // SlewToTarget, SlewToTargetAsync and SyncToTarget still need BOTH halves: a half-set pair must refuse
     // rather than slew to a default Dec.
-    require_alpaca_error([&]() { connected.slew_to_target(); }, alpacacore::AlpacaError::ValueNotSet);
-    require_alpaca_error([&]() { connected.slew_to_target_async(); }, alpacacore::AlpacaError::ValueNotSet);
-    require_alpaca_error([&]() { connected.sync_to_target(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&]() { connected.slew_to_target(); }, alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&]() { connected.slew_to_target_async(); }, alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&]() { connected.sync_to_target(); }, alpacacore::AlpacaError::InvalidOperation);
 
     // Once Dec is written too, both read back.
     connected.set_target_declination(-30.25);
@@ -733,7 +736,7 @@ TEST_CASE("OnStep Telescope Driver - non-finite input is rejected", "[onstep][te
         require_alpaca_error([&]() { mount.driver->set_target_declination(nan); },
                              alpacacore::AlpacaError::InvalidValue);
         require_alpaca_error([&]() { (void)mount.driver->get_target_declination(); },
-                             alpacacore::AlpacaError::ValueNotSet);
+                             alpacacore::AlpacaError::InvalidOperation);
     }
     SECTION("TargetRightAscension") {
         require_alpaca_error([&]() { driver->set_target_right_ascension(nan); }, alpacacore::AlpacaError::InvalidValue);
@@ -741,7 +744,7 @@ TEST_CASE("OnStep Telescope Driver - non-finite input is rejected", "[onstep][te
         require_alpaca_error([&]() { mount.driver->set_target_right_ascension(nan); },
                              alpacacore::AlpacaError::InvalidValue);
         require_alpaca_error([&]() { (void)mount.driver->get_target_right_ascension(); },
-                             alpacacore::AlpacaError::ValueNotSet);
+                             alpacacore::AlpacaError::InvalidOperation);
     }
     SECTION("SiteElevation") {
         require_alpaca_error([&]() { driver->set_site_elevation(nan); }, alpacacore::AlpacaError::InvalidValue);

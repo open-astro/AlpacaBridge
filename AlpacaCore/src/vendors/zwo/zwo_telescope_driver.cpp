@@ -1863,7 +1863,7 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         check_connected_locked();
         if (!target_dec_set_) {
-            throw AlpacaException("TargetDeclination has not been set", AlpacaError::ValueNotSet);
+            throw AlpacaException::asked_too_early("TargetDeclination has not been set");
         }
         return target_dec_degrees_;
     }
@@ -1889,7 +1889,7 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         check_connected_locked();
         if (!target_ra_set_) {
-            throw AlpacaException("TargetRightAscension has not been set", AlpacaError::ValueNotSet);
+            throw AlpacaException::asked_too_early("TargetRightAscension has not been set");
         }
         return target_ra_hours_;
     }
@@ -2302,7 +2302,7 @@ public:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (!target_ra_set_ || !target_dec_set_) {
-                throw AlpacaException("Target coordinates not set", AlpacaError::ValueNotSet);
+                throw AlpacaException::asked_too_early("Target coordinates not set");
             }
             ra = target_ra_hours_;
             dec = target_dec_degrees_;
@@ -2426,7 +2426,7 @@ public:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (!target_ra_set_ || !target_dec_set_) {
-                throw AlpacaException("Target coordinates not set", AlpacaError::ValueNotSet);
+                throw AlpacaException::asked_too_early("Target coordinates not set");
             }
             target_ra = target_ra_hours_;
             target_dec = target_dec_degrees_;

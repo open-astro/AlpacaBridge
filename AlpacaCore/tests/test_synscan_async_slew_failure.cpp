@@ -596,8 +596,9 @@ TEST_CASE("SynScan PulseGuide - guide position does not publish as target", "[sy
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
 
     driver->pulse_guide(0, 150);
-    require_alpaca_error([&] { (void)driver->get_target_right_ascension(); }, alpacacore::AlpacaError::ValueNotSet);
-    require_alpaca_error([&] { (void)driver->get_target_declination(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&] { (void)driver->get_target_right_ascension(); },
+                         alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&] { (void)driver->get_target_declination(); }, alpacacore::AlpacaError::InvalidOperation);
     driver->set_target_right_ascension(5.5);
     driver->set_target_declination(20.0);
     driver->pulse_guide(1, 150);

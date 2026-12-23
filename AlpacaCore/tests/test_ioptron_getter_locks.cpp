@@ -58,7 +58,7 @@ ioptron::ConnectionInfo endpoint(int port) {
 }
 
 // Times one member. The call may return or throw the contract's AlpacaException (NotConnected during a
-// connect, ValueNotSet before a target is written); what is measured is that it answers at once.
+// connect, InvalidOperation before a target is written); what is measured is that it answers at once.
 template <typename Fn>
 void check_answers_at_once(const char* label, Fn&& fn) {
     INFO(label);
@@ -144,7 +144,7 @@ TEST_CASE("iOptron telescope - members that need no device access answer while a
     check_answers_at_once("AxisRates", [&] { CHECK_FALSE(driver->get_axis_rate_ranges(0).empty()); });
     check_answers_at_once("SupportedActions", [&] { CHECK(driver->get_supported_actions().empty()); });
     // The contract's answers while the connect is still running. The target getters read driver state only,
-    // yet NotConnected precedes ValueNotSet (#2075), so they answer NotConnected until the connect has finished.
+    // yet NotConnected precedes InvalidOperation (#2075), so they answer NotConnected until the connect has finished.
     check_answers_at_once("TargetDeclination", [&] {
         alpacacore::test::require_alpaca_error([&] { driver->get_target_declination(); }, AlpacaError::NotConnected);
     });
@@ -230,7 +230,8 @@ TEST_CASE("iOptron telescope - members that need no device access answer while a
     check_answers_at_once("Connected", [&] { CHECK(driver->get_connected()); });
     check_answers_at_once("SlewSettleTime", [&] { CHECK(driver->get_slew_settle_time() == 0); });
     check_answers_at_once("TargetDeclination", [&] {
-        alpacacore::test::require_alpaca_error([&] { driver->get_target_declination(); }, AlpacaError::ValueNotSet);
+        alpacacore::test::require_alpaca_error([&] { driver->get_target_declination(); },
+                                               AlpacaError::InvalidOperation);
     });
     check_answers_at_once("GuideRate", [&] { CHECK(driver->get_guide_rate().ra > 0.0); });
     check_answers_at_once("TrackingRates", [&] { CHECK(driver->get_tracking_rates().size() == 5); });

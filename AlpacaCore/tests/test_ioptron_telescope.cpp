@@ -340,8 +340,9 @@ TEST_CASE("iOptron Telescope Driver - Target Range Validation over the fake moun
     require_alpaca_error([&]() { driver->set_target_declination(90.1); }, alpacacore::AlpacaError::InvalidValue);
 
     // A rejected write must not mark the target as set.
-    require_alpaca_error([&]() { (void)driver->get_target_right_ascension(); }, alpacacore::AlpacaError::ValueNotSet);
-    require_alpaca_error([&]() { (void)driver->get_target_declination(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&]() { (void)driver->get_target_right_ascension(); },
+                         alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&]() { (void)driver->get_target_declination(); }, alpacacore::AlpacaError::InvalidOperation);
 
     REQUIRE_NOTHROW(driver->set_target_right_ascension(12.0));
     REQUIRE_NOTHROW(driver->set_target_declination(45.0));
@@ -613,7 +614,7 @@ TEST_CASE("iOptron Telescope Driver - HEM27 (0025) GOTO settle is left to the fi
 }
 // open-astro#346, the shape #304 fixed on the Sky-Watcher driver: ASCOM treats
 // TargetRightAscension and TargetDeclination as independent properties, each
-// throwing ValueNotSet until that property itself has been written. One shared
+// throwing InvalidOperation until that property itself has been written. One shared
 // flag let a write to either unlock both, so a client reading the target it
 // did not set got a default 0 rather than an error -- which ConformU reports as
 // "Read before write should generate an error and didn't".
@@ -628,20 +629,21 @@ TEST_CASE("iOptron Telescope Driver - the two target properties are independent"
     REQUIRE(driver->get_connected());
 
     // Neither written yet: both refuse.
-    require_alpaca_error([&]() { (void)driver->get_target_right_ascension(); }, alpacacore::AlpacaError::ValueNotSet);
-    require_alpaca_error([&]() { (void)driver->get_target_declination(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&]() { (void)driver->get_target_right_ascension(); },
+                         alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&]() { (void)driver->get_target_declination(); }, alpacacore::AlpacaError::InvalidOperation);
 
     // RA alone unlocks RA alone. This is the assertion that fails on one
     // shared flag: Dec used to read back 0.0 here.
     driver->set_target_right_ascension(7.25);
     CHECK(driver->get_target_right_ascension() == 7.25);
-    require_alpaca_error([&]() { (void)driver->get_target_declination(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&]() { (void)driver->get_target_declination(); }, alpacacore::AlpacaError::InvalidOperation);
 
     // SlewToTarget, SlewToTargetAsync and SyncToTarget still need BOTH halves:
     // a half-set pair must refuse rather than slew to a default Dec.
-    require_alpaca_error([&]() { driver->slew_to_target(); }, alpacacore::AlpacaError::ValueNotSet);
-    require_alpaca_error([&]() { driver->slew_to_target_async(); }, alpacacore::AlpacaError::ValueNotSet);
-    require_alpaca_error([&]() { driver->sync_to_target(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&]() { driver->slew_to_target(); }, alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&]() { driver->slew_to_target_async(); }, alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&]() { driver->sync_to_target(); }, alpacacore::AlpacaError::InvalidOperation);
 
     // Once Dec is written too, both read back.
     driver->set_target_declination(-30.25);
@@ -653,8 +655,9 @@ TEST_CASE("iOptron Telescope Driver - the two target properties are independent"
     driver->set_connected(false);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
-    require_alpaca_error([&]() { (void)driver->get_target_right_ascension(); }, alpacacore::AlpacaError::ValueNotSet);
-    require_alpaca_error([&]() { (void)driver->get_target_declination(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&]() { (void)driver->get_target_right_ascension(); },
+                         alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&]() { (void)driver->get_target_declination(); }, alpacacore::AlpacaError::InvalidOperation);
 
     driver->set_connected(false);
 }
@@ -7673,7 +7676,8 @@ TEST_CASE("iOptron SyncToCoordinates - a 6 h Sync is refused with InvalidValue a
     CHECK(sent_after(mount, before).empty());
     CHECK(mount.ra_hours() == Catch::Approx(3.0).margin(1e-6));
     CHECK(mount.dec_degrees() == Catch::Approx(20.0).margin(1e-6));
-    require_alpaca_error([&] { (void)driver->get_target_right_ascension(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&] { (void)driver->get_target_right_ascension(); },
+                         alpacacore::AlpacaError::InvalidOperation);
     age_past_connect_grace(clock);
     poll_ticks(clock, 2);
     CHECK(driver->get_right_ascension() == Catch::Approx(3.0).margin(1e-4));  // no offset was stored

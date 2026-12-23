@@ -216,7 +216,7 @@ TEST_CASE("ZWO rejected Sync preserves an active guide pulse and its position of
         rig.driver->sync_to_target();
         FAIL("Sync with incomplete targets must fail");
     } catch (const alpacacore::AlpacaException& ex) {
-        CHECK(ex.error_code() == alpacacore::AlpacaError::ValueNotSet);
+        CHECK(ex.error_code() == alpacacore::AlpacaError::InvalidOperation);
     }
 
     CHECK(rig.driver->get_is_pulse_guiding());
@@ -3137,7 +3137,7 @@ TEST_CASE("ZWO telescope - Park keeps legacy mode-less replies but a failed mode
     }
 }
 
-TEST_CASE("ZWO telescope - SlewToTargetAsync with no target set is ValueNotSet and sends no GOTO",
+TEST_CASE("ZWO telescope - SlewToTargetAsync with no target set is InvalidOperation and sends no GOTO",
           "[zwo][telescope][async]") {
     Rig rig;
     rig.connect();
@@ -3147,7 +3147,7 @@ TEST_CASE("ZWO telescope - SlewToTargetAsync with no target set is ValueNotSet a
     } catch (const alpacacore::AlpacaException& ex) {
         code = ex.error_code();
     }
-    CHECK(code == alpacacore::AlpacaError::ValueNotSet);
+    CHECK(code == alpacacore::AlpacaError::InvalidOperation);
     CHECK(rig.mount.count(":MS") == 0);
     CHECK(read_slewing(*rig.driver) == SlewingRead::False);
 }

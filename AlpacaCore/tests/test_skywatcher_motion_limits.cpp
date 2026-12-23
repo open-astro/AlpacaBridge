@@ -326,8 +326,8 @@ TEST_CASE("SkyWatcher limits - a synchronous goto below the floor is refused and
     // And no driver state either: Slewing stays false and the target
     // properties were not seeded by the refused call.
     CHECK_FALSE(driver->get_slewing());
-    require_alpaca_error([&] { driver->get_target_right_ascension(); }, alpacacore::AlpacaError::ValueNotSet);
-    require_alpaca_error([&] { driver->get_target_declination(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&] { driver->get_target_right_ascension(); }, alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&] { driver->get_target_declination(); }, alpacacore::AlpacaError::InvalidOperation);
     driver->set_connected(false);
 }
 
@@ -353,8 +353,8 @@ TEST_CASE("SkyWatcher limits - an asynchronous goto below the floor is refused a
     CHECK_FALSE(mount.axis_running(1));
     CHECK_FALSE(mount.axis_running(2));
     CHECK_FALSE(driver->get_slewing());
-    require_alpaca_error([&] { driver->get_target_right_ascension(); }, alpacacore::AlpacaError::ValueNotSet);
-    require_alpaca_error([&] { driver->get_target_declination(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&] { driver->get_target_right_ascension(); }, alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&] { driver->get_target_declination(); }, alpacacore::AlpacaError::InvalidOperation);
     driver->set_connected(false);
     // The connection check comes before the limit, and the range check before both.
     require_alpaca_error([&] { driver->slew_to_coordinates_async(ra, kNearPoleDec); },

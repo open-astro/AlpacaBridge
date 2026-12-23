@@ -128,7 +128,7 @@ TEST_CASE("ZWO Mount Telescope Driver - Target Coordinate Set Tracking", "[zwo][
 
     REQUIRE_NOTHROW(driver->set_target_right_ascension(3.0));
     ALPACA_REQUIRE_APPROX(driver->get_target_right_ascension(), 3.0);
-    require_alpaca_error([&]() { (void)driver->get_target_declination(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&]() { (void)driver->get_target_declination(); }, alpacacore::AlpacaError::InvalidOperation);
 
     REQUIRE_NOTHROW(driver->set_target_declination(-20.0));
     ALPACA_REQUIRE_APPROX(driver->get_target_declination(), -20.0);

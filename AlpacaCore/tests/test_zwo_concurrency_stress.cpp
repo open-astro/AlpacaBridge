@@ -562,13 +562,13 @@ TEST_CASE("ZWO mount - concurrent connect/disconnect/slew/pulse stress", "[zwo][
     // than a defect: a getter that races a link teardown reports its
     // unavailable telemetry as DriverException.
     // InvalidValue/InvalidOperation cover a slew or pulse racing another
-    // motion; ValueNotSet covers a target read after a reconnect cleared it.
+    // motion; InvalidOperation covers a target read after a reconnect cleared it.
     // A real defect shows up as a code outside this set, and
     // guard.report() names every distinct one it saw.
     alpacacore::test::StressCallGuard guard{
-        alpacacore::AlpacaError::NotConnected,     alpacacore::AlpacaError::InvalidValue,
+        alpacacore::AlpacaError::NotConnected, alpacacore::AlpacaError::InvalidValue,
         alpacacore::AlpacaError::InvalidOperation, alpacacore::AlpacaError::NotImplemented,
-        alpacacore::AlpacaError::DriverException,  alpacacore::AlpacaError::ValueNotSet};
+        alpacacore::AlpacaError::DriverException};
     alpacacore::test::run_lifecycle_stress(*driver, [&guard](AlpacaDriver& d) {
         auto& scope = static_cast<alpacacore::TelescopeDriver&>(d);
         guard([&] { static_cast<void>(scope.get_tracking()); });

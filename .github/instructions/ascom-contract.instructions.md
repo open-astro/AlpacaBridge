@@ -46,11 +46,8 @@ The iOptron mount follows the same convention. A positive rate on axis 0 sends `
 
 ASCOM treats the two target properties as separate: each getter must refuse a read
 until **that property itself** has been written. The current Master Interfaces
-documentation (revision 1.0.27) specifies `InvalidOperation`; this is a documentation
-revision, not a new telescope interface version. The direct CGX backend follows it.
-The existing Celestron NexStar, SynScan, iOptron, OnStep, ZWO, Bisque and SkyWatcher
-backends and their tests still use `ValueNotSet`, a known migration gap not repaired
-by the CGX PR. Do not copy that legacy error into new implementations.
+documentation (revision 1.0.27) specifies `InvalidOperation`, and every backend answers it (#3921), through
+`AlpacaException::asked_too_early()`, so that the router logs it at DEBUG.
 Every driver therefore carries `target_ra_set_`
 **and** `target_dec_set_`, each set only by its own setter. One flag for both is a
 review-blocking regression — it was the original shape in all seven drivers and took two
@@ -67,9 +64,7 @@ The paths that legitimately define both coordinates at once set or clear both: t
 and sync *coordinate* forms, the post-slew position-override and arrival reads, and the
 connect/disconnect resets. A pulse-guide position estimate is internal state, not either
 public target property (SynScan keeps it separately). `SlewToTarget`,
-`SlewToTargetAsync` and `SyncToTarget` require the pair when supported. CGX reports
-`InvalidOperation` for unset targets; the legacy backends retain `ValueNotSet` pending
-migration — Celestron and SynScan were both missing that check on the
+`SlewToTargetAsync` and `SyncToTarget` require the pair when supported: Celestron and SynScan were both missing that check on the
 synchronous form, which one shared flag hid, since any target write made it pass.
 
 Hardware-free coverage per driver: while connected, read each property before any write

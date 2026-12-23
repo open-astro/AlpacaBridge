@@ -2770,8 +2770,8 @@ TEST_CASE("SynScan Park - an equatorial park overtaken during its GOTO reply lea
     alpacacore::vendor::synscan::seams_for_testing(*driver).wire_turn_wait.set({});
     REQUIRE(park_body.finish(clock));
     alpacacore::test::require_alpaca_error([&] { static_cast<void>(driver->get_target_right_ascension()); },
-                                           alpacacore::AlpacaError::ValueNotSet);
+                                           alpacacore::AlpacaError::InvalidOperation);
     alpacacore::test::require_alpaca_error([&] { static_cast<void>(driver->get_target_declination()); },
-                                           alpacacore::AlpacaError::ValueNotSet);
+                                           alpacacore::AlpacaError::InvalidOperation);
     driver->set_connected(false);
 }
