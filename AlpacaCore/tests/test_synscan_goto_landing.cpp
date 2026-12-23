@@ -75,7 +75,6 @@ constexpr double kCountsPerArcsec = 1.0 / 0.0772;
 constexpr double kSiderealArcsecPerSec = 15.0411;
 
 struct LandingOffsetHandset {
-    std::atomic<uint32_t> ra_raw{0x400000};
     std::atomic<uint32_t> dec_raw{0x100000};
     std::atomic<int> goto_count{0};
     std::atomic<Clock::rep> goto_started{0};
@@ -141,7 +140,10 @@ struct LandingOffsetHandset {
     // A variable-rate RA move replaces tracking on the handset, so `t` reads 0 until the next `T` write.
     std::atomic<bool> ra_move_halts_tracking{false};
     // RA motor: westward speed in arcsec/s (sidereal while tracking, 0 stopped), integrated into ra_raw.
+    // Every access to ra_raw holds ra_motor_mutex: a served `e` read writes ra_raw back, so a case that writes it with
+    // no lock can lose its write to a status poll. Cases use ra_now(), set_ra() and move_ra().
     std::mutex ra_motor_mutex;
+    uint32_t ra_raw = 0x400000;
     double ra_westward_arcsec_per_s = kSiderealArcsecPerSec;
     double ra_carry_counts = 0.0;
     bool ra_moving = false;
@@ -187,7 +189,7 @@ struct LandingOffsetHandset {
         ra_carry_counts += (kSiderealArcsecPerSec - ra_westward_arcsec_per_s) * elapsed * kCountsPerArcsec;
         const auto whole = static_cast<int32_t>(std::trunc(ra_carry_counts));
         ra_carry_counts -= whole;
-        ra_raw.store(static_cast<uint32_t>(static_cast<int32_t>(ra_raw.load()) + whole) & kCountsMask);
+        ra_raw = static_cast<uint32_t>(static_cast<int32_t>(ra_raw) + whole) & kCountsMask;
     }
 
     // Sets the RA motor speed; ends a running timed move when the new speed is a stop or tracking.
@@ -213,7 +215,21 @@ struct LandingOffsetHandset {
     uint32_t ra_now() {
         std::lock_guard<std::mutex> lock(ra_motor_mutex);
         advance_ra_locked();
-        return ra_raw.load();
+        return ra_raw;
+    }
+
+    // Puts the RA axis at `counts` (a Sync, a landing, a case's start position).
+    void set_ra(uint32_t counts) {
+        std::lock_guard<std::mutex> lock(ra_motor_mutex);
+        advance_ra_locked();
+        ra_raw = counts & kCountsMask;
+    }
+
+    // Moves the RA axis by `counts` with no command from the driver, as the handset keypad does.
+    void move_ra(uint32_t counts) {
+        std::lock_guard<std::mutex> lock(ra_motor_mutex);
+        advance_ra_locked();
+        ra_raw = (ra_raw + counts) & kCountsMask;
     }
 
     bool goto_in_progress() const {
@@ -264,7 +280,7 @@ alpacacore::test::FakeMountServer::Responder responder(const std::shared_ptr<Lan
                 const uint32_t ra = static_cast<uint32_t>(std::strtoul(chunk.substr(1, 6).c_str(), nullptr, 16));
                 const uint32_t dec = static_cast<uint32_t>(std::strtoul(chunk.substr(10, 6).c_str(), nullptr, 16));
                 if (chunk[0] == 's') {
-                    st->ra_raw.store(ra);
+                    st->set_ra(ra);
                     st->dec_raw.store(dec);
                     return "#";
                 }
@@ -291,7 +307,7 @@ alpacacore::test::FakeMountServer::Responder responder(const std::shared_ptr<Lan
                 const int32_t requested_dec_move = static_cast<int32_t>(dec) - static_cast<int32_t>(st->dec_raw.load());
                 const uint32_t start_ra = st->ra_now();
                 const uint32_t start_dec = st->dec_raw.load();
-                st->ra_raw.store((ra + offset) & kCountsMask);
+                uint32_t landed_ra = (ra + offset) & kCountsMask;
                 int32_t dec_offset = 0;
                 if (st->dec_scripted.load() && ordinal <= static_cast<int>(st->dec_offset_script.size())) {
                     dec_offset = st->dec_offset_script[static_cast<std::size_t>(ordinal - 1)].load();
@@ -306,13 +322,13 @@ alpacacore::test::FakeMountServer::Responder responder(const std::shared_ptr<Lan
                     const auto signed24 = [](uint32_t delta) {
                         return static_cast<int32_t>((delta & kCountsMask) << 8) >> 8;
                     };
-                    const int32_t ra_travel = signed24(st->ra_raw.load() - start_ra);
+                    const int32_t ra_travel = signed24(landed_ra - start_ra);
                     const int32_t dec_travel = signed24(st->dec_raw.load() - start_dec);
-                    st->ra_raw.store((start_ra + static_cast<uint32_t>(std::lround(ra_travel * fraction))) &
-                                     kCountsMask);
+                    landed_ra = start_ra + static_cast<uint32_t>(std::lround(ra_travel * fraction));
                     st->dec_raw.store((start_dec + static_cast<uint32_t>(std::lround(dec_travel * fraction))) &
                                       kCountsMask);
                 }
+                st->set_ra(landed_ra);
                 st->goto_started.store(st->now().time_since_epoch().count());
                 st->goto_status_unread.store(3);
                 if (ordinal == 1) st->first_goto_at.store(st->goto_started.load());
@@ -1197,7 +1213,7 @@ TEST_CASE("SynScan GOTO landing - the tracking restore of an unconfirmed GOTO dr
     }
     REQUIRE_FALSE(slewing());
     // The stop left the mount one second of RA from where the landing anchored it.
-    st->ra_raw.store((st->ra_now() + static_cast<uint32_t>(std::lround(kCountsPerSecondOfRa))) & kCountsMask);
+    st->move_ra(static_cast<uint32_t>(std::lround(kCountsPerSecondOfRa)));
     advance_idle(clock, std::chrono::milliseconds(2100));
     advance_to_sawtooth_phase(clock, *st, 0.5);
     alpacacore::vendor::synscan::poll_status_now_for_testing(*driver);
@@ -2703,7 +2719,7 @@ TEST_CASE("SynScan GOTO safety - a far miss of exactly a quarter of the starting
     // The mount starts 80,000 counts (6,180") west of the aim, and the first GOTO lands 20,000 counts (1,545") east of
     // it: exactly 1/4 of the starting miss, in counts that make every product of the driver exact. Dec is on the aim.
     constexpr uint32_t kAimRaCounts = 0x400000;  // 6 h
-    st->ra_raw.store(kAimRaCounts + 80000);
+    st->set_ra(kAimRaCounts + 80000);
     st->ra_offset_counts.store(0);
     st->ra_scripted.store(true);
     st->ra_offset_script[0].store(20000);
@@ -3294,7 +3310,7 @@ TEST_CASE("SynScan PulseGuide - a refused RA pulse timer start drops the last kn
     REQUIRE_NOTHROW(run_virtual(clock, [&] { driver->slew_to_coordinates(kTargetRa, kTargetDec); }));
     REQUIRE(true_ra_error_arcsec(*st, kTargetRa) < 3.0);
 
-    st->ra_raw.fetch_add(static_cast<uint32_t>(std::lround(kCountsPerSecondOfRa)));  // 15 arcsec of keypad motion
+    st->move_ra(static_cast<uint32_t>(std::lround(kCountsPerSecondOfRa)));  // 15 arcsec of keypad motion
     const double moved_arcsec = true_ra_error_arcsec(*st, kTargetRa);
     REQUIRE(moved_arcsec > 8.0);
     REQUIRE(moved_arcsec < 22.0);
@@ -3330,8 +3346,8 @@ TEST_CASE("SynScan GOTO landing - an AbortSlew that restores tracking drops the 
     REQUIRE(true_ra_error_arcsec(*st, kTargetRa) < 3.0);
     REQUIRE(driver->get_tracking());  // AbortSlew restores the mode after its RA stop
 
-    st->ignore_nudges.store(true);  // the RA stop must not make the fake drift
-    st->ra_raw.fetch_add(static_cast<uint32_t>(std::lround(kCountsPerSecondOfRa)));  // 15 arcsec of keypad motion
+    st->ignore_nudges.store(true);                                          // the RA stop must not make the fake drift
+    st->move_ra(static_cast<uint32_t>(std::lround(kCountsPerSecondOfRa)));  // 15 arcsec of keypad motion
     const double moved_arcsec = true_ra_error_arcsec(*st, kTargetRa);
     REQUIRE(moved_arcsec > 8.0);
     REQUIRE(moved_arcsec < 22.0);
@@ -3400,7 +3416,7 @@ TEST_CASE("SynScan PulseGuide - an intervening keypad slew invalidates the old r
     keypad_busy = true;
     alpacacore::test::require_alpaca_error([&] { driver->pulse_guide(0, 100); },
                                            alpacacore::AlpacaError::InvalidOperation);
-    st->ra_raw.fetch_add(static_cast<uint32_t>(std::lround(kCountsPerSecondOfRa)));  // 15 arcsec of keypad motion
+    st->move_ra(static_cast<uint32_t>(std::lround(kCountsPerSecondOfRa)));  // 15 arcsec of keypad motion
     keypad_busy = false;
     // Variable-rate writes are blind; fail the write itself so it cannot publish a new guide estimate.
     alpacacore::test::SendFaultGuard<alpacacore::vendor::synscan::SynScanProtocolWrapper> reject_dec(
@@ -4367,7 +4383,7 @@ TEST_CASE("SynScan GOTO landing - a blocking slew overtaken during its final pos
     REQUIRE(rig.run_until([&] { return sample_reads.load() >= final_sample; }));
     REQUIRE(held.wait_entered());
     const double ra_before = rig.driver->get_right_ascension();
-    rig.st->ra_raw.store(rig.st->ra_raw.load() + 5000);  // where the held read will find the mount
+    rig.st->move_ra(5000);  // where the held read will find the mount
     REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(kTargetRa + 1.0, kTargetDec));
     held.release();
     REQUIRE(alpacacore::test::wait_until([&] { return rig.done.load(); }, std::chrono::seconds(5)));
