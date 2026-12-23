@@ -96,8 +96,9 @@ stale means per getter:
 - `RightAscension`, `Declination`, `Altitude`, `Azimuth`, `Tracking`: the last reading; a frame older than 3 s
   refuses with the fault text once three polls failed, and the link is lost after `util::kLinkStalenessBound`
   ([decision 0009](../../docs/decisions/0009-link-loss-and-relink-policy.md)).
-- `Slewing`: true while a slew hold, a motion body, a jog or `CL1` says so; it never ends on the hold alone, only on a
-  device reading (`MM0`, `CL0` read after the dispatch, or a still position at the target).
+- `Slewing`: true while a slew hold, a motion body, a jog or `CL1` says so, and for the settle time after a GoTo landed;
+  a slew never ends on the hold alone, only on a device reading (`MM0`, `CL0` read after the dispatch, or a still
+  position at the target).
 - `SideOfPier`: mechanical, from the Dec axis angle `:CY#` minus the `:CG3#` offset (over 90 is `pierWest`).
   `:CY#` is re-read at every landing and verified stop check; when that re-read fails the stale angle is dropped, not
   served, until the next slow tick reads it. A `:CG3#` the connect missed is asked again in the slow poll tier (every
@@ -129,6 +130,11 @@ stale means per getter:
   `:CL#` poll, attributed by wire sequence so an event read before a dispatch never lands it. A `:Q#` the driver sends
   during its own GoTo expects one `MME` and consumes it. `TODO(rainbowastro-hw):` the `MML`/`MMU`/`MME` codes and
   whether a refused GoTo answers at once (protocol section 9 item 8).
+- SlewSettleTime (#3909, decision 0022 rule 6): `land_motion()` does the landing work first (Tracking back on, `:CY#`,
+  the position), ends the GoTo and starts a `util::SlewSettle`; the body does not wait. In the settle time the mount is
+  at rest: only `Slewing` and a synchronous slew's wait read it. AbortSlew, a slew, Park, FindHome, Unpark, MoveAxis
+  (rate 0 too), a PulseGuide that moves and the end of the session clear it. A refused command, a Sync and a Tracking
+  write do not. Before the landing the refusals above and below stay.
 - MoveAxis: one continuous `AxisRates` range per axis, 0.1x sidereal to the `:CU3#` max preset. A rate that is not
   exactly a preset is written into the matching preset slot (`:Cu0=D.D#` up to 1x, else `:Cu1=`-`:Cu3=` as an integer
   multiple of sidereal, nearest representable value, logged at INFO) and selected; the value read at connect is
