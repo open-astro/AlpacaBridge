@@ -354,6 +354,34 @@ TEST_CASE("SkyWatcher state - a TrackingRate written during a goto applies after
     rig.driver->set_connected(false);
 }
 
+// #3921: a jog or a pulse owns RA as a goto does. The write leaves its rate alone, and its end drives the new one.
+TEST_CASE("SkyWatcher state - a TrackingRate written during an RA jog or pulse applies when it ends (#3921)",
+          "[skywatcher][async][moveaxis][pulse]") {
+    const bool jog = GENERATE(true, false);
+    CAPTURE(jog);
+    Rig rig;
+    rig.call([&] { rig.driver->set_tracking(true); });
+    const auto sidereal = rig.mount.step_period(1);
+    if (jog) {
+        rig.call([&] { rig.driver->move_axis(0, 1.0); });
+    } else {
+        rig.driver->pulse_guide(2, 5000);
+    }
+    REQUIRE(rig.until([&] { return rig.mount.step_period(1) != sidereal; }, 5s));
+    const auto period = rig.mount.step_period(1);
+    const int rate_writes = rig.mount.frames_seen('I');
+    rig.call([&] { rig.driver->set_tracking_rate(1); });
+    CHECK(rig.mount.frames_seen('I') == rate_writes);
+    CHECK(rig.mount.step_period(1) == period);
+    CHECK(rig.mount.axis_running(1));
+    if (jog) rig.call([&] { rig.driver->move_axis(0, 0.0); });
+    const auto rate = [&] {
+        return static_cast<double>(rig.mount.kTimerFreq) / rig.mount.step_period(1) * 360.0 / rig.mount.kCpr * 3600.0;
+    };
+    CHECK(rig.until([&] { return rig.ra_tracks() && std::abs(rate() - 14.511) < 0.01; }, 10s));  // Lunar, arcsec/s
+    rig.driver->set_connected(false);
+}
+
 // The body start is refused after a Tracking=false that was kept for the landing: no landing comes, so RA stops here.
 TEST_CASE("SkyWatcher state - a refused goto start stops the drive a Tracking=false left to it (#3903)",
           "[skywatcher][async][goto-safety]") {

@@ -4,3 +4,6 @@
 - **Sky-Watcher: a MoveAxis keeps its 60 s limit until its stop is answered** (AlpacaCore, issue #3921). A stop, an AbortSlew or a new MoveAxis that failed dropped the limit although the axis could still be moving, and a refused new MoveAxis left `Slewing` true, or `Tracking` true with RA at rest.
 - **Sky-Watcher: a MoveAxis that loses its axis to a newer command leaves that command alone** (AlpacaCore, issue #3921). A MoveAxis whose wait ran out could stop a new slew's axis, and a late MoveAxis stop could end a newer MoveAxis.
 - **Sky-Watcher: an AbortSlew that fails is made good later** (AlpacaCore, issue #3921). The next connect stops an axis it left moving, and the end of a MoveAxis still stops the other axis of the slew it interrupted. An AbortSlew that succeeds settles the earlier one, so a later link loss does not stop a tracking mount.
+
+### Added (tests)
+- **Sky-Watcher: TrackingRate written during a MoveAxis or a guide pulse on RA**, and the two shared mount scenarios for a failed MoveAxis stop that it skipped (issue #3921). It now also runs the scenarios for a lost GOTO and for a stop without status, and every mount has one for a second MoveAxis whose stop is lost.
