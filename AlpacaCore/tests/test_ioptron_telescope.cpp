@@ -937,8 +937,9 @@ using alpacacore::test::wait_until;
 // Decision 0009 rule 3, and rule 5 while the reason is kept.
 void require_lost(alpacacore::TelescopeDriver& driver, std::string_view reason) {
     CHECK_FALSE(driver.get_connected());
+    // The loss reads as Connected false before the port is closed, so a caller that saw it from outside waits here.
+    CHECK(wait_until([] { return io::iOptronProtocolWrapper::link_holder_for_testing() == nullptr; }));
     CHECK(driver.get_device_state().empty());
-    CHECK(io::iOptronProtocolWrapper::link_holder_for_testing() == nullptr);  // the port is released
     require_alpaca_error([&] { (void)driver.get_right_ascension(); }, AlpacaError::NotConnected);
     require_alpaca_error([&] { (void)driver.get_slewing(); }, AlpacaError::NotConnected);
     require_alpaca_error([&] { (void)driver.get_at_park(); }, AlpacaError::NotConnected);

@@ -2939,7 +2939,9 @@ std::function<bool(const std::string&)> after_goto() {
 // Rule 3: Connected false, operations NotConnected, DeviceState empty, the port released.
 void check_lost(alpacacore::TelescopeDriver& driver) {
     CHECK_FALSE(driver.get_connected());
-    CHECK(cel::CelestronProtocolWrapper::link_holder_for_testing() == nullptr);
+    // The loss reads as Connected false before the port is closed, so a caller that saw it from outside waits here.
+    CHECK(alpacacore::test::wait_until(
+        [] { return cel::CelestronProtocolWrapper::link_holder_for_testing() == nullptr; }));
     CHECK(driver.get_device_state().empty());
     CHECK(driver.get_supported_actions().empty());  // the fake answers the GPS module probe, so it was listed
     CHECK_FALSE(driver.can_action("gps_status"));
