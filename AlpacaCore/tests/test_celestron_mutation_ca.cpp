@@ -1310,7 +1310,12 @@ TEST_CASE("Celestron telescope - a failed MoveAxis or AbortSlew stop replaces a 
         REQUIRE(step_until(
             rig, [&] { return alpacacore::test::error_code_of([&] { (void)rig.driver->get_at_home(); }) != 0; }, 40));
         rig.handset->invalid_home_status.store(false);
-        rig.tick(1);  // a good poll clears the latched link fault; the home failure stays stored
+        // The failed stop's check waits on the clock too (#3921), so a clock step could wake it and not the poll. With
+        // both parked, a direct good poll clears the latched link fault; the home failure stays stored.
+        REQUIRE(rig.clock.wait_for_waiters(2, 5s));
+        REQUIRE(cel::poll_status_now_for_testing(*rig.driver));
+        REQUIRE(rig.driver->get_link_fault().empty());
+        REQUIRE(alpacacore::test::error_code_of([&] { (void)rig.driver->get_at_home(); }) != 0);
         CHECK(alpacacore::test::error_code_of([&] {
                   if (abort) {
                       rig.driver->abort_slew();
