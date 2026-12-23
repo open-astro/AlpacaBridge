@@ -45,6 +45,8 @@ This is checked here so a bad report never reaches CI in the first place, but it
 python3 scripts/check_conformu_reports.py main
 ```
 
+For a PR with `--base stable/X.Y`, pass `origin/stable/X.Y` instead of `main` (after `git fetch origin`; `upstream/stable/X.Y` from a fork).
+
 If it reports "nothing to check", skip the rest of this subsection. Otherwise it prints exactly which file and which counts/lines failed — the pass criteria are:
 
 - **JSON reports** (`*.json`) — fail if any of `ErrorCount`, `IssueCount`, `TimingIssuesCount` is non-zero.

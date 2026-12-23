@@ -187,8 +187,9 @@ passes: a failure fails the run and publishes nothing, and the previous nightly 
     branch in the queue, so it is never brought up to date by hand. Its required checks are both
     builds, both sanitizers, `package-deb`, clang-format, clang-tidy, cppcheck, zizmor and Static
     checks. It names each branch, so add a newly cut `stable/X.Y` to it, or that branch gets the
-    rules below.
-  - "stable branch protection" (id 24766374, #924) covers every other `stable/**` branch. It has no
+    rules below (`/bump-release`, "New stable branch", has the steps and the check).
+  - "stable branch protection" (id 24766374, #924) covers every other `stable/**` branch: it
+    excludes by name each branch in the queue ruleset, so exclude a newly cut one here too. It has no
     queue, `Build + test (arm64)` as the one required check, and the branch must be up to date.
 
   Neither enforces status
