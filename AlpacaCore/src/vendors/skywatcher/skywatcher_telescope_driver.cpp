@@ -3325,7 +3325,8 @@ public:
         const std::uint8_t leftover = leftover_axes_locked();
         // A slew that no jog has interrupted, or what an earlier AbortSlew left of one. Read before the cancel, which
         // ends that one's stop check. A read that raises (a latched fault) must not keep the stops below from going out
-        // (open-astro#2068); our own slew flags answer before it, so there is no slew of ours then.
+        // (open-astro#2068). Our own slew flags answer before it, so no slew of ours is under way then, though a failed
+        // one may have left an axis running.
         const bool was_slewing = !manual_axis_slewing_[0] && !manual_axis_slewing_[1] && [&] {
             try {
                 return get_slewing_locked();
@@ -7141,7 +7142,8 @@ private:
             driver_stop_unverified_ = true;  // unverified: the next connect still owes a stop
             ALPACA_LOG_ERROR("SkyWatcher", last_slew_error_);
         } else {
-            // Both are at rest: a stop that failed, or that a relink could not send, is made good (#3921).
+            // Every axis that should rest does: a stop that failed, or that a relink could not send, is made good
+            // (#3921).
             relink_stop_.stop_sent();
             driver_stop_unverified_ = false;
         }
