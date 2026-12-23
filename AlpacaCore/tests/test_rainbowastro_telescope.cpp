@@ -704,7 +704,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - SetPark keeps the current Alt/Az for
 // ── FindHome ────────────────────────────────────────────────────────────────────────────────────────────────────
 
 // Falsified by: rainbowastro_telescope_driver.cpp home_tick() mapping HomeEnd::DecFailed to Land, or land_motion()
-// not setting at_home_ after a CHO.
+// not setting at_home_ after a CHO, or set_tracking(true) not clearing it.
 TEST_CASE("Rainbow Astro Telescope Driver - FindHome on an RST model searches the home switches",
           "[rainbowastro][telescope][unit]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
@@ -724,6 +724,15 @@ TEST_CASE("Rainbow Astro Telescope Driver - FindHome on an RST model searches th
         d.move_axis(0, 20 * kSidereal);
         CHECK_FALSE(d.get_at_home());
         d.move_axis(0, 0.0);
+    }
+    SECTION("AtHome turns false once Tracking is turned on (#3921)") {
+        rig.connect();
+        d.find_home();
+        REQUIRE(rig.step_until([&] { return d.get_at_home(); }));
+        d.set_tracking(false);
+        CHECK(d.get_at_home());
+        d.set_tracking(true);
+        CHECK_FALSE(d.get_at_home());
     }
     SECTION("CH<: the Dec search failed, kept on AtHome and Slewing") {
         rig.mount.set_home_outcome('<');

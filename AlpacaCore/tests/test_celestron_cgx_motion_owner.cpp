@@ -156,6 +156,41 @@ TEST_CASE("Celestron CGX USB Telescope Driver - a stale RA pulse failure refuses
     mount.complete_axis_guide(0x10);
 }
 
+// #3921: the pulse fails and its body returns between the getter's two reads. The read must raise the failure; false
+// would tell the client that the pulse completed.
+TEST_CASE("Celestron CGX USB Telescope Driver - IsPulseGuiding never reads false for a pulse that just failed (#3921)",
+          "[celestron][cgx][telescope][motion-owner]") {
+    alpacacore::test::FakeCelestronCgxMount mount;
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::test::create_cgx_telescope_poll_held(0, owner_info(mount), clock);
+    alpacacore::test::CgxClockCleanup cleanup{driver, clock};
+    connect_home_and_track(mount, *driver);
+
+    // The mount never ends this packet, so the pulse fails past its own deadline.
+    mount.set_auto_complete_motions(false);
+    mount.set_hold_guide_until_completed(true);
+    driver->pulse_guide(2, 100);
+    REQUIRE(driver->get_is_pulse_guiding());
+
+    const auto pulse_failed = [&] {
+        return thrown_by([&] { static_cast<void>(driver->get_is_pulse_guiding()); }).code ==
+               alpacacore::AlpacaError::DriverException;
+    };
+    bool failed_between_reads = false;
+    auto& hook = alpacacore::vendor::celestron::cgx_seams_for_testing(*driver).pulse_guiding_read;
+    hook.set([&] {
+        hook.set({});  // the reads in pulse_failed() run without it
+        failed_between_reads = wait_until([&] {
+            clock.advance(100ms);
+            return pulse_failed();
+        });
+    });
+    CHECK(pulse_failed());
+    CHECK(failed_between_reads);
+    mount.complete_axis_guide(0x10);
+}
+
 TEST_CASE(
     "Celestron CGX USB Telescope Driver - a FindHome or Park that superseded a slew and fails its start leaves the "
     "slew's restore unsent (#2467)",

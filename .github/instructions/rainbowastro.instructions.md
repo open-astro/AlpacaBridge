@@ -139,7 +139,7 @@ stale means per getter:
   whether a refused GoTo answers at once (protocol section 9 item 8).
 - SlewSettleTime (#3909, decision 0022 rule 6): `land_motion()` does the landing work first (Tracking back on, `:CY#`,
   the position), ends the GoTo and starts a `util::SlewSettle`; the body does not wait. In the settle time the mount is
-  at rest: only `Slewing` and a synchronous slew's wait read it. AbortSlew, a slew, Park, FindHome, Unpark, MoveAxis
+  at rest: only `Slewing`, SetPark (refused, #3921) and a synchronous slew's wait read it. AbortSlew, a slew, Park, FindHome, Unpark, MoveAxis
   (rate 0 too), a PulseGuide that moves and the end of the session clear it. A refused command, a Sync and a Tracking
   write do not. Before the landing the refusals above and below stay.
 - MoveAxis: one continuous `AxisRates` range per axis, 0.1x sidereal to the `:CU3#` max preset. A rate that is not

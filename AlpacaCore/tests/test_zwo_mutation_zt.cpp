@@ -495,6 +495,27 @@ TEST_CASE("ZWO telescope - SetPark and Unpark end a running guide pulse", "[zwo]
     CHECK_FALSE(rig.driver->get_is_pulse_guiding());
 }
 
+TEST_CASE("ZWO telescope - SetPark is accepted at once after an AbortSlew at rest", "[zwo][telescope][unit]") {
+    Rig rig;
+    rig.connect();
+    rig.driver->abort_slew();
+    REQUIRE_FALSE(rig.driver->get_slewing());
+    CHECK_NOTHROW(rig.driver->set_park());
+}
+
+TEST_CASE("ZWO telescope - SetPark is refused while the polled status moves", "[zwo][telescope][unit]") {
+    Rig rig;
+    rig.connect();
+    rig.mount.set_moving(true);  // a slew the driver did not start
+    rig.tick();
+    REQUIRE(rig.driver->get_slewing());
+    CHECK(error_code_of([&] { rig.driver->set_park(); }) == AlpacaError::InvalidOperation);
+    rig.mount.set_moving(false);
+    rig.tick();
+    REQUIRE_FALSE(rig.driver->get_slewing());
+    CHECK_NOTHROW(rig.driver->set_park());
+}
+
 TEST_CASE("ZWO telescope - a sync refused on a faulted link publishes no target", "[zwo][telescope][unit][mutation]") {
     Rig rig;
     rig.connect();
@@ -508,7 +529,7 @@ TEST_CASE("ZWO telescope - a sync refused on a faulted link publishes no target"
     rig.mount.override_reply(":GU", "", 0);
     rig.tick();
     REQUIRE(rig.driver->get_link_fault().empty());
-    CHECK(error_code_of([&] { (void)rig.driver->get_target_right_ascension(); }) == AlpacaError::ValueNotSet);
+    CHECK(error_code_of([&] { (void)rig.driver->get_target_right_ascension(); }) == AlpacaError::InvalidOperation);
 }
 
 TEST_CASE("ZWO telescope - DestinationSideOfPier before a connect is NotConnected",
@@ -1060,7 +1081,7 @@ TEST_CASE("ZWO telescope - a completed Unpark or a pulse and abort still superse
 
 // ---- Stop checks -------------------------------------------------------------------------------------------------
 
-TEST_CASE("ZWO telescope - a new slew or an Unpark ends an AbortSlew stop check that is still resending",
+TEST_CASE("ZWO telescope - a new slew ends an AbortSlew stop check that is still resending, an Unpark does not",
           "[zwo][telescope][unit][mutation]") {
     for (const bool unpark : {false, true}) {
         INFO(unpark);
@@ -1071,13 +1092,13 @@ TEST_CASE("ZWO telescope - a new slew or an Unpark ends an AbortSlew stop check 
         rig.driver->abort_slew();
         for (int i = 0; i < 6; ++i) rig.tick();
         if (unpark) {
-            rig.driver->unpark();
+            rig.driver->unpark();  // moves nothing, so the stop is still wanted (#3921)
         } else {
             rig.driver->slew_to_coordinates_async(12.0, 40.0);
         }
         const auto after = rig.stops();
         for (int i = 0; i < 16; ++i) rig.tick();
-        CHECK(rig.stops() == after);
+        CHECK((rig.stops() > after) == unpark);
         rig.mount.ignore_stops(0);
         rig.driver->abort_slew();
     }
@@ -1235,7 +1256,7 @@ TEST_CASE("ZWO telescope - SiderealTime with no site known is refused", "[zwo][t
     rig.mount.override_reply(":GMGE", "e1");  // the mount gives no site either
     rig.connect();
     std::string message;
-    CHECK(error_code_of([&] { (void)rig.driver->get_sidereal_time(); }, &message) == AlpacaError::DriverException);
+    CHECK(error_code_of([&] { (void)rig.driver->get_sidereal_time(); }, &message) == AlpacaError::InvalidOperation);
     CHECK(message == "SiteLongitude is not available for SiderealTime");
 }
 

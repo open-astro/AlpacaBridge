@@ -913,7 +913,7 @@ TEST_CASE("Bisque snapshot - AbortSlew during the SlewToCoordinatesAsync exchang
 }
 
 // Falsified by: bisque_telescope_driver.cpp, wait_for_slew_complete: clear slewing_cached_ without the
-// `owns_slewing_locked(claim)` check.
+// check_waiting_slew() before it.
 TEST_CASE("Bisque snapshot - a SlewToCoordinates that completes does not clear the Slewing of a retarget",
           "[bisque][telescope][snapshot]") {
     Rig rig;
@@ -928,18 +928,14 @@ TEST_CASE("Bisque snapshot - a SlewToCoordinates that completes does not clear t
         rig.driver->slew_to_coordinates_async(6.0, 11.0);
     });
     std::atomic<bool> done{false};
-    std::atomic<bool> threw{false};
+    std::atomic<int> code{0};
     std::thread worker([&] {
-        try {
-            rig.driver->slew_to_coordinates(5.0, 10.0);
-        } catch (...) {
-            threw = true;
-        }
+        code = alpacacore::test::error_code_of([&] { rig.driver->slew_to_coordinates(5.0, 10.0); });
         done = true;
     });
     step_clock_until(rig.clock, done);  // the landing gate's 500 ms sleep (#2410)
     worker.join();
-    CHECK_FALSE(threw.load());
+    CHECK(code.load() == alpacacore::AlpacaError::InvalidOperation);  // #3921: the retarget took it over
     bq::seams_for_testing(*rig.driver).slew_complete.set({});
     REQUIRE(retargeted);
     REQUIRE(rig.mount.slew_commands.load() == 2);

@@ -730,7 +730,7 @@ TEST_CASE("SkyWatcher snapshot - a faulted or lost link refuses the targets and 
     }
     REQUIRE(driver->get_link_fault().empty());
     CHECK(driver->get_target_right_ascension() == 5.0);  // the refused writes stored nothing
-    require_alpaca_error([&] { (void)driver->get_target_declination(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&] { (void)driver->get_target_declination(); }, alpacacore::AlpacaError::InvalidOperation);
     driver->set_target_declination(10.0);
     CHECK(driver->get_target_declination() == 10.0);
     CHECK(driver->get_target_right_ascension() == 5.0);

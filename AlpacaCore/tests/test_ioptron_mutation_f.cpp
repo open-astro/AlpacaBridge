@@ -279,8 +279,7 @@ TEST_CASE("iOptron telescope - after AbortSlew a synchronous GOTO's landing wait
     REQUIRE(checking);
     REQUIRE(returned);
     const std::string message = message_of(error);
-    CHECK(contains(message, "from the target"));
-    CHECK(contains(message, "a newer motion owns the mount, so no stop was sent"));
+    CHECK(contains(message, "The slew was ended by another motion command, a stop or a new connection"));
     CHECK(rig.mount.count(":Q#") == stops);
     io::set_state_poll_paused_for_testing(*rig.driver, false);
 }

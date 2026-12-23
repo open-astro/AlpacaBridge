@@ -35,8 +35,6 @@ using alpacacore::test::FakeSkyWatcherMount;
 using alpacacore::test::Scenario;
 namespace sw = alpacacore::vendor::skywatcher;
 
-constexpr const char* kNoSuchFault = "a move is a series of motor frames, and the board fake loses all or none";
-
 constexpr double kLatitude = -33.856784;  // made-up site (Sydney Opera House),
                                           // never a real observing site
 constexpr double kLongitude = 151.215297;
@@ -102,6 +100,10 @@ protected:
         }
     }
 
+    void lose_stops(bool on) override { board_.lose_frames(on ? "KL" : ""); }
+    void lose_go_tos(bool on) override { board_.lose_frames(on ? "S" : ""); }
+    void lose_status_reads(bool on) override { board_.lose_frames(on ? "fj" : ""); }
+
     // A GOTO takes seconds here and lands by itself before the driver has given
     // up on its stop.
     bool checks_stop(const State& s) const override { return !s.slewing && SteppedSequence::checks_stop(s); }
@@ -158,16 +160,13 @@ TEST_CASE("Sky-Watcher - shared motion scenarios", "[skywatcher][telescope][unit
     alpacacore::test::MountScenarios::run(
         [] { return std::make_unique<SkyWatcherSequence>(); },
         {.skips = {
-             {Scenario::FailedGoToEndsJog, kNoSuchFault},
-             {Scenario::StopWithoutStatus, kNoSuchFault},
-             {Scenario::FailedStopKeepsCap, "a failed stop drops the cap (#3921)"},
-             {Scenario::FailedAbortKeepsCap, "a failed stop drops the cap (#3921)"},
+             {Scenario::RelinkStopsGoToTrackingOff, "the board lands its GOTO before the driver finds the link lost"},
              {Scenario::JogOverHome, "a MoveAxis fails the AutoHome it interrupts, and Slewing raises that (#3903)"},
-             {Scenario::LostCapStopRaises, kNoSuchFault},
-             {Scenario::LostJogReply, kNoSuchFault},
+             {Scenario::LostJogReply, "the driver sends a frame with no reply again, so one lost reply fails no start"},
              {Scenario::DisconnectKeepsGoTo, "the driver runs a GOTO itself, and its Disconnect stops both axes"},
+             {Scenario::SetParkAfterReconnect, "its Disconnect stops both axes, so no GOTO runs on"},
              {Scenario::SilentMountDisconnect, "its verified stop of both axes takes longer on a silent board"},
-             {Scenario::StoppedParkRaises, kNoSuchFault},
+             {Scenario::StoppedParkRaises, "a Park whose axes stop short ends as parked: no landing check (#3987)"},
              {Scenario::ParkDuringUnpark, "the board has no park command, so an Unpark sends none"},
          }});
 }

@@ -123,6 +123,8 @@ struct LandingOffsetHandset {
     std::atomic<bool> reroll{false};
     // A GOTO asked to move Dec by 16" or less lands this many counts off, alternating sign (backlash-shaped).
     std::atomic<int32_t> dec_short_move_scatter{0};
+    // The handset takes no command and answers none (powered down behind a live TCP link).
+    std::atomic<bool> mute{false};
     // Timed moves: `P` variable-rate start records the axis velocity; the stop applies the displacement.
     std::atomic<bool> ignore_nudges{false};
     std::atomic<int> nudge_starts{0};
@@ -158,7 +160,7 @@ struct LandingOffsetHandset {
         ra_motor_since = task_clock.now();
     }
     std::atomic<Clock::rep> last_nudge_stop_at{0};
-    // The motion commands (P, M, T, r) in the order they reached the handset.
+    // The motion commands (P, M, T, r) and the handshake's V in the order they reached the handset.
     std::mutex wire_mutex;
     std::vector<std::string> wire;
     void record_wire(const std::string& chunk) {
@@ -248,7 +250,8 @@ std::string hex24(uint32_t raw) {
 alpacacore::test::FakeMountServer::Responder responder(const std::shared_ptr<LandingOffsetHandset>& st) {
     return [st](const std::string& chunk) -> std::string {
         if (chunk.empty()) return "0#";
-        if (chunk[0] == 'P' || chunk[0] == 'M' || chunk[0] == 'T' || chunk[0] == 'r') {
+        if (st->mute.load()) return "";
+        if (chunk[0] == 'P' || chunk[0] == 'M' || chunk[0] == 'T' || chunk[0] == 'r' || chunk[0] == 'V') {
             st->record_wire(chunk);
         }
         switch (chunk[0]) {
@@ -1570,6 +1573,19 @@ bool is_dec_rate(const std::string& command) {
     return command.size() >= 8 && command[0] == 'P' && command[1] == 3 && command[2] == 17;
 }
 bool is_dec_rate_stop(const std::string& command) { return is_dec_rate(command) && command[4] == 0 && command[5] == 0; }
+// Any Dec stop: the variable-rate one, or AbortSlew's fixed-rate one (2).
+bool is_dec_stop(const std::string& command) {
+    return is_dec_rate_stop(command) ||
+           (command.size() >= 8 && command[0] == 'P' && command[1] == 2 && command[2] == 17 && command[4] == 0);
+}
+
+// An RA landing move uses a variable rate (3) on the RA motor (16).
+bool is_ra_rate(const std::string& command) {
+    return command.size() >= 8 && command[0] == 'P' && command[1] == 3 && command[2] == 16;
+}
+bool is_ra_rate_start(const std::string& command) {
+    return is_ra_rate(command) && (command[4] != 0 || command[5] != 0);
+}
 
 // An async slew whose landing ends with one long Dec move (11.6" at 2"/s, about 6 s), started and not yet stopped.
 // The landing move keeps the wire turn from its start to its stop (decision 0006, "Claim"); a newer initiator that
@@ -1580,7 +1596,13 @@ struct LongDecNudge {
     std::unique_ptr<alpacacore::test::FakeMountServer> server;
     std::unique_ptr<alpacacore::TelescopeDriver> driver;
     std::size_t nudge_start = 0;  // the move's start in the wire log
-    LongDecNudge() {
+    // `slew` starts the slew and returns: SlewToCoordinatesAsync, or a blocking one the case runs on its own thread.
+    // The default is its own constructor: GCC 13 rejects a Catch2 macro in a default argument.
+    LongDecNudge()
+        : LongDecNudge([](alpacacore::TelescopeDriver& d) {
+              REQUIRE_NOTHROW(d.slew_to_coordinates_async(kTargetRa, kTargetDec));
+          }) {}
+    explicit LongDecNudge(const std::function<void(alpacacore::TelescopeDriver&)>& slew) {
         st->attach(clock);
         st->ra_offset_counts.store(0);        // RA lands on target
         st->dec_offset_script[0].store(150);  // Dec lands 11.6" off: inside a timed move's reach
@@ -1590,7 +1612,7 @@ struct LongDecNudge {
         driver = make_driver(server->port(), clock);
         REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
         driver->set_guide_rate(alpacacore::GuideRate{2.0 / 3600.0, 2.0 / 3600.0});
-        REQUIRE_NOTHROW(driver->slew_to_coordinates_async(kTargetRa, kTargetDec));
+        slew(*driver);
         const auto deadline = Clock::now() + kRealLimit;
         while (st->nudge_starts.load() < 1 && Clock::now() < deadline) {
             step_virtual(clock);
@@ -1634,33 +1656,252 @@ struct LongDecNudge {
     }
 };
 
+// An async slew, with tracking on (mode 2), whose landing ends with one long RA move (11.6" at 2"/s), started and not
+// yet stopped.
+struct LongRaNudge {
+    alpacacore::test::FakeTaskClock clock;
+    std::shared_ptr<LandingOffsetHandset> st = std::make_shared<LandingOffsetHandset>();
+    alpacacore::test::FakeMountServer server{responder(st)};
+    std::unique_ptr<alpacacore::TelescopeDriver> driver;
+    LongRaNudge() {
+        st->attach(clock);
+        st->ra_offset_counts.store(150);
+        REQUIRE(server.ok());
+        driver = make_driver(server.port(), clock, 200);
+        REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+        REQUIRE_NOTHROW(driver->set_tracking(true));
+        driver->set_guide_rate(alpacacore::GuideRate{2.0 / 3600.0, 2.0 / 3600.0});
+        REQUIRE_NOTHROW(driver->slew_to_coordinates_async(kTargetRa, kTargetDec));
+        const auto deadline = Clock::now() + kRealLimit;
+        while (st->nudge_starts.load() < 1 && Clock::now() < deadline) {
+            step_virtual(clock);
+        }
+        REQUIRE(st->nudge_starts.load() == 1);
+    }
+};
+
 // One stop exchange plus a margin, with the fake's instant answers.
 constexpr long kWaiterBoundMs = 500;
 
 }  // namespace
 
+namespace {
+
+using SynScanSendFault = alpacacore::test::SendFaultGuard<alpacacore::vendor::synscan::SynScanProtocolWrapper>;
+
+// Steps virtual time until the running slew fails, and returns why.
+std::string slew_failure(alpacacore::test::FakeTaskClock& clock, alpacacore::TelescopeDriver& driver) {
+    std::string message;
+    const auto deadline = Clock::now() + kRealLimit;
+    while (message.empty() && Clock::now() < deadline) {
+        try {
+            (void)driver.get_slewing();
+            step_virtual(clock);
+        } catch (const alpacacore::AlpacaException& e) {
+            message = e.what();
+        }
+    }
+    return message;
+}
+
+// The cap stops a Dec axis whose landing move may still run: a rate-0 the handset receives, beyond `before`.
+bool capped_dec_stop(LongDecNudge& n, std::ptrdiff_t before) {
+    return alpacacore::test::step_until(n.clock,
+                                        [&] {
+                                            const auto wire = n.st->wire_log();
+                                            return std::count_if(wire.begin(), wire.end(), is_dec_rate_stop) > before;
+                                        },
+                                        {.limit = std::chrono::seconds(70)});
+}
+
+}  // namespace
+
 // The landing move's stop is tried three times: a Dec stop that never goes out fails the slew after exactly three.
+// The axis then still runs, so it is capped as a MoveAxis is (#3921).
 TEST_CASE("SynScan GOTO landing - a landing move whose stop never goes out is tried three times then fails the slew",
           "[synscan][initiator-supersede][goto-landing][send-fault]") {
-    using SynScanSendFault = alpacacore::test::SendFaultGuard<alpacacore::vendor::synscan::SynScanProtocolWrapper>;
     LongDecNudge n;
     SynScanSendFault fault(EHOSTUNREACH, is_dec_rate_stop);
     fault.arm();
-    std::string message;
-    const auto deadline = Clock::now() + kRealLimit;
-    while (Clock::now() < deadline) {
-        try {
-            (void)n.driver->get_slewing();
-        } catch (const alpacacore::AlpacaException& e) {
-            message = e.what();
-            break;
-        }
-        step_virtual(n.clock);
-    }
-    CHECK(message.find("Landing move stop failed on axis 1") != std::string::npos);
+    CHECK(slew_failure(n.clock, *n.driver).find("Landing move stop failed on axis 1") != std::string::npos);
     CHECK(fault.failed() == 3);
     fault.disarm();
+    CHECK(capped_dec_stop(n, 0));
+    CHECK(n.st->axis_counts_per_s[1].load() == 0.0);
     n.driver->set_connected(false);
+}
+
+// A start that failed may still have reached the handset (only its reply lost), so the axis is capped too (#3921).
+TEST_CASE("SynScan GOTO landing - a landing move whose start fails is stopped by the cap",
+          "[synscan][goto-landing][send-fault]") {
+    LongDecNudge n;
+    REQUIRE(alpacacore::test::step_until(n.clock, [&] { return !n.driver->get_slewing(); }));
+    const auto wire = n.st->wire_log();
+    const auto stops = std::count_if(wire.begin(), wire.end(), is_dec_rate_stop);
+    n.st->dec_offset_script[1].store(150);  // the second GOTO needs a landing move as well
+    SynScanSendFault fault(EHOSTUNREACH, [](const auto& c) { return is_dec_rate(c) && !is_dec_rate_stop(c); });
+    fault.arm();
+    REQUIRE_NOTHROW(n.driver->slew_to_coordinates_async(kTargetRa, kTargetDec));
+    CHECK_FALSE(slew_failure(n.clock, *n.driver).empty());
+    REQUIRE(fault.failed() >= 1);
+    fault.disarm();
+    CHECK(capped_dec_stop(n, stops));
+    n.driver->set_connected(false);
+}
+
+// The stop of an RA landing move goes unanswered, and the handset is then silent until the link is lost: the next
+// Connect stops the mount before its handshake (#3921).
+TEST_CASE("SynScan GOTO landing - a landing move the link loss left running is stopped by the next Connect",
+          "[synscan][goto-landing][link-lost]") {
+    LongRaNudge n;
+    auto& clock = n.clock;
+    auto& st = n.st;
+    auto& driver = n.driver;
+
+    st->fail_t.store(true);  // the move's stop, the tracking restore, never lands
+    CHECK(slew_failure(clock, *driver).find("Landing move stop failed on axis 0") != std::string::npos);
+    REQUIRE(driver->get_connected());  // the stop failed on a link still up
+    st->mute.store(true);
+    REQUIRE(alpacacore::test::step_until(clock, [&] { return !driver->get_connected(); }));
+    st->mute.store(false);
+    st->fail_t.store(false);
+    const auto before = static_cast<std::ptrdiff_t>(st->wire_log().size());
+    alpacacore::test::call_stepping(clock, [&] { driver->set_connected(true); });  // the relink stop is verified
+    REQUIRE(driver->get_connected());
+
+    const auto wire = st->wire_log();
+    const auto handshake = std::find_if(wire.begin() + before, wire.end(), [](const auto& c) { return c[0] == 'V'; });
+    REQUIRE(handshake != wire.end());
+    // The relink's RA stop is the fixed-rate one (2), rate 0.
+    CHECK(std::any_of(wire.begin() + before, handshake, [](const auto& c) {
+        return c.size() >= 8 && c[0] == 'P' && c[1] == 2 && c[2] == 16 && c[4] == 0;
+    }));
+    driver->set_connected(false);
+}
+
+// The cap's stop restores the tracking the failed landing stop owed: Tracking reads true again, so slews are not
+// refused on a mount that tracks. Slewing keeps the landing failure, which is why the axis ran on (#3921).
+TEST_CASE("SynScan GOTO landing - the cap after a failed RA landing stop gives Tracking back",
+          "[synscan][goto-landing]") {
+    LongRaNudge n;
+    n.st->fail_t.store(true);
+    CHECK(slew_failure(n.clock, *n.driver).find("Landing move stop failed on axis 0") != std::string::npos);
+    CHECK_FALSE(n.driver->get_tracking());
+    n.st->fail_t.store(false);
+    CHECK(alpacacore::test::step_until(n.clock, [&] { return n.st->tracking_mode.load() == 2; },
+                                       {.limit = std::chrono::seconds(70)}));
+    CHECK(alpacacore::test::step_until(n.clock, [&] { return n.driver->get_tracking(); },
+                                       {.limit = std::chrono::seconds(5)}));
+    CHECK(slew_failure(n.clock, *n.driver).find("Landing move stop failed on axis 0") != std::string::npos);
+    n.driver->set_connected(false);
+}
+
+// The same for MoveAxis(0, 0) whose rate command fails: the stop that ends the axis later restores tracking (#3921).
+TEST_CASE("SynScan MoveAxis - the stop after a failed MoveAxis(0, 0) gives Tracking back",
+          "[synscan][telescope][send-fault]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<LandingOffsetHandset>();
+    st->attach(clock);
+    alpacacore::test::FakeMountServer server(responder(st));
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    REQUIRE_NOTHROW(driver->set_tracking(true));
+    REQUIRE_NOTHROW(driver->move_axis(0, 0.5));
+    auto& cap_spawn = alpacacore::vendor::synscan::seams_for_testing(*driver).move_axis_cap_spawn;
+    SECTION("the cap stops it") {}
+    SECTION("the cap cannot start, so its emergency stop does") {
+        cap_spawn.set([](std::function<void()>) -> std::thread {
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        });
+    }
+    std::atomic<int> failures{1};
+    SynScanSendFault fault(EHOSTUNREACH, [&](const auto& c) {
+        return is_ra_rate(c) && !is_ra_rate_start(c) && failures.fetch_sub(1) > 0;
+    });
+    fault.arm();
+    CHECK_THROWS_AS(driver->move_axis(0, 0.0), alpacacore::AlpacaException);
+    REQUIRE(fault.failed() == 1);
+    CHECK(alpacacore::test::step_until(clock, [&] { return driver->get_tracking(); },
+                                       {.limit = std::chrono::seconds(70)}));
+    CHECK(st->tracking_mode.load() == 2);
+    cap_spawn.set({});
+    driver->set_connected(false);
+}
+
+// A landing stop that fails after a newer command took the axes still leaves the axis running: the newer command may
+// not stop it either (#3921).
+TEST_CASE("SynScan GOTO landing - a failed landing stop is owed after the landing was superseded",
+          "[synscan][initiator-supersede][goto-landing][send-fault]") {
+    LongDecNudge n;
+    SECTION("by a slew whose GOTO is lost") {
+        std::atomic<int> failures{3};
+        SynScanSendFault fault(EHOSTUNREACH, [&](const std::string& c) {
+            return c[0] == 'r' || (is_dec_rate_stop(c) && failures.fetch_sub(1) > 0);
+        });
+        fault.arm();
+        REQUIRE_NOTHROW(n.driver->slew_to_coordinates_async(kTargetRa, kTargetDec));
+        CHECK(slew_failure(n.clock, *n.driver).find("SlewToCoordinatesAsync failed") != std::string::npos);
+        CHECK(failures.load() <= 0);
+        const auto stopped = [&] {
+            const auto wire = n.st->wire_log();
+            return std::any_of(wire.begin(), wire.end(), is_dec_stop);
+        };
+        CHECK(alpacacore::test::step_until(n.clock, stopped, {.limit = std::chrono::seconds(70)}));
+    }
+    SECTION("by an AbortSlew whose stops fail") {
+        SynScanSendFault fault(EHOSTUNREACH, [](const std::string& c) { return c[0] == 'M' || is_dec_stop(c); });
+        fault.arm();
+        CHECK_THROWS_AS(n.driver->abort_slew(), alpacacore::AlpacaException);
+        fault.disarm();
+        CHECK(capped_dec_stop(n, 0));
+    }
+    n.driver->set_connected(false);
+}
+
+// A Disconnect cuts the landing move short, and its interrupt can cost the move its stop: the Disconnect sends it
+// before the close, as for a MoveAxis (#3904, #3921). It does not join a blocking slew, so it waits for that move's
+// turn.
+TEST_CASE("SynScan GOTO landing - a Disconnect during a landing move stops the axis before the close",
+          "[synscan][goto-landing][send-fault]") {
+    std::thread caller;
+    std::atomic<bool> hold{false};
+    std::function<void(alpacacore::TelescopeDriver&)> slew = [](auto& d) {
+        d.slew_to_coordinates_async(kTargetRa, kTargetDec);
+    };
+    SECTION("of an async slew") {}
+    SECTION("of a blocking slew") {
+        hold = true;
+        slew = [&](auto& d) {
+            caller = std::thread([&d] {
+                try {
+                    d.slew_to_coordinates(kTargetRa, kTargetDec);
+                } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): the Disconnect ends it
+                }
+            });
+        };
+    }
+    LongDecNudge n(slew);
+    std::atomic<bool> queued{false};
+    std::atomic<int> failures{3};
+    SynScanSendFault fault(EHOSTUNREACH, [&](const std::string& c) {
+        if (!is_dec_rate_stop(c)) return false;
+        const int left = failures.fetch_sub(1);
+        // The last failure of the blocking slew's move waits until the Disconnect is queued behind its turn.
+        if (left == 1 && hold.load()) {
+            (void)alpacacore::test::wait_until([&] { return queued.load(); }, std::chrono::milliseconds(500));
+        }
+        return left > 0;
+    });
+    fault.arm();
+    auto& turn_wait = alpacacore::vendor::synscan::seams_for_testing(*n.driver).wire_turn_wait;
+    turn_wait.set([&] { queued = true; });
+    n.driver->set_connected(false);
+    turn_wait.set({});
+    if (caller.joinable()) caller.join();
+    CHECK(fault.failed() == 3);
+    const auto wire = n.st->wire_log();
+    CHECK(std::any_of(wire.begin(), wire.end(), is_dec_stop));
 }
 
 TEST_CASE("SynScan initiator supersede - AbortSlew during a long landing move waits for its stop only",
@@ -1726,13 +1967,6 @@ namespace {
 
 // A tracking write: `T` and the mode byte (0 is off).
 bool is_tracking_write(const std::string& command) { return command.size() >= 2 && command[0] == 'T'; }
-// An RA landing move uses a variable rate (3) on the RA motor (16).
-bool is_ra_rate(const std::string& command) {
-    return command.size() >= 8 && command[0] == 'P' && command[1] == 3 && command[2] == 16;
-}
-bool is_ra_rate_start(const std::string& command) {
-    return is_ra_rate(command) && (command[4] != 0 || command[5] != 0);
-}
 
 }  // namespace
 
