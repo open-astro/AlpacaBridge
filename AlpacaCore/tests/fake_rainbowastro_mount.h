@@ -66,6 +66,9 @@
 //     southern hemisphere. The model's side follows the hour angle (a mount that tracked past the meridian and kept
 //     its side needs set_pier_side_override()), so a case keeps its positions away from hour angle 0. Real pulse
 //     displacement at the guide rate: a jog adds to tracking here; the mount may replace it.
+//   - The pole: a Dec jog goes on through it, and :GR# then reads 12 h away with |Dec| falling again (sky_locked()),
+//     at once and at Dec 90 exactly. TODO(rainbowastro-hw): what the mount reports there, and what :CY# reads past the
+//     pole of a southern site (here an angle beyond -90 or 270, which the driver's over-90 rule does not turn over).
 //   - Whether the mount accepts a command written while an ack is unread (set_drop_command_with_unread_ack()).
 //   - A second :MS# during a GoTo retargets it here with no frame for the first; a :Q# during homing sends no frame;
 //     :Mx# during a GoTo or homing is ignored; :MML#/:MMU# come at once (P§9 #8 asks whether they do).
@@ -205,6 +208,7 @@ public:
         config.latitude_degrees = -33.856784;
         config.longitude_degrees = 151.215297;
         config.slew_deg_per_s = 1500.0 * kVendorSiderealDegPerSec;
+        config.cyclic_dec_axis = true;  // a Dec jog goes on through the pole (sky_locked())
         return config;
     }
 
@@ -526,6 +530,12 @@ public:
     int firmware() const {
         std::lock_guard<std::mutex> lock(mutex_);
         return firmware_;
+    }
+    /// The sky position :GR#/:GD# report: motion()'s own, but for a Dec jog that went through a pole.
+    std::pair<double, double> sky_position() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const Sky sky = sky_locked();
+        return {sky.ra_hours, sky.dec_degrees};
     }
     bool tracking() const { return model_.tracking(); }
     int tracking_rate_code() const {
@@ -971,6 +981,19 @@ private:
 
     // ---- motion ----
 
+    // What the mount reports: the model's Dec is the axis's own, past +-90 once a jog went through a pole. There the
+    // sky Dec is folded back and the RA is the other half of the hour circle; the wire sense and :CY# need no change.
+    // TODO(rainbowastro-hw): that the mount reports it so (RST-protocol.md section 9 items 16 and 17).
+    struct Sky {
+        double ra_hours = 0.0;
+        double dec_degrees = 0.0;
+    };
+    Sky sky_locked() const {
+        const auto s = model_.state();
+        if (std::fabs(s.dec_degrees) <= 90.0) return {s.ra_hours, s.dec_degrees};
+        return {std::fmod(s.ra_hours + 12.0, 24.0), std::copysign(180.0, s.dec_degrees) - s.dec_degrees};
+    }
+
     double selected_rate_deg_per_s_locked() const { return preset_[selected_slot_] * kVendorSiderealDegPerSec; }
 
     int pier_side_locked() const { return pier_side_override_.value_or(model_.state().pier_side); }
@@ -1062,9 +1085,10 @@ private:
     // The mount stands within an arcsecond of the GoTo target already (a zero-length GoTo).
     bool at_target_locked(bool equatorial) const {
         if (equatorial) {
-            double dra = std::fabs(model_.ra_hours() - target_ra_) * 15.0;
+            const Sky sky = sky_locked();
+            double dra = std::fabs(sky.ra_hours - target_ra_) * 15.0;
             dra = std::min(dra, 360.0 - dra);
-            return dra * 3600.0 < 1.0 && std::fabs(model_.dec_degrees() - target_dec_) * 3600.0 < 1.0;
+            return dra * 3600.0 < 1.0 && std::fabs(sky.dec_degrees - target_dec_) * 3600.0 < 1.0;
         }
         double daz = std::fabs(model_.azimuth_degrees() - target_az_);
         daz = std::min(daz, 360.0 - daz);
@@ -1176,8 +1200,8 @@ private:
             std::snprintf(fw, sizeof(fw), "AV%06d", firmware_);
             return reply(fw);
         }
-        if (is(":GR#")) return reply("GR" + hms_tenths(model_.ra_hours()));
-        if (is(":GD#")) return reply("GD" + dms_tenths(model_.dec_degrees()));
+        if (is(":GR#")) return reply("GR" + hms_tenths(sky_locked().ra_hours));
+        if (is(":GD#")) return reply("GD" + dms_tenths(sky_locked().dec_degrees));
         if (is(":GA#")) return reply("GA" + dms_tenths(model_.altitude_degrees()));
         if (is(":GZ#")) return reply("GZ" + azimuth_tenths(model_.azimuth_degrees()));
         if (is(":Gt#")) return reply("Gt" + dms_whole(model_.site_latitude_degrees(), 2));

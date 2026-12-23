@@ -1026,19 +1026,16 @@ TEST_CASE("Celestron host clock - a blocking SlewToCoordinates that times out ho
         }
         done = true;
     });
-    for (int step = 0; step < 200 && !done.load(); ++step) {
-        (void)rig.clock.wait_for_waiters(2, std::chrono::milliseconds(200));  // the paused poll and the wait
-        rig.clock.advance(std::chrono::seconds(1));
-        (void)rig.clock.wait_for_woken_settled(std::chrono::seconds(5));
-    }
-    REQUIRE(wait_until([&] { return done.load(); }));
-    slewing.join();
-    // #2699: the timeout's stop is verified on its own slot, and Slewing holds until it is. The stop's
-    // cancel (M) ended the GOTO; let the check finish.
-    for (int step = 0; step < 20 && rig.clock.wait_for_waiters(2, std::chrono::milliseconds(200)); ++step) {
-        rig.clock.advance(std::chrono::milliseconds(250));
-        (void)rig.clock.wait_for_woken_settled(std::chrono::seconds(5));
-    }
+    const auto returned = [&] { return done.load(); };
+    CHECK(alpacacore::test::wait_for_caller(rig.clock, slewing.get_id(), returned));
+    const bool finished = alpacacore::test::step_until(
+        rig.clock, returned, {.step = std::chrono::seconds(1), .limit = std::chrono::seconds(200)});
+    alpacacore::test::join_or_abort(slewing, returned, rig.clock, std::chrono::seconds(1));
+    REQUIRE(finished);
+    // #2699: the timeout's stop is verified on its own slot, and the re-sync waits for it. The stop's cancel (M) ended
+    // the GOTO; let the check finish, however late its body starts: only the paused poll is then on the clock.
+    REQUIRE(rig.advance_until(
+        [&] { return rig.clock.waiter_count() == 1 && rig.clock.wait_for_quiescent(std::chrono::milliseconds(0)); }));
     rig.st->aligned = false;  // the re-sync leaves an aligned hand controller alone
     CHECK(error.find("Slew timed out") != std::string::npos);
     CHECK_THROWS(rig.driver->get_slewing());  // the failure is kept for Slewing

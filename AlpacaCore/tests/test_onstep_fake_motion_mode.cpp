@@ -116,6 +116,46 @@ TEST_CASE("FakeOnStepMount - a GOTO reports slewing and the target only after it
     CHECK(std::remainder(rig.ra_hours() - aim_ra, 24.0) == Catch::Approx(0.0).margin(1e-3));
 }
 
+// OnStepX Goto.cpp poll() moves the axis targets with the sky only while mount.isTracking(): an untracked GOTO keeps
+// the hour angle its target had when the :MS# went out, and a Tracking write during a GOTO changes which of the two it
+// holds.
+TEST_CASE("FakeOnStepMount - a GOTO with tracking off lands on its target's hour angle, not its RA",
+          "[onstep][fake][mount-model][unit]") {
+    ModelledOnStep rig;
+    const double lst = rig.mount.motion().lst_hours();
+    rig.sync_to(lst, "-30*00:00:00");
+    REQUIRE(rig.ask(":ST0#") == "1");
+    const auto hour_angle = [&] { return rig.mount.motion().hour_angle_hours(); };
+    rig.set_target(lst + 5.0, "-30*00:00:00");  // hour angle -5 h: 75 degrees, about 19 s at 4 deg/s
+    REQUIRE(rig.ask(":MS#") == "0");
+
+    SECTION("untracked throughout") {
+        rig.advance(seconds(60));
+        CHECK_FALSE(rig.slewing());
+        CHECK_FALSE(rig.tracking());
+        CHECK(hour_angle() == Catch::Approx(-5.0).margin(1e-3));
+        // 60 s later the sky has moved on by 60 s of sidereal time, landed or not.
+        CHECK(std::remainder(rig.ra_hours() - (lst + 5.0), 24.0) == Catch::Approx(60.0 / 3600.0).margin(1e-3));
+    }
+    SECTION("tracking turned on during the GOTO") {
+        rig.advance(seconds(10));
+        REQUIRE(rig.ask(":Te#") == "1");
+        CHECK(rig.slewing());
+        rig.advance(seconds(60));
+        CHECK_FALSE(rig.slewing());
+        CHECK(std::remainder(rig.ra_hours() - (lst + 5.0), 24.0) == Catch::Approx(0.0).margin(1e-3));
+    }
+    SECTION("tracking on, then off during the GOTO") {
+        REQUIRE(rig.ask(":Te#") == "1");
+        rig.advance(seconds(10));
+        REQUIRE(rig.ask(":ST0#") == "1");
+        CHECK(rig.slewing());
+        rig.advance(seconds(60));
+        CHECK_FALSE(rig.slewing());
+        CHECK(hour_angle() == Catch::Approx(-5.0 + 10.0 / 3600.0).margin(5e-4));
+    }
+}
+
 TEST_CASE("FakeOnStepMount - :MS# is refused with the firmware's digit and :GE# keeps the code",
           "[onstep][fake][mount-model][unit]") {
     ModelledOnStep rig;

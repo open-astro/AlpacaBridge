@@ -56,6 +56,7 @@ using alpacacore::test::age_past_connect_grace;
 using alpacacore::test::FakeIoptronMount;
 using alpacacore::test::FakeTaskClock;
 using alpacacore::test::require_alpaca_error;
+using alpacacore::test::run_stepping_clock;
 using alpacacore::test::wait_for_ioptron_connect_parked;
 using alpacacore::test::wait_until;
 using namespace std::chrono_literals;
@@ -142,23 +143,6 @@ std::string last_pulse(const FakeIoptronMount& mount) {
 }
 
 int pulse_commands(const FakeIoptronMount& mount) { return mount.count(":Z"); }
-
-// Runs `call` (a call that waits on the clock) on its own thread, stepping the clock 500 ms at a time until it
-// returns, and returns what it threw.
-std::exception_ptr run_stepping_clock(FakeTaskClock& clock, const std::function<void()>& call) {
-    auto done = std::async(std::launch::async, [&]() -> std::exception_ptr {
-        try {
-            call();
-        } catch (...) {
-            return std::current_exception();
-        }
-        return nullptr;
-    });
-    for (int i = 0; i < 2000 && done.wait_for(5ms) != std::future_status::ready; ++i) {
-        advance_polling(clock, 500ms);
-    }
-    return done.get();
-}
 
 std::string message_of(const std::exception_ptr& error, int* code = nullptr) {
     try {

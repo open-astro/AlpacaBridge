@@ -82,6 +82,15 @@ struct Rig {
     Rig(const std::string& path, alpacacore::util::TaskClock& clock) {
         camera = alpacacore::vendor::ioptron::create_iguider_camera(0, path, v4l2, clock);
     }
+
+    // Stops the frames and returns once the stream worker's read has met the stall. A frame read before the stall is
+    // then done with: it cannot serve an exposure started next, nor restart the 10 s stall period after an advance().
+    // Not for a case that holds the worker in the fake.
+    void stall() {
+        fake.stalled = true;
+        const int reads = fake.stalled_reads.load();
+        REQUIRE(alpacacore::test::wait_until([&] { return fake.stalled_reads.load() > reads; }));
+    }
 };
 
 std::unique_ptr<alpacacore::CameraDriver> disconnected_camera(int device_number = 0) {
@@ -276,7 +285,7 @@ TEST_CASE("iOptron iGuider Camera Driver - State machine", "[ioptron][iguider][c
     }
 
     // No frames: the exposure stays Exposing until it is aborted.
-    rig.fake.stalled = true;
+    rig.stall();
     c.start_exposure(0.01, true);
     CHECK(c.get_camera_state() == CameraState::Exposing);
     CHECK(c.get_image_ready() == false);
@@ -304,13 +313,13 @@ TEST_CASE("iOptron iGuider Camera Driver - PercentCompleted only while Exposing"
         alpacacore::test::require_percent_completed_unavailable(c);
     }
     SECTION("idle after an aborted exposure") {
-        rig.fake.stalled = true;
+        rig.stall();
         c.start_exposure(0.01, true);
         c.abort_exposure();
         alpacacore::test::require_percent_completed_unavailable(c);
     }
     SECTION("while exposing") {
-        rig.fake.stalled = true;
+        rig.stall();
         c.start_exposure(0.01, true);
         alpacacore::test::require_percent_completed_available(c);
         c.abort_exposure();
@@ -324,7 +333,7 @@ TEST_CASE("iOptron iGuider Camera Driver - exposure progress includes the readou
     Rig rig("", clock);
     auto& camera = *rig.camera;
     camera.set_connected(true);
-    rig.fake.stalled = true;
+    rig.stall();
 
     camera.start_exposure(0.01, true);
     CHECK(camera.get_percent_completed() == 0.0);
@@ -344,7 +353,7 @@ TEST_CASE("iOptron iGuider Camera Driver - a latched link fault surfaces before 
     c.set_connected(true);
     REQUIRE(rig.fake.wait_for_frames(3, std::chrono::seconds(2)));
 
-    rig.fake.stalled = true;
+    rig.stall();
     c.start_exposure(0.01, true);
     clock.advance(std::chrono::seconds(11));
     REQUIRE(wait_until([&] { return !c.get_link_fault().empty(); }));
@@ -506,7 +515,7 @@ TEST_CASE("iOptron iGuider Camera Driver - A new exposure or a geometry write is
     auto& c = *rig.camera;
     c.set_connected(true);
 
-    rig.fake.stalled = true;
+    rig.stall();
     c.start_exposure(0.01, true);
     require_alpaca_error([&] { c.start_exposure(2.0, true); }, AlpacaError::InvalidOperation);
     require_alpaca_error([&] { c.set_num_x(640); }, AlpacaError::InvalidOperation);
@@ -576,7 +585,7 @@ TEST_CASE("iOptron iGuider Camera Driver - A stalled stream latches a link fault
     CHECK(rig.fake.control(Control::Gain) == 160);
     const int writes_before_stall = rig.fake.control_writes.load();
 
-    rig.fake.stalled = true;
+    rig.stall();
     c.start_exposure(0.01, true);
     clock.advance(std::chrono::seconds(11));
     REQUIRE(wait_until([&] { return !c.get_link_fault().empty(); }));
@@ -647,7 +656,7 @@ TEST_CASE("iOptron iGuider Camera Driver - LastExposure values follow successful
     c.set_connected(true);
     REQUIRE(rig.fake.wait_for_frames(3, std::chrono::seconds(2)));
     const auto fail_exposure = [&](double seconds) {
-        rig.fake.stalled = true;
+        rig.stall();
         c.start_exposure(seconds, true);
         clock.advance(std::chrono::seconds(11));
         REQUIRE(wait_until([&] { return !c.get_link_fault().empty(); }));
@@ -680,14 +689,8 @@ TEST_CASE("iOptron iGuider Camera Driver - LastExposure duration survives pendin
     Rig rig("", clock);
     auto& c = *rig.camera;
     c.set_connected(true);
-    const auto stall = [&] {
-        rig.fake.stalled = true;
-        const int reads = rig.fake.stalled_reads.load();
-        REQUIRE(wait_until([&] { return rig.fake.stalled_reads.load() > reads; }));
-    };
-
     alpacacore::test::require_last_exposure_unset(c);
-    stall();
+    rig.stall();
     c.start_exposure(1.2, true);
     alpacacore::test::require_last_exposure_unset(c);
     c.abort_exposure();
@@ -698,7 +701,7 @@ TEST_CASE("iOptron iGuider Camera Driver - LastExposure duration survives pendin
     const auto image_a = expose(c, 1.2);
     CHECK(image_a.data[0] == FakeIGuiderV4L2::exposure_marker(78));
     CHECK(c.get_last_exposure_duration() == 1.0);
-    stall();
+    rig.stall();
     c.start_exposure(2.2, true);
     CHECK(c.get_last_exposure_duration() == 1.0);
     CHECK_FALSE(c.get_image_ready());
@@ -741,7 +744,7 @@ TEST_CASE("iOptron iGuider Camera Driver - LastExposure start refuses an unverif
     alpacacore::test::require_last_exposure_unset(c);
     expose(c, 0.01);
     require_alpaca_error([&] { (void)c.get_last_exposure_start_time(); }, AlpacaError::PropertyNotImplemented);
-    rig.fake.stalled = true;
+    rig.stall();
     c.start_exposure(0.02, true);
     require_alpaca_error([&] { (void)c.get_last_exposure_start_time(); }, AlpacaError::PropertyNotImplemented);
     c.abort_exposure();
@@ -1000,7 +1003,7 @@ TEST_CASE("iOptron iGuider Camera Driver - A fault standing past the staleness b
     c.set_connected(true);
     REQUIRE(rig.fake.wait_for_frames(3, std::chrono::seconds(2)));
 
-    rig.fake.stalled = true;
+    rig.stall();
     clock.advance(std::chrono::seconds(11));
     REQUIRE(wait_until([&] { return !c.get_link_fault().empty(); }));
     CHECK(c.get_connected());  // younger than the bound: a fault, not a loss
@@ -1030,7 +1033,7 @@ TEST_CASE("iOptron iGuider Camera Driver - Disconnect clears a read fault report
     c.set_connected(true);
     if (already_faulted) {
         REQUIRE(rig.fake.wait_for_frames(3, std::chrono::seconds(2)));
-        rig.fake.stalled = true;
+        rig.stall();
         clock.advance(std::chrono::seconds(11));
         REQUIRE(wait_until([&] { return !c.get_link_fault().empty(); }));
         REQUIRE(c.get_connected());
