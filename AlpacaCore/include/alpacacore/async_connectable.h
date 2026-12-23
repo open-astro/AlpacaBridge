@@ -53,7 +53,9 @@ namespace alpacacore {
  *   success reply, then calls Connect() is following the Alpaca spec to the
  *   letter, and ConformU 4.4 does exactly that: the dropped connect fails its
  *   ConnectToDevice phase ("connected without error but Connected Get
- *   returned False"). Newer request wins in both directions.
+ *   returned False"). Newer request wins in both directions: a disconnect
+ *   during the disconnect task, asynchronous or on the client's own thread,
+ *   cancels the queued connect.
  *   When both flags are somehow pending, disconnect wins (hardware left
  *   energized unattended is a safety problem; a missed connect is visible).
  * - conn_task_ only transitions to Idle inside the task's tail UNDER
@@ -283,9 +285,15 @@ protected:
     /// disconnect synchronously itself. No stale-flag window (the round-4
     /// TOCTOU: check-then-record without the lock let a finishing tail slip
     /// between, leaving a flag no task would ever honor).
+    ///
+    /// With a disconnect task in flight it cancels the connect queued behind
+    /// that task, as start_connection_task(false) does: the client's newest
+    /// request is this disconnect. The task's own call cancels nothing: a
+    /// connect queued before the task got here is newer than the task.
     bool record_disconnect_if_connect_in_flight(bool connected_now) {
         std::lock_guard<std::mutex> pending_lock(pending_mutex_);
         if (conn_task_.load() != kConnConnect) {
+            if (std::this_thread::get_id() != task_thread_) pending_connect_ = false;
             return false;
         }
         ALPACA_LOG_TRACE(log_tag_, std::string("record_disconnect_if_connect_in_flight: recording, connected_now=") +
@@ -358,6 +366,10 @@ protected:
 private:
     void run_connection_task(bool connect, std::uint64_t request) {
         ALPACA_LOG_TRACE(log_tag_, std::string("run_connection_task: entry connect=") + (connect ? "true" : "false"));
+        {
+            std::lock_guard<std::mutex> pending_lock(pending_mutex_);
+            task_thread_ = std::this_thread::get_id();
+        }
         bool last_failed = false;
         // Cleared at the start of the attempt, not at the end of the previous
         // one: a client reading the reason has to see it belong to the attempt
@@ -464,6 +476,8 @@ private:
                 // The connect this flag was for has ended; a deferred connect starts with it clear.
                 connect_cancel_.store(false);
                 conn_task_.store(need_disconnect ? kConnDisconnect : need_connect ? kConnConnect : kConnIdle);
+                // A later thread may get this thread's id.
+                if (!need_disconnect && !need_connect) task_thread_ = {};
             }
             ALPACA_LOG_TRACE(log_tag_, std::string("run_connection_task: tail connected_now=") +
                                            (connected_now ? "true" : "false") +
@@ -537,9 +551,10 @@ private:
     std::string log_tag_;
     std::atomic<ConnTaskState> conn_task_{kConnIdle};
     std::mutex connection_mutex_;  // guards shutting_down_, thread spawn, Idle publish
-    std::mutex pending_mutex_;     // leaf lock for pending_disconnect_ only
+    std::mutex pending_mutex_;     // leaf lock for the pending flags and task_thread_
     bool pending_disconnect_ = false;
     bool pending_connect_ = false;  // under pending_mutex_, mirror of the above
+    std::thread::id task_thread_;   // under pending_mutex_: the running task's thread, none while Idle
     std::atomic<bool> connect_cancel_{false};  // see connect_cancel()
     bool shutting_down_ = false;    // under connection_mutex_
     // Leaf lock, taken by nothing else and never held across a driver call.

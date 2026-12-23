@@ -53,6 +53,8 @@ std::int32_t map_error_code(int error_code) {
         case AE::OperationCancelled:
             return ErrorCode::OPERATION_CANCELLED;
         default:
+            // So does a driver-specific number: 0x500 to 0xFFF is the driver's own range (ASCOM).
+            if (error_code >= AE::DriverException && error_code <= AE::DriverSpecificLast) return error_code;
             return ErrorCode::DRIVER_ERROR;
     }
 }

@@ -822,9 +822,9 @@ TEST_CASE("SkyWatcher limits - a MoveAxis that supersedes a synchronous slew is 
     driver->set_connected(false);
 }
 
-// Tracking off supersedes the slew without touching its flags, so the slew ends
-// them itself, or Slewing reads true for the rest of the session.
-TEST_CASE("SkyWatcher limits - Tracking off that supersedes a synchronous slew lets Slewing end",
+// Tracking off leaves both axes to the slew (#3903): the slew lands, ends its
+// flags and restarts no drive.
+TEST_CASE("SkyWatcher limits - Tracking off during a synchronous slew holds after the landing",
           "[skywatcher][telescope][limits]") {
     FakeTaskClock clock;
     FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
@@ -848,13 +848,14 @@ TEST_CASE("SkyWatcher limits - Tracking off that supersedes a synchronous slew l
     REQUIRE(follow_until(clock, [&] { return mount.axis_running(2); }, std::chrono::milliseconds(5000)));
 
     driver->set_tracking(false);
-    REQUIRE(pump_until(clock, mount, [&] { return result.load() != -1; }, std::chrono::seconds(10)));
+    REQUIRE(pump_until(clock, mount, [&] { return result.load() != -1; }, std::chrono::seconds(30)));
     sync_slew.join();
-    CHECK(result.load() == alpacacore::AlpacaError::InvalidOperation);
-    // the board ends the Dec goto
-    REQUIRE(pump_until(clock, mount, [&] { return !mount.axis_running(2); }, std::chrono::seconds(15)));
+    CHECK(result.load() == 0);
     settle_status_poll(clock, mount);
     CHECK_FALSE(driver->get_slewing());
+    CHECK_FALSE(driver->get_tracking());
+    CHECK_FALSE(mount.axis_running(1));
+    CHECK_FALSE(mount.axis_running(2));
     driver->set_connected(false);
 }
 
@@ -1322,8 +1323,7 @@ TEST_CASE("SkyWatcher limits - a guard body superseded inside its Dec stop leave
     release_new.set_value();
     CHECK(pump_until(
         clock, mount, [&] { return !mount.axis_running(1) && !mount.axis_running(2); }, std::chrono::seconds(10)));
-    sw::seams_for_testing(*driver).limit_guard_spawn.set(nullptr);
-    sw::seams_for_testing(*driver).move_axis_stop_spawn.set(nullptr);
+    // The hooks stay installed: the guard may still be starting a stop, and the disconnect joins it.
     pumped(clock, mount, [&] { driver->set_connected(false); });
 }
 
@@ -1667,8 +1667,7 @@ TEST_CASE("SkyWatcher limits - a guard body superseded in its last stop leaves t
         clock, mount, [&] { return sw::detail::limit_guard_bodies_running() == 0; }, std::chrono::seconds(10)));
     new_guard.release();
     CHECK(pump_until(clock, mount, [&] { return !mount.axis_running(1); }, std::chrono::seconds(10)));
-    sw::seams_for_testing(*driver).limit_guard_spawn.set(nullptr);
-    sw::seams_for_testing(*driver).move_axis_stop_spawn.set(nullptr);
+    // The hooks stay installed: the guard may still be starting a stop, and the disconnect joins it.
     pumped(clock, mount, [&] { driver->set_connected(false); });
 }
 

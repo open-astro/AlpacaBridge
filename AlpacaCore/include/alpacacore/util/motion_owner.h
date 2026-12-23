@@ -235,6 +235,10 @@ public:
     /// one still runs until its body finishes. Call under the driver mutex_.
     bool slew_running() const { return slew_active_ && stop_reason(slew_) != StopReason::Superseded; }
 
+    /// True while the newest slew, park or home drives its axes: as slew_running(), but false from the stop that
+    /// cancels it, although its body still ends. Call under the driver mutex_.
+    bool slew_owns_axes() const { return slew_active_ && stop_reason(slew_) == StopReason::None; }
+
 private:
     MotionClaim take(std::uint8_t axes) {
         MotionClaim claim;

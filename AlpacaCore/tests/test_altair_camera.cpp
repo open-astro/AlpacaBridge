@@ -418,3 +418,13 @@ TEST_CASE("Altair Camera Driver - a thermal reading over 10 s old is refused thr
     auto driver = alpacacore::vendor::altair::create_altair_camera(0, 0, fake, clock);
     alpacacore::test::check_thermal_readings_through_an_exposure(*driver, fake, clock);
 }
+
+// Falsified by: touptek_camera_driver.cpp cooler_write() sending while an exposure runs.
+TEST_CASE("Altair Camera Driver - the cooler members send nothing during an exposure and the writes follow it (#3922)",
+          "[altair][camera][unit][taskclock][cooler][issue3922]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeToupTekSDK fake;
+    fake.cameras.push_back(FakeToupTekSDK::default_camera("altair-0", "Altair One"));  // cooled
+    auto driver = alpacacore::vendor::altair::create_altair_camera(0, 0, fake, clock);
+    alpacacore::test::check_cooler_through_an_exposure(*driver, fake, clock);
+}

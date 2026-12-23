@@ -60,6 +60,10 @@ constexpr std::size_t kMaxHeldFrames = 32;
 constexpr std::chrono::seconds kHeldFrameSpacing{20};
 static_assert((kMaxHeldFrames - 2) * kHeldFrameSpacing > kAllskyStaticCompareAge);
 
+// A poll that finds the wall clock this far from the task clock's count since the last read logs a host clock step.
+// NTP's slew stays well below it; the sun takes the new time either way.
+constexpr std::chrono::seconds kWallStepLogged{60};
+
 using TaskTime = util::TaskClock::clock::time_point;
 
 // Takes its copy by value and edits it in place (#2894).
@@ -208,8 +212,8 @@ public:
                 std::lock_guard<std::mutex> lock(data_mutex_);
                 link_health_.reset();
                 clear_reading_locked();
-                wall_at_connect_ = wall_();
-                task_at_connect_ = clock_.now();
+                wall_anchor_ = wall_();
+                task_anchor_ = clock_.now();
             }
             (void)link_lost_at_.consume();
             probe();
@@ -375,10 +379,26 @@ private:
         return std::max<std::chrono::nanoseconds>(kAllskyStaleAfter, 3 * config_.poll_interval);
     }
 
-    // The wall time now: the wall clock read at Connect plus the task clock's time since (decision 0005).
+    // The wall time now: the wall clock last read, at Connect or at a poll, plus the task clock's time since
+    // (decision 0005).
     std::chrono::system_clock::time_point wall_now_locked() const {
-        return wall_at_connect_ +
-               std::chrono::duration_cast<std::chrono::system_clock::duration>(clock_.now() - task_at_connect_);
+        return wall_anchor_ +
+               std::chrono::duration_cast<std::chrono::system_clock::duration>(clock_.now() - task_anchor_);
+    }
+
+    // Each poll reads the wall clock again, so a host clock step while connected reaches the sun check within one
+    // poll (#3970): a board with no battery-backed clock can boot hours behind and be stepped by NTP after a client
+    // connected, and a Conditions Safety monitor holds the connection for as long as the bridge runs. The frame times
+    // and the 5-minute compare stay on the task clock.
+    void anchor_wall_locked() {
+        const auto wall = wall_();
+        const auto step = std::chrono::duration_cast<std::chrono::seconds>(wall - wall_now_locked());
+        if (step >= kWallStepLogged || step <= -kWallStepLogged) {
+            ALPACA_LOG_INFO(kDriverComponent, "Host clock stepped by " + std::to_string(step.count()) +
+                                                  " s since the last poll: the sun is computed from the new time");
+        }
+        wall_anchor_ = wall;
+        task_anchor_ = clock_.now();
     }
 
     // A client's Disconnect and Connect drop the held reading and its HTTP validators, but keep the star positions
@@ -482,6 +502,7 @@ private:
 
     // A fetched frame into the reading. A 304 changes nothing: the held frame keeps its age.
     void store_locked(const Fetched& fetched) {
+        anchor_wall_locked();
         if (fetched.not_modified) {
             ALPACA_LOG_DEBUG(kDriverComponent, "Image unchanged (304): nothing downloaded");
             return;
@@ -664,8 +685,8 @@ private:
     std::deque<FrameStars> history_;
     std::string etag_;  // the held frame's validators, sent with the next request
     std::string last_modified_;
-    std::chrono::system_clock::time_point wall_at_connect_{};
-    TaskTime task_at_connect_{};
+    std::chrono::system_clock::time_point wall_anchor_{};
+    TaskTime task_anchor_{};
 
     // The Connect's wait before its second HEAD (#3819); nothing notifies it, it wakes every kProbeRetrySlice.
     std::mutex probe_retry_mutex_;

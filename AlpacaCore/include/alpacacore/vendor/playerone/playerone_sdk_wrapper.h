@@ -120,6 +120,12 @@ public:
     virtual std::string get_sdk_version() = 0;
     virtual std::vector<PlayerOneCameraInfo> enumerate_cameras() = 0;
     virtual void open_camera(int camera_id) = 0;
+    // Closes an open another device still holds when it no longer reaches the camera (issue #3922): after a pull and a
+    // replug the thermal switch can hold the old plug's open, which a camera's Connect would share. Asks the open for
+    // the temperature: a reading below absolute zero, or a code that means the camera is gone, is a dead open. The
+    // holders keep their count, and the next open_camera() opens the camera again. Nothing for a camera that is not
+    // open or whose open answers. Call it only from a camera's Connect, when no exposure can run on the open.
+    virtual void close_stale_open(int camera_id) = 0;
     virtual void init_camera(int camera_id) = 0;
     virtual void close_camera(int camera_id) = 0;
     // Whether a Player One USB device on the bus at this camera's open has since left it, replugged or not
@@ -191,6 +197,7 @@ public:
     // camera and switch (dew heater / fan) devices can share one SDK handle:
     // the camera is physically closed only when the last user disconnects.
     void open_camera(int camera_id) override;
+    void close_stale_open(int camera_id) override;
     void init_camera(int camera_id) override;
     void close_camera(int camera_id) override;
     bool camera_replugged(int camera_id) override;

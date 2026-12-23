@@ -1191,6 +1191,10 @@ private:
                                           "; the emergency stop failed: " + stop_error.what(),
                                       code);
             }
+            proxy_.with_state([this, axis](Proxy::State&) {
+                axis_moving_[static_cast<std::size_t>(axis)] = false;  // stopped: no longer this server's jog
+                offset_model_.drop(proxy_.clock().now());
+            });
             throw AlpacaException(
                 std::string("MoveAxis: the cap on the move could not start, so the axis was stopped: ") + e.what(),
                 code);

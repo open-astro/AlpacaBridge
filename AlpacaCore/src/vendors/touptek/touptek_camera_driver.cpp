@@ -298,7 +298,7 @@ public:
         // pending disconnect by staying down. Both read the snapshot above: a Connect that found the link open
         // stays a no-op if a loss lands now, and the poller or the next call closes it (no teardown ran here).
         if (connected && consume_pending_disconnect(open)) {
-            return;
+            connected = false;  // the newer Disconnect wins: of a lost link it still closes the handle below
         }
         if (connected == open && (connected || !lost)) {
             // Connect/disconnect are idempotent (ASCOM): a redundant call while
@@ -382,6 +382,8 @@ public:
             std::string hardware;
             std::string fpga;
             std::string production_date;
+            std::optional<bool> cooler_on;
+            std::optional<int> cooler_target;
             try {
                 sdk.put_trigger_mode(handle, 1);  // software trigger
 
@@ -434,17 +436,26 @@ public:
                 // Shown beside the firmware in the web UI only (issue #1997); a
                 // model that cannot answer one leaves it out, and never fails the
                 // connect over it.
-                const auto best_effort = [&](const char* what, auto read) {
+                const auto best_effort = [&](const char* what, auto read) -> decltype(read()) {
                     try {
                         return read();
                     } catch (const std::exception& e) {
                         ALPACA_LOG_DEBUG(branding_.label, std::string(what) + " failed: " + e.what());
-                        return std::string();
+                        return {};
                     }
                 };
                 hardware = best_effort("get_HwVersion", [&] { return sdk.get_hw_version(handle); });
                 fpga = best_effort("get_FpgaVersion", [&] { return sdk.get_fpga_version(handle); });
                 production_date = best_effort("get_ProductionDate", [&] { return sdk.get_production_date(handle); });
+                // What CoolerOn and SetCCDTemperature answer during an exposure (cooler_read).
+                if (info.supports_cooler) {
+                    cooler_on =
+                        best_effort("get_Option(TEC)", [&] { return std::optional(sdk.get_tec_enable(handle)); });
+                }
+                if (info.supports_tec_onoff) {
+                    cooler_target = best_effort("get_Option(TECTARGET)",
+                                                [&] { return std::optional(sdk.get_tec_target_deciC(handle)); });
+                }
 
                 sdk.start_pull_mode(handle, &ToupTekCameraDriver::on_event_static, this);
             } catch (const AlpacaException&) {
@@ -485,6 +496,8 @@ public:
                 roi_dirty_ = true;
                 format_dirty_ = true;
                 reset_connection_state_locked();
+                cooler_on_.value = cooler_on;
+                cooler_target_.value = cooler_target;
                 // start_pull_mode above established a reusable stream. A client
                 // may send AbortExposure while no exposure is active (PHD2 does
                 // this when Loop stops); that must not tear this stream down.
@@ -513,6 +526,10 @@ public:
         // waits on readout_mutex_ (decision 0016 item 6). The exposure body is
         // already joined (disconnect_and_join() above), which also cleared the
         // image, the kept failure and LastExposure*.
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (link_.is_open()) send_held_cooler_writes_locked();
+        }
         close_held_handle();
     }
 
@@ -617,7 +634,9 @@ public:
     double get_ccd_temperature() const override {
         ensure_connected();
         auto& sdk = sdk_;
-        return with_handle([&](HToupcam h) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        refuse_thermal_read_while_closing_locked();
+        return with_handle_locked([&](HToupcam h) {
             if (!cache_serves_locked(temperature_cache_valid_, temperature_cache_time_, "CCDTemperature")) {
                 read_temperature_locked(h, sdk);
             }
@@ -628,14 +647,12 @@ public:
     bool get_cooler_on() const override {
         ensure_connected();
         require_cooler();
-        auto& sdk = sdk_;
-        return with_handle([&](HToupcam h) { return sdk.get_tec_enable(h); });
+        return cooler_read(cooler_on_, "CoolerOn", [this](HToupcam h) { return sdk_.get_tec_enable(h); });
     }
     void set_cooler_on(bool cooler_on) override {
         ensure_connected();
         require_cooler();
-        auto& sdk = sdk_;
-        with_handle([&](HToupcam h) { sdk.put_tec_enable(h, cooler_on); });
+        cooler_write(cooler_on_, cooler_on, [this](HToupcam h, bool on) { sdk_.put_tec_enable(h, on); });
     }
     double get_cooler_power() const override {
         ensure_connected();
@@ -647,13 +664,18 @@ public:
         // once per connection. A failed live read propagates (issue #3377).
         int v = 0;
         int vmax = 0;
-        with_handle([&](HToupcam h) {
-            if (!cache_serves_locked(tec_cache_valid_, tec_cache_time_, "CoolerPower")) {
-                read_tec_voltage_locked(h, sdk);
-            }
-            v = tec_voltage_deciV_;
-            vmax = tec_voltage_max_deciV_;
-        });
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            refuse_thermal_read_while_closing_locked();
+            with_handle_locked([&](HToupcam h) {
+                if (cooler_on_.value == false) return;  // ICameraV4: zero while CoolerOn is false
+                if (!cache_serves_locked(tec_cache_valid_, tec_cache_time_, "CoolerPower")) {
+                    read_tec_voltage_locked(h, sdk);
+                }
+                v = tec_voltage_deciV_;
+                vmax = tec_voltage_max_deciV_;
+            });
+        }
         if (vmax <= 0) return 0.0;
         double pct = (static_cast<double>(v) / static_cast<double>(vmax)) * 100.0;
         if (pct < 0.0) pct = 0.0;
@@ -772,9 +794,14 @@ public:
         ensure_connected();
         if (!pulse_guiding_.load()) return false;
         try {
-            auto& sdk = sdk_;
-            bool guiding = with_handle([&](HToupcam h) { return sdk.is_guiding(h); });
-            if (!guiding) pulse_guiding_.store(false);
+            // The flag is cleared under the mutex_ hold of the read: a PulseGuide sends its pulse under mutex_ before
+            // it sets the flag, so an answer about the pulse before never clears the flag of the next one.
+            const bool guiding = with_handle([&](HToupcam h) {
+                const bool running = sdk_.is_guiding(h);
+                if (!running) pulse_guiding_.store(false);
+                return running;
+            });
+            seams_.guiding_read();  // test seam: the next PulseGuide lands here
             return guiding;
         } catch (const std::exception& e) {
             if (util::is_link_loss(e)) throw;
@@ -1009,21 +1036,23 @@ public:
 
     double get_set_ccd_temperature() const override {
         ensure_connected();
-        auto& sdk = sdk_;
-        int t = with_handle([&](HToupcam h) { return sdk.get_tec_target_deciC(h); });
+        require_ccd_setpoint();
+        const int t = cooler_read(cooler_target_, "SetCCDTemperature",
+                                  [this](HToupcam h) { return sdk_.get_tec_target_deciC(h); });
         return static_cast<double>(t) / 10.0;
     }
     void set_set_ccd_temperature(double temperature) override {
         util::check_ccd_setpoint(temperature);
-        // The TEC target is an int of tenths: refuse NaN and what would wrap into range rather than set another target.
+        // The TEC target is an int of tenths: refuse NaN and what would wrap into range rather than set another target,
+        // and -2730 or below, which selects the model's default target (toupcam.h, TOUPCAM_OPTION_TECTARGET).
         const double tenths = std::round(temperature * 10.0);
-        if (!(tenths >= std::numeric_limits<int>::min() && tenths <= std::numeric_limits<int>::max())) {
+        if (!(tenths > kTecTargetDefaultDeciC && tenths <= std::numeric_limits<int>::max())) {
             throw AlpacaException("CCD temperature is out of range", AlpacaError::InvalidValue);
         }
         ensure_connected();
-        const int deci = static_cast<int>(tenths);
-        auto& sdk = sdk_;
-        with_handle([&](HToupcam h) { sdk.put_tec_target_deciC(h, deci); });
+        require_ccd_setpoint();
+        cooler_write(cooler_target_, static_cast<int>(tenths),
+                     [this](HToupcam h, int deci) { sdk_.put_tec_target_deciC(h, deci); });
     }
 
     int get_start_x() const override {
@@ -1105,6 +1134,12 @@ public:
     // --- Background thermal poller ---------------------------------------
     // All cache fields are guarded by mutex_ (callers hold it via with_handle).
 
+    // The session counts a Disconnect as an exposure body until its join ends, so cache_serves_locked() would name an
+    // exposure that may not exist. Outside with_handle_locked(), which takes a NotConnected for a lost link.
+    void refuse_thermal_read_while_closing_locked() const {
+        if (closing_) link_.throw_not_connected("Camera not connected");
+    }
+
     // True: the getter serves the cached value. False: it reads the camera.
     // No thermal USB control transfer may be issued while a frame is pending
     // (measured with Toupcam_WaitImageV4 parked: the SDK answers E_UNEXPECTED /
@@ -1170,6 +1205,7 @@ public:
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (!handle_) return;
                 if (exposure_body_running()) continue;
+                if (link_.is_open()) send_held_cooler_writes_locked();
                 // A StartExposure between its reservation and session_.start() has no body yet but will read handle_.
                 if (!link_.is_open() && session_.starting()) continue;
                 if (!link_.is_open()) {
@@ -1243,6 +1279,12 @@ public:
             }
             // Validate before refusing or stopping anything.
             validate_exposure_roi_locked();
+            // Before the trigger, so back-to-back exposures do not keep a cooler write waiting. Not while an exposure
+            // or its body holds the camera: the reservation below then refuses, or the write waits for the poller.
+            if (!session_.settings_locked()) {
+                send_held_cooler_writes_locked();
+                if (!link_.is_open()) link_.throw_not_connected("Not connected");
+            }
             reservation = session_.reserve();
             // A body the watchdog failed can still be in an SDK call: stop its stream
             // now (decision 0020 rule 5), before the snapshot, because the stop
@@ -1612,6 +1654,17 @@ private:
     mutable bool temperature_cache_valid_{false};
     mutable util::TaskClock::clock::time_point tec_cache_time_{};
     mutable bool tec_cache_valid_{false};
+    // One TEC option (issue #3922), guarded by mutex_. A TEC transfer during an exposure can make the SDK drop the
+    // frame (see cache_serves_locked), so CoolerOn and SetCCDTemperature then answer `value` and a write is held.
+    template <typename T>
+    struct CoolerSetting {
+        std::optional<T> value;  // the last one read from the camera or written by a client; empty when unknown
+        bool held = false;       // `value` still has to be sent
+        std::string failure;     // why a held write did not reach the camera; kept until the next write or Connect
+    };
+    static constexpr int kTecTargetDefaultDeciC{-2730};
+    mutable CoolerSetting<bool> cooler_on_;
+    mutable CoolerSetting<int> cooler_target_;  // 0.1 degrees C
     // Poller lifecycle: one periodic body in a slot (decision 0006); disconnect
     // and the destructor cancel and join it.
     util::OperationGeneration thermal_generation_;
@@ -1730,11 +1783,6 @@ private:
         }
     }
 
-    bool supports_cooler_locked_copy() const {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return camera_info_valid_ && camera_info_.supports_cooler;
-    }
-
     // One ASCOM ReadoutMode entry. set_cg / set_hfw say whether this camera has
     // that axis (uniform across all specs for a given camera); cg / hfw are the
     // values that mode applies.
@@ -1807,12 +1855,68 @@ private:
         });
     }
 
+    // SetCCDTemperature is "not implemented" on a camera whose TEC takes no target (ICameraV4).
+    void require_ccd_setpoint() const {
+        if (!get_can_set_ccd_temperature()) {
+            throw AlpacaException("SetCCDTemperature not supported", AlpacaError::PropertyNotImplemented);
+        }
+    }
+
+    template <typename T, typename Read>
+    T cooler_read(CoolerSetting<T>& setting, const char* member, Read&& read) const {
+        return with_handle([&](HToupcam h) {
+            if (!setting.failure.empty()) {
+                throw AlpacaException(setting.failure, AlpacaError::DriverException);
+            }
+            if (!setting.held && !session_.settings_locked()) {
+                setting.value = read(h);
+            }
+            if (!setting.value) {
+                throw AlpacaException::asked_too_early(std::string(member) + " has not been read from the camera yet");
+            }
+            return *setting.value;
+        });
+    }
+
+    template <typename T, typename Write>
+    void cooler_write(CoolerSetting<T>& setting, T value, Write&& write) {
+        with_handle([&](HToupcam h) {
+            const bool hold = session_.settings_locked();
+            if (!hold) write(h, value);
+            setting = {value, hold, {}};
+        });
+    }
+
+    // Sends the cooler writes held during an exposure, the target first. Requires mutex_, an open link and no frame
+    // in progress. It never throws: a removal code is a lost link, any other failure is kept for the getter.
+    void send_held_cooler_writes_locked() {
+        send_held(cooler_target_, "SetCCDTemperature", [this](int deci) { sdk_.put_tec_target_deciC(handle_, deci); });
+        send_held(cooler_on_, "CoolerOn", [this](bool on) { sdk_.put_tec_enable(handle_, on); });
+    }
+
+    template <typename T, typename Write>
+    void send_held(CoolerSetting<T>& setting, const char* member, Write&& write) {
+        if (!setting.held || !setting.value) return;
+        setting.held = false;
+        try {
+            write(*setting.value);
+        } catch (const std::exception& e) {
+            setting.value.reset();
+            setting.failure = std::string("The ") + member + " write held during the exposure failed: " + e.what();
+            // INFO: a value a client sent can cause it (decision 0007 rule 9). note_loss() warns about a lost link.
+            ALPACA_LOG_INFO(branding_.label, setting.failure);
+            if (util::is_link_loss(e)) note_loss(link_.load(), e.what());
+        }
+    }
+
     // Assumes mutex_ is held. The exposure state lives in session_, which the
     // disconnect clears (disconnect_and_join).
     void reset_connection_state_locked() {
         temperature_cache_valid_ = false;
         tec_cache_valid_ = false;
         tec_voltage_max_valid_ = false;
+        cooler_on_ = {};
+        cooler_target_ = {};
         stream_clean_ = false;
         closing_ = false;
     }

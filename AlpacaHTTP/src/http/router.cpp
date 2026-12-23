@@ -1499,7 +1499,7 @@ RouteMatch Router::parse_route(const std::string& path) {
     // Device API: /api/v1/{devicetype}/{devicenumber}/{method}
     // Static: compiling a std::regex costs far more than matching it, and this
     // runs on every device request (#646).
-    static const std::regex device_regex(R"(/api/v1/([^/]+)/(\d+)/([^/?]+))");
+    static const std::regex device_regex(R"(/api/v1/([^/]+)/([^/]+)/([^/?]+))");
     std::smatch matches;
     if (std::regex_match(path, matches, device_regex)) {
         match.device_type = matches[1].str();
@@ -1508,14 +1508,16 @@ RouteMatch Router::parse_route(const std::string& path) {
         // a digit string like "4294967296" (2^32) used to parse cleanly and
         // then wrap to 0 on the cast below, silently addressing device 0
         // instead of being rejected. Parse into an unsigned long long,
-        // require the whole digit string to be consumed, and range-check
+        // require the whole string to be digits, and range-check
         // against uint32_t's max before narrowing. A digit string that
         // overflows even a 64-bit parse (stoull throws out_of_range) is
-        // caught the same way as the range-check failure.
+        // caught the same way as the range-check failure, and so is anything
+        // but digits: stoull alone takes a sign ("-1" wraps).
+        const std::string number = matches[2].str();
         try {
-            std::size_t pos = 0;
-            unsigned long long device_number = std::stoull(matches[2].str(), &pos);
-            if (pos != matches[2].str().size() || device_number > std::numeric_limits<std::uint32_t>::max()) {
+            const unsigned long long device_number = std::stoull(number);
+            if (!std::all_of(number.begin(), number.end(), [](char c) { return c >= '0' && c <= '9'; }) ||
+                device_number > std::numeric_limits<std::uint32_t>::max()) {
                 match.device_number_invalid = true;
             } else {
                 match.device_number = static_cast<std::uint32_t>(device_number);
@@ -3560,6 +3562,24 @@ Response Router::handle_remove_device(const Request& request, std::uint32_t serv
         
         auto& registry = alpacacore::management::DeviceRegistry::instance();
 
+        // What is stored under the number goes while the registry still holds the number: once it is free, another
+        // request can add a device there, and the driver's destructor below can take long (issue #3922).
+        // The removed entry's unique ID names its secrets (decision 0004 rule 5), so it is read before the removal.
+        std::string removed_unique_id;
+        for (const auto& entry : persisted_store_->snapshot()) {
+            if (PersistedConfigStore::matches(entry, device_type_str, device_number)) {
+                removed_unique_id = stored_unique_id(entry);
+            }
+        }
+        const bool was_persisted = persisted_store_->remove(device_type_str, device_number);
+        if (was_persisted) {
+            persisted_store_->save();
+        }
+        if (!keep_secrets && !removed_unique_id.empty()) {
+            secret_store_->remove(removed_unique_id, device_type_str);
+        }
+        set_registration_warning(device_type, device_number, {});
+
         // Drop any per-client Connected registrations before the driver goes
         // away; a re-registered device at the same address must start clean.
         // The op mutex is held across clear + registry removal so an
@@ -3592,23 +3612,7 @@ Response Router::handle_remove_device(const Request& request, std::uint32_t serv
             was_registered = registry.unregister_device(device_type, device_number);
         }
 
-        // The removed entry's unique ID names its secrets (decision 0004 rule 5), so it is read before the removal.
-        std::string removed_unique_id;
-        for (const auto& entry : persisted_store_->snapshot()) {
-            if (PersistedConfigStore::matches(entry, device_type_str, device_number)) {
-                removed_unique_id = stored_unique_id(entry);
-            }
-        }
-        bool was_persisted = persisted_store_->remove(device_type_str, device_number);
-        if (!keep_secrets && !removed_unique_id.empty()) {
-            secret_store_->remove(removed_unique_id, device_type_str);
-        }
-        set_registration_warning(device_type, device_number, {});
-
         if (was_registered || was_persisted) {
-            if (was_persisted) {
-                persisted_store_->save();
-            }
             util::log_info("Removed device: " + device_type_str + " #" + std::to_string(device_number));
             return call.ok(std::string("Device removed successfully"));
         } else {
@@ -3734,9 +3738,8 @@ Response Router::handle_log_level(const Request& request, std::uint32_t server_t
             return call.error(util::ErrorCode::INVALID_VALUE, "Unknown log level: " + requested_level);
         }
 
-        alpacacore::logging::set_log_level(*parsed_level);
         try {
-            util::save_runtime_log_level(*parsed_level);
+            util::change_runtime_log_level(*parsed_level);
         } catch (const std::exception& save_err) {
             // Persistence is best-effort; failure must not block the API.
             util::log_warning(std::string("Failed to persist log level: ") + log_what(save_err));

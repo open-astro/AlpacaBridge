@@ -20,7 +20,7 @@
 // is defined in astroasis_catalog.cpp (vendor header allowed, compiled only
 // under ALPACACORE_ENABLE_ASTROASIS). The Sky-Watcher pair (open-astro#744),
 // WeeWX (open-astro#731), SVBONY, gphoto, Player One, Bisque, OnStep, Celestron, SynScan, QHY, ToupTek, Gemini,
-// WandererAstro, ZWO, Altair, iOptron, remotealpaca and Jackery follow the same split, e.g. WeeWX in
+// WandererAstro, ZWO, Altair, iOptron, remotealpaca, Jackery and Rainbow Astro follow the same split, e.g. WeeWX in
 // weewx_schema.cpp and weewx_catalog.cpp. All are called only from builtin_catalog.cpp (the alpacacore_builtins
 // library, open-astro#710).
 
@@ -53,6 +53,8 @@ void register_deepskydad_schema(DeviceCatalog& catalog);
 void register_deepskydad_factory(DeviceCatalog& catalog);
 void register_primalucelab_schema(DeviceCatalog& catalog);
 void register_primalucelab_factory(DeviceCatalog& catalog);
+void register_rainbowastro_schema(DeviceCatalog& catalog);
+void register_rainbowastro_factory(DeviceCatalog& catalog, const AttachedDeviceRoots& roots = {});
 void register_skywatcher_schema(DeviceCatalog& catalog);
 void register_skywatcher_factory(DeviceCatalog& catalog);
 void register_weewx_schema(DeviceCatalog& catalog);

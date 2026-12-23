@@ -57,6 +57,7 @@ inline void check_thermal_readings_through_an_exposure(CameraDriver& driver, Fak
     const auto power = [&] { return driver.get_cooler_power(); };
 
     fake.deliver_frame = true;
+    fake.set_tec_state(true, -50);  // CoolerPower is zero while the cooler is off
     fake.tec_voltage_deciV = fake.tec_voltage_max_deciV / 2;
     REQUIRE(connect_and_park(driver, clock, seconds(5)));  // the poller took the first readings and waits
     fake.hold_wait_image(true);
@@ -96,6 +97,49 @@ inline void check_thermal_readings_through_an_exposure(CameraDriver& driver, Fak
     CHECK(in_device_state(driver, "CCDTemperature"));
     CHECK(in_device_state(driver, "CoolerPower"));
     CHECK(thermal_calls(fake) > calls);
+    driver.set_connected(false);
+}
+
+inline int cooler_calls(FakeToupTekSDK& fake) {
+    return fake.call_count("get_tec_enable") + fake.call_count("put_tec_enable") +
+           fake.call_count("get_tec_target_deciC") + fake.call_count("put_tec_target_deciC");
+}
+
+// Issue #3922: a cooler option transfer during an exposure can make the SDK drop the frame. The members answer the
+// last known state, and a write waits for the end of the exposure. `driver` is not connected and `fake` has one
+// cooled camera with its cooler on at -5 C.
+inline void check_cooler_through_an_exposure(CameraDriver& driver, FakeToupTekSDK& fake, FakeTaskClock& clock) {
+    using std::chrono::seconds;
+    fake.set_tec_state(true, -50);
+    fake.tec_voltage_deciV = fake.tec_voltage_max_deciV / 2;
+    fake.deliver_frame = true;
+    REQUIRE(connect_and_park(driver, clock, seconds(5)));
+    fake.hold_wait_image(true);
+    driver.start_exposure(600.0, true);
+    REQUIRE(wait_until([&] { return fake.call_count("trigger") >= 1; }));
+    const int calls = cooler_calls(fake);
+
+    CHECK(driver.get_cooler_on());
+    CHECK(driver.get_set_ccd_temperature() == Catch::Approx(-5.0));
+    CHECK(driver.get_cooler_power() == Catch::Approx(50.0));
+
+    driver.set_set_ccd_temperature(-12.5);
+    driver.set_cooler_on(false);
+    CHECK_FALSE(driver.get_cooler_on());
+    CHECK(driver.get_set_ccd_temperature() == Catch::Approx(-12.5));
+    CHECK(driver.get_cooler_power() == 0.0);  // ICameraV4: zero while CoolerOn is false
+    clock.advance(seconds(5));                // the poller's ticks send nothing either
+    REQUIRE(clock.wait_for_woken_settled(seconds(5)));
+    CHECK(cooler_calls(fake) == calls);
+
+    fake.release_wait_image();
+    REQUIRE(wait_until([&] { return driver.get_image_ready(); }));
+    REQUIRE(wait_until([&] {
+        clock.advance(seconds(1));
+        return fake.call_count("put_tec_enable") == 1 && fake.call_count("put_tec_target_deciC") == 1;
+    }));
+    CHECK_FALSE(driver.get_cooler_on());
+    CHECK(driver.get_set_ccd_temperature() == Catch::Approx(-12.5));
     driver.set_connected(false);
 }
 

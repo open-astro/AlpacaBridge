@@ -441,9 +441,7 @@ private:
         // Base gate (obligation 5) BEFORE the idempotency check: a connect must
         // honor a newer pending disconnect by staying down. This function split
         // on `connected` above, so only the connect-side gate belongs here.
-        if (consume_pending_disconnect(link_.is_open())) {
-            return;
-        }
+        const bool superseded = consume_pending_disconnect(link_.is_open());
         if (link_.is_open()) {
             return; // already connected
         }
@@ -454,6 +452,8 @@ private:
             disconnect_locked(true);
             lock.lock();
         }
+        // The newer Disconnect wins; of a lost link it has dropped the reason above (issue #3922).
+        if (superseded) return;
         // A new epoch, the reason cleared: a call that captured the lost link cannot drop this one. The relink
         // consumes the loss stamp (decision 0009 rule 3).
         (void)link_.begin_connect();
@@ -1250,16 +1250,14 @@ public:
         // Reject physically impossible or unreasonable setpoints before locking.
         util::check_ccd_setpoint(temperature, kSetpointBounds, kRequestTexts);
         ensure_connected();
-        check_configuration_write();
-        std::lock_guard<std::mutex> io_lock(io_mutex_);
         std::lock_guard<std::mutex> lock(mutex_);
         ensure_connected();
         if (camera_info_valid_ && !camera_info_.has_cooler) {
             throw AlpacaException("Cooler not available", AlpacaError::PropertyNotImplemented);
         }
-        ensure_not_exposing_locked();
+        // No device call, so an exposure does not refuse it (issue #3922): the regulation step sends the target, and
+        // it sends nothing until the exposure is over.
         target_temp_ = temperature;
-        // If cooler is on and connected, the temp control thread picks up the new target
     }
 
     int get_start_x() const override {
@@ -2148,7 +2146,7 @@ private:
         ensure_not_exposing_locked();
     }
 
-    // Reject runtime register writes (gain/offset/bin/ROI/readout/temp) while a
+    // Reject runtime register writes (gain/offset/bin/ROI/readout) while a
     // frame is integrating: the exposure body is blocked in
     // GetQHYCCDSingleFrame holding no lock, so a mid-exposure write would race
     // the live integration and corrupt the frame or the buffer geometry.

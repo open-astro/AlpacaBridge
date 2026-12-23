@@ -15,6 +15,7 @@
 #include <alpacacore/rotator_driver.h>
 #include <alpacacore/util/connection_resolver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 #include <alpacacore/vendor/ioptron/ioptron_ifr_protocol_wrapper.h>
 
 #include <memory>
@@ -46,6 +47,22 @@ std::unique_ptr<RotatorDriver> create_ifr_rotator_deferred(int device_number,
 std::unique_ptr<RotatorDriver> create_ifr_rotator_by_index(int device_number, int index = 0,
                                                            const std::string& model = "ifr3",
                                                            util::TaskClock& clock = util::default_task_clock());
+
+/// Test seams of the iFR rotator (issue #3913). Empty in production. None runs with the I/O lock or the state
+/// lock held. Where the initiator lock is held, a hook may call Halt but not a Sync, a Reverse change or a move.
+struct IfrRotatorSeams {
+    /// On a sync() thread while a reversed unit is in the normal frame: after its :RR1# and before its :RY,
+    /// with the initiator lock held.
+    util::TestHook<void()> sync_between_steps;
+    /// On a move's thread before it waits for the initiator lock, once a Halt or a Disconnect can cancel it.
+    util::TestHook<void()> move_before_lock;
+    /// On a move's thread after its angle is worked out and before its :RM asks for the wire, with the initiator lock
+    /// held.
+    util::TestHook<void()> move_before_send;
+};
+
+/// The seams of a rotator from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+IfrRotatorSeams& seams_for_testing(RotatorDriver& driver);
 
 /// Test seam: reads and clears the rotator's loss stamp (decision 0009 rule 3); nullopt when no loss was stamped.
 /// `driver` must come from the factories above (anything else throws std::bad_cast).

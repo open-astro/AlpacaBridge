@@ -44,7 +44,10 @@ vendor-agnostic; do them in the driver from the start.
   in a public section, never by hand (issue #1757; `scripts/check_connect_error_hook.py`
   fails a driver without it); `set_connected` gates with
   `record_disconnect_if_connect_in_flight(...)` / `consume_pending_disconnect()`
-  after taking the driver mutex, before the idempotency early-return. A driver
+  after taking the driver mutex, before the idempotency early-return. A Connect that
+  consumes a Disconnect becomes that Disconnect (`connected = false`), not a return: of a
+  lost link it still drops the reason (issue #3922; adopted by the ToupTek, Altair, Player
+  One and QHY camera drivers and their ToupTek and Player One accessories). A driver
   with an extra sync-connect window the base can't see (e.g. the AFW's
   mutex-released homing poll) records it itself via
   `record_pending_disconnect()`. **A driver whose `set_connected(true)` is itself slow
@@ -64,11 +67,11 @@ vendor-agnostic; do them in the driver from the start.
   50 ms, and the driver throws `connect_cancel_message("<device>")` ("<device> connection
   cancelled by Disconnect"). It reaches the lookup and the connect only: handshake reads keep
   their own timeouts. A flag, not a callback or a virtual (decision 0013 rule 5); a driver that
-  does not read it is unaffected. All seven mount drivers (Bisque, Celestron NexStar and CGX,
-  iOptron, OnStep, SynScan, ZWO) and the OnStep focuser, rotator and switch pass it.
+  does not read it is unaffected. All eight mount drivers that connect through it (Bisque, Celestron NexStar and
+  CGX, iOptron, OnStep, Rainbow Astro, SynScan, ZWO) and the OnStep focuser, rotator and switch pass it.
 - **Operation task threads: use the slot where a driver has adopted it.** The Celestron
   (NexStar and CGX), SynScan, Sky-Watcher and iOptron telescope drivers, the Bisque telescope's pulse guide, the OnStep
-  telescope's MoveAxis re-send (#1378), Park/FindHome tail (#1430), status poll (#1783; its slot is `util::PolledState`'s since #2495) and pulse-end tick (`pulse_measurement_`, a one-shot measurement slot that publishes through the module), the ZWO telescope's GOTO setup, pulse drain, disconnect teardown, telemetry poll (#1918) and host clock re-sync (#2419), the OnStep, Celestron NexStar and SynScan host clock re-syncs (#2419), the ZWO camera's pulse-guide turn-off (#1667), the QHY camera's temperature, telemetry, cooler-off and pulse-guide bodies (#1736), the SVBONY camera's pulse drain (#2735), and the Gemini focuser and flat panel run their operation bodies (async slew,
+  telescope's MoveAxis re-send (#1378), Park/FindHome tail (#1430), status poll (#1783; its slot is `util::PolledState`'s since #2495) and pulse-end tick (`pulse_measurement_`, a one-shot measurement slot that publishes through the module), the ZWO telescope's GOTO setup, pulse drain, disconnect teardown, telemetry poll (#1918) and host clock re-sync (#2419), the OnStep, Celestron NexStar and SynScan host clock re-syncs (#2419), the Rainbow Astro telescope's motion, pulse-end, stop-verify and host clock re-sync bodies, the ZWO camera's pulse-guide turn-off (#1667), the QHY camera's temperature, telemetry, cooler-off and pulse-guide bodies (#1736), the SVBONY camera's pulse drain (#2735), and the Gemini focuser and flat panel run their operation bodies (async slew,
   park, home, pulse-guide timer, slew-completion tail, move re-send) in a `util::AsyncOperation` slot
   (`AlpacaCore/include/alpacacore/util/async_operation.h`, [decision 0006](../../docs/decisions/0006-async-operation-ownership.md)).
   The slot owns thread start, reaping of replaced bodies, cancelled-vs-superseded stop
