@@ -913,6 +913,17 @@ std::vector<std::pair<std::size_t, std::size_t>> name_spans(const std::string& b
     return spans;
 }
 
+// A kPutBodies body with the two client ids added under the given names, ClientTransactionID 42.
+std::string with_ids(const std::string& body, const char* client_id, const char* transaction_id) {
+    std::ostringstream out;
+    if (starts_with(body, "{")) {
+        out << body.substr(0, body.size() - 1) << ",\"" << client_id << "\":1,\"" << transaction_id << "\":42}";
+    } else {
+        out << body << (body.empty() ? "" : "&") << client_id << "=1&" << transaction_id << "=42";
+    }
+    return out.str();
+}
+
 // H. Every PUT member of every device type, with the stubs registered.
 void check_put_parameter_names() {
     // Its own router, on a host clock that is never stepped: a UTCDate that is accepted would set the real one.
@@ -949,7 +960,6 @@ void check_put_parameter_names() {
             }
             const std::string path = "/api/v1/" + type + "/" + std::to_string(kProbeDevice) + "/" + row.method;
             const std::string body = row.body;
-            const bool json = starts_with(body, "{");
             // SlewToAltAz is never implemented and refuses before it reads a parameter (#775), so a name in the wrong
             // case changes nothing there.
             const bool unread = type == "telescope" && std::string(row.method) == "slewtoaltaz";
@@ -960,20 +970,15 @@ void check_put_parameter_names() {
                 const bool refusal_ok = !unread || a.error_number == alpacacore::AlpacaError::MethodNotImplemented;
                 if (a.status != status || !refusal_ok || a.client_tx_id != client_tx_id ||
                     !starts_with(a.content_type, content_type)) {
-                    failures.push_back(type + "/" + row.method + " '" + sent + "': " + describe(a) + " id " +
-                                       std::to_string(a.client_tx_id) + ", want HTTP " + std::to_string(status) +
-                                       " id " + std::to_string(client_tx_id));
+                    std::ostringstream line;
+                    line << path << " '" << sent << "': " << describe(a) << " id " << a.client_tx_id << ", want HTTP "
+                         << status << " id " << client_tx_id;
+                    failures.push_back(line.str());
                 }
             };
-            const auto with_ids = [&](const std::string& client_id, const std::string& transaction_id) {
-                if (json) {
-                    return body.substr(0, body.size() - 1) + ",\"" + client_id + "\":1,\"" + transaction_id + "\":42}";
-                }
-                return body + (body.empty() ? "" : "&") + client_id + "=1&" + transaction_id + "=42";
-            };
-            probe(with_ids("ClientID", "ClientTransactionID"), 200, 42);
-            probe(with_ids("clientid", "clienttransactionid"), 200, 0);
-            probe(with_ids("CLIENTID", "CLIENTTRANSACTIONID"), 200, 0);
+            probe(with_ids(body, "ClientID", "ClientTransactionID"), 200, 42);
+            probe(with_ids(body, "clientid", "clienttransactionid"), 200, 0);
+            probe(with_ids(body, "CLIENTID", "CLIENTTRANSACTIONID"), 200, 0);
             for (const auto& [begin, end] : name_spans(body)) {
                 for (const bool upper : {false, true}) {
                     probe(recased(body, begin, end, upper), unread ? 200 : 400, 0);
