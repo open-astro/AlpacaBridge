@@ -2737,7 +2737,7 @@ void CelestronCgxTelescopeDriver::start_slew_operation(double ra, double dec) {
     // #2640: the pose guard, before the tracking-off write and the claim, so a refusal sends nothing and leaves a slew
     // in flight alone. The flip GOTO checks its own target again after the home route.
     if (const auto refusal = cgx_encoder_target_refusal(positions.first, positions.second, hemisphere, side, latitude))
-        throw AlpacaException("Celestron CGX GOTO refused: " + *refusal, AlpacaError::InvalidValue);
+        throw AlpacaException("Celestron CGX GOTO refused: " + *refusal, AlpacaError::InvalidOperation);
     util::MotionClaim claim;
     {
         std::unique_lock<std::mutex> lock(mutex_);
@@ -2916,7 +2916,8 @@ void CelestronCgxTelescopeDriver::run_flip_slew_operation(util::OperationContext
                         // #2640: the target, at the sidereal time after the route, passes the pose guard again.
                         if (const auto refusal = cgx_encoder_target_refusal(target.first, target.second, hemisphere,
                                                                             destination_side, latitude))
-                            throw AlpacaException("Celestron CGX GOTO refused: " + *refusal, AlpacaError::InvalidValue);
+                            throw AlpacaException("Celestron CGX GOTO refused: " + *refusal,
+                                                  AlpacaError::InvalidOperation);
                         flip_leg = {target.first, target.second};
                         protocol_.goto_axis_fast(CgxAxis::RightAscension, target.first);
                         protocol_.goto_axis_fast(CgxAxis::Declination, target.second);

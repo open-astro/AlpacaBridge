@@ -4536,7 +4536,7 @@ private:
         const double altitude = util::alt_az_from_ra_dec(ra, dec, lst, site_latitude_cached_).first;
         if (altitude < 0.0) {
             throw AlpacaException("NexStar handset GoTo refused: cross-pier target is below the horizon",
-                                  AlpacaError::InvalidValue);
+                                  AlpacaError::InvalidOperation);
         }
         return true;
     }

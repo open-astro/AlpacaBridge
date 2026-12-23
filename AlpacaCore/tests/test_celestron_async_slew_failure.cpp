@@ -4067,8 +4067,16 @@ TEST_CASE("Celestron NexStar CGX and CGX-L use the handset GoTo and verify its l
     REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
     const double ra = std::fmod(no_flip_ra_hours() + 4.0, 24.0);  // HA -3 h
     REQUIRE(driver->get_destination_side_of_pier(ra, 85.0) == 1);
-    alpacacore::test::require_alpaca_error([&] { driver->slew_to_coordinates_async(ra, -85.0); },
-                                           alpacacore::AlpacaError::InvalidValue);
+    // Below the horizon: a valid target past a limit is InvalidOperation, on every slew member. Nothing is sent.
+    namespace AlpacaError = alpacacore::AlpacaError;
+    using alpacacore::test::error_code_of;
+    CHECK(error_code_of([&] { driver->slew_to_coordinates_async(ra, -85.0); }) == AlpacaError::InvalidOperation);
+    CHECK(error_code_of([&] { driver->slew_to_coordinates(ra, -85.0); }) == AlpacaError::InvalidOperation);
+    driver->set_target_right_ascension(ra);
+    driver->set_target_declination(-85.0);
+    CHECK(error_code_of([&] { driver->slew_to_target_async(); }) == AlpacaError::InvalidOperation);
+    CHECK(error_code_of([&] { driver->slew_to_target(); }) == AlpacaError::InvalidOperation);
+    CHECK(error_code_of([&] { driver->slew_to_coordinates_async(ra, -90.1); }) == AlpacaError::InvalidValue);
     CHECK(handset->goto_requests.load() == 0);
 
     std::string failure;
@@ -4092,6 +4100,7 @@ TEST_CASE("Celestron NexStar CGX and CGX-L use the handset GoTo and verify its l
         CHECK(read_slewing(*driver) == SlewingRead::Threw);
     }
     driver->set_connected(false);
+    CHECK(error_code_of([&] { driver->slew_to_coordinates_async(ra, -85.0); }) == AlpacaError::NotConnected);
 }
 
 TEST_CASE("Celestron NexStar CGX and CGX-L refuse cross-pier GoTos at southern and equatorial sites",
