@@ -58,6 +58,20 @@ void run_client_limits_and_setters() {
     }
 
     {
+        // case: a PUT whose ClientID is in the wrong case registers no client under that id (#3991)
+        const ScopedCwd scratch;
+        alpacahttp::Router router;
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        EXPECT(registry.register_device(std::make_shared<ConnectStubDriver>(9765)));
+        const std::string path = "/api/v1/covercalibrator/9765/connected";
+        EXPECT(routed_value(router, "PUT", path, "Connected=true&clientid=5").is_null());
+        EXPECT(routed_value(router, "GET", path + "?ClientID=5") == false);
+        EXPECT(routed_value(router, "PUT", path, "Connected=true&ClientID=5").is_null());
+        EXPECT(routed_value(router, "GET", path + "?clientid=5") == true);
+        registry.unregister_device(alpacacore::DeviceType::CoverCalibrator, 9765);
+    }
+
+    {
         // case: the web UI's own device requests do not refresh client activity (#1764)
         const ScopedCwd scratch;
         auto now = std::chrono::steady_clock::now();
