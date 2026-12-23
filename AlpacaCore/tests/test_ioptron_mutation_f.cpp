@@ -242,6 +242,8 @@ TEST_CASE("iOptron telescope - after AbortSlew a synchronous GOTO's landing wait
     LandingRig rig;
     auto& clock = rig.clock;
     io::set_state_poll_paused_for_testing(*rig.driver, true);
+    const alpacacore::test::MotionWorker check;
+    io::seams_for_testing(*rig.driver).stop_verify_spawn.set(check.spawn());
     std::atomic<bool> done{false};
     std::exception_ptr error;
     std::thread caller([&] {
@@ -257,6 +259,9 @@ TEST_CASE("iOptron telescope - after AbortSlew a synchronous GOTO's landing wait
     const bool parked = clock.wait_for_waiter_thread(caller.get_id(), 5s);
     rig.mount.set_position(7.5, 20.0);
     rig.driver->abort_slew();
+    // AbortSlew's stop check is on the clock before time runs: one that started late found its round over and sent the
+    // stop again.
+    const bool checking = check.parked(clock);
     const int stops = rig.mount.count(":Q#");
     const auto real_deadline = std::chrono::steady_clock::now() + 60s;
     while (!done.load() && std::chrono::steady_clock::now() < real_deadline) {
@@ -271,6 +276,7 @@ TEST_CASE("iOptron telescope - after AbortSlew a synchronous GOTO's landing wait
     }
     caller.join();
     REQUIRE(parked);
+    REQUIRE(checking);
     REQUIRE(returned);
     const std::string message = message_of(error);
     CHECK(contains(message, "from the target"));
