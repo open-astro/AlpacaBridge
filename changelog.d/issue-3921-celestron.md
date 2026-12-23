@@ -1,0 +1,5 @@
+### Fixed
+- **Celestron NexStar: Tracking=false during the end of a slew stays off** (AlpacaCore, issue #3921): a Tracking=false sent while a slew landed could be followed by the slew turning tracking back on. The slew now restores tracking only if no client changed it meanwhile.
+- **Celestron NexStar: a refused SlewToCoordinates leaves the running motion as it was** (AlpacaCore, issue #3921): the blocking slew asked the hand controller for its alignment a second time after it had taken over the mount. If that second answer failed, the slew was refused, but a running MoveAxis had already lost its time limit and went on without a stop. The alignment is now checked only before the slew takes over. SlewToCoordinatesAsync was not affected.
+- **Celestron NexStar: AtHome reads false once the mount tracks or is guided** (AlpacaCore, issue #3921): after a FindHome, AtHome stayed true when Tracking was turned on or a PulseGuide moved the mount.
+- **Celestron CGX: a failed PulseGuide never reads as finished** (AlpacaCore, issue #3921): IsPulseGuiding could answer false once for a pulse that had just failed. It now reports the failure on that read.
