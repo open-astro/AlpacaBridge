@@ -135,7 +135,8 @@ stale means per getter:
   written back when that axis's motion ends (stop, abort, supersede, failure, Disconnect with the link up), and the
   next Connect restores a value a lost link left behind before it reads the presets. The speed select (`:RG#`,
   `:RC#`, `:RM#`, `:RS#`) is global: a jog or pulse that needs another speed than the one the other axis is using is
-  refused `InvalidOperation` before anything is sent; the same speed is shared. `TODO(rainbowastro-hw):` whether
+  refused `InvalidOperation` before anything is sent; the same speed is shared. A pulse with Tracking off is refused
+  too (#3909, `PulseGateChecks`), but not while a GOTO, a jog or another pulse of the driver runs. `TODO(rainbowastro-hw):` whether
   `:Cu1=`-`:Cu3=` persist in flash (protocol section 9 item 19).
 - Guide rate: one value for both axes (`:Cu0=`, 0.1x to 1.0x sidereal); a write to either axis sets both, and a write
   is refused while a pulse or a slow jog uses that slot. The presets count in the vendor's 15"/s, but the argument
