@@ -1125,16 +1125,28 @@ TEST_CASE("iOptron telescope - the connect's clock sync sends latitude 0 as the 
 }
 
 // A site command that fails every attempt is sent three times, 750 ms apart, and the body goes on at once after the
-// third. The configured value is still published (the write generation the pass started with is unchanged).
-// Falsified by: ioptron_telescope_driver.cpp:4069 the attempt starting at 0, '<=' as '<' or counting down, :4078 a
-// wait after the last attempt, and :4437 or :4438 the latitude or longitude generation snapshot as 42 (the
-// configured value is then not published).
+// third. The coordinate it carries is the mount's own, read again after the failure (the write can have arrived with
+// only its reply lost), never the configured value; the other coordinate is published as configured.
+// Falsified by: ioptron_telescope_driver.cpp retry_mount_command() the attempt starting at 0, '<=' as '<' or counting
+// down, or a wait after the last attempt; run_clock_sync() lat_taken or lon_taken as has_value() (the configured value
+// is then served), or the site read after a failed write dropped (the getter then reads the connect's 10 or 20).
 TEST_CASE("iOptron telescope - a site command that fails three times is given up and the body goes on",
           "[ioptron][telescope][unit][fake][taskclock][mutation]") {
     alpacacore::test::HostClockTrustGuard untrusted(false);
     std::string command;
-    SECTION("the latitude") { command = ":SLA"; }
-    SECTION("the longitude") { command = ":SLO"; }
+    std::string label;
+    SECTION("the latitude") {
+        command = ":SLA";
+        label = "site latitude";
+    }
+    SECTION("the hemisphere") {
+        command = ":SHE";
+        label = "hemisphere";
+    }
+    SECTION("the longitude") {
+        command = ":SLO";
+        label = "site longitude";
+    }
     IoptronLog log;
     SyncRig rig;
     FaultGuard fault(EHOSTUNREACH, [command](const std::string& sent) { return sent.starts_with(command); });
@@ -1145,16 +1157,48 @@ TEST_CASE("iOptron telescope - a site command that fails three times is given up
         REQUIRE(wait_until([&] { return fault.failed() == attempt; }, std::chrono::seconds(5)));
         if (attempt < 3) {
             REQUIRE(rig.clock.wait_for_waiters(2, std::chrono::seconds(5)));  // the 750 ms retry wait
+            if (attempt == 2) rig.mount.set_gps(0, 11.0, 21.0);  // the mount's site is no longer the connect's
             rig.clock.advance(750ms);
         }
     }
-    // No wait after the third: the pass finishes without the clock moving on.
+    // No wait after the third: the pass finishes without the clock moving on. The pass is counted before the body
+    // publishes the site, so wait for the body itself.
     CHECK(wait_until([&] { return rig.passes.load() == 1; }, std::chrono::seconds(3)));
+    REQUIRE(wait_until([&] { return !io::clock_sync_running_for_testing(*rig.driver); }));
     fault.disarm();
     CHECK(fault.failed() == 3);
-    CHECK(rig.mount.count(":SHE0#") == 1);
-    CHECK(log.contains(command == ":SLA" ? "Failed to sync site latitude" : "Failed to sync site longitude"));
-    CHECK(rig.driver->get_site_latitude() == Catch::Approx(kSiteLat).margin(1e-6));
+    CHECK(rig.mount.count(":SHE0#") == (command == ":SHE" ? 0 : 1));
+    CHECK(log.contains("Failed to sync " + label));
+    const bool latitude_failed = command != ":SLO";
+    CHECK(rig.driver->get_site_latitude() == Catch::Approx(latitude_failed ? 11.0 : kSiteLat).margin(1e-6));
+    CHECK(rig.driver->get_site_longitude() == Catch::Approx(latitude_failed ? kSiteLon : 21.0).margin(1e-6));
+}
+
+// The site read after a failed site write fails too: the site read at connect stays, still not the configured one.
+// Falsified by: ioptron_telescope_driver.cpp run_clock_sync() the catch around the site read after a failed write
+// dropped (the body ends without the longitude), or lat_taken as has_value().
+TEST_CASE("iOptron telescope - a failed site write with no site read after it keeps the connect's site",
+          "[ioptron][telescope][unit][fake][taskclock][mutation]") {
+    alpacacore::test::HostClockTrustGuard untrusted(false);
+    IoptronLog log;
+    SyncRig rig;
+    FaultGuard fault(EHOSTUNREACH,
+                     [](const std::string& sent) { return sent.starts_with(":SLA") || sent.starts_with(":GLS"); });
+    rig.driver->set_connected(true);
+    REQUIRE(rig.clock.wait_for_waiters(2, std::chrono::seconds(5)));  // the body in its start delay
+    fault.arm();                                                      // after the connect's own :GLS#
+    rig.clock.advance(250ms);
+    for (int attempt = 1; attempt < 3; ++attempt) {
+        CAPTURE(attempt);
+        REQUIRE(wait_until([&] { return fault.failed() == attempt; }));
+        REQUIRE(rig.clock.wait_for_waiters(2, std::chrono::seconds(5)));  // the 750 ms retry wait
+        rig.clock.advance(750ms);
+    }
+    REQUIRE(wait_until([&] { return rig.passes.load() == 1; }));
+    REQUIRE(wait_until([&] { return !io::clock_sync_running_for_testing(*rig.driver); }));
+    CHECK(fault.failed() == 4);  // three :SLA, one :GLS#
+    CHECK(log.contains("Failed to read the site after a failed site write"));
+    CHECK(rig.driver->get_site_latitude() == Catch::Approx(10.0).margin(1e-6));
     CHECK(rig.driver->get_site_longitude() == Catch::Approx(kSiteLon).margin(1e-6));
 }
 

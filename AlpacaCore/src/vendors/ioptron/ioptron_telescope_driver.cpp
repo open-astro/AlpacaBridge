@@ -4672,7 +4672,7 @@ private:
         bool do_clock_sync = false;
         bool connect_pass_done = false;
         std::optional<std::chrono::system_clock::time_point> mount_utc;
-        // Client write generations seen with our own write (start snapshot, then the successful send).
+        // Client write generations seen with our own successful send.
         uint64_t lat_generation = 0, lon_generation = 0;
         {
             StateLock lock(lock_gate_, StateLock::Mode::State);
@@ -4682,8 +4682,6 @@ private:
             lat = pending_site_latitude_;
             lon = pending_site_longitude_;
             do_clock_sync = sync_time_on_connect_;
-            lat_generation = site_latitude_write_generation_;
-            lon_generation = site_longitude_write_generation_;
             mount_utc = utc_offset_.current(clock_.now());
             connect_pass_done = clock_sync_connect_pass_done_;
         }
@@ -4768,9 +4766,12 @@ private:
             }
         }
 
+        // Only a coordinate whose commands all went through is published below: the mount points by its own site, so a
+        // configured value it did not take must not become the driver's site.
+        bool lat_taken = false, lon_taken = false;
         if (lat.has_value()) {
             double latitude = lat.value();
-            retry_mount_command(
+            const bool latitude_sent = retry_mount_command(
                 "site latitude",
                 [&]() {
                     gated_write([&] {
@@ -4779,12 +4780,13 @@ private:
                     });
                 },
                 &ctx);
-            retry_mount_command(
+            const bool hemisphere_sent = retry_mount_command(
                 "hemisphere", [&]() { gated_write([&] { protocol.set_hemisphere(latitude >= 0.0); }); }, &ctx);
+            lat_taken = latitude_sent && hemisphere_sent;
         }
         if (lon.has_value()) {
             double longitude = lon.value();
-            retry_mount_command(
+            lon_taken = retry_mount_command(
                 "site longitude",
                 [&]() {
                     gated_write([&] {
@@ -4843,6 +4845,16 @@ private:
                                            " -> " +
                                            (new_mount_utc ? format_utc(*new_mount_utc) : std::string("unknown")));
         }
+        if ((lat.has_value() && !lat_taken) || (lon.has_value() && !lon_taken)) {
+            // A failed write can still have reached the mount (only its reply was lost), so ask the mount which site it
+            // has. When that read fails too, the site read at connect stays.
+            try {
+                exchange([&] { cache_site_locked(protocol.get_site_info(), clock_.now()); });
+            } catch (const std::exception& e) {
+                ALPACA_LOG_WARN("iOptron",
+                                std::string("Failed to read the site after a failed site write: ") + e.what());
+            }
+        }
         seams_.clock_sync_utc(true);
 
         {
@@ -4851,12 +4863,12 @@ private:
                 return;
             }
             // A client site write after our own send is later on the wire, so it keeps its value.
-            if (lat.has_value() && lat_generation == site_latitude_write_generation_) {
+            if (lat_taken && lat_generation == site_latitude_write_generation_) {
                 site_latitude_cached_ = lat.value();
                 hemisphere_north_ = (lat.value() >= 0.0);
                 note_site_coordinate_locked(site_latitude_known_);
             }
-            if (lon.has_value() && lon_generation == site_longitude_write_generation_) {
+            if (lon_taken && lon_generation == site_longitude_write_generation_) {
                 site_longitude_cached_ = lon.value();
                 note_site_coordinate_locked(site_longitude_known_);
             }
