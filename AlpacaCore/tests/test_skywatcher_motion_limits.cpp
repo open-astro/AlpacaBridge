@@ -1317,7 +1317,9 @@ TEST_CASE("SkyWatcher limits - a guard body superseded inside its Dec stop leave
     });
 
     REQUIRE(pump_until(clock, mount, [&] { return held.load(); }, std::chrono::seconds(10)));
-    pumped(clock, mount, [&] { driver->move_axis(0, kMaxMoveAxisRate / 10.0); });  // supersedes the old body
+    // Supersedes the old body. This way the altitude goes on down: the other way carries the tube back above the floor
+    // when the new body starts late, and it then rightly has nothing to stop.
+    pumped(clock, mount, [&] { driver->move_axis(0, -kMaxMoveAxisRate / 10.0); });
     const int ra_stops = mount.stop_count(1);
     release_old.set_value();
     REQUIRE(pump_until(
@@ -1665,7 +1667,7 @@ TEST_CASE("SkyWatcher limits - a guard body superseded in its last stop leaves t
         });
     });
     REQUIRE(pump_until(clock, mount, [&] { return held.load(); }, std::chrono::seconds(10)));
-    driver->move_axis(0, kMaxMoveAxisRate / 10.0);
+    driver->move_axis(0, -kMaxMoveAxisRate / 10.0);  // further down: see the Dec-stop case above
     REQUIRE(mount.axis_running(1));
     dec_stop.release();
     REQUIRE(pump_until(
