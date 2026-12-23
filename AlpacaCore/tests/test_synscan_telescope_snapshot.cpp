@@ -1492,7 +1492,9 @@ std::function<bool(const std::string&)> after_goto() {
 // Rule 3: Connected false, operations NotConnected, DeviceState empty, the port released.
 void check_lost(alpacacore::TelescopeDriver& driver) {
     CHECK_FALSE(driver.get_connected());
-    CHECK(sc::SynScanProtocolWrapper::link_holder_for_testing() == nullptr);
+    // The loss reads as Connected false before the port is closed, so a caller that saw it from outside waits here.
+    CHECK(
+        alpacacore::test::wait_until([] { return sc::SynScanProtocolWrapper::link_holder_for_testing() == nullptr; }));
     CHECK(driver.get_device_state().empty());
     require_alpaca_error([&] { (void)driver.get_right_ascension(); }, err::NotConnected);
     require_alpaca_error([&] { (void)driver.get_slewing(); }, err::NotConnected);
