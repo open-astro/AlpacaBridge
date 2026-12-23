@@ -49,24 +49,31 @@ class Handler(http.server.BaseHTTPRequestHandler):
 http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), Handler).serve_forever()
 STUB
 
-# Arguments: <command> <url> -n <log>. STUB_FAIL names the command that finds a fault.
+# Arguments: <command> <url or -s settings> ... -n <log>. STUB_FAIL names the command that finds a fault.
 cat > "${tmp}/conformu" <<'STUB'
 #!/usr/bin/env bash
-if [ "$1" = conformance ]; then
-  if [ "${STUB_FAIL}" = conformance ]; then echo "Your device had 1 issue" > "$4"; exit 1; fi
-  echo "Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!" > "$4"
+command="$1"
+while [ $# -gt 1 ]; do
+  case "$1" in -n) log="$2" ;; -s) settings="$2" ;; esac
+  shift
+done
+if [ "${command}" = conformance ]; then
+  if [ "${STUB_FAIL}" = conformance ]; then echo "Your device had 1 issue" > "${log}"; exit 1; fi
+  echo "Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!" > "${log}"
 elif [ "${STUB_FAIL}" = alpacaprotocol ]; then
   {
     echo "04:41:30.253 PUT AveragePeriod                   ISSUE    Parameter AveragePeriod (Bad casing) - Expected HTTP status: 400 (BadRequest) but received status: 200 (OK)."
     echo "04:41:30.359 Found 0 errors, 1 issue and 4 information messages."
-  } > "$4"
+  } > "${log}"
   exit 1
 else
-  echo "04:41:30.359 Found 0 errors, 0 issues and 4 information messages." > "$4"
+  if [ -n "${settings:-}" ]; then grep -o '"StandardResponseTimeout": [0-9]*' "${settings}" > "${log}"; fi
+  echo "04:41:30.359 Found 0 errors, 0 issues and 4 information messages." >> "${log}"
 fi
 STUB
 chmod +x "${tmp}/server" "${tmp}/conformu"
-printf 'stub\tfocuser\tfake_stub.h\trun\t1\tAlpacaCore/conformu/Stub/Fake/Fake-Linux-arm64.txt\t\n' > "${tmp}/runs.tsv"
+printf 'stub\t%s\tfake_stub.h\trun\t1\tAlpacaCore/conformu/Stub/Fake/%s.txt\t\n' \
+  focuser Focuser covercalibrator Cover > "${tmp}/runs.tsv"
 port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
 
 fail=0
@@ -77,36 +84,37 @@ check() {
   if "$@"; then echo "ok: ${what}"; else echo "FAIL: ${what}" >&2; fail=1; fi
 }
 
-# run <command that finds a fault, or none> <FAKE_CONFORMU_PROTOCOL value, empty for the default>: sets rc.
+# run <command that finds a fault, or none> <device type>: runs that row and sets rc.
 run() {
   rc=0
-  STUB_FAIL="$1" FAKE_CONFORMU_PROTOCOL="$2" FAKE_CONFORMU_PROFILE=full FAKE_CONFORMU_PORT="${port}" \
-    scripts/run_fake_conformu.sh "${tmp}/server" "${tmp}/conformu" "${tmp}/out" "${tmp}/runs.tsv" \
+  STUB_FAIL="$1" FAKE_CONFORMU_PROFILE=full FAKE_CONFORMU_PORT="${port}" \
+    scripts/run_fake_conformu.sh "${tmp}/server" "${tmp}/conformu" "${tmp}/out" "${tmp}/runs.tsv" "stub/$2/fake_stub.h" \
     > "${tmp}/run.log" 2>&1 || rc=$?
 }
-report="${tmp}/out/Stub/Fake/Fake-Linux-arm64-protocol.txt"
+report="${tmp}/out/Stub/Fake/Focuser-protocol.txt"
+cover_report="${tmp}/out/Stub/Fake/Cover-protocol.txt"
 finding="ISSUE    Parameter AveragePeriod (Bad casing)"
 
-run none gate
+run none focuser
 check "a row with only information messages passes (got ${rc})" [ "${rc}" -eq 0 ]
-check "a passing row prints no warning" [ "$(grep -c "^::warning" "${tmp}/run.log")" -eq 0 ]
 check "the protocol report starts with the FAKE REPORT line" grep -q "^FAKE REPORT: " <(head -1 "${report}")
+check "a row that is not a cover keeps ConformU's timeout" [ "$(grep -c "timeout\|Timeout" "${report}")" -eq 0 ]
 
-run alpacaprotocol ""
-check "a protocol issue fails the row by default (got ${rc})" [ "${rc}" -eq 1 ]
-check "gate mode names the issue" grep -qF "${finding}" "${tmp}/run.log"
+run alpacaprotocol focuser
+check "a protocol issue fails the row (got ${rc})" [ "${rc}" -eq 1 ]
+check "the log names the issue" grep -qF "${finding}" "${tmp}/run.log"
+check "a failed row keeps the protocol report" grep -qF "${finding}" "${report}"
 
-run alpacaprotocol report
-check "a protocol issue does not fail the row in report mode (got ${rc})" [ "${rc}" -eq 0 ]
-check "report mode names the issue" grep -qF "${finding}" "${tmp}/run.log"
-check "report mode prints a GitHub warning" grep -q "^::warning title=ConformU protocol check::stub focuser" "${tmp}/run.log"
-check "report mode keeps the protocol report" grep -qF "${finding}" "${report}"
+run conformance focuser
+check "a conformance failure fails the row (got ${rc})" [ "${rc}" -eq 1 ]
 
-run conformance report
-check "a conformance failure fails the row in report mode (got ${rc})" [ "${rc}" -eq 1 ]
+run none covercalibrator
+check "a cover row passes (got ${rc})" [ "${rc}" -eq 0 ]
+check "a cover row raises the response timeout" grep -qF '"StandardResponseTimeout": 30' "${cover_report}"
+check "a cover report names the timeout on its first line" grep -qF "response timeout set to 30 s" <(head -1 "${cover_report}")
 
-run none off
-check "an unknown FAKE_CONFORMU_PROTOCOL value is refused (got ${rc})" [ "${rc}" -eq 2 ]
+run alpacaprotocol covercalibrator
+check "a protocol issue fails a cover row (got ${rc})" [ "${rc}" -eq 1 ]
 
 if [ "${fail}" -ne 0 ]; then
   echo "run_fake_conformu.sh self-test FAILED" >&2

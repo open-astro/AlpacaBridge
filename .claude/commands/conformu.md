@@ -283,7 +283,7 @@ The slowest-member line is helpful even on a pass — call it out if any member 
 
 ## The Alpaca protocol check (`alpacaprotocol`) — a separate run, on request
 
-ConformU has a second check. Steps 1 to 9 run `conformu conformance`, which tests the device interface. `conformu alpacaprotocol` tests the HTTP layer: paths in the wrong case, members that do not exist, PUT parameter names in the wrong case, and bad `ClientID` and `ClientTransactionID` values. It needs no hardware: the `ConformU fake` workflow runs it for every `run` row of `scripts/conformu_fake_runs.tsv` (issue #3992). A row fails on an error or an issue in a dispatched run; on a pull request and in the nightly run it is a warning until each known finding has its issue. Run it by hand when the user asks for it, or when a change to the router must be checked before CI.
+ConformU has a second check. Steps 1 to 9 run `conformu conformance`, which tests the device interface. `conformu alpacaprotocol` tests the HTTP layer: paths in the wrong case, members that do not exist, PUT parameter names in the wrong case, and bad `ClientID` and `ClientTransactionID` values. It needs no hardware: the `ConformU fake` workflow runs it for every `run` row of `scripts/conformu_fake_runs.tsv` (issue #3992). A row fails on an error or an issue. Run it by hand when the user asks for it, or when a change to the router must be checked before CI.
 
 **Against a fake**, with the row key `<vendor>/<deviceType>/<fakeHeader>` from the run list. This runs the conformance test first and then the protocol check. The pinned ConformU is the linux-arm64 build, so do this on arm64:
 
@@ -305,7 +305,7 @@ Keep all the rest of Step 3: the detached launch (`setsid nohup`), the stop at t
 
 - **It moves the device.** On a telescope it parks, finds home, and sends slews, syncs and pulse guides; it also opens covers and dome shutters, moves focusers, filter wheels and rotators, writes switches and starts exposures. The SAFETY section above applies: a bare mount only.
 - **A pass** is `Congratulations there were no errors, issues or information alerts` or `Found 0 errors, 0 issues and N information messages.` Information messages do not fail it: a passing camera has 19. Check a saved report with `python3 -c 'import sys; sys.path.insert(0, "scripts"); import check_conformu_reports as c; print(c.check_text(sys.argv[1]))' <report>`, which prints `[]` on a pass.
-- **A cover that needs more than 10 seconds to open or close fails it.** ConformU 4.6.0-rc.1 waits its standard response timeout there: `The OpenCover operation timed out after 10 seconds.` The conformance test waits longer, so read that line as a limit of the check before you suspect the driver.
+- **A cover that needs more than 10 seconds to open or close fails it.** ConformU 4.6.0-rc.1 waits its standard response timeout there: `The OpenCover operation timed out after 10 seconds.` The conformance test waits longer, so read that line as a limit of the check before you suspect the driver. The fake rows raise it to 30 s through `conformu alpacaprotocol-settings` (`scripts/run_fake_conformu.sh`).
 - The report does not go under `AlpacaCore/conformu/` and does not change `SUPPORTED-DRIVERS.md`. `AlpacaHTTP/conformu/README.md` says where the committed one belongs. A report from a device can hold the rig's address: redact it as Step 6b0 says.
 
 ## Step 5 — On failure — diagnose and fix the driver

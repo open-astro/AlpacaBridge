@@ -1588,8 +1588,8 @@ jobs:
 
       - name: ShellCheck - run_fake_conformu.sh self-test (what fails a row)
         if: ${{ !cancelled() }}
-        # run_fake_conformu.sh over a stub server and a stub ConformU: a protocol finding fails the
-        # row in gate mode and only warns in report mode; a conformance failure fails it in both (#3992).
+        # run_fake_conformu.sh over a stub server and a stub ConformU: a protocol finding and a conformance
+        # failure each fail the row, and a cover row raises the protocol check's response timeout (#3992).
         run: ./scripts/test_run_fake_conformu.sh
 
       - name: JavaScript - Syntax-check web UI JavaScript
