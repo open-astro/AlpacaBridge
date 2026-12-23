@@ -30,13 +30,16 @@ the notes below say for each.
 SDK: **libgphoto2 is bundled**, `libraw` is a system package (`libraw-dev` via pkg-config). The
 libgphoto2 2.5.34 source tarball is vendored in `AlpacaCore/external/libgphoto2/` (pins and bump
 procedure in its README); `scripts/build_bundled_gphoto.sh` builds it into the private prefix
-`/usr/lib/alpacabridge/libgphoto2` (library, the default `standard` camlibs, iolibs and the
+`/usr/lib/alpacabridge/libgphoto2` (library, the one camlib `ptp2`, iolibs and the
 generated `61-alpacabridge-libgphoto2.rules`), and `AlpacaCore/src/vendors/gphoto/CMakeLists.txt`
 links that copy through `ALPACACORE_GPHOTO_PREFIX` / `ALPACACORE_GPHOTO_STAGE`. The distro's
 libgphoto2 is never linked or loaded: the executables carry a `DT_RPATH` (not `DT_RUNPATH`) to the
 prefix, and the prefix is never added to `/etc/ld.so.conf.d/`, so other programs on the host keep the
 distro library. `scripts/check_bundled_gphoto.sh` is the acceptance check (CI job `package-deb` before every merge, and the nightly build job before it publishes;
-on the rig add `--pid` of the service). A dev build runs the script once before CMake. Decision:
+on the rig add `--pid` of the service). Every supported body is served by `ptp2`, so the other upstream camlibs stay out: cameras
+that do not use PTP (Pentax K-series DSLRs, the Canon EOS D30 and D60, the EOS 10D outside its PTP mode, Nikon CoolPix in Sierra mode, toy cameras)
+are not detected. Add a camlib to `GPHOTO_CAMLIBS` in the script only for a camera this file names as
+supported; the acceptance check fails on any other set. A dev build runs the script once before CMake. Decision:
 [0012](../../docs/decisions/0012-bundled-libgphoto2.md). Unlike the proprietary camera SDKs there is
 no prebuilt binary under `external/`, so Step 4's SDK cleanup checklist does not apply.
 
@@ -64,8 +67,12 @@ no prebuilt binary under `external/`, so Step 4's SDK cleanup checklist does not
   `mutex_`, decodes it, populates geometry, and writes the cache entry — so the cost (one shutter
   actuation, one ~4-6s download+decode for a 24MP frame) is paid at most once ever per model, not
   per Connect, not per reboot, not per additional camera of the same model. Best-effort: if
-  priming fails for any reason, geometry simply falls back to the pre-fix behavior (unknown,
-  `InvalidOperation`, until the caller's own first real exposure) rather than failing Connect.
+  priming fails for any reason, or is skipped (mirror lock-up on or unreadable), the geometry stays unknown
+  until the caller's own first real exposure rather than failing Connect. Until then `CameraXSize`/`CameraYSize`,
+  `NumX`/`NumY`, `StartX`/`StartY`, `BayerOffsetX`/`BayerOffsetY`, `MaxADU` and `SensorType` raise `InvalidOperation`
+  (`NotConnected` first while disconnected), never a placeholder (issue #3911). A subframe side the client has set reads
+  back its value and survives the first frame; an unset side then covers the rest of the sensor. That first exposure
+  cannot check the subframe against the sensor, so the crop is clamped to the frame.
   See `prime_sensor_geometry_and_cache`/`set_geometry_locked`/the cache helpers in
   `gphoto_camera_driver.cpp`.
 - **`connected_` is published only after the priming capture finishes, never before it** (review
@@ -137,7 +144,7 @@ no prebuilt binary under `external/`, so Step 4's SDK cleanup checklist does not
   `gphoto_camera_driver.cpp` covers ~140 interchangeable-lens Nikon and Canon bodies (Canon's
   Rebel/Kiss/EOS-number regional rebrand names included as separate keys with identical values,
   since libgphoto2 reports whichever name matches the camera's actual USB product ID). A model not
-  in the table — every fixed-lens compact/camcorder libgphoto2 also supports, or a body released
+  in the table — every fixed-lens PTP compact/camcorder libgphoto2 also supports, or a body released
   after the table was last updated — still reports `0.0` (ASCOM "unknown") rather than a guess.
   Nikon D5300 confirmed against ConformU: 3.91 microns; Nikon D3200: 3.86 microns; Nikon D3300: 3.92 microns; Canon EOS 4000D: 4.3 microns; Canon EOS 70D: 4.1 microns; Canon EOS 250D: 3.72 microns; Canon EOS 600D: 4.3 microns.
 - **ISO is a discrete `Gains()` list, not a continuous register** — deliberate departure from
@@ -193,16 +200,20 @@ no prebuilt binary under `external/`, so Step 4's SDK cleanup checklist does not
   `remotereleaseoff(3)`. 2.5.34's own `Release Full` is `remotereleaseoff(2)`, which leaves the
   half press held, so the driver picks the pair as a unit and never mixes the two spellings. The
   #569 rules above hold unchanged (events pumped during the hold, release sent on every exit path
-  including a throw, abort closes early, frame waited for by file event). `ExposureMax` is 3600 s
+  including a throw, also a throw from the open command itself, #3922, tested on the fake only, abort closes early, frame waited for by file event). `ExposureMax` is 3600 s
   only when the `"bulb"` widget exists or a whole pair was found; a Canon body without one stays
   at its longest native shutter speed.
   **B mode:** with the mode dial on B the shutter-speed list holds only `bulb`, so there is no
-  native speed to use and every duration, short ones too, takes the bulb path instead of failing
-  with "No shutter speed control exposed by this camera". The shutter-speed widget is not written there: the body owns the shutter and refuses the write ("I/O in progress", EOS 70D), so the press/release pair alone drives the exposure. Bench evidence is in #640 (EOS 250D on M
+  native speed to use and every duration, short ones too, takes the bulb path instead of being
+  refused. The shutter-speed widget is not written there: the body owns the shutter and refuses the write ("I/O in progress", EOS 70D), so the press/release pair alone drives the exposure. Bench evidence is in #640 (EOS 250D on M
   with shutter Bulb, EOS 70D on B: 5 s and 35 s frames by hand); the EOS 4000D is user-verified with a 60 s
   frame through NINA and a ConformU re-run (#1063; its camera-side settings are not recorded), and
   other Canon bodies need their own check. Written from libgphoto2's documented behaviour only
   (INDI is LGPL; copy nothing from it).
+  **No exposure control:** a mode with no shutter speed to set and no bulb (a shutter list with only `auto`, or none)
+  still connects, but `ExposureMin`, `ExposureMax` and `StartExposure` raise `InvalidOperation` telling the user to
+  set the mode dial to M and connect again (#3922). The lists are read at connect only. A body with a `"bulb"` toggle
+  and no native speed keeps `ExposureMax` 3600 s and refuses a duration of 30 s or less the same way.
 - **Mirror lock-up (MLU) follows the camera's own menu; the driver never writes it** (issue #1062).
   With MLU on, a Canon body answers `gp_camera_capture` only after a 60 s timeout (EOS 70D and
   250D, bench-proven), so the driver reads the state at exposure start and fires the shutter by hand.

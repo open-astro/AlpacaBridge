@@ -225,7 +225,7 @@ struct BoxLink {
     }
     static constexpr double kSeedReading = 99.0;
     static constexpr double kReplugReading = 12.4;
-    static double reading(const Wrapper& wrapper) { return wrapper.get_state().input_voltage; }
+    static double reading(const Wrapper& wrapper) { return wrapper.get_state().input_voltage.value_or(0.0); }
     static void require_live(Driver& driver) { REQUIRE(driver.get_switch_value(14) == 13.1); }
     static void check_replugged(Driver& driver, const FakeSerialStreamer&) {
         CHECK(driver.get_switch_value(14) == 12.4);  // the replugged box's frame, not the old cache
@@ -242,7 +242,7 @@ struct BoxLink {
         require_alpaca_error([&]() { (void)driver.get_switch_value(14); }, AlpacaError::NotConnected);
         require_alpaca_error([&]() { (void)driver.get_switch(7); }, AlpacaError::NotConnected);
         require_alpaca_error([&]() { driver.set_switch(7, true); }, AlpacaError::NotConnected);
-        require_alpaca_error([&]() { driver.set_switch_value(10, 128.0); }, AlpacaError::NotConnected);
+        require_alpaca_error([&]() { driver.set_switch_value(10, 1.0); }, AlpacaError::NotConnected);
         require_alpaca_error([&]() { (void)driver.get_can_write(7); }, AlpacaError::NotConnected);
         CHECK(driver.get_max_switch() == 24);
         CHECK(driver.get_device_state().empty());

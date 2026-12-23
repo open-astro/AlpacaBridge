@@ -105,6 +105,7 @@ struct Rig {
     alpacacore::test::Latch disconnecting;  // holds start_disconnect()'s Disconnect
     std::atomic<bool> body_returned{false};
     std::unique_ptr<TelescopeDriver> driver;
+    std::mutex losing;                   // held while lose_link() runs
     std::list<std::future<void>> calls;  // callers started with call(); finished before the driver is destroyed
 
     explicit Rig(std::string model = "AM5N", bool configured_site = true, int response_timeout_ms = 500)
@@ -131,7 +132,7 @@ struct Rig {
                 clock.advance(1min);
             }
         }
-        driver.reset();
+        destroy_driver();
     }
     // Runs a driver call on its own thread.
     std::future<void>& call(std::function<void()> fn) {
@@ -164,8 +165,19 @@ struct Rig {
     }
     // Another client's call finds the link silent past its bound. Runs on any thread, with no driver state lock held.
     void lose_link(std::chrono::nanoseconds silence = alpacacore::util::kLinkStalenessBound + 10s) {
+        const std::lock_guard<std::mutex> lock(losing);
         clock.advance(silence);
-        static_cast<void>(driver->get_link_fault());
+        if (driver) static_cast<void>(driver->get_link_fault());
+    }
+    // Destroys the driver, which joins its threads. Every thread sees the loss from lose_link()'s advance on, so a
+    // hook can still be about to use the driver: wait until it has.
+    void destroy_driver() {
+        std::unique_ptr<TelescopeDriver> doomed;
+        {
+            const std::lock_guard<std::mutex> lock(losing);
+            doomed = std::move(driver);
+        }
+        doomed.reset();
     }
     // Starts a Disconnect on its own thread and holds it where Connected reads false and the rest is not reset yet,
     // until finish_disconnect(). Needs hold_disconnects() before the connect.
@@ -837,6 +849,28 @@ TEST_CASE("ZWO telescope clock - a slew that cannot stop the running MoveAxis se
     }
     rig.await_poll_resumed();
     CHECK(rig.mount.count(":MS") == 0);
+    CHECK(rig.mount.jogging());
+    CHECK(rig.driver->get_slewing());
+    REQUIRE(rig.clock.wait_for_waiters(2, kReal));  // the poll loop and the cap body
+    for (int n = 0; n < 62 && rig.mount.jogging(); ++n) rig.advance(1s);
+    CHECK_FALSE(rig.mount.jogging());
+}
+
+// A stop that is not sent leaves the axis turning: the jog keeps Slewing and its cap, and the cap stops it.
+TEST_CASE("ZWO telescope clock - a stop that cannot be sent leaves the MoveAxis its cap (#3905)",
+          "[zwo][telescope][unit][clock][moveaxis]") {
+    Rig rig;
+    rig.connect();
+    rig.driver->move_axis(0, 1.0);
+    REQUIRE(rig.mount.jogging());
+    SECTION("AbortSlew") {
+        const alpacacore::test::FailedZwoSend fail(":Q#");
+        CHECK(alpacacore::test::error_code_of([&] { rig.driver->abort_slew(); }) != 0);
+    }
+    SECTION("MoveAxis at rate 0") {
+        const alpacacore::test::FailedZwoSend fail(":Qe#");
+        CHECK(alpacacore::test::error_code_of([&] { rig.driver->move_axis(0, 0.0); }) != 0);
+    }
     CHECK(rig.mount.jogging());
     CHECK(rig.driver->get_slewing());
     REQUIRE(rig.clock.wait_for_waiters(2, kReal));  // the poll loop and the cap body
@@ -2628,7 +2662,7 @@ TEST_CASE("ZWO telescope clock - a guide pulse popped as the link is lost never 
     rig.connect();
     rig.driver->pulse_guide(0, 100);
     REQUIRE(alpacacore::test::wait_until([&] { return !rig.driver->get_connected(); }));
-    rig.driver.reset();  // joins the drain
+    rig.destroy_driver();  // joins the drain
     CHECK(log.count("PulseGuide exec") == 0);
     CHECK(rig.mount.count(":Mg") == 0);
 }
@@ -2728,7 +2762,7 @@ TEST_CASE("ZWO telescope clock - a stop check whose link is lost reads nothing m
     rig.advance_until([&] { return !rig.driver->get_connected(); }, 250ms, 5s);
     REQUIRE(fired.load());
     REQUIRE_FALSE(rig.driver->get_connected());
-    rig.driver.reset();  // joins the stop check
+    rig.destroy_driver();  // joins the stop check
     CHECK(log.count("stop verify: read failed") == 0);
     CHECK(rig.mount.count(":Q") == 1);
 }

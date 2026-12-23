@@ -16,9 +16,16 @@
 #include "fake_qhy_c_api.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <optional>
 #include <stdexcept>
+#include <string_view>
+
+extern "C" {
+extern libusb_context* libqhyccd_hotplug_context;
+libusb_context* libqhyccd_hotplug_context = reinterpret_cast<libusb_context*>(&libqhyccd_hotplug_context);
+}
 
 namespace alpacacore::test::fake_qhy_c {
 
@@ -32,12 +39,78 @@ Resource& resource() {
     return *res;
 }
 
+Hotplug& hotplug() {
+    static auto* side = new Hotplug;
+    return *side;
+}
+
+Progress& progress() {
+    static auto* counts = new Progress;
+    return *counts;
+}
+
+namespace {
+
+std::atomic<int> calls_in_progress{0};
+
+int fake_register(libusb_context* ctx, int events, int /*flags*/, int vendor_id, int /*product_id*/, int /*dev_class*/,
+                  libusb_hotplug_callback_fn cb_fn, void* /*user_data*/,
+                  libusb_hotplug_callback_handle* callback_handle) {
+    if (hotplug().refuse_registration || ctx != libqhyccd_hotplug_context || events != LIBUSB_HOTPLUG_EVENT_DEVICE_LEFT)
+        return LIBUSB_ERROR_OTHER;
+    *callback_handle = ++hotplug().last_id;
+    hotplug().callbacks.insert(hotplug().callbacks.begin(), {*callback_handle, cb_fn, vendor_id});
+    return LIBUSB_SUCCESS;
+}
+
+void fake_deregister(libusb_context* ctx, libusb_hotplug_callback_handle callback_handle) {
+    std::erase_if(hotplug().callbacks, [&](const auto& callback) {
+        return ctx == libqhyccd_hotplug_context && callback.id == callback_handle;
+    });
+}
+
+// A handle and its device are both the camera's entry.
+libusb_device* fake_get_device(libusb_device_handle* handle) { return reinterpret_cast<libusb_device*>(handle); }
+std::uint8_t fake_get_bus_number(libusb_device* /*device*/) { return 1; }
+std::uint8_t fake_get_device_address(libusb_device* device) {
+    const auto& cameras = qhy().cameras;
+    const auto it = std::find_if(cameras.begin(), cameras.end(), [&](const Camera& camera) {
+        return static_cast<const void*>(&camera) == static_cast<const void*>(device);
+    });
+    return static_cast<std::uint8_t>(it - cameras.begin() + 1);
+}
+
+}  // namespace
+
+vendor::qhy::detail::LibusbCalls fake_libusb() {
+    return {fake_register, fake_deregister, fake_get_device, fake_get_bus_number, fake_get_device_address};
+}
+
+void unplug(std::size_t index) {
+    Camera& camera = qhy().cameras.at(index);
+    auto* device = reinterpret_cast<libusb_device*>(&camera);
+    const auto callbacks = hotplug().callbacks;
+    ++progress().unplugs;
+    for (const auto& callback : callbacks) {
+        callback.fn(libqhyccd_hotplug_context, device, LIBUSB_HOTPLUG_EVENT_DEVICE_LEFT, nullptr);
+    }
+    hotplug().torn_down_during_a_call = calls_in_progress.load() != 0;
+    camera.listed = false;
+    camera.open = false;
+    if (hotplug().before_out) hotplug().before_out();
+    if (hotplug().out_event != nullptr && hotplug().reports_out) {
+        std::string id = camera.id;
+        hotplug().out_event(id.data());
+    }
+}
+
 void reset() {
     const auto& cameras = qhy().cameras;
     if (std::any_of(cameras.begin(), cameras.end(), [](const Camera& camera) { return camera.open; })) {
         throw std::logic_error("fake_qhy_c::reset(): a camera is still open (a case did not close its link)");
     }
     qhy() = State{};
+    hotplug() = Hotplug{};
 }
 
 namespace {
@@ -85,6 +158,25 @@ std::string id_of(const qhyccd_handle* handle) {
     return camera == nullptr ? std::string() : camera->id;
 }
 
+// A call on the camera table or on a camera, in progress: what the SDK's teardown must not overlap. The cancel is left
+// out, because the unplug itself makes it.
+class InCall {
+public:
+    explicit InCall(const char* fn) : counted_(std::string_view(fn) != "CancelQHYCCDExposingAndReadout") {
+        if (!counted_) return;
+        ++calls_in_progress;
+        if (qhy().during) qhy().during(fn);
+    }
+    ~InCall() {
+        if (counted_) --calls_in_progress;
+    }
+    InCall(const InCall&) = delete;
+    InCall& operator=(const InCall&) = delete;
+
+private:
+    bool counted_;
+};
+
 enum class Needs : std::uint8_t { Open, Init };
 
 // Runs @p body on a camera that is listed, open and (for Needs::Init) initialised, or answers the scripted code or
@@ -95,6 +187,7 @@ std::uint32_t camera_call(const char* fn, qhyccd_handle* handle, Needs needs, Bo
     Camera* camera = find_by_handle(handle);
     if (!resource().up || camera == nullptr || !camera->listed || !camera->open) return kError;
     if (needs == Needs::Init && !camera->initialised) return kError;
+    const InCall in_call(fn);
     return body(*camera);
 }
 
@@ -105,6 +198,10 @@ void write_text(char* out, const std::string& text) { std::memcpy(out, text.c_st
 }  // namespace alpacacore::test::fake_qhy_c
 
 using namespace alpacacore::test::fake_qhy_c;  // NOLINT(google-build-using-namespace): the C entry points below
+
+// ---- Hotplug ---------------------------------------------------------------------------------------------------
+
+void RegisterPnpEventOut(void (*in_pnp_event_out_func)(char* id)) { hotplug().out_event = in_pnp_event_out_func; }
 
 // ---- Resource ------------------------------------------------------------------------------------------------
 
@@ -146,6 +243,7 @@ uint32_t GetQHYCCDSDKVersion(uint32_t* year, uint32_t* month, uint32_t* day, uin
 
 uint32_t ScanQHYCCD(void) {
     if (const auto code = enter("ScanQHYCCD", "")) return *code;
+    const InCall in_call("ScanQHYCCD");
     if (!resource().up) return kError;
     return static_cast<uint32_t>(listed_cameras().size());
 }
@@ -161,6 +259,7 @@ uint32_t GetQHYCCDId(uint32_t index, char* id) {
 
 uint32_t GetQHYCCDModel(char* id, char* model) {
     if (const auto code = enter("GetQHYCCDModel", id)) return *code;
+    const InCall in_call("GetQHYCCDModel");
     const Camera* camera = find_listed(id);
     if (!resource().up || camera == nullptr || !camera->has_model) return kError;
     write_text(model, camera->model);
@@ -171,6 +270,7 @@ uint32_t GetQHYCCDModel(char* id, char* model) {
 
 qhyccd_handle* OpenQHYCCD(char* id) {
     if (enter("OpenQHYCCD", id)) return nullptr;
+    const InCall in_call("OpenQHYCCD");
     Camera* camera = find_listed(id);
     if (!resource().up || camera == nullptr || camera->open) return nullptr;
     camera->open = true;
@@ -180,6 +280,7 @@ qhyccd_handle* OpenQHYCCD(char* id) {
 
 uint32_t CloseQHYCCD(qhyccd_handle* handle) {
     if (const auto code = enter("CloseQHYCCD", id_of(handle))) return *code;
+    const InCall in_call("CloseQHYCCD");
     Camera* camera = find_by_handle(handle);
     if (camera == nullptr || !camera->open) return kError;
     camera->open = false;
@@ -189,6 +290,11 @@ uint32_t CloseQHYCCD(qhyccd_handle* handle) {
         throw std::runtime_error("CloseQHYCCD threw");
     }
     return kOk;
+}
+
+uint32_t GetQHYCCDType(qhyccd_handle* h) {
+    const Camera* camera = find_by_handle(h);
+    return camera == nullptr ? 0 : camera->type;
 }
 
 uint32_t SetQHYCCDStreamMode(qhyccd_handle* handle, uint8_t mode) {
@@ -327,12 +433,21 @@ uint32_t GetQHYCCDSingleFrame(qhyccd_handle* handle, uint32_t* w, uint32_t* h, u
     });
 }
 
+uint32_t SetQHYCCDSingleFrameTimeOut(qhyccd_handle* handle, uint32_t time) {
+    return camera_call("SetQHYCCDSingleFrameTimeOut", handle, Needs::Open, [&](Camera& camera) {
+        camera.single_frame_timeout_ms = time;
+        return kOk;
+    });
+}
+
 uint32_t CancelQHYCCDExposingAndReadout(qhyccd_handle* handle) {
-    return camera_call("CancelQHYCCDExposingAndReadout", handle, Needs::Open, [&](Camera& camera) {
+    const uint32_t code = camera_call("CancelQHYCCDExposingAndReadout", handle, Needs::Open, [&](Camera& camera) {
         camera.exposing = false;
         ++camera.cancels;
         return kOk;
     });
+    ++progress().cancels;
+    return code;
 }
 
 // ---- Guide, temperature, filter wheel --------------------------------------------------------------------------

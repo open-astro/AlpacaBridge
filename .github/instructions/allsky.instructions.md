@@ -46,12 +46,21 @@ versions, and a mixed call aborts the decode.
 
 #### When CloudCover has a value
 
-`ValueNotSet` (never a guess) when no frame was analysed yet, when no frame 5 minutes older exists, when the reading is
-older than `max(kAllskyStaleAfter (15 min), 3 x poll_interval)` (a camera that stopped publishing), and while the sun
-is at or above -6 degrees (`sun_altitude_deg`, NOAA low-precision). The sun is checked when CloudCover is read, on wall
-time read once at Connect and advanced by the task clock (decision 0005), not on the frame's time: a 304 keeps the
-frame, and its own time would leave a night frame "night" past sunrise. An identical frame (same body hash) keeps the
-reading's time, so a camera that republishes one frame still ages out.
+`ValueNotSet` (never a guess) while the sun is at or above -6 degrees, when no frame was analysed yet, when no frame 5 minutes older exists, when the reading is
+older than `max(kAllskyStaleAfter (15 min), 3 x poll_interval)` (a camera that stopped publishing). The sun
+(`sun_altitude_deg`, NOAA low-precision) is checked when CloudCover is read, on wall time read at Connect and again at
+each poll and advanced by the task clock in between (decision 0005), not on the frame's time: a 304 keeps the frame,
+and its own time would leave a night frame "night" past sunrise. The read at each poll carries a host clock step while
+connected to the next poll (#3970): a board with no battery-backed clock can boot hours behind, connect, and be
+stepped by NTP later, and a Conditions Safety monitor never reconnects it.
+
+The sun is checked before the other reasons, and daylight is thrown as `CloudCoverDaylight`
+(`observingconditions_driver.h`), a `ValueNotSet` with its own type: the `conditions` monitor has no cloud rule by day
+and is unsafe on every other missing value, so a stale frame by day (daytime capture off) must read as daylight, and
+nothing else may throw that type. The wall clock and the configured site decide it: a wrong system time or a default
+latitude and longitude can read night as daylight.
+
+An identical frame (same body hash) keeps the reading's time, so a camera that republishes one frame still ages out.
 
 A client's Disconnect and Connect drop the held reading and the HTTP validators (`clear_reading_locked`), but keep the
 star positions (#3865): a client that reconnects more often than every 5 minutes (OpenAstroAra does) would otherwise
@@ -71,15 +80,20 @@ path in `note_poll_failure`) clears the positions too, so the next Connect start
   is an error. The validators are dropped with the reading on Disconnect.
 - A 404 to that HEAD is asked once more after `kAllskyProbeRetryDelay` (2 s, on the task clock): a camera's server can
   answer one 404 between two good frames, as a poll tolerates it (#3819). A second 404 fails the Connect with the same
-  message, so a wrong URL still fails it. The wait checks every 50 ms for a Disconnect recorded against the Connect
-  (`connect_cancel()`) or the destructor's abort, and the Connect then fails `NotConnected` ("Allsky camera
-  connection cancelled by Disconnect") with no second HEAD.
-- Disconnect and the destructor abort the download in flight (`util::HttpAbort`); a `Refresh` overtaken that way ends
-  as `NotConnected`.
+  message, so a wrong URL still fails it. The wait checks the abort (next point) every 50 ms.
+- One `util::HttpAbort` ends the HEAD, the retry wait and the poll's download, within about a second. It holds while a
+  Disconnect waits or runs (`disconnects_`, counted before `transition_mutex_`, which a Connect holds for its whole
+  HEAD), while one is recorded against an async Connect (`connect_cancel()`), and for good from the destructor. Nothing
+  resets it, so a Connect that starts late never erases the destructor's abort. A Connect ended so fails `NotConnected`
+  ("Allsky camera connection cancelled by Disconnect"); an aborted poll is no failed poll.
+- `Refresh` wakes the poll (`util::AsyncOperation::wake()`) and returns. The poll fetches after the call, also when it
+  was downloading during it, so only the poll thread stores a reading and an older frame never replaces a newer one.
+  Until the new frame is there, CloudCover and `TimeSinceLastUpdate` answer from the held one. A failed Refresh shows as
+  an age that goes on growing and one INFO line.
 - Link loss is the WeeWX policy of [decision 0009](../../docs/adoption/0009-link-loss-and-relink-policy.md): three
   failed polls latch a fault (`DriverException` on CloudCover and `TimeSinceLastUpdate`, `Connected` stays true), a
   fault standing past `max(util::kLinkStalenessBound, 2 x poll_interval)` loses the link, and only the client's
-  Connect relinks. A failed `Refresh` reaches its caller and does not count.
+  Connect relinks. A failed `Refresh` does not count, and no `Refresh` moves the next scheduled poll.
 - Getters answer from the last analysed frame under the leaf `data_mutex_`; the download and the decode run outside
   it (decision 0016).
 
@@ -94,5 +108,5 @@ horizon, trees, overlay text and the dome edge stay outside it. Tuned on Isartal
 
 `test_allsky_observingconditions.cpp` runs the analysis on generated star fields (stb_image_write, tests only) and the
 driver on `FakeTaskClock` over a `FakeHttpClient` responder that plays the camera's web server (HEAD, ETag, 304); the
-abort case runs the real curl client against `LoopbackHttpServer`. `test_allsky_concurrency_stress.cpp` runs behind
+abort cases run the real curl client against `LoopbackHttpServer`. `test_allsky_concurrency_stress.cpp` runs behind
 `LockedHttpClient`. Fake evidence only: no ConformU row yet.

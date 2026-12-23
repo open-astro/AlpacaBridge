@@ -135,7 +135,7 @@ TEST_CASE("Remote Alpaca Rotator Driver - Defaults", "[remotealpaca][rotator][un
 TEST_CASE("Remote Alpaca Rotator Driver - Device metadata", "[remotealpaca][rotator][unit]") {
     Rig rig(std::chrono::seconds(1), {}, 3);
     CHECK(rig.driver->get_device_number() == 3);
-    CHECK(rig.driver->get_description() == "Rotator of the upstream Alpaca server 127.0.0.1:11111 device 0");
+    CHECK(rig.driver->get_description() == "Remote Rotator on 127.0.0.1:11111 device 0");
     CHECK(rig.driver->get_driver_info() == "AlpacaCore Remote Alpaca Rotator Driver");
     CHECK(rig.driver->get_driver_version() == alpacacore::kVersion);
     CHECK(rig.driver->get_interface_version() == 4);

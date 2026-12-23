@@ -443,6 +443,13 @@ public:
 
 }  // namespace
 
+// The HTTP server calls it on every registered camera when it stops; only the remotealpaca camera overrides it (#3924).
+TEST_CASE("CameraDriver - set_image_downloads_allowed changes nothing by default", "[driver]") {
+    DisconnectedCamera camera;
+    CHECK_NOTHROW(camera.set_image_downloads_allowed(false));
+    CHECK_NOTHROW(camera.set_image_downloads_allowed(true));
+}
+
 TEST_CASE("DeviceState is empty while disconnected - Camera", "[driver]") {
     DisconnectedCamera driver;
     std::vector<alpacacore::DeviceState> state;

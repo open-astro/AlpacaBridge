@@ -24,6 +24,7 @@
 //
 // All methods are synchronous and thread-safe (serialized on an internal
 // mutex; NM calls are fast and the management endpoints are low-traffic).
+// The scan's settle wait holds no lock that another method needs.
 // Every method returns nlohmann::json and throws WifiError on failure so the
 // router can map failures onto Alpaca error responses uniformly.
 
@@ -168,7 +169,9 @@ public:
     // [{"Ssid":display str,"SsidHex":exact bytes,"FrequencyMhz":u32,
     //   "SignalPercent":u8,"Security":str}]
     // sorted by signal, hidden-SSID entries dropped, deduplicated by SSID
-    // keeping the strongest BSS.
+    // keeping the strongest BSS. One scan runs at a time (~1.5 s); a call that
+    // comes during it gets the list of the last scan at once, or, before any
+    // scan has ended, the list NetworkManager holds now.
     nlohmann::json scan();
 
     // Saved wifi profiles (802-11-wireless connections):
@@ -258,6 +261,13 @@ private:
     // resolved client interface, on a board with more than one Wi-Fi device.
     void repin_client_profiles_locked(detail::WifiProfileBackend& backend, const detail::WifiDeviceRoles& roles);
     std::string logged_absent_note_;  // mutex_ held
+    // Held by the one scan in progress, taken before mutex_ and only ever tried.
+    std::mutex scan_mutex_;
+    std::optional<nlohmann::json> last_scan_;  // mutex_ held
+    // Ask NetworkManager for a scan; false when it refuses. mutex_ held.
+    bool request_scan_locked();
+    // The access points NetworkManager lists now, as scan() returns them. mutex_ held.
+    nlohmann::json access_points_locked();
     // Persist step of set_country; split out so tests reach it without CAP_NET_ADMIN.
     void persist_country(const std::string& alpha2);
     friend struct WifiManagerTestAccess;

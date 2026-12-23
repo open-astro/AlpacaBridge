@@ -1065,3 +1065,26 @@ TEST_CASE("Player One PW Filter Wheel Driver - the test seams refuse another ven
     CHECK_THROWS_AS(alpacacore::vendor::playerone::seams_for_testing(*other), std::bad_cast);
 }
 #endif
+
+// Issue #3922: the newer Disconnect wins, and of a lost link it still drops the reason (decision 0009 rule 5).
+// Falsified by: playerone_filterwheel_driver.cpp set_connected() returning when consume_pending_disconnect() is true.
+TEST_CASE(
+    "Player One PW Filter Wheel Driver - a Disconnect that overtakes a lost wheel's Connect clears the loss (#3922)",
+    "[playerone][filterwheel][unit][link][issue3922]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakePlayerOnePWSDK fake;
+    auto driver = create_playerone_filterwheel(0, 0, fake, clock);
+    driver->set_connected(true);
+    fake.set_fail_reads(true);
+    for (int i = 0; i < 3; ++i) {
+        CHECK_THROWS(driver->get_position());
+    }
+    clock.advance(alpacacore::util::kLinkStalenessBound);
+    require_alpaca_error([&] { (void)driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
+    REQUIRE_FALSE(driver->get_link_fault().empty());
+    const int closes = fake.call_count("close_wheel");
+
+    alpacacore::test::disconnect_overtakes_connect(*driver);
+    CHECK(driver->get_link_fault().empty());
+    CHECK(fake.call_count("close_wheel") == closes);
+}

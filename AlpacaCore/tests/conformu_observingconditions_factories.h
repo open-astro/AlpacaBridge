@@ -156,9 +156,9 @@ inline std::unique_ptr<FilterWheelDriver> make_remotealpaca_filterwheel(int devi
 inline FakeHttpClient& weewx_feed() {
     static FakeHttpClient http([] {
         const long long now = static_cast<long long>(std::time(nullptr));
-        return R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0},"outHumidity":{"value":40.0},)"
-               R"("dewpoint":{"value":26.6},"wind_speed":{"value":10.0},"barometer":{"value":30.0},)"
-               R"("sqm":{"value":21.3},"sqmTemp":{"value":41.0},"dateTime":{"value":)" +
+        return R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0,"units":"\u00b0F"},"outHumidity":{"value":40.0},)"
+               R"("dewpoint":{"value":26.6,"units":"\u00b0F"},"wind_speed":{"value":10.0,"units":"mph"},"pressure":{"value":30.0,"units":"inHg"},)"
+               R"("sqm":{"value":21.3},"sqmTemp":{"value":41.0,"units":"\u00b0F"},"dateTime":{"value":)" +
                std::to_string(now) + "}}}}";
     });
     return http;

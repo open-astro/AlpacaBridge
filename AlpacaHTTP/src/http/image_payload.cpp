@@ -12,20 +12,28 @@
 
 #include "image_payload.h"
 
+#include <alpacacore/alpaca_errors.h>
 #include <alpacacore/util/image_validation.h>
+#include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <functional>
 #include <future>
 #include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace alpacahttp {
@@ -314,28 +322,117 @@ ImagePayload build(const alpacacore::ImageArray& image, std::string_view accept_
 
 namespace {
 
-std::atomic<std::uint64_t> g_epoch{0};
+// Frame epochs, one per camera. A camera uses the slot its address hashes to, so the
+// table never grows; two cameras in one slot only build a frame more often.
+std::array<std::atomic<std::uint64_t>, 64> g_epochs{};
 
-// A finished build, shared by every request that joined it.
+std::atomic<std::uint64_t>& epoch_of(const alpacacore::AlpacaDriver* device) {
+    return g_epochs[std::hash<const void*>{}(device) % g_epochs.size()];
+}
+
+std::size_t default_unsent_limit() {
+    const auto pages = static_cast<std::size_t>(std::max(0L, ::sysconf(_SC_PHYS_PAGES)));
+    const auto page_size = static_cast<std::size_t>(std::max(0L, ::sysconf(_SC_PAGESIZE)));
+    return std::clamp(pages * page_size / 4, kMinUnsentImageBytes, kMaxUnsentImageBytes);
+}
+
+// Admits image builds: one at a time, and none while the encoded images that
+// responses still hold reach the limit. A 4 GB Pi holds one frame, its transposed
+// copy and the encoded body (about 1.3 GB for a 6000x4000 colour JSON frame) but not two.
+class BuildGate {
+public:
+    // Returns once this build may run. Throws when earlier images fill the limit for
+    // the whole wait, so that one slow reader cannot also hold the workers of the others.
+    void enter() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        std::optional<std::chrono::steady_clock::time_point> full_until;
+        while (building_ || unsent_ >= limit_) {
+            if (unsent_ < limit_) {
+                full_until.reset();
+                changed_.wait(lock);
+                continue;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (!full_until) {
+                full_until = now + wait_;
+            } else if (now >= *full_until) {
+                throw alpacacore::AlpacaException(
+                    "The server is still sending earlier images to slow clients; ask for the image again",
+                    alpacacore::AlpacaError::DriverException);
+            }
+            changed_.wait_until(lock, *full_until);
+        }
+        building_ = true;
+    }
+    void leave() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            building_ = false;
+        }
+        changed_.notify_all();
+    }
+    void add_unsent(std::size_t bytes) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        unsent_ += bytes;
+    }
+    void remove_unsent(std::size_t bytes) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            unsent_ -= bytes;
+        }
+        changed_.notify_all();
+    }
+    void set_limits(std::size_t limit, std::chrono::milliseconds wait) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        limit_ = limit;
+        wait_ = wait;
+    }
+
+private:
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    bool building_ = false;
+    std::size_t unsent_ = 0;
+    std::size_t limit_ = default_unsent_limit();
+    std::chrono::milliseconds wait_ = kUnsentImageWait;
+};
+
+BuildGate& build_gate() {
+    static BuildGate gate;
+    return gate;
+}
+
+// A finished build, shared by every response that sends it, and counted as unsent
+// until the last of them is gone.
 struct SharedBuild {
-    std::string content_type;
-    std::string body;               // encoded with the builder's transaction ids
-    std::size_t json_head_len = 0;  // JSON only: length of the builder's success_head()
-    bool imagebytes = false;
+    SharedBuild(ImagePayload payload, std::size_t json_head, bool bytes)
+        : content_type(std::move(payload.content_type)),
+          body(std::move(payload.body)),
+          json_head_len(json_head),
+          imagebytes(bytes) {
+        build_gate().add_unsent(body.capacity());
+    }
+    ~SharedBuild() { build_gate().remove_unsent(body.capacity()); }
+    SharedBuild(const SharedBuild&) = delete;
+    SharedBuild& operator=(const SharedBuild&) = delete;
+
+    const std::string content_type;
+    const std::string body;           // encoded with the builder's transaction ids
+    const std::size_t json_head_len;  // length of the builder's success_head()
+    const bool imagebytes;
 };
 
-struct InFlight {
-    std::shared_future<std::shared_ptr<const SharedBuild>> result;
-    int joined = 0;  // guarded by g_inflight_mutex
-};
+using BuildKey = std::tuple<const alpacacore::AlpacaDriver*, bool, std::uint64_t>;
 
-using BuildKey = std::tuple<const void*, bool, std::uint64_t>;
+// The last build of one key, while a response still holds it.
+struct Finished {
+    std::string frame_id;
+    std::weak_ptr<const SharedBuild> build;
+};
 
 std::mutex g_inflight_mutex;
-std::map<BuildKey, std::shared_ptr<InFlight>> g_inflight;
-// One image build at a time. A 4 GB Pi holds one frame, its transposed copy and
-// the encoded body (about 1.3 GB for a 6000x4000 colour JSON frame) but not two.
-std::mutex g_build_mutex;
+std::map<BuildKey, std::shared_future<std::shared_ptr<const SharedBuild>>> g_inflight;
+std::map<BuildKey, Finished> g_finished;
 
 void write_uint32_le(std::string& out, std::size_t offset, std::uint32_t value) noexcept {
     for (unsigned i = 0; i < 4; ++i) {
@@ -352,7 +449,7 @@ std::string imagebytes_head(const SharedBuild& build, std::uint32_t client_tx_id
 }
 
 // The builder's body with this request's transaction ids: a head of its own and
-// the rest of the shared body as the tail, so N joined GETs hold one frame, not N.
+// the rest of the shared body as the tail, so N GETs of one frame hold it once, not N times.
 // The tail aliases the SharedBuild: it keeps the whole build alive and points at its body.
 ImagePayload materialize(const std::shared_ptr<const SharedBuild>& build, const DeviceCall& call) {
     if (build->imagebytes) {
@@ -365,58 +462,65 @@ ImagePayload materialize(const std::shared_ptr<const SharedBuild>& build, const 
 
 }  // namespace
 
-ImageBuildEpoch::ImageBuildEpoch() { g_epoch.fetch_add(1); }
-ImageBuildEpoch::~ImageBuildEpoch() { g_epoch.fetch_add(1); }
+ImageBuildEpoch::ImageBuildEpoch(const alpacacore::AlpacaDriver* device) : device_(device) {
+    epoch_of(device_).fetch_add(1);
+}
+ImageBuildEpoch::~ImageBuildEpoch() { epoch_of(device_).fetch_add(1); }
 
-ImagePayload build_shared(const void* device, const std::function<alpacacore::ImageArray()>& fetch,
-                          std::string_view accept_header, const DeviceCall& call) {
+#ifdef ALPACAHTTP_ENABLE_TEST_HOOKS
+void set_unsent_image_limits_for_test(std::size_t limit, std::chrono::milliseconds wait) {
+    build_gate().set_limits(limit > 0 ? limit : default_unsent_limit(), limit > 0 ? wait : kUnsentImageWait);
+}
+#endif
+
+ImagePayload build_shared(const alpacacore::AlpacaDriver* device, const std::string& frame_id,
+                          const std::function<alpacacore::ImageArray()>& fetch, std::string_view accept_header,
+                          const DeviceCall& call) {
     const bool imagebytes = accepts_imagebytes(accept_header);
-    const BuildKey key{device, imagebytes, g_epoch.load()};
+    const BuildKey key{device, imagebytes, epoch_of(device).load()};
 
-    std::shared_ptr<InFlight> entry;
+    std::shared_future<std::shared_ptr<const SharedBuild>> running;
     std::promise<std::shared_ptr<const SharedBuild>> promise;
-    bool joined_existing = false;
     {
         std::lock_guard<std::mutex> lock(g_inflight_mutex);
-        auto it = g_inflight.find(key);
-        if (it != g_inflight.end()) {
-            entry = it->second;
-            ++entry->joined;
-            joined_existing = true;
+        if (const auto it = g_inflight.find(key); it != g_inflight.end()) {
+            running = it->second;
         } else {
-            entry = std::make_shared<InFlight>();
-            entry->result = promise.get_future().share();
-            g_inflight.emplace(key, entry);
+            const auto finished = g_finished.find(key);
+            if (!frame_id.empty() && finished != g_finished.end() && finished->second.frame_id == frame_id) {
+                if (const auto build = finished->second.build.lock()) {
+                    return materialize(build, call);
+                }
+            }
+            g_inflight.emplace(key, promise.get_future().share());
         }
     }
-    if (joined_existing) {
-        return materialize(entry->result.get(), call);  // rethrows the builder's failure
+    if (running.valid()) {
+        return materialize(running.get(), call);  // rethrows the builder's failure
     }
 
-    // Removes the entry so later GETs build afresh; returns how many GETs joined it.
-    const auto retire = [&] {
-        std::lock_guard<std::mutex> lock(g_inflight_mutex);
-        g_inflight.erase(key);
-        return entry->joined;
-    };
-    SharedBuild build;
+    std::shared_ptr<const SharedBuild> shared;
     try {
-        std::lock_guard<std::mutex> build_lock(g_build_mutex);
-        const alpacacore::ImageArray image = fetch();
-        ImagePayload payload = alpacahttp::build(image, accept_header, call);
-        build.content_type = std::move(payload.content_type);
-        build.body = std::move(payload.body);
+        build_gate().enter();
+        struct Leave {
+            ~Leave() { build_gate().leave(); }
+        } leave;
+        shared = std::make_shared<const SharedBuild>(alpacahttp::build(fetch(), accept_header, call),
+                                                     call.success_head().size(), imagebytes);
     } catch (...) {
-        retire();
+        {
+            std::lock_guard<std::mutex> lock(g_inflight_mutex);
+            g_inflight.erase(key);
+        }
         promise.set_exception(std::current_exception());
         throw;
     }
-    build.imagebytes = imagebytes;
-    build.json_head_len = call.success_head().size();
-    if (retire() == 0) {
-        return ImagePayload{std::move(build.content_type), std::move(build.body)};
+    {
+        std::lock_guard<std::mutex> lock(g_inflight_mutex);
+        g_inflight.erase(key);
+        std::erase_if(g_finished, [](const auto& entry) { return entry.second.build.expired(); });
+        g_finished[key] = Finished{frame_id, shared};
     }
-    const auto shared = std::make_shared<const SharedBuild>(std::move(build));
     promise.set_value(shared);
     return materialize(shared, call);
 }

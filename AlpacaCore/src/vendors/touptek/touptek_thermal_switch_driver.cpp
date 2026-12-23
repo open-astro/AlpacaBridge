@@ -163,8 +163,9 @@ public:
         if (!connected && record_disconnect_if_connect_in_flight(link_.is_open())) {
             return;
         }
+        // The Disconnect wins and runs below: of a lost link it still drops the reason (issue #3922).
         if (connected && consume_pending_disconnect(link_.is_open())) {
-            return;
+            connected = false;
         }
         // A Disconnect of a lost link (Connected already reads false) still runs: it drops the kept loss reason
         // (decision 0009 rule 5).
@@ -354,13 +355,13 @@ public:
 
     void set_switch_value(int id, double value) override {
         validate_switch_id(id);
+        // InvalidValue precedes the connection check; the range itself is known only while connected. std::lround on
+        // NaN/Inf is undefined behaviour.
+        if (!std::isfinite(value)) {
+            throw AlpacaException("Switch value must be a finite number", AlpacaError::InvalidValue);
+        }
         ensure_connected();
         const ThermalElement element = element_copy(id);
-        // std::lround on NaN/Inf is undefined behaviour; reject non-finite
-        // values from the HTTP API as InvalidValue first.
-        if (!std::isfinite(value)) {
-            throw AlpacaException(element.name + " value must be a finite number", AlpacaError::InvalidValue);
-        }
         long value_long = std::lround(value);
         if (value_long < element.min_value || value_long > element.max_value) {
             throw AlpacaException(element.name + " value out of range", AlpacaError::InvalidValue);

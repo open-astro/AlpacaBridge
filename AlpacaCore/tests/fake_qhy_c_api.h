@@ -24,9 +24,11 @@
 // point appends to the call ledger.
 //
 // Single-threaded: the cases call the wrapper from the test thread, so the state takes no lock, and no fake function
-// blocks (decision 0015 rule 5). The wrapper is a process-wide singleton whose handle table outlives a case, so a
-// case closes every camera it opens; reset() fails when one is still open. The SDK resource is process-wide too: the
-// wrapper brings it up once per process, so reset() leaves the resource state and its ledger alone.
+// blocks (decision 0015 rule 5). The unplug cases (#3878) are the exception: a `during` hook runs unplug() on another
+// thread while a fake call is in progress, and waits on progress() before the call goes on, which orders the two. The
+// wrapper is a process-wide singleton whose handle table outlives a case, so a case closes every camera it opens;
+// reset() fails when one is still open. The SDK resource is process-wide too: the wrapper brings it up once per
+// process, so reset() leaves the resource state and its ledger alone.
 //
 // KNOWN PARITY GAPS (the real SDK, not modelled here):
 // - No timing: an exposure is ready, a guide pulse and a PID step return, and a wheel arrives only when a case says so.
@@ -37,11 +39,14 @@
 #pragma once
 
 #define __CPP_MODE__ 1  // NOLINT(bugprone-reserved-identifier): the SDK's own switch, as the wrapper sets it
+#include <alpacacore/vendor/qhy/detail/qhy_unplug_gate.h>
 #include <qhyccd.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <initializer_list>
 #include <map>
 #include <string>
@@ -72,6 +77,7 @@ struct Camera {
     bool listed = true;     // false: pulled; the scan skips it and every per-device call answers QHYCCD_ERROR
     bool open = false;
     bool initialised = false;
+    std::uint32_t type = DEVICETYPE_QHYMINICAM8M;  // GetQHYCCDType
     int stream_mode = -1;
 
     // GetQHYCCDChipInfo
@@ -105,6 +111,7 @@ struct Camera {
     std::uint32_t frame_bpp = 0;
     std::uint32_t frame_channels = 0;
     int cancels = 0;
+    std::uint32_t single_frame_timeout_ms = 60'000;  // the SDK's default
 
     std::vector<std::pair<std::uint32_t, std::uint16_t>> guides;  // direction, duration
     std::vector<double> temp_targets;
@@ -124,7 +131,8 @@ struct State {
     std::vector<Call> calls;
     std::map<std::string, std::deque<std::uint32_t>> scripted;
     std::deque<Camera> cameras;
-    bool close_throws = false;  // CloseQHYCCD closes the camera, then throws (libqhyccd is C++)
+    bool close_throws = false;                          // CloseQHYCCD closes the camera, then throws (libqhyccd is C++)
+    std::function<void(const std::string& fn)> during;  // runs inside every camera and scan call, on its thread
 
     /// The next calls of @p fn return these codes, one each, without doing the work (a count for ScanQHYCCD).
     void script(const std::string& fn, std::initializer_list<std::uint32_t> codes) {
@@ -146,11 +154,44 @@ struct State {
     }
 };
 
+/// The SDK's hotplug side: libusb's callbacks on the SDK's hotplug context, and the SDK's own unplug code (its
+/// hotplug_callback_detach, read from the disassembly of 26.07.28.10).
+struct Hotplug {
+    struct Callback {
+        int id = 0;
+        libusb_hotplug_callback_fn fn = nullptr;
+        int vendor = 0;  // LIBUSB_HOTPLUG_MATCH_ANY for every vendor
+    };
+    std::vector<Callback> callbacks;  // newest first, the order libusb runs them in
+    int last_id = 0;
+    bool refuse_registration = false;
+    bool reports_out = true;                // false: the SDK's code never reaches its unplug event
+    bool torn_down_during_a_call = false;   // the crash of #3878: the camera object deleted under a call
+    void (*out_event)(char* id) = nullptr;  // RegisterPnpEventOut
+    std::function<void()> before_out;       // runs on the hotplug thread, before the SDK reports the camera out
+};
+
+/// What another thread of a case may wait on (every other field here is unlocked). Counts since the process started.
+struct Progress {
+    std::atomic<int> unplugs{0};  // unplug() calls begun
+    std::atomic<int> cancels{0};  // CancelQHYCCDExposingAndReadout calls ended
+};
+
 State& qhy();
 Resource& resource();
+Hotplug& hotplug();
+Progress& progress();
 
-/// Clears the cameras, the ledger and the scripts; throws std::logic_error when a camera is still open (a case
-/// leaked a link).
+/// The libusb calls over hotplug(). A camera's device number is its place in the scan order, on bus 1.
+/// Registering on another context than the SDK's hotplug one fails: libusb would accept it and never call back in time.
+vendor::qhy::detail::LibusbCalls fake_libusb();
+
+/// The camera at @p index leaves USB: libusb's callbacks run, newest first, then the SDK closes and deletes the camera
+/// and reports it out. Call it from another thread to model the SDK's hotplug thread.
+void unplug(std::size_t index);
+
+/// Clears the cameras, the ledger, the scripts and the hotplug side; throws std::logic_error when a camera is still
+/// open (a case leaked a link).
 void reset();
 
 }  // namespace alpacacore::test::fake_qhy_c

@@ -50,7 +50,7 @@ std::optional<PersistedKey> persisted_key(const nlohmann::json& entry);
 // Decision 0018: the persisted UniqueID of a configured device. A stored or
 // client-sent value is kept when it is a keepable ID (a version 4 UUID or a
 // long non-slot string such as ZWO_UID_<hex>) that no other entry holds (the
-// web UI edits a device by removing and re-adding it, sending the ID back);
+// web UI sends the ID back when it edits a device);
 // only an entry with none, a device-number ID or a duplicate gets a fresh GUID.
 std::string stored_unique_id(const nlohmann::json& entry);
 std::string choose_unique_id(const nlohmann::json& entry, const std::set<std::string>& taken);
@@ -155,11 +155,13 @@ public:
     // stored its entry yet; otherwise mint one, and write it to config's
     // "uniqueId". The entry this call replaces (the one at its type and number,
     // whatever its vendor) is not another entry: its ID is free for the new
-    // config. The choice is reserved until the Reservation is destroyed.
+    // config. So is the entry `replaces` names, which the caller removes when it
+    // stores the new one. The choice is reserved until the Reservation is destroyed.
     // open-astro#2292: a call that adds an entry counts against kMaxEntries with
     // the adding calls still in flight, so concurrent calls cannot pass it
     // together. std::nullopt, with config unchanged, when the cap is reached.
-    std::optional<Reservation> reserve_unique_id(nlohmann::json& config);
+    std::optional<Reservation> reserve_unique_id(nlohmann::json& config,
+                                                 const std::optional<PersistedKey>& replaces = std::nullopt);
 
 private:
     // load() with its result passed in by value: a result returned by name would

@@ -36,6 +36,9 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -84,6 +87,9 @@ public:
     }
     // Atomic: a threaded test calls the getters from several router threads (#1716).
     mutable std::atomic<int> image_getter_calls{0};
+    // get_image_array() alone.
+    mutable std::atomic<int> image_array_calls{0};
+    std::atomic<bool> image_ready{false};
     // get_image_array() sleeps this long, so parallel requests overlap.
     std::chrono::milliseconds image_array_delay{0};
 
@@ -123,6 +129,7 @@ public:
     double get_heat_sink_temperature() const override { return double{}; }
     ImageArray get_image_array() const override {
         ImageArray frame = image_array_;  // the frame at call time, not after the delay
+        ++image_array_calls;
         ++image_getter_calls;             // counted after the copy: a test may wait on it, then replace the member
         std::this_thread::sleep_for(image_array_delay);
         if (image_array_error_) throw *image_array_error_;
@@ -134,7 +141,7 @@ public:
     }
     bool get_image_ready() const override {
         ++image_getter_calls;
-        return bool{};
+        return image_ready;
     }
     bool get_is_pulse_guiding() const override { return bool{}; }
     double get_last_exposure_duration() const override {
@@ -190,6 +197,46 @@ private:
     std::optional<alpacacore::AlpacaException> image_array_error_;
     util::LastExposure last_exposure_;
     std::optional<alpacacore::AlpacaException> last_exposure_error_;
+};
+
+// A camera whose ImageArray waits for a stalled download until set_image_downloads_allowed(false), as the remote
+// camera's does (issue #3924), or for kStallLimit, so a server that never ends it still gets its worker back.
+class StalledCameraStub final : public CameraStub {
+public:
+    static constexpr std::chrono::seconds kStallLimit{8};
+    using CameraStub::CameraStub;
+
+    std::atomic<int> readers{0};  // requests inside ImageArray
+
+    ImageArray get_image_array() const override {
+        auto& self = const_cast<StalledCameraStub&>(*this);
+        ++self.readers;
+        bool ended = false;
+        {
+            std::unique_lock<std::mutex> lock(self.mutex_);
+            ended = self.changed_.wait_for(lock, kStallLimit, [this] { return !allowed_; });
+        }
+        --self.readers;
+        throw alpacacore::AlpacaException(
+            ended ? "ended" : "timed out",
+            ended ? alpacacore::AlpacaError::InvalidOperation : alpacacore::AlpacaError::DriverException);
+    }
+    void set_image_downloads_allowed(bool allowed) override {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            allowed_ = allowed;
+        }
+        changed_.notify_all();
+    }
+    bool downloads_allowed() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return allowed_;
+    }
+
+private:
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    bool allowed_ = true;
 };
 
 class TelescopeStub : public alpacacore::TelescopeDriver {

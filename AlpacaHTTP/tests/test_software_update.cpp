@@ -17,6 +17,7 @@
 // fetches anything or starts a unit; test_routing covers the endpoints over the
 // scripted backend.
 
+#include <alpacacore/util/logging.h>
 #include <alpacacore/util/serial_io.h>
 #include <alpacahttp/software_update.h>
 #include <alpacahttp/software_update_calls.h>
@@ -24,6 +25,7 @@
 #include <alpacahttp/version.h>
 #include <sys/wait.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <cerrno>
@@ -978,6 +980,39 @@ int main() {
         EXPECT(status["UpdateAvailable"] == true);
         manager.install();
         EXPECT(fake->starts == 1);
+    }
+
+    {
+        // case: a failed check is logged below WARNING
+        using Core = alpacacore::logging::LogLevel;
+        std::vector<std::pair<Core, std::string>> lines;
+        alpacacore::logging::set_log_sink(
+            [&lines](Core level, std::string_view, std::string_view message) { lines.emplace_back(level, message); });
+        auto backend = std::make_unique<FakeBackend>();
+        auto* fake = backend.get();
+        SoftwareUpdateManager manager(settings("4.1.0", "u", "http://apt.example/notes"), std::move(backend));
+        const auto fails = [&manager] {
+            try {
+                manager.check();
+            } catch (const SoftwareUpdateError&) {
+                return true;
+            }
+            return false;
+        };
+        fake->fetch_throws = true;
+        EXPECT(fails());
+        fake->fetch_throws = false;
+        fake->index = "Package: other\nVersion: 4.2.0\n";
+        EXPECT(fails());
+        fake->index = "Package: alpacabridge\nVersion: 4.2.0\n";  // and no release notes
+        EXPECT(!fails());
+        alpacacore::logging::set_log_sink(nullptr);
+        for (const char* text :
+             {"Could not resolve host", "no 'alpacabridge' package listed", "release notes for 4.2.0"}) {
+            EXPECT(std::any_of(lines.begin(), lines.end(),
+                               [text](const auto& line) { return line.second.find(text) != std::string::npos; }));
+        }
+        EXPECT(std::all_of(lines.begin(), lines.end(), [](const auto& line) { return line.first <= Core::Info; }));
     }
 
     // --- the check's fetches run outside the manager's mutex: a status()
