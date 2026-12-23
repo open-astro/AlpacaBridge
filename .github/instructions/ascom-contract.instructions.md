@@ -153,11 +153,11 @@ Every telescope driver keeps these rules; the motion guards above (`util/motion_
   Bisque after AbortSlew and a MoveAxis stop (#3921). Until then Slewing reads true or raises the kept error, and the
   60 s cap still fires. A command that ends pulses only (Sync, Unpark) leaves the cap alone. SetPark is refused with
   `InvalidOperation` for as long as Slewing reads true, whoever started the motion and the settle time included
-  (ITelescopeV4, #3921), so it never stores a passing position and the jog and its cap run on. A guide pulse does not
-  refuse it, except on OnStep, whose firmware does. CGX has no SetPark, and remotealpaca leaves the decision to the
-  upstream. A command that replaces the jog (a slew, Park, FindHome) stops
-  it before its own first exchange, because that command may be refused. A start whose reply is lost counts as a
-  start. The `#3905` cases in `AlpacaCore/tests/mount_scenarios.h` hold every mount to this.
+  (ITelescopeV4, #3921), so it never stores a passing position and the jog and its cap run on. Bisque is the
+  exception: its Slewing covers only a slew of this session, so a GOTO from before a reconnect does not refuse it. A
+  guide pulse does not refuse it, except on OnStep, whose firmware does. CGX has no SetPark, and remotealpaca leaves
+  the decision to the upstream. A command that replaces the jog (a slew, Park, FindHome) stops it before its own first
+  exchange, because that command may be refused. A start whose reply is lost counts as a start. The `#3905` cases in `AlpacaCore/tests/mount_scenarios.h` hold every mount to this.
 - A Disconnect stops a running MoveAxis (#3904), and so do a device removal and a service shutdown, which reach the driver only through its destructor: nobody is left to end the jog, and the MoveAxis cap goes with the session. The driver sends the stop of each jogging axis before the link closes, never a stop that would end a GOTO: an accepted GOTO runs on (Sky-Watcher direct, whose driver runs the GOTO itself, stops both axes). The stop is best effort with a short bound, so a silent mount does not hold up the Disconnect, and it takes the locks of any other exchange. A stop that could not be sent, was not answered where the protocol answers it, or went to a mount whose poll was failing is owed by the next Connect through the driver's relink stop.
 - Raw pass-through never carries motion, limit, site or time commands by default (#2818, below).
 - A client treats a raised `Slewing` as a failed move.
