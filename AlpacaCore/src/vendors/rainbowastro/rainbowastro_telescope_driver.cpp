@@ -2535,6 +2535,10 @@ public:
         check_connected();
         refuse_while_faulted_locked("SetPark");
         refuse_while_moving_locked("SetPark");
+        if (settle_.active(clock_.now())) {  // Slewing still reads true: the slew is not complete (#3921)
+            throw AlpacaException("SetPark is not allowed until the settle time has ended",
+                                  AlpacaError::InvalidOperation);
+        }
         const PolledFrame frame = served_frame_locked();
         if (!frame.alt_az_known) {
             throw AlpacaException("SetPark: the mount has not reported its altitude and azimuth yet",
