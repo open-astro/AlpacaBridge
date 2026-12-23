@@ -39,6 +39,10 @@
 //     five verbs, with and without a foreign Origin: a wrong verb gets its
 //     family's answer, every state-changing route refuses a cross-origin
 //     request with 403, and an accepted verb is never refused.
+//  H. PUT parameter names (#3991): kPutBodies has every row that accepts PUT;
+//     its body is interpreted, the same body with one name in lower or upper
+//     case is HTTP 400, and a miscased ClientID and ClientTransactionID are
+//     ignored.
 //
 // The per-request cost check that used to be E is gone (#657): a wall-clock
 // ratio was coarse in Release. scripts/check_docs_drift.py check 14 now
@@ -51,6 +55,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
@@ -393,10 +398,17 @@ void check_source_tables() {
     report("B source tables", failures);
 }
 
+// CanSlew is true, so the synchronous slews read their parameters.
+class SlewingTelescopeStub : public route_table_stubs::TelescopeStub {
+public:
+    using TelescopeStub::TelescopeStub;
+    bool get_can_slew() const override { return true; }
+};
+
 std::vector<std::shared_ptr<alpacacore::AlpacaDriver>> make_stubs() {
     using namespace route_table_stubs;
     return {std::make_shared<CameraStub>(kProbeDevice),
-            std::make_shared<TelescopeStub>(kProbeDevice),
+            std::make_shared<SlewingTelescopeStub>(kProbeDevice),
             std::make_shared<FilterWheelStub>(kProbeDevice),
             std::make_shared<FocuserStub>(kProbeDevice),
             std::make_shared<RotatorStub>(kProbeDevice),
@@ -878,6 +890,101 @@ void check_management_subroutes(alpacahttp::Router& router) {
     report("G management sub-paths", failures);
 }
 
+// `text` with the bytes [begin, end) in lower or upper case.
+std::string recased(std::string text, std::size_t begin, std::size_t end, bool upper) {
+    for (std::size_t i = begin; i < end; ++i) {
+        const auto c = static_cast<unsigned char>(text[i]);
+        text[i] = static_cast<char>(upper ? std::toupper(c) : std::tolower(c));
+    }
+    return text;
+}
+
+// Where each parameter name of a kPutBodies body is: before '=' in a form, the one quoted key of a JSON body.
+std::vector<std::pair<std::size_t, std::size_t>> name_spans(const std::string& body) {
+    if (starts_with(body, "{")) {
+        return {{2, body.find('"', 2)}};
+    }
+    std::vector<std::pair<std::size_t, std::size_t>> spans;
+    for (std::size_t begin = 0; begin < body.size();) {
+        spans.emplace_back(begin, body.find('=', begin));
+        const auto next = body.find('&', begin);
+        begin = next == std::string::npos ? body.size() : next + 1;
+    }
+    return spans;
+}
+
+// H. Every PUT member of every device type, with the stubs registered.
+void check_put_parameter_names() {
+    // Its own router, on a host clock that is never stepped: a UTCDate that is accepted would set the real one.
+    alpacahttp::Router router;
+    router.set_host_clock_hooks([] { return true; },
+                                [](std::chrono::system_clock::time_point, std::string&) { return false; });
+    std::vector<std::string> failures;
+    std::set<std::string> listed;
+    for (const auto& row : route_table_fixture::kPutBodies) {
+        EXPECT(listed.insert(std::string(row.type) + "/" + row.method).second);
+    }
+    std::set<std::string> accepted;
+    for (const RouteRow& row : kRoutes) {
+        if ((row.mask & kPut) != 0) {
+            accepted.insert(std::string(row.type) + "/" + row.method);
+        }
+    }
+    for (const auto& key : accepted) {
+        if (listed.count(key) == 0) {
+            failures.push_back(key + " accepts PUT and is not in kPutBodies");
+        }
+    }
+    for (const auto& key : listed) {
+        if (accepted.count(key) == 0) {
+            failures.push_back(key + " is in kPutBodies and does not accept PUT");
+        }
+    }
+
+    std::size_t probes = 0;
+    for (const auto& type : load_type_names()) {
+        for (const auto& row : route_table_fixture::kPutBodies) {
+            if (std::string(row.type) != "common" && type != row.type) {
+                continue;
+            }
+            const std::string path = "/api/v1/" + type + "/" + std::to_string(kProbeDevice) + "/" + row.method;
+            const std::string body = row.body;
+            const bool json = starts_with(body, "{");
+            // SlewToAltAz is never implemented and refuses before it reads a parameter (#775), so a name in the wrong
+            // case changes nothing there.
+            const bool unread = type == "telescope" && std::string(row.method) == "slewtoaltaz";
+            const auto probe = [&](const std::string& sent, int status, unsigned client_tx_id) {
+                const Answer a = send(router, "PUT", path, sent);
+                ++probes;
+                const std::string content_type = status == 200 ? "application/json" : "text/plain";
+                const bool refusal_ok = !unread || a.error_number == alpacacore::AlpacaError::MethodNotImplemented;
+                if (a.status != status || !refusal_ok || a.client_tx_id != client_tx_id ||
+                    !starts_with(a.content_type, content_type)) {
+                    failures.push_back(type + "/" + row.method + " '" + sent + "': " + describe(a) + " id " +
+                                       std::to_string(a.client_tx_id) + ", want HTTP " + std::to_string(status) +
+                                       " id " + std::to_string(client_tx_id));
+                }
+            };
+            const auto with_ids = [&](const std::string& client_id, const std::string& transaction_id) {
+                if (json) {
+                    return body.substr(0, body.size() - 1) + ",\"" + client_id + "\":1,\"" + transaction_id + "\":42}";
+                }
+                return body + (body.empty() ? "" : "&") + client_id + "=1&" + transaction_id + "=42";
+            };
+            probe(with_ids("ClientID", "ClientTransactionID"), 200, 42);
+            probe(with_ids("clientid", "clienttransactionid"), 200, 0);
+            probe(with_ids("CLIENTID", "CLIENTTRANSACTIONID"), 200, 0);
+            for (const auto& [begin, end] : name_spans(body)) {
+                for (const bool upper : {false, true}) {
+                    probe(recased(body, begin, end, upper), unread ? 200 : 400, 0);
+                }
+            }
+        }
+    }
+    std::cout << "H: " << probes << " PUT bodies over " << listed.size() << " members\n";
+    report("H PUT parameter names", failures);
+}
+
 // G. The router's own table vs the fixture, row by row, so a row the probes cannot name (a new route) fails too.
 // The table is a C++ value, read through Router::management_routes(); no source scan is needed.
 void check_management_table() {
@@ -964,6 +1071,10 @@ int main() {
     }
     check_dispatch_reach(router);
     check_rejections(router);
+    {
+        // case: every PUT member refuses a parameter name in the wrong case and ignores a miscased ClientID (#3991)
+        check_put_parameter_names();
+    }
     {
         // case: each device dispatcher answers a method it does not serve with NotImplemented (#2897)
         // Check C proves no routed request falls through a dispatcher; the fallback stays for a

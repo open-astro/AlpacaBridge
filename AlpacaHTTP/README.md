@@ -127,7 +127,7 @@ int main() {
 ### Device API
 
 - `GET /api/v1/{devicetype}/{devicenumber}/{method}` - Get device property
-- `PUT /api/v1/{devicetype}/{devicenumber}/{method}` - Set device property or call method
+- `PUT /api/v1/{devicetype}/{devicenumber}/{method}` - Set device property or call method; the names in the body are case sensitive (`Position`, not `position`), GET query names are not
 
 ## License
 
