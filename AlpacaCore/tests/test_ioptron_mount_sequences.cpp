@@ -70,6 +70,7 @@ TEST_CASE("iOptron - shared motion scenarios", "[ioptron][telescope][unit][mount
                                                {
                                                    {Scenario::FailedStopKeepsCap, kBlind},
                                                    {Scenario::FailedAbortKeepsCap, kBlind},
+                                                   {Scenario::LostCapStopRaises, kBlind},
                                                    {Scenario::LostJogReply, kBlind},
                                                },
                                            .one_mount_per_bridge = true});

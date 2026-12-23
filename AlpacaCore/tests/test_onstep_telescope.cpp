@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -5682,6 +5683,68 @@ TEST_CASE("OnStep Telescope Driver - an async GOTO that ends far from its target
     rig.poll_after(std::chrono::seconds(1));
     CHECK(rig.mount->count(":Q#") == 1);
     require_alpaca_error([&] { (void)rig.driver->get_slewing(); }, alpacacore::AlpacaError::DriverException);
+}
+
+namespace {
+// Fails the write of each stop command while `on`, with the link left up (a send timeout), and counts them.
+struct OnStepStopFault {
+    std::atomic<bool> on{false};
+    std::atomic<int> failed{0};
+    OnStepStopFault() {
+        alpacacore::vendor::onstep::detail::set_send_fault_for_testing([this](const std::string& command) {
+            if (!on.load() || command.rfind(":Q", 0) != 0) return 0;
+            ++failed;
+            return EHOSTUNREACH;
+        });
+    }
+    ~OnStepStopFault() { alpacacore::vendor::onstep::detail::set_send_fault_for_testing({}); }
+    OnStepStopFault(const OnStepStopFault&) = delete;
+    OnStepStopFault& operator=(const OnStepStopFault&) = delete;
+};
+}  // namespace
+
+// #3905: the mount reads still here (no GOTO, one position), which proves nothing while no stop went out: a slow motion
+// reads the same. The stop check sends the stops again, and Slewing does not say that the driver stopped the mount.
+TEST_CASE("OnStep Telescope Driver - a GOTO stop that could not be sent is sent again although the mount reads still",
+          "[onstep][telescope][unit][goto-safety]") {
+    BoundedOnStep rig;
+    OnStepStopFault fault;
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(2.0, 20.0));
+    rig.mount->set_status("pEW180#");  // the GOTO runs
+    observe_slewing(*rig.driver, *rig.mount, rig.clock);
+    rig.mount->set_status("NpEW180#");  // it ended, still at 12h +45: a far miss
+    fault.on = true;
+    REQUIRE(rig.start_and_wait_parked([&] { rig.poll_after(std::chrono::seconds(1)); }));
+    CHECK(fault.failed.load() == 5);  // :Q# and the four axis stops
+    const bool recovers = GENERATE(true, false);
+    INFO((recovers ? "the next stops go out" : "no stop goes out"));
+    fault.on = !recovers;
+    rig.run_stop_check();
+    CHECK(rig.mount->count(":Q#") == (recovers ? 1 : 0));
+    CHECK(fault.failed.load() == (recovers ? 5 : 15));
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { (void)rig.driver->get_slewing(); }, &message) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK(message.find("arcsec from its target; stopping it failed: ") != std::string::npos);
+    CHECK((message.find(alpacacore::util::kStopNotVerifiedText) == std::string::npos) == recovers);
+}
+
+// #3905: the same for the stops a reconnect owes the motion that a lost link left running (#3348).
+TEST_CASE("OnStep Telescope Driver - a relink stop that could not be sent is sent again although the mount reads still",
+          "[onstep][telescope][unit][goto-safety]") {
+    BoundedOnStep rig;
+    OnStepStopFault fault;
+    REQUIRE(rig.server.drop_connections());
+    REQUIRE(alpacacore::test::wait_until([&] { return !rig.driver->get_connected(); }));
+    fault.on = true;
+    REQUIRE(rig.start_and_wait_parked([&] { rig.driver->set_connected(true); }));
+    REQUIRE(rig.driver->get_connected());
+    CHECK(fault.failed.load() == 5);
+    CHECK(rig.mount->count(":Q#") == 0);
+    fault.on = false;
+    rig.run_stop_check();
+    CHECK(rig.mount->count(":Q#") == 1);
+    CHECK_FALSE(rig.driver->get_slewing());
 }
 
 TEST_CASE("OnStep Telescope Driver - a synchronous GOTO that ends far from its target fails",

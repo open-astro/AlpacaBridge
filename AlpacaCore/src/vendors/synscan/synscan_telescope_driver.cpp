@@ -1410,6 +1410,7 @@ public:
         if (!connected_ || ctx.stop_reason() != util::StopReason::None) {
             return;
         }
+        const bool stop_went_out = stop_error.empty();
         if (stop_error.empty()) {
             // Verified, resent while unverified (#2412).
             const auto verified = stop_verification_locked(
@@ -1427,7 +1428,7 @@ public:
             last_slew_error_ += "; stopping after failure failed: " + stop_error + "; the mount may still be moving";
             ALPACA_LOG_ERROR("SynScan",
                              "stop after park failure failed: " + stop_error + "; the mount may still be moving");
-            note_stop_unverified_locked();
+            note_stop_unverified_locked(stop_went_out);
         }
         slew_hold_.clear();
         position_override_until_ = util::TaskClock::clock::time_point::min();
@@ -2050,6 +2051,7 @@ public:
     void unpark() override {
         std::lock_guard<std::mutex> ilock(initiator_mutex_);
         bool was_parking = false;
+        bool stop_went_out = false;
         std::string stop_error;
         {
             std::unique_lock<std::mutex> lock(mutex_);
@@ -2072,6 +2074,7 @@ public:
                 };
                 // Always sent: connected_ turns false only under initiator_mutex_, which Unpark holds.
                 (void)send_stop();
+                stop_went_out = stop_error.empty();
                 if (stop_error.empty()) {
                     // Verified, resent while unverified, as AbortSlew's (#2412).
                     const auto verified = stop_verification_locked(lock, owns, [&] { (void)send_stop(); }, nullptr);
@@ -2087,7 +2090,7 @@ public:
                 last_slew_error_.clear();
             } else {
                 last_slew_error_ = "Unpark could not stop the park slew: " + stop_error;
-                note_stop_unverified_locked();
+                note_stop_unverified_locked(stop_went_out);
             }
         }
         if (!stop_error.empty()) {
@@ -2356,13 +2359,16 @@ public:
             parking_ = false;
             if (!stop_error.empty()) {
                 last_slew_error_ = "AbortSlew stop failed: " + stop_error;
-                note_stop_unverified_locked();
+                note_stop_unverified_locked(/*stop_went_out=*/false);
                 // The mount may still be moving: leave Slewing and the rest of the slew state as they were.
                 throw AlpacaException("AbortSlew stop failed: " + stop_error, AlpacaError::DriverException);
             }
             // #3905: only answered stops end the caps. mutex_ has been held since the turn ended, so a cap stop queued
             // behind it finds its body cancelled.
             move_axis_cap_.cancel_all();
+            if (motion_stop_unverified_) {
+                note_stop_unverified_locked(/*stop_went_out=*/true);  // a stop is out now: polls from here may clear it
+            }
             hold_tracking_reads_locked();  // the stops went out: the handset reads a moving mode while the axes settle
             if (was_moving) {
                 quiet_polls_after_stop_locked();
@@ -2392,7 +2398,7 @@ public:
                     [this] {
                         abort_verify_claim_.reset();
                         last_slew_error_ = "AbortSlew stop failed: the stop check did not start";
-                        note_stop_unverified_locked();
+                        note_stop_unverified_locked(/*stop_went_out=*/true);
                     });
             } else {
                 publish_abort_stopped_locked();
@@ -2465,7 +2471,7 @@ public:
         } catch (const AlpacaException& ex) {
             if (ex.error_code() == AlpacaError::DriverException && owns()) {
                 last_slew_error_ = ex.what();
-                note_stop_unverified_locked();
+                note_stop_unverified_locked(/*stop_went_out=*/true);
                 ALPACA_LOG_WARN("SynScan", std::string("AbortSlew: the stop was not verified: ") + ex.what());
             }
             return;
@@ -2932,9 +2938,11 @@ private:
     }
 
     // A stop after a motion fault that was not verified: the driver drops the motion state, but the mount may still
-    // be moving (#3739). It counts for the link-loss record until the polls show the mount stopped. mutex_ held.
-    void note_stop_unverified_locked() {
+    // be moving (#3739). It counts for the link-loss record until the polls show the mount stopped, or, when no stop
+    // went out, until one does: a motion slower than the still tolerance reads as stopped (#3905). mutex_ held.
+    void note_stop_unverified_locked(bool stop_went_out) {
         motion_stop_unverified_ = true;
+        motion_stop_went_out_ = stop_went_out;
         ++motion_stop_unverified_epoch_;
         motion_stop_check_ = util::StopVerifier(clock_.now());
     }
@@ -3544,6 +3552,7 @@ private:
             return;
         }
         note_tracking_restore_locked(stop_error, restore_error, restore_mode, "unstarted GOTO");
+        const bool stop_went_out = stop_error.empty();
         try {
             if (stop_error.empty() && !verify_stop_locked(lock, owns, [&] { (void)send_stop(); }, ctx)) {
                 return;
@@ -3560,7 +3569,7 @@ private:
             last_slew_error_ += "; the mount was stopped";
         } else {
             last_slew_error_ += "; stopping it failed: " + stop_error + "; the mount may still be moving";
-            note_stop_unverified_locked();
+            note_stop_unverified_locked(stop_went_out);
         }
         slew_hold_.clear();
         position_override_until_ = util::TaskClock::clock::time_point::min();
@@ -3609,6 +3618,7 @@ private:
             return;
         }
         note_tracking_restore_locked(stop_error, restore_error, restore_mode, "slew timeout");
+        const bool stop_went_out = stop_error.empty();
         if (stop_error.empty()) {
             // Verified, resent while unverified (#2412): an answered stop alone does not prove the mount stopped.
             const auto verified = stop_verification_locked(lock, owns, [&] { (void)send_stop(); }, ctx);
@@ -3625,7 +3635,7 @@ private:
             last_slew_error_ += "; stopping after failure failed: " + stop_error + "; the mount may still be moving";
             ALPACA_LOG_ERROR("SynScan",
                              "stop after slew timeout failed: " + stop_error + "; the mount may still be moving");
-            note_stop_unverified_locked();
+            note_stop_unverified_locked(stop_went_out);
         }
         slew_hold_.clear();
         position_override_until_ = util::TaskClock::clock::time_point::min();
@@ -3657,6 +3667,7 @@ private:
         // Always sent: the refused initiator holds initiator_mutex_, under which alone connected_ turns false.
         (void)send_stop();
         note_tracking_restore_locked(stop_error, restore_error, restore_mode, "refused slew start");
+        const bool stop_went_out = stop_error.empty();
         if (stop_error.empty()) {
             // Verified, resent while unverified (#2412).
             const auto verified = stop_verification_locked(lock, owns, [&] { (void)send_stop(); }, nullptr);
@@ -3672,7 +3683,7 @@ private:
             last_slew_error_ =
                 "stop after refused slew start failed: " + stop_error + "; the mount may still be moving";
             ALPACA_LOG_ERROR("SynScan", last_slew_error_);
-            note_stop_unverified_locked();
+            note_stop_unverified_locked(stop_went_out);
         }
         parking_ = false;
         cancel_motion_locked(util::MotionOwner::kBothAxes);
@@ -4177,11 +4188,11 @@ private:
     }
 
     // A poll's readings against the stop still owed (#3769): the stop check's own test, so an answer alone, or one that
-    // shows motion, clears nothing. `epoch` is the one the poll began with: a sample from before the stop was noted
-    // proves nothing. The position is the handset's own, without the poll's RA correction, as read_stop_state() reads
-    // it. mutex_ held.
+    // shows motion, clears nothing, and nothing clears a stop that never went out (#3905). `epoch` is the one the poll
+    // began with: a sample from before the stop was noted proves nothing. The position is the handset's own, without
+    // the poll's RA correction, as read_stop_state() reads it. mutex_ held.
     void clear_stop_unverified_if_stopped_locked(std::uint64_t epoch, const RawSample& raw, bool precise) {
-        if (!motion_stop_unverified_ || motion_stop_unverified_epoch_ != epoch) return;
+        if (!motion_stop_unverified_ || !motion_stop_went_out_ || motion_stop_unverified_epoch_ != epoch) return;
         const util::MotionStatusReading status{raw.slewing, raw.read_at};
         const util::PositionReading position{decode_mount_position(raw.equatorial, precise), raw.read_at};
         if (motion_stop_check_.feed(clock_.now(), status, position) == util::StopStep::Verified) {
@@ -5573,6 +5584,7 @@ private:
     // the stop check's test (#3769), a verified AbortSlew or the session reset clear it; the epoch keeps a poll whose
     // exchange came before a failure from counting. Under mutex_.
     bool motion_stop_unverified_ = false;
+    bool motion_stop_went_out_ = false;  // false: every send of that stop failed, so no poll clears the record (#3905)
     std::uint64_t motion_stop_unverified_epoch_ = 0;
     util::StopVerifier motion_stop_check_{util::MotionTime{}};  // what the polls since the failure have shown
     // open-astro#346 (the shape #304 fixed on the Sky-Watcher driver): ASCOM

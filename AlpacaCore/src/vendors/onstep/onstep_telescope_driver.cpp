@@ -1038,8 +1038,8 @@ public:
                     "OnStep");
             });
             connected_ = true;
-            const bool relink_stops_sent = stop_motion_after_link_loss_locked();
-            if (relink_stops_sent) {
+            const std::optional<std::string> relink_stop_error = stop_motion_after_link_loss_locked();
+            if (relink_stop_error) {
                 relink_watch.reset();  // the driver stopped the motion: its end is the driver's own
             }
             polled_.reset();
@@ -1059,10 +1059,10 @@ public:
             alt_az_correction_.reset();
             status_read_since_move_ = false;
             begin_motion_command_locked();  // no stored motion failure or stop check outlives a session (#2406)
-            if (relink_stops_sent) {        // checked and sent again, as AbortSlew's (#3348)
-                request_abort_verify_locked();
+            if (relink_stop_error) {        // checked and sent again, as AbortSlew's (#3348)
+                request_abort_verify_locked(relink_stop_error->empty());
             }
-            synced_this_session_ = false;   // the first sync of a session is not bounded (#2406)
+            synced_this_session_ = false;  // the first sync of a session is not bounded (#2406)
             last_site_info_attempt_ = std::chrono::steady_clock::time_point::min();
             site_read_warned_ = false;
 
@@ -2094,7 +2094,7 @@ public:
         refresh_status_locked();  // a control-path read, written through (decision 0010)
         if (const MountStatus status = frame_status_locked(); status.is_at_home || status.is_homing) {
             motion_error_.reset();  // a new command: an earlier failure is not this call's
-            return;  // there, or on its way
+            return;                 // there, or on its way
         }
         read_home_geometry_locked();
         start_park_or_home_locked(lock, "FindHome", true);
@@ -2108,7 +2108,7 @@ public:
         refresh_status_locked();  // a control-path read, written through (decision 0010)
         if (const MountStatus status = frame_status_locked(); status.is_parked || status.is_parking) {
             motion_error_.reset();  // a new command: an earlier failure is not this call's
-            return;  // ASCOM: Park() on an already-parked mount is a no-op; one already parking too.
+            return;                 // ASCOM: Park() on an already-parked mount is a no-op; one already parking too.
         }
         start_park_or_home_locked(lock, "Park", false);
     }
@@ -3148,8 +3148,8 @@ private:
         // is current when it starts, so a newer Park or FindHome whose start()
         // lands first is still carried out by the body started last.
         park_home_request_ = ParkHomeRequest{claim, who, home, stopped, code};
-        give_up.handed_off = true;  // the body ends it, or the refusal below
-        lock.unlock();  // start() without mutex_: decision 0006 rule 4
+        give_up.handed_off = true;        // the body ends it, or the refusal below
+        lock.unlock();                    // start() without mutex_: decision 0006 rule 4
         seams_.park_home_before_start();  // test seam: lands a call in the gap
         try {
             park_home_.start([this](util::OperationContext& ctx) { run_park_or_home(ctx); });
@@ -3908,13 +3908,13 @@ private:
     // connect that follows a loss stops it with the same commands AbortSlew sends, before anything else. No recorded
     // loss (e.g. a fresh start) stops nothing: no stamp is not evidence that anything ran unattended. The outage,
     // from the last time the link was seen alive (an auto-detect re-scan counts), is only logged. Tracking is kept.
-    // True when it sent the stops; false when it left the motion running (no loss, a park).
-    bool stop_motion_after_link_loss_locked() {
+    // The first stop error, empty when every stop went out; nullopt when it left the motion running (no loss, a park).
+    std::optional<std::string> stop_motion_after_link_loss_locked() {
         // The loss stamps of the link this driver last let go of (release_link()), read and cleared: no I/O.
         const auto lost_at = std::exchange(carried_lost_at_, std::nullopt);
         const auto alive_at = std::exchange(carried_alive_at_, std::nullopt);
         if (!lost_at) {
-            return false;
+            return std::nullopt;
         }
         // The wrapper stamped both times on clock_ (set at connect).
         const auto outage = clock_.now() - (alive_at ? *alive_at : *lost_at);
@@ -3927,7 +3927,7 @@ private:
             if (wire().get_status().is_parking) {
                 ALPACA_LOG_INFO("OnStep", std::string("The link to the mount was last seen alive ") + seconds +
                                               " s ago; the mount is parking, so the park is left to finish");
-                return false;
+                return std::nullopt;
             }
         } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): an unread status stops anyway
             // unknown state: stop, as before
@@ -3937,10 +3937,9 @@ private:
                             " s ago; stopping any slew or MoveAxis that ran unattended (open-astro#521, #2406)");
         // Each stop on its own, as AbortSlew does (#781): a failed :Q# must
         // not skip the per-axis stops that end a MoveAxis.
-        (void)send_stops_locked(true, {0, 1, 2, 3}, [](const char* what, const std::string& error) {
+        return send_stops_locked(true, {0, 1, 2, 3}, [](const char* what, const std::string& error) {
             ALPACA_LOG_ERROR("OnStep", std::string("Stop after a link loss failed (") + what + "): " + error);
         });
-        return true;
     }
 
     // The command gate's state checks in OnStep's words (#2258): util/telescope_command_gate.h decides the order
@@ -5370,7 +5369,7 @@ private:
             return;
         }
         char text[160];
-        std::snprintf(text, sizeof(text), "The GOTO ended %.0f arcsec from its target; the driver stopped it", miss);
+        std::snprintf(text, sizeof(text), "The GOTO ended %.0f arcsec from its target", miss);
         stop_goto_locked(text);
     }
 
@@ -5380,7 +5379,10 @@ private:
     // only notes the request; the caller starts the check with no driver lock held (AbortVerifyStarter, decision
     // 0006 rule 4). The next motion command, a disconnect or a lost link ends it.
 
-    void request_abort_verify_locked() const {
+    // `stops_went_out` false (a stop the driver sent itself failed): the check verifies nothing before its resend went
+    // out (#3905).
+    void request_abort_verify_locked(bool stops_went_out = true) const {
+        abort_verify_stops_went_out_ = stops_went_out;
         stop_unverified_ = true;
         abort_verify_pending_.store(true);
     }
@@ -5401,13 +5403,17 @@ private:
         if (!abort_verify_pending_.load()) return;
         try {
             std::uint64_t epoch = 0;
+            bool stops_went_out = true;
             {
                 StateLock lock(lock_gate_, StateLock::Mode::State);
                 if (!abort_verify_pending_.exchange(false) || !connected_) return;
                 epoch = abort_verify_epoch_;
+                stops_went_out = abort_verify_stops_went_out_;
             }
             seams_.abort_verify("before_start");
-            abort_verify_.start([this, epoch](util::OperationContext& ctx) { run_abort_verify(ctx, epoch); });
+            abort_verify_.start([this, epoch, stops_went_out](util::OperationContext& ctx) {
+                run_abort_verify(ctx, epoch, stops_went_out);
+            });
         } catch (const std::exception& ex) {
             ALPACA_LOG_WARN("OnStep", std::string("The AbortSlew stop check did not start: ") + ex.what());
         } catch (...) {
@@ -5421,7 +5427,8 @@ private:
         ~AbortVerifyStarter() { driver.start_pending_abort_verify(); }
     };
 
-    // The body of the stop check: the stops already went out, so the first send_stop is skipped. Every
+    // The body of the stop check: the caller already sent the stops, so the first send_stop is skipped (it counts as
+    // failed when one of them was not sent, util::caller_sent_first_stop()). Every
     // util::kStopVerifyPollInterval it reads :GU# and the position; the stop is verified when :GU# shows no GOTO, home
     // search or guide move (a pulse guide is not motion) and two position reads util::kStillSampleSpacing apart agree.
     // AbortSlew's stops go out again when a round ends unverified, util::kStopResendRounds stops in all. One that never
@@ -5429,13 +5436,13 @@ private:
     // Every hook takes the operation lock for its own exchange only (decision 0016) and sends nothing once the check
     // is cancelled or its `epoch` is over (decision 0006 rule 6). A body that owns nothing never cancels the slot:
     // cancel() would reach a newer body.
-    void run_abort_verify(util::OperationContext& ctx, std::uint64_t epoch) const {
+    void run_abort_verify(util::OperationContext& ctx, std::uint64_t epoch, bool stops_went_out) const {
         seams_.abort_verify("body_start");
         const auto owns_locked = [&] {
             return connected_ && link_alive() && ctx.stop_reason() == util::StopReason::None &&
                    abort_verify_epoch_ == epoch;
         };
-        bool first_stop_already_sent = true;
+        bool first_call = true;
         const auto log_resend_failure = [](const char* what, const std::string& error) {
             ALPACA_LOG_ERROR("OnStep", std::string("AbortSlew re-send failed (") + what + "): " + error);
         };
@@ -5446,11 +5453,11 @@ private:
                     util::StopVerifyHooks{
                         .send_stop =
                             [&] {
-                                if (std::exchange(first_stop_already_sent, false)) return;
+                                if (util::caller_sent_first_stop(first_call, stops_went_out)) return;
                                 StateLock lock(lock_gate_);
                                 if (!owns_locked()) return;
                                 ALPACA_LOG_WARN("OnStep",
-                                                "AbortSlew: the mount still reports motion; sending the stops again");
+                                                "AbortSlew: the stop is not verified; sending the stops again");
                                 const std::string stop_error =
                                     send_stops_locked(true, {0, 1, 2, 3}, log_resend_failure);
                                 if (!stop_error.empty()) {
@@ -5486,12 +5493,13 @@ private:
     // #2406: a GOTO past its bound (goto_bound_taken_). AbortSlew's stops go out, the stop is checked as after an
     // AbortSlew, and Slewing raises the failure.
     void stop_overdue_goto_locked() const {
-        stop_goto_locked("The GOTO did not end within " + std::to_string(goto_bound_taken_.count()) +
-                         " s; the driver stopped it");
+        stop_goto_locked("The GOTO did not end within " + std::to_string(goto_bound_taken_.count()) + " s");
     }
 
-    // #2406: a GOTO the driver stops itself (its bound, a far miss): `text` is stored for Slewing.
-    void stop_goto_locked(std::string text) const {
+    // #2406: a GOTO the driver stops itself (its bound, a far miss): `why` is stored for Slewing with the outcome of
+    // the stops. An error is stored before they go out: the exchanges release mutex_, and a reader there must not take
+    // the GOTO for landed.
+    void stop_goto_locked(const std::string& why) const {
         alt_az_correction_.reset();
         goto_deadline_.reset();
         goto_target_.reset();
@@ -5499,12 +5507,16 @@ private:
         goto_seen_slewing_ = false;
         slew_hold_.clear();
         tracking_before_slew_ = false;
-        bound_error_ = std::move(text);
-        ALPACA_LOG_ERROR("OnStep", bound_error_);
-        (void)send_stops_locked(true, {0, 1, 2, 3}, [](const char* what, const std::string& error) {
-            ALPACA_LOG_ERROR("OnStep", std::string("Stop of a GOTO failed (") + what + "): " + error);
-        });
-        request_abort_verify_locked();
+        const std::string stopped = why + "; the driver stopped it";
+        bound_error_ = stopped;
+        const std::string stop_error =
+            send_stops_locked(true, {0, 1, 2, 3}, [](const char* what, const std::string& error) {
+                ALPACA_LOG_ERROR("OnStep", std::string("Stop of a GOTO failed (") + what + "): " + error);
+            });
+        const std::string outcome = stop_error.empty() ? stopped : why + "; stopping it failed: " + stop_error;
+        if (bound_error_ == stopped) bound_error_ = outcome;  // else a disconnect cleared it meanwhile
+        ALPACA_LOG_ERROR("OnStep", outcome);
+        request_abort_verify_locked(stop_error.empty());
     }
 
     // #2406: a :MS# with no digit before its reply timeout may still have started the GOTO, so :Q# goes out (best
@@ -5974,6 +5986,8 @@ private:
     // #2698: a stop asked for its check (request_abort_verify_locked()); read without a lock by
     // start_pending_abort_verify(), taken under mutex_.
     mutable std::atomic<bool> abort_verify_pending_{false};
+    mutable bool abort_verify_stops_went_out_ =
+        true;  // false: a stop to check could not be sent (#3905). Under mutex_.
     // #2698: the motion epoch a stop check owns; every motion command and a connect move it on. Under mutex_.
     mutable std::uint64_t abort_verify_epoch_ = 0;
     // Stops went out and their check has not verified them (#3348, #3907). Under mutex_.

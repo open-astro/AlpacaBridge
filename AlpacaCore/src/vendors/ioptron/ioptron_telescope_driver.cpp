@@ -3859,7 +3859,7 @@ private:
         } else {
             ALPACA_LOG_INFO("iOptron", last_slew_error_);
         }
-        request_stop_verify_locked(restore_tracking);
+        request_stop_verify_locked(restore_tracking, /*stop_went_out=*/!stop_failed);
         return true;
     }
 
@@ -3876,7 +3876,11 @@ private:
     // (start_pending_stop_verify(), decision 0006 rule 4). The check observes both axes as they stand now
     // (util::MotionOwner::observe()): a newer claim (a GOTO, Park, FindHome, MoveAxis) or a stop (AbortSlew,
     // MoveAxis(axis, 0), a disconnect) ends it. The MoveAxis cap verifies its own stop (move_axis_cap_hooks()).
-    void request_stop_verify_locked(std::optional<bool> restore_tracking = std::nullopt) const {
+    // `stop_went_out` false (a bound's stop that failed): the check verifies nothing before its resend went out
+    // (#3905).
+    void request_stop_verify_locked(std::optional<bool> restore_tracking = std::nullopt,
+                                    bool stop_went_out = true) const {
+        stop_verify_went_out_ = stop_went_out;
         stop_verify_claim_ = motion_owner_.observe(util::MotionOwner::kBothAxes);
         unverified_stop_ = stop_verify_claim_;
         stop_verify_restore_tracking_ = restore_tracking;
@@ -3902,13 +3906,17 @@ private:
     void start_pending_stop_verify() const noexcept {
         if (!stop_verify_pending_.load()) return;
         util::MotionClaim claim;
+        bool stop_went_out = true;
         {
             StateLock lock(lock_gate_, StateLock::Mode::State);
             if (!stop_verify_pending_.exchange(false) || !connected_) return;
             claim = stop_verify_claim_;
+            stop_went_out = stop_verify_went_out_;
         }
         try {
-            stop_verify_.start([this, claim](util::OperationContext& ctx) { run_stop_verify(ctx, claim); });
+            stop_verify_.start([this, claim, stop_went_out](util::OperationContext& ctx) {
+                run_stop_verify(ctx, claim, stop_went_out);
+            });
         } catch (const std::exception& e) {
             note_stop_verify_start_failure(claim, e.what());
         } catch (...) {
@@ -3951,14 +3959,15 @@ private:
         return StateLock(lock_gate_);
     }
 
-    // The body of the stop check (#2760, the shared util::run_verified_stop): the stop already went out, so the first
-    // send_stop is skipped. Every 250 ms the mount's status and position are read; the stop is verified when the
-    // status shows no motion and two position reads 500 ms apart agree within 30 arcsec, and sent again (:Q# with
-    // :qR#/:qD#) when a 1 s round ends unverified, 3 stops in all. One that never verifies leaves
-    // util::kStopNotVerifiedText for Slewing, until the next command or a reconnect clears it. Every hook takes the
-    // operation lock for its own exchange only. The body ends, sending nothing more, as soon as it is cancelled (a
-    // disconnect, an AbortSlew that reaps it) or a newer claim or stop reached either axis.
-    void run_stop_verify(util::OperationContext& ctx, const util::MotionClaim& claim) const {
+    // The body of the stop check (#2760, the shared util::run_verified_stop): the caller already sent the stop, so the
+    // first send_stop is skipped (it counts as failed when that stop was not sent, util::caller_sent_first_stop()).
+    // Every 250 ms the mount's status and position are read; the stop is verified when the status shows no motion and
+    // two position reads 500 ms apart agree within 30 arcsec, and sent again (:Q# with :qR#/:qD#) when a 1 s round ends
+    // unverified, 3 stops in all. One that never verifies leaves util::kStopNotVerifiedText for Slewing, until the next
+    // command or a reconnect clears it. Every hook takes the operation lock for its own exchange only. The body ends,
+    // sending nothing more, as soon as it is cancelled (a disconnect, an AbortSlew that reaps it) or a newer claim or
+    // stop reached either axis.
+    void run_stop_verify(util::OperationContext& ctx, const util::MotionClaim& claim, bool stop_went_out) const {
         const auto owns_locked = [&] {
             if (connected_ && !link_lost() && ctx.stop_reason() == util::StopReason::None &&
                 motion_owner_.stop_reason(claim) == util::StopReason::None) {
@@ -3967,9 +3976,9 @@ private:
             stop_verify_.cancel();  // ends the body at its next check; never blocks
             return false;
         };
-        bool first_stop_already_sent = true;
+        bool first_call = true;
         const auto send_stop = [&] {
-            if (std::exchange(first_stop_already_sent, false)) return;
+            if (util::caller_sent_first_stop(first_call, stop_went_out)) return;
             StateLock lock(lock_gate_);
             if (!owns_locked()) return;
             const Wire protocol = wire();
@@ -5189,6 +5198,7 @@ private:
     // lock, the observed claim under mutex_.
     mutable std::atomic<bool> stop_verify_pending_{false};
     mutable util::MotionClaim stop_verify_claim_{};
+    mutable bool stop_verify_went_out_ = true;  // under mutex_; false: the stop to check could not be sent (#3905)
     // The watch of a stop not yet verified; a link lost meanwhile owes the mount a stop (#3348). Under mutex_.
     mutable std::optional<util::MotionClaim> unverified_stop_{};
     mutable std::chrono::steady_clock::time_point park_override_until_{};

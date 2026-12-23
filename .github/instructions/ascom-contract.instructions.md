@@ -160,7 +160,10 @@ Every telescope driver keeps these rules; the motion guards above (`util/motion_
 - MoveAxis at rate 0 does the same: neither a latched fault nor a status read that fails holds the stop back (#3905).
 - **The cap and the jog flag of a MoveAxis go only once its stop is confirmed (#3905).** Confirmed means that the
   mount answered it, or, where the driver sends its stops blind, that the stop went out (iOptron also asks for a link
-  with no latched fault). Until then Slewing reads true or raises the kept error, and the 60 s cap still fires. A command that ends pulses
+  with no latched fault). Position reads do not confirm a stop that was not sent: a jog slower than the still
+  tolerance reads as still, so `util::run_verified_stop()` verifies nothing until one stop went out. A check that
+  follows a stop its caller sent, and that can start after a failed one, passes that result through
+  `util::caller_sent_first_stop()`. Until then Slewing reads true or raises the kept error, and the 60 s cap still fires. A command that ends pulses
   only (Sync, SetPark, Unpark) leaves the cap alone. A command that replaces the jog (a slew, Park, FindHome) stops
   it before its own first exchange, because that command may be refused. A start whose reply is lost counts as a
   start. The `#3905` cases in `AlpacaCore/tests/mount_scenarios.h` hold every mount to this.
