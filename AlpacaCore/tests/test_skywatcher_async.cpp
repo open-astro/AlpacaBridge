@@ -3076,6 +3076,12 @@ public:
     }
 };
 
+// #3907: a pulse the board did not start raises its failure from IsPulseGuiding once it has given the axis back.
+bool raises_pulse_failure(alpacacore::TelescopeDriver& driver) {
+    return alpacacore::test::error_code_of([&] { (void)driver.get_is_pulse_guiding(); }) ==
+           alpacacore::AlpacaError::DriverException;
+}
+
 struct PulseHooksReset {
     ~PulseHooksReset() {
         sw::detail::set_pulse_dispatch_failure_hook(nullptr);
@@ -3108,6 +3114,7 @@ TEST_CASE("SkyWatcher async - an RA pulse whose dispatch and every drive-rate re
     CHECK(
         log.has_prefix("PulseGuide dispatch failed AFTER the RA pulse rate was written and the drive-rate restore "
                        "failed 3 times: RA may be running at the guide rate: board refused :J"));
+    CHECK(wait_until([&] { return raises_pulse_failure(*driver); }, 8s));
     driver->set_connected(false);
 }
 
@@ -3130,6 +3137,59 @@ TEST_CASE("SkyWatcher async - a MoveAxis that takes RA after a failed pulse disp
     hook.release();
     driver->set_connected(false);  // joins the pulse body
     CHECK(mount.frames_seen('I') == rate_writes);
+}
+
+// #3907: PulseGuide returned before the board refused the pulse, so IsPulseGuiding raises it, until the next PulseGuide
+// or a reconnect.
+TEST_CASE("SkyWatcher async - a pulse the board refuses to start is raised by IsPulseGuiding",
+          "[skywatcher][async][pulse]") {
+    const int direction = GENERATE(0, 2);  // North (Dec), East (RA)
+    CAPTURE(direction);
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount);
+    driver->set_tracking(true);
+    REQUIRE(wait_until([&] { return mount.axis_running(1); }, 3s));
+    mount.reject_start_motion(direction == 0 ? 2 : 1, 1);
+    driver->pulse_guide(direction, 300);
+    REQUIRE(wait_until([&] { return raises_pulse_failure(*driver); }, 8s));
+
+    SECTION("a refused PulseGuide keeps it and the next one clears it") {
+        alpacacore::test::require_alpaca_error([&] { driver->pulse_guide(7, 100); },
+                                               alpacacore::AlpacaError::InvalidValue);
+        CHECK(raises_pulse_failure(*driver));
+        driver->pulse_guide(direction, 300);
+        CHECK(driver->get_is_pulse_guiding());
+        REQUIRE(wait_until([&] { return !driver->get_is_pulse_guiding(); }, 8s));
+    }
+    SECTION("a reconnect clears it") {
+        driver->set_connected(false);
+        driver->set_connected(true);
+        CHECK_FALSE(driver->get_is_pulse_guiding());
+    }
+    driver->set_connected(false);
+}
+
+// #3907: a MoveAxis took the axis before the pulse's failure was kept, so there is nothing to raise.
+TEST_CASE("SkyWatcher async - a failed pulse dispatch whose axis a MoveAxis took keeps no error",
+          "[skywatcher][async][pulse]") {
+    PulseHooksReset reset;
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount);
+    driver->set_tracking(true);
+    REQUIRE(wait_until([&] { return mount.axis_running(1); }, 3s));
+    ParkedPulseHook hook(sw::detail::set_pulse_dispatch_failure_hook);
+    mount.reject_start_motion(1, 1);
+    driver->pulse_guide(2, 800);
+    REQUIRE(hook.wait_parked(std::chrono::seconds(5)));
+    driver->move_axis(0, 1.0);  // takes RA from the pulse
+    hook.release();
+    driver->move_axis(0, 0.0);
+    REQUIRE(wait_until([&] { return !driver->get_is_pulse_guiding(); }, 5s));
+    driver->abort_slew();  // joins the pulse body
+    CHECK_FALSE(driver->get_is_pulse_guiding());
+    driver->set_connected(false);
 }
 
 // #2889: a RightAscensionRate written while an RA pulse ends is applied when the pulse releases RA. That apply
@@ -4612,7 +4672,7 @@ TEST_CASE("SkyWatcher async - a ':J' failure after the pulse-rate ':I' restores 
     mount.reject_start_motion(1, 1);  // the ":J" after the pulse-rate ":I" is refused
     driver->pulse_guide(3, 5000);     // West: sidereal + guide rate, same direction -> live ":I"
     // The dispatch fails, the pulse is abandoned...
-    REQUIRE(wait_until([&] { return !driver->get_is_pulse_guiding(); }, 3s));
+    REQUIRE(wait_until([&] { return raises_pulse_failure(*driver); }, 3s));
     // ...and the axis is back on the drive rate, never stopped.
     REQUIRE(mount.step_period(1) == sidereal_preset);
     REQUIRE(mount.axis_running(1));
@@ -8791,7 +8851,7 @@ TEST_CASE("SkyWatcher async - a pulse dispatch failure after the live :I restore
     mount.reject_start_motion(1, 1);  // the dispatch ":J" after the live ":I"
     driver->pulse_guide(2, 800);
     REQUIRE(wait_until([&] { return fired.load(); }, 5s));
-    REQUIRE(wait_until([&] { return !driver->get_is_pulse_guiding(); }, 8s));
+    REQUIRE(wait_until([&] { return raises_pulse_failure(*driver); }, 8s));
     alpacacore::vendor::skywatcher::detail::set_pulse_dispatch_failure_hook(nullptr);
     REQUIRE(driver->get_site_latitude() < 0.0);
     CHECK(mount.axis_dir(1) != north_dir);
@@ -8827,7 +8887,7 @@ TEST_CASE("SkyWatcher async - a pulse dispatch failure after the live :I hands a
     mount.reject_start_motion(1, 1);  // the dispatch ":J" after the live ":I"
     driver->pulse_guide(2, 800);
     REQUIRE(wait_until([&] { return fired.load(); }, 5s));
-    REQUIRE(wait_until([&] { return !driver->get_is_pulse_guiding(); }, 8s));
+    REQUIRE(wait_until([&] { return raises_pulse_failure(*driver); }, 8s));
     REQUIRE(driver->get_right_ascension_rate() == 0.995);
 
     // The recovery's first RA command stops the axis; the old path wrote the clamped floor period with ":I".

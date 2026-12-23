@@ -46,6 +46,7 @@ WireMount make_mount(FakeTaskClock& clock) {
             .stop_reply = "|No error. Error = 0.OK#",
             .go_to = "SlewToRaDec",
             .jog_start = "DoCommand(9,",
+            .unpark = "Tele.Unpark()",
             .reply_timeout = 800ms};
 }
 

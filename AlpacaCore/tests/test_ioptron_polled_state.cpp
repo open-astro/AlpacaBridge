@@ -335,10 +335,9 @@ TEST_CASE("iOptron polled state - a read after Tracking, Park, Unpark, a slew, A
         REQUIRE(driver.get_slewing());
         driver.abort_slew();
         const auto before = sent(mount);
-        CHECK_FALSE(driver.get_slewing());  // the frame sampled before the stop said slewing
+        CHECK(driver.get_slewing());  // the stop is not verified yet (#3907)
         CHECK(sent(mount) == before);
-        tick_and_require_a_poll(clock, mount);  // the stop took: the mount reads stopped again
-        CHECK_FALSE(driver.get_slewing());
+        CHECK(alpacacore::test::slewing_ends_verified(driver, clock));
     }
 
     SECTION("SyncToCoordinates") {
@@ -662,6 +661,89 @@ TEST_CASE("iOptron polled state - a wedged Park is finalized from the poll alone
     CHECK(driver.get_at_park());
     CHECK_FALSE(driver.get_slewing());
     CHECK(sent(mount) == before);
+}
+
+// #3907: a Park that ends on any other status than 6, or a :MH# FindHome on any other than 7, did not arrive. Slewing
+// raises it until the next command. HEM27 (0025): it reports both.
+TEST_CASE("iOptron polled state - a Park or FindHome that stops short is raised by Slewing",
+          "[ioptron][telescope][polled][goto-safety]") {
+    const bool home = GENERATE(false, true);
+    const int stopped_status = GENERATE(0, 1);  // stopped, tracking
+    CAPTURE(home, stopped_status);
+    auto rig = make_tcp_rig();
+    auto& mount = rig.fake();
+    mount.set_model_code("0025");
+    mount.set_alt_az(45.0, 180.0);
+    static_cast<void>(rig.connect());
+    REQUIRE(rig.driver().get_connected());
+    auto& driver = rig.driver();
+    auto& clock = rig.clock();
+    age_past_connect_grace(clock);
+
+    const auto start = [&] { home ? driver.find_home() : driver.park(); };
+    const auto slewing_code = [&](std::string* message = nullptr) {
+        return alpacacore::test::error_code_of([&] { static_cast<void>(driver.get_slewing()); }, message);
+    };
+    start();
+    mount.set_system_status(2);
+    for (int i = 0; i < 24; ++i) tick(clock);
+    CHECK(driver.get_slewing());
+    mount.set_system_status(stopped_status);
+
+    SECTION("the mount never reports the arrival") {
+        // A mount may report the arrival a poll after the end of the motion: until then the operation still runs.
+        for (int i = 0; i < 4; ++i) {
+            tick(clock);
+            REQUIRE(slewing_code() == 0);
+            CHECK(driver.get_slewing());
+        }
+        for (int i = 0; i < 16; ++i) tick(clock);
+        std::string message;
+        CHECK(slewing_code(&message) == AlpacaError::DriverException);
+        CHECK(contains(message, home ? "FindHome" : "Park"));
+        CHECK_FALSE(driver.get_at_park());
+        CHECK_FALSE(driver.get_at_home());
+        CHECK(mount.count(":Q#") == 0);  // at rest: no stop
+
+        SECTION("and the next one that arrives clears it") {
+            start();
+            mount.set_system_status(2);
+            tick(clock);
+            CHECK(driver.get_slewing());
+            mount.set_system_status(home ? 7 : 6);
+            tick(clock);
+            CHECK_FALSE(driver.get_slewing());
+        }
+        SECTION("and one that finds the mount there already clears it") {
+            mount.set_system_status(home ? 7 : 6);
+            start();
+            CHECK_FALSE(driver.get_slewing());
+        }
+    }
+    SECTION("the mount reports the arrival some polls later") {
+        for (int i = 0; i < 4; ++i) tick(clock);
+        mount.set_system_status(home ? 7 : 6);
+        for (int i = 0; i < 20; ++i) tick(clock);
+        REQUIRE(slewing_code() == 0);
+        CHECK_FALSE(driver.get_slewing());
+        CHECK((home ? driver.get_at_home() : driver.get_at_park()));
+    }
+    SECTION("the mount moves on after a stopped status") {
+        for (int i = 0; i < 8; ++i) tick(clock);
+        mount.set_system_status(2);
+        tick(clock);
+        mount.set_system_status(stopped_status);
+        for (int i = 0; i < 8; ++i) tick(clock);
+        REQUIRE(slewing_code() == 0);
+        CHECK(driver.get_slewing());
+    }
+    SECTION("the client jogs an axis away from it") {
+        driver.move_axis(0, driver.get_axis_rate_ranges(0).front().first);
+        driver.move_axis(0, 0.0);
+        for (int i = 0; i < 24; ++i) tick(clock);
+        REQUIRE(slewing_code() == 0);
+        CHECK_FALSE(driver.get_slewing());
+    }
 }
 
 // The async landing gate runs in the poll (FINDINGS 1 of the plan). A GOTO at rest far from its target is a failed

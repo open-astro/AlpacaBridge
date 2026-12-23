@@ -263,8 +263,7 @@ TEST_CASE("iOptron goto-safety - a hemisphere flip at the false zero of an unmov
     alpacacore::test::age_past_connect_grace(clock);
     driver->find_home();
     driver->abort_slew();  // the client gives up before any status 2
-    advance_polling(clock, std::chrono::milliseconds(1100));
-    REQUIRE_FALSE(driver->get_slewing());
+    REQUIRE(alpacacore::test::slewing_ends_verified(*driver, clock));
     REQUIRE_FALSE(driver->get_at_home());
     const int sent = site_commands(mount);
 

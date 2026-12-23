@@ -344,6 +344,32 @@ TEST_CASE("Celestron motion owner - a failed pulse rearm sends no later guide ch
     step_virtual(rig.clock, 8s);
     CHECK(rig.st->guide_command_count(0) == 1);
     CHECK(warnings.load() == 1);
+    // #3907: the pulse failed, so it never reads as completed.
+    alpacacore::test::require_alpaca_error([&] { (void)rig.driver->get_is_pulse_guiding(); },
+                                           alpacacore::AlpacaError::DriverException);
+}
+
+// #3907: a chunk that fails after a newer command took its axis is not a failure the client has to see.
+TEST_CASE("Celestron motion owner - a failed chunk of a pulse a MoveAxis ended keeps no error",
+          "[celestron][telescope][pulseguiding][motion-owner]") {
+    std::atomic<bool> chain_done{false};
+    NexstarRig rig;
+    cel::nexstar_seams_for_testing(*rig.driver).pulse_spawn.set([&chain_done](std::function<void()> body) {
+        return std::thread([body = std::move(body), &chain_done] {
+            body();
+            chain_done.store(true);
+        });
+    });
+    cel::nexstar_seams_for_testing(*rig.driver).pulse_chunk.set([&] {
+        rig.driver->move_axis(0, 1.0);  // takes RA, and wakes this body without joining it
+        throw std::runtime_error("failed rearm");
+    });
+    REQUIRE(rig.clock.wait_for_waiters(1, 5s));
+    const auto idle = rig.clock.waiter_count();
+    rig.driver->pulse_guide(3, 5000);
+    REQUIRE(rig.clock.wait_for_waiters(idle + 1, 5s));
+    step_virtual(rig.clock, 2750ms);
+    REQUIRE(wait_until([&] { return chain_done.load(); }, 5s));
     CHECK_FALSE(rig.driver->get_is_pulse_guiding());
 }
 

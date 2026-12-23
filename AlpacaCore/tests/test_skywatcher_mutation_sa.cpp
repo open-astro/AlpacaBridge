@@ -482,6 +482,16 @@ TEST_CASE("Sky-Watcher telescope - a plain East pulse while tracking writes the 
     CHECK(r.mount.step_period(1) == sidereal);
 }
 
+namespace {
+
+// #3907: a pulse the board refused raises that from IsPulseGuiding once it has given the axis back.
+bool pulse_failure_raised(alpacacore::TelescopeDriver& driver) {
+    return alpacacore::test::error_code_of([&] { static_cast<void>(driver.get_is_pulse_guiding()); }) ==
+           alpacacore::AlpacaError::DriverException;
+}
+
+}  // namespace
+
 TEST_CASE("Sky-Watcher telescope - a refused Dec pulse dispatch leaves the RA drive untouched",
           "[skywatcher][telescope][mutation]") {
     Rig r;
@@ -490,7 +500,7 @@ TEST_CASE("Sky-Watcher telescope - a refused Dec pulse dispatch leaves the RA dr
     const int writes = frames_with(r, ":I1");
     r.mount.reject_start_motion(2, 1);
     r.driver->pulse_guide(0, 500);
-    REQUIRE(r.settle([&] { return !r.driver->get_is_pulse_guiding(); }, 10s));
+    REQUIRE(r.settle([&] { return pulse_failure_raised(*r.driver); }, 10s));
     CHECK(frames_with(r, ":I1") == writes);
 }
 
@@ -502,7 +512,7 @@ TEST_CASE("Sky-Watcher telescope - on the EQ-AL55i a refused live pulse rate is 
     const int starts = r.mount.start_count(1);
     r.mount.answer_next('I', "!3");  // the pulse's live :I1 is refused
     r.driver->pulse_guide(2, 500);
-    REQUIRE(r.settle([&] { return !r.driver->get_is_pulse_guiding(); }, 10s));
+    REQUIRE(r.settle([&] { return pulse_failure_raised(*r.driver); }, 10s));
     CHECK(r.mount.start_count(1) == starts);
     CHECK(r.mount.axis_running(1));
 }

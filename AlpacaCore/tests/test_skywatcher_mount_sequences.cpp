@@ -166,5 +166,7 @@ TEST_CASE("Sky-Watcher - shared motion scenarios", "[skywatcher][telescope][unit
              {Scenario::LostJogReply, kNoSuchFault},
              {Scenario::DisconnectKeepsGoTo, "the driver runs a GOTO itself, and its Disconnect stops both axes"},
              {Scenario::SilentMountDisconnect, "its verified stop of both axes takes longer on a silent board"},
+             {Scenario::StoppedParkRaises, kNoSuchFault},
+             {Scenario::ParkDuringUnpark, "the board has no park command, so an Unpark sends none"},
          }});
 }

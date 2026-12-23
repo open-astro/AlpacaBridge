@@ -3245,6 +3245,44 @@ TEST_CASE("Bisque AbortSlew - an Abort the mount ignores is sent again, three ti
     rig.mount.ignore_aborts = 0;
 }
 
+// #3907: an Abort() that went out is not a stopped mount. Slewing reads true from before it goes out until the stop
+// check has verified it. A MoveAxis(axis, 0) is not held: clients guide right after it.
+TEST_CASE("Bisque AbortSlew - Slewing reads true until the stop is verified (#3907)",
+          "[bisque][telescope][goto-safety][taskclock]") {
+    std::atomic<int> slewing_on_wire{-1};
+    ClockedBisque rig;
+    rig.set_edit([&](const std::string& command, const std::string& reply) {
+        if (contains(command, "sky6RASCOMTele.Abort()")) slewing_on_wire = rig.driver->get_slewing() ? 1 : 0;
+        return reply;
+    });
+    SECTION("a slew") {
+        rig.mount.slew_polls_needed = 100000;
+        REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
+        rig.abort();
+        CHECK(slewing_on_wire.load() == 1);
+        CHECK(rig.driver->get_slewing());
+        rig.advance_caps(std::chrono::seconds(0));
+        CHECK_FALSE(rig.driver->get_slewing());
+    }
+    SECTION("a slew that starts meanwhile is taken") {
+        rig.mount.slew_polls_needed = 100000;
+        REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
+        rig.abort();
+        REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(6.5, 20.0));
+        CHECK(rig.driver->get_slewing());
+    }
+    SECTION("an idle mount has nothing to verify") {
+        REQUIRE_NOTHROW(rig.driver->abort_slew());
+        CHECK(slewing_on_wire.load() == 0);
+        CHECK_FALSE(rig.driver->get_slewing());
+    }
+    SECTION("a MoveAxis stop is not held") {
+        rig.move(0, 0.5);
+        rig.stop(0);
+        CHECK_FALSE(rig.driver->get_slewing());
+    }
+}
+
 // #2966: AbortSlew runs util::run_verified_stop(): an IsSlewComplete that reads complete while the position still
 // moves is not a verified stop. Abort() goes out again, and after the third Slewing raises util::kStopNotVerifiedText.
 TEST_CASE("Bisque AbortSlew - a stop whose IsSlewComplete reads complete while the position moves is not verified",
@@ -4009,8 +4047,9 @@ TEST_CASE("Bisque AbortSlew - a running MoveAxis is stopped too", "[bisque][tele
     rig.move(0, 0.5);
     rig.abort();
     CHECK(rig.mount.move_stops.load() == 1);
-    CHECK_FALSE(rig.driver->get_slewing());
+    CHECK(rig.driver->get_slewing());
     rig.advance_caps(std::chrono::seconds(0));  // the stop is verified (#3701)
+    CHECK_FALSE(rig.driver->get_slewing());
     // With nothing moving, AbortSlew sends Abort() alone.
     REQUIRE_NOTHROW(rig.driver->abort_slew());
     CHECK(rig.mount.move_stops.load() == 1);
@@ -5208,6 +5247,30 @@ TEST_CASE("Bisque Unpark fails when TheSkyX still reports parked after it", "[bi
     });
     CHECK_THROWS_WITH(rig.driver->unpark(), Catch::Matchers::ContainsSubstring("Failed to unpark mount"));
     CHECK(rig.mount.unpark_commands.load() == 1);
+}
+
+// #3907, decision 0016 rule 6: an Unpark whose session ended during its exchange writes nothing and raises that.
+TEST_CASE("Bisque Unpark - a disconnect during its exchange raises NotConnected (#3907)",
+          "[bisque][telescope][park][taskclock]") {
+    std::atomic<bool> armed{false};
+    std::atomic<bool> session_ended{false};
+    std::promise<void> unparked;
+    ClockedBisque rig;
+    rig.set_edit([&](const std::string& command, const std::string& reply) {
+        if (has_text(command, "sky6RASCOMTele.Unpark()")) armed = true;
+        if (has_text(command, "IsParked") && armed.exchange(false)) {
+            unparked.set_value();
+            session_ended = wait_real([&] { return !rig.driver->get_connected(); });
+        }
+        return reply;
+    });
+    auto disconnected = std::async(std::launch::async, [&] {
+        static_cast<void>(unparked.get_future().wait_for(std::chrono::seconds(10)));
+        rig.driver->set_connected(false);
+    });
+    require_alpaca_error([&] { rig.driver->unpark(); }, alpacacore::AlpacaError::NotConnected);
+    REQUIRE_NOTHROW(disconnected.get());
+    CHECK(session_ended.load());
 }
 
 TEST_CASE("Bisque PulseGuide of zero duration sends nothing and is not guiding", "[bisque][telescope][pulseguiding]") {
@@ -7099,7 +7162,7 @@ TEST_CASE("Bisque MoveAxis - a verified stop ends the jog and its cap", "[bisque
     ClockedBisque rig;
     rig.move(0, 0.5);
     by_abort ? rig.abort() : rig.stop(0);
-    CHECK_FALSE(rig.driver->get_slewing());
+    CHECK(rig.driver->get_slewing() == by_abort);  // #3907
     rig.advance_caps(std::chrono::seconds(0));
     CHECK_FALSE(rig.driver->get_slewing());
     CHECK_NOTHROW(rig.driver->pulse_guide(0, 100));

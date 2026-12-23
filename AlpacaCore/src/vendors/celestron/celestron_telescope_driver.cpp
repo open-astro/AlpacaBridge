@@ -572,6 +572,7 @@ public:
             throw AlpacaException("Pulse guiding not supported", AlpacaError::PropertyNotImplemented);
         }
         throw_if_link_faulted();
+        if (!last_pulse_error_.empty()) throw AlpacaException(last_pulse_error_, AlpacaError::DriverException);
         const auto now = clock_.now();
         return pulse_hold_[0].active(now) || pulse_hold_[1].active(now);
     }
@@ -2030,6 +2031,7 @@ public:
         pulse_ops_[axis_index].cancel();
         send_cv_.notify_all();
         prev_axis_position_hold = pg_hold_[axis_index];
+        last_pulse_error_.clear();
         {
             // Taken after the pier read: it can last a full transaction timeout, which would leave these stale.
             const bool is_dec_axis = (direction == 0 || direction == 1);
@@ -2120,13 +2122,11 @@ public:
                                 return;  // superseded or cancelled: the newer command owns this axis
                             }
                         } catch (const std::exception& e) {
-                            // Each MC_AUX_GUIDE chunk is hardware-timed, so a
-                            // failed re-arm just ends the pulse early (no runaway).
-                            ALPACA_LOG_WARN("Celestron", std::string("Pulse-guide chunk chain aborted: ") + e.what());
-                            break;
+                            fail_pulse(ctx, claim, axis, std::string("Pulse-guide chunk chain aborted: ") + e.what());
+                            return;
                         } catch (...) {
-                            ALPACA_LOG_WARN("Celestron", "Pulse-guide chunk chain aborted");
-                            break;
+                            fail_pulse(ctx, claim, axis, "Pulse-guide chunk chain aborted");
+                            return;
                         }
                         left -= chunk;
                         if (left > 0 && !ctx.wait_for(std::chrono::milliseconds(chunk * 10))) {
@@ -3059,6 +3059,7 @@ private:
             at_home_ = false;
             homing_ = false;
             clear_pulse_guiding_locked();
+            last_pulse_error_.clear();
             polled_.reset();
             set_slewing_locked(false);
             slew_hold_.clear();
@@ -3451,6 +3452,22 @@ private:
         for (auto& window : pg_correction_) {
             window.clear();
         }
+    }
+
+    // A later chunk of a pulse did not go out (#3907). Each MC_AUX_GUIDE chunk is hardware-timed, so the mount stops by
+    // itself, short of the pulse: IsPulseGuiding raises `error` until the next PulseGuide or a connect, and RA and Dec
+    // serve the measured position again, not the one the whole pulse would have reached. A newer command that took the
+    // axis owns that state. Call without mutex_.
+    void fail_pulse(const util::OperationContext& ctx, const util::MotionClaim& claim, int axis,
+                    const std::string& error) {
+        ALPACA_LOG_WARN("Celestron", error);
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!pulse_owns_locked(ctx, claim)) return;
+        const std::size_t axis_index = axis == 1 ? 1 : 0;
+        pulse_hold_[axis_index].clear();
+        pg_correction_[axis_index].clear();
+        pg_hold_[1 - axis_index].clear();
+        last_pulse_error_ = error;
     }
 
     // A park in flight (parking_) gates the same members as a completed park:
@@ -4791,6 +4808,7 @@ private:
     GuideRate guide_rate_{};
     // IsPulseGuiding per axis (0 RA, 1 Dec): the pulse plus the completion delay (decision 0022).
     std::array<util::HoldWindow, 2> pulse_hold_{};
+    std::string last_pulse_error_;  // under mutex_; why the last pulse ended short (fail_pulse()), else empty
     // open-astro#326: atomic, not a plain bool. set_connected() writes this
     // during the AUX-bus probe while get_can_pulse_guide(),
     // get_can_set_guide_rates(), get_guide_rate()/set_guide_rate() and
