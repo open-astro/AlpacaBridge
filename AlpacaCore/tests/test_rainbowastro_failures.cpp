@@ -1132,6 +1132,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - a Disconnect from a mount whose poll
           "[rainbowastro][telescope][unit]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     Rig rig;
+    rig.mount.set_tracking(true);  // PulseGuide needs it
     TelescopeDriver& d = rig.d();
     rig.connect();
     const bool pulse = GENERATE(false, true);
