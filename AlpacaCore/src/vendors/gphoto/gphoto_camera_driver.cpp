@@ -821,7 +821,8 @@ public:
 
     bool get_is_pulse_guiding() const override {
         ensure_connected();
-        return false;
+        throw AlpacaException("Pulse guide not supported (no autoguider port on a DSLR / mirrorless camera)",
+                              AlpacaError::PropertyNotImplemented);
     }
 
     double get_last_exposure_duration() const override {

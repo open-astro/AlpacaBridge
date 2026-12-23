@@ -2042,6 +2042,25 @@ const std::map<std::string, StateType>* ascom_device_state_types(DeviceType type
     CHECK((sensor.empty() || name.find(sensor) == std::string::npos));
 }
 
+// #3922, camera rows only: IsPulseGuiding follows CanPulseGuide (ICameraV4). Where it is false the read is
+// PropertyNotImplemented and DeviceState has no entry; where it is true an idle camera reads false in both.
+[[maybe_unused]] void case_t2_is_pulse_guiding_follows_can(const Tier2Host& h) {
+    REQUIRE(h.type == DeviceType::Camera);
+    INFO(h.id << " over " << h.fake_header);
+    Hosted hosted = connected_host(h);
+    auto& c = dynamic_cast<alpacacore::CameraDriver&>(*hosted.driver);
+    const bool can = c.get_can_pulse_guide();
+    bool guiding = true;
+    const int code = error_code_of([&] { guiding = c.get_is_pulse_guiding(); });
+    const auto state = c.get_device_state();
+    const bool in_state =
+        std::any_of(state.begin(), state.end(), [](const auto& s) { return s.name == "IsPulseGuiding"; });
+    CAPTURE(can, code);
+    CHECK(code == (can ? 0 : err::PropertyNotImplemented));
+    if (can) CHECK_FALSE(guiding);
+    CHECK(in_state == can);
+}
+
 // #3839, camera rows only: geometry is the next exposure's setting. After an exposure, a Bin, NumX, NumY, StartX or
 // StartY write leaves ImageReady, ImageArray (at the dimensions it was taken with) and LastExposure* as they were.
 [[maybe_unused]] void case_t2_geometry_keeps_the_image(const Tier2Host& h) {
@@ -6638,6 +6657,12 @@ TEST_CASE("Contract sweep - filter wheels - names and offsets while disconnected
 #define CS2_SENSORNAME_TEL(id)
 #define CS2_SENSORNAME_PRB(id)
 #define CS2_SENSORNAME_NPR(id)
+#define CS2_PULSEGUIDING(id, kind) CS2_PULSEGUIDING_##kind(id)
+#define CS2_PULSEGUIDING_CAM(id) \
+    CS2_CASE(id, "IsPulseGuiding follows CanPulseGuide", case_t2_is_pulse_guiding_follows_can)
+#define CS2_PULSEGUIDING_TEL(id)
+#define CS2_PULSEGUIDING_PRB(id)
+#define CS2_PULSEGUIDING_NPR(id)
 
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_CONNECTING)
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_TARGETS)
@@ -6649,6 +6674,7 @@ CONTRACT_SWEEP_TIER2_HOSTS(CS2_EXPOSING)
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_LASTEXP)
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_KEEPIMAGE)
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_SENSORNAME)
+CONTRACT_SWEEP_TIER2_HOSTS(CS2_PULSEGUIDING)
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_HOOKS)
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_DISCONNECT)
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_INITIATORS)

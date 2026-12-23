@@ -6021,6 +6021,14 @@ TEST_CASE("QHY Camera Driver - PulseGuide refuses a camera with no guide port, a
     driver->set_connected(false);
 }
 
+TEST_CASE("QHY Camera Driver - IsPulseGuiding without a guide port is not implemented", "[qhy][camera][unit]") {
+    auto fake = make_fake();
+    fake.cameras[0].has_st4_port = false;
+    LockedQHYSDK sdk(fake);
+    auto camera = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    alpacacore::test::check_is_pulse_guiding_without_port(*camera);
+}
+
 // #3591: a failed guide call ends IsPulseGuiding with its failure (the ASCOM async FAQ), not with false: the next
 // PulseGuide clears it, and a Disconnect does too.
 TEST_CASE("QHY Camera Driver - a guide call that throws, std or not, ends IsPulseGuiding with its failure",

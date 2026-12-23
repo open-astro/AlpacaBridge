@@ -957,8 +957,12 @@ public:
     // (#3831).
     bool get_is_pulse_guiding() const override {
         ensure_connected();
-        // Only the end of a guide call ends a pulse: one that waits behind a readout has not run yet (#3910).
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
+        if (!camera_info_valid_ || !camera_info_.has_st4_port) {
+            throw AlpacaException("Pulse guide not supported on this camera", AlpacaError::PropertyNotImplemented);
+        }
+        // Only the end of a guide call ends a pulse: one that waits behind a readout has not run yet (#3910).
         if (pulses_pending_ > 0) {
             return true;
         }

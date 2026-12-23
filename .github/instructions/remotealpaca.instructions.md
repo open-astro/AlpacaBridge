@@ -336,7 +336,8 @@ bound. The upstream runs the exposure: no exposure body runs here, so there is n
   writes and are not polled: a change another client of the upstream makes shows at the next Connect. The `Can*`
   flags also answer while disconnected: the last Connect's value, false before any. Connect also asks
   `CCDTemperature`, `CoolerPower`, `HeatSinkTemperature` and `IsPulseGuiding` once: an upstream `NotImplemented`
-  leaves that member out of the poll, its getter answering that error unchanged.
+  leaves that member out of the poll, its getter answering that error unchanged. With the upstream's `CanPulseGuide`
+  false, `IsPulseGuiding` is never asked and is `PropertyNotImplemented` here, whatever the upstream would say (#3922).
 - **Members by version.** ICameraV2 added the Bayer offsets, `CanFastReadout`, `ExposureMax`/`Min`/`Resolution`,
   `FastReadout`, `Gain*`, `Gains`, `PercentCompleted`, `ReadoutMode(s)`, `SensorName` and `SensorType`; ICameraV3
   `Offset*`, `Offsets` and `SubExposureDuration`. An older upstream is never asked them: each answers `NotImplemented`
@@ -362,7 +363,7 @@ bound. The upstream runs the exposure: no exposure body runs here, so there is n
   `ElectronsPerADU` and `FullWellCapacity`; the image bounds follow the new sensor size. A `Gain` write reads the last two only. The first read-back with no reply ends
   it: the values not read stay as held, and the write does not fail. **PulseGuide** (direction 0 to 3, a duration of 0 to
   `kDefaultMaxPulseGuideMs`, #2292) writes `IsPulseGuiding` true through, as the Telescope's does; the next poll
-  serves the upstream's answer.
+  serves the upstream's answer. An `IsPulseGuiding` that is not polled keeps its error.
 - **AbortExposure and StopExposure** are forwarded even while the link is faulted (refused only for a lost link) and
   read `CameraState` back. They reach the upstream after an earlier command (the caller order), and they end an image
   download that runs (next bullet), also when the upstream then refuses the command.

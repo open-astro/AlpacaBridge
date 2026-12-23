@@ -483,7 +483,8 @@ public:
 
     bool get_is_pulse_guiding() const override {
         ensure_connected();
-        return false;
+        throw AlpacaException("iGuider has no ST-4 port; guide through the mount (CanPulseGuide is false)",
+                              AlpacaError::PropertyNotImplemented);
     }
 
     void pulse_guide(int, int) override {
