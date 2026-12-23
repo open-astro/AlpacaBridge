@@ -14,6 +14,7 @@
 #include <alpacacore/vendor/zwo/zwo_mount_protocol_wrapper.h>
 #include <alpacacore/vendor/zwo/zwo_telescope_driver.h>
 
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -21,7 +22,9 @@
 #include <future>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <semaphore>
+#include <string_view>
 #include <thread>
 #include <utility>
 
@@ -76,6 +79,39 @@ public:
         });
     }
 
+    /// The next jog's cap first waits on the clock inside AbortSlew, which cancels it, and is still parked when
+    /// AbortSlew returns. The stop check then starts late: 500 ms of virtual time later, unless the clock stands still
+    /// for 200 ms of real time.
+    void start_stop_check_late() {
+        auto& seams = zwo::seams_for_testing(*driver_);
+        seams.move_axis_cap_spawn.set([this](std::function<void()> body) {
+            std::thread cap([this, body = std::move(body)] {
+                cap_start_.block();
+                body();
+            });
+            cap_thread_ = cap.get_id();
+            return cap;
+        });
+        seams.initiator.set([this](std::string_view where) {
+            if (where != "AbortSlew") return;
+            cap_start_.release();
+            cap_parked_in_abort_ = clock_.wait_for_waiter_thread(cap_thread_, kBound);
+        });
+        clock_.set_after_wake([this](std::unique_lock<std::mutex>& lock, const std::function<bool()>&) {
+            if (std::this_thread::get_id() != cap_thread_) return;
+            lock.unlock();
+            hold_until_virtual(clock_.now() + 250ms);
+            lock.lock();
+        });
+        seams.stop_verify_spawn.set([this](std::function<void()> body) {
+            return std::thread([this, late = clock_.now() + 500ms, body = std::move(body)] {
+                hold_until_virtual(late);
+                body();
+            });
+        });
+    }
+    bool cap_parked_in_abort() const { return cap_parked_in_abort_; }
+
 protected:
     alpacacore::TelescopeDriver& driver() override { return *driver_; }
     State state() override { return model().state(); }
@@ -129,11 +165,13 @@ protected:
         mount_.ignore_stops(ignored ? alpacacore::util::kStopResendRounds : 0);
         // The poll and verifier both ask for status on the first tick, in either order.
         if (ignored) mount_.go_silent(":GU", 2);
-        const auto other_waiters = clock_.waiter_threads();
         driver_->abort_slew();
         // The wire stop is blind. Check before time advances so a pulse cannot simply expire.
         if (!ignored) REQUIRE(wait_until([&] { return !moving(state()); }, kBound));
-        REQUIRE(clock_.wait_for_waiter_other_than(other_waiters, kBound));
+        // Wait until the MoveAxis cap that AbortSlew cancelled is gone and each remaining thread is parked. These must
+        // be the poll and the stop check: with the poll alone, AbortSlew did not start a check.
+        REQUIRE(clock_.wait_for_quiescent(kBound));
+        REQUIRE(clock_.waiter_count() == 2);
         // A successful stop takes two still samples 500 ms apart. A failure takes three one-second rounds.
         const auto budget = ignored ? alpacacore::util::kStopVerifyBudget : 750ms;
         for (auto elapsed = 0ms; elapsed < budget; elapsed += 250ms) tick(clock_, 250ms, kBound);
@@ -247,6 +285,13 @@ protected:
 private:
     FakeMountMotionModel& model() { return *mount_.motion(); }
 
+    // A step loop that waits for the held thread does not move the clock, so the hold also ends after 200 ms of real
+    // time. It yields and does not sleep, because a step can take less than a millisecond.
+    void hold_until_virtual(FakeTaskClock::clock::time_point time) {
+        const auto give_up = std::chrono::steady_clock::now() + 200ms;
+        while (clock_.now() < time && std::chrono::steady_clock::now() < give_up) std::this_thread::yield();
+    }
+
     FakeTaskClock clock_;
     const FakeMountMotionModel::Config config_ =
         alpacacore::test::sequence_motion(FakeZwoMount::conformu_motion_config(), clock_);
@@ -254,6 +299,9 @@ private:
     alpacacore::test::SendFaultGuard<zwo::ZWOMountProtocolWrapper> lost_stops_{
         EHOSTUNREACH, [](const std::string& command) { return command.starts_with(":Q"); }};
     std::binary_semaphore goto_returned_{0};
+    alpacacore::test::Latch cap_start_;
+    std::atomic<std::thread::id> cap_thread_{};
+    bool cap_parked_in_abort_ = false;
     std::unique_ptr<alpacacore::TelescopeDriver> driver_;
 };
 
@@ -262,6 +310,16 @@ private:
 TEST_CASE("ZWO AM - seeded commands keep the reported motion consistent with the mount",
           "[zwo][telescope][unit][zwo-sequence]") {
     alpacacore::test::run_mount_sequences({3547u, 2097u, 2459u}, [] { return std::make_unique<ZwoSequence>(); });
+}
+
+// The step loop once took the cancelled cap for the stop check and moved the clock before the check waited on it. The
+// check then still read the mount during the next fault, and its ":GD" broke the count there.
+TEST_CASE("ZWO AM - a stop check that starts late is over before the next link fault",
+          "[zwo][telescope][unit][clock]") {
+    ZwoSequence sequence;
+    sequence.start_stop_check_late();
+    sequence.run(3547u, "MoveAxis axis=0\nAbortSlew fault=lost");
+    CHECK(sequence.cap_parked_in_abort());
 }
 
 TEST_CASE("ZWO AM - shared motion scenarios", "[zwo][telescope][unit][mount-scenarios]") {

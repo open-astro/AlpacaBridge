@@ -80,6 +80,8 @@ struct ZwoTelescopeSeams {
     util::TestSpawn move_axis_cap_spawn;
     /// The host clock re-sync slot. Set it before the first host clock event.
     util::TestSpawn clock_resync_spawn;
+    /// The stop check slot (#2966). Set it while no start is in flight.
+    util::TestSpawn stop_verify_spawn;
 };
 
 /// The seams of a driver from the factories below, valid for its lifetime. Throws std::bad_cast on any other driver.
