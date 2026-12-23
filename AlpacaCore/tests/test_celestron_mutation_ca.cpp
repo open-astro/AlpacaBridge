@@ -908,10 +908,15 @@ TEST_CASE("Celestron telescope - AbortSlew during a blocking slew's settle time 
     rig.build();
     rig.connect();
     REQUIRE_NOTHROW(rig.driver->set_slew_settle_time(5));
+    std::atomic<bool> at_landing{false};
+    cel::nexstar_seams_for_testing(*rig.driver).slewing_read.set([&](cel::SlewingReadStep step) {
+        if (step == cel::SlewingReadStep::BlockingLanding) at_landing.store(true);
+    });
     BlockingSlew slew(rig);
     REQUIRE(wait_until([&] { return rig.handset->goto_count.load() == 1; }, 5s));
     slew.await_parked();
-    const bool landed = step_until(rig, [&] { return !slew.done.load() && slewing_text(*rig.driver) == "false"; }, 40);
+    const bool landed = step_until(rig, [&] { return at_landing.load(); }, 40);
+    if (landed) slew.await_parked();  // in the settle time
     bool verifying = false;
     if (landed) {
         rig.driver->abort_slew();

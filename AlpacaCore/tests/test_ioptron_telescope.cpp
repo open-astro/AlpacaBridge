@@ -7532,6 +7532,16 @@ TEST_CASE("iOptron goto-safety - PulseGuide after an unpolled GOTO, Park or Find
                                      alpacacore::AlpacaError::InvalidWhileParked);
                 CHECK(mount.count(":Z") == pulses);
             } else {
+                if (motion == Motion::FindHome) {
+                    // At home the mount does not track: that refuses the pulse now, not the ended motion (#3909).
+                    std::string refusal;
+                    CHECK(alpacacore::test::error_code_of([&] { driver->pulse_guide(3, 3000); }, &refusal) ==
+                          alpacacore::AlpacaError::InvalidOperation);
+                    CHECK(refusal.find("Tracking") != std::string::npos);
+                    CHECK(mount.count(":Z") == pulses);
+                    mount.set_system_status(1);
+                    advance_polling(clock, std::chrono::seconds(6));
+                }
                 driver->pulse_guide(3, 3000);
                 CHECK(mount.count(":Z") == pulses + 1);
                 CHECK(driver->get_is_pulse_guiding());
@@ -9255,6 +9265,8 @@ TEST_CASE("iOptron MoveAxis - a Park, a GOTO or a FindHome ends the jog and its 
         driver->unpark();
         advance_polling(clock, std::chrono::seconds(5));
     }
+    driver->set_tracking(true);
+    mount.set_system_status(1);
     CHECK_NOTHROW(driver->pulse_guide(axis == 0 ? 2 : 0, 100));
     advance_polling(clock, std::chrono::seconds(50));  // the jog's 60 s pass
     CHECK(mount.count(stop) == 1);

@@ -3213,25 +3213,6 @@ TEST_CASE("SynScan PulseGuide - a west RA pulse lowers RA and an east one raises
     driver->set_connected(false);
 }
 
-TEST_CASE("SynScan PulseGuide - an east RA pulse with Tracking off runs the motor at the east rate alone",
-          "[synscan][telescope][goto-landing]") {
-    alpacacore::test::FakeTaskClock clock;
-    auto st = std::make_shared<LandingOffsetHandset>();
-    st->attach(clock);
-    alpacacore::test::FakeMountServer server(responder(st));
-    REQUIRE(server.ok());
-    auto driver = make_driver(server.port(), clock);
-    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
-    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
-    driver->set_tracking(false);
-    driver->set_guide_rate(alpacacore::GuideRate{7.5 / 3600.0, 7.5 / 3600.0});
-    driver->pulse_guide(2, 1000);  // East
-    // No sidereal base: the motor runs 7.5"/s westward-negative, not sidereal less 7.5"/s.
-    CHECK(st->ra_motor_speed() == Catch::Approx(-7.5).margin(0.3));
-    wait_pulse_done(clock, *driver);
-    driver->set_connected(false);
-}
-
 TEST_CASE("SynScan MoveAxis - stopping the RA axis while tracking resumes tracking (#1030)",
           "[synscan][telescope][goto-landing]") {
     alpacacore::test::FakeTaskClock clock;

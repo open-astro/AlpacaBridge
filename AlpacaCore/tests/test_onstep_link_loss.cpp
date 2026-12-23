@@ -1226,6 +1226,7 @@ TEST_CASE("OnStep link loss - the reads that ask the mount nothing throw the fau
           "[onstep][serial][connected]") {
     alpacacore::test::FakeTaskClock clock;
     FakeOnStepSerialMount mount;
+    mount.set_reply(":GU#", "NpHEo190#");  // tracking: the pulse needs it
     PortLink link(mount.slave_path());
     auto driver = alpacacore::vendor::onstep::create_onstep_telescope(0, quick_serial_info(link), clock);
     driver->set_connected(true);

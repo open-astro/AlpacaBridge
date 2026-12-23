@@ -32,6 +32,7 @@
 #include <cmath>
 #include <cstddef>
 #include <functional>
+#include <future>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -687,6 +688,171 @@ TEST_CASE("Rainbow Astro Telescope Driver - the landing puts Tracking back, and 
     }
 }
 
+namespace {
+
+// Runs `span` of virtual time.
+void run_parked(Rig& rig, std::chrono::seconds span) {
+    const auto end = rig.clock.now() + span;
+    REQUIRE(step_parked(rig, [&] { return rig.clock.now() >= end; }));
+}
+
+// A GOTO that landed at the mount with the longest SlewSettleTime: the mount is at rest and Slewing reads true. The
+// mount drops Tracking on the way.
+void land_and_settle(Rig& rig) {
+    TelescopeDriver& d = rig.d();
+    rig.mount.set_tracking(true);
+    rig.mount.set_position(std::fmod(rig.mount.motion().lst_hours() + 23.0, 24.0), -50.0);
+    rig.connect();
+    d.set_slew_settle_time(300);
+    start_motion(rig, Motion::Goto);
+    // Before the landing every other motion is refused, as with no settle time.
+    CHECK(error_code_of([&] { d.move_axis(0, 37.0 * kSidereal); }) == AlpacaError::InvalidOperation);
+    CHECK(error_code_of([&] { d.pulse_guide(2, 100); }) == AlpacaError::InvalidOperation);
+    CHECK(error_code_of([&] { start_motion(rig, Motion::Goto); }) == AlpacaError::InvalidOperation);
+    CHECK(error_code_of([&] { d.find_home(); }) == AlpacaError::InvalidOperation);
+    rig.mount.set_tracking(false);
+    rig.mount.land_goto_now();
+    run_parked(rig, 10s);
+    REQUIRE(d.get_slewing());
+    REQUIRE_FALSE(rig.mount.motion().slewing());
+}
+
+}  // namespace
+
+// Falsified by: rainbowastro_telescope_driver.cpp land_motion() waiting the settle time out before the landing work or
+// in the body, pulse_guide(), clear_kept_errors_locked() or move_axis_stop_locked() not calling settle_.clear(),
+// the zero-duration pulse calling it, or motion_active_locked() counting the settle time as motion (Sync refused).
+TEST_CASE("Rainbow Astro Telescope Driver - a motion command in the settle time is accepted and ends it (#3909)",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    land_and_settle(rig);
+    // The landing work is done: Tracking is back on, the position is the target's.
+    CHECK(rig.sent_exactly(":CtA#", 1));
+    CHECK(d.get_tracking());
+    CHECK(std::abs(d.get_declination() + 55.0) < 0.01);
+
+    SECTION("PulseGuide") {
+        d.pulse_guide(2, 0);  // moves nothing
+        CHECK(d.get_slewing());
+        d.pulse_guide(2, 500);
+        CHECK(rig.sent(":Me#"));
+        CHECK(d.get_is_pulse_guiding());
+        CHECK_FALSE(d.get_slewing());
+        REQUIRE(step_parked(rig, [&] { return !d.get_is_pulse_guiding(); }));
+    }
+    SECTION("MoveAxis") {
+        d.move_axis(0, 37.0 * kSidereal);
+        CHECK(rig.sent(":Me#"));
+        d.move_axis(0, 0.0);
+        CHECK_FALSE(d.get_slewing());
+    }
+    SECTION("MoveAxis at rate 0") {
+        const int axis = GENERATE(0, 1);
+        CAPTURE(axis);
+        d.move_axis(axis, 0.0);
+        CHECK(rig.sent(axis == 0 ? ":Qe#" : ":Qn#"));
+        CHECK_FALSE(d.get_slewing());
+        CHECK(rig.mount.count(":Q#") == 0);  // no GOTO runs
+    }
+    SECTION("a GOTO, which has a settle time of its own") {
+        d.set_slew_settle_time(30);
+        d.slew_to_coordinates_async(rig.mount.motion().lst_hours(), -58.0);
+        CHECK(rig.sent(":MS#", 2));
+        rig.mount.land_goto_now();
+        run_parked(rig, 10s);
+        CHECK(std::abs(d.get_declination() + 58.0) < 0.01);
+        CHECK(d.get_slewing());
+        run_parked(rig, 30s);
+        CHECK_FALSE(d.get_slewing());
+    }
+    SECTION("an Alt/Az GOTO") {
+        d.set_tracking(false);
+        CHECK(d.get_slewing());  // Tracking moves no axis to a target
+        d.slew_to_alt_az_async(40.0, 170.0);
+        CHECK(rig.sent(":MA#"));
+        rig.mount.land_goto_now();
+        run_parked(rig, 10s);
+        CHECK(std::abs(d.get_altitude() - 40.0) < 0.05);
+        CHECK(d.get_slewing());
+    }
+    SECTION("FindHome") {
+        d.find_home();
+        CHECK(rig.sent(":Ch#"));
+        REQUIRE(step_parked(rig, [&] { return d.get_at_home(); }));
+        CHECK_FALSE(d.get_slewing());
+    }
+    SECTION("Park") {
+        d.park();
+        REQUIRE(step_parked(rig, [&] { return d.get_at_park(); }));
+        CHECK_FALSE(d.get_slewing());
+        CHECK(rig.mount.count(":Q#") == 0);  // no GOTO to stop first
+    }
+    SECTION("Unpark") {
+        d.unpark();
+        CHECK_FALSE(d.get_slewing());
+    }
+    SECTION("AbortSlew") {
+        d.abort_slew();
+        CHECK(rig.sent_exactly(":Q#", 1));
+        CHECK_FALSE(d.get_slewing());
+        CHECK(d.get_tracking());
+    }
+    SECTION("SyncToCoordinates moves no axis: it is accepted and the settle time goes on") {
+        d.sync_to_coordinates(d.get_right_ascension(), -55.1);
+        CHECK(rig.sent(":Ck"));
+        CHECK(d.get_slewing());
+    }
+    CHECK(rig.mount.protocol_violations().empty());
+}
+
+// Falsified by: rainbowastro_telescope_driver.cpp cancel_session_work_locked() not calling settle_.clear() (Slewing
+// after the Connect), or motion_owed_on_loss_locked() counting the settle time as motion (the :Q#).
+TEST_CASE("Rainbow Astro Telescope Driver - a link lost in the settle time ends it and owes no stop (#3909)",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    land_and_settle(rig);
+    REQUIRE(rig.mount.drop_link());
+    REQUIRE(step_parked(rig, [&] { return !d.get_connected(); }));
+    rig.call_stepping([&] { d.set_connected(true); });  // a relink stop would wait on the clock
+    CHECK_FALSE(d.get_slewing());
+    CHECK(rig.mount.count(":Q#") == 0);
+}
+
+// Falsified by: rainbowastro_telescope_driver.cpp wait_for_motion() returning at the landing (its settle_.active()
+// check removed), or pulse_guide() not calling settle_.clear() (the wait goes on after the pulse).
+TEST_CASE("Rainbow Astro Telescope Driver - a synchronous slew returns when its settle time ends (#3909)",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.mount.set_tracking(true);
+    rig.mount.set_position(std::fmod(rig.mount.motion().lst_hours() + 23.0, 24.0), -50.0);
+    rig.connect();
+    d.set_slew_settle_time(60);
+    const auto start = rig.clock.now();
+    const double ra = rig.mount.motion().lst_hours();
+    if (GENERATE(false, true)) {
+        auto slew = std::async(std::launch::async, [&] { d.slew_to_coordinates(ra, -55.0); });
+        const auto returned = [&] { return slew.wait_for(0s) == std::future_status::ready; };
+        REQUIRE(rig.sent(":MS#"));
+        rig.mount.land_goto_now();
+        run_parked(rig, 20s);
+        CHECK_FALSE(returned());
+        d.pulse_guide(2, 100);
+        CHECK(step_parked(rig, returned));
+        CHECK(rig.clock.now() - start < 30s);
+        CHECK_NOTHROW(slew.get());
+    } else {
+        rig.call_stepping([&] { d.slew_to_coordinates(ra, -55.0); }, 250ms);
+        CHECK(rig.clock.now() - start >= 60s);
+        CHECK_FALSE(d.get_slewing());
+    }
+}
+
 // Falsified by: rainbowastro_telescope_driver.cpp goto_tick() landing or waiting forever on a mount that never
 // starts the GOTO (the start check must stop it and keep "did not start"), or stop_and_fail() not keeping the stop's
 // own failure.
@@ -938,6 +1104,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - PulseGuide failures before the pulse
           "[rainbowastro][telescope][unit]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     Rig rig;
+    rig.mount.set_tracking(true);  // PulseGuide needs it
     TelescopeDriver& d = rig.d();
     rig.connect();
     SECTION("an earlier pulse the other way is stopped first") {
@@ -1023,6 +1190,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - a pulse's turn-off at Disconnect and
           "[rainbowastro][telescope][unit]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     Rig rig;
+    rig.mount.set_tracking(true);  // PulseGuide needs it
     TelescopeDriver& d = rig.d();
     rig.connect_paused();
     SECTION("a turn-off that does not go out is owed to the next Connect") {
@@ -1130,6 +1298,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - a Disconnect from a mount whose poll
           "[rainbowastro][telescope][unit]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     Rig rig;
+    rig.mount.set_tracking(true);  // PulseGuide needs it
     TelescopeDriver& d = rig.d();
     rig.connect();
     const bool pulse = GENERATE(false, true);
@@ -1184,6 +1353,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - a Disconnect's MoveAxis stop goes ou
 TEST_CASE("Rainbow Astro Telescope Driver - MoveAxis sends that fail", "[rainbowastro][telescope][unit]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     Rig rig;
+    rig.mount.set_tracking(true);  // PulseGuide needs it
     TelescopeDriver& d = rig.d();
     rig.connect_paused();
     SECTION("each send, on a live link and on a lost one") {
@@ -1293,6 +1463,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - MoveAxis puts Tracking back after th
 TEST_CASE("Rainbow Astro Telescope Driver - the MoveAxis cap", "[rainbowastro][telescope][unit]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
     Rig rig;
+    rig.mount.set_tracking(true);  // PulseGuide needs it
     TelescopeDriver& d = rig.d();
     d.set_move_axis_time_limit(std::chrono::seconds(5));
     rig.connect();
@@ -1354,12 +1525,39 @@ TEST_CASE("Rainbow Astro Telescope Driver - PulseGuide is refused on the jogging
     CHECK(rig.sent(":Me#"));
 }
 
+// Falsified by: rainbowastro_telescope_driver.cpp PulseGateChecks::check_tracking() not refusing at all; its test of
+// pulse_turn_off_owed_ removed refuses the second pulse.
+TEST_CASE("Rainbow Astro Telescope Driver - PulseGuide needs Tracking on, not during a pulse that runs (#3909)",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.connect_paused();
+    d.set_tracking(false);
+    for (const int direction : {0, 1, 2, 3}) {
+        CAPTURE(direction);
+        int code = 0;
+        CHECK(contains(error_text([&] { d.pulse_guide(direction, 100); }, &code), "while Tracking is false"));
+        CHECK(code == AlpacaError::InvalidOperation);
+    }
+    CHECK(rig.mount.count(":RG#") == 0);
+    CHECK_FALSE(d.get_is_pulse_guiding());
+
+    d.set_tracking(true);
+    d.pulse_guide(0, 100);
+    d.set_tracking(false);  // stands for a mount that reads as not tracking while an axis moves
+    CHECK_NOTHROW(d.pulse_guide(2, 100));
+    CHECK(rig.sent(":Me#"));
+    REQUIRE(rig.step_until([&] { return !d.get_is_pulse_guiding(); }, std::chrono::milliseconds(50)));
+}
+
 // Falsified by: rainbowastro_telescope_driver.cpp end_jog_locked() not calling motion_owner_.cancel_jog(axis) (the
 // owner keeps the jog the cap stopped, and refuses the PulseGuide with InvalidOperation).
 TEST_CASE("Rainbow Astro Telescope Driver - PulseGuide is accepted on an axis the MoveAxis cap stopped",
           "[rainbowastro][telescope][unit]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
     Rig rig;
+    rig.mount.set_tracking(true);  // PulseGuide needs it
     TelescopeDriver& d = rig.d();
     d.set_move_axis_time_limit(std::chrono::seconds(5));
     rig.connect();
@@ -1378,6 +1576,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - PulseGuide waits for the cap to stop
           "[rainbowastro][telescope][unit]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
     Rig rig;
+    rig.mount.set_tracking(true);  // PulseGuide needs it
     TelescopeDriver& d = rig.d();
     d.set_move_axis_time_limit(std::chrono::seconds(5));
     rig.connect();
@@ -1782,6 +1981,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - MoveAxis at another speed is refused
           "[rainbowastro][telescope][unit]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     Rig rig;
+    rig.mount.set_tracking(true);  // PulseGuide needs it
     TelescopeDriver& d = rig.d();
     REQUIRE(connect_paused_error(rig).empty());
     d.pulse_guide(0, 5000);  // North: the Dec axis at the guide speed (:Mn# on pierEast, where the fake starts)

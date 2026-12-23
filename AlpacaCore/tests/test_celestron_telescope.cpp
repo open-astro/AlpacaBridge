@@ -545,9 +545,10 @@ private:
 
 // The status poll asks the mount whether it is slewing: the goto flag (L) on a hand controller, the slew-done
 // query (MC_SLEW_DONE, 0x13) on the pass-through path this canned mount takes. The canned position pair is no
-// answer to either, so these two get the "not slewing" replies.
+// answer to either, so these two get the "not slewing" replies. It tracks (t): a pulse needs that.
 std::optional<std::string> pulse_mount_idle_reply(const std::string& command) {
     if (!command.empty() && command[0] == 'L') return std::string("0#");
+    if (!command.empty() && command[0] == 't') return std::string("\x02#");
     if (command.size() > 3 && command[0] == 'P' && static_cast<unsigned char>(command[3]) == 0x13) {
         return std::string("\xFF#");
     }
@@ -963,16 +964,6 @@ TEST_CASE("Celestron Telescope Driver - AbortSlew reports a stop it could not se
     }
 
     driver->set_connected(false);
-}
-
-// #1298: the LST helper cut UTC to whole seconds.
-TEST_CASE("Celestron Telescope Driver - SiderealTime follows the clock to under a second",
-          "[celestron][telescope][unit]") {
-    alpacacore::vendor::celestron::ConnectionInfo conn;
-    conn.type = alpacacore::vendor::celestron::ConnectionType::Serial;
-    conn.port_path = "/dev/null";
-    auto driver = alpacacore::vendor::celestron::create_celestron_telescope(0, conn);
-    alpacacore::test::check_sidereal_time_follows_the_clock(*driver);
 }
 
 // Getters and DeviceState served from the polled snapshot (decision 0010, Celestron adoption; link-loss policy of
@@ -3458,7 +3449,8 @@ TEST_CASE("Celestron NexStar - a recovered site read provides the hemisphere or 
         CHECK(driver.get_tracking());
     } else {
         // At longitude zero, a target six hours east of the meridian needs the opposite side from the handset's W.
-        const double target = std::fmod(driver.get_sidereal_time() + 6.0, 24.0);
+        const double target =
+            std::fmod(alpacacore::util::local_sidereal_hours(std::chrono::system_clock::now(), 0.0) + 6.0, 24.0);
         std::string message;
         REQUIRE(alpacacore::test::error_code_of([&] { driver.slew_to_coordinates_async(target, 20.0); }, &message) ==
                 alpacacore::AlpacaError::InvalidOperation);
@@ -4794,6 +4786,20 @@ struct HandsetRig {
 
 }  // namespace
 
+// #1298: the LST helper cut UTC to whole seconds.
+TEST_CASE("Celestron Telescope Driver - SiderealTime follows the clock to under a second",
+          "[celestron][telescope][unit]") {
+    HandsetRig rig;
+    cel::ConnectionInfo info;
+    info.type = cel::ConnectionType::Network;
+    info.host = "127.0.0.1";
+    info.tcp_port = rig.server.port();
+    const auto driver = cel::create_celestron_telescope(0, info);  // the check measures real time
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+    alpacacore::test::check_sidereal_time_follows_the_clock(*driver);
+    driver->set_connected(false);
+}
+
 TEST_CASE("Celestron NexStar telescope - rates, pier side and Alt/Az members it does not offer refuse while connected",
           "[celestron][telescope][unit][fake]") {
     HandsetRig rig;
@@ -4943,6 +4949,7 @@ TEST_CASE("Celestron NexStar telescope - with no site from the mount the site me
     auto& d = *rig.driver;
     require_alpaca_error([&] { (void)d.get_site_longitude(); }, alpacacore::AlpacaError::ValueNotSet);
     CHECK(d.get_destination_side_of_pier(1.0, 10.0) == -1);
+    require_alpaca_error([&] { (void)d.get_sidereal_time(); }, alpacacore::AlpacaError::InvalidOperation);
 
     // Equatorial tracking needs the hemisphere: the first try reads the site again, a second one inside the retry
     // delay does not.
@@ -4950,6 +4957,21 @@ TEST_CASE("Celestron NexStar telescope - with no site from the mount the site me
     CHECK(site_reads->load() == 2);
     require_alpaca_error([&] { d.set_tracking(true); }, alpacacore::AlpacaError::ValueNotSet);
     CHECK(site_reads->load() == 2);
+}
+
+// #3909: the site a mount reported in the last session is not this session's: it may be another mount.
+TEST_CASE("Celestron NexStar telescope - SiderealTime does not use the site of the last connection",
+          "[celestron][telescope][unit][fake]") {
+    auto silent = std::make_shared<std::atomic<bool>>(false);
+    HandsetRig rig([silent](const std::string& chunk) { return chunk == "w" && silent->load(); }, 300);
+    rig.connect();
+    auto& d = *rig.driver;
+    CHECK_NOTHROW(d.get_sidereal_time());
+    d.set_connected(false);
+    require_alpaca_error([&] { (void)d.get_sidereal_time(); }, alpacacore::AlpacaError::NotConnected);
+    silent->store(true);
+    rig.connect();
+    require_alpaca_error([&] { (void)d.get_sidereal_time(); }, alpacacore::AlpacaError::InvalidOperation);
 }
 
 TEST_CASE("FakeCelestronHandset - MC_GET_POSITION answers each motor's 24 bits of the position reply",

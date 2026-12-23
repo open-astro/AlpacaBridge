@@ -507,6 +507,7 @@ TEST_CASE("SkyWatcher backlash - guide pulses and MoveAxis reversals send no fin
     sw::BacklashSettings both = dec_backlash(kBacklash);
     both.ra = {kBacklash, true};
     auto driver = make_driver(mount, both);
+    driver->set_tracking(true);
     mount.clear_motion_log();
     driver->pulse_guide(0, 200);  // north, then south: a Dec reversal
     while (driver->get_is_pulse_guiding()) std::this_thread::sleep_for(std::chrono::milliseconds(20));

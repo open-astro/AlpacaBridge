@@ -2039,6 +2039,7 @@ TEST_CASE("SkyWatcher async - a Dec pulse whose stop is refused three times repo
     FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
     auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
     std::mutex logged_mutex;
     std::vector<std::string> errors;
     alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
@@ -2047,7 +2048,7 @@ TEST_CASE("SkyWatcher async - a Dec pulse whose stop is refused three times repo
                                            std::lock_guard<std::mutex> lock(logged_mutex);
                                            errors.emplace_back(message);
                                        });
-    driver->pulse_guide(0, 2000);  // North: Dec only, tracking off
+    driver->pulse_guide(0, 2000);  // North: Dec only
     // The dispatch's own stop-wait sends ":K" too: refuse only the stops at the pulse end.
     REQUIRE(run_clock_until(clock, [&] { return mount.axis_running(2); }, std::chrono::milliseconds(1000)));
     mount.reject_ramped_stops(2, 3);

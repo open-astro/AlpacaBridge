@@ -236,6 +236,7 @@ TEST_CASE("SynScan superseded pulse estimate - a pulse already trimmed is not tr
     rig.wait_waiters(2);
     rig.advance(milliseconds(200));
     rig.driver->set_tracking(false);  // trims the pulse
+    rig.driver->set_tracking(true);
     rig.driver->pulse_guide(2, 100);  // publishes its own 100 ms on top of the 200 ms driven
     rig.check_ra(rig.start_ra_hours + rig.guide_ra_hours(300));
 }

@@ -298,6 +298,7 @@ std::vector<Probe> invalid_value_probes(AlpacaDriver& d, DeviceType type) {
             p.push_back({"get_can_move_axis(-1)", [&] { (void)t.get_can_move_axis(-1); }});
             p.push_back({"get_can_move_axis(3)", [&] { (void)t.get_can_move_axis(3); }});
             p.push_back({"set_slew_settle_time(-1)", [&] { t.set_slew_settle_time(-1); }});
+            p.push_back({"set_slew_settle_time(301)", [&] { t.set_slew_settle_time(301); }});
             // #2257: arguments invalid for every vendor; no probe depends on a vendor's own maximum.
             p.push_back({"pulse_guide(9, 100)", [&] { t.pulse_guide(9, 100); }});
             p.push_back({"pulse_guide(0, -1)", [&] { t.pulse_guide(0, -1); }});
@@ -511,6 +512,8 @@ enum class ProbeState { Disconnected, Connected, Parked, Exposing };
 //   so a fix that lands without deleting its lines fails the sweep.
 // - Permanent: a member the driver does not implement. It keeps today's answer (NotConnected while
 //   disconnected, NotImplemented once connected) and is never deleted.
+// - Upstream: a proxy passes the value on, and the device behind it owns the limit. The proxy itself must not answer
+//   InvalidValue, and the row is never deleted.
 // One block per driver, so parallel driver PRs each delete their own hunk.
 struct ProbeExemption {
     const char* id;
@@ -522,6 +525,7 @@ struct ProbeExemption {
 
 constexpr bool kKnown = false;
 constexpr bool kPermanent = true;
+constexpr bool kUpstream = false;  // judged as a known row
 constexpr ProbeState kOff = ProbeState::Disconnected;
 constexpr ProbeState kOn = ProbeState::Connected;
 constexpr ProbeState kParked = ProbeState::Parked;
@@ -552,6 +556,11 @@ const std::vector<ProbeExemption> kProbeExemptions = {
     // PrimaLuceLab ALTO: a cover motor with no calibrator, so CalibratorOn is not implemented and keeps its answer.
     {"primalucelab_covercalibrator", kOff, "calibrator_on(-1)", kPermanent, "no calibrator: CalibratorOn is not implemented"},
     {"primalucelab_covercalibrator", kOn, "calibrator_on(-1)", kPermanent, "no calibrator: CalibratorOn is not implemented"},
+
+    // remotealpaca: the upstream mount decides the longest SlewSettleTime (#3909).
+    {"remotealpaca_telescope", kOff, "set_slew_settle_time(301)", kUpstream, "the upstream mount owns the limit"},
+    {"remotealpaca_telescope", kOn, "set_slew_settle_time(301)", kUpstream, "the upstream mount owns the limit"},
+    {"remotealpaca_telescope", kParked, "set_slew_settle_time(301)", kUpstream, "the upstream mount owns the limit"},
 
     // Celestron NexStar: the guide rate needs the autoguider port, known only once connected.
     {"celestron_telescope", kOff, "set_guide_rate_right_ascension(-1)", kPermanent,
@@ -5734,6 +5743,8 @@ Tier3Recipe tier3_recipe_bisque_telescope() {
     };
     return t3_on_clock({[mount](Hosted& hosted) {
                             mount(hosted).slew_polls_needed = 1000000;
+                            // TheSkyX is not asked for the site, and SiderealTime needs it.
+                            dynamic_cast<alpacacore::TelescopeDriver&>(*hosted.driver).set_site_longitude(0.0);
                             t3_start_slew_at_hour_angle(hosted, 1.0, 30.0);
                         },
                         [mount](Hosted& hosted) { mount(hosted).mute = true; },

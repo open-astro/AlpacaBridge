@@ -199,7 +199,7 @@ datagrams before each send so replies cannot get off-by-one.
   owes the stop.
 - **Pulse guiding**: RA pulses while tracking are done by changing the RA step period
   in-place (`:I` is legal during slow-mode motion), then restoring the sidereal preset —
-  the axis never stops. Dec pulses (and RA while not tracking) are software-timed
+  the axis never stops. Dec pulses (and RA while its drive runs in bursts; Tracking off refuses a pulse, #3909) are software-timed
   speed-mode nudges. Position override accumulation as per the SynScan lessons. A pulse-end restore (and the
   dispatch-failure recovery) whose RA drive is in the duty regime (`ra_drive_needs_duty_locked()`: a duty rate
   pre-armed by a `RightAscensionRate` or `SiteLatitude` write during the pulse, or a sub-floor or zero effective

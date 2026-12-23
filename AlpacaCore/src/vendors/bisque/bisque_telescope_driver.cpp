@@ -24,6 +24,7 @@
 #include <alpacacore/util/move_axis_cap.h>
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/util/polled_state.h>
+#include <alpacacore/util/slew_settle.h>
 #include <alpacacore/util/telescope_command_gate.h>
 #include <alpacacore/util/utc_offset.h>
 #include <alpacacore/vendor/bisque/bisque_protocol_wrapper.h>
@@ -44,6 +45,7 @@
 #include <numbers>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace alpacacore::vendor::bisque {
@@ -70,6 +72,8 @@ constexpr int kPositionLinkFailureThreshold = 3;
 // (move_axis_cap_, #2651, #3304).
 constexpr auto kFailedStopRetry = std::chrono::seconds(10);
 constexpr auto kSyncSlewDeadline = std::chrono::seconds(120);
+// How often SlewToCoordinates looks whether its settle time is over.
+constexpr auto kSettlePoll = std::chrono::milliseconds(250);
 
 // #2719: nobody has recorded what IsSlewComplete reads right after an asynchronous SlewToRaDec. A "complete" read
 // off target while the mount is far from its target, still at its start position, or at an unknown start may come
@@ -90,6 +94,7 @@ struct PolledFrame {
     bool pier_known = false;
     bool tracking = false;
     bool tracking_known = false;
+    bool tracking_at_rest = false;  // the client's write, or a read with no motion of the driver under way
     util::UtcOffset utc;
     util::TaskClock::clock::time_point utc_sampled_at{};
     std::string utc_error;
@@ -119,17 +124,17 @@ static_assert(std::chrono::milliseconds(kPulseGuideMaxMs + 1000 + 1000) < util::
               "a pulse must end inside the link-loss bound");
 
 // Bisque's limits and orders for the telescope command gate (#2258). PulseGuide is capped at 25 s (see pulse_guide());
-// MoveAxis moves axes 0 and 1 at a |rate| up to the AxisRates maximum, 512x sidereal, snapped to the nearest of the
-// nine presets; a larger |rate| is InvalidValue (ITelescopeV4, #2808). AxisRates starts at 0, so there is no minimum
-// magnitude to refuse. The guide rate is 0 to 1x sidereal on both axes (open-astro#775). Every family checks the link
-// fault before the parked check (check_link_locked()).
+// MoveAxis moves axes 0 and 1 at a |rate| up to the AxisRates maximum, 512x sidereal; a larger |rate| is InvalidValue
+// (ITelescopeV4, #2808), and so is one between two of the nine presets (speed_index(), #3909). The guide rate is 0 to
+// 1x sidereal on both axes (open-astro#775). Every family checks the link fault before the parked check
+// (check_link_locked()).
 constexpr util::TelescopeCommandLimits kCommandLimits = [] {
     util::TelescopeCommandLimits limits;
     limits.pulse_guide_max_ms = kPulseGuideMaxMs;
     limits.pulse_guide_order = util::ParkedFaultOrder::FaultFirst;
     limits.move_axis_axes = 2;
     limits.move_axis_max_rate = kMaxMoveAxisRateDegPerSec;  // what get_axis_rate_range() reports
-    // Bisque's stop is |rate| < 1e-9, strictly under: 1e-9 itself stays a move (#2582, #2606).
+    // Bisque's stop is |rate| < 1e-9, strictly under: 1e-9 itself is no stop (#2582, #2606).
     limits.move_axis_stop_epsilon = util::kMoveAxisStopBelow1e9;
     limits.move_axis_order = util::ParkedFaultOrder::FaultFirst;
     limits.stop_checks_fault = false;  // #3905: MoveAxis(axis, 0) goes out over a faulted link, as AbortSlew does
@@ -147,21 +152,19 @@ constexpr util::TelescopeCommandLimits kCommandLimits = [] {
     return limits;
 }();
 
-// Find the closest slewspeed index for a given rate in degrees/sec.
-int rate_to_speed_index(double rate_deg_per_sec) {
-    double abs_rate = std::abs(rate_deg_per_sec);
-    double rate_sidereal = abs_rate / (kSiderealRateArcsecPerSec / 3600.0);
+double preset_deg_per_sec(int index) { return kSlewSpeeds[index] * kSiderealRateArcsecPerSec / 3600.0; }
 
-    int best = 0;
-    double best_diff = std::abs(rate_sidereal - kSlewSpeeds[0]);
-    for (int i = 1; i < kNumSlewSpeeds; ++i) {
-        double diff = std::abs(rate_sidereal - kSlewSpeeds[i]);
-        if (diff < best_diff) {
-            best = i;
-            best_diff = diff;
-        }
+// How far a MoveAxis rate may be from a preset, in degrees per second: what a client's round trip of the AxisRates
+// value through text loses.
+constexpr double kMoveAxisRateTolerance = 1e-6;
+
+// The slewspeed index of a MoveAxis rate. AxisRates lists each preset, and TheSkyX turns the axis at no other rate, so
+// any other rate is InvalidValue (ITelescopeV4, #3909).
+int speed_index(double rate_deg_per_sec) {
+    for (int i = 0; i < kNumSlewSpeeds; ++i) {
+        if (std::abs(std::abs(rate_deg_per_sec) - preset_deg_per_sec(i)) <= kMoveAxisRateTolerance) return i;
     }
-    return best;
+    throw AlpacaException("MoveAxis rate must be 0 or one of the AxisRates values", AlpacaError::InvalidValue);
 }
 
 } // namespace
@@ -169,8 +172,9 @@ int rate_to_speed_index(double rate_deg_per_sec) {
 namespace detail {
 
 void validate_move_axis_rate(double rate) {
-    // A NaN rate fails the gate's stop test and would reach rate_to_speed_index().
+    // A NaN rate fails the gate's stop test and would reach speed_index().
     util::check_move_axis_arguments(kCommandLimits, /*axis=*/0, rate);
+    if (!util::is_move_axis_stop(kCommandLimits, rate)) (void)speed_index(rate);
 }
 
 }  // namespace detail
@@ -187,10 +191,9 @@ public:
           clock_(clock),
           device_number_(device_number),
           connection_info_(connection_info),
-          site_latitude_(site_latitude_deg.value_or(0.0)),
-          site_longitude_(site_longitude_deg.value_or(0.0)),
-          site_elevation_m_(site_elevation_m),
-          site_info_valid_(site_latitude_deg.has_value() && site_longitude_deg.has_value()) {
+          site_latitude_(site_latitude_deg),
+          site_longitude_(site_longitude_deg),
+          site_elevation_m_(site_elevation_m) {
         guide_rate_.ra = kDefaultGuideRateDegPerSec;
         guide_rate_.dec = kDefaultGuideRateDegPerSec;
         seams_.move_axis_cap_spawn.bind(move_axis_cap_);
@@ -622,6 +625,7 @@ public:
         polled_.write([tracking](PolledFrame& frame) {
             frame.tracking = tracking;
             frame.tracking_known = true;
+            frame.tracking_at_rest = true;
         });
     }
 
@@ -698,7 +702,7 @@ public:
     int get_destination_side_of_pier(double ra, double dec) const override {
         util::check_destination_side_of_pier_arguments(ra, dec);
         std::lock_guard<std::mutex> lock(mutex_);
-        double lst_hours = util::local_sidereal_hours(remote_utc_locked(), site_longitude_);
+        const double lst_hours = sidereal_hours_locked("DestinationSideOfPier");
         double hour_angle = util::shortest_ra_delta_hours(lst_hours, ra);
         // Positive HA → west of meridian → pier east (0).
         return util::pier_side_for_hour_angle(hour_angle);
@@ -721,20 +725,18 @@ public:
 
     int get_slew_settle_time() const override {
         check_connected_now();
-        return slew_settle_time_seconds_.load();
+        return settle_.seconds();
     }
 
     void set_slew_settle_time(int seconds) override {
-        if (seconds < 0) {
-            throw AlpacaException("Slew settle time must be >= 0 seconds", AlpacaError::InvalidValue);
-        }
+        util::check_slew_settle_time(seconds);
         check_connected_now();  // an ASCOM member: InvalidValue first, then NotConnected
-        slew_settle_time_seconds_.store(seconds);
+        settle_.set(seconds);
     }
 
     double get_sidereal_time() const override {
         std::lock_guard<std::mutex> lock(mutex_);
-        return util::local_sidereal_hours(remote_utc_locked(), site_longitude_);
+        return sidereal_hours_locked("SiderealTime");
     }
 
     double get_site_elevation() const override {
@@ -755,23 +757,28 @@ public:
     }
 
     double get_site_latitude() const override {
-        return site_latitude_;
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!site_latitude_) {
+            throw AlpacaException("SiteLatitude has not been set", AlpacaError::InvalidOperation);
+        }
+        return *site_latitude_;
     }
 
     void set_site_latitude(double latitude) override {
         util::validate_latitude(latitude);
+        std::lock_guard<std::mutex> lock(mutex_);
         site_latitude_ = latitude;
-        site_info_valid_ = true;
     }
 
     double get_site_longitude() const override {
-        return site_longitude_;
+        std::lock_guard<std::mutex> lock(mutex_);
+        return site_longitude_locked("SiteLongitude");
     }
 
     void set_site_longitude(double longitude) override {
         util::validate_longitude(longitude);
+        std::lock_guard<std::mutex> lock(mutex_);
         site_longitude_ = longitude;
-        site_info_valid_ = true;
     }
 
     bool get_slewing() const override {
@@ -918,7 +925,7 @@ public:
         // long an AbortSlew or any other command can wait behind a guide, and keeps the frame under the loss bound.
         util::check_pulse_guide_arguments(kCommandLimits, direction, duration);
         std::unique_lock<std::mutex> lock(mutex_);
-        util::check_pulse_guide_state(kCommandLimits, GateChecks{*this, "PulseGuide"});
+        util::check_pulse_guide_state(kCommandLimits, PulseGateChecks{{*this, "PulseGuide"}});
         if (duration == 0) {
             return;
         }
@@ -996,8 +1003,9 @@ public:
                     // so it runs without mutex_ (every getter takes it). A write that lands meanwhile (an
                     // abort, a slew) is newer than the token and drops the publish.
                     const auto token = polled_.begin_poll();
+                    const bool at_rest = !in_motion_locked();
                     lock.unlock();
-                    const auto measured = measure_frame();
+                    const auto measured = measure_frame(at_rest);
                     lock.lock();
                     if (pulse_body_retired_locked(ctx, request)) return;
                     pulse_guiding_ = false;
@@ -1031,7 +1039,7 @@ public:
                 if (pulse_body_retired_locked(ctx, request)) return false;
                 if (!abort_verify_owed_) {
                     if (waited) {
-                        util::check_pulse_guide_state(kCommandLimits, GateChecks{*this, "PulseGuide"});
+                        util::check_pulse_guide_state(kCommandLimits, PulseGateChecks{{*this, "PulseGuide"}});
                         check_pulse_motion_locked(direction);
                     }
                     return true;
@@ -1245,6 +1253,7 @@ public:
         util::check_move_axis_arguments(kCommandLimits, axis, rate);
         // The gate's stop test, decided before the locks; the state half runs under mutex_ below.
         const bool stop = util::is_move_axis_stop(kCommandLimits, rate);
+        const int speed = stop ? 0 : speed_index(rate);
 
         // A disconnect must see and stop a jog accepted during the exchange. Release both locks before cap startup.
         std::lock_guard<std::mutex> transition(transition_mutex_);
@@ -1273,8 +1282,6 @@ public:
             return std::nullopt;
         }
 
-        int speed_index = rate_to_speed_index(rate);
-
         // Map axis + sign to direction.
         // Axis 0 (Primary/RA): positive=East(2), negative=West(3)
         // Axis 1 (Secondary/Dec): positive=North(0), negative=South(1)
@@ -1289,7 +1296,7 @@ public:
         // link owes the stop, which the next connect sends first (#3474, as send_slew() keeps a slew's).
         const std::uint64_t hangups_before = protocol.hangup_count();
         try {
-            protocol.start_open_loop_motion(direction, speed_index);
+            protocol.start_open_loop_motion(direction, speed);
         } catch (const std::exception& e) {
             if (protocol.hangup_count() != hangups_before) {
                 std::lock_guard<std::mutex> lock(mutex_);
@@ -1333,12 +1340,19 @@ public:
         if (axis < 0 || axis > 1) {
             throw AlpacaException("Invalid axis: " + std::to_string(axis), AlpacaError::InvalidValue);
         }
-        return {0.0, kMaxMoveAxisRateDegPerSec};
+        return {preset_deg_per_sec(0), kMaxMoveAxisRateDegPerSec};
     }
 
+    // One single-rate range for each preset: the rates MoveAxis takes, 0 (a stop) apart (#3909).
     std::vector<std::pair<double, double>> get_axis_rate_ranges(int axis) const override {
         if (axis == 2) return {};
-        return {get_axis_rate_range(axis)};
+        (void)get_axis_rate_range(axis);
+        std::vector<std::pair<double, double>> ranges;
+        ranges.reserve(kNumSlewSpeeds);
+        for (int i = 0; i < kNumSlewSpeeds; ++i) {
+            ranges.emplace_back(preset_deg_per_sec(i), preset_deg_per_sec(i));
+        }
+        return ranges;
     }
 
     void abort_slew() override {
@@ -1530,8 +1544,19 @@ private:
         void check_not_parked(bool /*stop*/) const { driver.check_not_parked(who); }
         void check_no_fault() const { driver.check_no_fault_locked(); }
     };
-    // A slew's checks add Tracking, which releases the held mutex_ `lock` for its TheSkyX read. Only this type has
-    // check_tracking() and it cannot be built without the lock, so a missing lock does not compile (#2415).
+    // PulseGuide's: the served value. What TheSkyX reports as IsTracking during a slew or an open-loop move is not
+    // documented, so a value read then is not off (#3909).
+    struct PulseGateChecks : GateChecks {
+        void check_tracking() const {
+            const auto held = driver.polled_.read();
+            if (held && held->value.tracking_known && held->value.tracking_at_rest && !held->value.tracking) {
+                throw AlpacaException(std::string(who) + " requires Tracking to be true",
+                                      AlpacaError::InvalidOperation);
+            }
+        }
+    };
+    // A slew's Tracking check asks TheSkyX and releases the held mutex_ `lock` for that read. This type cannot be built
+    // without the lock, so a missing lock does not compile (#2415).
     struct SlewGateChecks : GateChecks {
         std::unique_lock<std::mutex>& lock;
 
@@ -1572,6 +1597,22 @@ private:
         throw AlpacaException(
             frame.value.utc_error.empty() ? "TheSkyX UTCDate has not been established" : frame.value.utc_error,
             frame.value.utc_error_code);
+    }
+
+    // The site longitude, or the refusal of the member that needs it while nobody has set one (#3909).
+    double site_longitude_locked(const char* who) const {
+        if (!site_longitude_) {
+            throw AlpacaException(std::string(who) + (std::string_view(who) == "SiteLongitude"
+                                                          ? " has not been set"
+                                                          : " needs SiteLongitude, which has not been set"),
+                                  AlpacaError::InvalidOperation);
+        }
+        return *site_longitude_;
+    }
+
+    double sidereal_hours_locked(const char* who) const {
+        const auto utc = remote_utc_locked();  // a lost link or a fault first
+        return util::local_sidereal_hours(utc, site_longitude_locked(who));
     }
 
     // The frame a getter serves, or the refusal that applies: a lost link (NotConnected), a latched fault
@@ -1615,6 +1656,7 @@ private:
 
     void reset_snapshot_state_locked() {
         polled_.reset();
+        settle_.clear();
         slew_poll_error_.clear();
     }
 
@@ -1704,7 +1746,7 @@ private:
     // One sample, taken without mutex_ (the protocol wrapper serialises each exchange). The position is
     // mandatory, so a failed read throws and the tick ends there; the other fields keep the last value when
     // their own read fails. An explicit unavailable UTC mode clears its anchor. `previous` is the frame refined.
-    PolledFrame sample_frame(const PolledFrame& previous) const {
+    PolledFrame sample_frame(const PolledFrame& previous, bool at_rest) const {
         auto& protocol = BisqueProtocolWrapper::instance();
         PolledFrame frame = previous;
         const auto pos = protocol.get_ra_dec();
@@ -1736,6 +1778,7 @@ private:
         try {
             frame.tracking = protocol.is_tracking();
             frame.tracking_known = true;
+            frame.tracking_at_rest = at_rest;
         } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): keeps the last value
         }
         try {
@@ -1758,8 +1801,9 @@ private:
     std::optional<util::PositionReading> publish_measurement() const {
         std::unique_lock<std::mutex> lock(mutex_);
         const auto token = polled_.begin_poll();
+        const bool at_rest = !in_motion_locked();
         lock.unlock();
-        const auto measured = measure_frame();
+        const auto measured = measure_frame(at_rest);
         const auto measured_at = clock_.now();
         lock.lock();
         if (!connected_) {
@@ -1773,9 +1817,9 @@ private:
     }
 
     // The sample half of publish_measurement(), callable without mutex_. nullopt: the position read failed.
-    std::optional<PolledFrame> measure_frame() const {
+    std::optional<PolledFrame> measure_frame(bool at_rest) const {
         try {
-            return sample_frame(polled_.read().value_or(util::PolledState<PolledFrame>::Reading{}).value);
+            return sample_frame(polled_.read().value_or(util::PolledState<PolledFrame>::Reading{}).value, at_rest);
         } catch (const std::exception&) {
             return std::nullopt;
         }
@@ -1793,6 +1837,12 @@ private:
                 frame.altaz_known = false;
             });
         }
+    }
+
+    // A motion the driver started and has not seen end, for the Tracking value read meanwhile (tracking_at_rest).
+    bool in_motion_locked() const {
+        return slewing_cached_ || manual_axis_slewing_[0] || manual_axis_slewing_[1] || parking_ || homing_ ||
+               abort_verify_owed_.has_value();
     }
 
     // True when the poll should ask TheSkyX whether an async slew is complete: one is in flight and no control-path
@@ -1822,6 +1872,7 @@ private:
             start_armed_slew_stop();
         }
         bool ask_slew = false;
+        bool at_rest = false;
         util::PolledState<PolledFrame>::Token token;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -1829,6 +1880,7 @@ private:
                 return std::nullopt;  // a session that ended under the tick: nothing to measure
             }
             ask_slew = slew_poll_due_locked();
+            at_rest = !in_motion_locked();
             // Taken under the same mutex_ hold that decided ask_slew: a write (a retarget, an abort) that lands
             // after this point is newer than the token and drops the publish, and one before it is already in
             // the state slew_poll_due_locked() read.
@@ -1852,7 +1904,7 @@ private:
         const auto held = polled_.read();
         PolledFrame frame;
         try {
-            frame = sample_frame(held ? held->value : PolledFrame{});
+            frame = sample_frame(held ? held->value : PolledFrame{}, at_rest || slew_complete);
         } catch (const std::exception&) {
             fail_probe_if_link_gone();
             if (!seeding_.load()) {
@@ -1915,7 +1967,9 @@ private:
         if (landing == util::Landing::FarMiss) {
             keep_motion_error_locked(far_miss_text("SlewToCoordinatesAsync", at, slew_target_));
             ALPACA_LOG_WARN("Bisque", motion_error_);
+            return;
         }
+        settle_.landed(clock_.now());
     }
 
     static std::string far_miss_text(const char* who, const util::MountPosition& at,
@@ -1956,7 +2010,7 @@ private:
             return true;
         }
         if (!slewing_cached_) {
-            return false;
+            return settle_.active(clock_.now());
         }
         // Past the window the poll asks TheSkyX and clears slewing_cached_ when the slew is complete. A failed
         // completion poll is not evidence that the slew completed: keep reporting in progress and surface the
@@ -2016,6 +2070,7 @@ private:
         // No frame shows where it came to rest (#2719).
         rest_unpublished_ = true;
         slew_hold_.clear();  // landed: decision 0022 rule 2
+        settle_.landed(clock_.now());  // the command that asks may still be refused; an accepted one ends it
         slew_poll_error_.clear();
         return false;
     }
@@ -2028,9 +2083,10 @@ private:
         try {
             const bool tracking = BisqueProtocolWrapper::instance().is_tracking();
             lock.lock();
-            polled_.write([tracking](PolledFrame& frame) {
+            polled_.write([tracking, at_rest = !in_motion_locked()](PolledFrame& frame) {
                 frame.tracking = tracking;
                 frame.tracking_known = true;
+                frame.tracking_at_rest = at_rest;
             });
             return tracking;
         } catch (...) {
@@ -2118,10 +2174,12 @@ private:
                         drop_poll_in_flight_locked();
                         throw AlpacaException(motion_error_, AlpacaError::DriverException);
                     }
+                    settle_.landed(clock_.now());
                 }
-                if (const int settle_seconds = slew_settle_time_seconds_.load(); settle_seconds > 0) {
+                // An AbortSlew, a motion command or a disconnect ends the settle time and so this wait.
+                while (settle_.active(clock_.now())) {
                     lock.unlock();
-                    clock_.sleep_for(std::chrono::seconds(settle_seconds));
+                    clock_.sleep_for(kSettlePoll);
                     lock.lock();
                     check_connected();
                 }
@@ -2155,6 +2213,7 @@ private:
     // Every motion command and every connect clears a stored motion failure (Slewing raises it until then).
     void begin_motion_command_locked() {
         motion_error_.clear();
+        settle_.clear();
         end_abort_verify_locked();
     }
 
@@ -2933,10 +2992,10 @@ private:
     // destructor joins before any member dies.
     BisqueTelescopeSeams seams_;
 
-    double site_latitude_ = 0.0;
-    double site_longitude_ = 0.0;
-    std::optional<double> site_elevation_m_;  // nullopt until set or configured
-    bool site_info_valid_ = false;
+    // The site, each value on its own: nullopt until set or configured. TheSkyX is not asked for it.
+    std::optional<double> site_latitude_;
+    std::optional<double> site_longitude_;
+    std::optional<double> site_elevation_m_;
 
     mutable bool parked_ = false;
     // Under mutex_ (#2263). A slew, Park or FindHome claims both axes, a MoveAxis its own; AbortSlew, Unpark and a
@@ -3011,7 +3070,7 @@ private:
     util::OperationGeneration slew_stop_generation_;
     util::AsyncOperation slew_stop_{"Bisque slew stop", slew_stop_generation_, clock_};
 
-    std::atomic<int> slew_settle_time_seconds_{0};
+    util::SlewSettle settle_;  // SlewSettleTime; the window after a landing is under mutex_
 
     GuideRate guide_rate_{};
 

@@ -629,7 +629,14 @@ TEST_CASE("iOptron polled state - a driver-started FindHome ends from the poll a
     CHECK(driver.get_at_home());
     CHECK_FALSE(driver.get_slewing());
     CHECK(sent(mount) == before);
-    // The motion the driver started is over: a pulse is no longer refused for it (#2504).
+    // The motion the driver started is over: a pulse is no longer refused for it (#2504), only for Tracking off
+    // (#3909).
+    std::string refusal;
+    CHECK(alpacacore::test::error_code_of([&] { driver.pulse_guide(2, 100); }, &refusal) ==
+          alpacacore::AlpacaError::InvalidOperation);
+    CHECK(refusal.find("Tracking") != std::string::npos);
+    mount.set_system_status(1);  // tracking
+    tick(clock);
     CHECK_NOTHROW(driver.pulse_guide(2, 100));
 }
 

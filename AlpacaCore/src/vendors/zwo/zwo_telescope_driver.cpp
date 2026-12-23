@@ -28,6 +28,7 @@
 #include <alpacacore/util/move_axis_cap.h>
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/util/raw_command_policy.h>
+#include <alpacacore/util/slew_settle.h>
 #include <alpacacore/util/state_snapshot.h>
 #include <alpacacore/util/telescope_command_gate.h>
 #include <alpacacore/util/utc_offset.h>
@@ -213,7 +214,6 @@ public:
           site_longitude_deg_(site_longitude_deg.value_or(0.0)),
           site_coords_valid_(site_latitude_deg.has_value() && site_longitude_deg.has_value()),
           site_elevation_m_(site_elevation_m),
-          slew_settle_time_s_(0),
           guide_rate_({0.5 * kSiderealRateDegPerSec, 0.5 * kSiderealRateDegPerSec}),
           tracking_rate_cached_(0),
           tracking_rate_valid_(false),
@@ -1285,17 +1285,15 @@ public:
         update_link_state();
         std::lock_guard<std::mutex> lock(mutex_);
         check_connected_locked(/*skip_fault=*/true);
-        return slew_settle_time_s_;
+        return settle_.seconds();
     }
 
     void set_slew_settle_time(int seconds) override {
-        if (seconds < 0) {
-            throw AlpacaException("SlewSettleTime must be >= 0", AlpacaError::InvalidValue);
-        }
+        util::check_slew_settle_time(seconds);
         update_link_state();
         std::lock_guard<std::mutex> lock(mutex_);
         check_connected_locked(/*skip_fault=*/true);  // an ASCOM member: InvalidValue first, then NotConnected
-        slew_settle_time_s_ = seconds;
+        settle_.set(seconds);
     }
 
     void set_side_of_pier(int) override {
@@ -1523,6 +1521,7 @@ public:
                     park_command_active_ = false;
                     park_motion_seen_ = false;
                 }
+                settle_.clear();
                 // decision 0022 rule 2: the ":Q" above is an abort, as AbortSlew's is, so it ends the window (this
                 // jog's, or that of the GOTO or Park it stopped) and Slewing reads the mount from here on. With the
                 // other axis still jogging no ":Q" went out and that jog keeps the window.
@@ -1821,6 +1820,13 @@ public:
     }
 
     bool get_slewing() const override {
+        if (slewing_without_settle()) return true;
+        std::lock_guard<std::mutex> lock(mutex_);
+        return settle_.active(clock_.now());
+    }
+
+    // Slewing without the settle time after a landing: what the driver's own waits ask.
+    bool slewing_without_settle() const {
         check_connected();
 
         const auto now = clock_.now();
@@ -2106,11 +2112,6 @@ public:
 
     void pulse_guide(int direction, int duration) override {
         util::check_pulse_guide(kCommandLimits, direction, duration, GateChecks{*this, "PulseGuide"});
-        if (!get_tracking()) {
-            throw AlpacaException(
-                "PulseGuide requires Tracking to be enabled",
-                AlpacaError::InvalidOperation);
-        }
         const bool ra_axis = (direction == 2 || direction == 3);
         const bool dec_axis = (direction == 0 || direction == 1);
 
@@ -2284,22 +2285,27 @@ public:
         // and Slewing then raises that, so this wait outlasts the bound by a few polls and reports the stop.
         const auto deadline = clock_.now() + kDefaultSlewTimeout + std::chrono::seconds(5);
         while (clock_.now() < deadline) {
-            if (!get_slewing()) {
-                int settle = 0;
-                {
-                    // The member, not the ASCOM getter: the wait reads the client's value, it is not a client read.
-                    std::lock_guard<std::mutex> lock(mutex_);
-                    settle = slew_settle_time_s_;
-                }
-                if (settle > 0) {
-                    clock_.sleep_for(std::chrono::seconds(settle));
-                }
+            if (!slewing_without_settle()) {
+                wait_out_settle_time();
                 return;
             }
             clock_.sleep_for(std::chrono::milliseconds(200));
         }
 
         throw AlpacaException("Slew operation timed out", AlpacaError::DriverException);
+    }
+
+    // The synchronous slew's wait after the landing. An AbortSlew, a motion command or a disconnect ends the settle
+    // time and so this wait.
+    void wait_out_settle_time() {
+        for (;;) {
+            check_connected();
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (!settle_.active(clock_.now())) return;
+            }
+            clock_.sleep_for(std::chrono::milliseconds(200));
+        }
     }
 
     void slew_to_target_async() override {
@@ -2327,10 +2333,10 @@ public:
             }
             util::validate_ra_dec(target_ra, target_dec, "SlewToTargetAsync");
             // ITelescopeV4: an equatorial slew with Tracking false is
-            // InvalidOperation (open-astro#1274; see require_tracking_for_slew),
+            // InvalidOperation (open-astro#1274; see require_tracking),
             // checked before claim_slew() cancels a pulse in
             // flight, so a refused slew leaves that motion alone.
-            require_tracking_for_slew("SlewToTargetAsync");
+            require_tracking("SlewToTargetAsync");
             claim_slew(pending);
             seams_.initiator("SlewToTargetAsync");
         } catch (...) {
@@ -2629,7 +2635,7 @@ public:
                 clock_.sleep_for(std::chrono::milliseconds(200));
                 end_jogs_sync_stopped(sync_epoch);
                 try {
-                    if (!get_slewing()) {
+                    if (!slewing_without_settle()) {
                         break;
                     }
                 } catch (const std::exception&) {
@@ -2895,11 +2901,11 @@ private:
         return message.find("e4") != std::string::npos;
     }
 
-    // ITelescopeV4: an equatorial slew with Tracking false is InvalidOperation
-    // (open-astro#1274). Read as the Tracking getter reads it, except during
+    // ITelescopeV4: an equatorial slew (open-astro#1274) or a PulseGuide (#3909) with Tracking false is
+    // InvalidOperation. Read as the Tracking getter reads it, except during
     // this driver's own GOTO: ":GU" may drop the tracking flag while a GOTO
-    // runs, and a retarget of it must not be refused for that.
-    void require_tracking_for_slew(const char* who) const {
+    // runs, and a retarget of it must not be refused for that. A PulseGuide during a GOTO is refused as that, later.
+    void require_tracking(const char* who) const {
         check_connected();
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -2926,7 +2932,7 @@ private:
         void check_connected() const { driver.check_connected(/*skip_fault=*/true); }
         void check_not_parked(bool /*stop*/) const { driver.ensure_not_parked(who); }
         void check_no_fault() const { driver.check_connected(); }
-        void check_tracking() const { driver.require_tracking_for_slew(who); }
+        void check_tracking() const { driver.require_tracking(who); }
     };
 
     // #2263, util::MotionOwner: a command owns only the axes it moves. A slew, park or home claims both axes; a moving
@@ -3417,7 +3423,10 @@ private:
             restored = health_.on_reply();
             // Setup/retries are not arrival; after MS acceptance, completion still needs the final pair.
             if (lands) {
-                if (goto_active_) note_goto_landed_locked(*eq);
+                if (goto_active_) {
+                    note_goto_landed_locked(*eq);
+                    if (last_slew_error_.empty()) settle_.landed(clock_.now());
+                }
                 goto_active_ = false;
                 home_command_active_ = false;  // the same stopped sample ends a FindHome
                 if (home_owed) {
@@ -3779,6 +3788,7 @@ private:
     // AbortSlew, reconnect) starts a new epoch; see slew_error_epoch_.
     void clear_last_slew_error_locked() {
         last_slew_error_.clear();
+        settle_.clear();
         park_failed_ = false;
         end_stop_verify_locked();      // a newer command or a connect owns the motion: no stop is verified any more
         home_command_active_ = false;  // FindHome sets it again after its own clear
@@ -4353,7 +4363,8 @@ private:
     mutable bool site_coords_valid_;
     std::optional<double> site_elevation_m_;  // nullopt until set or configured
 
-    int slew_settle_time_s_;
+    // SlewSettleTime and the settle time after a GOTO lands (decision 0022 rule 6). The window is under mutex_.
+    mutable util::SlewSettle settle_;
 
     mutable GuideRate guide_rate_;
     // Bumped under mutex_ by every set_guide_rate(); the connect publishes its reading only when unchanged.

@@ -98,6 +98,34 @@ Syncs and Alt/Az slews are exempt. A driver test of an equatorial slew turns Tra
 and assert only that the slew threw. An Alt/Az slew test in a driver that refuses Alt/Az slews while Tracking is true
 (ITelescopeV4; OnStep and the iOptron mount since #1377) turns Tracking off first instead.
 
+### PulseGuide requires Tracking (all telescope drivers)
+
+ITelescopeV4 raises `InvalidOperation` for `PulseGuide` while `Tracking` is false (#3909). `check_pulse_guide_state`
+asks the driver's `check_tracking()` last, so a parked mount still answers `InvalidWhileParked`. The check:
+
+- reads the Tracking the driver holds and asks the mount nothing: a guiding client sends a pulse every second;
+- refuses only a known Tracking off. It never refuses on an unknown value, nor on one read while a motion of the driver
+  runs (a GOTO reads as not tracking on some mounts), nor while a tracking restore is owed. The refusal of a pulse
+  during a GOTO, Park or FindHome is a check of its own, after this one (Sky-Watcher checks its motion first; both
+  answer `InvalidOperation`).
+
+A driver test that pulses turns Tracking on first. A test of a pulse that ends with Tracking off turns it off during
+the pulse.
+
+### SlewSettleTime (all telescope drivers)
+
+A slew is complete when the mount has landed and `SlewSettleTime` has passed (ITelescopeV4), so `Slewing` stays true for
+the settle time ([decision 0022](../../docs/decisions/0022-hold-window.md) rule 6). A new driver holds a
+`util::SlewSettle` (`util/slew_settle.h`), arms it where the GOTO lands and clears it on AbortSlew, on each motion
+command, at connect and at disconnect. A driver whose slew body waits after the landing does so with
+`ctx.wait_for()` before it publishes the end, and a synchronous slew that waits on the client's thread uses
+`util::wait_out_slew_settle()`, which a stop or a newer motion command ends. The driver's own waits for a
+landing never read the settle time.
+Every driver checks the value with `util::check_slew_settle_time()`: 0 to 300 s. A client waits for `Slewing` to read
+false, so a longer time looks like a slew that never ends; 300 s is also the longest slew the drivers allow
+(`util::kMaxSlewDuration`). The remotealpaca proxy passes the value on, because
+the upstream mount owns the limit. A Park, a FindHome and a MoveAxis have no settle time in this rule.
+
 ### Telescope refusal order (all mount drivers)
 
 A telescope member refuses in this order: argument (`InvalidValue`), connected, parked, link fault, tracking (#2257). Out of range always throws `InvalidValue`; no mount driver clamps a client argument (drivers that still drift are listed in `kProbeExemptions` until their fix lands). The parked-against-fault order is per driver (Sky-Watcher checks the fault first). The contract sweep probes PulseGuide, MoveAxis, SlewToCoordinates(Async), the guide-rate setters (#2257) and SideOfPier, TrackingRate, the target setters, SlewToAltAz(Async), SyncToCoordinates, SyncToAltAz, the rate-offset setters and DestinationSideOfPier (#2287) disconnected, connected and parked; `kProbeExemptions` in `test_contract_sweep.cpp` lists each known failure (deleted by the fix) and each member a driver does not implement. A PulseGuide `Duration` above the driver's bound is `InvalidValue`, on a camera too; a driver whose hardware sets no bound of its own uses `kDefaultMaxPulseGuideMs` (60 s, `alpaca_defs.h`, #2292), and none clamps it.
@@ -193,6 +221,8 @@ SDK call during the exposure to renew the reading. The first reading after the e
 
 - `DoesRefraction` throws `PropertyNotImplemented` on read and write in a driver that neither knows nor computes refraction (ITelescopeV4). Never store the flag and read it back: it would claim a correction the driver does not apply. OnStep reads it from the firmware.
 - `SiteElevation` throws `InvalidOperation` until the device config or a client sets it, never 0 m ([decision 0019](../../docs/decisions/0019-connect-without-site.md)).
+- `SiderealTime` throws `InvalidOperation` until the driver knows the site longitude in this session: from the device config, a client write or the mount. Never compute it for longitude 0 or for the site of the last connection, which can be another mount (#3909). A `DestinationSideOfPier` that needs the hour angle answers `InvalidOperation` or `pierUnknown` then, never the side the mount is on now (ZWO AM still does). `DeviceState` leaves the refused members out.
+- `AxisRates` lists what `MoveAxis` takes, and `MoveAxis` refuses any other rate with `InvalidValue`; 0 is a stop and is in no range. A mount with fixed speeds lists one range of one rate for each (Bisque, #3909). Never round a client's rate to a speed the mount has.
 - `ApertureDiameter`, `ApertureArea`, `FocalLength` and `SlewSettleTime` (read and write) throw `NotConnected` while disconnected, after the `SlewSettleTime` write's `InvalidValue` check; they are the client's values, so a latched fault does not refuse them. `set_aperture_diameter()` and `set_focal_length()` are not ASCOM members (ASCOM has no setter for either): the catalog factories and `updatedevice` (#2057) inject the configured optics with them, connected or not (the CGX backend still refuses them while disconnected; its factory passes the optics in its connection info), and a test reads the injected values through a seam, never the ASCOM getter. The contract sweep probes all five members.
 - `DestinationSideOfPier` throws `InvalidValue` for RA outside [0, 24) or Dec outside [-90, 90], before the connection check.
 - RA, Dec and site range checks, local sidereal time, the hour and degree wraps, the shortest RA delta and the destination pier-side rule go through `util/pointing.h` (`validate_ra`, `validate_dec`, `validate_ra_dec`, `validate_latitude`, `validate_longitude`, `local_sidereal_hours`, `wrap_hour_angle`, `pier_side_for_hour_angle`, and for a German mount whose controller keeps its side past the meridian `gem_destination_pier_side` and `gem_pier_side_reaches` with the `GemPierModel`/`GemPierLimits`/`GemPointing` inputs, #2179); a telescope driver never defines its own validator, sidereal-time, hour-angle-wrap or pier-side function, so the `InvalidValue` text is the same on every mount. Inline RA wraps and hand-written shortest-RA-delta code inside larger expressions (Celestron NexStar, iOptron, SynScan, ZWO) are not converted yet. Exceptions: CGX `cgx_local_sidereal_time_hours` builds on `gmst_degrees` and adds its own equation of equinoxes; CGX derives its pier side as the `CgxPointingSide` enum from the hour angle, not as an int; Bisque keeps a `detail::validate_ra_dec` forwarder to `util::validate_ra_dec` until its test call is removed.

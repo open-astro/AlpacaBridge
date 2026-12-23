@@ -29,6 +29,7 @@
 #include <alpacacore/util/move_axis_cap.h>
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/util/raw_command_policy.h>
+#include <alpacacore/util/slew_settle.h>
 #include <alpacacore/util/state_snapshot.h>
 #include <alpacacore/util/telescope_command_gate.h>
 #include <alpacacore/vendor/skywatcher/skywatcher_protocol_wrapper.h>
@@ -1392,9 +1393,7 @@ public:
     }
 
     void set_slew_settle_time(int seconds) override {
-        if (seconds < 0) {
-            throw AlpacaException("Slew settle time must be >= 0 seconds", AlpacaError::InvalidValue);
-        }
+        util::check_slew_settle_time(seconds);
         StateLock lock(lock_gate_, StateLock::Mode::State);
         check_connected();  // an ASCOM member: InvalidValue first, then NotConnected
         slew_settle_time_seconds_ = seconds;
@@ -1953,6 +1952,13 @@ public:
                                       AlpacaError::InvalidOperation);
             }
 
+            // ITelescopeV4: a PulseGuide with Tracking false is InvalidOperation (#3909), read as the Tracking getter
+            // reads it.
+            settle_unconfirmed_tracking_stop_locked();
+            if (!tracking_) {
+                throw AlpacaException("PulseGuide requires Tracking to be true", AlpacaError::InvalidOperation);
+            }
+
             // Reads are live (dead-reckoned) during pulses — no frozen-target
             // accumulation, and pulses never rewrite the slew Target
             // properties. The pier-side sign for Dec needs a fresh position.
@@ -2269,8 +2275,9 @@ public:
                     // pulse direction instead.
                     start_speed_motion_locked(lock, kAxisRa, ra_pulse_rate);
                 } else {
-                    // Not tracking: nudge the RA axis directly like DEC, in
-                    // the hemisphere's axis sense for East/West.
+                    // No live drive rate to change (the duty regime): nudge the
+                    // RA axis directly like DEC, in the hemisphere's axis sense
+                    // for East/West.
                     double rate = ra_axis_sign_locked() * (direction == 2 ? -guide_rate_.ra : guide_rate_.ra);
                     start_speed_motion_locked(lock, kAxisRa, rate);
                 }
@@ -2390,8 +2397,8 @@ public:
                 const bool faulted = link_faulted_locked();
                 const bool restore = restore_tracking && !faulted && tracking_effectively_on_locked();
                 restore_still_wanted = restore;
-                // open-astro#821: the mirror case. A pulse dispatched with
-                // Tracking off, then Tracking=true landed mid-pulse; the end of
+                // open-astro#821: the mirror case. A pulse dispatched as a
+                // nudge (the duty regime) ends with Tracking on; the end of
                 // the pulse must leave RA on the drive, not stop it. The drive
                 // is re-applied the way set_tracking() applies it, not left
                 // alone: the dispatch may have run after the setter and left
@@ -6508,6 +6515,21 @@ private:
             return;
         }
         const auto settle = std::chrono::seconds(slew_settle_time_seconds_);
+        if (body_ctx_ == nullptr) {
+            // A synchronous goto: a newer goto, Park or FindHome takes the generation, an AbortSlew or a MoveAxis
+            // clears restoring_tracking_.
+            const auto generation = slew_generation_.current();
+            util::wait_out_slew_settle(
+                clock_, settle,
+                [&](std::chrono::milliseconds step) {
+                    lock.unlock();
+                    clock_.sleep_for(step);
+                    lock.lock();
+                    check_connected();
+                },
+                [&] { return !restoring_tracking_ || slew_generation_.current() != generation; });
+            return;
+        }
         lock.unlock();
         body_sleep(settle);
         lock.lock();

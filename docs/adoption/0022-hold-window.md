@@ -8,6 +8,8 @@ compares it with the code.
 
 The roster of telescope drivers whose slew and pulse deadlines are `util::HoldWindow`s. `scripts/check_docs_drift.py` check 23 holds it to the code.
 
+Rule 6 (the settle time): Bisque, iOptron, OnStep, Rainbow Astro and ZWO AM hold a `util::SlewSettle`; Sky-Watcher, Celestron NexStar, SynScan and Celestron CGX wait the settle time out in the slew's own body.
+
 Scan: `AlpacaCore/src/vendors/*/*telescope_driver.cpp`
 Symbol: `HoldWindow`
 

@@ -145,6 +145,7 @@ TEST_CASE("Sky-Watcher telescope - each spawn seam runs the bodies its slot star
         WatchedBody dec;
         sw::seams_for_testing(*rig.driver).pulse_ra_spawn.set(ra.spawn());
         sw::seams_for_testing(*rig.driver).pulse_dec_spawn.set(dec.spawn());
+        call_stepping(rig.clock, [&] { rig.driver->set_tracking(true); });
         rig.driver->pulse_guide(kEast, 5000);
         rig.driver->pulse_guide(kNorth, 5000);
         CHECK(ra.started->load() == 1);
@@ -284,9 +285,11 @@ TEST_CASE("Sky-Watcher telescope - a disconnect cancels every slot body before i
         park_away(rig);
     } else if (slot == "ra pulse") {
         sw::seams_for_testing(*rig.driver).pulse_ra_spawn.set(body.spawn(1s));
+        call_stepping(rig.clock, [&] { rig.driver->set_tracking(true); });
         rig.driver->pulse_guide(kEast, 60000);
     } else if (slot == "dec pulse") {
         sw::seams_for_testing(*rig.driver).pulse_dec_spawn.set(body.spawn(1s));
+        call_stepping(rig.clock, [&] { rig.driver->set_tracking(true); });
         rig.driver->pulse_guide(kNorth, 60000);
     } else if (slot == "ra stop" || slot == "dec stop") {
         const int axis = slot == "ra stop" ? 0 : 1;
@@ -360,6 +363,7 @@ TEST_CASE("Sky-Watcher telescope - AbortSlew cancels both pulse bodies before it
         });
     });
     sw::seams_for_testing(*rig.driver).pulse_dec_spawn.set(dec.spawn(1s));
+    call_stepping(rig.clock, [&] { rig.driver->set_tracking(true); });
     rig.driver->pulse_guide(kEast, 60000);
     rig.driver->pulse_guide(kNorth, 60000);
     REQUIRE_FALSE(ra_returned->load());
@@ -465,6 +469,7 @@ TEST_CASE("Sky-Watcher telescope - a jog ends the MoveAxis stop body still polli
 TEST_CASE("Sky-Watcher telescope - a Park that supersedes a pulse clears the pulse's hold window",
           "[skywatcher][mutation]") {
     Rig rig;
+    call_stepping(rig.clock, [&] { rig.driver->set_tracking(true); });
     rig.driver->pulse_guide(kEast, 60000);
     REQUIRE(sw::pulse_hold_active_for_testing(*rig.driver, 1));
     park_away(rig);

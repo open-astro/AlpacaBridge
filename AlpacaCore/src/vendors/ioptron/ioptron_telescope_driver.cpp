@@ -33,6 +33,7 @@
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/util/polled_state.h>
 #include <alpacacore/util/raw_command_policy.h>
+#include <alpacacore/util/slew_settle.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/util/telescope_command_gate.h>
 #include <alpacacore/util/units.h>
@@ -1371,18 +1372,13 @@ public:
 
     int get_slew_settle_time() const override {
         check_connected_lock_free();
-        return slew_settle_time_seconds_.load();
+        return settle_.seconds();
     }
 
     void set_slew_settle_time(int seconds) override {
-        if (seconds < 0) {
-            throw AlpacaException(
-                "Slew settle time must be >= 0 seconds",
-                AlpacaError::InvalidValue
-            );
-        }
+        util::check_slew_settle_time(seconds);
         check_connected_lock_free();  // an ASCOM member: InvalidValue first, then NotConnected
-        slew_settle_time_seconds_.store(seconds);
+        settle_.set(seconds);
     }
     
     void set_side_of_pier(int side) override {
@@ -1645,6 +1641,11 @@ public:
 
     bool get_slewing() const override {
         StateLock lock(lock_gate_, StateLock::Mode::State);
+        return slewing_without_settle_locked() || settle_.active(clock_.now());
+    }
+
+    // Slewing without the settle time after a landing: what the driver's own waits ask.
+    bool slewing_without_settle_locked() const {
         const PolledFrame frame = served_frame_locked();
         // open-astro#575: surface a stored async-slew failure as an error
         // instead of a silent false, until AbortSlew or a new slew initiator
@@ -1718,6 +1719,7 @@ public:
         }
         // Issue #2396 (AB-7): an async GOTO ends only on a confirmed landing, never on the status alone.
         if (async_gate && equatorial_slew_ && !async_goto_landed_locked(frame, sampled_at, settled)) return;
+        if (slew_in_progress_ && last_slew_error_.empty()) settle_.landed(clock_.now());
         slew_in_progress_ = false;
     }
 
@@ -2157,14 +2159,16 @@ public:
         // Argument validation precedes the connection and park checks (ASCOM).
         util::check_pulse_guide_arguments(kCommandLimits, direction, duration);
         StateLock lock(lock_gate_);
-        util::check_pulse_guide_state(kCommandLimits, GateChecks{*this, "PulseGuide", /*fast_parked=*/true});
+        const PulseGateChecks checks{{*this, "PulseGuide", /*fast_parked=*/true}};
+        util::check_pulse_guide_state(kCommandLimits, checks);
         // Issue #2063: a GOTO nobody polled is still flagged here, and so is a Park or FindHome (#2504). Ask the
         // mount before the pulse starts, while its status is still the motion's: the pulse itself makes the
         // firmware report slewing. A stopped status too early to be the landing ends nothing (ingest_status_locked()).
         const auto own_motion_running = [&] { return goto_under_way_locked() || driver_motion_ != DriverMotion::None; };
         if (own_motion_running()) {
             read_status_direct_locked();
-            ensure_not_parked_fast_locked("PulseGuide");  // a Park that landed unpolled: the gate read the old frame
+            // What landed unpolled (a Park, or a FindHome with Tracking off): the gate had the old frame.
+            util::check_pulse_guide_state(kCommandLimits, checks);
         }
         // Issue #2504: a pulse would change the GOTO, Park or FindHome the driver started; on a goto_refine_active()
         // mount that includes the GOTO's settle wait (#3449), where the trim would undo the pulse.
@@ -2282,7 +2286,7 @@ public:
         std::chrono::nanoseconds budget{};
         {
             StateLock lock = initiator_lock();
-            util::check_equatorial_slew_state(kCommandLimits, GateChecks{*this, "SlewToCoordinates"});
+            util::check_equatorial_slew_state(kCommandLimits, SlewGateChecks{{*this, "SlewToCoordinates"}});
             double phys_ra = util::wrap_hours(ra - sync_offset_ra_hours_);
             double phys_dec = physical_goto_dec_locked(dec, "SlewToCoordinates");
             refuse_goto_on_altitude_limit_locked("SlewToCoordinates");
@@ -2306,7 +2310,7 @@ public:
         {
             StateLock lock = initiator_lock();
             previous_slew_error = last_slew_error_;
-            util::check_equatorial_slew_state(kCommandLimits, GateChecks{*this, "SlewToCoordinatesAsync"});
+            util::check_equatorial_slew_state(kCommandLimits, SlewGateChecks{{*this, "SlewToCoordinatesAsync"}});
             phys_ra = util::wrap_hours(ra - sync_offset_ra_hours_);
             phys_dec = physical_goto_dec_locked(dec, "SlewToCoordinatesAsync");
             refuse_goto_on_altitude_limit_locked("SlewToCoordinatesAsync");
@@ -3017,21 +3021,45 @@ private:
             fast_parked ? driver.ensure_not_parked_fast_locked(who) : driver.ensure_not_parked_locked(who);
         }
         void check_no_fault() const {}
-        // ITelescopeV4: an equatorial slew with Tracking false is InvalidOperation
-        // (open-astro#1274). Runs after the parked check and before the new slew
-        // supersedes a dispatch in flight, so a refusal leaves that motion alone.
-        // Not part of prepare_slew_state_locked(): the Alt/Az slews share it.
+        void check_site() const {
+            if (refresh_site || !driver.site_info_valid_) driver.ensure_site_info_cached_locked();
+        }
+        void check_not_tracking() const { driver.refuse_alt_az_slew_while_tracking_locked(who); }
+    };
+
+    // ITelescopeV4: an equatorial slew with Tracking false is InvalidOperation
+    // (open-astro#1274). Runs after the parked check and before the new slew
+    // supersedes a dispatch in flight, so a refusal leaves that motion alone.
+    // Not part of prepare_slew_state_locked(): the Alt/Az slews share it.
+    struct SlewGateChecks : GateChecks {
         void check_tracking() const {
             if (driver.tracking_off_for_slew_locked()) {
                 throw AlpacaException(std::string(who) + " requires Tracking to be true",
                                       AlpacaError::InvalidOperation);
             }
         }
-        void check_site() const {
-            if (refresh_site || !driver.site_info_valid_) driver.ensure_site_info_cached_locked();
-        }
-        void check_not_tracking() const { driver.refuse_alt_az_slew_while_tracking_locked(who); }
     };
+
+    // A PulseGuide's (#3909): the Tracking check reads the held frame and asks the mount nothing.
+    struct PulseGateChecks : GateChecks {
+        void check_tracking() const {
+            if (driver.tracking_off_for_pulse_locked()) {
+                throw AlpacaException(std::string(who) + " requires Tracking to be true",
+                                      AlpacaError::InvalidOperation);
+            }
+        }
+    };
+
+    // As tracking_off_for_slew_locked(), from the held frame. During a motion of the driver the status shows the motion
+    // and not Tracking, so it is no answer; pulse_guide() asks again once that motion has ended.
+    bool tracking_off_for_pulse_locked() const {
+        if (goto_under_way_locked() || driver_motion_ != DriverMotion::None || axis_move_active_primary_ ||
+            axis_move_active_secondary_) {
+            return false;
+        }
+        const auto status = known_status_locked();
+        return status && tracking_off_locked(*status);
+    }
 
     // Not get_tracking_locked(): :GLS reports slewing (2) instead of tracking,
     // so the getter reads a GOTO as off, and refusing there would refuse a
@@ -3039,8 +3067,9 @@ private:
     // as on since #2186). Off is a commanded Tracking=false still in its
     // read-back window, or a stopped mount (0, or 7 at home); parked (6) is
     // refused before this runs.
-    bool tracking_off_for_slew_locked() const {
-        const MountStatus status = status_for_command_locked();
+    bool tracking_off_for_slew_locked() const { return tracking_off_locked(status_for_command_locked()); }
+
+    bool tracking_off_locked(const MountStatus& status) const {
         if (tracking_override_until_ > clock_.now()) {
             return !status.is_tracking;
         }
@@ -3154,7 +3183,10 @@ private:
         relink_stop_.note_link_lost(true);
     }
 
-    void invalidate_slew_error_locked() { last_slew_error_.clear(); }
+    void invalidate_slew_error_locked() {
+        last_slew_error_.clear();
+        settle_.clear();
+    }
 
     void supersede_slew_dispatch_locked() {
         // Clear an unsent GOTO's state before a stale worker finds its claim lost (the caller claimed or cancelled
@@ -3205,6 +3237,7 @@ private:
     void clear_hold_windows_locked() const {
         clear_slew_hold_locked();
         clear_pulse_windows_locked();
+        settle_.clear();
     }
 
     // Every pulse window: IsPulseGuiding's, and the position holds and predictions of PulseGuide.
@@ -3381,6 +3414,7 @@ private:
         if (!owns_locked(claim)) {
             throw AlpacaException(failure + "; a newer motion owns the mount, so no stop was sent");
         }
+        settle_.clear();
         slew_in_progress_ = false;
         clear_slew_hold_locked();
         try {
@@ -3397,7 +3431,11 @@ private:
 
     void wait_for_slew_completion(const char* label, const util::MotionClaim& claim, std::chrono::nanoseconds budget) {
         const auto deadline = clock_.now() + budget;
-        while (get_slewing()) {
+        const auto slewing = [this] {
+            StateLock lock(lock_gate_, StateLock::Mode::State);
+            return slewing_without_settle_locked();
+        };
+        while (slewing()) {
             if (clock_.now() > deadline) {
                 fail_synchronous_slew(std::string(label) + " timed out waiting for slew to complete", claim);
             }
@@ -3496,12 +3534,20 @@ private:
             }
         }
 
-        if (const int settle_seconds = slew_settle_time_seconds_.load(); settle_seconds > 0) {
-            clock_.sleep_for(std::chrono::seconds(settle_seconds));
+        {
+            StateLock lock(lock_gate_, StateLock::Mode::State);
+            if (!owns_locked(claim)) return;  // a newer motion owns slew_in_progress_ and the settle time
+            slew_in_progress_ = false;
+            settle_.landed(clock_.now());
         }
-        StateLock lock(lock_gate_, StateLock::Mode::State);
-        if (owns_locked(claim)) {
-            slew_in_progress_ = false;  // a newer motion owns slew_in_progress_ otherwise
+        // An AbortSlew, a motion command or a disconnect ends the settle time and so this wait.
+        const auto settling = [this] {
+            StateLock lock(lock_gate_, StateLock::Mode::State);
+            check_connected();
+            return settle_.active(clock_.now());
+        };
+        while (settling()) {
+            clock_.sleep_for(kSlewPollInterval);
         }
     }
 
@@ -5060,7 +5106,8 @@ private:
     double target_dec_degrees_;
     std::atomic<double> aperture_diameter_m_ = 0.0;
     std::atomic<double> focal_length_m_ = 0.0;
-    std::atomic<int> slew_settle_time_seconds_{0};
+    // SlewSettleTime and the settle time after a GOTO lands (decision 0022 rule 6). The window is under mutex_.
+    mutable util::SlewSettle settle_;
     double custom_tracking_rate_ = 1.0;
     // open-astro#346 (the shape #304 fixed on the Sky-Watcher driver): ASCOM
     // treats the two target properties as independent, so each must throw

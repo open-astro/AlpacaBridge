@@ -216,6 +216,7 @@ TEST_CASE("SkyWatcher motion owner - a superseded pulse dispatch logs INFO, not 
     FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
     auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
     mount.jump_axis_degrees(2, 45.0);
     SinkGuard sink_guard;
     std::atomic<bool> warned{false};

@@ -856,6 +856,7 @@ TEST_CASE("OnStep shared link - a focuser poll keeps a telescope pulse guide ins
           "[onstep][focuser][shared-link]") {
     alpacacore::test::FakeTaskClock clock;
     Controller controller;
+    controller.state->reply_overrides[":GU#"] = "NpEo190#";  // tracking: the pulse needs it
     auto info = controller.info();
     auto telescope = onstep::create_onstep_telescope_with_site(0, info, 40.5, -74.0, std::nullopt, false, clock);
     auto focuser = controller.focuser();
@@ -933,7 +934,7 @@ TEST_CASE("OnStep shared link - a focuser poll keeps a telescope pulse guide ins
         CHECK(telescope->get_right_ascension() == Catch::Approx(12.0));
         CHECK(telescope->get_declination() == Catch::Approx(45.0));
         CHECK_FALSE(telescope->get_slewing());
-        CHECK_FALSE(telescope->get_tracking());
+        CHECK(telescope->get_tracking());
     }
     CHECK(focuser->get_position() == 1000);  // and the focuser's replies stayed its own
     stop_hammer();                           // and disconnects the telescope

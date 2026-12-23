@@ -40,6 +40,7 @@
 #include <alpacacore/util/move_axis_cap.h>
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/util/polled_state.h>
+#include <alpacacore/util/slew_settle.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/util/telescope_command_gate.h>
 #include <alpacacore/util/test_seams.h>
@@ -535,7 +536,7 @@ private:
             }
         }
         void check_no_fault() const { driver.refuse_while_faulted_locked(who); }
-        void check_tracking() const {
+        void require_tracking() const {
             if (!driver.served_frame_locked().tracking) {
                 throw AlpacaException(std::string(who) + " is not allowed while Tracking is false",
                                       AlpacaError::InvalidOperation);
@@ -558,6 +559,23 @@ private:
                 throw AlpacaException(std::string(who) + " is not allowed while Tracking is true",
                                       AlpacaError::InvalidOperation);
             }
+        }
+    };
+
+    struct SlewGateChecks : GateChecks {
+        void check_tracking() const { require_tracking(); }
+    };
+
+    // A PulseGuide's (#3909). While a motion of this driver runs, a pulse included, or the Tracking a MoveAxis dropped
+    // is still to be put back, the frame does not say that the client turned Tracking off.
+    struct PulseGateChecks : GateChecks {
+        void check_tracking() const {
+            if (driver.motion_owner_.slew_running() || driver.goto_watch_ || driver.jog_[0] || driver.jog_[1] ||
+                driver.pulse_turn_off_owed_[0] || driver.pulse_turn_off_owed_[1] ||
+                driver.tracking_before_move_.value_or(false)) {
+                return;
+            }
+            require_tracking();
         }
     };
 
@@ -949,6 +967,7 @@ private:
         jog_ = {false, false};
         jog_rate_ = {0.0, 0.0};
         slew_hold_.clear();
+        settle_.clear();
         stop_hold_.clear();
         pulse_hold_[0].clear();
         pulse_hold_[1].clear();
@@ -1725,7 +1744,8 @@ private:
     PolledFrame served_frame_locked() const { return polled_.served().value; }
 
     // Under mutex_: motion the driver started or the mount reports (the GOTO flag of the last frame). The clock and
-    // site writers refuse during it and the re-sync waits for it to end (DESIGN C.8).
+    // site writers refuse during it and the re-sync waits for it to end (DESIGN C.8). Not the settle time after a
+    // landing: the mount is at rest.
     bool motion_active_locked() const {
         const auto now = clock_.now();
         if (motion_slot_.running() || goto_watch_.has_value() || parking_ || slew_hold_.active(now) ||
@@ -2017,15 +2037,13 @@ public:
 
     int get_slew_settle_time() const override {
         check_connected_lock_free();
-        return slew_settle_time_seconds_.load();
+        return settle_.seconds();
     }
 
     void set_slew_settle_time(int seconds) override {
-        if (seconds < 0) {
-            throw AlpacaException("SlewSettleTime must be >= 0 seconds", AlpacaError::InvalidValue);
-        }
+        util::check_slew_settle_time(seconds);
         check_connected_lock_free();
-        slew_settle_time_seconds_.store(seconds);
+        settle_.set(seconds);
     }
 
     // From the mount's own clock (the UTCDate the connect read or a client wrote), never the host clock
@@ -2077,7 +2095,8 @@ public:
     }
 
     // A kept motion failure, else motion the driver started (its grace window, a running body, a jog, a stop
-    // check's hold) or the mount's own GOTO flag. Never ends on a window alone (decision 0022 rules 1-3).
+    // check's hold), the mount's own GOTO flag, or the settle time after a landed GOTO. A slew never ends on a window
+    // alone (decision 0022 rules 1-3, 6).
     bool get_slewing() const override {
         StateLock lock(lock_gate_, StateLock::Mode::State);
         check_connected();
@@ -2085,7 +2104,7 @@ public:
         const PolledFrame frame = served_frame_locked();
         const auto now = clock_.now();
         return slew_hold_.active(now) || stop_hold_.active(now) || motion_slot_.running() || stop_slot_.running() ||
-               goto_watch_.has_value() || parking_ || jog_[0] || jog_[1] || frame.mount_slewing;
+               goto_watch_.has_value() || parking_ || jog_[0] || jog_[1] || frame.mount_slewing || settle_.active(now);
     }
 
     // A pulse's hold (its duration plus kPulseGuideSettle, armed before the send) or its body, which clears the hold
@@ -2571,7 +2590,7 @@ public:
         util::check_pulse_guide_arguments(kCommandLimits, direction, duration);
         InitiatorScope initiator(*this);
         ClientIo io(*this);
-        util::check_pulse_guide_state(kCommandLimits, gate("PulseGuide"));
+        util::check_pulse_guide_state(kCommandLimits, PulseGateChecks{{*this, "PulseGuide"}});
         const int axis = direction >= 2 ? 0 : 1;  // 0 North, 1 South (Dec); 2 East, 3 West (RA)
         const std::uint8_t bit = axis_bit(axis);
         if (motion_owner_.slew_running() || goto_watch_.has_value()) {
@@ -2624,6 +2643,7 @@ public:
         const util::MotionClaim claim =
             motion_owner_.claim(util::MotionCommand::PulseGuide, axis, kPulseDuringSlewText);
         end_stop_check_locked();
+        settle_.clear();
         at_home_ = false;
         const bool tracking = served_frame_locked().tracking;
         rates_.release_axes(bit);
@@ -2916,11 +2936,13 @@ private:
     // The kept failures a new motion command clears (DESIGN C.7, ascom-contract "until the next command"): Slewing is
     // the completion property every motion shares, so a GOTO, Park, FindHome, Unpark, AbortSlew or a MoveAxis on
     // either axis ends every kept failure, a MoveAxis cap's included (the iOptron precedent clears its cap text on
-    // every initiator). Otherwise a slew that lands would read as failed.
+    // every initiator). Otherwise a slew that lands would read as failed. The same commands end the settle time
+    // (decision 0022 rule 6), and so do a PulseGuide, a MoveAxis stop of an idle axis and the end of the session.
     void clear_kept_errors_locked() {
         motion_error_.reset();
         stop_error_.reset();
         cap_error_ = {std::nullopt, std::nullopt};
+        settle_.clear();
     }
 
     // Under mutex_: a failed body keeps its error for Slewing (and AtPark / AtHome), ends its watch and its hold. A
@@ -3092,7 +3114,7 @@ private:
         util::check_equatorial_slew_arguments(ra, dec, who);
         InitiatorScope initiator(*this);
         ClientIo io(*this);
-        util::check_equatorial_slew_state(kCommandLimits, gate(who));
+        util::check_equatorial_slew_state(kCommandLimits, SlewGateChecks{{*this, who}});
         refuse_while_goto_locked(who);
         target_ra_ = ra;  // both, once the checks passed (AC:66-67)
         target_dec_ = dec;
@@ -3272,8 +3294,9 @@ private:
         }
     }
 
-    // A synchronous slew: waits on the task clock, with no driver lock held, until its body ends; the body's failure
-    // is the call's. An AbortSlew from another client ends the wait without an error.
+    // A synchronous slew: waits on the task clock, with no driver lock held, until its body ends, then until the
+    // settle time ends; the body's failure is the call's. An AbortSlew from another client ends the wait without an
+    // error, and so does a motion command in the settle time.
     void wait_for_motion(const util::MotionClaim& claim) {
         for (;;) {
             {
@@ -3283,7 +3306,7 @@ private:
                     if (motion_error_ && motion_error_->family == MotionFamily::Goto) {
                         throw AlpacaException(motion_error_->text, AlpacaError::DriverException);
                     }
-                    return;
+                    if (!settle_.active(clock_.now())) return;
                 }
             }
             clock_.sleep_for(kMotionBodyPoll);
@@ -3637,15 +3660,12 @@ private:
         return {};
     }
 
-    // The landing (DESIGN C.6 landing step): SlewSettleTime for a GOTO (Slewing stays true, the body still runs), the
-    // after-GOTO Tracking check (P3 pitfall 5) or Park's :CtL#, then :CY# and, in one locked step, the position, the
-    // pier side, "no GOTO", Slewing false and AtPark / AtHome.
+    // The landing (DESIGN C.6 landing step): the after-GOTO Tracking check (P3 pitfall 5) or Park's :CtL#, then :CY#
+    // and, in one locked step, the position, the pier side, "no GOTO", AtPark / AtHome and Slewing false, for a GOTO
+    // once the settle time that starts here has ended (decision 0022 rule 6). The body does not wait for that, so a
+    // command that ends the settle time finds the landing work done.
     void land_motion(util::OperationContext& ctx, const util::MotionClaim& claim, const MotionPlan& plan,
                      const WatchProgress& progress) {
-        if (plan.family == MotionFamily::Goto) {
-            const int settle = slew_settle_time_seconds_.load();
-            if (settle > 0 && !ctx.wait_for(std::chrono::seconds(settle))) return;
-        }
         ClientIo io(*this);
         const auto owned = [&] { return owns_motion_locked(claim, ctx) && watch_is_locked(claim); };
         if (!owned()) return;
@@ -3739,6 +3759,7 @@ private:
                 ALPACA_LOG_INFO(kLogTag, "FindHome: the mount is at home");
                 break;
             case MotionFamily::Goto:
+                settle_.landed(clock_.now());
                 ALPACA_LOG_INFO(kLogTag, plan.who + ": landed");
                 break;
         }
@@ -4117,6 +4138,7 @@ private:
         jog_[index] = false;
         jog_rate_[index] = 0.0;
         cap_error_[index].reset();
+        settle_.clear();
         rates_.release_axes(bit);
         (void)restore_written_presets_locked();
         if (jog_session) {
@@ -4715,6 +4737,7 @@ private:
     std::array<std::optional<std::string>, 2> cap_error_;
     std::optional<std::string> stop_error_;
     util::HoldWindow slew_hold_;
+    util::SlewSettle settle_;  // SlewSettleTime (lock-free) and the settle time a landed GOTO opens (under mutex_)
     util::HoldWindow stop_hold_;
     std::array<util::HoldWindow, 2> pulse_hold_;
     std::array<bool, 2> pulse_turn_off_owed_{};
@@ -4737,7 +4760,6 @@ private:
     std::atomic<double> aperture_diameter_m_{0.0};
     std::atomic<double> focal_length_m_{0.0};
     std::atomic<double> site_elevation_m_;  // NaN until configured or a client sets it
-    std::atomic<int> slew_settle_time_seconds_{0};
 
     // The poll's control flags.
     std::atomic<bool> skip_next_probe_{false};

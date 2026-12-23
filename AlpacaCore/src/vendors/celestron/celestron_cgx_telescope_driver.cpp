@@ -24,6 +24,7 @@
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/util/poll_settle.h>
 #include <alpacacore/util/polled_state.h>
+#include <alpacacore/util/slew_settle.h>
 #include <alpacacore/util/telescope_command_gate.h>
 #include <alpacacore/util/test_seams.h>
 #include <alpacacore/vendor/celestron/celestron_cgx_geometry.h>
@@ -1510,8 +1511,7 @@ void CelestronCgxTelescopeDriver::set_does_refraction(bool does_refraction) {
     if (does_refraction) not_implemented("atmospheric refraction", true);
 }
 void CelestronCgxTelescopeDriver::set_slew_settle_time(int seconds) {
-    if (seconds < 0 || seconds > 300)
-        throw AlpacaException("SlewSettleTime must be in [0, 300] seconds", AlpacaError::InvalidValue);
+    util::check_slew_settle_time(seconds);
     require_connected();
     std::lock_guard<std::mutex> lock(mutex_);
     slew_settle_time_seconds_ = seconds;
