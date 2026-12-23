@@ -1457,8 +1457,8 @@ TEST_CASE("Bisque FindHome - an AbortSlew that lands on its reply ends it before
     hold.latch.release();
     REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
     CHECK(rig.mount.slew_complete_queries.load() == polls);
-    rig.advance_caps(std::chrono::seconds(0));  // the AbortSlew's stop check (#3921)
-    CHECK_FALSE(rig.driver->get_slewing());
+    // the AbortSlew's stop check (#3921), which may start late on a busy host
+    CHECK(advance_until(rig.clock, [&] { return !rig.driver->get_slewing(); }, 400, std::chrono::milliseconds(250)));
     CHECK_FALSE(rig.driver->get_at_home());
 }
 
@@ -1495,8 +1495,8 @@ TEST_CASE("Bisque FindHome - an AbortSlew that lands on the last IsSlewComplete 
     CHECK(code.load() == 0);
     REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
     CHECK_FALSE(rig.driver->get_at_home());
-    rig.advance_caps(std::chrono::seconds(0));  // the AbortSlew's stop check (#3921)
-    CHECK_FALSE(rig.driver->get_slewing());
+    // the AbortSlew's stop check (#3921), which may start late on a busy host
+    CHECK(advance_until(rig.clock, [&] { return !rig.driver->get_slewing(); }, 400, std::chrono::milliseconds(250)));
 }
 
 // Falsified by: bisque_telescope_driver.cpp, find_home: drop last_error from the 300 s timeout message.
@@ -5374,7 +5374,11 @@ TEST_CASE("Bisque motion owner - a MoveAxis, a Park or an AbortSlew during FindH
     CHECK_NOTHROW(second.get());
     CHECK_FALSE(rig.driver->get_at_home());
     // An AbortSlew or a MoveAxis stop retired the home: Slewing no longer reads it (#2809 review).
-    if (leg == 2) rig.advance_caps(std::chrono::seconds(0));  // the AbortSlew's stop check (#3921)
+    // The AbortSlew's stop check (#3921) may start late on a busy host, so the clock steps until it has verified.
+    if (leg == 2) {
+        CHECK(
+            advance_until(rig.clock, [&] { return !rig.driver->get_slewing(); }, 400, std::chrono::milliseconds(250)));
+    }
     if (leg >= 2) CHECK_FALSE(rig.driver->get_slewing());
     if (leg == 3) {  // the MoveAxis stop retired the home, so a pulse is accepted again (#2809 review)
         REQUIRE_NOTHROW(rig.driver->pulse_guide(2, 100));

@@ -2897,24 +2897,21 @@ public:
     // `stop_answered`: whether the caller's stop was. Until one is, no read can verify: a slow jog looks still.
     void verify_abort_stop(util::OperationContext& ctx, const util::MotionClaim& watch, const bool stop_answered) {
         const auto owns = [this, &ctx, &watch] { return body_owns_locked(ctx) && !lost_locked(watch); };
-        bool first_stop_already_sent = true;
-        bool any_stop_answered = stop_answered;
+        bool first_call = true;
         util::StopVerifyHooks hooks;
         const auto send_stop = [&] {
-            if (std::exchange(first_stop_already_sent, false)) return;
+            if (util::caller_sent_first_stop(first_call, stop_answered)) return;
             std::unique_lock<std::mutex> lock(mutex_);
             if (!owns()) return;
             const std::string stop_error = stop_park_slew(lock, owns);
-            if (stop_error.empty()) {
-                any_stop_answered = true;
-            } else {
+            if (!stop_error.empty()) {
                 ALPACA_LOG_WARN("Celestron", "AbortSlew: the resent stop failed: " + stop_error);
+                throw AlpacaException(stop_error, AlpacaError::DriverException);  // no read verifies on it (#3905)
             }
         };
         hooks.send_stop = std::ref(send_stop);
         // Named, not inline: GCC's gcov reports the inline lambda's opening line as never run.
         const auto read_status = [&]() -> std::optional<util::MotionStatusReading> {
-            if (!any_stop_answered) return std::nullopt;
             bool hc = false;
             {
                 std::lock_guard<std::mutex> lock(mutex_);

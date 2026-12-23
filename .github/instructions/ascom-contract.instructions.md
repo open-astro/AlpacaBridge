@@ -113,7 +113,9 @@ A slew is complete when the mount has landed and `SlewSettleTime` has passed (IT
 the settle time ([decision 0022](../../docs/decisions/0022-hold-window.md) rule 6). A new driver holds a
 `util::SlewSettle` (`util/slew_settle.h`), arms it where the GOTO lands and clears it on AbortSlew, on each motion
 command, at connect and at disconnect. A driver whose slew body waits after the landing does so with
-`ctx.wait_for()` before it publishes the end. The driver's own waits for a landing never read the settle time.
+`ctx.wait_for()` before it publishes the end, and a synchronous slew that waits on the client's thread uses
+`util::wait_out_slew_settle()`, which a stop or a newer motion command ends. The driver's own waits for a
+landing never read the settle time.
 Every driver checks the value with `util::check_slew_settle_time()`: 0 to 300 s. A client waits for `Slewing` to read
 false, so a longer time looks like a slew that never ends; 300 s is also the longest slew the drivers allow
 (`util::kMaxSlewDuration`). The remotealpaca proxy passes the value on, because
@@ -155,7 +157,10 @@ Every telescope driver keeps these rules; the motion guards above (`util/motion_
 - MoveAxis at rate 0 does the same: neither a latched fault nor a status read that fails holds the stop back (#3905).
 - **The cap and the jog flag of a MoveAxis go only once its stop is confirmed (#3905).** Confirmed means that the
   mount answered it, or, where the driver sends its stops blind, that the stop went out (iOptron also asks for a link
-  with no latched fault). Two drivers wait until their stop check has verified the stop: SynScan after AbortSlew, and
+  with no latched fault). Position reads do not confirm a stop that was not sent: a jog slower than the still
+  tolerance reads as still, so `util::run_verified_stop()` verifies nothing until one stop went out. A check that
+  follows a stop its caller sent, and that can start after a failed one, passes that result through
+  `util::caller_sent_first_stop()`. Two drivers wait until their stop check has verified the stop: SynScan after AbortSlew, and
   Bisque after AbortSlew and a MoveAxis stop (#3921). Until then Slewing reads true or raises the kept error, and the
   60 s cap still fires. A command that ends pulses only (Sync, Unpark) leaves the cap alone. SetPark is refused with
   `InvalidOperation` for as long as Slewing reads true, whoever started the motion and the settle time included

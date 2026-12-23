@@ -4094,13 +4094,18 @@ private:
         const auto owns_locked = [&] {
             return connected_.load() && ctx.stop_reason() == util::StopReason::None && stop_verify_epoch_ == epoch;
         };
-        bool first_stop_already_sent = true;
+        bool first_call = true;
+        bool stop_went_out = true;  // false: AbortSlew's ":Q" could not be sent, so no read verifies before a resend
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stop_went_out = !stop_unsent_;
+        }
         const auto stop_reached_mount = [&] {
             std::lock_guard<std::mutex> lock(mutex_);
             if (stop_verify_epoch_ == epoch) stop_unsent_ = false;
         };
         const auto send_stop = [&] {
-            if (std::exchange(first_stop_already_sent, false)) return;
+            if (util::caller_sent_first_stop(first_call, stop_went_out)) return;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (!owns_locked()) return;

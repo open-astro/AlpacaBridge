@@ -2498,20 +2498,18 @@ private:
         };
         if (!owns()) return;  // a motion command in the start gap owns the mount
         auto& protocol = BisqueProtocolWrapper::instance();
-        bool first_stop_already_sent = true;
-        bool answered = !request.unanswered;
+        bool first_call = true;
         const auto send_stop = [&] {
-            if (std::exchange(first_stop_already_sent, false)) return;
+            if (util::caller_sent_first_stop(first_call, !request.unanswered)) return;
             std::lock_guard<std::mutex> ilock(initiator_mutex_);  // order: initiator_mutex_, the wrapper, mutex_
             if (!owns()) return;
             ALPACA_LOG_WARN("Bisque", "Stop check: the mount still moves; sending the stop again");
             if (request.slew) protocol.abort();
             if (request.axes[0] || request.axes[1]) protocol.stop_open_loop_motion();
-            answered = true;
         };
         const auto read_status = [&]() -> std::optional<util::MotionStatusReading> {
             seams_.abort_verify("read_status");
-            if (!answered || !owns()) return std::nullopt;
+            if (!owns()) return std::nullopt;
             const bool moving = !protocol.is_slew_complete();
             return util::MotionStatusReading{moving, clock_.now()};
         };

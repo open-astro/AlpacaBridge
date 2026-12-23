@@ -21,6 +21,7 @@
 #include <alpacacore/util/sexagesimal.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/util/tcp_connect.h>
+#include <alpacacore/util/test_seams.h>
 #include <alpacacore/vendor/onstep/onstep_protocol_wrapper.h>
 #include <arpa/inet.h>
 #include <errno.h>
@@ -406,6 +407,13 @@ void run_link_loss_hook(detail::LinkLossHookPoint point) {
     if (hook) {
         hook(point);
     }
+}
+
+// The hook of detail::set_send_fault_for_testing(), empty in production. Never destroyed (exit order, as above).
+util::TestHook<int(const std::string&)>& send_fault_hook() {
+    // NOLINTNEXTLINE(cppcoreguidelines-owning-memory): never destroyed (exit order)
+    static auto* hook = new util::TestHook<int(const std::string&)>;
+    return *hook;
 }
 
 // One link per controller (#2223): the live links by key, held weakly, so a link closes when its last holder lets
@@ -1636,6 +1644,10 @@ private:
     }
 
     bool write_data(const std::string& data) {
+        if (const int err = send_fault_hook()(data)) {
+            errno = err;  // as a failed write leaves it, for fail_write_locked()
+            return false;
+        }
         if (connection_type_ == ConnectionType::Serial) {
             return link_.write_all(data);  // the util::SerialLink verdict judges a failure (#2262); errno is kept
         }
@@ -2165,6 +2177,8 @@ void set_link_loss_hook(std::function<void(LinkLossHookPoint)> hook) {
 
 void run_connection_check_hook() { run_link_loss_hook(LinkLossHookPoint::AfterConnectionCheck); }
 void run_link_read_hook() { run_link_loss_hook(LinkLossHookPoint::BeforeLinkRead); }
+
+void set_send_fault_for_testing(std::function<int(const std::string&)> hook) { send_fault_hook().set(std::move(hook)); }
 
 void set_tcp_read_slice_for_testing(std::chrono::milliseconds slice) {
     tcp_read_slice_override_ms().store(slice.count() > 0 ? static_cast<int>(slice.count()) : 0,

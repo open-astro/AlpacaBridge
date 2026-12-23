@@ -18,7 +18,6 @@
 #include <alpacacore/vendor/skywatcher/skywatcher_telescope_driver.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
-#include <sys/resource.h>
 #include <sys/socket.h>
 
 #include <atomic>
@@ -937,33 +936,9 @@ TEST_CASE("SkyWatcher state - AtHome ends when tracking or a pulse moves the mou
     rig.driver->set_connected(false);
 }
 
-namespace {
-
-// Lowers the soft descriptor limit to zero, so a socket() for the rebuild fails as it does with the interface down.
-// Nothing that needs a descriptor may start inside it.
-class NoFreeDescriptors {
-public:
-    NoFreeDescriptors() : ok_(::getrlimit(RLIMIT_NOFILE, &saved_) == 0) {
-        rlimit none = saved_;
-        none.rlim_cur = 0;
-        ok_ = ok_ && ::setrlimit(RLIMIT_NOFILE, &none) == 0;
-    }
-    ~NoFreeDescriptors() {
-        if (ok_) ::setrlimit(RLIMIT_NOFILE, &saved_);
-    }
-    NoFreeDescriptors(const NoFreeDescriptors&) = delete;
-    NoFreeDescriptors& operator=(const NoFreeDescriptors&) = delete;
-    bool ok() const { return ok_; }
-
-private:
-    rlimit saved_{};
-    bool ok_;
-};
-
-}  // namespace
-
 // The route goes: every send fails, and the rebuild leaves no socket. The route comes back: the next stop is sent on a
-// new socket, with no Connect in between.
+// new socket, with no Connect in between. The socket() fails through the wrapper's seam: with RLIMIT_NOFILE at 0 UBSan
+// cannot read a vtable and reports a false "invalid vptr" (#3625, #3996).
 TEST_CASE("SkyWatcher state - AbortSlew reaches the mount after the network route was gone (#3903)",
           "[skywatcher][async][udp][abort][goto-safety]") {
     std::atomic<bool> route{true};
@@ -974,23 +949,26 @@ TEST_CASE("SkyWatcher state - AbortSlew reaches the mount after the network rout
         }
         return ::send(fd, data, n, MSG_NOSIGNAL);
     };
+    std::atomic<int> refused_sockets{0};
+    sw::SkyWatcherOsCalls os;
+    os.socket = [&](int domain, int type, int protocol) {
+        if (!route.load()) {
+            refused_sockets.fetch_add(1);
+            errno = EMFILE;
+            return -1;
+        }
+        return ::socket(domain, type, protocol);
+    };
     Rig rig{FakeMountProfile::wave_100i(),
             std::make_unique<sw::SkyWatcherProtocolWrapper>(sw::SkyWatcherProtocolWrapper::SerialRead{},
-                                                            sw::SkyWatcherProtocolWrapper::SerialWrite{}, send)};
+                                                            sw::SkyWatcherProtocolWrapper::SerialWrite{}, send, os)};
     sw::set_status_poll_paused_for_testing(*rig.driver, true);  // one exchange at a time, on this thread
     rig.mount.set_stop_ramp_ms(0);
     rig.driver->move_axis(1, 1.0);
     REQUIRE(rig.mount.axis_running(2));
-    bool limited = false;
-    int refused = 0;
-    {
-        const NoFreeDescriptors none;
-        limited = none.ok();
-        route = false;
-        refused = error_code_of([&] { rig.driver->abort_slew(); });
-    }
-    REQUIRE(limited);
-    CHECK(refused == AlpacaError::DriverException);
+    route = false;
+    CHECK(error_code_of([&] { rig.driver->abort_slew(); }) == AlpacaError::DriverException);
+    CHECK(refused_sockets.load() > 0);  // the rebuild ran and left no socket
     REQUIRE(rig.mount.axis_running(2));
     route = true;
     CHECK(error_code_of([&] { rig.call([&] { rig.driver->abort_slew(); }); }) == 0);

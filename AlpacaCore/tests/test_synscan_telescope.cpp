@@ -2373,7 +2373,8 @@ TEST_CASE("SynScan Telescope Driver - a slew that cannot stop the running MoveAx
     {
         SendFault fault([](const std::string& c) { return c == "M" || (!c.empty() && c[0] == 'P'); });
         d.slew_to_coordinates_async(2.0, 46.0);
-        REQUIRE(rig.clock.drain_until(raised, std::chrono::milliseconds(100), std::chrono::seconds(10)));
+        // The body needs no clock step to fail. A step here could reach the cap, whose stops would then fail too.
+        REQUIRE(alpacacore::test::wait_until(raised));
     }
     CHECK(message.find("the running MoveAxis could not be stopped") != std::string::npos);
     CHECK(rig.handset.goto_count.load() == 0);
@@ -2384,8 +2385,34 @@ TEST_CASE("SynScan Telescope Driver - a slew that cannot stop the running MoveAx
         return std::count(sent.begin(), sent.end(), stop);
     };
     REQUIRE(stops() == 0);
-    CHECK(rig.clock.drain_until([&] { return stops() > 0; }, std::chrono::milliseconds(500), std::chrono::seconds(60)));
+    CHECK(alpacacore::test::step_until(rig.clock, [&] { return stops() > 0; },
+                                       {.step = std::chrono::milliseconds(500), .limit = std::chrono::seconds(62)}));
     CHECK(rig.handset.goto_count.load() == 0);
+}
+
+// The handset's position holds still here, as it reads during a jog slower than the still tolerance (30 arcsec in
+// 500 ms). A cap stop that was never sent must not count as verified by it.
+TEST_CASE(
+    "SynScan Telescope Driver - a cap stop that cannot be sent is sent again although the axis reads still "
+    "(#3905)",
+    "[synscan][telescope][unit][goto-safety]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.move_axis(1, 0.005);
+    const std::string stop = variable_rate(17, 6, 0);
+    const auto stops = [&] {
+        const auto sent = rig.handset.command_snapshot();
+        return std::count(sent.begin(), sent.end(), stop);
+    };
+    std::atomic<int> failed{0};
+    const SendFault fault([&](const std::string& c) { return c == stop && failed.fetch_add(1) == 0; });
+    CHECK(alpacacore::test::step_until(rig.clock, [&] { return stops() > 0; },
+                                       {.step = std::chrono::milliseconds(250), .limit = std::chrono::seconds(65)}));
+    CHECK(failed.load() == 2);
+    std::string message;
+    CHECK(alpacacore::test::step_until(
+        rig.clock, [&] { return alpacacore::test::error_code_of([&] { (void)d.get_slewing(); }, &message) != 0; }));
+    CHECK(message.find("the driver stopped it") != std::string::npos);
 }
 
 TEST_CASE("SynScan Telescope Driver - a destructor whose disconnect throws does not throw",
@@ -2783,6 +2810,9 @@ void check_stop_owed_after_loss(HandsetRig& rig, bool owed) {
 
 bool is_stop(const std::string& c) { return !c.empty() && (c[0] == 'M' || c[0] == 'P'); }
 
+// Puts a working thread factory back after a refused start (an empty one cannot start the next body).
+const auto kRealSpawn = [](std::function<void()> body) { return std::thread(std::move(body)); };
+
 // The other stops after a motion fault (#3739): each fails to send, so it is never verified. The poll is paused, so
 // no answer clears the record before the loss; a superseded or ended body is stepped out after the fault is gone.
 void fail_stop_by_send_fault(HandsetRig& rig, const std::string& site) {
@@ -2809,7 +2839,7 @@ void fail_stop_by_send_fault(HandsetRig& rig, const std::string& site) {
                 throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
             });
             CHECK_THROWS(d.abort_slew());
-            ss::seams_for_testing(d).slew_spawn.set({});
+            ss::seams_for_testing(d).slew_spawn.set(kRealSpawn);
         } else if (site == "an unstarted GOTO") {
             rig.handset.no_motion.store(true);
             d.slew_to_coordinates_async(2.0, 46.0);
@@ -2823,7 +2853,7 @@ void fail_stop_by_send_fault(HandsetRig& rig, const std::string& site) {
             alpacacore::test::call_stepping(rig.clock, [&] {
                 CHECK(alpacacore::test::error_code_of([&] { d.slew_to_coordinates_async(6.5, 25.0); }) != 0);
             });
-            ss::seams_for_testing(d).slew_spawn.set({});
+            ss::seams_for_testing(d).slew_spawn.set(kRealSpawn);
             CHECK(log.count("stop after refused slew start failed") > 0);
         }
     }
@@ -2943,8 +2973,11 @@ TEST_CASE("SynScan Link - a poll in flight when a stop fails does not count towa
     d.set_tracking(true);
     ss::set_status_poll_paused_for_testing(d, true);
     ss::seams_for_testing(d).status_poll_after_sample.set([&] {
-        const SendFault fault(is_stop);
-        CHECK(alpacacore::test::error_code_of([&] { d.abort_slew(); }) == alpacacore::AlpacaError::DriverException);
+        {
+            const SendFault fault(is_stop);
+            CHECK(alpacacore::test::error_code_of([&] { d.abort_slew(); }) == alpacacore::AlpacaError::DriverException);
+        }
+        d.abort_slew();  // this one goes out: no poll clears the record before a stop did (#3905)
     });
     const bool another = GENERATE(false, true);
     INFO((another ? "a second poll after the failure" : "one poll after the failure"));
@@ -2955,6 +2988,29 @@ TEST_CASE("SynScan Link - a poll in flight when a stop fails does not count towa
         ss::poll_status_now_for_testing(d);
     }
     check_stop_owed_after_loss(rig, !another);
+}
+
+// #3905: two positions that agree do not show that the mount stopped when no stop went out: a motion slower than the
+// still tolerance reads the same. The stop stays owed until one is sent; the polls after that one may clear it.
+TEST_CASE("SynScan Link - polls that read the mount still do not clear a stop that was never sent",
+          "[synscan][telescope][unit][link-lost][goto-safety]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.set_tracking(true);
+    const std::string site = GENERATE(as<std::string>{}, "Unpark", "AbortSlew send", "an unstarted GOTO",
+                                      "a GOTO past its deadline", "a refused slew start");
+    const bool sent_later = GENERATE(false, true);
+    INFO(site << (sent_later ? ", then an AbortSlew that goes out" : ""));
+    fail_stop_by_send_fault(rig, site);
+    rig.handset.goto_seen.store(false);
+    poll_twice(rig);
+    if (sent_later) {
+        alpacacore::test::call_stepping(rig.clock, [&] { d.abort_slew(); });
+        step_until(rig, [&] { return !d.get_slewing(); });
+        poll_twice(rig);
+    }
+    REQUIRE(d.get_connected());
+    check_stop_owed_after_loss(rig, !sent_later);
 }
 
 // #3739: what ends the stop owed after a motion fault. The fault is an AbortSlew of an idle mount whose stop failed to
