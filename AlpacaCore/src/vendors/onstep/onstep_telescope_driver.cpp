@@ -1567,6 +1567,7 @@ public:
     // and raised (#3921). No I/O. A value read from the mount, so a latched fault throws (decision 0009 rule 1).
     GuideRate get_guide_rate() const override {
         StateLock lock(lock_gate_, StateLock::Mode::State);
+        check_connected();
         throw_if_faulted_locked();
         if (!guide_rate_multiple_) {
             throw AlpacaException("GuideRate is unknown: the mount did not answer the guide-rate read (:GX90#)",
