@@ -418,7 +418,10 @@ private:
                 command_delay_ms = delay->second;
             }
         }
-        if (last) FakeMountServer::note_taken();  // the whole chunk is in the log
+        // The whole chunk is in the log. Without a pause here the server counts it once handle() has returned, so a
+        // case that waits for ":MS1#" and then calls set_position() is not overwritten by that GOTO's own landing
+        // position.
+        if (last && (on_command || command_delay_ms > 0)) FakeMountServer::note_taken();
         if (on_command) on_command(cmd);
         if (command_delay_ms > 0) {
             std::this_thread::sleep_for(std::chrono::milliseconds(command_delay_ms));
