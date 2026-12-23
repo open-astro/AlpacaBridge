@@ -83,6 +83,10 @@ public:
     /// time passed and the body may continue; false when it has been stopped,
     /// a stop at the deadline included.
     inline bool wait_for(std::chrono::nanoseconds d);
+    /// As wait_for(), but AsyncOperation::wake() ends it early with true. One
+    /// wake ends one wait: a wake() since the last wait_for_wake() returned
+    /// ends the next one at once, so none is lost while the body works.
+    inline bool wait_for_wake(std::chrono::nanoseconds d);
     inline StopReason stop_reason() const;
     /// The token taken at start (rule 4).
     std::uint64_t generation() const { return token_; }
@@ -106,6 +110,7 @@ struct OperationContext::Body {
     bool superseded = false;  // replaced by a start() on its own slot
     bool cancelled = false;   // reached by cancel() or cancel_all_and_join()
     bool returned = false;    // the body has returned; the thread can be joined at once
+    bool woken = false;       // wake() was called; the next wait_for_wake() takes it
 };
 
 /**
@@ -121,8 +126,8 @@ struct OperationContext::Body {
  * The slot never runs a body, a log call or a user callback while holding its
  * mutex. start() and cancel_all_and_join() must be called WITHOUT the driver
  * mutex held, since a stale body may need it to return (the Sky-Watcher
- * slew body takes it to clean up); cancel(), running(), live(), stale_count()
- * and last_failure() may be called with it held.
+ * slew body takes it to clean up); cancel(), wake(), running(), live(),
+ * stale_count() and last_failure() may be called with it held.
  *
  * Neither start() nor cancel_all_and_join() may be called from inside a body
  * of the same slot. cancel_all_and_join() from a body takes that body and
@@ -268,6 +273,18 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         if (current_) {
             current_->cancelled = true;
+        }
+        cv_.notify_all();
+    }
+
+    /// Ends the current body's wait_for_wake() early, or its next one when it
+    /// is not waiting; a plain wait_for() is not affected. Without a current
+    /// body it does nothing. Never blocks on a body, so it may be called with
+    /// the driver mutex held.
+    void wake() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (current_) {
+            current_->woken = true;
         }
         cv_.notify_all();
     }
@@ -481,6 +498,14 @@ inline bool OperationContext::wait_for(std::chrono::nanoseconds d) {
     std::unique_lock<std::mutex> lock(slot_.mutex_);
     return !slot_.clock_.wait_for(lock, slot_.cv_, d,
                                   [this] { return slot_.stop_reason_locked(body_) != StopReason::None; });
+}
+
+inline bool OperationContext::wait_for_wake(std::chrono::nanoseconds d) {
+    std::unique_lock<std::mutex> lock(slot_.mutex_);
+    (void)slot_.clock_.wait_for(lock, slot_.cv_, d,
+                                [this] { return body_.woken || slot_.stop_reason_locked(body_) != StopReason::None; });
+    body_.woken = false;
+    return slot_.stop_reason_locked(body_) == StopReason::None;
 }
 
 inline StopReason OperationContext::stop_reason() const {

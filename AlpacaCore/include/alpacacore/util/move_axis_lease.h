@@ -87,6 +87,17 @@ public:
         return true;
     }
 
+    /// The clients that hold a lease, so the caller can clear those of clients that are gone.
+    std::vector<std::string> leased_clients() const {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        std::vector<std::string> clients;
+        clients.reserve(leases_.size());
+        for (const auto& lease : leases_) {
+            clients.push_back(lease.first);
+        }
+        return clients;
+    }
+
     /// The lease @p client has set, in seconds; 0 when it has none.
     int lease_seconds(const std::string& client) const {
         const std::lock_guard<std::mutex> lock(mutex_);

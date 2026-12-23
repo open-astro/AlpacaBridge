@@ -239,7 +239,7 @@ public:
     std::string fallback_unique_id() const override { return "Celestron_CGX_" + std::to_string(device_number_); }
     std::string get_description() const override {
         if (!tcp_) return "Celestron CGX/CGX-L direct USB mount";
-        return "Celestron CGX/CGX-L mount over SkyPortal WiFi (TCP); lost replies recovered: " +
+        return "Celestron CGX over SkyPortal WiFi; lost replies recovered: " +
                std::to_string(protocol_.recovered_retries());
     }
     std::string get_driver_info() const override { return "AlpacaCore Celestron CGX AUX Driver"; }

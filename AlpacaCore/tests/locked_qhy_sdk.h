@@ -94,6 +94,10 @@ public:
         return locked([&] { return inner_.camera_replugged(camera_id); });
     }
 
+    bool camera_left_usb(const std::string& camera_id) override {
+        return locked([&] { return inner_.camera_left_usb(camera_id); });
+    }
+
     std::vector<QHYCameraInfo> enumerate_cameras() override {
         return locked([&] { return inner_.enumerate_cameras(); });
     }
@@ -161,8 +165,13 @@ public:
         return locked([&] { return inner_.get_exposure_remaining(camera_id); });
     }
     bool get_single_frame(const std::string& camera_id, uint8_t* buffer, uint32_t& width, uint32_t& height,
-                          uint32_t& bpp, uint32_t& channels) override {
-        return locked([&] { return inner_.get_single_frame(camera_id, buffer, width, height, bpp, channels); });
+                          uint32_t& bpp, uint32_t& channels,
+                          const vendor::qhy::StillWanted& still_wanted = nullptr) override {
+        return locked(
+            [&] { return inner_.get_single_frame(camera_id, buffer, width, height, bpp, channels, still_wanted); });
+    }
+    void set_single_frame_timeout(const std::string& camera_id, uint32_t timeout_ms) override {
+        locked([&] { inner_.set_single_frame_timeout(camera_id, timeout_ms); });
     }
     void cancel_exposure(const std::string& camera_id) override {
         // open-astro#339: its OWN mutex, not the shared one.
@@ -194,8 +203,9 @@ public:
         inner_.cancel_exposure(camera_id);
     }
 
-    void guide(const std::string& camera_id, uint32_t qhy_direction, uint16_t duration_ms) override {
-        locked([&] { inner_.guide(camera_id, qhy_direction, duration_ms); });
+    bool guide(const std::string& camera_id, uint32_t qhy_direction, uint16_t duration_ms,
+               const vendor::qhy::StillWanted& still_wanted = nullptr) override {
+        return locked([&] { return inner_.guide(camera_id, qhy_direction, duration_ms, still_wanted); });
     }
 
     void control_temp(const std::string& camera_id, double target_temp_c) override {

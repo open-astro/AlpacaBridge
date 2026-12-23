@@ -12,11 +12,13 @@
 
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/pointing.h>
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/util/serial_read.h>
 #include <alpacacore/util/serial_scan.h>
+#include <alpacacore/util/shared_link_registry.h>
 #include <alpacacore/vendor/ioptron/ioptron_ifr_protocol_wrapper.h>
 #include <errno.h>
 #include <termios.h>
@@ -25,10 +27,11 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
-#include <map>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -270,7 +273,8 @@ public:
     }
 
     IfrFocuserStatus focuser_status() {
-        std::lock_guard<std::mutex> lock(io_mutex_);
+        std::unique_lock<std::mutex> lock(io_mutex_);
+        yield_to_stops(lock);
         ensure_open_locked();
         const std::string r = strip_hash(query_locked(":FI#", kReplyTimeoutMs));
         const auto pos = fixed_field(r, 0, 7);
@@ -289,7 +293,8 @@ public:
     }
 
     IfrRotatorStatus rotator_status() {
-        std::lock_guard<std::mutex> lock(io_mutex_);
+        std::unique_lock<std::mutex> lock(io_mutex_);
+        yield_to_stops(lock);
         ensure_open_locked();
         const std::string r = strip_hash(query_locked(":RI#", kReplyTimeoutMs));
         const auto offset = fixed_field(r, 0, 10);
@@ -306,16 +311,46 @@ public:
         s.position_deg = rotator_degrees(*pos);
         s.reversed = *dir == 0;
         s.size_tenths = static_cast<int>(*size);
+        if (!s.reversed && serve_reversed_.load()) {
+            s.reversed = true;
+            s.position_deg = util::wrap_degrees(360.0 - s.position_deg);
+            s.offset_deg = -s.offset_deg;
+        }
         return s;
     }
 
-    IfrAck command(const std::string& cmd) {
+    // @p before_send runs with the I/O lock held, right before the command goes out; its throw sends nothing.
+    IfrAck command(const std::string& cmd, const std::function<void()>& before_send = {}) {
+        std::unique_lock<std::mutex> lock(io_mutex_);
+        yield_to_stops(lock);
+        ensure_open_locked();
+        if (before_send) before_send();
+        return ack_locked(cmd);
+    }
+
+    // A stop takes the next wire turn. std::mutex is not fair: without this a caller that sends one exchange after
+    // another (a reversed Sync) could take the I/O lock again and again ahead of a waiting Halt.
+    IfrAck stop(const std::string& cmd) {
+        stops_waiting_.fetch_add(1);
         std::lock_guard<std::mutex> lock(io_mutex_);
+        // Counted down with the lock held, so a waiter in yield_to_stops() cannot check the count and miss the wake.
+        stops_waiting_.fetch_sub(1);
+        stop_served_.notify_all();  // the woken wait for the I/O lock, so they send after this stop
         ensure_open_locked();
         return ack_locked(cmd);
     }
 
+    bool stop_waiting() const noexcept { return stops_waiting_.load() > 0; }
+
+    void serve_reversed(bool on) noexcept { serve_reversed_.store(on); }
+
 private:
+    // Called with the I/O lock just taken, before every exchange that is not a stop: each stop already waiting goes
+    // first.
+    void yield_to_stops(std::unique_lock<std::mutex>& lock) {
+        stop_served_.wait(lock, [this] { return stops_waiting_.load() == 0; });
+    }
+
     bool link_open_locked() const { return static_cast<bool>(link_); }
 
     void ensure_open_locked() {
@@ -444,6 +479,9 @@ private:
 
     // The per-link I/O lock: every exchange, the open and the close run under it.
     std::mutex io_mutex_;
+    std::atomic<int> stops_waiting_{0};        // stops that wait for the I/O lock; see stop()
+    std::condition_variable stop_served_;      // with io_mutex_
+    std::atomic<bool> serve_reversed_{false};  // see IfrLink::rotator_serve_reversed()
     std::string port_;
     bool opened_ = false;  // guarded by io_mutex_; true once open() has succeeded
     // Set by latch_lost() under fault_mutex_ and never cleared: a lost session is replaced by the next acquire().
@@ -457,16 +495,12 @@ private:
 
 namespace {
 
-// One live session per canonical port path. The map holds weak pointers: the drivers own the sessions, and a
-// session closes its port when the last of them lets go.
-std::mutex& registry_mutex() {
-    static std::mutex m;
-    return m;
-}
-
-std::map<std::string, std::weak_ptr<IfrLink>>& registry() {
-    static std::map<std::string, std::weak_ptr<IfrLink>> sessions;
-    return sessions;
+// One live session per canonical port path. The drivers own the sessions, and a session closes its port when the last
+// of them lets go.
+util::SharedLinkRegistry<IfrLink>& registry() {
+    // NOLINTNEXTLINE(cppcoreguidelines-owning-memory): never destroyed (exit order)
+    static auto* sessions = new util::SharedLinkRegistry<IfrLink>;
+    return *sessions;
 }
 
 }  // namespace
@@ -481,21 +515,11 @@ std::shared_ptr<IfrLink> IfrLink::acquire(const IfrConnectionConfig& config) {
     std::string key = std::filesystem::canonical(config.serial_port, ec).string();
     if (ec) key = config.serial_port;  // a missing node: the open below reports it
 
-    // Held across the open, so a focuser and a rotator connecting at the same moment open the port once and
-    // the second joins. The open takes the serial-port registry's own lock inside; nothing takes this one
-    // under that, so the order is one way only. One lock for every port: a connect waits out another unit's
-    // handshake too (up to about 3 x (2 s read + 1 s sleep)). Only connects take it, never a getter, and a rig
-    // carries one iFR, so a per-port slot is not worth its code yet.
-    std::lock_guard<std::mutex> lock(registry_mutex());
-    auto& slot = registry()[key];
-    if (auto existing = slot.lock(); existing && existing->link_alive()) {
-        return existing;
-    }
+    // A focuser and a rotator connecting at the same moment open the port once and the second joins. A Connect that
+    // arrives while the last holder is still closing the port waits for that close.
     IfrConnectionConfig resolved = config;
     resolved.serial_port = key;
-    auto session = std::make_shared<IfrLink>(OpenTag{}, resolved);
-    slot = session;
-    return session;
+    return registry().acquire(key, [&resolved] { return std::make_unique<IfrLink>(OpenTag{}, resolved); });
 }
 
 IfrLink::IfrLink(OpenTag, const IfrConnectionConfig& config)
@@ -513,23 +537,25 @@ bool IfrLink::lose_link_if(const std::function<bool()>& stale, const std::string
 
 IfrFocuserStatus IfrLink::focuser_status() { return impl_->focuser_status(); }
 
-IfrAck IfrLink::focuser_move(std::int32_t position) {
+IfrAck IfrLink::focuser_move(std::int32_t position, const std::function<void()>& before_send) {
     char cmd[24];
     std::snprintf(cmd, sizeof(cmd), ":FM%07u#", static_cast<unsigned>(position < 0 ? 0 : position));
-    return impl_->command(cmd);
+    return impl_->command(cmd, before_send);
 }
 
-IfrAck IfrLink::focuser_halt() { return impl_->command(":FQ#"); }
+IfrAck IfrLink::focuser_halt() { return impl_->stop(":FQ#"); }
 
 IfrRotatorStatus IfrLink::rotator_status() { return impl_->rotator_status(); }
 
-IfrAck IfrLink::rotator_move(double position_deg) {
+IfrAck IfrLink::rotator_move(double position_deg, const std::function<void()>& before_send) {
     char cmd[24];
     std::snprintf(cmd, sizeof(cmd), ":RM%09ld#", rotator_units(position_deg));
-    return impl_->command(cmd);
+    return impl_->command(cmd, before_send);
 }
 
-IfrAck IfrLink::rotator_halt() { return impl_->command(":RQ#"); }
+IfrAck IfrLink::rotator_halt() { return impl_->stop(":RQ#"); }
+
+bool IfrLink::stop_waiting() const noexcept { return impl_->stop_waiting(); }
 
 IfrAck IfrLink::rotator_sync(double position_deg) {
     char cmd[24];
@@ -539,10 +565,11 @@ IfrAck IfrLink::rotator_sync(double position_deg) {
 
 IfrAck IfrLink::rotator_set_reverse(bool reversed) { return impl_->command(reversed ? ":RR0#" : ":RR1#"); }
 
-void reset_ifr_link_registry_for_testing() {
-    std::lock_guard<std::mutex> lock(registry_mutex());
-    registry().clear();
-}
+void IfrLink::rotator_serve_reversed(bool on) noexcept { impl_->serve_reversed(on); }
+
+void reset_ifr_link_registry_for_testing() { registry().clear_for_testing(); }
+
+util::SharedLinkSeams& ifr_link_registry_seams_for_testing() { return registry().seams_for_testing(); }
 
 const std::vector<std::string>& ifr_usb_tokens() {
     static const std::vector<std::string> tokens{"067b", "Prolific", "PL2303", "USB-Serial", "USB_Serial"};

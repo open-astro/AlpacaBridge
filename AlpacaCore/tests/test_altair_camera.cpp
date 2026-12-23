@@ -30,7 +30,9 @@
 #include "../src/catalog/builtin_descriptors.h"
 #include "catch2_compat.h"
 #include "driver_rig.h"
+#include "fake_task_clock.h"
 #include "fake_touptek_sdk.h"
+#include "toupcam_thermal_checks.h"
 
 namespace AlpacaError = alpacacore::AlpacaError;
 using alpacacore::test::FakeToupTekSDK;
@@ -135,7 +137,7 @@ TEST_CASE("Altair Camera Driver - Connected identity comes from the Altair SDK",
     CHECK(fake.last_opened_id == "altair-178m-0");
     CHECK(fake.ref_count("altair-178m-0") == 1);
     CHECK(driver->get_name() == "ALTAIR178M3");
-    CHECK(driver->get_sensor_name() == "ALTAIR178M3");
+    CHECK(driver->get_sensor_name().empty());  // the SDK names the camera model, never the sensor part (#3911)
     CHECK(driver->get_unique_id() == "ALTAIR_SN_FAKESN0001");
     CHECK(driver->get_camera_x_size() == 3040);
     CHECK(driver->get_camera_y_size() == 2048);
@@ -406,4 +408,23 @@ TEST_CASE("Altair Camera Driver - a failed IsPulseGuiding read raises the SDK er
     fake.raise_event(alpacacore::vendor::touptek::kToupEventDisconnected);
     require_alpaca_error([&] { (void)driver->get_is_pulse_guiding(); }, AlpacaError::NotConnected);
     driver->set_connected(false);
+}
+
+TEST_CASE("Altair Camera Driver - a thermal reading over 10 s old is refused through an exposure (#3924)",
+          "[altair][camera][unit][taskclock][issue3924]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeToupTekSDK fake;
+    fake.cameras.push_back(FakeToupTekSDK::default_camera("altair-0", "Altair One"));  // cooled
+    auto driver = alpacacore::vendor::altair::create_altair_camera(0, 0, fake, clock);
+    alpacacore::test::check_thermal_readings_through_an_exposure(*driver, fake, clock);
+}
+
+// Falsified by: touptek_camera_driver.cpp cooler_write() sending while an exposure runs.
+TEST_CASE("Altair Camera Driver - the cooler members send nothing during an exposure and the writes follow it (#3922)",
+          "[altair][camera][unit][taskclock][cooler][issue3922]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeToupTekSDK fake;
+    fake.cameras.push_back(FakeToupTekSDK::default_camera("altair-0", "Altair One"));  // cooled
+    auto driver = alpacacore::vendor::altair::create_altair_camera(0, 0, fake, clock);
+    alpacacore::test::check_cooler_through_an_exposure(*driver, fake, clock);
 }

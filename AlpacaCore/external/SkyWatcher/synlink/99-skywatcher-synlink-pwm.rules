@@ -8,4 +8,4 @@
 # names the SynLink is touched: other RK356x boards have PWM controllers at the same
 # addresses. Period, polarity and duty are set by the driver at connect, not here.
 SUBSYSTEM=="pwm", ACTION=="add", KERNEL=="pwmchip*", KERNELS=="fe6e0000.pwm|fe6e0020.pwm", \
-  RUN+="/bin/sh -c 'grep -qa SynLink /proc/device-tree/model || exit 0; d=/sys%p; [ -d $d/pwm0 ] || echo 0 > $d/export; for f in period duty_cycle polarity enable; do chgrp gpio $d/pwm0/$f && chmod g+w $d/pwm0/$f; done'"
+  RUN+="/bin/sh -c 'grep -qa SynLink /proc/device-tree/model || exit 0; d=/sys%p; [ -d $$d/pwm0 ] || echo 0 > $$d/export; for f in period duty_cycle polarity enable; do chgrp gpio $$d/pwm0/$$f && chmod g+w $$d/pwm0/$$f; done'"

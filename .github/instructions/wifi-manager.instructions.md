@@ -22,8 +22,14 @@ Related decision: [LAN surface threat model](../../docs/decisions/0007-lan-surfa
   secrets, so this cannot be confirmed from read-back — verify on hardware
   when in doubt.
 - One `sd_bus*` connection is not thread-safe: every method serializes on
-  one mutex, and that mutex must stay held across any waits between bus
-  calls (a review round caught an unlock-during-sleep race). Blocking work
+  one mutex. A wait between bus calls must not carry anything read from the
+  bus across an unlock (a review round caught an unlock-during-sleep race).
+  `scan()` waits 1.5 s for the driver with the mutex free, so other calls go
+  on, and afterwards it opens the bus and resolves the device again. One scan
+  runs at a time (`scan_mutex_`, only ever tried, taken before `mutex_`): a
+  parallel one returns `last_scan_`, or before any scan has ended the list
+  NetworkManager holds. Each of them would hold a server worker for the wait
+  otherwise, and one address may send enough to take them all. Blocking work
   that touches no bus state (nl80211 netlink) belongs outside that mutex,
   on its own serialization if ordering matters.
 - Vendor driver capability reports lie: RK3568 `bcmdhd` tells NM 2.4-only
@@ -50,6 +56,12 @@ Related decision: [LAN surface threat model](../../docs/decisions/0007-lan-surfa
   needs the real bus and refuses an injected backend). The fake must outlive the
   manager. Do not add production backends or route unrelated operations through
   it; injected instances refuse other operations before opening the system bus.
+- The manager opens its own connection with `sd_bus_open_system()`, never the
+  per-thread `sd_bus_default_system()`: requests run on many threads, and
+  releasing a default connection writes to the thread that opened it, which may
+  have ended. Every operation starts with `ensure_bus_locked()`, which lets
+  sd-bus notice a dropped connection (`sd_bus_process()`) and opens a new one,
+  so a restarted system bus needs no server restart (issue #3922).
 - Everything else is tested over a fake NetworkManager, not the profile seam:
   `AlpacaHTTP/tests/fake_nm_bus.cpp` defines every sd-bus call
   `wifi_manager.cpp` makes, and `socket(AF_NETLINK, ...)`, `send` and

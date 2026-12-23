@@ -83,6 +83,10 @@ struct RemoteAlpacaCameraSeams {
     /// In a command's caller that finds an earlier command still running, before it waits for it (commands reach the
     /// upstream in caller order), with no lock held, so a test knows the caller is waiting.
     util::TestHook<void()> command_waiting;
+    /// In a Disconnect once no command but a stop can send, before it joins the poll and the command slot, with
+    /// transition_mutex_ held and no other driver lock, so a test knows a command body that runs from then on is
+    /// refused.
+    util::TestHook<void()> disconnect;
     /// The state poll's slot. Set it while disconnected; the first frame is published before the thread starts.
     util::TestSpawn poll_spawn;
 };

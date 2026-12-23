@@ -84,7 +84,7 @@ constexpr std::uint8_t kPowerPortIndex = 2;
 constexpr int kHeaterCount = 2;
 constexpr int kSwitchesPerHeater = 5;
 
-constexpr double kNoTemperature = -127.0;
+constexpr double kNoTemperature = -127.0;  // inside the driver only: no reading, never served
 
 enum SwitchId : std::uint8_t {
     kHeaterPower = 0,  // per heater: id = heater * 5 + field
@@ -141,7 +141,7 @@ struct SwitchInfo {
     double max;
     double step;
     bool writable;
-    bool temperature;  // sanitized to -127 when out of range, not clamped
+    bool temperature;  // no reading when out of range, not clamped
 };
 
 constexpr const char* kPowerDescription = "Manual power (%); while regulating, sets the Manual level to return to";
@@ -152,20 +152,19 @@ constexpr const char* kRegulateDescription =
     "keeps its previous setting)";
 constexpr const char* kMarginDescription = "Regulate target (°C above dew point, 0-10)";
 
-// Sensor ranges are generous bounds so live readings always sit inside [Min, Max] (ConformU checks this); -127 is
-// the "no sensor" value, as the DS18B20 sentinel the WandererBox serves.
+// Sensor ranges are generous bounds so live readings always sit inside [Min, Max] (ConformU checks this).
 constexpr std::array<SwitchInfo, kSwitchCount> kSwitches{{
     {"Dew Heater 1 Power", kPowerDescription, 0, 100, 1, true, false},
     {"Dew Heater 1 Aggression", kAggressionDescription, 0, 10, 1, true, false},
     {"Dew Heater 1 Mode", "Dew heater 1 mode: 1 auto, 0 manual or shorted (read-only)", 0, 1, 1, false, false},
     {"Dew Heater 1 Output", kOutputDescription, 0, 120, 0.01, false, false},
-    {"Dew Heater 1 Ring Temperature", "Dew heater 1 thermistor (degC, read-only); -127 when none is attached", -127,
+    {"Dew Heater 1 Ring Temperature", "Dew heater 1 thermistor (degC, read-only); an error when none is attached", -127,
      150, 0.001, false, true},
     {"Dew Heater 2 Power", kPowerDescription, 0, 100, 1, true, false},
     {"Dew Heater 2 Aggression", kAggressionDescription, 0, 10, 1, true, false},
     {"Dew Heater 2 Mode", "Dew heater 2 mode: 1 auto, 0 manual or shorted (read-only)", 0, 1, 1, false, false},
     {"Dew Heater 2 Output", kOutputDescription, 0, 120, 0.01, false, false},
-    {"Dew Heater 2 Ring Temperature", "Dew heater 2 thermistor (degC, read-only); -127 when none is attached", -127,
+    {"Dew Heater 2 Ring Temperature", "Dew heater 2 thermistor (degC, read-only); an error when none is attached", -127,
      150, 0.001, false, true},
     {"12V Output", "12 V output on/off", 0, 1, 1, true, false},
     {"Ambient Temperature", "Ambient temperature (degC, read-only)", -127, 150, 0.001, false, true},
@@ -459,6 +458,10 @@ public:
         if (id < kHeaterCount * kSwitchesPerHeater && id % kSwitchesPerHeater == kHeaterPower) {
             if (const auto power = regulation_view(id / kSwitchesPerHeater).power_pct) return *power;
         }
+        if (!has_reading(id, frame)) {
+            throw AlpacaException("The controller reports no " + std::string(info(id).name) + " reading",
+                                  AlpacaError::DriverException);
+        }
         return value_of(id, frame);
     }
 
@@ -605,6 +608,15 @@ private:
             }
         }
         return sanitize(id, value);
+    }
+
+    // No ambient sensor: the controller then reports exactly -50 degC and 0 %. Either value alone is a reading.
+    static bool ambient_absent(const StateFrame& frame) { return frame.ambient_c == -50.0 && frame.humidity == 0.0; }
+
+    // False when the sensor behind @p id is not there or its temperature is out of range.
+    static bool has_reading(int id, const StateFrame& frame) {
+        if ((id == kAmbient || id == kHumidity || id == kDewPoint) && ambient_absent(frame)) return false;
+        return !info(id).temperature || value_of(id, frame) != kNoTemperature;
     }
 
     // The heater setting Regulate returns to: Auto at an aggression, or Manual at a power.
@@ -1074,12 +1086,10 @@ private:
 
     // Why a regulating heater cannot be regulated from `frame`, or nullopt when it can.
     std::optional<std::string> invalid_inputs(const StateFrame& frame, int heater) const {
-        if (sanitize(heater * kSwitchesPerHeater + kHeaterRing,
-                     frame.heaters[static_cast<std::size_t>(heater)].ring_c) == kNoTemperature) {
+        if (!has_reading(heater * kSwitchesPerHeater + kHeaterRing, frame)) {
             return "no ring thermistor reading";
         }
-        if ((frame.ambient_c == -50.0 && frame.humidity == 0.0) ||
-            sanitize(kDewPoint, frame.dew_point_c) == kNoTemperature) {
+        if (!has_reading(kDewPoint, frame)) {
             return "no ambient sensor";
         }
         // Dew point cannot exceed the air temperature; more than 1 degC above it is a sensor fault, not weather.

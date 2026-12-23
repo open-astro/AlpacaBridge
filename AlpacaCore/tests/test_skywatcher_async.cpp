@@ -3803,8 +3803,7 @@ TEST_CASE("SkyWatcher - an unknown board is Sky-Watcher Telescope with its code 
     FakeSkyWatcherSerialBoard mount(profile);
     auto driver = connected_driver(mount);
     CHECK(driver->get_name() == "Sky-Watcher Telescope");
-    CHECK(driver->get_description() ==
-          "Sky-Watcher EQMOD direct mount, unknown board code 0x7E, eps: unmeasured default");
+    CHECK(driver->get_description() == "Sky-Watcher EQMOD, unknown board 0x7E, eps: unmeasured default");
     driver->set_connected(false);
 }
 

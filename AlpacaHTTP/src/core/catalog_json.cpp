@@ -187,6 +187,8 @@ const char* role_to_string(Role role) {
             return "Secret";
         case Role::Discriminator:
             return "Discriminator";
+        case Role::Url:
+            return "Url";
     }
     return "Plain";
 }

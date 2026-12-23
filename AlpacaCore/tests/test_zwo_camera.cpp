@@ -342,7 +342,7 @@ TEST_CASE("ZWO Camera Driver - ElectronsPerADU and FullWellCapacity are not impl
 
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
-    CHECK(driver->get_sensor_name() == "Fake ZWO Camera");
+    CHECK(driver->get_sensor_name().empty());  // the SDK names the camera model, never the sensor part (#3911)
     for (const int gain : {0, 300}) {
         driver->set_gain(gain);
         require_alpaca_error([&] { (void)driver->get_electrons_per_adu(); },

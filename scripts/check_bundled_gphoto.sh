@@ -190,7 +190,37 @@ else
   fail "dpkg -L could not read the alpacabridge package: ${files}"
 fi
 
-# 9. Rig use: the running server maps libgphoto2 only from the bundle.
+# 9. The bundle holds exactly the camlibs the build script names. Each one parses data
+#    from a USB device, so an extra one is attack surface that no supported camera needs.
+camlibs="$(find "${BUNDLE_LIB}/libgphoto2" -name '*.so' -printf '%f\n' 2>/dev/null \
+  | sed 's/\.so$//' | LC_ALL=C sort | paste -sd, -)"
+if [ -n "${GPHOTO_CAMLIBS}" ] && [ "${camlibs}" = "${GPHOTO_CAMLIBS}" ]; then
+  pass "camlibs under ${BUNDLE_LIB}/libgphoto2: ${camlibs}"
+else
+  fail "camlibs under ${BUNDLE_LIB}/libgphoto2: '${camlibs}', expected '${GPHOTO_CAMLIBS}'"
+fi
+
+# 10. The installed library still lists the bodies SUPPORTED-DRIVERS.md names as tested,
+#     and a Sony one. print-camera-list loads the bundle through its own DT_RPATH.
+if models="$("${BUNDLE_LIB}/libgphoto2/print-camera-list" idlist 2>&1)"; then
+  missing=""
+  for model in "Canon EOS 4000D" "Canon EOS 70D" "Canon EOS 250D" "Canon EOS 600D" \
+    "Nikon DSC D3200" "Nikon DSC D3300" "Nikon DSC D5300" "Sony Alpha-A7 III (PC Control)"; do
+    # A line is "<vendor>:<product> <model>": 10 characters before the model.
+    cut -c11- <<< "${models}" | grep -xF "${model}" >/dev/null || missing+="${model}"$'\n'
+  done
+  if [ -n "${missing}" ]; then
+    indent <<< "${missing%$'\n'}"
+    fail "print-camera-list: supported cameras are missing from the camera list"
+  else
+    pass "print-camera-list: $(wc -l <<< "${models}") USB cameras, every supported body among them"
+  fi
+else
+  indent <<< "${models}"
+  fail "print-camera-list idlist failed"
+fi
+
+# 11. Rig use: the running server maps libgphoto2 only from the bundle.
 if [ -n "${PID}" ]; then
   # Reading another user's maps needs root; report that, not a missing mapping.
   if ! raw="$(cat "/proc/${PID}/maps" 2>&1)"; then

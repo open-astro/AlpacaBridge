@@ -30,8 +30,10 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 
 namespace alpacacore::util {
 
@@ -53,19 +55,25 @@ struct HttpResponse {
 // Ends a get_with() or head() call in flight from another thread: abort() makes the call throw HttpAborted within
 // about a second, and a call started while it is set throws at once without connecting. The caller owns it, keeps it
 // alive for the call and clears it with reset() before reusing it. Safe to call from any thread.
+//
+// A caller whose own state says when a call must end passes it as `also`: the call then ends while abort() was called
+// or `also` is true, and nothing has to be reset. It runs on the thread of the call, about once a second, so it takes
+// no lock and does not throw.
 class HttpAbort {
 public:
     HttpAbort() = default;
+    explicit HttpAbort(std::function<bool()> also) : also_(std::move(also)) {}
     HttpAbort(const HttpAbort&) = delete;
     HttpAbort& operator=(const HttpAbort&) = delete;
     ~HttpAbort() = default;
 
     void abort() { aborted_.store(true); }
     void reset() { aborted_.store(false); }
-    bool aborted() const { return aborted_.load(); }
+    bool aborted() const { return aborted_.load() || (also_ && also_()); }
 
 private:
     std::atomic<bool> aborted_{false};
+    const std::function<bool()> also_;
 };
 
 // What get_with() changes for one GET: an Accept header (empty sends the client's default) and the body cap, which

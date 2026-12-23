@@ -10,6 +10,8 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
+#include <alpacacore/camera_driver.h>
+#include <alpacacore/device_registry.h>
 #include <alpacahttp/server.h>
 #include <alpacahttp/util/logging_adapter.h>
 #include <alpacahttp/util/socket_utils.h>
@@ -25,10 +27,10 @@
 #include <chrono>
 #include <cstddef>
 #include <cstring>
-#include <limits>
 #include <optional>
-#include <stdexcept>
+#include <string>
 #include <system_error>
+#include <unordered_map>
 #include <utility>
 
 #include "thread_join.h"
@@ -42,6 +44,24 @@ namespace {
 // via an injectable joiner/detacher and a process-wide test hook. All call
 // sites below keep the exact one-arg call shape they had before the move.
 using detail::join_or_abandon;
+
+// A worker inside a remote camera's ImageArray waits for another computer, minutes when its download stalls: stop()
+// ends those downloads and refuses new ones before it joins the workers, and a start allows them again (issue #3924).
+void set_image_downloads_allowed(bool allowed) {
+    const auto cameras =
+        alpacacore::management::DeviceRegistry::instance().get_devices_by_type(alpacacore::DeviceType::Camera);
+    for (const auto& device : cameras) {
+        if (auto* camera = dynamic_cast<alpacacore::CameraDriver*>(device.get())) {
+            camera->set_image_downloads_allowed(allowed);
+        }
+    }
+}
+
+// How long stop() lets a response finish leaving before it ends the connection. Every
+// reply but an image fits the socket's send buffer, so it is gone in milliseconds and 2 s is ample even over a poor
+// Wi-Fi link; an image on such a link needs minutes, which the process does not have (systemd kills it after 90 s, and
+// the drivers' motor stops come after this).
+constexpr std::chrono::seconds kStopGrace{2};
 
 }  // namespace
 
@@ -93,9 +113,7 @@ void Server::set_restart_callback(std::function<void()> callback) {
 }
 
 Server::~Server() {
-    // First: the delayed shutdown/restart callback reaches this Server.
-    router_.cancel_delayed_callback();
-    stop();
+    shut_down();
     {
         // Anything stop() could not join because it ran on that thread.
         // Joined here, on whatever thread destroys the Server, so no server
@@ -152,7 +170,7 @@ void Server::reset_queues_for_start() {
 }
 
 void Server::start() {
-    if (running_) {
+    if (final_stop_ || running_) {
         return;
     }
 
@@ -160,12 +178,13 @@ void Server::start() {
     listener_failed_ = false;
     reset_queues_for_start();
     router_.set_stopping(false);
+    set_image_downloads_allowed(true);
     running_ = true;
     run_server();
 }
 
 void Server::start_async() {
-    if (running_) {
+    if (final_stop_ || running_) {
         return;
     }
 
@@ -180,6 +199,7 @@ void Server::start_async() {
     listener_failed_ = false;
     reset_queues_for_start();
     router_.set_stopping(false);
+    set_image_downloads_allowed(true);
     running_ = true;
     {
         // Same guard as join_server_thread(): the assignment is the other half
@@ -201,6 +221,46 @@ void Server::start_async() {
         ++server_thread_generation_;
         server_thread_cv_.notify_all();
     }
+}
+
+void Server::shut_down() {
+    // The flag first: a restart that is already past its delay stops the server and then starts nothing. The join
+    // second: once it returns, that restart is over and no later one can begin, so the stop() below is the last word.
+    final_stop_ = true;
+    router_.cancel_delayed_callback();
+    stop();
+}
+
+// Workers of a stopping server serve what is queued, then exit. What can hold one is a response a slow peer is still
+// taking (a camera frame, minutes on a slow link). It gets kStopGrace to end by itself; then its socket is shut down,
+// which ends the send at once. A handler that runs is left alone: the driver call it makes has its own bound. A request
+// that is still arriving holds no worker: the reactor closes it.
+void Server::cut_slow_connections() {
+    std::size_t cut = 0;
+    {
+        std::unique_lock<std::mutex> lock(queue_mutex_);
+        const auto sending = [](const Connection* conn) { return conn->phase == Connection::Phase::Sending; };
+        serving_cv_.wait_for(lock, kStopGrace, [this, &sending] {
+            return ready_queue_.empty() && std::none_of(serving_.begin(), serving_.end(), sending);
+        });
+        for (const Connection* conn : serving_) {
+            if (sending(conn)) {
+                ::shutdown(conn->fd, SHUT_RDWR);
+                ++cut;
+            }
+        }
+    }
+    if (cut > 0) {
+        util::log_info("Stopping: ended " + std::to_string(cut) + " response(s) a client was still reading");
+    }
+}
+
+void Server::set_phase(Connection& conn, Connection::Phase phase) {
+    {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        conn.phase = phase;
+    }
+    serving_cv_.notify_all();
 }
 
 void Server::stop() {
@@ -233,13 +293,14 @@ void Server::stop() {
 
     util::log_info("Stopping HTTP server...");
     router_.set_stopping(true);
+    set_image_downloads_allowed(false);
     running_ = false;
     const auto current_id = std::this_thread::get_id();
-    // Phases 1 and 2 run under lifecycle_mutex_, serialized against
+    // Phases 1 to 3 run under lifecycle_mutex_, serialized against
     // run_server()'s spawn phase: either that phase ran first and every
     // thread it made is in worker_threads_ and counted in worker_count_, or
     // it runs after this and sees running_ false and spawns nothing. The
-    // mutex is released before phase 3 joins the server thread, which may be
+    // mutex is released before phase 4 joins the server thread, which may be
     // about to take it for exactly that check.
     {
         std::lock_guard<std::mutex> lifecycle(lifecycle_mutex_);
@@ -254,29 +315,8 @@ void Server::stop() {
             reactor_accepting_ = false;
         }
         wake_reactor();
-        // The RTC probe timer, woken out of its wait the same way. It holds
-        // no connections and serves no request, so it can go first; a pass
-        // already in flight finishes before the flag is observed. That pass
-        // can be an RTC read (bounded by the bus timeout, #314) or, since
-        // #547, a client-silence watchdog tick inside get_slewing()/
-        // abort_slew()/move_axis() on every registered telescope, each
-        // bounded by that mount's own transport timeouts (Sky-Watcher's stop
-        // confirm alone is kAxisStopTimeout = 5 s per axis). The join below
-        // has no deadline of its own.
-        {
-            std::lock_guard<std::mutex> lock(rtc_probe_mutex_);
-            rtc_probe_stop_ = true;
-        }
-        rtc_probe_cv_.notify_all();
         // Threads a previous stop() could not join because it ran on them.
         join_orphaned_threads(current_id);
-        if (rtc_probe_thread_.joinable()) {
-            if (rtc_probe_thread_.get_id() == current_id) {
-                orphaned_threads_.push_back(std::move(rtc_probe_thread_));
-            } else {
-                join_or_abandon(rtc_probe_thread_, "stop (rtc_probe_thread_)");
-            }
-        }
         if (reactor_thread_.joinable()) {
             // The reactor runs no handler code, so it cannot be the caller;
             // the orphan branch is kept only so a future bug cannot deadlock.
@@ -289,13 +329,18 @@ void Server::stop() {
 
         // 2. Workers. Each finishes what is queued (every response from now on
         //    carries Connection: close, since running_ is false) and exits.
+        std::size_t withheld = 0;
         {
             std::lock_guard<std::mutex> lock(queue_mutex_);
             shutdown_workers_ = true;
+            withheld = std::exchange(withheld_permits_, 0);
         }
         // One permit per live worker, including any detached one that is no
-        // longer in worker_threads_, so none stays blocked on the semaphore.
-        ready_signal_.release(static_cast<std::ptrdiff_t>(worker_count_.load(std::memory_order_relaxed)));
+        // longer in worker_threads_, so none stays blocked on the semaphore,
+        // and one per connection held back by its address's share, which a
+        // stop no longer applies.
+        ready_signal_.release(static_cast<std::ptrdiff_t>(worker_count_.load(std::memory_order_relaxed) + withheld));
+        cut_slow_connections();
         // All joinable: run_server() emplaced them and only this loop, which
         // clears the vector after it, joins them.
         for (auto& thread : worker_threads_) {
@@ -313,9 +358,32 @@ void Server::stop() {
             join_or_abandon(thread, "stop (worker_threads_)");
         }
         worker_threads_.clear();
+
+        // 3. The timer thread last: it stops a MoveAxis whose client went
+        //    silent and the driver's other leases (Router::
+        //    run_motion_watchdogs()), so it runs until no request can reach a
+        //    driver any more. A pass already in flight finishes before the
+        //    flag is observed. That pass can be an RTC read (bounded by the
+        //    bus timeout, #314) or, since #547, a client-silence watchdog tick
+        //    inside get_slewing()/abort_slew()/move_axis() on every registered
+        //    telescope, each bounded by that mount's own transport timeouts
+        //    (Sky-Watcher's stop confirm alone is kAxisStopTimeout = 5 s per
+        //    axis). The join below has no deadline of its own.
+        {
+            std::lock_guard<std::mutex> lock(rtc_probe_mutex_);
+            rtc_probe_stop_ = true;
+        }
+        rtc_probe_cv_.notify_all();
+        if (rtc_probe_thread_.joinable()) {
+            if (rtc_probe_thread_.get_id() == current_id) {
+                orphaned_threads_.push_back(std::move(rtc_probe_thread_));
+            } else {
+                join_or_abandon(rtc_probe_thread_, "stop (rtc_probe_thread_)");
+            }
+        }
     }
 
-    // 3. Listener: shutdown before close so a blocked accept() wakes up.
+    // 4. Listener: shutdown before close so a blocked accept() wakes up.
     auto fd = server_fd_.exchange(util::kInvalidSocket);
     if (fd != util::kInvalidSocket) {
         util::socket_shutdown(fd);
@@ -520,13 +588,28 @@ namespace {
 // refused connections rather than a short wait.
 constexpr int kListenBacklog = 64;
 
-// Per-connection socket timeout: a peer that stalls mid-request (slowloris)
-// or mid-response is disconnected after this many seconds without progress.
+// Per-connection socket timeout: a peer that sends no first request, or stalls
+// mid-response, is disconnected after this many seconds without progress.
 // A response also has a finite size-scaled whole-response deadline.
 constexpr int kSocketTimeoutSeconds = 30;
 
 // Window for the one log line about connections refused by the per-IP cap.
 constexpr int kPerIpRefusalLogSeconds = 60;
+
+// accept() failures that last until something is freed. The waiting client
+// stays in the backlog, so select() reports the listener ready again at once:
+// the accept loop waits this long between two tries, and logs one line per
+// kAcceptFailureLogSeconds.
+constexpr auto kAcceptShortageWait = std::chrono::milliseconds(100);
+constexpr int kAcceptFailureLogSeconds = 60;
+
+bool is_resource_shortage(int err) { return err == EMFILE || err == ENFILE || err == ENOBUFS || err == ENOMEM; }
+
+// Open connections one IPv6 /64 network may hold, as a multiple of
+// Config::max_connections_per_ip: 128 of the 512 by default. Larger than the
+// cap of one address because every IPv6 client of a home network usually
+// shares one /64.
+constexpr std::size_t kNetworkConnectionFactor = 4;
 
 // Resolve the peer address once per connection so the router can
 // discriminate clients that send no ClientID in the per-client Connected
@@ -550,6 +633,22 @@ std::string peer_address_string(const struct sockaddr_storage& peer) {
         }
     }
     return addr_buf;
+}
+
+// The /64 network of an IPv6 peer, the block a host picks its own addresses
+// from; empty for an IPv4 peer, v4-mapped included.
+std::string peer_network_string(const struct sockaddr_storage& peer) {
+    if (peer.ss_family != AF_INET6) {
+        return "";
+    }
+    struct in6_addr network = reinterpret_cast<const struct sockaddr_in6*>(&peer)->sin6_addr;
+    if (IN6_IS_ADDR_V4MAPPED(&network)) {
+        return "";
+    }
+    std::memset(&network.s6_addr[8], 0, 8);
+    char buffer[INET6_ADDRSTRLEN] = {0};
+    inet_ntop(AF_INET6, &network, buffer, sizeof(buffer));
+    return std::string(buffer) + "/64";
 }
 
 // Create a bound, listening HTTP socket on `port`. Prefers a dual-stack IPv6
@@ -736,6 +835,10 @@ void Server::run_server() {
         {
             std::lock_guard<std::mutex> lock(queue_mutex_);
             generation = ++worker_generation_;
+            // The shares are of this pool: a request a left-over worker is
+            // still serving takes none of these workers.
+            serving_per_client_.clear();
+            withheld_permits_ = 0;
         }
         // One permit per worker still alive from a previous generation
         // (detached across a restart), so each wakes, sees its generation is
@@ -758,6 +861,7 @@ void Server::run_server() {
     const std::size_t max_per_ip = config_.max_connections_per_ip();
     std::chrono::steady_clock::time_point last_refusal_log{};
     std::size_t refused_since_log = 0;
+    auto last_shortage_log = calls_.now() - std::chrono::seconds(kAcceptFailureLogSeconds);
 
     // Accept connections using select() to allow checking running_ flag periodically
     while (running_) {
@@ -828,6 +932,15 @@ void Server::run_server() {
                         break;
                     }
                     continue;
+                } else if (is_resource_shortage(err)) {
+                    const auto now = calls_.now();
+                    if (now - last_shortage_log >= std::chrono::seconds(kAcceptFailureLogSeconds)) {
+                        util::log_error("Failed to accept connection: " + util::socket_error_message(err) +
+                                        "; new clients wait until descriptors or memory are free");
+                        last_shortage_log = now;
+                    }
+                    calls_.sleep_for(kAcceptShortageWait);
+                    continue;
                 } else {
                     if (running_) {
                         util::log_error("Failed to accept connection: " + util::socket_error_message(err));
@@ -836,9 +949,8 @@ void Server::run_server() {
                 }
             }
 
-            // Bound how long a slow or stalled peer can hold a worker mid-
-            // request (slowloris). Fail closed: without recv/send timeouts a
-            // stalled request could pin a worker forever.
+            // Bound how long a stalled peer can hold a worker. Fail closed:
+            // without recv/send timeouts one could pin a worker forever.
             if (!calls_.set_timeouts(client_fd, kSocketTimeoutSeconds)) {
                 util::log_warning("Dropping connection, failed to set socket timeouts: " +
                                   util::socket_error_message(util::socket_get_last_error()));
@@ -847,27 +959,37 @@ void Server::run_server() {
             }
 
             std::string remote_address = peer_address_string(client_address);
+            std::string remote_network = peer_network_string(client_address);
             {
                 // Checked before the connection takes a worker or a keep-alive
                 // slot. Refused with no response: the client has sent nothing
                 // yet, and an answer would cost a write per attempt.
                 std::lock_guard<std::mutex> lock(per_ip_mutex_);
-                std::size_t& held = per_ip_connections_[remote_address];
-                if (max_per_ip > 0 && held >= max_per_ip) {
+                const auto held = [this](const std::string& key) {
+                    const auto it = per_ip_connections_.find(key);
+                    return it == per_ip_connections_.end() ? std::size_t{0} : it->second;
+                };
+                const bool network_full =
+                    !remote_network.empty() && held(remote_network) >= max_per_ip * kNetworkConnectionFactor;
+                if (max_per_ip > 0 && (network_full || held(remote_address) >= max_per_ip)) {
                     util::socket_close(client_fd);
                     ++refused_since_log;
                     const auto now = calls_.now();
                     if (now - last_refusal_log >= std::chrono::seconds(kPerIpRefusalLogSeconds)) {
                         util::log_info("Refused " + std::to_string(refused_since_log) +
                                        " connection(s) over the limit of " + std::to_string(max_per_ip) +
-                                       " open connections per address (http.max_connections_per_ip), the latest from " +
-                                       remote_address);
+                                       " open connections per address (http.max_connections_per_ip) or " +
+                                       std::to_string(max_per_ip * kNetworkConnectionFactor) +
+                                       " per IPv6 /64 network, the latest from " + remote_address);
                         last_refusal_log = now;
                         refused_since_log = 0;
                     }
                     continue;
                 }
-                ++held;
+                ++per_ip_connections_[remote_address];
+                if (!remote_network.empty()) {
+                    ++per_ip_connections_[remote_network];
+                }
             }
 
             if (send_buffer_bytes_ > 0) {
@@ -877,10 +999,10 @@ void Server::run_server() {
             auto conn = std::make_unique<Connection>();
             conn->fd = client_fd;
             conn->remote_address = std::move(remote_address);
+            conn->remote_network = std::move(remote_network);
             conn->opened_at = calls_.now();
-            // The first request gets the same slowloris bound a worker's recv
-            // would have given it, but waited out on the reactor: a client
-            // that connects and never sends costs no worker at all.
+            // Waited out on the reactor, like the rest of the request once it
+            // begins: a client that connects and never sends costs no worker.
             conn->deadline = conn->opened_at + std::chrono::seconds(kSocketTimeoutSeconds);
             live_connections_.fetch_add(1, std::memory_order_relaxed);
             park_connection(std::move(conn));
@@ -902,20 +1024,42 @@ void Server::run_server() {
 
 namespace {
 
-// Upper bound on how long a whole request may take to arrive (headers +
-// body). Complements SO_RCVTIMEO, which only bounds the gap between bytes —
-// large ImageArray responses are unaffected (this bounds the read side only).
-constexpr int kRequestDeadlineSeconds = 120;
-
 // Upper bound on how long the request line and headers of one request may take
-// to arrive once a worker starts reading them, on every request, keep-alive
-// ones included (issue #1694). The worker waits for each header recv only as
-// long as this deadline leaves, so a peer that trickles one byte at a time
-// cannot hold a worker for the whole request deadline plus a final 30 s recv
-// (about 150 s): with every worker pinned that way, NINA and ConformU queue
-// behind it. The per-address connection cap is no mitigation, since its default
-// equals the pool size. A real client sends its headers in one write.
+// to arrive after its first byte, on every request, keep-alive ones included
+// (issue #1694). The reactor collects them, so a peer that trickles one byte
+// at a time costs a connection and no worker; this bounds how long it keeps
+// that connection. A real client sends its headers in one write.
 constexpr int kHeaderDeadlineSeconds = 10;
+
+// Upper bound on how long the body of one request may take to arrive once its
+// headers are in, collected by the reactor too. A body is at most 64 KiB
+// (Request::kMaxBodyBytes), so this asks for about 2 KiB/s; a pause a slow
+// link needs still fits.
+constexpr int kBodyDeadlineSeconds = 30;
+
+// Memory for requests that are still arriving or wait for a worker. Each
+// connection may use kFreeCollectedBytes, more than the requests of the known
+// clients need; what larger requests use past that is counted, and a request
+// that takes the total over kMaxCollectedBytes is answered 503. So many large
+// requests at once can make the server refuse a large one, never a normal one.
+constexpr std::size_t kFreeCollectedBytes = std::size_t{16} * 1024;
+constexpr std::size_t kMaxCollectedBytes = std::size_t{16} * 1024 * 1024;
+
+// How many of the `pool` workers requests from one peer address may hold at
+// the same time: half, so the default pool of 32 gives 16 and keeps 16 for
+// everyone else. A worker gets only requests that have arrived in full, but a
+// slow device call holds it, and a client that reads a large response slowly
+// may hold it for minutes. Requests over the share wait in the queue, so
+// several programs on one machine still get every answer. At least two, so a
+// client with one slow request in progress can still send another, such as an
+// abort.
+constexpr std::size_t worker_share_per_address(std::size_t pool) {
+    return std::min(pool, std::max<std::size_t>(pool / 2, 2));
+}
+
+// The same bound for one IPv6 /64 network: three quarters of the pool, so a
+// host that takes a new address for every connection leaves the rest free.
+constexpr std::size_t worker_share_per_network(std::size_t pool) { return pool - pool / 4; }
 
 // Finite whole-response allowance: the greater of 120 s and the serialized
 // header/body bytes at 64 KiB/s, rounded up by util::send_budget. Large images
@@ -960,22 +1104,17 @@ constexpr std::uint64_t kMaxRequestsPerConnection = 1000;
 // few minutes, negligible next to the per-request handshake keep-alive
 // exists to avoid. Lives in Config so the cap can be tested.
 
-// Upper bound on the request line + headers; larger header blocks are
-// rejected before any body is read.
-constexpr std::size_t kMaxHeaderBytes = std::size_t{64} * 1024;
-
-void send_error(util::SocketHandle socket_fd, int status, const char* reason, const char* body) {
-    Response error_response;
-    error_response.set_status(status, reason);
-    error_response.set_body(body);
-    const std::string response_headers = error_response.to_header_string();
-    const std::string& response_body = error_response.body();
-    util::socket_send_allv(
-        socket_fd, response_headers.data(), response_headers.size(), response_body.data(), response_body.size(),
-        std::chrono::steady_clock::now() +
-            util::send_budget(response_headers.size() + response_body.size(), kSendDeadline, kSendMinBytesPerSecond),
-        kSendStall);
+// Take one from a per-client count and erase it at zero. A key that was never
+// counted (the empty network of an IPv4 peer) is ignored.
+void release_count(std::unordered_map<std::string, std::size_t>& counts, const std::string& key) {
+    const auto it = counts.find(key);
+    if (it != counts.end() && --it->second == 0) {
+        counts.erase(it);
+    }
 }
+
+// Answers a request that is refused before it is routed: status, reason, body.
+using SendError = std::function<void(int, const char*, const char*)>;
 
 // True when the client wants the connection kept open after this request
 // (RFC 7230 §6.3): HTTP/1.1 persists unless it says "Connection: close";
@@ -1026,7 +1165,7 @@ bool wants_keep_alive(const Request& request) {
 //
 // Deliberately not re-checked here: the HTTP version and the Connection
 // tokens (wants_keep_alive owns those, and this is ANDed with it), and
-// Transfer-Encoding (read_request answers 501 and drops the connection
+// Transfer-Encoding (RequestCollector answers 501 and drops the connection
 // before routing, since an undecodable body means we cannot know where the
 // next request starts).
 bool may_persist(const Request& request, const Response& response) {
@@ -1050,229 +1189,64 @@ bool may_persist(const Request& request, const Response& response) {
     return true;
 }
 
-// Wait until `socket_fd` has bytes to read, or the peer closed or failed (the
-// recv that follows reports which), or `deadline` passed. False only for the
-// deadline.
-bool wait_readable_until(util::SocketHandle socket_fd, std::chrono::steady_clock::time_point deadline,
-                         const Server::SystemCalls& calls) {
-    for (;;) {
-        const auto left = deadline - calls.now();
-        if (left <= std::chrono::steady_clock::duration::zero()) {
-            return false;
-        }
-        // Rounded up, so a sub-millisecond remainder waits instead of spinning.
-        const auto left_ms = std::chrono::ceil<std::chrono::milliseconds>(left).count();
-        struct pollfd pfd {};
-        pfd.fd = socket_fd;
-        pfd.events = POLLIN;
-        const int ready =
-            calls.poll(&pfd, 1, static_cast<int>(std::min<long long>(left_ms, std::numeric_limits<int>::max())));
-        if (ready > 0 || (ready < 0 && errno != EINTR)) {
-            return true;
-        }
-    }
-}
-
-// Read one full HTTP request: loop until the end-of-headers marker, then read
-// exactly Content-Length body bytes (bounded by Request::kMaxBodyBytes).
-// `raw_request` may arrive holding bytes left over from the previous request
-// on a keep-alive connection (a pipelining client); any bytes past the end of
-// this request are handed back in `surplus` for the next call.
-// Returns false after sending an error response where possible (on a dead or
-// timed-out socket nothing can be sent); the caller closes the connection.
-//
-// The header phase ends at `header_budget` from entry (kHeaderDeadlineSeconds
-// in production): each header recv waits only for the time that leaves, and
-// the deadline is answered 408. Every body recv runs under the per-request
-// kSocketTimeoutSeconds bound set at accept time. The wait BETWEEN requests
-// never happens in this function: a worker only reads a connection the reactor
-// has already seen become readable (or one with carried bytes), so by the time
-// we get here the request has begun arriving and deserves the same budget as
-// request 1.
-bool read_request(util::SocketHandle socket_fd, std::string& raw_request, std::string& surplus,
-                  std::chrono::milliseconds header_budget, const Server::SystemCalls& calls) {
-    char buffer[8192];
-
-    // Total-request wall-clock deadline. SO_RCVTIMEO bounds each individual
-    // recv, but a peer trickling one byte per just-under-timeout interval
-    // would pass every per-recv check and pin this worker indefinitely.
-    const auto started = calls.now();
-    const auto deadline = started + std::chrono::seconds(kRequestDeadlineSeconds);
-    const auto header_deadline = std::min(deadline, started + header_budget);
-
-    // Skip any empty line(s) before the request line. RFC 7230 §3.5 says a
-    // server SHOULD do this, and on a persistent connection it matters:
-    // several client stacks leave a stray CRLF on the wire after a body, and
-    // Request::parse rejects an empty request line. Before keep-alive those
-    // bytes died with the connection; now they would 400 a session the client
-    // believes is still good. Re-applied after every recv, since a chunk can
-    // be nothing but padding.
-    auto strip_leading_crlf = [&raw_request]() {
-        std::size_t skip = 0;
-        while (raw_request.compare(skip, 2, "\r\n") == 0) {
-            skip += 2;
-        }
-        if (skip > 0) {
-            raw_request.erase(0, skip);
-        }
-    };
-
-    // Read until \r\n\r\n (end of headers), each recv waiting no longer than
-    // the header deadline leaves. Carried-over bytes may already hold the
-    // terminator, so look before the first recv.
-    strip_leading_crlf();
-    std::size_t header_end = raw_request.find("\r\n\r\n");
-    while (header_end == std::string::npos) {
-        // Enforce the header-size cap before reading more: without a
-        // terminator the whole buffer is header so far.
-        if (raw_request.size() > kMaxHeaderBytes) {
-            send_error(socket_fd, 431, "Request Header Fields Too Large", "Request headers too large");
-            return false;
-        }
-        if (!wait_readable_until(socket_fd, header_deadline, calls)) {
-            send_error(socket_fd, 408, "Request Timeout", "Request headers took too long to arrive");
-            return false;
-        }
-        int bytes_read = calls.recv(socket_fd, buffer, static_cast<int>(sizeof(buffer)));
-        if (bytes_read <= 0) {
-            // Peer closed, error, or receive timeout: drop the connection.
-            return false;
-        }
-        if (calls.now() > deadline) {
-            send_error(socket_fd, 408, "Request Timeout", "Request took too long to arrive");
-            return false;
-        }
-        raw_request.append(buffer, static_cast<std::size_t>(bytes_read));
-        strip_leading_crlf();
-        header_end = raw_request.find("\r\n\r\n");
-    }
-    // The chunk that finds the terminator is size-checked too — otherwise it
-    // could push the header block up to one recv buffer past the cap
-    // unchecked. Only the bytes up to the terminator count as headers.
-    if (header_end > kMaxHeaderBytes) {
-        send_error(socket_fd, 431, "Request Header Fields Too Large", "Request headers too large");
-        return false;
-    }
-
-    // Parse Content-Length (case-insensitive) out of the header block
-    std::size_t content_length = 0;
-    {
-        // Refuse lines Request::parse would read differently from the
-        // exact-name scan below (whitespace before the colon, a leading
-        // space, a bare CR or LF in the request line or a header line), so
-        // the body framing cannot desync (#1692).
-        const std::size_t request_line_end = raw_request.find("\r\n");
-        if (std::string_view(raw_request).substr(0, request_line_end).find_first_of("\r\n") != std::string_view::npos) {
-            send_error(socket_fd, 400, "Bad Request", "Invalid request line");
-            return false;
-        }
-        for (std::size_t start = request_line_end; start != std::string::npos && start < header_end;) {
-            start += 2;
-            const std::size_t eol = raw_request.find("\r\n", start);
-            if (!Request::header_line_ok(std::string_view(raw_request).substr(start, eol - start))) {
-                send_error(socket_fd, 400, "Bad Request", "Invalid header name");
-                return false;
-            }
-            start = eol;
-        }
-        std::string headers = raw_request.substr(0, header_end + 2);
-        std::transform(headers.begin(), headers.end(), headers.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        // Reject Transfer-Encoding outright: this server frames request
-        // bodies from Content-Length only, so a chunked body would be read
-        // as a zero-length body and its chunk framing left on the wire. That
-        // was harmless while every connection closed after one request; on a
-        // persistent connection those bytes are parsed as the NEXT request,
-        // which desynchronizes the stream (the client gets its response plus
-        // a spurious 400) and is request-smuggling-shaped behind any
-        // intermediary that does understand chunked. 501 is the honest
-        // answer for a transfer coding we do not implement (RFC 7230 §3.3.1);
-        // the connection closes because we cannot know where the body ended.
-        if (headers.find("\r\ntransfer-encoding:") != std::string::npos) {
-            send_error(socket_fd, 501, "Not Implemented", "Transfer-Encoding is not supported");
-            return false;
-        }
-        auto pos = headers.find("\r\ncontent-length:");
-        if (pos != std::string::npos) {
-            // Reject duplicate Content-Length headers outright (RFC 7230 §3.3.2)
-            // instead of one layer using the first and another the last.
-            if (headers.find("\r\ncontent-length:", pos + 1) != std::string::npos) {
-                send_error(socket_fd, 400, "Bad Request", "Duplicate Content-Length");
-                return false;
-            }
-            pos += std::strlen("\r\ncontent-length:");
-            auto eol = headers.find("\r\n", pos);
-            std::string value = headers.substr(pos, eol - pos);
-            // Trim surrounding whitespace
-            value.erase(0, value.find_first_not_of(" \t"));
-            value.erase(value.find_last_not_of(" \t") + 1);
-            try {
-                std::size_t consumed = 0;
-                content_length = std::stoul(value, &consumed);
-                if (consumed != value.size()) {
-                    throw std::invalid_argument("trailing garbage");
-                }
-            } catch (...) {
-                send_error(socket_fd, 400, "Bad Request", "Invalid Content-Length");
-                return false;
-            }
-            if (content_length > Request::kMaxBodyBytes) {
-                send_error(socket_fd, 413, "Payload Too Large", "Request body too large");
-                return false;
-            }
-        }
-    }
-
-    // Read exactly Content-Length body bytes
-    const std::size_t expected_total = header_end + 4 + content_length;
-    while (raw_request.size() < expected_total) {
-        std::size_t remaining = expected_total - raw_request.size();
-        int chunk = static_cast<int>(std::min(remaining, sizeof(buffer)));
-        int bytes_read = calls.recv(socket_fd, buffer, chunk);
-        if (bytes_read <= 0) {
-            return false;
-        }
-        if (calls.now() > deadline) {
-            send_error(socket_fd, 408, "Request Timeout", "Request took too long to arrive");
-            return false;
-        }
-        raw_request.append(buffer, static_cast<std::size_t>(bytes_read));
-    }
-
-    // The body loop never over-reads, but the header phase can pull in the
-    // start of a pipelined next request; hand those bytes back to the caller.
-    if (raw_request.size() > expected_total) {
-        surplus.assign(raw_request, expected_total, std::string::npos);
-        raw_request.resize(expected_total);
-    }
-
-    return true;
-}
-
 }  // namespace
 
-// Serve exactly one request on `conn`. Returns KeepOpen when the connection
-// may persist (the caller decides whether to keep serving carried bytes or
-// hand it back to the reactor) and Close when it must end: the client asked,
-// the request was malformed, a cap fired, the server is stopping, the
-// exchange was not framed with certainty, or a send failed.
+void Server::send_error(Connection& conn, int status, const char* reason, const char* body) {
+    Response error_response;
+    error_response.set_status(status, reason);
+    error_response.set_body(body);
+    (void)send_response(conn, error_response);
+}
+
+// Send both buffers as one vectored write: small responses avoid the Nagle/delayed-ACK stall of separate header/body
+// sends, and large bodies do not require a second full-sized HTTP response string. False when it was not fully sent.
+bool Server::send_response(Connection& conn, const Response& response) {
+    const std::string headers = response.to_header_string();
+    const std::string& body = response.body();
+    const std::string_view tail = response.body_tail();  // a shared camera frame (#1716)
+    const std::size_t bytes = headers.size() + body.size() + tail.size();
+    auto budget = send_deadline_.count() > 0 ? util::send_budget(bytes, send_deadline_, send_min_bytes_per_second_)
+                                             : util::send_budget(bytes, kSendDeadline, kSendMinBytesPerSecond);
+    {
+        // A response that begins once the server stops gets the grace itself as its deadline, so cut_slow_connections()
+        // leaves it alone: the short reply to a driver call that outlasted the grace still goes out.
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        conn.phase = shutdown_workers_ ? Connection::Phase::SendingBounded : Connection::Phase::Sending;
+        if (shutdown_workers_) {
+            budget = std::min<std::chrono::milliseconds>(budget, kStopGrace);
+        }
+    }
+    const bool sent = util::socket_send_allv(conn.fd, headers.data(), headers.size(), body.data(), body.size(),
+                                             tail.data(), tail.size(), std::chrono::steady_clock::now() + budget,
+                                             send_stall_.count() > 0 ? send_stall_ : kSendStall);
+    const int error = util::socket_get_last_error();
+    set_phase(conn, Connection::Phase::Handling);
+    if (!sent) {
+        // A client that stops reading triggers this, so not WARNING (decision 0007 rule 9).
+        util::log_info("Closing connection, response not fully sent: " + util::socket_error_message(error));
+    }
+    return sent;
+}
+
+// Serve the one request collected on `conn`, or answer the one that was
+// refused. Returns KeepOpen when the connection may persist (the caller decides
+// whether to serve the next request, if that has arrived in full too, or hand
+// it back to the reactor) and Close when it must end: the client asked, the
+// request was malformed, a cap fired, the server is stopping, the exchange was
+// not framed with certainty, or a send failed.
 Server::ServeResult Server::serve_one_request(Connection& conn) {
-    // Read request (headers, then exactly Content-Length body bytes). Bytes
-    // read past the end of one request (a pipelining client) seed the next.
-    std::string raw_request = std::move(conn.carried);
-    conn.carried.clear();
-    if (!read_request(conn.fd, raw_request, conn.carried,
-                      header_deadline_.count() > 0
-                          ? header_deadline_
-                          : std::chrono::milliseconds(std::chrono::seconds(kHeaderDeadlineSeconds)),
-                      calls_)) {
+    if (conn.request.state() == RequestCollector::State::Refused) {
+        const RequestCollector::Refusal& refusal = conn.request.refusal();
+        send_error(conn, refusal.status, refusal.reason, refusal.body);
         return ServeResult::Close;
     }
+    const std::string raw_request = conn.request.take();
+    charge_collected(conn);
 
     // Parse request
     Request request;
     if (!request.parse(raw_request)) {
-        send_error(conn.fd, 400, "Bad Request", "Invalid request");
+        send_error(conn, 400, "Bad Request", "Invalid request");
         return ServeResult::Close;
     }
     request.set_remote_address(conn.remote_address);
@@ -1335,23 +1309,7 @@ Server::ServeResult Server::serve_one_request(Connection& conn) {
     // header unset, since Response::to_header_string() defaults to "close".
     response.set_header("Connection", keep_alive ? "keep-alive" : "close");
 
-    // Send both buffers as one vectored write: small responses avoid the
-    // Nagle/delayed-ACK stall of separate header/body sends, and large bodies
-    // do not require a second full-sized HTTP response string.
-    const std::string response_headers = response.to_header_string();
-    const std::string& response_body = response.body();
-    const std::string_view response_tail = response.body_tail();  // a shared camera frame (#1716)
-    const std::size_t response_bytes = response_headers.size() + response_body.size() + response_tail.size();
-    const auto send_deadline =
-        std::chrono::steady_clock::now() +
-        (send_deadline_.count() > 0 ? util::send_budget(response_bytes, send_deadline_, send_min_bytes_per_second_)
-                                    : util::send_budget(response_bytes, kSendDeadline, kSendMinBytesPerSecond));
-    if (!util::socket_send_allv(conn.fd, response_headers.data(), response_headers.size(), response_body.data(),
-                                response_body.size(), response_tail.data(), response_tail.size(), send_deadline,
-                                send_stall_.count() > 0 ? send_stall_ : kSendStall)) {
-        // A client that stops reading triggers this, so not WARNING (decision 0007 rule 9).
-        util::log_info("Closing connection, response not fully sent: " +
-                       util::socket_error_message(util::socket_get_last_error()));
+    if (!send_response(conn, response)) {
         return ServeResult::Close;
     }
 
@@ -1386,10 +1344,7 @@ void Server::worker_thread(std::uint64_t generation) {
                 break;
             }
 
-            if (!ready_queue_.empty()) {
-                conn = std::move(ready_queue_.front());
-                ready_queue_.pop_front();
-            }
+            conn = take_ready_locked();
         }
         if (!conn) {
             continue;
@@ -1402,22 +1357,16 @@ void Server::worker_thread(std::uint64_t generation) {
             continue;
         }
 
-        // Serve the request the reactor saw arrive. Then keep going only
-        // while there are buffered bytes from a pipelining client: the
-        // reactor polls the socket and would never see them. A lone stray
-        // CRLF after a body is not a request, so it is stripped before that
-        // decision -- otherwise the worker would sit in recv waiting for a
-        // request that may be seconds away, which is exactly the idle wait
-        // the reactor exists to take off the pool.
+        // Serve the request the reactor collected. Then keep going only
+        // while the next request of a pipelining client is already here in
+        // full: the reactor polls the socket and would never see it. A
+        // request that has only begun goes back to the reactor, which
+        // collects the rest; a worker never waits for bytes.
         ServeResult result;
         do {
             result = serve_one_request(*conn);
-            std::size_t skip = 0;
-            while (conn->carried.compare(skip, 2, "\r\n") == 0) {
-                skip += 2;
-            }
-            conn->carried.erase(0, skip);
-        } while (result == ServeResult::KeepOpen && !conn->carried.empty());
+        } while (result == ServeResult::KeepOpen && is_servable(*conn));
+        finish_serving(*conn, generation);
 
         if (result != ServeResult::KeepOpen) {
             // Every closing exit of serve_one_request lands here: this and
@@ -1439,12 +1388,13 @@ void Server::worker_thread(std::uint64_t generation) {
         // with Connection: close, so the client reconnects cleanly; an idle
         // connection past the cap costs at most one more idle gap.
         conn->deadline = calls_.now() + std::chrono::seconds(kKeepAliveIdleSeconds);
+        arm_request_deadline(*conn);
         park_connection(std::move(conn));
     }
     worker_count_.fetch_sub(1, std::memory_order_relaxed);
 }
 
-// Hand an idle connection to the reactor. After stop() has begun the reactor
+// Hand a connection without a complete request to the reactor. After stop() has begun the reactor
 // no longer accepts, and the connection is closed here instead; nothing is
 // ever left parked with no one to poll it.
 void Server::park_connection(ConnectionPtr conn) {
@@ -1473,6 +1423,77 @@ void Server::enqueue_ready(ConnectionPtr conn) {
     ready_signal_.release();
 }
 
+// Whether `conn` may take a worker now. Caller holds queue_mutex_.
+bool Server::may_serve_locked(const Connection& conn) const {
+    // A stop drains the queue whoever is in it, and a close_only connection
+    // has no request to serve.
+    if (shutdown_workers_ || conn.close_only) {
+        return true;
+    }
+    const auto below = [this](const std::string& key, std::size_t share) {
+        const auto it = serving_per_client_.find(key);
+        return it == serving_per_client_.end() || it->second < share;
+    };
+    const std::size_t pool = config_.thread_pool_size();
+    return below(conn.remote_address, worker_share_per_address(pool)) &&
+           (conn.remote_network.empty() || below(conn.remote_network, worker_share_per_network(pool)));
+}
+
+// The oldest queued connection a worker may serve now, or null. The caller
+// holds queue_mutex_, has taken a permit, and calls finish_serving() once it
+// has served a connection that is not close_only.
+Server::ConnectionPtr Server::take_ready_locked() {
+    const auto oldest = [this](bool complete) {
+        return std::find_if(ready_queue_.begin(), ready_queue_.end(), [this, complete](const ConnectionPtr& queued) {
+            return (queued->request.state() == RequestCollector::State::Complete) == complete &&
+                   may_serve_locked(*queued);
+        });
+    };
+    // Requests first: a refused or expired connection may hold its worker for
+    // the drain of socket_close_graceful(), and slow clients expire in crowds.
+    auto it = oldest(true);
+    if (it == ready_queue_.end()) {
+        it = oldest(false);
+    }
+    if (it == ready_queue_.end()) {
+        if (!ready_queue_.empty()) {
+            ++withheld_permits_;
+        }
+        return nullptr;
+    }
+    ConnectionPtr conn = std::move(*it);
+    ready_queue_.erase(it);
+    if (!conn->close_only) {
+        // In the same hold as the pop, so stop() never sees the queue empty and this connection nowhere.
+        conn->phase = Connection::Phase::Handling;
+        serving_.push_back(conn.get());
+        ++serving_per_client_[conn->remote_address];
+        if (!conn->remote_network.empty()) {
+            ++serving_per_client_[conn->remote_network];
+        }
+    }
+    return conn;
+}
+
+// The worker is done with the connection's socket: from here cut_slow_connections()
+// cannot reach the descriptor, which the caller closes or hands to the reactor
+// next. Gives back the share take_ready_locked() counted, and wakes a worker for
+// a connection that may have waited for it.
+void Server::finish_serving(const Connection& conn, std::uint64_t generation) {
+    std::lock_guard<std::mutex> lock(queue_mutex_);
+    serving_.erase(std::find(serving_.begin(), serving_.end(), &conn));
+    serving_cv_.notify_all();
+    if (worker_generation_ != generation) {
+        return;  // counted for a pool that is gone
+    }
+    release_count(serving_per_client_, conn.remote_address);
+    release_count(serving_per_client_, conn.remote_network);
+    if (withheld_permits_ > 0) {
+        --withheld_permits_;
+        ready_signal_.release();
+    }
+}
+
 // The single place a client socket is closed, so live_connections_ can never
 // drift: every owner ends a connection through here, and always hands over a
 // live one (the queues and the reactor's lists only ever hold live ones).
@@ -1483,13 +1504,12 @@ void Server::close_connection(ConnectionPtr conn, bool graceful) {
         util::socket_close(conn->fd);
     }
     conn->fd = util::kInvalidSocket;
+    collected_bytes_.fetch_sub(conn->charged, std::memory_order_relaxed);
     live_connections_.fetch_sub(1, std::memory_order_relaxed);
     {
         std::lock_guard<std::mutex> lock(per_ip_mutex_);
-        const auto it = per_ip_connections_.find(conn->remote_address);
-        if (it != per_ip_connections_.end() && --it->second == 0) {
-            per_ip_connections_.erase(it);
-        }
+        release_count(per_ip_connections_, conn->remote_address);
+        release_count(per_ip_connections_, conn->remote_network);
     }
 }
 
@@ -1561,12 +1581,78 @@ void Server::rtc_probe_loop() {
     }
 }
 
-// The reactor: parks idle connections on a poll set and hands each one to the
-// worker pool the moment its next request begins to arrive. One thread, no
-// request parsing, no blocking calls except poll(). A connection is here
-// exactly when no worker holds it, which is what makes thread_pool_size mean
-// concurrent requests rather than concurrent connections: a hundred idle
-// clients cost a hundred pollfds and nothing else.
+// Whether a worker can answer `conn` without waiting for the peer.
+bool Server::is_servable(const Connection& conn) {
+    return conn.request.state() == RequestCollector::State::Complete ||
+           conn.request.state() == RequestCollector::State::Refused;
+}
+
+// Starts the clock of the phase a request in progress is in. An idle
+// connection keeps the deadline it has.
+void Server::arm_request_deadline(Connection& conn) const {
+    if (conn.request.state() == RequestCollector::State::Headers) {
+        conn.deadline = calls_.now() + (header_deadline_.count() > 0 ? header_deadline_
+                                                                     : std::chrono::seconds(kHeaderDeadlineSeconds));
+    } else if (conn.request.state() == RequestCollector::State::Body) {
+        conn.deadline =
+            calls_.now() + (body_deadline_.count() > 0 ? body_deadline_ : std::chrono::seconds(kBodyDeadlineSeconds));
+    }
+}
+
+// Counts what the request of `conn` holds past its free allowance. False when
+// that takes the total over the limit.
+bool Server::charge_collected(Connection& conn) {
+    const std::size_t held = conn.request.held_bytes();
+    const std::size_t charge = held > kFreeCollectedBytes ? held - kFreeCollectedBytes : 0;
+    collected_bytes_.fetch_sub(conn.charged, std::memory_order_relaxed);
+    conn.charged = charge;
+    const std::size_t total = collected_bytes_.fetch_add(charge, std::memory_order_relaxed) + charge;
+    return charge == 0 || total <= (collected_limit_ > 0 ? collected_limit_ : kMaxCollectedBytes);
+}
+
+// Take in what has arrived on `conn`, with one recv that does not wait.
+Server::Collected Server::collect_request(Connection& conn) {
+    char buffer[8192];
+    const int received = calls_.recv(conn.fd, buffer, static_cast<int>(sizeof(buffer)));
+    if (received <= 0) {
+        const int err = util::socket_get_last_error();
+        const bool nothing_yet = received < 0 && (util::socket_interrupted(err) || util::socket_would_block(err));
+        return nothing_yet ? Collected::Nothing : Collected::PeerGone;
+    }
+    const RequestCollector::State before = conn.request.state();
+    const RequestCollector::State after =
+        conn.request.append(std::string_view(buffer, static_cast<std::size_t>(received)));
+    if (after != before) {
+        arm_request_deadline(conn);
+    }
+    if (!charge_collected(conn)) {
+        conn.request.refuse(503, "Service Unavailable", "Too many large requests are arriving; send it again");
+        charge_collected(conn);
+    }
+    return is_servable(conn) ? Collected::Ready : Collected::Some;
+}
+
+// Ends the wait for a request at its deadline. The worker that picks the
+// connection up answers and closes it, or only closes it when no request had
+// begun.
+void Server::expire_request(Connection& conn) {
+    if (conn.request.state() == RequestCollector::State::Headers) {
+        conn.request.refuse(408, "Request Timeout", "Request headers took too long to arrive");
+    } else if (conn.request.state() == RequestCollector::State::Body) {
+        conn.request.refuse(408, "Request Timeout", "Request body took too long to arrive");
+    } else {
+        conn.close_only = true;
+    }
+    charge_collected(conn);
+}
+
+// The reactor: parks connections on a poll set, collects the request that
+// arrives on each, and hands a connection to the worker pool once its request
+// is there in full. One thread, no routing, no blocking calls except poll(). A
+// connection is here exactly when no worker holds it, which is what makes
+// thread_pool_size mean concurrent requests rather than concurrent
+// connections: a hundred clients that are idle, or slow to send, cost a hundred
+// pollfds, the bytes they sent and nothing else.
 void Server::reactor_loop() {
     std::vector<ConnectionPtr> idle;
     std::vector<struct pollfd> pfds;
@@ -1593,7 +1679,7 @@ void Server::reactor_loop() {
         // the reactor for long).
         pfds.clear();
         pfds.push_back({wake_fd, POLLIN, 0});
-        auto now = calls_.now();
+        const auto now = calls_.now();
         int timeout_ms = 1000;
         for (const auto& conn : idle) {
             pfds.push_back({conn->fd, POLLIN, 0});
@@ -1617,19 +1703,25 @@ void Server::reactor_loop() {
             }
         }
 
-        // Readable (or hung up, or errored: the worker's recv will find out
-        // and close) goes to the pool; expired goes to the pool marked
-        // close-only; the rest stay parked.
-        now = calls_.now();
+        // Readable, hung up or errored: collect, and recv tells which. A
+        // complete or refused request goes to the pool. So does a connection
+        // past its deadline: refused with a 408 when a request had begun,
+        // marked close-only when it was idle. The rest stay parked.
         std::vector<ConnectionPtr> still_idle;
         still_idle.reserve(idle.size());
         for (std::size_t i = 0; i < idle.size(); ++i) {
             ConnectionPtr& conn = idle[i];
             const short revents = ready > 0 ? pfds[i + 1].revents : short{0};
-            if ((revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) != 0) {
+            const Collected collected =
+                (revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) != 0 ? collect_request(*conn) : Collected::Nothing;
+            if (collected == Collected::PeerGone) {
+                // Its receive queue is empty, so a plain close sends no RST
+                // and does not wait.
+                close_connection(std::move(conn), false);
+            } else if (collected == Collected::Ready) {
                 enqueue_ready(std::move(conn));
-            } else if (now >= conn->deadline) {
-                conn->close_only = true;
+            } else if (calls_.now() >= conn->deadline) {
+                expire_request(*conn);
                 enqueue_ready(std::move(conn));
             } else {
                 still_idle.push_back(std::move(conn));
@@ -1638,10 +1730,11 @@ void Server::reactor_loop() {
         idle.swap(still_idle);
     }
 
-    // stop(). One last look, without waiting: a request that is already on
-    // the wire goes to the workers, which are still draining their queue and
+    // stop(). One last look, without waiting: a request that is already here
+    // in full goes to the workers, which are still draining their queue and
     // will answer it with Connection: close (serve_one_request sees
-    // running_ false).
+    // running_ false). One that is still arriving is closed with the idle
+    // connections.
 #ifdef ALPACAHTTP_ENABLE_TEST_HOOKS
     {
         // Lets a test land a request after the reactor's last poll and
@@ -1663,7 +1756,14 @@ void Server::reactor_loop() {
     const int last_ready = idle.empty() ? 0 : calls_.poll(pfds.data(), pfds.size(), 0);
     for (std::size_t i = 0; i < idle.size(); ++i) {
         ConnectionPtr& conn = idle[i];
+        Collected collected = Collected::Nothing;
         if (last_ready > 0 && (pfds[i].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) != 0) {
+            // Ends: the size limits refuse a request that goes on.
+            do {
+                collected = collect_request(*conn);
+            } while (collected == Collected::Some);
+        }
+        if (collected == Collected::Ready) {
             enqueue_ready(std::move(conn));
         } else {
             quiet.push_back(std::move(conn));

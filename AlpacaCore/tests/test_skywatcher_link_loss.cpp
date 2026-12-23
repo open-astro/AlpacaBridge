@@ -820,6 +820,9 @@ TEST_CASE("SkyWatcher link loss - Tracking=false during a goto sends its stop wh
     r.driver->slew_to_coordinates_async(ra, 40.0);
     r.step(2);
     REQUIRE(r.driver->get_slewing());
+    // The poll loop and the goto body both wait on the clock. An exchange of the body under way at the mute would clear
+    // the fault before the write, and end the goto with its own stop.
+    REQUIRE(r.clock.wait_for_waiters(2, std::chrono::seconds(5)));
     latch_fault_then_unmute(r);
     const std::size_t from = r.board.frames().size();
     CHECK_NOTHROW(r.driver->set_tracking(false));

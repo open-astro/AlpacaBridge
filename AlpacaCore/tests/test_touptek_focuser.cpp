@@ -1005,3 +1005,25 @@ TEST_CASE("ToupTek AAF Focuser Driver - the test seams refuse another vendor's d
     CHECK_THROWS_AS(alpacacore::vendor::touptek::seams_for_testing(*other), std::bad_cast);
 }
 #endif
+
+// Issue #3922: the newer Disconnect wins, and of a lost link it still drops the reason (decision 0009 rule 5).
+// Falsified by: touptek_focuser_driver.cpp set_connected() returning when consume_pending_disconnect() is true.
+TEST_CASE("ToupTek AAF Focuser Driver - a Disconnect that overtakes a lost focuser's Connect clears the loss (#3922)",
+          "[touptek][focuser][unit][link][issue3922]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the SDK outlive the driver
+    alpacacore::test::FakeToupTekSDK fake;
+    auto driver = make_connected_on(fake, clock);
+    fake.throw_from.insert("aaf_get");
+    clock.advance(std::chrono::milliseconds(150));
+    for (int i = 0; i < 3; ++i) {  // the third failed read latches the fault
+        CHECK_THROWS(driver->get_position());
+    }
+    clock.advance(alpacacore::util::kLinkStalenessBound);
+    require_alpaca_error([&] { (void)driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
+    REQUIRE_FALSE(driver->get_link_fault().empty());
+    const int closes = fake.call_count("close_focuser");
+
+    alpacacore::test::disconnect_overtakes_connect(*driver);
+    CHECK(driver->get_link_fault().empty());
+    CHECK(fake.call_count("close_focuser") == closes);
+}

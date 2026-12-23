@@ -2613,8 +2613,8 @@ public:
     void unpark() override {
         check_connected();
         stop_axes(util::MotionOwner::kBothAxes);
-        // Held to the end, as AbortSlew holds it: a Park that comes meanwhile follows this Unpark on the wire and in
-        // the state (#3907).
+        // The pulses and jogs stop first, then the lock, then the fence: AbortSlew's order. The lock is held to the
+        // end, so a Park that comes meanwhile follows this Unpark on the wire and in the state (#3907).
         std::lock_guard<std::mutex> initiator_lock(initiator_mutex_);
         fence_goto();
         seams_.initiator("Unpark");

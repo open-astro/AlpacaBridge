@@ -15,7 +15,8 @@ and rain rate come from the reply; DewPoint is computed from temperature and hum
 - `apiKey` is a `Role::Secret` field ([decision 0004](../../docs/decisions/0004-device-catalog.md) rule 5): AlpacaHTTP
   keeps it in `config/secrets.json` (mode 0600, by device type, number and unique ID), never in
   `registered_devices.json`, and no response returns it. The web form shows it as set or not set, and an empty box
-  keeps the stored key. Removing the device deletes the key; the web UI's edit keeps it (`removedevice` `keepSecrets`).
+  keeps the stored key. Removing the device deletes the key; the web UI's edit keeps it (`configuredevice` `replaces`; `removedevice` `keepSecrets` for a client that
+  removes and adds again).
 - The address is a constant (`kOpenWeatherCurrentUrl`), not a config field: a client-settable host would let any host
   on the LAN receive the key ([decision 0007](../../docs/decisions/0007-lan-surface-threat-model.md) rule 5).
 - No text names the request URL, which carries the key in its `appid=` query: not a log line, not an exception, not
@@ -29,8 +30,12 @@ and rain rate come from the reply; DewPoint is computed from temperature and hum
 - **Pressure** is `main.grnd_level`, the pressure at ground level at the location: ASCOM asks for the pressure at the
   observatory, not reduced to sea level, which is what `main.pressure` is. A reply with no `grnd_level` leaves Pressure
   unset.
-- **RainRate** is `rain.1h`. OpenWeather leaves the `rain` block out while it is dry, so no block reads 0; a block with
-  only a 3 h total leaves the rate unset.
+- **RainRate** is rain plus snow (issue #3916): `rain.1h` + `snow.1h`, which OpenWeather documents as precipitation in
+  mm/h. A block with only a 3 h total (not in today's documentation) counts as that total divided by 3. OpenWeather
+  leaves a block out while there is none, so no block reads 0. A block with no number leaves the rate unset, unless
+  the other block is above 0. OpenWeather does not say whether a snow figure is melted water or depth, so while it
+  snows the number shows that something falls, not how much water.
+- **WindDirection** is 0 while the wind speed is 0, as ASCOM asks (issue #3922).
 - **CloudCover** is the model's `clouds.all`, not a measurement at the site.
 - OpenWeather omits a value it has none for (`wind.gust` on a calm day). A sensor is supported from its first value and
   stays supported (the WeeWX rule): `PropertyNotImplemented` before, `ValueNotSet` when a later reply leaves it out.
@@ -64,7 +69,8 @@ parsed number, so no epoch can overflow and the age is never negative.
 Every sensor getter, `TimeSinceLastUpdate` and `SensorDescription` serve the last committed reply under the driver's
 leaf `data_mutex_` and never fetch (decision 0016). A frame is never refused for its age alone: its age is what
 `TimeSinceLastUpdate` reports. While the fault is latched the getters refuse with `DriverException`; once the feed is
-lost they throw `NotConnected`.
+lost they throw `NotConnected`. A reply is dropped when the served one comes from a fetch that started later, so a slow
+`Refresh` never overwrites a newer poll (issue #3922).
 
 #### Tests
 

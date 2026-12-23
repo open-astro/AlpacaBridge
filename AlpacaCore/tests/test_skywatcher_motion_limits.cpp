@@ -1326,8 +1326,7 @@ TEST_CASE("SkyWatcher limits - a guard body superseded inside its Dec stop leave
     release_new.set_value();
     CHECK(pump_until(
         clock, mount, [&] { return !mount.axis_running(1) && !mount.axis_running(2); }, std::chrono::seconds(10)));
-    sw::seams_for_testing(*driver).limit_guard_spawn.set(nullptr);
-    sw::seams_for_testing(*driver).move_axis_stop_spawn.set(nullptr);
+    // The hooks stay installed: the guard may still be starting a stop, and the disconnect joins it.
     pumped(clock, mount, [&] { driver->set_connected(false); });
 }
 
@@ -1671,8 +1670,7 @@ TEST_CASE("SkyWatcher limits - a guard body superseded in its last stop leaves t
         clock, mount, [&] { return sw::detail::limit_guard_bodies_running() == 0; }, std::chrono::seconds(10)));
     new_guard.release();
     CHECK(pump_until(clock, mount, [&] { return !mount.axis_running(1); }, std::chrono::seconds(10)));
-    sw::seams_for_testing(*driver).limit_guard_spawn.set(nullptr);
-    sw::seams_for_testing(*driver).move_axis_stop_spawn.set(nullptr);
+    // The hooks stay installed: the guard may still be starting a stop, and the disconnect joins it.
     pumped(clock, mount, [&] { driver->set_connected(false); });
 }
 

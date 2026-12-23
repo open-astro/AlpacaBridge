@@ -1326,7 +1326,7 @@ def self_test() -> int:
     assert "https://q.test/log_en.md" in changelog_for(cl["qhy-sdk"], get)
     # A source with a static changelog URL in its table entry links it.
     qhy = {"key": "qhy-sdk", "name": "qhy-sdk", "current": "1", "latest": "2", "compare": "version",
-           "check": ("page", "u", "p"), "changelog": "https://www.qhyccd.com/html/prepub/log_en.md", "source": "u"}
+           "check": ("page", "u", "p"), "changelog": "https://www.qhyccd.cn/html/prepub/log_en.md", "source": "u"}
     assert "log_en.md" in changelog_for(qhy, get)
 
     # A large first scan: the issue body stays under GitHub's 65536-character limit, and the

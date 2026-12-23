@@ -18,8 +18,8 @@ void run_catalog_and_attached_devices() {
     // fixture tests/fixtures/devicecatalog.json (a fixture change is a
     // deliberate commit). The catalog under test holds the built-in Altair, Astroasis
     // and the Bisque, Celestron, Gemini, gphoto, Jackery, OnStep, Player One, SkyWatcher (open-astro#744), QHY, SVBONY,
-    // SynScan, ToupTek, WandererAstro, WeeWX, OpenWeather, allsky, conditions, remotealpaca and ZWO descriptors plus
-    // the "zzz" test descriptor, schema only, so its `available` is false.
+    // SynScan, ToupTek, WandererAstro, WeeWX, OpenWeather, Rainbow Astro, allsky, conditions, remotealpaca and ZWO
+    // descriptors plus the "zzz" test descriptor, schema only, so its `available` is false.
     {
         alpacahttp::Router router;
         alpacahttp::test_catalog::add_schema(router.catalog());
@@ -29,7 +29,7 @@ void run_catalog_and_attached_devices() {
         std::ifstream fixture_in(fixture_path);
         EXPECT(fixture_in.good());
         nlohmann::json fixture = nlohmann::json::parse(fixture_in, nullptr, false);
-        EXPECT(!fixture.is_discarded() && fixture.is_array() && fixture.size() == 69);
+        EXPECT(!fixture.is_discarded() && fixture.is_array() && fixture.size() == 70);
         // The fixture is written for the all-vendors build. `available` is the
         // one value that depends on the build (true with the vendor on, false
         // with ALPACACORE_ENABLE_<VENDOR>=OFF), so it is set from this build
@@ -93,6 +93,13 @@ void run_catalog_and_attached_devices() {
             }
             if (entry.value("vendor", "") == "playerone") {
 #ifdef ALPACACORE_ENABLE_PLAYERONE
+                entry["available"] = true;
+#else
+                entry["available"] = false;
+#endif
+            }
+            if (entry.value("vendor", "") == "rainbowastro") {
+#ifdef ALPACACORE_ENABLE_RAINBOWASTRO
                 entry["available"] = true;
 #else
                 entry["available"] = false;
