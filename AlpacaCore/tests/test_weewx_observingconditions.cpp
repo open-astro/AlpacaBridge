@@ -334,6 +334,54 @@ TEST_CASE("WeeWX ObservingConditions Driver - Unknown sensor name is InvalidValu
     driver->set_connected(false);
 }
 
+// #3922: ASCOM wants SensorDescription answered while disconnected. The station decides which sensors exist, so one the
+// feed has never reported stays NotConnected; one WeeWX never serves is NotImplemented at any time, and one the feed
+// has reported keeps its description after a Disconnect and after a loss. No answer makes a request.
+TEST_CASE("WeeWX ObservingConditions Driver - SensorDescription answers while disconnected", "[weewx]") {
+    alpacacore::test::FakeTaskClock clock;               // first: it and the fake client outlive the driver
+    alpacacore::test::FakeHttpClient fake{canned_feed};  // temperature and humidity only
+    auto driver = make_fake_driver(fake, clock);
+    const int not_connected = alpacacore::AlpacaError::NotConnected;
+    const int not_impl = alpacacore::AlpacaError::PropertyNotImplemented;
+    const auto code = [&](const char* name) {
+        return error_code_of([&] { (void)driver->get_sensor_description(name); });
+    };
+    const auto check_never_served = [&] {
+        for (const char* name : {"CloudCover", "RainRate", "WindDirection", "WindGust", "SkyBrightness", "StarFWHM"}) {
+            INFO(name);
+            CHECK(code(name) == not_impl);
+        }
+    };
+
+    check_never_served();
+    CHECK(code("Temperature") == not_connected);
+    CHECK(code("Pressure") == not_connected);
+    CHECK(fake.calls() == 0);
+
+    connect_parked(*driver, clock);
+    CHECK(code("Pressure") == not_impl);
+    const auto check_after = [&] {
+        REQUIRE_FALSE(driver->get_connected());
+        const int calls = fake.calls();
+        check_never_served();
+        CHECK(driver->get_sensor_description("Temperature") == "Outdoor temperature (WeeWX outTemp)");
+        CHECK(driver->get_sensor_description("Humidity") == "Outdoor humidity (WeeWX outHumidity)");
+        CHECK(code("Pressure") == not_connected);
+        CHECK(code("NoSuchSensor") == alpacacore::AlpacaError::InvalidValue);
+        CHECK(error_code_of([&] { (void)driver->get_temperature(); }) == not_connected);
+        CHECK(fake.calls() == calls);
+    };
+    SECTION("after a Disconnect") {
+        driver->set_connected(false);
+        check_after();
+    }
+    SECTION("after a loss") {
+        fake.fail_next(1000);
+        lose_feed(clock);
+        check_after();
+    }
+}
+
 TEST_CASE("WeeWX ObservingConditions Driver - every member connected over a full feed", "[weewx]") {
     FakeWeeWxFeed feed;
     feed.set_body(full_payload());
@@ -787,7 +835,7 @@ TEST_CASE("WeeWX ObservingConditions Driver - the staleness bound grows with the
     CHECK_FALSE(driver->get_connected());
 }
 
-// Decision 0009 rules 3 and 4 (#1984): a lost feed reads Connected false, every member throws NotConnected (Refresh
+// Decision 0009 rules 3 and 4 (#1984): a lost feed reads Connected false, every value throws NotConnected (Refresh
 // and TimeSinceLastUpdate included, with the kept fault in the message), DeviceState is empty, and the poll has ended:
 // no fetch follows however far the clock moves.
 // Falsified by: weewx_observingconditions_driver.cpp poll_loop() going on after note_poll_failure() returns true
@@ -809,7 +857,6 @@ TEST_CASE("WeeWX ObservingConditions Driver - a lost feed drops Connected and it
     CHECK(error_code_of([&] { (void)driver->get_humidity(); }) == not_connected);
     CHECK(error_code_of([&] { (void)driver->get_time_since_last_update("Temperature"); }) == not_connected);
     CHECK(error_code_of([&] { (void)driver->get_time_since_last_update(""); }) == not_connected);
-    CHECK(error_code_of([&] { (void)driver->get_sensor_description("Temperature"); }) == not_connected);
     CHECK(error_code_of([&] { (void)driver->get_cloud_cover(); }) == not_connected);
     CHECK(alpaca_message_of([&] { (void)driver->get_temperature(); }).find(fault) != std::string::npos);
     const int calls = fake.calls();

@@ -408,7 +408,7 @@ public:
 
     ~RainbowAstroTelescopeDriver() override {
         // The connection task first: it may be inside set_connected(), whose Disconnect order sends every owed pulse
-        // turn-off while the link is up, before any slot below is cancelled (DESIGN A.3).
+        // turn-off and MoveAxis stop while the link is up, before any slot below is cancelled (DESIGN A.3).
         shutdown_connection();
         stop_status_poller();
         motion_slot_.cancel_all_and_join();
@@ -478,7 +478,6 @@ private:
             }
         }
 
-    private:
         // Counted in client_io_waiting_ (and stop_waiting_ for a stop) while take() waits; uncounted, with the turn
         // signalled, however the wait ends.
         class Waiting {
@@ -505,6 +504,7 @@ private:
             bool stop_;
         };
 
+    private:
         void take() {
             const Waiting waiting(driver_, stop_);
             if (lock_) {
@@ -671,7 +671,12 @@ public:
         if (connected && connected_.load() && !link_alive()) {
             tear_down_lost_session();
         }
+        // A Disconnect waits behind one exchange of the poll or of a writer, not the rest of its reads, as AbortSlew
+        // does: a MoveAxis may be running (#3904).
+        std::optional<ClientIo::Waiting> waiting;
+        if (!connected) waiting.emplace(*this, /*stop=*/true);
         StateLock lock(lock_gate_);
+        waiting.reset();
         // Base gates BEFORE the idempotency check: a sync disconnect during an in-flight connect looks idempotent and
         // would be dropped without the record; a connect honours a newer pending disconnect by staying down.
         if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {
@@ -813,21 +818,21 @@ private:
         wire().call([](RainbowAstroProtocolWrapper& protocol) { protocol.disconnect(); });
     }
 
-    // Disconnect (DESIGN C.8): idempotent, safe on a lost link. It stops no motion the client left running: it ends
-    // only the pulses whose turn-off is owed (zwo.instructions.md, BUILD-BRIEF item 51).
+    // Disconnect (DESIGN C.8): idempotent, safe on a lost link. It stops each axis a MoveAxis (#3904) or a pulse still
+    // moves; a GOTO, Park or FindHome the client left running goes on.
     void disconnect_locked(StateLock& lock) {
         const bool link_up = wire_->link_alive() && !polled_.link_lost();
         if (!link_up) {
             note_link_lost_locked(loss_reason());  // the relink roster, if on_lost() has not run
         }
-        const std::array<bool, 2> owed = pulse_turn_off_owed_;
+        const AxisStops stops = axis_stops_locked();
         published_connected_ = false;
         connected_ = false;
         cancel_session_work_locked();
         clear_session_state_locked();
         polled_.reset();
         if (link_up) {
-            send_pulse_turn_offs_locked(lock, owed);
+            stop_axes_before_close_locked(lock, stops);
             wire_->interrupt();  // a body still running meets Cancelled, never a silent mount's full timeout
         }
         lock.unlock();
@@ -837,7 +842,9 @@ private:
         const Wire w = wire();
         if (link_up && wire_->link_alive()) {
             w.call([](RainbowAstroProtocolWrapper& protocol) { protocol.clear_interrupt(); });
-            (void)restore_written_presets_locked();  // a failed restore stays owed to the next Connect
+            // After the stops: a write to the selected preset retimes an axis that still moves. With a stop owed the
+            // next Connect stops the mount, then restores; a failed restore stays owed to it too.
+            if (!relink_stop_.stop_owed()) (void)restore_written_presets_locked();
         }
         host_clock_gate_.drop_owed();
         w.call([](RainbowAstroProtocolWrapper& protocol) { protocol.disconnect(); });
@@ -850,11 +857,8 @@ private:
         ALPACA_LOG_WARN(kLogTag, "Connect requested on a lost link; reconnecting");
         {
             StateLock lock(lock_gate_);
-            note_link_lost_locked(loss_reason());
-            const std::array<bool, 2> owed = pulse_turn_off_owed_;
+            note_link_lost_locked(loss_reason());  // a jog or a pulse owes its stop to the Connect that follows
             published_connected_ = false;
-            // A stale link, not a loss: the pulses still end.
-            if (wire_->link_alive()) send_pulse_turn_offs_locked(lock, owed);
             connected_ = false;
             cancel_session_work_locked();
             clear_session_state_locked();
@@ -865,32 +869,58 @@ private:
         wire().call([](RainbowAstroProtocolWrapper& protocol) { protocol.disconnect(); });
     }
 
-    // The per-axis stops a running pulse owes (DESIGN C.8 Disconnect step 2). Under the I/O lock. A stop that does not
-    // go out is owed to the next Connect as a relink stop.
-    void send_pulse_turn_offs_locked(StateLock& lock, const std::array<bool, 2>& owed) {
-        if (!owed[0] && !owed[1]) {
+    /// What a Disconnect stops and puts back, read before the session state is cleared.
+    struct AxisStops {
+        std::array<bool, 2> axes{};  // a MoveAxis, or a pulse that owes its turn-off
+        bool tracking = false;       // the Tracking the stops must leave
+        std::string fault;           // the poll's fault: the mount was not answering
+    };
+
+    AxisStops axis_stops_locked() const {
+        return {{jog_[0] || pulse_turn_off_owed_[0], jog_[1] || pulse_turn_off_owed_[1]},
+                tracking_before_stop_locked(),
+                polled_.fault()};
+    }
+
+    // #3904: nothing is left to end a MoveAxis or a pulse once the link closes, so each axis gets its own stop first
+    // (DESIGN C.8 Disconnect step 2), never the :Q# that would end a GOTO. Under the I/O lock. The stops have no
+    // reply: the :AT# behind them tells whether the mount still answers, and Tracking goes back to what it was. A stop
+    // that did not go out, or went to a mount that does not answer, is owed to the next Connect as a relink stop. A
+    // silent mount costs at most the one :AT# timeout.
+    void stop_axes_before_close_locked(StateLock& lock, const AxisStops& stops) {
+        if (!stops.axes[0] && !stops.axes[1]) {
             return;
         }
         lock.unlock();
-        seams_.motion("disconnect_before_pulse_turn_off");
+        seams_.motion("disconnect_before_axis_stop");
         lock.lock();
         const Wire w = wire();
-        for (std::size_t axis = 0; axis < 2; ++axis) {
-            if (!owed[axis]) {
+        std::string error = stops.fault;
+        for (int axis = 0; axis < 2; ++axis) {
+            if (!stops.axes[static_cast<std::size_t>(axis)]) {
                 continue;
             }
-            const Axis which = axis_of(static_cast<int>(axis));
             const SendResult sent =
-                w.call([which](RainbowAstroProtocolWrapper& protocol) { return protocol.stop_axis(which); });
-            if (sent.ok()) {
-                pulse_turn_off_owed_[axis] = false;
-            } else {
-                relink_stop_.note_link_lost(true);
-                ALPACA_LOG_WARN(kLogTag, std::string("The ") + (axis == 0 ? "RA" : "Dec") +
-                                             " pulse turn-off did not go out (" + reply_reason(sent) +
-                                             "); the next Connect stops the mount first");
+                w.call([axis](RainbowAstroProtocolWrapper& protocol) { return protocol.stop_axis(axis_of(axis)); });
+            if (!sent.ok()) error = reply_reason(sent);
+        }
+        if (error.empty()) {
+            const auto at = w.call([](RainbowAstroProtocolWrapper& protocol) { return protocol.read_tracking(); });
+            if (!at.ok()) {
+                error = reply_reason(at);
+            } else if (at.value != stops.tracking) {
+                const bool wanted = stops.tracking;
+                const SendResult sent =
+                    w.call([wanted](RainbowAstroProtocolWrapper& protocol) { return protocol.set_tracking(wanted); });
+                if (!sent.ok()) error = reply_reason(sent);
             }
         }
+        if (error.empty()) {
+            return;
+        }
+        relink_stop_.note_link_lost(true);
+        ALPACA_LOG_WARN(kLogTag, "Disconnect: stopping the moving axis failed (" + error +
+                                     "); the next Connect stops the mount first");
     }
 
     // With no driver lock held (decision 0006 rule 4), under transition_mutex_ or in the destructor.

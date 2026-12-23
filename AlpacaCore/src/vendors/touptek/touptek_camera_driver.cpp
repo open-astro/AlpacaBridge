@@ -792,6 +792,13 @@ public:
     // may still be pulsing. A lost link raises NotConnected with the loss reason, any other failure the SDK's error.
     bool get_is_pulse_guiding() const override {
         ensure_connected();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            ensure_connected();
+            if (!camera_info_valid_ || !camera_info_.supports_pulse_guide) {
+                throw AlpacaException("Pulse guide not supported", AlpacaError::PropertyNotImplemented);
+            }
+        }
         if (!pulse_guiding_.load()) return false;
         try {
             // The flag is cleared under the mutex_ hold of the read: a PulseGuide sends its pulse under mutex_ before

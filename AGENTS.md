@@ -70,7 +70,7 @@ Each line is a summary; the linked topic file holds the rule and its history.
 - `set_connected(false)` clears driver state before the SDK close; a connect guards all
   post-open init so a throw closes the handle.
 - `InvalidValue` precedes the connection check; every other member throws
-  `NotConnected` while disconnected (a SafetyMonitor's `IsSafe` reads `false` on a lost link)
+  `NotConnected` while disconnected (except `SensorDescription`, and a SafetyMonitor's `IsSafe`: `false` on a lost link)
   ([ascom-contract](.github/instructions/ascom-contract.instructions.md#ascom-exception-vocabulary-pick-the-right-one--conformu-checks-it)).
 - Telescope motion fails closed: a raw `Command*` string passes only its protocol's read list
   (`util/raw_command_policy.h`) unless the device's web-UI override is on

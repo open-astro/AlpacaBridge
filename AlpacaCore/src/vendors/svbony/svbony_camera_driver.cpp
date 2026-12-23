@@ -722,6 +722,9 @@ public:
         ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
         ensure_connected_locked();
+        if (!camera_info_valid_ || !camera_info_.supports_pulse_guide) {
+            throw AlpacaException("Pulse guide not supported", AlpacaError::PropertyNotImplemented);
+        }
         if (pulse_draining_.load()) {
             return true;
         }

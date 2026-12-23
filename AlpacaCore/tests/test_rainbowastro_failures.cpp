@@ -1017,7 +1017,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - PulseGuide body failures and the Tra
     }
 }
 
-// Falsified by: rainbowastro_telescope_driver.cpp send_pulse_turn_offs_locked() dropping a turn-off that did not go
+// Falsified by: rainbowastro_telescope_driver.cpp stop_axes_before_close_locked() dropping a turn-off that did not go
 // out at Disconnect (it must stay owed as a relink stop), or the destructor letting the Disconnect's exception out.
 TEST_CASE("Rainbow Astro Telescope Driver - a pulse's turn-off at Disconnect and in the destructor",
           "[rainbowastro][telescope][unit]") {
@@ -1041,12 +1041,139 @@ TEST_CASE("Rainbow Astro Telescope Driver - a pulse's turn-off at Disconnect and
         d.pulse_guide(2, 5000);
         REQUIRE(rig.sent(":Me#"));
         rainbow::seams_for_testing(d).motion.set([](const char* where) {
-            if (std::string_view(where) == "disconnect_before_pulse_turn_off") {
+            if (std::string_view(where) == "disconnect_before_axis_stop") {
                 throw std::runtime_error("hook");
             }
         });
         CHECK_NOTHROW(rig.driver.reset());
     }
+}
+
+// Falsified by: rainbowastro_telescope_driver.cpp stop_axes_before_close_locked() sending :Q# in place of the axis's
+// own stop, or not reading Tracking back; disconnect_locked() restoring the preset before the stop.
+TEST_CASE(
+    "Rainbow Astro Telescope Driver - a Disconnect during a MoveAxis stops the axis, then restores Tracking "
+    "and the preset (#3904)",
+    "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    const bool tracking = GENERATE(true, false);
+    CAPTURE(tracking);
+    rig.mount.set_tracking(tracking);
+    rig.mount.set_axis_stop_drops_tracking(true);
+    rig.connect_paused();
+    d.move_axis(0, 3.0 * kSidereal);
+    REQUIRE(rig.sent(":Me#"));
+    const std::size_t mark = rig.mount.commands().size();
+    d.set_connected(false);
+    REQUIRE(rig.sent(":Cu1=0020#"));  // the last command, blind
+    std::vector<std::string> expected{":Qe#", ":Qw#", ":AT#"};
+    if (tracking) expected.emplace_back(":CtA#");
+    expected.emplace_back(":Cu1=0020#");
+    CHECK(rig.commands_from(mark) == expected);
+    CHECK(rig.mount.jog_direction(Axis::Ra) == 0);
+    CHECK(rig.mount.tracking() == tracking);
+    rig.connect_paused();
+    CHECK(rig.mount.count(":Q#") == 0);  // nothing owed
+}
+
+// Falsified by: rainbowastro_telescope_driver.cpp stop_axes_before_close_locked() recording no owed stop, or
+// disconnect_locked() restoring the preset with a stop owed (20x on an axis that still jogs at 3x).
+TEST_CASE(
+    "Rainbow Astro Telescope Driver - a Disconnect whose MoveAxis stop is not confirmed owes it to the next "
+    "Connect (#3904)",
+    "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.mount.set_tracking(true);
+    rig.mount.set_axis_stop_drops_tracking(true);
+    rig.connect_paused();
+    d.move_axis(0, 3.0 * kSidereal);
+    d.move_axis(1, 3.0 * kSidereal);
+    REQUIRE(rig.sent(":M", 2));
+    SECTION("the first axis's stop does not go out: the other axis still gets its own") {
+        {
+            FailingSends failing(":Qe#", 1);
+            d.set_connected(false);
+        }
+        REQUIRE(rig.sent(":Qn#"));
+        CHECK(rig.mount.jog_direction(Axis::Ra) == 1);
+        CHECK(rig.mount.jog_direction(Axis::Dec) == 0);
+    }
+    SECTION("the mount does not answer behind the stops") {
+        rig.mount.set_dark(true);
+        d.set_connected(false);
+        REQUIRE(rig.sent(":AT#"));
+        rig.mount.set_dark(false);
+        CHECK(rig.mount.jog_direction(Axis::Ra) == 1);
+    }
+    SECTION("Tracking does not go back on") {
+        FailingSends failing(":CtA#", 1);
+        d.set_connected(false);
+    }
+    CHECK_FALSE(d.get_connected());
+    CHECK(rig.mount.count(":Cu1=0020#") == 0);
+    const std::size_t mark = rig.mount.commands().size();
+    rig.call_stepping([&] { d.set_connected(true); });
+    const auto commands = rig.commands_from(mark);
+    const int stop = index_of(commands, ":Q#");
+    REQUIRE(stop >= 0);
+    CHECK(index_of(commands, ":Cu1=0020#") > stop);
+    CHECK(rig.mount.jog_direction(Axis::Ra) == 0);
+}
+
+// Falsified by: rainbowastro_telescope_driver.cpp axis_stops_locked() leaving the poll's fault out: the blind stop
+// goes to a mount known not to answer, and nothing would be owed (:AT# then costs one more timeout too).
+TEST_CASE("Rainbow Astro Telescope Driver - a Disconnect from a mount whose poll fails owes the axis stop (#3904)",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.connect();
+    const bool pulse = GENERATE(false, true);
+    CAPTURE(pulse);
+    if (pulse) {
+        d.pulse_guide(2, 60000);
+    } else {
+        d.move_axis(0, 3.0 * kSidereal);
+    }
+    REQUIRE(rig.sent(":Me#"));
+    rig.mount.set_dark(true);
+    REQUIRE(rig.step_until([&] { return !d.get_link_fault().empty(); }));
+    const std::size_t mark = rig.mount.commands().size();
+    d.set_connected(false);
+    REQUIRE(rig.sent(":Qw#"));
+    CHECK(index_of(rig.commands_from(mark), ":AT#") == -1);
+    rig.mount.set_dark(false);
+    rig.call_stepping([&] { d.set_connected(true); });
+    CHECK(rig.sent_exactly(":Q#", 1));
+    CHECK(rig.mount.jog_direction(Axis::Ra) == 0);
+}
+
+// Falsified by: rainbowastro_telescope_driver.cpp set_connected() taking the I/O lock uncounted for a Disconnect: the
+// poll would send :GZ# and the rest of its tick before the axis stops.
+TEST_CASE("Rainbow Astro Telescope Driver - a Disconnect's MoveAxis stop goes out between two poll reads (#3904)",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    Rig rig;
+    rig.replace_driver(rig.mount.connection_info(20000));  // the held reply never times out
+    TelescopeDriver& d = rig.d();
+    rig.connect();
+    d.move_axis(0, 3.0 * kSidereal);
+    REQUIRE(rig.sent(":Me#"));
+    rig.mount.hold_reply(":GA#");
+    const int held = rig.mount.count(":GA#") + 1;
+    REQUIRE(rig.step_until([&] { return rig.mount.count(":GA#") == held; }, 250ms));
+    const std::size_t mark = rig.mount.commands().size();
+    std::thread client([&] { d.set_connected(false); });
+    const bool waiting = alpacacore::test::wait_until([&] { return rainbow::client_io_waiting_for_testing(d) > 0; });
+    rig.mount.release_held();
+    client.join();
+    REQUIRE(waiting);
+    CHECK(index_of(rig.commands_from(mark), ":Qe#") == 0);
+    CHECK(rig.mount.jog_direction(Axis::Ra) == 0);
 }
 
 // ── MoveAxis failures ───────────────────────────────────────────────────────────────────────────────────────────
