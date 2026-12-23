@@ -106,7 +106,8 @@ asks the driver's `check_tracking()` last, so a parked mount still answers `Inva
 - reads the Tracking the driver holds and asks the mount nothing: a guiding client sends a pulse every second;
 - refuses only a known Tracking off. It never refuses on an unknown value, nor on one read while a motion of the driver
   runs (a GOTO reads as not tracking on some mounts), nor while a tracking restore is owed. The refusal of a pulse
-  during a GOTO, Park or FindHome is a check of its own, after this one.
+  during a GOTO, Park or FindHome is a check of its own, after this one (Sky-Watcher checks its motion first; both
+  answer `InvalidOperation`).
 
 A driver test that pulses turns Tracking on first. A test of a pulse that ends with Tracking off turns it off during
 the pulse.

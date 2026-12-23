@@ -5059,16 +5059,22 @@ private:
     bool settle_after_slew_locked(std::unique_lock<std::mutex>& lock, const util::MotionClaim& claim,
                                   util::OperationContext* ctx = nullptr) const {
         if (const std::chrono::seconds settle{slew_settle_time_seconds_.load()}; settle.count() > 0) {
-            lock.unlock();
             if (ctx != nullptr) {
                 // A newer command or a disconnect ends the wait and owns the state.
+                lock.unlock();
                 static_cast<void>(ctx->wait_for(settle));
                 lock.lock();
                 return !claim_lost_locked(claim);
             }
-            clock_.sleep_for(settle);
-            lock.lock();
-            check_connected();
+            util::wait_out_slew_settle(
+                clock_, settle,
+                [&](std::chrono::milliseconds step) {
+                    lock.unlock();
+                    clock_.sleep_for(step);
+                    lock.lock();
+                    check_connected();
+                },
+                [&] { return claim_lost_locked(claim); });
         }
         return !claim_lost_locked(claim);
     }

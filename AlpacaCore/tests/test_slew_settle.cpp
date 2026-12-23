@@ -61,3 +61,16 @@ TEST_CASE("SlewSettle - SlewSettleTime takes 0 to 300 seconds", "[util][slew-set
     CHECK(error_code_of([] { alpacacore::util::check_slew_settle_time(-1); }) == AlpacaError::InvalidValue);
     CHECK(error_code_of([] { alpacacore::util::check_slew_settle_time(301); }) == AlpacaError::InvalidValue);
 }
+
+TEST_CASE("SlewSettle - the wait of a synchronous slew ends at the settle time or one step after a stop",
+          "[util][slew-settle]") {
+    FakeTaskClock clock;
+    const auto t0 = clock.now();
+    const auto sleep = [&](std::chrono::milliseconds step) { clock.advance(step); };
+    alpacacore::util::wait_out_slew_settle(clock, 3s, sleep, [] { return false; });
+    CHECK(clock.now() - t0 == 3s);
+
+    const auto t1 = clock.now();
+    alpacacore::util::wait_out_slew_settle(clock, 300s, sleep, [&] { return clock.now() - t1 >= 1100ms; });
+    CHECK(clock.now() - t1 == 1250ms);
+}
