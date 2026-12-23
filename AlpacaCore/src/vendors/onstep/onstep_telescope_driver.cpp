@@ -284,10 +284,6 @@ bool rate_offsets_settable_version(const std::string& version) {
     return major > 10 || (major == 10 && (minor > 30 || (minor == 30 && suffix != end && *suffix >= 'd')));
 }
 
-// GuideRate until the mount has answered :GX90# (and for firmware that never does): half the sidereal rate, OnStep's
-// default pulse-guide rate. CanSetGuideRates is false, so the driver never writes a rate; once :GX90# answers, the
-// mount's own pulse-guide rate (a multiple of sidereal) replaces this on both axes.
-constexpr double kInformationalGuideRateDegPerSec = (15.0411 / 3600.0) * 0.5;
 // The sidereal rate in arcseconds per SI second, the unit of :GX90#'s multiple.
 constexpr double kSiderealArcsecPerSecond = 15.0410686;
 
@@ -1567,13 +1563,16 @@ public:
     }
 
     // The mount's pulse-guide rate (:GX90#, a multiple of sidereal), read at connect and when the pulse-guide digit
-    // of :GU# changes; the same on both axes. Until it answers, and on firmware that never does, the informational
-    // half-sidereal value. No I/O. A value read from the mount, so a latched fault throws (decision 0009 rule 1).
+    // of :GU# changes; the same on both axes. Until it answers, and on firmware that never does, the rate is unknown
+    // and raised (#3921). No I/O. A value read from the mount, so a latched fault throws (decision 0009 rule 1).
     GuideRate get_guide_rate() const override {
         StateLock lock(lock_gate_, StateLock::Mode::State);
         throw_if_faulted_locked();
-        const double rate = guide_rate_multiple_ ? *guide_rate_multiple_ * kSiderealArcsecPerSecond / 3600.0
-                                                 : kInformationalGuideRateDegPerSec;
+        if (!guide_rate_multiple_) {
+            throw AlpacaException("GuideRate is unknown: the mount did not answer the guide-rate read (:GX90#)",
+                                  AlpacaError::DriverException);
+        }
+        const double rate = *guide_rate_multiple_ * kSiderealArcsecPerSecond / 3600.0;
         return {rate, rate};
     }
 
@@ -1582,6 +1581,10 @@ public:
         check_connected_lock_free();
         throw AlpacaException("Guide rate is fixed by OnStep firmware", AlpacaError::PropertyNotImplemented);
     }
+
+    // Not the base's, which read the pair first: an unknown rate would answer in place of PropertyNotImplemented.
+    void set_guide_rate_right_ascension(double value) override { set_guide_rate({value, value}); }
+    void set_guide_rate_declination(double value) override { set_guide_rate({value, value}); }
 
     double get_right_ascension() const override {
         StateLock lock(lock_gate_, StateLock::Mode::State);
@@ -4207,8 +4210,8 @@ private:
 
     // At the end of a connect, after the first frame: the pulse-guide rate on any firmware (:GX90# is on OnStep 4.x
     // too, Command.ino), and on OnStepX the tracking rate (:GT#, then the frame's letter when it shows one) and
-    // the rate offsets. A read that fails leaves the default; the connect still succeeds, and the poll follows the
-    // frame. Caller holds the operation lock.
+    // the rate offsets. A read that fails leaves the default (the guide rate: unknown); the connect still succeeds, and
+    // the poll follows the frame. Caller holds the operation lock.
     void seed_rate_state_locked() {
         const auto reading = polled_.read();
         const bool have_status = reading && reading->value.status_known;

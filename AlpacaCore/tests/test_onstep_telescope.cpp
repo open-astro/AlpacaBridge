@@ -4803,8 +4803,8 @@ TEST_CASE("OnStep Telescope Driver - Connected answers while a connect is in fli
 
 // #1762 B4: members no case called while connected. These four read no mount
 // reply when called: GuideRate serves what the connect read from :GX90# (this
-// fake answers "0", which is no answer, so the informational half-sidereal rate
-// stays; CanSetGuideRates is false), and the optics are the device config's
+// fake answers "0", which is no answer, so the rate is unknown;
+// CanSetGuideRates is false), and the optics are the device config's
 // values, so each case also checks that nothing reached the mount.
 namespace {
 std::unique_ptr<alpacacore::TelescopeDriver> connect_scripted(alpacacore::test::FakeMountServer& server) {
@@ -4819,7 +4819,7 @@ std::unique_ptr<alpacacore::TelescopeDriver> connect_scripted(alpacacore::test::
 }
 }  // namespace
 
-TEST_CASE("OnStep Telescope Driver - GuideRate reads half sidereal on both axes and cannot be written",
+TEST_CASE("OnStep Telescope Driver - an unknown GuideRate raises, and no GuideRate can be written",
           "[onstep][telescope][unit]") {
     auto mount = onstep4_mount("nNpEW180#");
     alpacacore::test::FakeMountServer server(alpacacore::test::onstep_responder(mount));
@@ -4827,13 +4827,14 @@ TEST_CASE("OnStep Telescope Driver - GuideRate reads half sidereal on both axes 
     auto driver = connect_scripted(server);
     mount->clear_log();
 
-    // OnStep guides at 0.5x sidereal by default; ASCOM GuideRate* are in deg/s.
-    const double half_sidereal = 0.5 * 15.0411 / 3600.0;
-    const auto rate = driver->get_guide_rate();
-    CHECK(std::fabs(rate.ra - half_sidereal) < 1e-12);
-    CHECK(std::fabs(rate.dec - half_sidereal) < 1e-12);
+    require_alpaca_error([&]() { (void)driver->get_guide_rate(); }, alpacacore::AlpacaError::DriverException);
     CHECK_FALSE(driver->get_can_set_guide_rates());
-    require_alpaca_error([&]() { driver->set_guide_rate({half_sidereal, half_sidereal}); },
+    // The one-axis writes too: they read no rate first, so an unknown one does not change their answer (#3921).
+    require_alpaca_error([&]() { driver->set_guide_rate({0.002, 0.002}); },
+                         alpacacore::AlpacaError::PropertyNotImplemented);
+    require_alpaca_error([&]() { driver->set_guide_rate_right_ascension(0.002); },
+                         alpacacore::AlpacaError::PropertyNotImplemented);
+    require_alpaca_error([&]() { driver->set_guide_rate_declination(0.002); },
                          alpacacore::AlpacaError::PropertyNotImplemented);
     CHECK(mount->count(":") == 0);
     driver->set_connected(false);
