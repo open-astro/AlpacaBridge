@@ -142,7 +142,7 @@ public:
           status_cache_("ZWO dew heater", kStatusTtl, 3, "ZWO", clock),
           clock_(clock),
           device_number_(device_number),
-          camera_id_(camera_id),
+          bound_camera_id_(camera_id.value_or(-1)),
           camera_index_(camera_index),
           bound_serial_(std::move(bound_serial)),
           serial_number_(),
@@ -570,7 +570,7 @@ private:
     // camera_name_: the Name shows it only once the connect completes (decision 0016 rule 3).
     int resolve_camera_id(std::vector<ZwoDewHeaterCamera>& listing, std::string& listed_name) {
         if (camera_bound_by_id_only()) {
-            return camera_id_.value();
+            return bound_camera_id_;
         }
 
         std::vector<ZwoUnreadableSlot> unreadable;
@@ -665,7 +665,7 @@ private:
     // Connected, the loss reason (decision 0009 rule 5) and the loss stamp (rule 3) as one value (issue #3308).
     mutable util::LostLinkLatch link_;
     int device_number_;
-    const std::optional<int> camera_id_;  // the id-only binding; open_id_ is the camera in use
+    const int bound_camera_id_;  // the id-only binding, -1 without one; open_id_ is the camera in use
     std::optional<int> camera_index_;
     std::string bound_serial_;
     std::string serial_number_;
