@@ -154,7 +154,7 @@ Every telescope driver keeps these rules; the motion guards above (`util/motion_
 - MoveAxis at rate 0 does the same: neither a latched fault nor a status read that fails holds the stop back (#3905).
 - **The cap and the jog flag of a MoveAxis go only once its stop is confirmed (#3905).** Confirmed means that the
   mount answered it, or, where the driver sends its stops blind, that the stop went out (iOptron also asks for a link
-  with no latched fault). Until then Slewing reads true or raises the kept error, and the 60 s cap still fires. A command that ends pulses
+  with no latched fault; SynScan's AbortSlew waits until its stop check has verified the stop, #3921). Until then Slewing reads true or raises the kept error, and the 60 s cap still fires. A command that ends pulses
   only (Sync, Unpark) leaves the cap alone. SetPark is refused with `InvalidOperation` while a slew, Park, FindHome or
   MoveAxis runs, and after a stop or a landing for as long as Slewing reads true, the settle time included (ITelescopeV4, #3921), so it never stores a passing
   position and the jog and its cap run on. A guide pulse does not refuse it. On OnStep the mount refuses it (the driver only during the settle time), CGX has no

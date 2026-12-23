@@ -2365,9 +2365,6 @@ public:
                 // The mount may still be moving: leave Slewing and the rest of the slew state as they were.
                 throw AlpacaException("AbortSlew stop failed: " + stop_error, AlpacaError::DriverException);
             }
-            // #3905: only answered stops end the caps. mutex_ has been held since the turn ended, so a cap stop queued
-            // behind it finds its body cancelled.
-            move_axis_cap_.cancel_all();
             hold_tracking_reads_locked();  // the stops went out: the handset reads a moving mode while the axes settle
             if (was_moving) {
                 quiet_polls_after_stop_locked();
@@ -2410,9 +2407,10 @@ public:
     }
 
     // The AbortSlew state once its stops are verified, or sent with nothing moving: Slewing false and the motion state
-    // clear. mutex_ held.
+    // clear. The stops go out blind, so only here do the jogs' caps end (#3921). mutex_ held.
     void publish_abort_stopped_locked() {
         cancel_motion_locked(util::MotionOwner::kBothAxes);
+        move_axis_cap_.cancel_all();
         set_slewing_locked(false);
         clear_pulse_guiding_locked();
         // open-astro#575: AbortSlew is a valid clearing command for a stored
@@ -3115,7 +3113,7 @@ private:
             std::unique_lock<std::mutex> lock(mutex_);
             const auto owns = [&] { return move_axis_cap_owns_locked(axis, move_id, ctx); };
             if (!owns()) return;
-            (void)send_in_turn(
+            const bool sent = send_in_turn(
                 lock,
                 [&] {
                     restore = CapStopRestore{axis == 0 && tracking_mode_valid_ ? tracking_mode_cached_ : 0, false};
@@ -3132,6 +3130,8 @@ private:
                         }
                     }
                 });
+            // Now, not only in the outcome: an AbortSlew's stop check that verifies first drops the outcome (#3921).
+            if (sent && restore.mode > 0) ra_stop_unconfirmed_ = !restore.restored;
         };
         const auto read_status = [this]() -> std::optional<util::MotionStatusReading> {
             if (closing_.load()) return std::nullopt;  // a disconnect: no exchange
@@ -3182,12 +3182,13 @@ private:
             return;  // a newer command, a stop, AbortSlew or a disconnect owns the axis
         }
         const bool stopped = outcome == util::MoveAxisCap::Outcome::Stopped;
-        // A failure Slewing already raises (a landing move's stop, #3921) is why this axis ran on: it stays.
-        if (!stopped || last_slew_error_.empty()) {
+        // A failure Slewing already raises (a landing move's stop, #3921) is why this axis ran on: it stays. During an
+        // AbortSlew's stop check that check reports.
+        if (!abort_verifying_locked() && (!stopped || last_slew_error_.empty())) {
             last_slew_error_ = text;
         }
         if (!stopped) {
-            ALPACA_LOG_WARN("SynScan", last_slew_error_);
+            ALPACA_LOG_WARN("SynScan", text);
             return;
         }
         move_axis_leases().note_axis_stopped(axis);  // #2856: the book's MoveAxis ends with the driver's jog
@@ -3689,8 +3690,10 @@ private:
         cancel_motion_locked(util::MotionOwner::kBothAxes);
         slew_hold_.clear();
         position_override_until_ = util::TaskClock::clock::time_point::min();
-        set_manual_motion_locked({});
-        move_axis_cap_.cancel_all();
+        if (stop_error.empty()) {  // else a jog may still run: it keeps its flag and its cap (#3921)
+            set_manual_motion_locked({});
+            move_axis_cap_.cancel_all();
+        }
     }
 
 public:

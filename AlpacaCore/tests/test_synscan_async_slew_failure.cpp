@@ -3091,9 +3091,9 @@ struct MoveAxisBoundRig {
     // In 250 ms steps, polling the handset after each one: the status poll is paused, and a frame older than the
     // snapshot bound would read as a lost link. Steps that short let the bound's verified stop (#2412) read inside
     // its rounds.
-    void advance(std::chrono::seconds by) {
+    void advance(std::chrono::milliseconds by) {
         const auto step = std::chrono::milliseconds(250);
-        for (auto left = std::chrono::duration_cast<std::chrono::milliseconds>(by); left.count() > 0; left -= step) {
+        for (auto left = by; left.count() > 0; left -= step) {
             clock.advance(step);
             REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(10)));
             sc_bound::poll_status_now_for_testing(*driver);
@@ -5810,6 +5810,71 @@ TEST_CASE("SynScan MoveAxis - an AbortSlew ends the cap so it sends nothing at i
     rig.advance(std::chrono::seconds(65));
     observe.disarm();
     CHECK(cap_sends.load() == 0);
+}
+
+// #3921: the stops of an AbortSlew go out blind, so only the stop check can end the cap. The mount moves on through
+// every stop of the check; AbortSlew sends fixed-rate stops, so the variable-rate ones are the cap's.
+TEST_CASE("SynScan MoveAxis - an AbortSlew the mount ignores leaves the cap running",
+          "[synscan][telescope][goto-safety]") {
+    MoveAxisBoundRig rig;
+    rig.start_move(0);
+    rig.st->drift_counts.store(2000);
+    REQUIRE_NOTHROW(rig.call_parked([&] { rig.driver->abort_slew(); }));
+    SECTION("until its deadline") {
+        rig.advance(std::chrono::seconds(20));
+        std::string message;
+        CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
+        CHECK(message == kStopNotVerified);
+        CHECK(rig.stops(kRaMotor) == 0);
+    }
+    SECTION("also behind a slew that got no thread and whose own stop is not verified") {
+        sc_bound::seams_for_testing(*rig.driver).slew_spawn.set([](const std::function<void()>&) -> std::thread {
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        });
+        CHECK_THROWS(rig.call_parked([&] { rig.driver->slew_to_coordinates_async(5.5, 20.0); }));
+        CHECK(rig.stops(kRaMotor) == 0);
+    }
+    rig.st->drift_counts.store(0);
+    rig.advance(std::chrono::seconds(61));
+    CHECK(rig.stops(kRaMotor) == kStopCommands);
+}
+
+// A cap whose deadline falls inside the AbortSlew's stop check stops its axis again, and leaves the outcome to the
+// check: Slewing raises nothing for a stop that lands (#3921).
+TEST_CASE("SynScan MoveAxis - a cap that ends during an AbortSlew's stop check raises nothing",
+          "[synscan][telescope][goto-safety]") {
+    MoveAxisBoundRig rig;
+    rig.start_move(0);
+    rig.start_move(1);
+    rig.advance(std::chrono::seconds(59));
+    rig.st->drift_dec_counts.store(2000);  // RA stands still, so its cap ends first
+    REQUIRE_NOTHROW(rig.call_parked([&] { rig.driver->abort_slew(); }));
+    for (int second = 0; second < 2; ++second) {  // the check gives up after 3 s
+        rig.advance(std::chrono::seconds(1));
+        CHECK(read_slewing(*rig.driver) == SlewingRead::True);
+    }
+    CHECK(rig.stops(kRaMotor) == kStopCommands);
+    rig.st->drift_dec_counts.store(0);
+    rig.advance(std::chrono::seconds(10));
+    CHECK(read_slewing(*rig.driver) == SlewingRead::False);
+}
+
+// The same with a tracking restore that fails: the AbortSlew's check verifies at 60.25 s and ends the cap before the
+// cap's own check does, and the RA motor stands still under the cached mode (#3921).
+TEST_CASE("SynScan MoveAxis - a cap stop during an AbortSlew's stop check whose restore failed leaves Tracking false",
+          "[synscan][telescope][goto-safety]") {
+    MoveAxisBoundRig rig;
+    rig.start_move(0);
+    rig.advance(std::chrono::milliseconds(59500));
+    REQUIRE_NOTHROW(rig.call_parked([&] { rig.driver->abort_slew(); }));
+    REQUIRE(rig.driver->get_tracking());
+    rig.st->reject_tracking.store(true);
+    rig.advance(std::chrono::seconds(1));
+    CHECK(rig.stops(kRaMotor) == kStopCommands);
+    CHECK(read_slewing(*rig.driver) == SlewingRead::False);  // the AbortSlew's check has verified the stop
+    CHECK_FALSE(rig.driver->get_tracking());
+    rig.advance(std::chrono::seconds(10));
+    CHECK_FALSE(rig.driver->get_tracking());
 }
 
 // A blocking GOTO ends the jog it replaces and with it the jog's cap: the old cap body must not wake at its deadline
