@@ -86,7 +86,10 @@ public:
           device_number_(device_number),
           // ICoverCalibratorV2 is the first CoverCalibrator with Connect; an older upstream gets Connected=true.
           proxy_({"covercalibrator", "CoverCalibrator", 2, [this] { return sample(); }}, config, std::move(http),
-                 std::move(self), clock) {}
+                 std::move(self), clock) {
+        proxy_.set_command_waiting_hook([this] { seams_.command_waiting(); });
+        proxy_.set_disconnect_hook([this] { seams_.disconnect(); });
+    }
 
     ~RemoteAlpacaCoverCalibratorDriver() override {
         // Blocks new connection tasks, then joins the in-flight one: first, before members the task touches die.
@@ -180,7 +183,7 @@ public:
         proxy_.require_connected();
         require_cover("HaltCover");
         run([this](util::OperationContext& ctx) {
-            if (command_hook_) command_hook_();
+            seams_.command();
             RemoteAlpacaClient& client = proxy_.client();
             client.put("haltcover");
             std::optional<Answer<int>> state;
@@ -251,8 +254,8 @@ public:
         }
         require_frame();
         run([this, brightness](util::OperationContext& ctx) {
-            if (command_hook_) command_hook_();
-            proxy_.client().put("calibratoron", {{"Brightness", std::to_string(brightness)}});
+            seams_.command();
+            proxy_.checked_put("calibratoron", {{"Brightness", std::to_string(brightness)}});
             const bool changing_members = has_changing_members();
             write_through(ctx, [changing_members, brightness](Frame& frame) {
                 frame.calibrator_state = {static_cast<int>(CalibratorState::NotReady), 0, {}};
@@ -269,8 +272,8 @@ public:
         require_calibrator("CalibratorOff");
         require_frame();
         run([this](util::OperationContext& ctx) {
-            if (command_hook_) command_hook_();
-            proxy_.client().put("calibratoroff");
+            seams_.command();
+            proxy_.checked_put("calibratoroff");
             const bool changing_members = has_changing_members();
             write_through(ctx, [changing_members](Frame& frame) {
                 frame.calibrator_state = {static_cast<int>(CalibratorState::NotReady), 0, {}};
@@ -284,11 +287,8 @@ public:
 
     void set_poll_paused(bool paused) { proxy_.set_poll_paused(paused); }
 
-    // Set while no command runs; a command body calls it first, before its PUT.
-    void set_command_hook(std::function<void()> hook) { command_hook_ = std::move(hook); }
-
-    // Set while no command runs; a caller that waits for an earlier command calls it first.
-    void set_command_waiting_hook(std::function<void()> hook) { proxy_.set_command_waiting_hook(std::move(hook)); }
+    // The test seams, for seams_for_testing().
+    RemoteAlpacaCommandSeams& seams() { return seams_; }
 
 private:
     // The frame, or nothing while a fault is latched; a lost link, or no frame, still throws NotConnected. Only the
@@ -349,8 +349,8 @@ private:
         require_cover(member);
         require_frame();
         run([this, path](util::OperationContext& ctx) {
-            if (command_hook_) command_hook_();
-            proxy_.client().put(path);
+            seams_.command();
+            proxy_.checked_put(path);
             const bool changing_members = has_changing_members();
             write_through(ctx, [changing_members](Frame& frame) {
                 frame.cover_state = {static_cast<int>(CoverState::Moving), 0, {}};
@@ -421,8 +421,7 @@ private:
     }
 
     const int device_number_;
-
-    std::function<void()> command_hook_;  // test seam: set_command_hook_for_testing()
+    RemoteAlpacaCommandSeams seams_;  // test seams, bound in the constructor; empty in production
 
     // Under the proxy's state lock (with_connected(), with_state(), the Connect's store).
     Limits limits_;
@@ -460,16 +459,8 @@ void set_poll_paused_for_testing(CoverCalibratorDriver& driver, bool paused) {
     }
 }
 
-void set_command_hook_for_testing(CoverCalibratorDriver& driver, std::function<void()> hook) {
-    if (auto* remote = dynamic_cast<RemoteAlpacaCoverCalibratorDriver*>(&driver)) {
-        remote->set_command_hook(std::move(hook));
-    }
-}
-
-void set_command_waiting_hook_for_testing(CoverCalibratorDriver& driver, std::function<void()> hook) {
-    if (auto* remote = dynamic_cast<RemoteAlpacaCoverCalibratorDriver*>(&driver)) {
-        remote->set_command_waiting_hook(std::move(hook));
-    }
+RemoteAlpacaCommandSeams& seams_for_testing(CoverCalibratorDriver& driver) {
+    return dynamic_cast<RemoteAlpacaCoverCalibratorDriver&>(driver).seams();
 }
 
 }  // namespace alpacacore::vendor::remotealpaca

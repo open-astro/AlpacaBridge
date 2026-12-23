@@ -369,6 +369,27 @@ TEST_CASE("SVBONY C API - control caps map every SDK control type, and values pa
     }
 }
 
+// Issue #3910: a camera that is gone is NotConnected from the reads that answer "no value" to any other failure.
+TEST_CASE("SVBONY C API - a control or serial read on a closed or removed camera is NotConnected",
+          "[svbony][svbony-c-api][issue3910]") {
+    fs::reset();
+    add_camera(1, "SVBONY SV905C2", "SN1");
+    Open open(1);
+    const auto gone = GENERATE(SVB_ERROR_CAMERA_CLOSED, SVB_ERROR_CAMERA_REMOVED);
+    long value = -1;
+    bool is_auto = true;
+    std::string message;
+    fs::svb().script("SVBGetControlValue", {gone});
+    CHECK(error_code_of([&] { (void)sdk().get_control_value(1, SVBControlType::Gain, value, is_auto); }, &message) ==
+          AlpacaError::NotConnected);
+    CHECK(message.rfind("SVBGetControlValue: ", 0) == 0);
+    CHECK(value == -1);
+
+    fs::svb().script("SVBGetSerialNumber", {gone, SVB_ERROR_GENERAL_ERROR});
+    CHECK(error_code_of([] { (void)sdk().get_serial_number(1); }) == AlpacaError::NotConnected);
+    CHECK(sdk().get_serial_number(1).empty());  // any other failure is still "no serial"
+}
+
 TEST_CASE("SVBONY C API - a control write retries a generic error twice more, then raises it",
           "[svbony][svbony-c-api]") {
     // The wrapper backs off 50 ms of real time per generic error (svbony instructions); this case takes 200 ms.

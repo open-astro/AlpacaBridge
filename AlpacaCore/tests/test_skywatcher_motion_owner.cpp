@@ -66,15 +66,7 @@ bool step_clock(FakeTaskClock& clock) {
 }
 
 bool run_clock_until(FakeTaskClock& clock, const std::function<bool()>& pred, std::chrono::milliseconds budget) {
-    for (std::chrono::milliseconds done{0}; done < budget; done += kClockStep) {
-        if (pred()) {
-            return true;
-        }
-        if (!step_clock(clock)) {
-            return pred();
-        }
-    }
-    return wait_until(pred, 200ms);
+    return alpacacore::test::step_until(clock, pred, {.step = kClockStep, .limit = budget, .rendezvous = kRendezvous});
 }
 
 struct SinkGuard {

@@ -15,9 +15,13 @@
 #include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/skywatcher/skywatcher_telescope_driver.h>
 #include <alpacacore/version.h>
+#ifdef ALPACACORE_ENABLE_BISQUE
+#include <alpacacore/vendor/bisque/bisque_telescope_driver.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <functional>
 #include <limits>
@@ -27,11 +31,13 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <typeinfo>
 #include <vector>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_skywatcher_mount.h"
+#include "fake_task_clock.h"
 
 using alpacacore::AlignmentMode;
 using alpacacore::DeviceType;
@@ -563,13 +569,23 @@ TEST_CASE("SkyWatcher Telescope Driver - CommandBool reads whether the board acc
 }
 
 TEST_CASE("SkyWatcher Telescope Driver - AbortSlew is refused while parked", "[skywatcher][telescope][unit]") {
-    FakeSkyWatcherMount mount;
+    // The mount and the driver share a fake clock, so the park body's waits pass in virtual time (#3274).
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
-    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount));
+    auto driver =
+        sw::create_skywatcher_telescope(0, endpoint(mount), std::nullopt, std::nullopt, std::nullopt, {}, {}, clock);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
     driver->park();  // the default park is home, where the mount starts
-    REQUIRE(alpacacore::test::wait_until([&] { return driver->get_at_park(); }));
+    // One 50 ms step each time the status poll and the park body are parked on the clock.
+    for (int step = 0; step < 400 && !driver->get_at_park(); ++step) {
+        if (clock.wait_for_waiters(2, std::chrono::milliseconds(50))) {
+            clock.advance(std::chrono::milliseconds(50));
+            static_cast<void>(clock.wait_for_woken_settled(std::chrono::seconds(2)));
+        }
+    }
+    REQUIRE(driver->get_at_park());
     const int stops = mount.stop_count(1) + mount.stop_count(2);
     require_alpaca_error([&] { driver->abort_slew(); }, alpacacore::AlpacaError::InvalidWhileParked);
     CHECK(mount.stop_count(1) + mount.stop_count(2) == stops);
@@ -678,3 +694,11 @@ TEST_CASE("SkyWatcher Telescope Driver - an axis found running at connect is des
     }));
     driver->set_connected(false);
 }
+
+#ifdef ALPACACORE_ENABLE_BISQUE
+TEST_CASE("Sky-Watcher Telescope Driver - the test seams refuse another vendor's driver",
+          "[skywatcher][telescope][unit][test-seams]") {
+    auto other = alpacacore::vendor::bisque::create_bisque_telescope(0, {});
+    CHECK_THROWS_AS(sw::seams_for_testing(*other), std::bad_cast);
+}
+#endif

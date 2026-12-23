@@ -14,13 +14,13 @@ Related decisions and failures — read when changing the behavior they explain:
 
 These rules come straight from the ASCOM Alpaca API definition (https://ascom-standards.org/api/) and are enforced by ConformU. Do not regress them:
 
-- **Parameter names are case-insensitive.** The spec: "Parameter names are not case sensitive, so clients and drivers should be prepared for parameter names to be supplied ... with any casing." This applies to **both** GET query params and PUT form-body params. `Request::get_query_param`/`has_query_param` and the router's `get_form_value` all match case-insensitively. Never special-case behavior on `User-Agent` (e.g. a "strict only for ConformU" path) — test behavior must equal production behavior.
+- **Parameter names are case-insensitive.** The spec: "Parameter names are not case sensitive, so clients and drivers should be prepared for parameter names to be supplied ... with any casing." This applies to **both** GET query params and PUT form-body params. `Request::get_query_param`/`has_query_param` and the router's `get_form_value` all match case-insensitively. A parameter is read under its own name only: `Value` is `SetSwitchValue`'s and `SetAsyncValue`'s parameter, never another name for a missing one (issue #3922). Never special-case behavior on `User-Agent` (e.g. a "strict only for ConformU" path) — test behavior must equal production behavior.
 - **URLs are case-sensitive and lowercase.** Device type and method path segments must be lower-case; that check stays.
 - **HTTP status codes:**
   - `200` — request was interpreted and reached the driver. Driver exceptions (NotImplemented, InvalidValue, NotConnected, etc.) ride in the JSON `ErrorNumber`/`ErrorMessage` fields with a `200`. `apply_error_status` exists to keep these at 200 — never downgrade a driver error to 4xx/5xx.
     A value that parses but is out of range for the device (the driver's or the router's range check) is answered the same way: HTTP 200 with `InvalidValue` (0x401). A parameter that is missing, or whose value does not parse as the required type, is not: see `400` below.
-  - `400` — "the device could not interpret the request e.g. an invalid device number or misspelt device type." Use 400 (not 404) for unknown device type, unknown method, a known method on a verb it does not accept (after the cross-origin 403), a device number outside 0..4294967295, and unregistered device number. Also 400: a required parameter that is missing, or a value that cannot be parsed as the required type (`Position=abc`, `TempComp=maybe`, a JSON field of the wrong type, a non-whole or out-of-`int` integer); the Device API 400 text says "insufficient information" and Alpaca API Reference s2.5 sends it before the driver. The parse helpers (`parse_int_value`, `parse_bool_value`, `parse_double_value`, `json_int_value`, behind `DeviceCall::get_*`/`find_*` in `device_call.cpp`) throw `RequestNotInterpretable`, which `DeviceCall::run` turns into 400, never reaching the driver. Every Device API 400 body is `text/plain` with a short message, no JSON envelope (built by `DeviceCall::run` for a dispatcher arm and by `set_bad_request_text` for the routing-level 400s); the 400s of the AlpacaBridge-only management requests (`description` write, `configuredevice`, `update/channel`) keep the JSON envelope ([ADR 0007](../../docs/decisions/0007-lan-surface-threat-model.md)). Decided 2026-10-21 on issue #1476; `test_routing.cpp` and `test_route_table.cpp` pin both. A genuinely unroutable URL (no device/management match) stays 404.
-    `DeviceCall::run` (`AlpacaHTTP/src/http/device_call.cpp`) is the one place that decides 400 text versus an Alpaca error for a device call: a `RequestNotInterpretable` becomes the 400, an `AlpacaException` the mapped error number with a `200`, and any other `std::exception` `DriverError` (0x500) with its `what()`. A dispatcher arm reads scalar parameters through `DeviceCall::get_*`/`find_*` and answers through `ok()`/`ok_void()`; the arms that take a structured or raw field (action, command*, filter wheel names/focusoffsets, ObservingConditions) read it through `DeviceCall::json_field`/`form_field`. No arm parses the body with `parse_json`, catches these exceptions or copies the transaction ids itself.
+  - `400` — "the device could not interpret the request e.g. an invalid device number or misspelt device type." Use 400 (not 404) for unknown device type, unknown method, a known method on a verb it does not accept (after the cross-origin 403), a device number that is not a whole number in 0..4294967295 (`-1`, `abc`), and unregistered device number. Also 400: a required parameter that is missing, or a value that cannot be parsed as the required type (`Position=abc`, `TempComp=maybe`, a JSON field of the wrong type, a non-whole or out-of-`int` integer); the Device API 400 text says "insufficient information" and Alpaca API Reference s2.5 sends it before the driver. The parse helpers (`parse_int_value`, `parse_bool_value`, `parse_double_value`, `json_int_value`, behind `DeviceCall::get_*`/`find_*` in `device_call.cpp`) throw `RequestNotInterpretable`, which `DeviceCall::run` turns into 400, never reaching the driver. Every Device API 400 body is `text/plain` with a short message, no JSON envelope (built by `DeviceCall::run` for a dispatcher arm and by `set_bad_request_text` for the routing-level 400s); the 400s of the AlpacaBridge-only management requests (`description` write, `configuredevice`, `update/channel`) keep the JSON envelope ([ADR 0007](../../docs/decisions/0007-lan-surface-threat-model.md)). Decided 2026-10-21 on issue #1476; the `test_routing` target (`test_routing_requests_and_telescope_motion.cpp` the 400s, `test_routing_paths_and_camera_images.cpp` the 404s) and `test_route_table.cpp` pin both. A genuinely unroutable URL (no device/management match) stays 404.
+    `DeviceCall::run` (`AlpacaHTTP/src/http/device_call.cpp`) is the one place that decides 400 text versus an Alpaca error for a device call: a `RequestNotInterpretable` becomes the 400, an `AlpacaException` the mapped error number with a `200` (`util::map_error_code()`: a number it knows and the whole driver-specific range 0x500 to 0xFFF go out unchanged, any other becomes 0x500), and any other `std::exception` `DriverError` (0x500) with its `what()`. A dispatcher arm reads scalar parameters through `DeviceCall::get_*`/`find_*` and answers through `ok()`/`ok_void()`; the arms that take a structured or raw field (action, command*, filter wheel names/focusoffsets, ObservingConditions) read it through `DeviceCall::json_field`/`form_field`. No arm parses the body with `parse_json`, catches these exceptions or copies the transaction ids itself.
     `ManagementCall` (`AlpacaHTTP/src/http/management_call.h`, issue #2486) is the same for a management handler: it reads `ClientTransactionID` from the query (a non-zero JSON body ID replaces it once the handler reads the body through `json_body()`), finds a body field by its accepted spellings (`json_field`), and builds the envelope (`ok()`, `error()`, `failure()` for a caught exception). The log endpoints use it; a management handler moved onto it parses no `ClientTransactionID` itself.
   - `403` — a `Host` header that is not allowed, only when `http.host_check_enabled` is true (off by default; issue #392, checked in `Router::route()` before static files and routing: IP literals, `localhost`, this machine's hostname, `*.local`/`*.home.arpa`/`*.internal` and `http.allowed_hosts`; a missing `Host` passes), or a cross-origin state-changing request. Both carry the Alpaca envelope with `InvalidValue` and echo `ClientTransactionID`; a test that sends another `Host` gets the 403 only with the check enabled (`Router::set_host_check_enabled(true)`).
   - `500` — unexpected internal error only.
@@ -81,7 +81,8 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
   restated in four places, had nothing tying them to the code, and drifted
   repeatedly — including a fresh stale count introduced by the PR that was
   correcting the others. State the rule, not the arithmetic. Regression tests:
-  `AlpacaHTTP/tests/test_routing.cpp` (mutex-holding slow stub) and
+  the `test_routing` cases over the mutex-holding slow stub in
+  `AlpacaHTTP/tests/test_routing_support.h`, and
   `AlpacaCore/tests/test_synscan_async_park.cpp`.
   **`PUT connected` returns the outcome (issue #776).** It waits for the
   connect task to end (bounded by `Router::connect_wait_limit()`, 60 s) and
@@ -176,7 +177,7 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
   a quarter of the memory of the host (256 MiB to 1 GiB): the GET waits up to 30 s,
   then gets `DriverException`. Do not hand out an encoded image as a plain
   `std::string` body: it would not be counted. Tests: `test_image_payload.cpp`
-  and the imagearray cases in `test_routing.cpp`.
+  and the imagearray cases in `test_routing_paths_and_camera_images.cpp`.
 - **Connections are persistent (HTTP keep-alive) — never emit
   `Connection: close` on a normal response** (2026-09-07). `Response::to_string()`
   defaulted to `Connection: close`, and `Server::handle_connection` served one
@@ -301,6 +302,21 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
   clients; 14 s on the pre-reactor design with two). Regression test:
   the last case in `AlpacaHTTP/tests/test_server_socket.cpp` (it has to be
   last; it stops the server).
+- **`stop()` ends a connection that a slow peer holds** (issue #3918).
+  `kStopGrace` (2 s) after it wakes the workers, `cut_slow_connections()`
+  shuts down the socket of a response still being sent. A request that is
+  still arriving holds no worker: the reactor closes it at its last look, and
+  one that arrived in full, perhaps an AbortSlew, is still served. A response
+  begun after the stop has the
+  grace as its own send deadline, so the short reply to a slow driver call
+  still goes out. A running handler is not ended: its driver call has its own
+  bound. Order: reactor, workers, then `rtc_probe_thread_`, which enforces the
+  MoveAxis leases until no request can reach a driver, then the listener.
+- **A process that ends calls `Server::shut_down()`, not `stop()`** (issue
+  #3918). It sets `final_stop_`, which `start()` and `start_async()` honour,
+  joins the router's delayed restart, then stops. A plain `stop()` can overlap
+  a restart, which then starts the server again below the embedder's driver
+  teardown.
 - **`Response` header names compare case-insensitively** (2026-09-09, review
   round 5). `Response::headers_` was a plain case-sensitive map while
   `Request` lowercases its keys on parse, so the keep-alive override's
@@ -311,7 +327,7 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
   the caller's casing for the wire), `get_header` and `to_string()`'s
   default-`close` check match case-insensitively. No handler sets a
   `Connection` header today; the override exists precisely for the day one
-  does. Test: the `Response` case at the end of `test_routing.cpp`.
+  does. Test: the `Response` case in `test_routing_clock_check_wifi_and_responses.cpp`.
 - **A worker gets only requests that have arrived in full.** The reactor
   collects the headers and the body with `RequestCollector`
   (`request_collector.h`: framing only, no I/O, never waits) and queues a
@@ -353,7 +369,7 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
   `Request::parse_method`**: it would route, and the router answers with a
   body that a HEAD client must not receive. Tests: the HEAD and chunked cases
   in `test_server_socket.cpp`, and the `Content-Length` default case in
-  `test_routing.cpp` (every `Response::to_string()` emits exactly one).
+  `test_routing_clock_check_wifi_and_responses.cpp` (every `Response::to_string()` emits exactly one).
 - **`Transfer-Encoding` is rejected with 501, not ignored** (same review; listed as a deliberate departure in [the LAN surface threat model](../../docs/decisions/0007-lan-surface-threat-model.md)).
   `RequestCollector` frames bodies from `Content-Length` only, so a chunked body
   read as zero-length left its chunk framing on the wire to be parsed as the
@@ -431,8 +447,8 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
     `orphaned_threads_`, and the next `stop()` from another thread or the
     destructor joins it. The threads this covers are the accept/server
     thread, the reactor, the worker pool and the RTC probe timer
-    (`rtc_probe_thread_`, #314) -- the last spawns and joins alongside the
-    reactor and takes no lock `stop()` holds. Since #547 the same thread also
+    (`rtc_probe_thread_`, #314) -- the last spawns alongside the reactor, is
+    joined after the workers and takes no lock `stop()` holds. Since #547 the same thread also
     ticks the client-silence motion watchdog every second
     (`Router::run_motion_watchdogs`); it rides this thread rather than the
     reactor or a thread per device for the identical reason the RTC probe
@@ -539,4 +555,4 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
   response as "server closed". The test `send_all` must pass `MSG_NOSIGNAL`,
   since several cases deliberately provoke a server-side close and the suite
   installs no SIGPIPE handler.
-- Regression tests for the above live in `AlpacaHTTP/tests/test_routing.cpp` and run vendor-free.
+- Regression tests for the above live in the `test_routing` target (`AlpacaHTTP/tests/test_routing*.cpp`) and run vendor-free.

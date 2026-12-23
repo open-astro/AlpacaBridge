@@ -14,12 +14,11 @@
 
 #include <alpacacore/camera_driver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 
-#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
-#include <thread>
 
 namespace alpacacore::vendor::touptek {
 
@@ -57,23 +56,31 @@ std::unique_ptr<CameraDriver> create_toupcam_family_camera(int device_number, in
                                                            ToupCameraBranding branding,
                                                            util::TaskClock& clock = util::default_task_clock());
 
-/// Test seam (issue #1995): `hook` runs on the disconnecting thread of a
-/// ToupTek-family camera (set_connected(false) and the destructor) after the
-/// disconnect has stopped the stream and marked the camera closing, and before
-/// it closes the capture session, with no driver lock held, so a case can drive
-/// a StartExposure into that window. On the destructor path it runs twice: once
-/// in the destructor, then again in the set_connected(false) the destructor makes
-/// while still connected. Pass an empty function to clear it; a driver that is
-/// not a ToupTek-family camera ignores it.
-void set_disconnect_gap_hook_for_testing(CameraDriver& driver, std::function<void()> hook);
+/// Test seams of a ToupTek-family camera, Altair included (issue #3888): each field is one hook point or one slot's
+/// thread factory. Empty in production.
+struct ToupTekCameraSeams {
+    /// On the disconnecting thread (set_connected(false) and the destructor), after the disconnect has stopped the
+    /// stream and marked the camera closing and before it closes the capture session, so a case can drive a
+    /// StartExposure into that window (#1995). set_connected(false) holds transition_mutex_ there and no other driver
+    /// lock; the destructor holds none and drops what the hook throws. On the destructor path it runs twice: once in
+    /// the destructor, then again in the set_connected(false) the destructor makes while still connected.
+    util::TestHook<void()> disconnect_gap;
+    /// On the exposure body's thread after it published its frame and before it returns, with no driver lock held, so
+    /// a case can act while ImageReady is true and the body still runs (#3371).
+    util::TestHook<void()> frame_published;
+    /// On the thread that reads IsPulseGuiding, after the camera answered and before the member returns, with no
+    /// driver lock held, so a case can start the next pulse there (#3922).
+    util::TestHook<void()> guiding_read;
+    /// The PulseGuide timer slot, so a case can refuse its thread (throw std::system_error, as the OS does on EAGAIN).
+    /// Set it before the first PulseGuide.
+    util::TestSpawn pulse_spawn;
+};
+
+/// The seams of a camera from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+ToupTekCameraSeams& seams_for_testing(CameraDriver& driver);
 
 /// Test seam (issue #3254): reads and clears the loss stamp (decision 0009 rule 3) of a ToupTek-family camera;
 /// throws std::bad_cast for any other driver.
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CameraDriver& driver);
-
-/// Test seam: replaces how the PulseGuide timer's thread is spawned, so a case can
-/// refuse it (throw std::system_error, as the OS does on EAGAIN). Set before the
-/// first PulseGuide; a driver that is not a ToupTek-family camera ignores it.
-void set_pulse_spawn_for_testing(CameraDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
 
 } // namespace alpacacore::vendor::touptek

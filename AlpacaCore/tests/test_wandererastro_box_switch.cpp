@@ -161,7 +161,7 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - Defaults and disconnected state"
 
     const auto state = wrapper.get_state();
     CHECK_FALSE(state.valid);
-    CHECK(state.input_voltage == 0.0);
+    CHECK_FALSE(state.input_voltage.has_value());
     CHECK_FALSE(state.dc3_4);
 
     // Operations on a disconnected wrapper report NotConnected; out-of-range
@@ -254,7 +254,7 @@ TEST_CASE("WandererAstro Box Switch Driver - Silent link faults reads, frames re
     REQUIRE(advance_one_pass(clock, std::chrono::milliseconds(1)));
     const auto sent_before = box.commands().size();
     CHECK(value_read_throws());
-    CHECK(driver->get_connected());                 // the client decides whether to reconnect
+    CHECK(driver->get_connected());  // the client decides whether to reconnect
     CHECK(driver->get_link_fault() == "no status frame for 10 s");
     require_alpaca_error([&]() { (void)driver->get_switch_value(14); }, alpacacore::AlpacaError::DriverException);
     require_alpaca_error([&]() { (void)driver->get_switch(7); }, alpacacore::AlpacaError::DriverException);
@@ -327,6 +327,7 @@ TEST_CASE("WandererAstro Box Switch Driver - Connect with empty serial port name
 
 #include <alpacacore/util/serial_port_registry.h>
 
+#include "fake_usb_serial_tree.h"
 #include "wandererastro_serial_ownership_helpers.h"
 
 // Falsified by: wandererastro_box_switch_driver.cpp set_async/set_async_value return instead of throwing
@@ -578,9 +579,13 @@ TEST_CASE("WandererAstro Box Switch Driver - each output write comes back in the
 // Falsified by: wandererastro_box_switch_driver.cpp connect retaining commands from a closed link.
 TEST_CASE("WandererAstro Box Switch Driver - reconnect drops the old commanded state",
           "[wandererastro][switch][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
     alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(20));
-    auto driver = alpacacore::vendor::wandererastro::create_wandererastro_box_switch(0, box.slave_path());
+    auto driver = alpacacore::vendor::wandererastro::create_wandererastro_box_switch(0, box.slave_path(), 19200, clock);
     driver->set_connected(true);
+    // No frame lands after the writes, so what is read back is the commanded value.
+    box.set_muted(true);
+    REQUIRE(alpacacore::test::wanderer::drain_after_mute(box, clock));
     driver->set_switch_value(5, 128.0);
     CHECK(driver->get_switch_value(5) == 128.0);
     driver->set_switch(7, false);
@@ -588,6 +593,7 @@ TEST_CASE("WandererAstro Box Switch Driver - reconnect drops the old commanded s
     CHECK(driver->get_switch_value(7) == 0.0);
 
     driver->set_connected(false);
+    box.set_muted(false);
     driver->set_connected(true);
     CHECK(driver->get_switch_value(5) == 0.0);
     CHECK(driver->get_switch(7));
@@ -637,13 +643,11 @@ int box_fd(const std::string& port, const std::set<int>& before) {
 
 }  // namespace
 
-// Falsified by: wandererastro_box_protocol_wrapper.cpp enumerate_wandererbox_ports() not adding a by-id port to
-// `probed`, so its raw node is probed again and the box is listed twice.
+// Falsified by: serial_scan.h ignoring raw ttyUSB nodes above 9 or probing a by-id port again as a raw node.
 TEST_CASE("WandererAstro Box scan - lists boxes by-id and by raw node and skips what it must not open",
           "[wandererastro][switch][autodetect]") {
     namespace util = alpacacore::util;
     alpacacore::test::FakeUsbSerialTree tree;
-    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wandererbox_scan_roots_for_testing, tree);
     alpacacore::test::FakeSerialStreamer by_id(kBoxFrame, std::chrono::milliseconds(20));
     alpacacore::test::FakeSerialStreamer raw(kOtherBoxFrame, std::chrono::milliseconds(20));
     alpacacore::test::FakeSerialStreamer unnamed(kBoxFrame, std::chrono::milliseconds(20));
@@ -657,7 +661,6 @@ TEST_CASE("WandererAstro Box scan - lists boxes by-id and by raw node and skips 
     const std::string not_a_tty = tree.add_port("ttyUSB2", "1a86", "", "USB Serial", "usb-1a86_CH340_file-if00");
     tree.add_by_id_link("usb-1a86_USB_Serial_gone-if00", (tree.dev() / "ttyUSB_gone").string());
     tree.add_by_id_link("usb-FTDI_FT232R_USB_UART-if00", unnamed.slave_path());
-    // Both endpoints respond, but the raw fallback stops before ttyUSB10.
     tree.add_linked_port("ttyUSB1", raw.slave_path(), "1a86", "", "USB2.0-Serial");
     tree.add_linked_port("ttyUSB10", unnamed.slave_path(), "1a86", "", "USB Serial");
     tree.add_linked_port("ttyUSB3", ftdi.slave_path(), "0403", "FTDI", "FT232R USB UART");
@@ -677,9 +680,14 @@ TEST_CASE("WandererAstro Box scan - lists boxes by-id and by raw node and skips 
                 probed_dangling.store(true);
             }
         });
-    const auto found = wanderer::enumerate_wandererbox_ports();
+    // A raw node sysfs knows nothing about: no USB descriptor, so never a candidate.
+    alpacacore::test::FakeSerialStreamer undescribed(kBoxFrame, std::chrono::milliseconds(20));
+    std::filesystem::create_symlink(undescribed.slave_path(), tree.dev() / "ttyUSB7");
+    const auto found = wanderer::enumerate_wandererbox_ports(tree.roots());
     CHECK_FALSE(probed_dangling.load());
-    REQUIRE(found.size() == 3);
+    REQUIRE(found.size() == 4);
+    CHECK(found[3].port_path == unnamed.slave_path());
+    CHECK(found[3].device_id.empty());
     CHECK(found[0].port_path == by_id.slave_path());
     CHECK(found[0].device_id == "usb-1a86_USB_Serial-if00-port0");
     CHECK(found[0].model == "ZXWBProV3");
@@ -694,24 +702,56 @@ TEST_CASE("WandererAstro Box scan - lists boxes by-id and by raw node and skips 
     connected->set_connected(false);
 }
 
-// Falsified by: wandererastro_box_switch_driver.cpp set_connected not assigning the auto-detected port to
-// effective.serial_port, so the connect refuses an empty portPath.
+// A port that goes silent is read to the probe's deadline: the first read_until() times out, so the probe gives up
+// on every run. A decoy that keeps streaming only reaches the deadline by timing (the loop's own deadline check can
+// win instead).
+// Falsified by: wandererastro_box_protocol_wrapper.cpp await_frame() answering a state where its read times out (the
+// non-Terminator break), so a port silent to the deadline is listed as a box.
+TEST_CASE("WandererAstro Box scan - gives up on a port that is silent until the probe deadline",
+          "[wandererastro][switch][autodetect]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    alpacacore::test::FakeSerialStreamer quiet(kBoxFrame, std::chrono::milliseconds(20));
+    quiet.set_muted(true);
+    REQUIRE(quiet.wait_for_quiet(std::chrono::seconds(5)));  // no write in flight; the probe's flush drops the rest
+    tree.add_linked_port("ttyUSB0", quiet.slave_path(), "1a86", "", "USB Serial");
+    CHECK(wanderer::enumerate_wandererbox_ports(tree.roots()).empty());
+}
+
+// A stream that never goes quiet: terminated tokens, no identity token, and the writer keeps the line full, so the
+// reader never finds it empty. The probe must still end at its 3.5 s deadline.
+// Falsified by: wandererastro_box_protocol_wrapper.cpp:148 await_frame()'s deadline check replaced by true.
+TEST_CASE("WandererAstro Box scan - a token stream that never goes quiet ends the probe at its deadline",
+          "[wandererastro][switch][autodetect]") {
+    using namespace std::chrono_literals;
+    alpacacore::test::FakeUsbSerialTree tree;
+    std::string flood;
+    while (flood.size() < 256 * 1024) flood += "1.5A";
+    alpacacore::test::FakeSerialStreamer box(flood, 0ms);
+    tree.add_linked_port("ttyUSB0", box.slave_path(), "1a86", "", "USB Serial");
+
+    auto scan = std::async(std::launch::async, [&tree] { return wanderer::enumerate_wandererbox_ports(tree.roots()); });
+    const bool ended = scan.wait_for(20s) == std::future_status::ready;
+    if (!ended) box.sever_link();  // unblock the hung probe so the case can fail instead of hanging
+    CHECK(ended);
+    CHECK(scan.get().empty());
+}
+
+// Falsified by: dropping ttyACM nodes in serial_scan.h or ignoring the requested index in select_port().
 TEST_CASE("WandererAstro Box Switch Driver - auto-detect picks the indexed box and names what it found",
           "[wandererastro][switch][autodetect]") {
     alpacacore::test::FakeUsbSerialTree tree;
-    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wandererbox_scan_roots_for_testing, tree);
-    auto none = wanderer::create_wandererastro_box_switch_by_index(0, 0);
+    auto none = wanderer::create_wandererastro_box_switch_by_index(0, 0, tree.roots());
     none->connect();
     REQUIRE(alpacacore::test::wait_connect_task_done(*none));
     CHECK(none->get_last_connect_error().find("No WandererBox Pro V3 found on any serial port.") != std::string::npos);
     CHECK_FALSE(none->get_connected());
 
     alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(20));
-    tree.add_linked_port("ttyUSB0", box.slave_path(), "1a86", "", "USB Serial");
-    auto second = wanderer::create_wandererastro_box_switch_by_index(0, 1);
+    tree.add_linked_port("ttyACM12", box.slave_path(), "1a86", "", "USB Serial");
+    auto second = wanderer::create_wandererastro_box_switch_by_index(0, 1, tree.roots());
     CHECK(alpaca_error_message([&] { second->set_connected(true); }, alpacacore::AlpacaError::NotConnected) ==
           "Box index 1 out of range (detected 1)");
-    auto first = wanderer::create_wandererastro_box_switch_by_index(0, 0);
+    auto first = wanderer::create_wandererastro_box_switch_by_index(0, 0, tree.roots());
     first->set_connected(true);
     CHECK(first->get_connected());
     CHECK(first->get_switch_value(14) == 13.1);
@@ -777,11 +817,10 @@ private:
 TEST_CASE("WandererAstro Box Protocol Wrapper - Serial discovery overflows its read on a long run with no token end",
           "[wandererastro][switch][unit][fake][autodetect]") {
     alpacacore::test::FakeUsbSerialTree tree;
-    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wandererbox_scan_roots_for_testing, tree);
     FlushGatedStream box(std::string(100, 'x') + "A" + kBoxFrame);
     tree.add_linked_port("ttyUSB0", box.slave_path(), "1a86", "", "USB Serial");
 
-    const auto found = wanderer::enumerate_wandererbox_ports();
+    const auto found = wanderer::enumerate_wandererbox_ports(tree.roots());
     REQUIRE(found.size() == 1);
     CHECK(found.front().port_path == box.slave_path());
     CHECK(found.front().firmware_version == 20250410);
@@ -795,12 +834,11 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - Serial discovery overflows its r
 TEST_CASE("WandererAstro Box Protocol Wrapper - Serial discovery ends a probe at once when the port hangs up",
           "[wandererastro][switch][unit][fake][autodetect]") {
     alpacacore::test::FakeUsbSerialTree tree;
-    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wandererbox_scan_roots_for_testing, tree);
     FlushGatedStream box(kBoxFrame, true);
     tree.add_linked_port("ttyUSB0", box.slave_path(), "1a86", "", "USB Serial");
 
     const auto started = std::chrono::steady_clock::now();
-    const auto found = wanderer::enumerate_wandererbox_ports();
+    const auto found = wanderer::enumerate_wandererbox_ports(tree.roots());
     const auto elapsed = std::chrono::steady_clock::now() - started;
     CHECK(found.empty());
     CHECK(elapsed < std::chrono::milliseconds(2500));
@@ -1262,8 +1300,8 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - formats firmware date boundaries
     }
 }
 
-// Falsified by: wandererastro_box_protocol_wrapper.cpp parse_frame_fields substituting a nonzero current for NaN.
-TEST_CASE("WandererAstro Box Protocol Wrapper - absent sensor readings stay finite",
+// Falsified by: wandererastro_box_protocol_wrapper.cpp finite() returning NaN as a reading.
+TEST_CASE("WandererAstro Box Protocol Wrapper - a field that is not a number is no reading",
           "[wandererastro][switch][unit][fake]") {
     alpacacore::test::FakeTaskClock clock;
     alpacacore::test::FakeSerialStreamer box(
@@ -1274,15 +1312,15 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - absent sensor readings stay fini
 
     const auto state = wrapper.get_state();
     REQUIRE(state.valid);
-    for (const auto temperature : state.probe_temps) CHECK(temperature == -127.0);
-    CHECK(state.ambient_temp == -127.0);
-    CHECK(state.dew_point == -127.0);
-    CHECK(state.humidity == 0.0);
-    CHECK(state.total_current == 0.0);
-    CHECK(state.v19_current == 0.0);
-    CHECK(state.adj_current == 0.0);
-    CHECK(state.input_voltage == 0.0);
-    CHECK(state.dc3_4_voltage == 0.0);
+    for (const auto& temperature : state.probe_temps) CHECK_FALSE(temperature.has_value());
+    CHECK_FALSE(state.ambient_temp.has_value());
+    CHECK_FALSE(state.dew_point.has_value());
+    CHECK_FALSE(state.humidity.has_value());
+    CHECK_FALSE(state.total_current.has_value());
+    CHECK_FALSE(state.v19_current.has_value());
+    CHECK_FALSE(state.adj_current.has_value());
+    CHECK_FALSE(state.input_voltage.has_value());
+    CHECK_FALSE(state.dc3_4_voltage.has_value());
     wrapper.disconnect();
 }
 
@@ -1310,12 +1348,11 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - retains a full length numeric to
 TEST_CASE("WandererAstro Box Protocol Wrapper - Serial discovery discards frames queued before the probe",
           "[wandererastro][switch][unit][fake][autodetect]") {
     alpacacore::test::FakeUsbSerialTree tree;
-    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wandererbox_scan_roots_for_testing, tree);
     alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(20));
     tree.add_linked_port("ttyUSB0", box.slave_path(), "1a86", "", "USB Serial");
     REQUIRE(alpacacore::test::wanderer::stage_stale_frame(box, kOtherBoxFrame));
 
-    const auto found = wanderer::enumerate_wandererbox_ports();
+    const auto found = wanderer::enumerate_wandererbox_ports(tree.roots());
     REQUIRE(found.size() == 1);
     CHECK(found.front().port_path == box.slave_path());
     CHECK(found.front().firmware_version == 20250501);
@@ -1326,7 +1363,6 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - Serial discovery discards frames
 TEST_CASE("WandererAstro Box Protocol Wrapper - Serial discovery skips a malformed frame and an overlong token",
           "[wandererastro][switch][unit][fake][autodetect]") {
     alpacacore::test::FakeUsbSerialTree tree;
-    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wandererbox_scan_roots_for_testing, tree);
     std::string malformed = kBoxFrame;
     malformed.replace(malformed.find("45.20"), 5, "bad");
     malformed.pop_back();  // no newline: the next token must start at its identity
@@ -1335,9 +1371,33 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - Serial discovery skips a malform
                                              std::chrono::milliseconds(20));
     tree.add_linked_port("ttyUSB0", box.slave_path(), "1a86", "", "USB Serial");
 
-    const auto found = wanderer::enumerate_wandererbox_ports();
+    const auto found = wanderer::enumerate_wandererbox_ports(tree.roots());
     REQUIRE(found.size() == 1);
     CHECK(found.front().port_path == box.slave_path());
+    CHECK(found.front().firmware_version == 20250410);
+}
+
+// Only the 22 fields right after an identity token make a frame: not fields with no identity, not fields after a
+// malformed frame, and not an incomplete frame's fields carried into the next one. Each decoy says firmware 19990101.
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_box_protocol_wrapper.cpp:137 starting
+// await_frame()'s in_frame true, :159 removing fields.clear() at an identity token, and :173 leaving in_frame true
+// after a malformed frame.
+TEST_CASE("WandererAstro Box Protocol Wrapper - Serial discovery reads only the fields after an identity token",
+          "[wandererastro][switch][unit][fake][autodetect]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    std::string headerless = std::string(kBoxFrame).substr(std::string(kBoxFrame).find('A') + 1);
+    headerless.pop_back();  // no newline
+    headerless.replace(0, 8, "19990101");
+    std::string malformed = headerless;
+    malformed.replace(malformed.find("45.20"), 5, "bad");
+    const std::string incomplete = "ZXWBProV3A19990101A-127.00A-127.00A";
+    alpacacore::test::FakeSerialStreamer box(
+        headerless + "ZXWBProV3A" + malformed + headerless + incomplete + kBoxFrame, std::chrono::milliseconds(500));
+    tree.add_linked_port("ttyUSB0", box.slave_path(), "1a86", "", "USB Serial");
+
+    const auto found = wanderer::enumerate_wandererbox_ports(tree.roots());
+    REQUIRE(found.size() == 1);
+    CHECK(found.front().model == "ZXWBProV3");
     CHECK(found.front().firmware_version == 20250410);
 }
 
@@ -1364,7 +1424,7 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - unusable dew point is reported a
     alpacacore::test::FakeSerialStreamer box(frame, std::chrono::milliseconds(20));
     wanderer::WandererBoxProtocolWrapper wrapper(clock);
     REQUIRE(wrapper.connect(box_config(box.slave_path())) == "ZXWBProV3");
-    CHECK(wrapper.get_state().dew_point == -127.0);
+    CHECK_FALSE(wrapper.get_state().dew_point.has_value());
     wrapper.disconnect();
 }
 
@@ -1554,7 +1614,97 @@ TEST_CASE("WandererAstro Box Switch Driver - every sensor reads its own frame fi
     CHECK(driver->get_switch_value(19) == 45.2);  // humidity
     // Magnus at 21.3 °C and 45.2 % RH.
     CHECK(driver->get_switch_value(20) == Catch::Approx(8.94315).margin(0.001));
-    for (int id = 21; id <= 23; ++id) CHECK(driver->get_switch_value(id) == -127.0);  // probes 1-3 unconnected
+    driver->set_connected(false);
+}
+
+namespace {
+
+// True when @p driver's DeviceState carries the member @p name.
+bool device_state_has(const alpacacore::SwitchDriver& driver, const std::string& name) {
+    const auto state = driver.get_device_state();
+    return std::any_of(state.begin(), state.end(), [&](const auto& entry) { return entry.name == name; });
+}
+
+// Exactly @p ids answer DriverException and are missing from DeviceState; every other switch answers and is listed.
+void check_only_these_have_no_reading(const alpacacore::SwitchDriver& driver, const std::set<int>& ids) {
+    for (int id = 0; id < driver.get_max_switch(); ++id) {
+        INFO("switch " << id);
+        const bool missing = ids.count(id) != 0;
+        if (missing) {
+            alpacacore::test::require_alpaca_error([&] { (void)driver.get_switch_value(id); },
+                                                   alpacacore::AlpacaError::DriverException);
+            alpacacore::test::require_alpaca_error([&] { (void)driver.get_switch(id); },
+                                                   alpacacore::AlpacaError::DriverException);
+        } else {
+            CHECK_NOTHROW((void)driver.get_switch_value(id));
+        }
+        for (const char* member : {"GetSwitchValue", "GetSwitch", "StateChangeComplete"}) {
+            CHECK(device_state_has(driver, member + std::to_string(id)) == !missing);
+        }
+    }
+}
+
+}  // namespace
+
+TEST_CASE("WandererAstro Box Switch Driver - a sensor that is not there raises and leaves DeviceState without its id",
+          "[wandererastro][switch][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    std::string frame;
+    std::set<int> missing;
+    SECTION("no DHT22 and one unconnected probe") {
+        // 85 C is a DS18B20's power-on value and also a real temperature: it is served.
+        frame = "ZXWBProV3A20250410A-127.00A85.00A-20.50AnanAnanA1.50A0.20A0.30A13.10A1A1A1A1A1A1A0A0A0A1A1A120A\n";
+        missing = {18, 19, 20, 21};
+    }
+    SECTION("a humidity of 0 % is a reading, but has no dew point") {
+        frame = "ZXWBProV3A20250410A1.00A2.00A3.00A0.00A21.30A0.00A0.00A0.00A0.00A1A1A1A1A1A1A0A0A0A1A1A120A\n";
+        missing = {20};
+    }
+    SECTION("power readings that are not numbers") {
+        frame = "ZXWBProV3A20250410A1.00A2.00A3.00A45.20A21.30AnanAnanAnanAnanA1A1A1A1A1A1A0A0A0A1A1AnanA\n";
+        missing = {3, 14, 15, 16, 17};
+    }
+    alpacacore::test::FakeSerialStreamer box(frame, std::chrono::milliseconds(20));
+    auto driver = wanderer::create_wandererastro_box_switch(0, box.slave_path(), 19200, clock);
+    driver->set_connected(true);
+    check_only_these_have_no_reading(*driver, missing);
+    if (missing.count(22) == 0 && missing.count(18) != 0) {
+        CHECK(driver->get_switch_value(22) == 85.0);
+        CHECK(driver->get_switch_value(23) == -20.5);
+    }
+    driver->set_connected(false);
+}
+
+TEST_CASE("WandererAstro Box Switch Driver - a write reads back until the second frame after it, then the box's state",
+          "[wandererastro][switch][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(20));
+    auto driver = wanderer::create_wandererastro_box_switch(0, box.slave_path(), 19200, clock);
+    driver->set_connected(true);
+    box.set_muted(true);
+    REQUIRE(alpacacore::test::wanderer::drain_after_mute(box, clock));
+
+    driver->set_switch_value(4, 200.0);  // DC5 PWM; the box keeps reporting 0
+    driver->set_switch_value(3, 9.0);    // DC3-4 setpoint; the box keeps reporting 12.0 V
+    CHECK(driver->get_switch_value(4) == 200.0);
+    CHECK(driver->get_switch_value(3) == 9.0);
+
+    // The input voltage says which frame has landed.
+    const auto land = [&](const std::string& volts) {
+        std::string frame = kBoxFrame;
+        frame.replace(frame.find("13.10"), 5, volts);
+        box.push(frame);
+        return wait_until([&] { return driver->get_switch_value(14) == std::stod(volts); }, std::chrono::seconds(5));
+    };
+    REQUIRE(land("11.10"));  // may have begun before the write
+    CHECK(driver->get_switch_value(4) == 200.0);
+    CHECK(driver->get_switch_value(3) == 9.0);
+    REQUIRE(land("11.20"));  // began after it
+    CHECK(driver->get_switch_value(4) == 0.0);
+    CHECK(driver->get_switch_value(3) == 12.0);
+
+    driver->set_switch_value(4, 100.0);  // a new write is served at once again
+    CHECK(driver->get_switch_value(4) == 100.0);
     driver->set_connected(false);
 }
 

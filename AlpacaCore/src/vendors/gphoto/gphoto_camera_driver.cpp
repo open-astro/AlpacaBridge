@@ -423,6 +423,8 @@ public:
           clock_(clock),
           options_(options),
           session_(kLogTag, clock_, kWatchdogMargin, kBodyStopWait) {
+        seams_.exposure_spawn.bind(session_);
+        session_.set_cancel_gap_for_testing([this] { seams_.cancel_gap(); });
         preload_camera_info_locked();
     }
 
@@ -490,11 +492,9 @@ public:
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
         return link_.consume_lost_at();
     }
-    void set_capture_seams_for_testing(std::function<void()> cancel_gap,
-                                       std::function<std::thread(std::function<void()>)> spawn) {
-        session_.set_cancel_gap_for_testing(std::move(cancel_gap));
-        session_.set_spawn_for_testing(std::move(spawn));
-    }
+    // The test seams, for seams_for_testing().
+    GPhotoCameraSeams& seams() { return seams_; }
+
     ALPACA_ASYNC_CONNECT_FORWARDERS()
 
     void set_connected(bool connected) override {
@@ -652,19 +652,9 @@ public:
     // other RAW-decoding ASCOM DSLR drivers (e.g. ASCOM.DSLR). See .github/instructions/gphoto.instructions.md
     // for the history of this tradeoff.
 
-    int get_bayer_offset_x() const override {
-        ensure_connected();  // NotConnected before the geometry answer (#1919)
-        std::lock_guard<std::mutex> lock(mutex_);
-        require_geometry_known_locked();
-        return bayer_offset_x_;
-    }
+    int get_bayer_offset_x() const override { return geometry_value(&GPhotoCameraDriver::bayer_offset_x_); }
 
-    int get_bayer_offset_y() const override {
-        ensure_connected();
-        std::lock_guard<std::mutex> lock(mutex_);
-        require_geometry_known_locked();
-        return bayer_offset_y_;
-    }
+    int get_bayer_offset_y() const override { return geometry_value(&GPhotoCameraDriver::bayer_offset_y_); }
 
     int get_bin_x() const override { return 1; }
     void set_bin_x(int bin_x) override { set_bin(bin_x); }
@@ -676,15 +666,9 @@ public:
         return session_.camera_state();
     }
 
-    int get_camera_x_size() const override {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return camera_x_size_;
-    }
+    int get_camera_x_size() const override { return geometry_value(&GPhotoCameraDriver::camera_x_size_); }
 
-    int get_camera_y_size() const override {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return camera_y_size_;
-    }
+    int get_camera_y_size() const override { return geometry_value(&GPhotoCameraDriver::camera_y_size_); }
 
     bool get_can_abort_exposure() const override { return true; }
     bool get_can_asymmetric_bin() const override { return false; }
@@ -737,12 +721,14 @@ public:
         // and most Alpaca clients expect a finite ExposureMax). Revisit
         // this constant if hardware validation shows a tighter camera-side
         // limit (e.g. a battery/thermal cutoff during long bulb captures).
-        return has_bulb_ ? 3600.0 : max_native_shutter_seconds_;
+        require_exposure_control_locked();
+        return get_exposure_max_locked();
     }
 
     double get_exposure_min() const override {
         ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        require_exposure_control_locked();
         return min_native_shutter_seconds_;
     }
 
@@ -848,24 +834,15 @@ public:
         return session_.last_exposure_start_time();
     }
 
-    int get_max_adu() const override {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return max_adu_;
-    }
+    int get_max_adu() const override { return geometry_value(&GPhotoCameraDriver::max_adu_); }
 
     int get_max_bin_x() const override { return 1; }
     int get_max_bin_y() const override { return 1; }
 
-    int get_num_x() const override {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return num_x_;
-    }
+    int get_num_x() const override { return roi_value(&GPhotoCameraDriver::num_x_); }
     void set_num_x(int num_x) override { set_roi_dimension_locked(&num_x_, num_x, util::check_frame_size); }
 
-    int get_num_y() const override {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return num_y_;
-    }
+    int get_num_y() const override { return roi_value(&GPhotoCameraDriver::num_y_); }
     void set_num_y(int num_y) override { set_roi_dimension_locked(&num_y_, num_y, util::check_frame_size); }
 
     int get_offset() const override {
@@ -915,15 +892,11 @@ public:
     }
     std::vector<std::string> get_readout_modes() const override { return {"Normal"}; }
 
-    std::string get_sensor_name() const override {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return camera_info_valid_ ? camera_info_.model : std::string();  // unknown: "" (ICameraV4 SensorName)
-    }
+    // libgphoto2 names the camera model, not the sensor part, and a model is not a sensor name (ICameraV4: "" if
+    // unknown).
+    std::string get_sensor_name() const override { return {}; }
 
-    SensorType get_sensor_type() const override {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return sensor_type_;
-    }
+    SensorType get_sensor_type() const override { return geometry_value(&GPhotoCameraDriver::sensor_type_); }
 
     double get_set_ccd_temperature() const override {
         ensure_connected();
@@ -934,16 +907,10 @@ public:
         throw AlpacaException("Cooler not supported", AlpacaError::NotImplemented);
     }
 
-    int get_start_x() const override {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return start_x_;
-    }
+    int get_start_x() const override { return roi_value(&GPhotoCameraDriver::start_x_); }
     void set_start_x(int start_x) override { set_roi_dimension_locked(&start_x_, start_x, util::check_frame_start); }
 
-    int get_start_y() const override {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return start_y_;
-    }
+    int get_start_y() const override { return roi_value(&GPhotoCameraDriver::start_y_); }
     void set_start_y(int start_y) override { set_roi_dimension_locked(&start_y_, start_y, util::check_frame_start); }
 
     double get_sub_exposure_duration() const override {
@@ -1096,6 +1063,7 @@ public:
 
 private:
     int device_number_;
+    GPhotoCameraSeams seams_;  // test seams, bound in the constructor; empty in production
     int camera_index_;
     int handle_{-1};
     GPhotoSDK& sdk_;
@@ -1161,10 +1129,10 @@ private:
     int max_adu_{65535};
     SensorType sensor_type_{SensorType::RGGB};
 
-    int num_x_{0};
-    int num_y_{0};
-    int start_x_{0};
-    int start_y_{0};
+    std::optional<int> num_x_;
+    std::optional<int> num_y_;
+    std::optional<int> start_x_;
+    std::optional<int> start_y_;
 
     std::optional<double> sensor_temperature_;
 
@@ -1204,11 +1172,28 @@ private:
         return fn(handle_);
     }
 
-    void require_geometry_known_locked() const {
-        if (!geometry_known_) {
-            throw AlpacaException("Sensor geometry not yet known -- take one exposure first",
-                                  AlpacaError::InvalidOperation);
-        }
+    [[noreturn]] static void throw_geometry_unknown() {
+        throw AlpacaException("Sensor geometry not yet known -- take one exposure first",
+                              AlpacaError::InvalidOperation);
+    }
+
+    // A sensor fact: NotConnected first (#1919), then InvalidOperation until a frame, the cache or the priming capture
+    // gave the geometry. Never a placeholder.
+    template <typename T>
+    T geometry_value(T GPhotoCameraDriver::*member) const {
+        ensure_connected();
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!geometry_known_) throw_geometry_unknown();
+        return this->*member;
+    }
+
+    // One side of the subframe: what the client set, also before the geometry is known, else the sensor's.
+    int roi_value(std::optional<int> GPhotoCameraDriver::*side) const {
+        ensure_connected();
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::optional<int>& value = this->*side;
+        if (!value) throw_geometry_unknown();
+        return *value;
     }
 
     void require_iso_supported_locked() const {
@@ -1227,24 +1212,40 @@ private:
         session_.ensure_settings_unlocked();
     }
 
+    // What the camera lists can depend on its mode dial (a list with only "auto"), and the lists are read at connect:
+    // without a shutter speed or bulb no exposure can be timed and there is no limit to report.
+    void require_exposure_control_locked() const {
+        if (native_shutter_choices_.empty() && !has_bulb_) {
+            throw AlpacaException(
+                "The camera offers no shutter speed and no bulb in its current mode. Set its mode dial to M, then "
+                "disconnect and connect again.",
+                AlpacaError::InvalidOperation);
+        }
+    }
+
     double get_exposure_max_locked() const { return has_bulb_ ? 3600.0 : max_native_shutter_seconds_; }
 
     // ExposureMax stays GPhoto's own check (vendor reason): the duration maps to the nearest shutter speed, not to
     // microseconds. The frame is checked once the sensor size is known (the priming capture or a first exposure).
     void validate_exposure_locked(double duration) const {
         ensure_connected();
+        require_exposure_control_locked();
         if (duration > get_exposure_max_locked()) {
             throw AlpacaException("Exposure duration out of range", AlpacaError::InvalidValue);
         }
         if (geometry_known_) {
-            util::check_frame_on_sensor(util::CameraFrame{1, 1, num_x_, num_y_, start_x_, start_y_}, camera_x_size_,
-                                        camera_y_size_, kRequestTexts);
+            util::check_frame_on_sensor(util::CameraFrame{1, 1, num_x_.value_or(0), num_y_.value_or(0),
+                                                          start_x_.value_or(0), start_y_.value_or(0)},
+                                        camera_x_size_, camera_y_size_, kRequestTexts);
         }
     }
 
     std::pair<std::string, double> nearest_shutter_choice_locked(double duration) const {
         if (native_shutter_choices_.empty()) {
-            throw AlpacaException("No shutter speed control exposed by this camera", AlpacaError::NotImplemented);
+            throw AlpacaException(
+                "The camera offers no shutter speed in its current mode, so it takes only bulb exposures over 30 s. "
+                "Set its mode dial to M, then disconnect and connect again.",
+                AlpacaError::InvalidOperation);
         }
         const auto* best = &native_shutter_choices_.front();
         double best_diff = std::abs(best->second - duration);
@@ -1261,7 +1262,8 @@ private:
     // #2259 canonical order: the static value check (util/camera_frame_request.h, check_frame_size for NumX/NumY,
     // check_frame_start for StartX/StartY) precedes the connection check, and the exposing check follows it, under the
     // mutex_ start_exposure reserves its start under (decision 0020 rule 9). The sensor bound stays at StartExposure.
-    void set_roi_dimension_locked(int* field, int value, void (*check)(int, const util::CameraRequestTexts&)) {
+    void set_roi_dimension_locked(std::optional<int>* field, int value,
+                                  void (*check)(int, const util::CameraRequestTexts&)) {
         check(value, kRequestTexts);
         ensure_connected();
         (void)session_.wait_until_idle();  // an aborted body (rule 5); refused below if it outlasts kBodyStopWait
@@ -1422,14 +1424,10 @@ private:
         // repopulates it right after this, from the on-disk cache or (first
         // time this model has ever been seen) a priming capture.
         geometry_known_ = false;
-        camera_x_size_ = 0;
-        camera_y_size_ = 0;
-        num_x_ = 0;
-        num_y_ = 0;
-        start_x_ = 0;
-        start_y_ = 0;
-        max_adu_ = 65535;
-        sensor_type_ = SensorType::RGGB;
+        num_x_.reset();
+        num_y_.reset();
+        start_x_.reset();
+        start_y_.reset();
         sensor_temperature_.reset();
     }
 
@@ -1594,6 +1592,21 @@ private:
         close();
     }
 
+    // Sends a shutter-open command. One that throws may still have reached the camera (a lost reply), so `close` goes
+    // out before the failure is rethrown: the shutter is never left open.
+    static void open_or_close(const std::function<void()>& open, const std::function<void()>& close) {
+        try {
+            open();
+        } catch (...) {
+            try {
+                close();
+            } catch (const std::exception& e) {
+                ALPACA_LOG_WARN(kLogTag, "Shutter close after a failed open also failed: " + std::string(e.what()));
+            }
+            throw;
+        }
+    }
+
     // After the shutter closes, polls for the frame in slices up to bulb_file_wait_for(duration_s). Every pass goes
     // through a zero CaptureControl::wait_for (decision 0020 rule 4): once it is false (a stop, or the watchdog
     // deadline) only the short aborted window is left, to consume the discarded frame.
@@ -1649,16 +1662,19 @@ private:
         // Physical shutter latency is camera-dependent and needs rig measurement.
         c.exposure_started();
         util::TaskClock::clock::time_point held_from;
-        const auto shutter_close = [&] {
-            held_s = std::chrono::duration<double>(clock_.now() - held_from).count();
+        const auto send_close = [&] {
             if (use_remote_release) {
                 sdk.set_choice_value(handle, "eosremoterelease", remote_release_choice_);
             } else {
                 sdk.set_toggle_value(handle, "bulb", false);
             }
         };
+        const auto shutter_close = [&] {
+            held_s = std::chrono::duration<double>(clock_.now() - held_from).count();
+            send_close();
+        };
 
-        shutter_open();
+        open_or_close(shutter_open, send_close);
         // The open command's own round trip (about 80 ms on a Canon EOS 70D, #3201) is not counted as exposure.
         held_from = clock_.now();
         hold_with_events(c, handle,
@@ -1682,11 +1698,11 @@ private:
         const auto press = [&] { sdk.set_choice_value(handle, "eosremoterelease", remote_release_pair_->first); };
         const auto release = [&] { sdk.set_choice_value(handle, "eosremoterelease", remote_release_pair_->second); };
 
-        press();
+        open_or_close(press, release);
         release();  // the mirror is up
         hold_with_events(c, handle, options_.mirror_lockup_settle, [] {});
         c.exposure_started();
-        press();
+        open_or_close(press, release);
         const auto held_from = clock_.now();  // the press's round trip is not exposure (#3201)
         if (hold) {
             hold_with_events(
@@ -1752,7 +1768,6 @@ private:
     // and a cache-hit/priming-capture result that never touches the exposure session.
     void set_geometry_locked(int width, int height, int bayer_offset_x, int bayer_offset_y, int max_adu,
                              SensorType sensor_type = SensorType::RGGB) {
-        bool first_frame = !geometry_known_;
         camera_x_size_ = width;
         camera_y_size_ = height;
         bayer_offset_x_ = bayer_offset_x;
@@ -1761,12 +1776,11 @@ private:
         sensor_type_ = sensor_type;
         geometry_known_ = true;
 
-        if (first_frame || num_x_ <= 0 || num_y_ <= 0) {
-            num_x_ = width;
-            num_y_ = height;
-            start_x_ = 0;
-            start_y_ = 0;
-        }
+        // Each side of the subframe the client has not set covers the rest of the sensor.
+        start_x_ = start_x_.value_or(0);
+        start_y_ = start_y_.value_or(0);
+        num_x_ = num_x_.value_or(std::max(1, width - *start_x_));
+        num_y_ = num_y_.value_or(std::max(1, height - *start_y_));
     }
 
     // Requires mutex_ held; applies a freshly decoded frame's geometry and returns it cropped to the
@@ -1777,10 +1791,10 @@ private:
                             frame.sensor_type);
         sensor_temperature_ = frame.sensor_temperature;
 
-        int crop_w = std::clamp(num_x_, 1, frame.width - std::clamp(start_x_, 0, frame.width - 1));
-        int crop_h = std::clamp(num_y_, 1, frame.height - std::clamp(start_y_, 0, frame.height - 1));
-        int origin_x = std::clamp(start_x_, 0, frame.width - 1);
-        int origin_y = std::clamp(start_y_, 0, frame.height - 1);
+        const int origin_x = std::clamp(start_x_.value_or(0), 0, frame.width - 1);
+        const int origin_y = std::clamp(start_y_.value_or(0), 0, frame.height - 1);
+        const int crop_w = std::clamp(num_x_.value_or(frame.width), 1, frame.width - origin_x);
+        const int crop_h = std::clamp(num_y_.value_or(frame.height), 1, frame.height - origin_y);
 
         return ImageArray{crop_pixels(frame, origin_x, origin_y, crop_w, crop_h), crop_w, crop_h, 2};
     }
@@ -1879,9 +1893,6 @@ std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testi
     return dynamic_cast<GPhotoCameraDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
-void set_capture_seams_for_testing(CameraDriver& driver, std::function<void()> cancel_gap,
-                                   std::function<std::thread(std::function<void()>)> spawn) {
-    dynamic_cast<GPhotoCameraDriver&>(driver).set_capture_seams_for_testing(std::move(cancel_gap), std::move(spawn));
-}
+GPhotoCameraSeams& seams_for_testing(CameraDriver& driver) { return dynamic_cast<GPhotoCameraDriver&>(driver).seams(); }
 
 }  // namespace alpacacore::vendor::gphoto

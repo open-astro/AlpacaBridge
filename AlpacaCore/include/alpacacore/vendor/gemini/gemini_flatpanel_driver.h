@@ -14,13 +14,12 @@
 
 #include <alpacacore/covercalibrator_driver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 
-#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <thread>
 
 namespace alpacacore::vendor::gemini {
 
@@ -121,17 +120,6 @@ std::unique_ptr<CoverCalibratorDriver> create_gemini_flatpanel_v2(int device_num
 std::unique_ptr<CoverCalibratorDriver> create_gemini_flatpanel_pro(int device_number, const std::string& serial_port,
                                                                    int baud_rate, util::TaskClock& clock);
 
-/// Test seam: the Rev2/Pro drivers built from now on start their cover and calibrator bodies through @p spawn
-/// (@p slot is "cover" or "calibrator"), so a case can make a start refuse its thread as the OS would. An empty
-/// function restores std::thread.
-void set_gemini_flatpanel_slot_spawn_for_testing(
-    std::function<std::thread(std::string_view slot, std::function<void()> body)> spawn);
-
-/// Test seam: @p hook runs in a Rev2/Pro CalibratorOn/Off that takes the background path, after its command is
-/// queued and before the slot start, holding only that call's calibrator task lock (a running drain takes neither
-/// it nor the slot's own mutex there). An empty function removes it.
-void set_gemini_flatpanel_calibrator_queued_hook_for_testing(std::function<void()> hook);
-
 /// The Cover Lite driver with the clock its loss stamp reads (tests pass a FakeTaskClock).
 std::unique_ptr<CoverCalibratorDriver> create_gemini_flatpanel(int device_number, const std::string& serial_port,
                                                                int baud_rate, util::TaskClock& clock);
@@ -139,5 +127,35 @@ std::unique_ptr<CoverCalibratorDriver> create_gemini_flatpanel(int device_number
 /// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
 /// come from the Gemini flat panel factories (anything else throws std::bad_cast).
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CoverCalibratorDriver& driver);
+
+/// Test seams of the Cover Lite driver (issue #3888).
+struct GeminiFlatPanelLiteSeams {
+    /// The thread a connect or disconnect task runs on. A spawn that holds the task before it runs lets a case queue a
+    /// Disconnect against a Connect still in flight. Set it before the first connect or disconnect.
+    util::TestSpawn connection_spawn;
+};
+
+/// Test seams of the Rev2 and Pro driver (issue #3888): each field is one hook point or one thread factory. Empty in
+/// production.
+struct GeminiFlatPanelMotorizedSeams {
+    /// In a CalibratorOn/Off that takes the background path, on the calling thread after its command is queued and
+    /// before the slot start, holding only that call's calibrator task lock (a running drain takes neither it nor the
+    /// slot's own mutex there).
+    util::TestHook<void()> calibrator_queued;
+    /// The thread a connect or disconnect task runs on. A spawn that holds the task before it runs lets a case queue a
+    /// Disconnect against a Connect still in flight. Set it before the first connect or disconnect.
+    util::TestSpawn connection_spawn;
+    /// The cover body's slot, so a case can make a start refuse its thread as the OS would. Set it while no cover move
+    /// is running.
+    util::TestSpawn cover_spawn;
+    /// The calibrator drain's slot. Set it while no calibrator command is running.
+    util::TestSpawn calibrator_spawn;
+};
+
+/// The seams of a Cover Lite driver, or of a Rev2 or Pro driver, from the factories above, valid for its lifetime. Two
+/// names, because both take the same interface. Each throws std::bad_cast on any other driver, the other Gemini panel
+/// included.
+GeminiFlatPanelLiteSeams& flatpanel_lite_seams_for_testing(CoverCalibratorDriver& driver);
+GeminiFlatPanelMotorizedSeams& flatpanel_motorized_seams_for_testing(CoverCalibratorDriver& driver);
 
 }  // namespace alpacacore::vendor::gemini

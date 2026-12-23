@@ -25,6 +25,8 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -153,45 +155,96 @@ std::vector<Command> commands() {
     };
 }
 
+// Runs body(i) for each of `n` runs at once, each on its own thread, and rethrows the first run's exception on the
+// case's thread once all are joined (#3274). Each run has its own rig, so the runs share nothing but wall time: their
+// held replies overlap instead of adding up. A run's thread never asserts (Catch2 assertions belong to the case's
+// thread); it leaves what the case checks in its result.
+void run_each_at_once(std::size_t n, const std::function<void(std::size_t)>& body) {
+    std::vector<std::exception_ptr> errors(n);
+    std::vector<std::thread> runs;
+    runs.reserve(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        runs.emplace_back([&, i] {
+            try {
+                body(i);
+            } catch (...) {
+                errors[i] = std::current_exception();
+            }
+        });
+    }
+    for (auto& t : runs) {
+        t.join();
+    }
+    for (const auto& error : errors) {
+        if (error) {
+            std::rethrow_exception(error);
+        }
+    }
+}
+
+// One command on the wire of its own held fake, every getter read in rounds for kSampleWindow.
+struct CommandRun {
+    bool on_wire = false;  // the fake saw the command's first frame before the reads began
+    int served_before = 0;
+    int served_after = 0;  // the fake's count once the window closed
+    std::vector<std::pair<std::string, milliseconds>> worst;
+};
+
 }  // namespace
 
 TEST_CASE("SkyWatcher getters - none waits behind a command that is on the wire", "[skywatcher][getter-locks]") {
-    for (const auto& command : commands()) {
-        CAPTURE(command.name);
-        FakeSkyWatcherMount mount;
-        REQUIRE(mount.ok());
-        auto driver = connected_driver(mount);
+    // Each command gets the same fresh rig it always had; the rigs connect at once and the commands run at once
+    // (#3274), so their held replies overlap instead of adding up. Every check runs here, after the runs join.
+    const auto list = commands();
+    const std::size_t n = list.size();
+    std::vector<std::unique_ptr<FakeSkyWatcherMount>> mounts;
+    std::vector<std::unique_ptr<alpacacore::TelescopeDriver>> drivers;  // after mounts: destroyed first
+    for (std::size_t i = 0; i < n; ++i) {
+        mounts.push_back(std::make_unique<FakeSkyWatcherMount>());
+        REQUIRE(mounts.back()->ok());
+        drivers.push_back(sw::create_skywatcher_telescope(0, endpoint(*mounts.back()), kSiteLatitude, kSiteLongitude,
+                                                          kSiteElevation));
+    }
+    run_each_at_once(n, [&](std::size_t i) { drivers[i]->set_connected(true); });
+    for (const auto& driver : drivers) {
         REQUIRE(driver->get_connected());
+    }
 
+    std::vector<CommandRun> runs(n);
+    run_each_at_once(n, [&](std::size_t i) {
+        auto& mount = *mounts[i];
+        auto& driver = *drivers[i];
         mount.set_reply_latency(kLatency);
-        const int before = mount.transactions_served();
-        std::atomic<bool> done{false};
+        runs[i].served_before = mount.transactions_served();
         std::thread issuer([&] {
             try {
-                command.run(*driver);
+                list[i].run(driver);
             } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): only the getters are under test
             }
-            done = true;
         });
         // The command is on the wire once the fake has seen its first frame.
-        for (int i = 0; i < 200 && mount.transactions_served() == before; ++i) {
-            std::this_thread::sleep_for(milliseconds(5));
+        runs[i].on_wire = alpacacore::test::wait_until(
+            [&] { return mount.transactions_served() > runs[i].served_before; }, milliseconds(1000));
+        if (runs[i].on_wire) {
+            runs[i].worst = slowest_reads(driver, kSampleWindow);
         }
-        REQUIRE(mount.transactions_served() > before);
+        runs[i].served_after = mount.transactions_served();
+        mount.set_reply_latency(milliseconds(0));
+        issuer.join();
+    });
 
-        const auto worst = slowest_reads(*driver, kSampleWindow);
-        for (const auto& [getter, spent] : worst) {
+    for (std::size_t i = 0; i < n; ++i) {
+        CAPTURE(list[i].name);
+        REQUIRE(runs[i].on_wire);
+        for (const auto& [getter, spent] : runs[i].worst) {
             CAPTURE(getter);
             CHECK(spent < kGetterBudget);
         }
         // The window must have overlapped the command, or a pass proves nothing:
         // the command's own exchanges are still being answered after it.
-        CHECK(mount.transactions_served() > before + 1);
-
-        mount.set_reply_latency(milliseconds(0));
-        issuer.join();
-        driver->set_connected(false);
+        CHECK(runs[i].served_after > runs[i].served_before + 1);
     }
+    run_each_at_once(n, [&](std::size_t i) { drivers[i]->set_connected(false); });
 }
 
 TEST_CASE("SkyWatcher getters - a connect on the wire holds up no getter and reads as not connected",
@@ -249,7 +302,7 @@ TEST_CASE("SkyWatcher getters - a getter during a clean disconnect's close reads
     bool connected_in_close = true;
     int ra_error = 0;
     int slewing_error = 0;
-    sw::set_disconnect_before_close_hook_for_testing(*driver, [&] {
+    sw::seams_for_testing(*driver).disconnect_before_close.set([&] {
         hook_ran = true;
         std::thread reader([&] {
             try {
@@ -263,7 +316,7 @@ TEST_CASE("SkyWatcher getters - a getter during a clean disconnect's close reads
         reader.join();
     });
     driver->set_connected(false);
-    sw::set_disconnect_before_close_hook_for_testing(*driver, nullptr);
+    sw::seams_for_testing(*driver).disconnect_before_close.set(nullptr);
 
     REQUIRE(hook_ran);
     CHECK_FALSE(connected_in_close);
@@ -346,7 +399,7 @@ TEST_CASE("SkyWatcher getters - a reconnect does not race the rate-applied check
     for (int i = 0; i < 15; ++i) {
         driver->set_tracking(true);
         std::atomic<bool> disconnected{false};
-        sw::set_rate_verify_before_start_hook_for_testing(*driver, [&] {
+        sw::seams_for_testing(*driver).rate_verify_before_start.set([&] {
             reconnects.emplace_back([&] {
                 driver->set_connected(false);
                 disconnected = true;
@@ -361,7 +414,7 @@ TEST_CASE("SkyWatcher getters - a reconnect does not race the rate-applied check
         } catch (const alpacacore::AlpacaException&) {  // NOLINT(bugprone-empty-catch): refused mid-transition
             // A rate change refused mid-transition is not the subject here.
         }
-        sw::set_rate_verify_before_start_hook_for_testing(*driver, nullptr);
+        sw::seams_for_testing(*driver).rate_verify_before_start.set(nullptr);
         for (auto& t : reconnects) {
             t.join();
         }

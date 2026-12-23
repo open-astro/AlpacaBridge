@@ -17,6 +17,7 @@
 #include <alpacacore/util/link_epoch.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/stale_fault_loss.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/util/ttl_status_cache.h>
 #include <alpacacore/vendor/playerone/playerone_filterwheel_driver.h>
@@ -119,8 +120,9 @@ public:
         if (!connected && record_disconnect_if_connect_in_flight(link_.is_open())) {
             return;
         }
+        // The Disconnect wins and runs below: of a lost link it still drops the reason (issue #3922).
         if (connected && consume_pending_disconnect(link_.is_open())) {
-            return;
+            connected = false;
         }
         // A Disconnect of a lost link (Connected already reads false) still runs: it drops the kept loss reason
         // (decision 0009 rule 5).
@@ -181,9 +183,7 @@ public:
         // The session this read belongs to: a staleness loss below drops only this one, never a link a Connect
         // opened since.
         const auto captured = link_.load();
-        if (after_connected_check_for_testing_) {
-            after_connected_check_for_testing_();
-        }
+        seams_.after_connected_check();
         const int handle = handle_value();
         Status status;
         try {
@@ -219,9 +219,7 @@ public:
             throw AlpacaException("Filter position out of range", AlpacaError::InvalidValue);
         }
         ensure_connected();
-        if (after_connected_check_for_testing_) {
-            after_connected_check_for_testing_();
-        }
+        seams_.after_connected_check();
         const auto captured = link_.load();
         int handle = -1;
         {
@@ -287,9 +285,8 @@ public:
         return link_.consume_lost_at();
     }
 
-    void set_after_connected_check_for_testing(std::function<void()> hook) {
-        after_connected_check_for_testing_ = std::move(hook);
-    }
+    // The test seams, for seams_for_testing().
+    PlayerOneFilterWheelSeams& seams() { return seams_; }
 
 private:
     void ensure_connected() const {
@@ -308,12 +305,9 @@ private:
     // flight) and no other driver lock. @p captured is the link word the read loaded before its refill, so a Connect
     // or Disconnect since then makes mark_lost() refuse and the new session is never dropped on the old one's fault.
     void lose_link_if_fault_stale_locked(util::LostLinkLatch::Word captured) const {
-        if (!status_cache_.fault_stale()) {
-            return;
+        if (const auto fault = status_cache_.stale_fault()) {
+            (void)lose_link_locked(captured, util::stale_fault_reason("Player One PW", *fault));
         }
-        const std::string seconds = std::to_string(util::kLinkStalenessBound.count());
-        (void)lose_link_locked(captured, "Player One PW did not answer for " + seconds + " s (" +
-                                             status_cache_.fault() + "); Connect again when it answers");
     }
 
     // The loss reason for removal evidence (decision 0009 rule 5): what showed it and what to do.
@@ -328,26 +322,19 @@ private:
     // session is never dropped on the old one's fault. Returns whether it lost the link.
     bool lose_link_locked(util::LostLinkLatch::Word captured, const std::string& reason) const {
         // Decision 0009 rules 3 and 5: the reason and the task-clock stamp are latched with the loss, in one step.
-        if (!link_.mark_lost(captured, reason, clock_.now())) {
-            return false;
-        }
-        ALPACA_LOG_WARN("PlayerOne", "Player One PW lost: " + reason);
-        int handle = -1;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            handle = std::exchange(handle_, -1);
-        }
-        // Close it now, best effort: the loss stands whatever the close does. The wheel may still be attached (a
-        // stale fault, not a removal); on a removed wheel the SDK's close only drains and closes its file (it sends no
-        // command, so it cannot reach the reopen that crashes, #3644).
-        if (handle >= 0) {
-            try {
-                sdk_.close_wheel(handle);
-            } catch (const std::exception& e) {
-                ALPACA_LOG_WARN("PlayerOne", std::string("PW close at a lost link failed: ") + e.what());
+        // Then the close, best effort: the wheel may still be attached (a stale fault, not a removal); on a removed
+        // wheel the SDK's close only drains and closes its file (it sends no command, so it cannot reach the reopen
+        // that crashes, #3644).
+        return util::latch_lost_link(link_, captured, reason, "PlayerOne", clock_.now(), [this] {
+            int handle = -1;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                handle = std::exchange(handle_, -1);
             }
-        }
-        return true;
+            if (handle >= 0) {
+                sdk_.close_wheel(handle);
+            }
+        });
     }
 
     // Caller holds io_mutex_ (the enumeration is a device call). Publishes nothing: seed_slot_data
@@ -473,8 +460,8 @@ private:
 
     PlayerOnePWSDK& sdk_;
     util::TaskClock& clock_;
-    std::function<void()> after_connected_check_for_testing_;  // set before any call; see the free function
     int device_number_;
+    PlayerOneFilterWheelSeams seams_;  // test seams; empty in production
     int wheel_index_;
     // Under mutex_; mutable: a staleness loss found by the const Position getter closes the wheel.
     mutable int handle_;
@@ -509,8 +496,8 @@ std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testi
     return dynamic_cast<PlayerOnePWFilterWheelDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
-void set_after_connected_check_for_testing(FilterWheelDriver& driver, std::function<void()> hook) {
-    dynamic_cast<PlayerOnePWFilterWheelDriver&>(driver).set_after_connected_check_for_testing(std::move(hook));
+PlayerOneFilterWheelSeams& seams_for_testing(FilterWheelDriver& driver) {
+    return dynamic_cast<PlayerOnePWFilterWheelDriver&>(driver).seams();
 }
 
 }  // namespace alpacacore::vendor::playerone

@@ -1,5 +1,5 @@
 [Unit]
-Description=AlpacaBridge software update (apt upgrade of the alpacabridge package)
+Description=AlpacaBridge software update (apt-get install --only-upgrade alpacabridge)
 Documentation=https://github.com/open-astro/AlpacaBridge
 # Root-side half of the web UI's "Install Update" flow (docs/software-update.md).
 # alpacabridge.service runs as the alpacabridge user with NoNewPrivileges=true,

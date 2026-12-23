@@ -1574,6 +1574,10 @@ async function startEditDevice(device) {
         setFormValue('onstep-aperture-diameter', apertureMm);
         setFormValue('onstep-focal-length', focalLengthMm);
         updateApertureAreaFromDiameter('onstep-aperture-diameter', 'onstep-aperture-area');
+    } else if (vendor === 'rainbowastro') {
+        setFormValue('rainbowastro-aperture-diameter', apertureMm);
+        setFormValue('rainbowastro-focal-length', focalLengthMm);
+        updateApertureAreaFromDiameter('rainbowastro-aperture-diameter', 'rainbowastro-aperture-area');
     } else if (vendor === 'celestron' && deviceType === 'telescope') {
         setFormValue('celestron-aperture-diameter', apertureMm);
         setFormValue('celestron-focal-length', focalLengthMm);
@@ -3396,6 +3400,8 @@ document.getElementById('vendor').addEventListener('change', function() {
     } else if (vendor === 'onstep') {
         document.getElementById('onstep-config').style.display = 'block';
         updateOnStepDeviceFields();
+    } else if (vendor === 'rainbowastro') {
+        document.getElementById('rainbowastro-config').style.display = 'block';
     } else if (vendor === 'bisque') {
         document.getElementById('bisque-config').style.display = 'block';
     } else if (vendor === 'zwo') {
@@ -3428,6 +3434,10 @@ document.getElementById('vendor').addEventListener('change', function() {
         document.getElementById('weewx-config').style.display = 'block';
     } else if (vendor === 'openweather') {
         document.getElementById('openweather-config').style.display = 'block';
+    } else if (vendor === 'conditions') {
+        document.getElementById('conditions-config').style.display = 'block';
+    } else if (vendor === 'allsky') {
+        document.getElementById('allsky-config').style.display = 'block';
     } else if (vendor === 'remotealpaca') {
         document.getElementById('remotealpaca-config').style.display = 'block';
         updateRemoteAlpacaConfigFields();
@@ -3820,6 +3830,7 @@ function updateOnStepDeviceFields() {
     ['onstep-focuser-connection-type', 'onstep-focuser'],
     ['onstep-rotator-connection-type', 'onstep-rotator'],
     ['onstep-switch-connection-type', 'onstep-switch'],
+    ['rainbowastro-connection-type', 'rainbowastro'],
 ].forEach(([id, prefix]) => {
     const select = document.getElementById(id);
     if (select) {
@@ -4126,6 +4137,11 @@ const onstepApertureDiameterInput = document.getElementById('onstep-aperture-dia
 if (onstepApertureDiameterInput) {
     onstepApertureDiameterInput.addEventListener('input', () =>
         updateApertureAreaFromDiameter('onstep-aperture-diameter', 'onstep-aperture-area'));
+}
+const rainbowastroApertureDiameterInput = document.getElementById('rainbowastro-aperture-diameter');
+if (rainbowastroApertureDiameterInput) {
+    rainbowastroApertureDiameterInput.addEventListener('input', () =>
+        updateApertureAreaFromDiameter('rainbowastro-aperture-diameter', 'rainbowastro-aperture-area'));
 }
 const zwoMountApertureDiameterInput = document.getElementById('zwo-mount-aperture-diameter');
 if (zwoMountApertureDiameterInput) {
@@ -4753,6 +4769,10 @@ document.getElementById('device-form').addEventListener('submit', async function
         }
     } else if (deviceData.vendor === 'onstep' && normalizedType === 'telescope') {
         if (!applyOpticsMm(formData, deviceData, 'onstepApertureDiameter', 'onstepFocalLength')) {
+            return;
+        }
+    } else if (deviceData.vendor === 'rainbowastro' && normalizedType === 'telescope') {
+        if (!applyOpticsMm(formData, deviceData, 'rainbowastroApertureDiameter', 'rainbowastroFocalLength')) {
             return;
         }
     } else if (deviceData.vendor === 'celestron' && normalizedType === 'focuser') {

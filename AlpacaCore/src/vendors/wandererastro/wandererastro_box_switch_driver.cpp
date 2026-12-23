@@ -11,7 +11,7 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/async_connectable.h>
-#include <alpacacore/util/auto_detect.h>
+#include <alpacacore/util/commanded_value.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/wandererastro/wandererastro_box_protocol_wrapper.h>
@@ -26,6 +26,8 @@
 #include <mutex>
 #include <optional>
 #include <string>
+
+#include "wandererastro_serial_scan.h"
 
 namespace alpacacore::vendor::wandererastro {
 
@@ -71,8 +73,7 @@ struct BoxSwitchInfo {
 };
 
 // Sensor ranges are generous bounds so live readings always sit inside
-// [Min, Max] (ConformU checks this): DS18B20 error sentinels (-127/85 degC)
-// and unpowered rails (0 V) are all in range.
+// [Min, Max] (ConformU checks this); an unpowered rail (0 V) is in range.
 constexpr std::array<BoxSwitchInfo, kBoxSwitchCount> kSwitches{{
     {"DC1", "12V always-on output (read-only)", 0.0, 1.0, 1.0, false},
     {"DC2 19V", "19V regulated always-on output (read-only)", 0.0, 1.0, 1.0, false},
@@ -106,20 +107,25 @@ constexpr std::array<BoxSwitchInfo, kBoxSwitchCount> kSwitches{{
 // COMMANDED-VALUE SEMANTICS for the writable outputs (ETA / WandererCover
 // lesson): commands are fire-and-forget and the streamed status frame lags a
 // write by up to a frame period, but ConformU reads a value back microseconds
-// after writing it — so writes record the commanded value and report it,
-// seeded from the live frame at connect. Sensor switches always report live.
+// after writing it — so a write records the commanded value, which is served
+// until a frame that began after the write has landed (util::CommandedValue).
+// From then on the box's own state is served. Sensor switches always report
+// live, and a sensor the frame has no reading for raises DriverException.
 class WandererBoxSwitchDriver : public SwitchDriver, protected alpacacore::AsyncConnectable {
 public:
     // Issue #358: hand the connect-failure reason to the router.
     ALPACA_EXPOSE_CONNECT_ERROR()
 
-    WandererBoxSwitchDriver(int device_number, BoxConnectionConfig config,
-                            util::TaskClock& clock = util::default_task_clock())
+    WandererBoxSwitchDriver(int device_number, BoxConnectionConfig config, util::TaskClock& clock,
+                            util::ConnectionResolver<BoxConnectionConfig> resolver = {})
         : AsyncConnectable("WandererAstro"),
           device_number_(device_number),
           config_(std::move(config)),
+          resolver_(std::move(resolver)),
           connected_(false),
           protocol_(clock) {
+        seams_.connection_spawn.bind_sink(
+            [this](util::TestSpawn::Spawn spawn) { set_connection_spawn_for_testing(std::move(spawn)); });
         for (int i = 0; i < kBoxSwitchCount; ++i) {
             switch_names_[static_cast<std::size_t>(i)] = kSwitches[static_cast<std::size_t>(i)].name;
         }
@@ -182,6 +188,9 @@ public:
         return protocol_.consume_link_lost_at();
     }
 
+    // The test seams, for seams_for_testing().
+    WandererBoxSwitchSeams& seams() { return seams_; }
+
     void set_connected(bool connected) override {
         // Serialize the whole connect/disconnect transition (see the cover
         // driver for the race this prevents).
@@ -211,36 +220,14 @@ public:
             if (connected_.load()) {
                 teardown();  // a lost link: drop it before reconnecting, never reopen it as it was
             }
-            // Resolve an auto-detect request here (on the background connection
-            // thread), not at registration: enumerate the ports and pick the
-            // requested match. A local copy keeps config_ as the durable intent
-            // so a later reconnect re-scans (robust to the device moving ports).
-            BoxConnectionConfig effective = config_;
-            if (effective.serial_port.empty() && effective.auto_detect_index >= 0) {
-                auto ports = enumerate_wandererbox_ports(static_cast<std::size_t>(effective.auto_detect_index) + 1);
-                if (ports.empty()) {
-                    throw AlpacaException(util::serial_auto_detect_failed_message("WandererBox Pro V3"),
-                                          AlpacaError::NotConnected);
-                }
-                if (effective.auto_detect_index >= static_cast<int>(ports.size())) {
-                    throw AlpacaException("Box index " + std::to_string(effective.auto_detect_index) +
-                                              " out of range (detected " + std::to_string(ports.size()) + ")",
-                                          AlpacaError::NotConnected);
-                }
-                const auto& port = ports[static_cast<std::size_t>(effective.auto_detect_index)];
-                ALPACA_LOG_INFO("WandererAstro", "Auto-detected " + port.model + " at " + port.port_path);
-                effective.serial_port = port.port_path;
-                effective.scan_frame = port.scan_frame;  // the scan's frame seeds the Connect while fresh
-                effective.scan_frame_at = port.scan_frame_at;
-            }
             // A saved serial entry with no port (#508 item 1) is registered so it stays listed;
             // refuse here, in words an operator can act on, instead of opening "".
-            if (effective.serial_port.empty()) {
+            if (!resolver_ && config_.serial_port.empty()) {
                 throw AlpacaException(
                     "WandererBox: portPath is required when connectionType is 'serial' (or use 'auto').",
                     AlpacaError::NotConnected);
             }
-            const std::string model = protocol_.connect(effective);
+            const std::string model = detail::connect_serial(protocol_, config_, resolved_, resolver_);
             unlisted_model_.store(model != kBoxProV3ModelToken);
             if (unlisted_model_.load()) {
                 ALPACA_LOG_WARN("WandererAstro", "Box reports an unlisted model '" + model + "'; unvalidated");
@@ -310,14 +297,21 @@ public:
         // Commanded values are gated too: with the box unreachable, "what we
         // last asked for" is no more trustworthy than the stale frame (#237).
         ensure_link_up();
-        if (kSwitches[static_cast<std::size_t>(id)].writable) {
+        const BoxState frame = protocol_.get_state();
+        {
             std::lock_guard<std::mutex> lock(state_mutex_);
             const auto& commanded = commanded_[static_cast<std::size_t>(id)];
-            if (commanded.has_value()) {
-                return commanded.value();
+            if (commanded && commanded->stands(frame.frame_number)) {
+                return commanded->value;
             }
         }
-        return live_value(id, protocol_.get_state());
+        const std::optional<double> value = live_value(id, frame);
+        if (!value) {
+            throw AlpacaException(
+                "The WandererBox reports no " + std::string(kSwitches[static_cast<std::size_t>(id)].name) + " reading",
+                AlpacaError::DriverException);
+        }
+        return *value;
     }
 
     void set_switch_value(int id, double value) override {
@@ -344,8 +338,9 @@ public:
         const double quantised =
             std::clamp(info.min + std::round((value - info.min) / info.step) * info.step, info.min, info.max);
         dispatch_write(id, quantised);
+        const auto until = util::CommandedValue::first_frame_after(protocol_.get_state().frame_number);
         std::lock_guard<std::mutex> lock(state_mutex_);
-        commanded_[static_cast<std::size_t>(id)] = quantised;
+        commanded_[static_cast<std::size_t>(id)] = util::CommandedValue{quantised, until};
     }
 
     void set_async_value(int id, double /*value*/) override {
@@ -440,8 +435,8 @@ private:
         }
     }
 
-    // Read a switch value from the live streamed state.
-    static double live_value(int id, const BoxState& s) {
+    // Read a switch value from the live streamed state; empty when the frame has no reading for it.
+    static std::optional<double> live_value(int id, const BoxState& s) {
         switch (id) {
             case kDc1AlwaysOn:
             case kDc2AlwaysOn:
@@ -451,7 +446,8 @@ private:
             case kDc34Voltage:
                 // The streamed setpoint can be 0 before it was ever set; clamp
                 // into the switch range so the value always sits in [Min, Max].
-                return std::clamp(s.dc3_4_voltage, kBoxDc34VoltageMin, kBoxDc34VoltageMax);
+                if (!s.dc3_4_voltage) return std::nullopt;
+                return std::clamp(*s.dc3_4_voltage, kBoxDc34VoltageMin, kBoxDc34VoltageMax);
             case kDc5Pwm:
                 return static_cast<double>(s.dc5_pwm);
             case kDc6Pwm:
@@ -531,7 +527,10 @@ private:
     }
 
     int device_number_;
+    WandererBoxSwitchSeams seams_;  // test seams, bound in the constructor; empty in production
     BoxConnectionConfig config_;
+    util::ConnectionResolver<BoxConnectionConfig> resolver_;
+    bool resolved_ = false;
     std::atomic<bool> unlisted_model_{false};
     std::atomic<bool> connected_;
     WandererBoxProtocolWrapper protocol_;
@@ -540,9 +539,9 @@ private:
     std::array<std::string, kBoxSwitchCount> switch_names_;
 
     mutable std::mutex state_mutex_;  // guards commanded_
-    // Per-switch commanded value (writable outputs only); unset until the
-    // first write of a session, in which case the live frame is reported.
-    std::array<std::optional<double>, kBoxSwitchCount> commanded_;
+    // Per-switch commanded value (writable outputs only): the last write of
+    // the session, served while it stands (util::CommandedValue).
+    std::array<std::optional<util::CommandedValue>, kBoxSwitchCount> commanded_;
 
     std::mutex transition_mutex_;  // serializes set_connected() connect/disconnect transitions
 };
@@ -555,16 +554,22 @@ std::unique_ptr<SwitchDriver> create_wandererastro_box_switch(int device_number,
     return std::make_unique<WandererBoxSwitchDriver>(device_number, std::move(config), clock);
 }
 
-std::unique_ptr<SwitchDriver> create_wandererastro_box_switch_by_index(int device_number, int box_index) {
-    // Defer the (blocking) port scan to connect time, which runs on the driver's
-    // background connection thread — never on the HTTP registration thread.
-    BoxConnectionConfig config;
-    config.auto_detect_index = box_index;
-    return std::make_unique<WandererBoxSwitchDriver>(device_number, std::move(config));
+std::unique_ptr<SwitchDriver> create_wandererastro_box_switch_by_index(int device_number, int box_index,
+                                                                       const catalog::AttachedDeviceRoots& roots) {
+    auto resolve = [box_index, roots] {
+        return detail::select_port<BoxConnectionConfig>(enumerate_wandererbox_ports(roots), box_index,
+                                                        "WandererBox Pro V3", "Box");
+    };
+    return std::make_unique<WandererBoxSwitchDriver>(device_number, BoxConnectionConfig{}, util::default_task_clock(),
+                                                     std::move(resolve));
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(SwitchDriver& driver) {
     return dynamic_cast<WandererBoxSwitchDriver&>(driver).consume_link_lost_at_for_testing();
+}
+
+WandererBoxSwitchSeams& seams_for_testing(SwitchDriver& driver) {
+    return dynamic_cast<WandererBoxSwitchDriver&>(driver).seams();
 }
 
 }  // namespace alpacacore::vendor::wandererastro

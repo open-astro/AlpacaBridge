@@ -20,7 +20,7 @@
 // is defined in astroasis_catalog.cpp (vendor header allowed, compiled only
 // under ALPACACORE_ENABLE_ASTROASIS). The Sky-Watcher pair (open-astro#744),
 // WeeWX (open-astro#731), SVBONY, gphoto, Player One, Bisque, OnStep, Celestron, SynScan, QHY, ToupTek, Gemini,
-// WandererAstro, ZWO, Altair, iOptron, remotealpaca and Jackery follow the same split, e.g. WeeWX in
+// WandererAstro, ZWO, Altair, iOptron, remotealpaca, Jackery and Rainbow Astro follow the same split, e.g. WeeWX in
 // weewx_schema.cpp and weewx_catalog.cpp. All are called only from builtin_catalog.cpp (the alpacacore_builtins
 // library, open-astro#710).
 
@@ -36,6 +36,9 @@ class ToupTekSDK;
 namespace alpacacore::vendor::playerone {
 class PlayerOneSDK;
 }
+namespace alpacacore::vendor::svbony {
+class SVBSDK;
+}
 
 namespace alpacacore::catalog {
 
@@ -50,6 +53,8 @@ void register_deepskydad_schema(DeviceCatalog& catalog);
 void register_deepskydad_factory(DeviceCatalog& catalog);
 void register_primalucelab_schema(DeviceCatalog& catalog);
 void register_primalucelab_factory(DeviceCatalog& catalog);
+void register_rainbowastro_schema(DeviceCatalog& catalog);
+void register_rainbowastro_factory(DeviceCatalog& catalog, const AttachedDeviceRoots& roots = {});
 void register_skywatcher_schema(DeviceCatalog& catalog);
 void register_skywatcher_factory(DeviceCatalog& catalog);
 void register_weewx_schema(DeviceCatalog& catalog);
@@ -60,6 +65,9 @@ void register_remotealpaca_schema(DeviceCatalog& catalog);
 void register_remotealpaca_factory(DeviceCatalog& catalog);
 void register_svbony_schema(DeviceCatalog& catalog);
 void register_svbony_factory(DeviceCatalog& catalog);
+// The SVBONY camera factory over `sdk`. register_svbony_factory() passes the process-wide SDK; a test passes a fake
+// (defined in svbony_catalog.cpp, so only with ALPACACORE_ENABLE_SVBONY).
+void register_svbony_camera_factory(DeviceCatalog& catalog, vendor::svbony::SVBSDK& sdk);
 void register_svbony_power_factory(DeviceCatalog& catalog);
 void register_gphoto_schema(DeviceCatalog& catalog);
 void register_gphoto_factory(DeviceCatalog& catalog);
@@ -80,11 +88,15 @@ void register_touptek_factory(DeviceCatalog& catalog);
 void register_gemini_schema(DeviceCatalog& catalog);
 void register_gemini_factory(DeviceCatalog& catalog);
 void register_wandererastro_schema(DeviceCatalog& catalog);
-void register_wandererastro_factory(DeviceCatalog& catalog);
+void register_wandererastro_factory(DeviceCatalog& catalog, const AttachedDeviceRoots& roots = {});
 void register_ioptron_schema(DeviceCatalog& catalog);
 void register_ioptron_factory(DeviceCatalog& catalog);
 void register_jackery_schema(DeviceCatalog& catalog);
 void register_jackery_factory(DeviceCatalog& catalog);
+void register_conditions_schema(DeviceCatalog& catalog);
+void register_conditions_factory(DeviceCatalog& catalog);
+void register_allsky_schema(DeviceCatalog& catalog);
+void register_allsky_factory(DeviceCatalog& catalog);
 // The iOptron iCAM camera is a rebadged Player One: its factory is defined in
 // playerone_catalog.cpp and registered under ALPACACORE_ENABLE_PLAYERONE.
 void register_ioptron_icam_factory(DeviceCatalog& catalog);

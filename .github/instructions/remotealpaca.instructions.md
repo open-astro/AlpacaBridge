@@ -42,7 +42,9 @@ proxied type that has `Connect` is the driver's (`UpstreamProxy::Setup::platform
   `Accept: application/imagebytes` through `util::HttpClient::get_with()` (its own body cap and timeout) and decodes
   ImageBytes (Byte, Int16, UInt16, Int32, and UInt32 up to the Int32 range; rank 2, or rank 3 with three planes) from
   the wire's x-major order into the row-major `ImageArray`. A JSON reply is read for its `ErrorNumber` only: a JSON
-  image is a transport error (a full frame as JSON text is far too large to parse here).
+  image is a transport error (a full frame as JSON text is far too large to parse here). Its optional `util::HttpAbort`
+  ends the call from another thread within about a second (`RemoteCallAborted`, issue #3924); that is not a
+  `RemoteTransportError`, so no driver takes it as a failed call or a lost link.
 
 #### The ObservingConditions proxied device (issue #1753 slice 3)
 
@@ -77,14 +79,22 @@ Config (`remotealpaca_fields.h`, the same four fields for every proxied device t
   refused connection on the poll or a command is a lost link at once; on the Connect it fails the Connect, and the link
   was never up. Lost: `Connected` false, members
   `NotConnected`, `DeviceState` empty, the poll ends, the frame is no longer served; `get_link_fault()` keeps the reason until
-  the next Connect or Disconnect; only the client's Connect relinks. The loss is stamped once on the task clock
+  the next Connect or Disconnect, and the poll after a loss a getter found asks the upstream nothing, so an answer
+  cannot replace that reason; only the client's Connect relinks. The loss is stamped once on the task clock
   (`util::LinkLostStamp` in the shared `UpstreamProxy`, #3251) and the next Connect consumes it; nothing reads it yet.
 - **Commands.** `Refresh` (forwarded, then a new frame measured and published through the module, so its
   `measured_at` is the Refresh's; it does not feed the fault latch) and an `AveragePeriod` write (forwarded, then
   written through to the frame) run as bodies in a command `util::AsyncOperation` slot; the caller waits for the body and gets
   its error unchanged. Commands of every proxied device are serialized in caller order (`UpstreamProxy`'s command order
-  mutex, held by the caller across the start and the wait), so a later command never reaches the upstream before an
+  mutex, a `util::FifoMutex` held by the caller across the start and the wait), so a later command never reaches the upstream before an
   earlier one whose body the slot superseded but did not stop. A transport failure there is `DriverException`, or `NotConnected` when the link is lost.
+- **A command that a Disconnect overtook is never sent, a stop always is** (every device, issue #3918). A body sends its
+  PUT with `UpstreamProxy::checked_put()`, which refuses it (`NotConnected`) from the start of a Disconnect
+  (`DisconnectScope`), and in a later connect session than the one the command came in. A command that needs two PUTs
+  checks before the first only. A stop uses a plain `client().put()`: AbortSlew, Halt, HaltCover, AbortExposure,
+  StopExposure, `MoveAxis(axis, 0)` and CancelAsync. A stop that arrives while the Disconnect joins the slot waits for
+  the join (`slot_gate_`) and then goes out. A new command uses `checked_put()` unless it only stops something, and gets
+  a row in `test_remotealpaca_commands_after_disconnect.cpp`.
 - Actions and `Command*` are not forwarded (`ActionNotImplemented`, `NotImplemented`).
 
 #### The SafetyMonitor proxied device (issue #1753 slice 4)
@@ -179,8 +189,9 @@ branded Name, snapshot, poll and link rules as the ObservingConditions device, w
   are static metadata: they keep answering while the link is faulted. An upstream error on `MaxSwitch`, or a count
   outside 0 to `kMaxProxiedSwitches` (64), fails the Connect.
 - **Snapshot.** The frame is `GetSwitch` and `GetSwitchValue` of every switch, and `StateChangeComplete` of each switch
-  whose `CanAsync` the Connect read true; a switch that is not asynchronous changes within its write, so its
-  `StateChangeComplete` is true. A two-state switch (`MaxSwitchValue` one `SwitchStep` above `MinSwitchValue`, all
+  whose `CanAsync` the Connect did not read false (a `CanAsync` that did not read says nothing about the switch, so
+  the upstream is asked); a switch that is not asynchronous changes within its write, so its `StateChangeComplete` is
+  true. A two-state switch (`MaxSwitchValue` one `SwitchStep` above `MinSwitchValue`, all
   three read at Connect) has its `GetSwitch` derived from its `GetSwitchValue` (#2796): true at the maximum, false at
   the minimum (ASCOM `SetSwitch`: on is `MaxSwitchValue`, off is `MinSwitchValue`), and the poll does not ask it. A
   value between the ends or an upstream error on the value, and every multi-state switch (ASCOM leaves an intermediate
@@ -202,8 +213,16 @@ branded Name, snapshot, poll and link rules as the ObservingConditions device, w
   measures the upstream's change), and `SetSwitchName` replaces the name the Connect read.
 - **ISwitchV2 upstream.** It has no asynchronous members (`UpstreamProxy::upstream_interface_version()` says which the
   upstream is): `CanAsync` is false without asking it, `StateChangeComplete` is true, and `SetAsync` and
-  `SetAsyncValue` are `MethodNotImplemented` with nothing sent. `CancelAsync` is the router's `NotImplemented` for
-  every Switch driver.
+  `SetAsyncValue` are `MethodNotImplemented` with nothing sent, and so is `CancelAsync`.
+- **`CancelAsync`** (ISwitchV3, `PUT` only) is forwarded: the upstream runs the change, so only it can stop it. It
+  refuses a negative id, then `NotConnected`, then an id at or past `MaxSwitch`, then an ISwitchV2 upstream; it is
+  not refused while the link is faulted (a stop, like the Focuser's Halt), runs in the command slot in caller order,
+  and passes the upstream's refusal through unchanged. A switch whose `CanAsync` is false is forwarded too (the
+  member is mandatory, so the upstream answers it). For an asynchronous switch the write-through makes
+  `StateChangeComplete` raise `OperationCancelled` (`0x40E`) until the next `SetAsync` or `SetAsyncValue`; the poll
+  then serves the upstream's own answer. The router's `GET` on `cancelasync` (this server's extension) cancels
+  nothing: `NotImplemented`. Every other Switch driver answers `NotImplemented` from the `SwitchDriver::cancel_async()`
+  default after the id and connection checks.
 - A refused connection on a write is a lost link at once; another call with no reply is `DriverException`. Actions and
   `Command*` are not forwarded.
 
@@ -264,7 +283,8 @@ bound. The mount rules apply on top (AGENTS.md: ConformU telescope runs on a bar
   the other axis runs this server's `MoveAxis`, `Slewing` reads stopped for it and the other coordinate is pinned. The
   outcome is kept for `Slewing` until the next motion command or Connect. It starts inside the move's command body
   and stops at its deadline only an axis this server still moves. A renewal supersedes it, a stop or `AbortSlew` the
-  upstream took cancels it, Connect and Disconnect join it before the command slot.
+  upstream took cancels it, Connect and Disconnect join it before the command slot. A cap that cannot start fails the
+  `MoveAxis` after a stop; the axis stays this server's only when the upstream did not take that stop.
 - **Relink stop.** A link lost while this server's GoTo, Park, FindHome, flip or `MoveAxis` ran (and no poll since
   read `Slewing` false), or while any axis ran this server's `MoveAxis`, owes the stop (`util::RelinkMotionStop`,
   kept across a Disconnect): the next Connect sends `AbortSlew` and `MoveAxis(axis, 0)` on every movable axis before
@@ -273,8 +293,8 @@ bound. The mount rules apply on top (AGENTS.md: ConformU telescope runs on a bar
   have started the mount); only an upstream error answer gives it back. A `MoveAxis` PUT with no reply also gets a
   best-effort stop at once, and stays capped when that stop gets no reply either.
 - **Disconnect** stops each axis this server's `MoveAxis` still runs, before the forwarded Disconnect. The stops run
-  as a command, so they queue behind a move already sent; from the Disconnect's start a motion body refuses its PUT
-  (`NotConnected`), and the caps are joined after the stops. The first stop with no reply owes the relink stop. `AbortSlew` and
+  as a command, so they queue behind a move already sent; from the Disconnect's start every other body refuses its
+  PUT (`checked_put()`, `require_sendable()` in `owned_motion()`), and the caps are joined after the stops. The first stop with no reply owes the relink stop. `AbortSlew` and
   `MoveAxis(axis, 0)` cancel a cap only once the upstream answered the stop.
 
 #### The Focuser proxied device (issue #1753 slice 5, #2707)
@@ -338,20 +358,31 @@ bound. The upstream runs the exposure: no exposure body runs here, so there is n
 - **Setters**: each static check (`util::check_bin`, `check_frame_size`, `check_frame_start`, `check_ccd_setpoint`, a
   negative `ReadoutMode` or `SubExposureDuration`) before the connection check, then the bounds the Connect read
   (`MaxBinX`/`MaxBinY`, the `ReadoutModes` count), refused while faulted, forwarded and written through. A bin write
-  reads the other bin and the frame back (an upstream without asymmetric binning sets both); a `Gain` or
-  `ReadoutMode` write reads `ElectronsPerADU` and `FullWellCapacity` back. A read-back with no reply keeps the value
-  held and does not fail the write. **PulseGuide** (direction 0 to 3, a duration of 0 to
+  reads both bins and the frame back (an upstream without asymmetric binning sets both), and a bin, `ReadoutMode` or
+  `FastReadout` write reads the limits that can follow it (`read_mode_limits()`, issue #3911): the frame, `Gain`,
+  `Offset`, `CameraXSize`/`YSize`, `MaxADU`, `MaxBinX`/`Y`, the gain, offset and exposure limits and lists,
+  `ElectronsPerADU` and `FullWellCapacity`; the image bounds follow the new sensor size. A `Gain` write reads the last two only. The first read-back with no reply ends
+  it: the values not read stay as held, and the write does not fail. **PulseGuide** (direction 0 to 3, a duration of 0 to
   `kDefaultMaxPulseGuideMs`, #2292) writes `IsPulseGuiding` true through, as the Telescope's does; the next poll
   serves the upstream's answer.
 - **AbortExposure and StopExposure** are forwarded even while the link is faulted (refused only for a lost link) and
-  read `CameraState` back. They reach the upstream after an earlier command (the caller order).
+  read `CameraState` back. They reach the upstream after an earlier command (the caller order), and they end an image
+  download that runs (next bullet), also when the upstream then refuses the command.
 - **ImageArray** is fetched in the command path, never polled: refused while faulted, then the client's
   `get_image_array()` with the bounds the Connect computed (`image_fetch_bounds()`): a body cap of the full sensor at
   four bytes an element plus 64 KiB (three planes for a Color sensor or one that did not say), at most 512 MiB and at
   least 1 MiB, and a timeout of 5 s plus the cap at 1 MiB/s, at most 300 s. The image is held until the next
   StartExposure, a Disconnect or a frame that reads `ImageReady` false; until then a read answers it again without a
-  call. `ImageArrayVariant` is `NotImplemented` (COM only). The download is a command, so a command sent during it
-  waits for it, and a Disconnect joins it (its timeout bounds both).
+  call. `ImageArrayVariant` is `NotImplemented` (COM only). The download is a command, so another command sent during
+  it waits for it.
+- **What ends a download** (`DownloadGate`, issue #3924): a stalled one would hold the command slot for its whole
+  timeout. AbortExposure, StopExposure, Disconnect, a Connect that relinks, a lost link and
+  `CameraDriver::set_image_downloads_allowed(false)` end it within about a second, and so does a reader that gets the
+  slot while a stop still waits for it. The reader gets `NotConnected` when the link went, else `InvalidOperation` (not
+  "asked too early": there was an image). An ended download is never a link fault, and the next exposure downloads as
+  usual. Nothing else ends one: a slow download that still moves keeps its whole timeout, with no low-speed limit.
+  AlpacaHTTP calls `set_image_downloads_allowed(false)` when a camera is removed (the request inside `ImageArray` holds
+  the last reference to the driver) and before `Server::stop()` joins its workers; a server start allows downloads again.
 - A refused connection on any command or on the image download is a lost link at once; another call with no reply is
   `DriverException`. Actions and `Command*` are not forwarded.
 
@@ -392,9 +423,7 @@ bound. No Dome member is missing by version: every one the driver calls is in `I
 - **A link lost mid-slew** never reads `Slewing` false: faulted, the frame is refused (`DriverException`); lost, every
   member is `NotConnected`. The relink's Connect measures a fresh frame before any getter answers, and sends no stop: the
   upstream's own driver runs the motion it was given.
-- **Disconnect.** From its start (`disconnecting_`) no command body but AbortSlew's sends its PUT: each checks before
-  the PUT and answers `NotConnected`, so a command queued behind a running one, or one whose caller passed its check
-  before the Disconnect, never reaches the upstream after it. AbortSlew is still forwarded while a Disconnect runs.
+- **Disconnect.** From its start only AbortSlew is still sent (`UpstreamProxy::checked_put()`, above).
   Nothing is stopped at Disconnect: a Dome has no MoveAxis, and the upstream runs each motion it took to its end.
 - A refused connection on any command is a lost link at once; another call with no reply is `DriverException`.
   Actions and `Command*` are not forwarded.
@@ -444,7 +473,8 @@ in `test_remotealpaca_concurrency_stress.cpp`) answer from `AlpacaUpstreamScript
 (`AlpacaCore/tests/alpaca_upstream_script.h`, a responder for `FakeHttpClient`; `Kind::SafetyMonitor` scripts a
 SafetyMonitor upstream, `Kind::Rotator` a Rotator whose moves run until `finish_move()` or a Halt, `Kind::FilterWheel`
 a FilterWheel whose Position write reads -1 until `finish_wheel_move()`, `Kind::Switch` a Switch keyed by `Id` whose
-asynchronous writes run until `finish_async()` (`set_call_hook()` gives each upstream call a duration on the fake
+asynchronous writes run until `finish_async()` or a CancelAsync, after which `StateChangeComplete` raises
+`OperationCancelled` (`set_call_hook()` gives each upstream call a duration on the fake
 clock), `Kind::Telescope` a German mount whose slews land at once or, with
 `hold_motion(true)`, run until `finish_motion()` or AbortSlew, `Kind::Focuser` a Focuser whose Move runs until
 `finish_move()` or a Halt in unit tests and reaches its target on the task clock in the ConformU host, `Kind::CoverCalibrator` a CoverCalibrator whose cover commands run until `finish_cover()` or

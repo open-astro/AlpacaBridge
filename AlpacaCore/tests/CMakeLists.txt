@@ -48,18 +48,24 @@ set(TEST_SOURCES
     test_unique_id.cpp
     test_device_name.cpp
     test_polled_state.cpp
+    test_fifo_mutex.cpp
     test_link_epoch.cpp
     # The bounded outbound TCP connect the mount wrappers share (#2711).
     test_tcp_connect.cpp
+    # The TCP endpoint claim the ZWO and Rainbow Astro mount wrappers share.
+    test_network_endpoint_claim.cpp
     test_stream_link_health.cpp
     # SDK-free ZWO open bookkeeping (issue #1500): runs on every host.
     test_zwo_shared_open_table.cpp
     test_state_snapshot.cpp
     test_task_clock.cpp
+    test_clock_stepper.cpp
     test_ttl_status_cache.cpp
+    test_stale_fault_loss.cpp
     test_filterwheel_slots.cpp
     test_utc_offset.cpp
     test_hold_window.cpp
+    test_shared_link_registry.cpp
     test_rate_offset_model.cpp
     test_pointing_math.cpp
     test_fake_mount_motion_model.cpp
@@ -69,6 +75,7 @@ set(TEST_SOURCES
     test_sexagesimal.cpp
     test_thermal_camera_choice.cpp
     test_async_operation.cpp
+    test_test_seams.cpp
     test_motion_owner.cpp
     test_motion_guards.cpp
     test_raw_command_policy.cpp
@@ -79,8 +86,10 @@ set(TEST_SOURCES
     test_connection_resolver.cpp
     test_serial_by_id_scan.cpp
     test_usb_replug.cpp
+    first_use_registries.cpp
     test_serial_link.cpp
     test_serial_read.cpp
+    test_serial_scan.cpp
     test_mount_read_until_hangup.cpp
     test_mount_tcp_hangup.cpp
     # A Disconnect cancels a pending mount TCP connect (#2712); vendor cases compile in with their vendor.
@@ -107,6 +116,10 @@ if(TARGET alpacacore_zwo)
     list(APPEND TEST_SOURCES test_zwo_rotator_reverse_stall.cpp)
     list(APPEND TEST_SOURCES test_zwo_efw_caa_link.cpp)
     list(APPEND TEST_SOURCES test_zwo_switch.cpp)
+    list(APPEND TEST_SOURCES test_zwo_mutation_zd.cpp)
+    list(APPEND TEST_SOURCES test_zwo_mutation_zd_devices.cpp)
+    list(APPEND TEST_SOURCES test_zwo_mutation_zd_switch.cpp)
+    list(APPEND TEST_SOURCES test_zwo_mutation_zd_camera.cpp)
     list(APPEND TEST_SOURCES test_zwo_asiair_switch.cpp)
     list(APPEND TEST_SOURCES test_zwo_asiair_plus_switch.cpp)
     # The libgpiod and ioctl() stubs both ASIAIR test files use; they define C symbols, so one TU only (#1862).
@@ -114,6 +127,7 @@ if(TARGET alpacacore_zwo)
     list(APPEND TEST_SOURCES test_zwo_asiair_concurrency_stress.cpp)
     list(APPEND TEST_SOURCES test_zwo_telescope.cpp)
     list(APPEND TEST_SOURCES test_zwo_fake_mount.cpp)
+    list(APPEND TEST_SOURCES test_zwo_mount_sequences.cpp)
     list(APPEND TEST_SOURCES test_zwo_telescope_clock.cpp)
     list(APPEND TEST_SOURCES test_zwo_telemetry_concurrency_stress.cpp)
     # Async slew failure surfaces through Slewing (issue #575).
@@ -126,6 +140,9 @@ if(TARGET alpacacore_zwo)
     list(APPEND TEST_SOURCES test_zwo_mount_identity.cpp)
     list(APPEND TEST_SOURCES test_zwo_mount_identity_claim.cpp)
     list(APPEND TEST_SOURCES test_zwo_mount_clock_trust.cpp)
+    # Mull survivors of the AM telescope driver and mount wrapper (#3274).
+    list(APPEND TEST_SOURCES test_zwo_mutation_zt_wrapper.cpp)
+    list(APPEND TEST_SOURCES test_zwo_mutation_zt.cpp)
 endif()
 
 if(TARGET alpacacore_qhy)
@@ -161,6 +178,7 @@ if(TARGET alpacacore_synscan)
     # destruction; run under the sanitizers-tsan CI job (issue #101).
     list(APPEND TEST_SOURCES test_synscan_concurrency_stress.cpp)
     list(APPEND TEST_SOURCES test_synscan_async_park.cpp)
+    list(APPEND TEST_SOURCES test_synscan_mount_sequences.cpp)
     # Async slew failure surfaces through Slewing (issue #575).
     list(APPEND TEST_SOURCES test_synscan_async_slew_failure.cpp)
     # Refused operation-slot starts leave the mount stopped and the state consistent.
@@ -188,6 +206,7 @@ if(TARGET alpacacore_skywatcher)
     # Altitude floor / meridian limit: goto target check over the fake mount
     # (open-astro#436).
     list(APPEND TEST_SOURCES test_skywatcher_motion_limits.cpp)
+    list(APPEND TEST_SOURCES test_skywatcher_mount_sequences.cpp)
     # Goto backlash compensation over the fake mount (open-astro#437).
     list(APPEND TEST_SOURCES test_skywatcher_backlash.cpp)
     # Telescope [stress] coverage over the loopback UDP fake (issue #271).
@@ -200,6 +219,11 @@ if(TARGET alpacacore_skywatcher)
     # Auto-detect resolves at connect time (issue #659).
     list(APPEND TEST_SOURCES test_skywatcher_telescope_deferred_connect.cpp)
     list(APPEND TEST_SOURCES test_skywatcher_motion_owner.cpp)
+    # Interrupted gotos, Tracking and AtHome that follow the axes, a rebuilt UDP socket (open-astro#3903)
+    list(APPEND TEST_SOURCES test_skywatcher_motion_state.cpp)
+    # Mull survivors in the Sky-Watcher telescope (sa, sb), wrapper and catalog (sc) (#3673).
+    list(APPEND TEST_SOURCES test_skywatcher_mutation_sa.cpp test_skywatcher_mutation_sb.cpp
+        test_skywatcher_mutation_sc.cpp)
 endif()
 if(TARGET alpacacore_ioptron)
     list(APPEND TEST_SOURCES test_ioptron_telescope.cpp test_ioptron_ieaf_focuser.cpp
@@ -215,6 +239,7 @@ if(TARGET alpacacore_ioptron)
     list(APPEND TEST_SOURCES test_ioptron_site_writes.cpp)
     # The fake mount's ConformU mode answers from the shared motion model (#2614).
     list(APPEND TEST_SOURCES test_ioptron_fake_motion_mode.cpp)
+    list(APPEND TEST_SOURCES test_ioptron_mount_sequences.cpp)
     # Clock-sync body runs on an operation slot (issue #1368).
     list(APPEND TEST_SOURCES test_ioptron_clock_sync_slot.cpp)
     # Connected takes no lock the connect holds (issue #910).
@@ -223,6 +248,12 @@ if(TARGET alpacacore_ioptron)
     list(APPEND TEST_SOURCES test_ioptron_polled_state.cpp)
     # AbortSlew fences the async dispatch thread (issue #768).
     list(APPEND TEST_SOURCES test_ioptron_abort_slew.cpp)
+    # Mull survivors of the telescope driver, lines 387-2181 (issue #3149, group T1).
+    list(APPEND TEST_SOURCES test_ioptron_mutation_t1.cpp)
+    # Mull survivors of the telescope driver's MoveAxis cap, clock sync and conversions (issue #3149, group T3).
+    list(APPEND TEST_SOURCES test_ioptron_mutation_t3.cpp)
+    # Mull survivors of the telescope driver, lines 2187-3834 (issue #3149).
+    list(APPEND TEST_SOURCES test_ioptron_mutation_t2.cpp)
     # Auto-detect resolves at connect time (issue #659): mount and iEAF.
     list(APPEND TEST_SOURCES test_ioptron_telescope_deferred_connect.cpp
         test_ioptron_ieaf_focuser_deferred_connect.cpp)
@@ -231,6 +262,16 @@ if(TARGET alpacacore_ioptron)
     # iGuider guide camera (UVC over V4L2) and its [stress] registration, over
     # FakeIGuiderV4L2.
     list(APPEND TEST_SOURCES test_ioptron_iguider_camera.cpp test_ioptron_iguider_concurrency_stress.cpp)
+    # Mutation-survivor cases for the mount protocol wrapper (#3149).
+    list(APPEND TEST_SOURCES test_ioptron_mutation_w.cpp)
+    # The iGuider frame handoff between the stream worker and the exposure body (#3149 group X).
+    list(APPEND TEST_SOURCES test_ioptron_mutation_x.cpp)
+    # iOptron Mull survivors that only flaky cases had killed (#3149 group F).
+    list(APPEND TEST_SOURCES test_ioptron_mutation_f.cpp)
+    # Mull survivors of the final full telescope driver run (#3149 group H).
+    list(APPEND TEST_SOURCES test_ioptron_mutation_h.cpp)
+    # Mull survivors of the final full run on the merged head: wrapper parsers and the iEFW connect gate (#3149 group I).
+    list(APPEND TEST_SOURCES test_ioptron_mutation_i.cpp)
     # The PowerBox Switch test only builds when its driver was compiled in
     # (i.e. libgpiod >= 2.0 was available).
     if(ALPACACORE_IOPTRON_POWERBOX)
@@ -242,7 +283,10 @@ if(TARGET alpacacore_ioptron)
 endif()
 if(TARGET alpacacore_onstep)
     list(APPEND TEST_SOURCES test_onstep_telescope.cpp)
+    # The OnStep TCP read slice of the whole binary (#3274): onstep_read_slice.h.
+    list(APPEND TEST_SOURCES onstep_read_slice.cpp)
     list(APPEND TEST_SOURCES test_onstep_fake_motion_mode.cpp)
+    list(APPEND TEST_SOURCES test_onstep_mount_sequences.cpp)
     list(APPEND TEST_SOURCES test_onstep_clock_trust.cpp)
     # Same telescope [stress] coverage as SynScan/iOptron (audit 3.0.1 follow-up).
     list(APPEND TEST_SOURCES test_onstep_concurrency_stress.cpp)
@@ -257,12 +301,41 @@ if(TARGET alpacacore_onstep)
     list(APPEND TEST_SOURCES test_onstep_getter_locks.cpp)
     # Getters and DeviceState served from the polled snapshot (issue #1783).
     list(APPEND TEST_SOURCES test_onstep_telescope_snapshot.cpp)
+    # The snapshot cases, one file per behaviour, all on the rig in onstep_telescope_rig.h (issue #3886).
+    list(APPEND TEST_SOURCES test_onstep_telescope_snapshot_failures.cpp)
+    list(APPEND TEST_SOURCES test_onstep_telescope_connect_reads.cpp)
+    list(APPEND TEST_SOURCES test_onstep_telescope_hold_window.cpp)
+    list(APPEND TEST_SOURCES test_onstep_telescope_pier_side.cpp)
+    list(APPEND TEST_SOURCES test_onstep_telescope_rates.cpp)
+    list(APPEND TEST_SOURCES test_onstep_telescope_rate_offsets.cpp)
+    list(APPEND TEST_SOURCES test_onstep_telescope_offset_model.cpp)
+    list(APPEND TEST_SOURCES test_onstep_telescope_sync.cpp)
+    list(APPEND TEST_SOURCES test_onstep_telescope_limit_stop.cpp)
+    list(APPEND TEST_SOURCES test_onstep_telescope_park_home_watch.cpp)
+    list(APPEND TEST_SOURCES test_onstep_telescope_goto_safety.cpp)
+    list(APPEND TEST_SOURCES test_onstep_telescope_altaz_correction.cpp)
     # The OnStepX focuser and the controller's shared link, with its [stress] case (issue #2223).
     list(APPEND TEST_SOURCES test_onstep_focuser.cpp)
     # The OnStepX rotator on the same shared link, with its [stress] cases (issue #2221).
     list(APPEND TEST_SOURCES test_onstep_rotator.cpp)
     # The OnStepX auxiliary features as a Switch on the same link, with its [stress] cases (issue #2222).
     list(APPEND TEST_SOURCES test_onstep_switch.cpp)
+endif()
+if(TARGET alpacacore_rainbowastro)
+    # The Rainbow Astro RST/MC mount: the wire helpers and serial port enumeration, the fake mount's own cases, and
+    # the driver's required cases. In alpacacore_tests while the all-vendors binary links; if it reaches the arm64
+    # call-reach limit ("relocation truncated"), the driver cases move to a binary of their own as PrimaLuceLab's did,
+    # and the [stress] registration stays here.
+    list(APPEND TEST_SOURCES test_rainbowastro_protocol.cpp)
+    list(APPEND TEST_SOURCES test_rainbowastro_fake.cpp)
+    list(APPEND TEST_SOURCES test_rainbowastro_telescope.cpp)
+    list(APPEND TEST_SOURCES test_rainbowastro_motion.cpp)
+    list(APPEND TEST_SOURCES test_rainbowastro_failures.cpp)
+    list(APPEND TEST_SOURCES test_rainbowastro_wrapper.cpp)
+    list(APPEND TEST_SOURCES test_rainbowastro_clock_trust.cpp)
+    list(APPEND TEST_SOURCES test_rainbowastro_telescope_deferred_connect.cpp)
+    # The telescope [stress] registration (check_stress_registration.py rule 4: listed inside this block).
+    list(APPEND TEST_SOURCES test_rainbowastro_concurrency_stress.cpp)
 endif()
 if(TARGET alpacacore_http_client)
     # The util::HttpClient libcurl implementation against a loopback server, and its
@@ -277,7 +350,7 @@ if(TARGET alpacacore_remotealpaca)
          test_remotealpaca_safetymonitor.cpp test_remotealpaca_rotator.cpp test_remotealpaca_concurrency_stress.cpp
          test_remotealpaca_filterwheel.cpp test_remotealpaca_switch.cpp test_remotealpaca_telescope.cpp
          test_remotealpaca_focuser.cpp test_remotealpaca_covercalibrator.cpp
-         test_remotealpaca_dome.cpp test_remotealpaca_camera.cpp)
+         test_remotealpaca_dome.cpp test_remotealpaca_camera.cpp test_remotealpaca_commands_after_disconnect.cpp)
 endif()
 if(TARGET alpacacore_weewx)
     # ObservingConditions [stress] coverage over the scripted HTTP client, #271, #1070, #1753.
@@ -349,6 +422,12 @@ if(TARGET alpacacore_jackery)
     list(APPEND TEST_SOURCES test_jackery_protocol.cpp test_jackery_link.cpp test_jackery_safetymonitor.cpp
          test_jackery_switch.cpp test_jackery_concurrency_stress.cpp)
 endif()
+if(TARGET alpacacore_conditions)
+    list(APPEND TEST_SOURCES test_conditions_safetymonitor.cpp test_conditions_concurrency_stress.cpp)
+endif()
+if(TARGET alpacacore_allsky)
+    list(APPEND TEST_SOURCES test_allsky_observingconditions.cpp test_allsky_concurrency_stress.cpp)
+endif()
 if(TARGET alpacacore_svbony)
     list(APPEND TEST_SOURCES test_svbony_camera.cpp test_svbony_fake_sdk.cpp)
     # Camera lifecycle storm for the issue-#116 close-order/held-mutex fixes;
@@ -384,6 +463,7 @@ if(TARGET alpacacore_celestron)
     # Same telescope [stress] coverage as SynScan (audit 3.0.1 follow-up).
     list(APPEND TEST_SOURCES test_celestron_concurrency_stress.cpp)
     list(APPEND TEST_SOURCES test_celestron_async_park.cpp)
+    list(APPEND TEST_SOURCES test_celestron_mount_sequences.cpp)
     # Auto-detect resolves at connect time (issue #659).
     list(APPEND TEST_SOURCES test_celestron_telescope_deferred_connect.cpp)
     # Async slew failure surfaces through Slewing (issue #575).
@@ -401,12 +481,20 @@ if(TARGET alpacacore_celestron)
     list(APPEND TEST_SOURCES test_celestron_aux_beacon.cpp)
     list(APPEND TEST_SOURCES test_celestron_nexstar_motion_owner.cpp)
     list(APPEND TEST_SOURCES test_celestron_cgx_motion_owner.cpp)
+    list(APPEND TEST_SOURCES test_celestron_mutation_ca.cpp
+         test_celestron_mutation_cb.cpp
+         test_celestron_mutation_cc_cgx.cpp
+         test_celestron_mutation_cc_nexstar.cpp
+         test_celestron_mutation_cd.cpp
+         test_celestron_mutation_cd_dewheater.cpp
+         test_celestron_mutation_cd_focuser.cpp)
 endif()
 if(TARGET alpacacore_bisque)
     list(APPEND TEST_SOURCES test_bisque_telescope.cpp)
     list(APPEND TEST_SOURCES test_bisque_telescope_snapshot.cpp)
     # FakeBisqueMount's ConformU mode on the shared motion model (#2697).
     list(APPEND TEST_SOURCES test_bisque_fake_motion_mode.cpp)
+    list(APPEND TEST_SOURCES test_bisque_mount_sequences.cpp)
     # Connected takes no lock the connect holds (issue #910).
     list(APPEND TEST_SOURCES test_bisque_getter_locks.cpp)
     # In the [stress] pool for the connect/disconnect lifecycle (PR #115
@@ -489,10 +577,17 @@ if(TARGET alpacacore_ioptron)
     target_link_options(alpacacore_tests PRIVATE "LINKER:--wrap=_ZNK10alpacacore6vendor7ioptron7IfrLink10link_aliveEv")
     # The AbortSlew test pauses the caller just after it releases its operation lock.
     target_link_options(alpacacore_tests PRIVATE "LINKER:--wrap=_ZN10alpacacore4util9StateLockD1Ev")
+    # It also holds a FindHome counted as a waiting initiator just before it takes the operation lock (#3149).
+    target_link_options(alpacacore_tests PRIVATE "LINKER:--wrap=_ZN10alpacacore4util9StateLockC1ERKNS0_8LockGateENS1_4ModeE")
 endif()
 if(TARGET alpacacore_onstep)
     target_link_libraries(alpacacore_tests PRIVATE alpacacore_onstep)
     target_compile_definitions(alpacacore_tests PRIVATE ALPACACORE_ENABLE_ONSTEP)
+endif()
+if(TARGET alpacacore_rainbowastro)
+    # The guard is not inherited from the vendor target: without it contract_sweep.h compiles no Rainbow Astro entry.
+    target_link_libraries(alpacacore_tests PRIVATE alpacacore_rainbowastro)
+    target_compile_definitions(alpacacore_tests PRIVATE ALPACACORE_ENABLE_RAINBOWASTRO)
 endif()
 if(TARGET alpacacore_http_client)
     target_link_libraries(alpacacore_tests PRIVATE alpacacore_http_client)
@@ -576,6 +671,17 @@ if(TARGET alpacacore_jackery)
     target_link_libraries(alpacacore_tests PRIVATE alpacacore_jackery)
     target_compile_definitions(alpacacore_tests PRIVATE ALPACACORE_ENABLE_JACKERY)
 endif()
+if(TARGET alpacacore_conditions)
+    target_link_libraries(alpacacore_tests PRIVATE alpacacore_conditions)
+    target_compile_definitions(alpacacore_tests PRIVATE ALPACACORE_ENABLE_CONDITIONS)
+endif()
+if(TARGET alpacacore_allsky)
+    target_link_libraries(alpacacore_tests PRIVATE alpacacore_allsky)
+    target_compile_definitions(alpacacore_tests PRIVATE ALPACACORE_ENABLE_ALLSKY)
+    # The allsky cases encode their synthetic star fields with the vendored stb_image_write (test only).
+    set_source_files_properties(test_allsky_observingconditions.cpp PROPERTIES
+        INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/../external/stb")
+endif()
 
 # Driver-level build flags the registry also keys on (same names the router
 # uses; AlpacaHTTP/CMakeLists.txt defines them for the router the same way).
@@ -599,7 +705,9 @@ if(TARGET alpacacore_svbony)
 endif()
 # Include Catch2's test discovery module
 include(${Catch2_DIR}/Catch.cmake)
-catch_discover_tests(alpacacore_tests)
+# The [stress] cases get the ctest label `stress`, so run_all_tests.sh can run them apart from the rest (#3371).
+catch_discover_tests(alpacacore_tests TEST_SPEC "~[stress]")
+catch_discover_tests(alpacacore_tests TEST_SPEC "[stress]" PROPERTIES LABELS stress)
 
 if(TARGET alpacacore_ioptron)
     add_executable(alpacacore_iguider_v4l2_tests
@@ -611,6 +719,16 @@ if(TARGET alpacacore_ioptron)
     catch_discover_tests(alpacacore_iguider_v4l2_tests)
 endif()
 
+# The HTTP client with a resolver that never answers: its own executable, because it replaces getaddrinfo() (#3918).
+if(TARGET alpacacore_http_client)
+    add_executable(alpacacore_http_client_lookup_tests test_http_client_lookup.cpp)
+    target_link_libraries(alpacacore_http_client_lookup_tests PRIVATE alpacacore_http_client ${CATCH2_MAIN_TARGET}
+        ${CMAKE_DL_LIBS})
+    # Exports getaddrinfo(), so libcurl.so binds to it.
+    set_target_properties(alpacacore_http_client_lookup_tests PROPERTIES ENABLE_EXPORTS ON)
+    catch_discover_tests(alpacacore_http_client_lookup_tests)
+endif()
+
 # The PrimaLuceLab driver, link and JSON cases in their own executable. The all-vendors, coverage-instrumented
 # alpacacore_tests is at the +/-128 MiB reach of an arm64 direct call (R_AARCH64_CALL26): with these cases in it,
 # CI's arm64 link failed with "relocation truncated to fit". They need only alpacacore and the vendor library, so
@@ -619,7 +737,7 @@ if(TARGET alpacacore_primalucelab)
     add_executable(alpacacore_primalucelab_tests
         test_primalucelab_focuser.cpp test_primalucelab_rotator.cpp test_primalucelab_link.cpp
         test_primalucelab_json.cpp test_primalucelab_ecco.cpp test_primalucelab_alto.cpp
-        test_primalucelab_giotto.cpp)
+        test_primalucelab_giotto.cpp test_primalucelab_units.cpp first_use_registries.cpp)
     target_link_libraries(alpacacore_primalucelab_tests PRIVATE alpacacore alpacacore_primalucelab
         ${CATCH2_MAIN_TARGET})
     target_compile_definitions(alpacacore_primalucelab_tests PRIVATE ALPACACORE_ENABLE_PRIMALUCELAB)

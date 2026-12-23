@@ -162,6 +162,7 @@ public:
           clock_(clock),
           pulse_slot_("PlayerOne pulse guide", pulse_generation_, clock_),
           session_("PlayerOne", clock_, completion_grace_) {
+        seams_.pulse_spawn.bind(pulse_slot_);
         preload_camera_info();
     }
 
@@ -252,9 +253,9 @@ public:
             // leaves the exposure running: fail() keeps the error for ImageReady, nothing is joined and the
             // camera stays connected.
             // A body failure the SDK stop causes is dropped, not kept (#1745): stop_sdk_exposure() marks it.
-            if (disconnect_stop_gaps_for_testing_.first) disconnect_stop_gaps_for_testing_.first();
+            seams_.before_disconnect_stop();
             exposure_stop_error = stop_sdk_exposure();
-            if (disconnect_stop_gaps_for_testing_.second) disconnect_stop_gaps_for_testing_.second();
+            seams_.after_disconnect_stop();
             if (!exposure_stop_error.empty()) {
                 session_.fail(exposure_stop_error);
             } else {
@@ -274,17 +275,22 @@ public:
             if (exposure_stop_error.empty()) {
                 session_.disconnect_and_join();
             }
-        } else if (!link_.reason().empty()) {
+        }
+        std::unique_lock<std::mutex> lock(mutex_);
+        // Read under mutex_: a call that holds it can be the one that finds the loss (issue #3922). The link cannot
+        // open again while this holds transition_mutex_, so the answer stands after mutex_ is released for the joins.
+        if (connected && !link_.is_open() && !link_.reason().empty()) {
             // A relink after a loss: the failed body is joined before the open it may still use is closed, and so is
             // the lost session's pulse timer, whose turn-off on the old id must never reach the new session (#3639).
+            lock.unlock();
             session_.disconnect_and_join();
             pulse_lifecycle_lock.lock();
             pulse_slot_.cancel_all_and_join();
             // Not held across the handshake below: a PulseGuide that passed its connection check before the loss
             // waits only for the join.
             pulse_lifecycle_lock.unlock();
+            lock.lock();
         }
-        std::unique_lock<std::mutex> lock(mutex_);
         // Base gates BEFORE the idempotency check: a sync disconnect during an
         // in-flight connect looks idempotent (both sides see disconnected) and
         // would be silently dropped without the record; a connect must honor a
@@ -292,8 +298,9 @@ public:
         if (!connected && record_disconnect_if_connect_in_flight(link_.is_open())) {
             return;
         }
+        // The Disconnect wins and runs below: of a lost link it still drops the reason (issue #3922).
         if (connected && consume_pending_disconnect(link_.is_open())) {
-            return;
+            connected = false;
         }
         if (!connected && !exposure_stop_error.empty()) {
             throw AlpacaException(exposure_stop_error, AlpacaError::DriverException);
@@ -341,6 +348,8 @@ public:
             ALPACA_LOG_INFO("PlayerOne", "Opening camera index " + std::to_string(camera_index_) +
                                              " (id=" + std::to_string(camera_id) + "): " + info.name);
 
+            // The thermal switch can still hold an open from before a pull and a replug (issue #3922).
+            sdk.close_stale_open(camera_id);
             sdk.open_camera(camera_id);
 
             // Guard the whole post-open init: one close here balances the ref-counted open on every failure.
@@ -1009,7 +1018,7 @@ public:
                                   AlpacaError::InvalidValue);
         }
         ensure_connected();
-        if (pulse_gap_for_testing_) pulse_gap_for_testing_();
+        seams_.pulse_gap();
         if (!get_can_pulse_guide()) {
             throw AlpacaException("Pulse guide not supported", AlpacaError::NotImplemented);
         }
@@ -1420,18 +1429,12 @@ public:
                               AlpacaError::MethodNotImplemented);
     }
 
-    void set_pulse_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        pulse_slot_.set_spawn_for_testing(std::move(spawn));
-    }
-
-    void set_pulse_gap_for_testing(std::function<void()> gap) { pulse_gap_for_testing_ = std::move(gap); }
-
-    void set_disconnect_stop_gaps_for_testing(std::function<void()> before_stop, std::function<void()> after_stop) {
-        disconnect_stop_gaps_for_testing_ = {std::move(before_stop), std::move(after_stop)};
-    }
+    // The test seams, for seams_for_testing().
+    PlayerOneCameraSeams& seams() { return seams_; }
 
 private:
     int device_number_;
+    PlayerOneCameraSeams seams_;  // test seams, bound in the constructor; empty in production
     int camera_index_;
     PlayerOneSDK& sdk_;
     const std::chrono::steady_clock::duration completion_grace_;
@@ -1470,10 +1473,6 @@ private:
 
     // An SDK exposure is running that the SDK has not yet been told to stop.
     bool sdk_exposure_started_{false};
-
-    // Run by a disconnect just before and just after its SDK stop (issue #3571).
-    std::pair<std::function<void()>, std::function<void()>> disconnect_stop_gaps_for_testing_;
-    std::function<void()> pulse_gap_for_testing_;  // set before the first PulseGuide; see the free function
 
     mutable std::atomic<bool> pulse_guiding_{false};
     std::string pulse_guide_failure_;
@@ -1907,24 +1906,12 @@ private:
     }
 };
 
-void set_pulse_spawn_for_testing(CameraDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* playerone = dynamic_cast<PlayerOneCameraDriver*>(&driver)) {
-        playerone->set_pulse_spawn_for_testing(std::move(spawn));
-    }
+PlayerOneCameraSeams& seams_for_testing(CameraDriver& driver) {
+    return dynamic_cast<PlayerOneCameraDriver&>(driver).seams();
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CameraDriver& driver) {
     return dynamic_cast<PlayerOneCameraDriver&>(driver).consume_link_lost_at_for_testing();
-}
-
-void set_pulse_gap_for_testing(CameraDriver& driver, std::function<void()> gap) {
-    dynamic_cast<PlayerOneCameraDriver&>(driver).set_pulse_gap_for_testing(std::move(gap));
-}
-
-void set_disconnect_stop_gaps_for_testing(CameraDriver& driver, std::function<void()> before_stop,
-                                          std::function<void()> after_stop) {
-    dynamic_cast<PlayerOneCameraDriver&>(driver).set_disconnect_stop_gaps_for_testing(std::move(before_stop),
-                                                                                      std::move(after_stop));
 }
 
 std::unique_ptr<CameraDriver> create_playerone_camera(int device_number, int camera_index) {

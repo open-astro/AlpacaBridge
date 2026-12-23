@@ -107,6 +107,7 @@ public:
           roi_start_y_effective_(0),
           start_x_(0),
           start_y_(0) {
+        seams_.pulse_spawn.bind(pulse_slot_);
         preload_camera_info_locked();
     }
 
@@ -858,10 +859,8 @@ public:
         return {"Normal"};
     }
 
-    std::string get_sensor_name() const override {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return camera_info_valid_ ? camera_info_.name : std::string();  // unknown: "" (ICameraV4 SensorName)
-    }
+    // The SDK names the camera model, not the sensor part, and a model is not a sensor name (ICameraV4: "" if unknown).
+    std::string get_sensor_name() const override { return {}; }
 
     SensorType get_sensor_type() const override {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -1273,9 +1272,8 @@ public:
         return link_.consume_lost_at();
     }
 
-    void set_pulse_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        pulse_slot_.set_spawn_for_testing(std::move(spawn));
-    }
+    // The test seams, for seams_for_testing().
+    SvbonyCameraSeams& seams() { return seams_; }
 
 private:
     struct FrameConfig {
@@ -1294,6 +1292,7 @@ private:
     SVBSDK& sdk_;
     util::TaskClock& clock_;
     int device_number_;
+    SvbonyCameraSeams seams_;  // test seams, bound in the constructor; empty in production
     int camera_index_;
     int camera_id_;
     std::string serial_number_;
@@ -1985,11 +1984,7 @@ std::unique_ptr<CameraDriver> create_svbony_camera(int device_number, int camera
     return std::make_unique<SVBONYCameraDriver>(device_number, camera_index, sdk, clock);
 }
 
-void set_pulse_spawn_for_testing(CameraDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* svbony = dynamic_cast<SVBONYCameraDriver*>(&driver)) {
-        svbony->set_pulse_spawn_for_testing(std::move(spawn));
-    }
-}
+SvbonyCameraSeams& seams_for_testing(CameraDriver& driver) { return dynamic_cast<SVBONYCameraDriver&>(driver).seams(); }
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CameraDriver& driver) {
     return dynamic_cast<SVBONYCameraDriver&>(driver).consume_link_lost_at_for_testing();

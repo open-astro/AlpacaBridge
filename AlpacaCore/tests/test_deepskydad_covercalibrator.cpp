@@ -21,13 +21,20 @@
 #include <alpacacore/vendor/deepskydad/deepskydad_flatpanel_protocol_wrapper.h>
 #include <alpacacore/version.h>
 
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+#include <alpacacore/vendor/remotealpaca/remotealpaca_covercalibrator_driver.h>
+#endif
+
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <typeinfo>
 #include <vector>
 
 #include "catch2_compat.h"
@@ -663,6 +670,7 @@ TEST_CASE("Deep Sky Dad flat panel scan - By-id and raw nodes, a held port count
           "[deepskydad][covercalibrator][fake][scan]") {
     alpacacore::test::FakeUsbSerialTree tree;
     FakeDeepSkyDadFlatPanel by_id_panel;    // a Deep Sky Dad by-id name, and again as a raw ttyACM node
+    FakeDeepSkyDadFlatPanel usb_panel;      // no by-id name, on a high-numbered USB port
     FakeDeepSkyDadFlatPanel raw_panel;      // a raw node whose sysfs descriptor names Deep Sky Dad
     FakeDeepSkyDadFlatPanel other_kind;     // answers [GFRM] as another product
     FakeDeepSkyDadFlatPanel sibling;        // a connected flat panel holds it
@@ -680,13 +688,10 @@ TEST_CASE("Deep Sky Dad flat panel scan - By-id and raw nodes, a held port count
     tree.add_by_id_link("usb-Deep_Sky_Dad_FP2_E-if00", held.slave_path());
     tree.add_by_id_link("usb-Deep_Sky_Dad_FP2_F-if00", not_a_tty.string());
     tree.add_by_id_link("usb-FTDI_FT232R_USB_UART-if00-port0", unrelated.slave_path());
+    tree.add_linked_port("ttyUSB12", usb_panel.slave_path(), "", "DeepSkyDad", "FP2");
     tree.add_linked_port("ttyACM0", raw_panel.slave_path(), "", "Deep Sky Dad", "FP2");
     tree.add_linked_port("ttyACM1", by_id_panel.slave_path(), "", "Deep Sky Dad", "FP2");
     tree.add_linked_port("ttyACM2", not_candidate.slave_path(), "1a86", "", "USB Serial");
-    dsd::DeepSkyDadFlatPanelScanHooks hooks;
-    hooks.roots = tree.roots();
-    dsd::set_deepskydad_flatpanel_scan_hooks_for_testing(std::move(hooks));
-    ScanHooksReset reset;
 
     dsd::DeepSkyDadFlatPanelProtocolWrapper holder;
     REQUIRE_FALSE(holder.connect(port_config(sibling.slave_path())).empty());
@@ -694,13 +699,27 @@ TEST_CASE("Deep Sky Dad flat panel scan - By-id and raw nodes, a held port count
                                                             "Other device");
     REQUIRE(claim.held());
 
-    const auto ports = dsd::enumerate_deepskydad_flatpanel_ports();
-    REQUIRE(ports.size() == 3);
+    std::atomic<int> found_lines{0};
+    std::atomic<bool> wrong_tag{false};
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Info,
+        [&](alpacacore::logging::LogLevel, std::string_view tag, std::string_view message) {
+            if (message.starts_with("Found ")) {
+                ++found_lines;
+                if (tag != "DeepSkyDad") wrong_tag = true;
+            }
+        });
+    const auto ports = dsd::enumerate_deepskydad_flatpanel_ports(tree.roots());
+    CHECK(found_lines.load() == 3);
+    CHECK_FALSE(wrong_tag.load());
+    REQUIRE(ports.size() == 4);
     CHECK(ports[0].port_path == by_id_panel.slave_path());
     CHECK(ports[0].firmware.find("DeepSkyDad.FP2") != std::string::npos);
     CHECK(ports[1].port_path == sibling.slave_path());  // counted, never probed
     CHECK(ports[1].firmware.empty());
-    CHECK(ports[2].port_path == raw_panel.slave_path());
+    CHECK(ports[2].port_path == usb_panel.slave_path());
+    CHECK(ports[2].firmware.find("DeepSkyDad.FP2") != std::string::npos);
+    CHECK(ports[3].port_path == raw_panel.slave_path());
     CHECK(by_id_panel.count("[GFRM]") == 1);  // its raw node was not probed again
     CHECK(other_kind.count("[GFRM]") == 2);   // two attempts, neither a Deep Sky Dad panel
     CHECK(sibling.count("[GFRM]") == 1);      // the holder's own handshake only
@@ -721,7 +740,7 @@ TEST_CASE("Deep Sky Dad CoverCalibrator Driver - A synchronous Disconnect before
     FakeDeepSkyDadFlatPanel panel;
     auto held = std::make_shared<alpacacore::test::Latch>();
     auto driver = dsd::create_deepskydad_covercalibrator(0, panel.slave_path());
-    dsd::set_connection_spawn_for_testing(*driver, [held](std::function<void()> body) {
+    dsd::seams_for_testing(*driver).connection_spawn.set([held](std::function<void()> body) {
         return std::thread([held, body = std::move(body)] {
             held->block();
             body();
@@ -736,3 +755,14 @@ TEST_CASE("Deep Sky Dad CoverCalibrator Driver - A synchronous Disconnect before
     CHECK_FALSE(driver->get_connected());
     CHECK(panel.commands().empty());  // the Connect never opened the port
 }
+
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+TEST_CASE("Deep Sky Dad CoverCalibrator Driver - the test seams refuse another vendor's driver",
+          "[deepskydad][covercalibrator][unit][test-seams]") {
+    alpacacore::vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 11111;
+    auto other = alpacacore::vendor::remotealpaca::create_remotealpaca_covercalibrator(0, config);
+    CHECK_THROWS_AS(alpacacore::vendor::deepskydad::seams_for_testing(*other), std::bad_cast);
+}
+#endif

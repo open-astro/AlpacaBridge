@@ -1,4 +1,8 @@
 {
+  "allsky/observingconditions": {
+    "defaults": {"deviceType": "observingconditions", "deviceNumber": 2, "vendor": "allsky", "connectionType": null, "imageUrl": "", "latitude": 0, "longitude": 0, "clearSkyStars": 200, "roiCenterX": 0.47, "roiCenterY": 0.5, "roiRadius": 0.36, "pollIntervalSeconds": 60, "timeoutSeconds": 60},
+    "filled": {"deviceType": "observingconditions", "deviceNumber": 2, "vendor": "allsky", "connectionType": null, "imageUrl": "  Example  ", "latitude": 27.5, "longitude": 27.5, "clearSkyStars": 27.5, "roiCenterX": 27.5, "roiCenterY": 27.5, "roiRadius": 27.5, "pollIntervalSeconds": 27.5, "timeoutSeconds": 27.5}
+  },
   "altair/camera": {
     "defaults": {"deviceType": "camera", "deviceNumber": 2, "vendor": "altair", "connectionType": null, "cameraIndex": 0},
     "filled": {"deviceType": "camera", "deviceNumber": 2, "vendor": "altair", "connectionType": null, "cameraIndex": 27.5}
@@ -26,6 +30,10 @@
     "connectionType=serial": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "celestron", "connectionType": "serial", "protocol": "nexstar", "alignmentMode": "auto", "portPath": "  Example  ", "baudRate": 27, "apertureDiameter": 0.0275, "focalLength": 0.0275, "allowRawMotionCommands": true, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5},
     "connectionType=network": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "celestron", "connectionType": "network", "protocol": "nexstar", "alignmentMode": "auto", "host": "Example", "tcpPort": 27, "apertureDiameter": 0.0275, "focalLength": 0.0275, "allowRawMotionCommands": true, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5},
     "protocol=nexstar": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "celestron", "connectionType": "auto", "protocol": "nexstar", "alignmentMode": "auto", "apertureDiameter": 0.0275, "focalLength": 0.0275, "allowRawMotionCommands": true, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5}
+  },
+  "conditions/safetymonitor": {
+    "defaults": {"deviceType": "safetymonitor", "deviceNumber": 2, "vendor": "conditions", "connectionType": null, "weatherDevice": 0, "cloudDevice": -1, "maxCloudCover": 50, "maxWindSpeed": 10, "maxWindGust": 15, "maxHumidity": 95, "holdOffMinutes": 15, "maxWeatherAgeMinutes": 30, "maxCloudAgeMinutes": 15, "pollIntervalSeconds": 30},
+    "filled": {"deviceType": "safetymonitor", "deviceNumber": 2, "vendor": "conditions", "connectionType": null, "weatherDevice": 27.5, "cloudDevice": 27.5, "maxCloudCover": 27.5, "maxWindSpeed": 27.5, "maxWindGust": 27.5, "maxHumidity": 27.5, "holdOffMinutes": 27.5, "maxWeatherAgeMinutes": 27.5, "maxCloudAgeMinutes": 27.5, "pollIntervalSeconds": 27.5}
   },
   "deepskydad/covercalibrator": {
     "defaults": {"deviceType": "covercalibrator", "deviceNumber": 2, "vendor": "deepskydad", "connectionType": "auto", "panelIndex": 0},
@@ -171,6 +179,12 @@
     "defaults": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "qhy", "connectionType": "auto", "focuserIndex": 0, "maxStep": 64000, "speed": 1, "reverse": false, "temperatureSource": "external", "holdForce": false, "holdIhold": 4, "holdIrun": 8},
     "filled": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "qhy", "connectionType": "auto", "focuserIndex": 27, "maxStep": 27, "speed": 1, "reverse": true, "temperatureSource": "external", "holdForce": true, "holdIhold": 27.5, "holdIrun": 27.5},
     "connectionType=serial": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "qhy", "connectionType": "serial", "portPath": "  Example  ", "maxStep": 27, "speed": 1, "reverse": true, "temperatureSource": "external", "holdForce": true, "holdIhold": 27.5, "holdIrun": 27.5}
+  },
+  "rainbowastro/telescope": {
+    "defaults": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "rainbowastro", "connectionType": "auto", "model": "RST-135"},
+    "filled": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "rainbowastro", "connectionType": "auto", "model": "RST-135", "siteElevation": 27.5, "parkAltitude": 27.5, "parkAzimuth": 27.5, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5, "apertureDiameter": 0.0275, "focalLength": 0.0275},
+    "connectionType=serial": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "rainbowastro", "connectionType": "serial", "portPath": "Example", "model": "RST-135", "siteElevation": 27.5, "parkAltitude": 27.5, "parkAzimuth": 27.5, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5, "apertureDiameter": 0.0275, "focalLength": 0.0275},
+    "connectionType=network": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "rainbowastro", "connectionType": "network", "host": "Example", "tcpPort": 27, "model": "RST-135", "siteElevation": 27.5, "parkAltitude": 27.5, "parkAzimuth": 27.5, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5, "apertureDiameter": 0.0275, "focalLength": 0.0275}
   },
   "remotealpaca/camera": {
     "defaults": {"deviceType": "camera", "deviceNumber": 2, "vendor": "remotealpaca", "connectionType": null, "upstreamHost": "", "upstreamPort": 32323, "upstreamDeviceNumber": 0, "pollPeriodSeconds": 2},

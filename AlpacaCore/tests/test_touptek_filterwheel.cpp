@@ -16,6 +16,10 @@
 #include <alpacacore/vendor/touptek/touptek_filterwheel_driver.h>
 #include <alpacacore/version.h>
 
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+#include <alpacacore/vendor/remotealpaca/remotealpaca_filterwheel_driver.h>
+#endif
+
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -25,6 +29,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <typeinfo>
 #include <variant>
 #include <vector>
 
@@ -178,8 +183,8 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - homing poll sleeps on the task cloc
 
 // --- Position served through util::TtlStatusCache (issue #1072) ---
 // The cache TTL is 100 ms and reads the driver's task clock (decision 0005): kPastTtl is a FakeTaskClock
-// advance(), never a sleep. The connect polls for a slot on that clock, so connect() steps it until the connect
-// returns, and every case counts get_filter_wheel_position from after the connect.
+// advance(), never a sleep. The connect polls for a slot on that clock (see connect()), and every case counts
+// get_filter_wheel_position from after the connect.
 
 namespace {
 
@@ -204,12 +209,12 @@ struct ConnectedAfw {
         driver = alpacacore::vendor::touptek::create_touptek_filterwheel_by_id(0, "fake-afw-0", fake, clock);
         connect();
     }
-    // Connect, stepping the slot polls (100 ms each) on the fake clock until the connect returns, then step past
-    // the open settle (#3420) unless @p in_open_settle, so a move is sent at once.
+    // Connect, each slot poll's sleep (100 ms) stepping the fake clock itself, so the connect takes the same clock time
+    // on a loaded machine. Then step past the open settle (#3420) unless @p in_open_settle, so a move is sent at once.
     void connect(bool in_open_settle = false) {
-        auto done = std::async(std::launch::async, [this] { driver->set_connected(true); });
-        while (done.wait_for(1ms) != std::future_status::ready) clock.advance(100ms);
-        done.get();
+        clock.set_sleeps_advance(true);
+        driver->set_connected(true);
+        clock.set_sleeps_advance(false);
         if (!in_open_settle) clock.advance(6s);
         base = fake.call_count(kPositionCall);
     }
@@ -364,7 +369,7 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - a Position fault standing for the s
     require_alpaca_error([&] { (void)wheel.driver->get_position(); }, AlpacaError::NotConnected);
     CHECK_FALSE(wheel.driver->get_connected());
     CHECK(wheel.driver->get_device_state().empty());
-    CHECK(wheel.driver->get_link_fault().find("did not answer for 30 s") != std::string::npos);
+    CHECK(wheel.driver->get_link_fault().find("gave no good status reply for 30 s") != std::string::npos);
     CHECK(wheel.fake.call_count("close_filter_wheel") == closes + 1);  // the wheel may still be attached
     require_alpaca_error([&] { wheel.driver->set_position(1); }, AlpacaError::NotConnected);
     wheel.clock.advance(5s);
@@ -489,7 +494,7 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - a stale fault met by a read from be
     wheel.fake.before_call = [&](const std::string& fn) {  // the read holds the cache and I/O locks until released
         if (fn == kPositionCall) (void)alpacacore::test::wait_until([&] { return release_read.load(); });
     };
-    alpacacore::vendor::touptek::set_after_link_closed_hook_for_testing(*wheel.driver, [&] {
+    alpacacore::vendor::touptek::seams_for_testing(*wheel.driver).after_link_closed.set([&] {
         link_closed.store(true);
         (void)alpacacore::test::wait_until([&] { return release_disconnect.load(); });
     });
@@ -507,7 +512,7 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - a stale fault met by a read from be
     REQUIRE(in_call);
     REQUIRE(closed);
     wheel.fake.before_call = nullptr;
-    alpacacore::vendor::touptek::set_after_link_closed_hook_for_testing(*wheel.driver, nullptr);
+    alpacacore::vendor::touptek::seams_for_testing(*wheel.driver).after_link_closed.set(nullptr);
     wheel.fake.throw_from.erase(kPositionCall);
     wheel.connect();
     CHECK(wheel.driver->get_connected());
@@ -586,7 +591,7 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - a move inside the open settle is he
         wheel.connect(true);
         CHECK(wheel.clock.now() - before < 1s);
         const int sends = wheel.fake.call_count("set_filter_wheel_position");
-        CHECK(wheel.driver->get_position() >= 0);  // no move held: the wheel's slot
+        CHECK(wheel.driver->get_position() == -1);  // no move held: the open settle itself (#3913)
         wheel.driver->set_position(target);
         CHECK(wheel.fake.call_count("set_filter_wheel_position") == sends);
         wheel.clock.advance(kPastTtl);
@@ -598,6 +603,47 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - a move inside the open settle is he
         CHECK(wheel.driver->get_position() == -1);  // landed: the move settle
         wheel.clock.advance(kMoveSettle);
         CHECK(wheel.driver->get_position() == target);
+    }
+}
+
+// Issue #3913: right after an open the SDK reads slot 0 wherever the wheel sits, and Position passed that on.
+// Falsified by: touptek_filterwheel_driver.cpp fetch_status() reporting the read made inside the open settle (Position
+// reads 0), sampling the settle after the read instead of before it (the read that straddles its end reads 0), or
+// get_position() caching the -1 (the first Position after the settle is still -1).
+TEST_CASE("ToupTek AFW Filter Wheel Driver - Position reads -1 inside the open settle, then the slot of a new read",
+          "[touptek][filterwheel][unit][open-settle]") {
+    ConnectedAfw wheel;
+    wheel.driver->set_connected(false);
+    wheel.connect(true);
+    wheel.fake.wheel_position_script = {0};
+    CHECK(wheel.driver->get_position() == -1);
+    wheel.clock.advance(5500ms);
+    CHECK(wheel.driver->get_position() == -1);
+    CHECK(wheel.reads() == 2);  // the wheel is still read: a lost one is found inside the settle too
+
+    SECTION("a read after the settle is the slot") {
+        wheel.clock.advance(500ms);
+        wheel.fake.wheel_position_script = {3};
+        CHECK(wheel.driver->get_position() == 3);  // at once, not a TTL later
+        CHECK(wheel.reads() == 3);
+    }
+    SECTION("a read that starts inside the settle and ends after it is not the slot") {
+        std::atomic<bool> armed{true};
+        wheel.fake.before_call = [&](const std::string& fn) {
+            if (fn == kPositionCall && armed.exchange(false)) wheel.clock.advance(1s);
+        };
+        wheel.clock.advance(kPastTtl);
+        CHECK(wheel.driver->get_position() == -1);
+        wheel.fake.before_call = nullptr;
+        wheel.fake.wheel_position_script = {3};
+        CHECK(wheel.driver->get_position() == 3);
+    }
+    SECTION("a reconnect starts a new settle") {
+        wheel.clock.advance(1s);
+        CHECK(wheel.driver->get_position() == 0);
+        wheel.driver->set_connected(false);
+        wheel.connect(true);
+        CHECK(wheel.driver->get_position() == -1);
     }
 }
 
@@ -1042,7 +1088,7 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - a move that waits out a disconnect 
     // The seam runs after the move passed its checks under the state lock and before it takes the I/O lock: a
     // whole disconnect lands there, so the move must find the wheel closed under the I/O lock (#2037).
     int disconnects = 0;
-    alpacacore::vendor::touptek::set_move_io_wait_hook_for_testing(*driver, [&] {
+    alpacacore::vendor::touptek::seams_for_testing(*driver).move_io_wait.set([&] {
         if (disconnects++ == 0) driver->set_connected(false);
     });
     std::string message;
@@ -1224,4 +1270,35 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - Position refuses at once while the 
     CHECK(connect.get() == 0);
     CHECK(driver->get_connected());
     driver->set_connected(false);
+}
+
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+TEST_CASE("ToupTek AFW Filter Wheel Driver - the test seams refuse another vendor's driver",
+          "[touptek][filterwheel][unit][test-seams]") {
+    alpacacore::vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 11111;
+    auto other = alpacacore::vendor::remotealpaca::create_remotealpaca_filterwheel(0, config);
+    CHECK_THROWS_AS(alpacacore::vendor::touptek::seams_for_testing(*other), std::bad_cast);
+}
+#endif
+
+// Issue #3922: the newer Disconnect wins, and of a lost link it still drops the reason (decision 0009 rule 5).
+// Falsified by: touptek_filterwheel_driver.cpp set_connected() returning when consume_pending_disconnect() is true.
+TEST_CASE(
+    "ToupTek AFW Filter Wheel Driver - a Disconnect that overtakes a lost wheel's Connect clears the loss (#3922)",
+    "[touptek][filterwheel][unit][link][issue3922]") {
+    ConnectedAfw wheel;
+    wheel.fake.throw_from.insert(kPositionCall);
+    for (int i = 0; i < 3; ++i) {
+        CHECK_THROWS(wheel.driver->get_position());
+    }
+    wheel.clock.advance(alpacacore::util::kLinkStalenessBound);
+    require_alpaca_error([&] { (void)wheel.driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
+    REQUIRE_FALSE(wheel.driver->get_link_fault().empty());
+    const int closes = wheel.fake.call_count("close_filter_wheel");
+
+    alpacacore::test::disconnect_overtakes_connect(*wheel.driver);
+    CHECK(wheel.driver->get_link_fault().empty());
+    CHECK(wheel.fake.call_count("close_filter_wheel") == closes);
 }

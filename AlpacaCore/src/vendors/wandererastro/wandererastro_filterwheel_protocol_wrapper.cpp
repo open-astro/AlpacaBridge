@@ -20,13 +20,13 @@
 #include <alpacacore/vendor/wandererastro/wandererastro_filterwheel_protocol_wrapper.h>
 #include <termios.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
-#include <filesystem>
 #include <functional>
 #include <optional>
-#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -83,8 +83,11 @@ bool token_is_model(const std::string& token) { return token.rfind(kFilterWheelM
 class TokenStreamParser {
 public:
     // Feed one character. Returns true when a field was committed into `status`
-    // (the caller decides what to do with the update).
-    bool feed(char ch, FilterWheelStatus& status) {
+    // (the caller decides what to do with the update). `moves_sent` counts the move commands written so far.
+    bool feed(char ch, FilterWheelStatus& status, std::uint64_t moves_sent = 0) {
+        if (token_.empty()) {
+            token_moves_ = moves_sent;
+        }
         if (ch == 'A' || ch == '\r' || ch == '\n') {
             if (token_.empty()) {
                 return false;
@@ -102,11 +105,15 @@ public:
         return false;
     }
 
+    // `moves_sent` at the first byte of the frame being parsed.
+    std::uint64_t frame_moves() const { return frame_moves_; }
+
 private:
     bool handle_token(const std::string& token, FilterWheelStatus& status) {
         if (token_is_model(token)) {
             pending_ = FilterWheelStatus{};
             pending_.model = token;
+            frame_moves_ = token_moves_;
             field_index_ = 0;
             return false;
         }
@@ -167,6 +174,8 @@ private:
     std::string token_;
     FilterWheelStatus pending_;
     int field_index_ = -1;  // -1 = waiting for a model token
+    std::uint64_t token_moves_ = 0;
+    std::uint64_t frame_moves_ = 0;
 };
 
 // Open a candidate port and listen passively for up to ~3s for the streamed
@@ -227,7 +236,6 @@ bool probe_port(const std::string& port_path, FilterWheelPortInfo& info) {
     probe.close();
 
     if (found) {
-        info.port_path = port_path;
         info.model = status.model;
         info.firmware_version = status.firmware_version;
         info.scan_frame = status;
@@ -237,103 +245,13 @@ bool probe_port(const std::string& port_path, FilterWheelPortInfo& info) {
     return false;
 }
 
-// The raw /dev/ttyUSBn fallback below has no by-id symlink name to filter
-// on, so without this check it would open EVERY serial device on the box --
-// unrelated FTDI dongles, GPS receivers, or a mount controller sharing the
-// ttyUSB namespace -- not just CH340/CH341-class filter wheel hardware.
-// Filters the raw fallback exactly as narrowly as the by-id loop below.
-bool raw_port_looks_like_filterwheel_candidate(const std::string& port_path,
-                                               const std::filesystem::path& tty_class_dir) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class_dir);
-    if (!descriptor) return false;
-    return alpacacore::util::usb_tty_descriptor_matches(*descriptor, wanderer_filterwheel_usb_tokens());
-}
-
-catalog::AttachedDeviceRoots& scan_roots() {
-    static catalog::AttachedDeviceRoots roots;
-    return roots;
-}
-
 }  // namespace
 
-void set_wanderer_filterwheel_scan_roots_for_testing(catalog::AttachedDeviceRoots roots) {
-    scan_roots() = std::move(roots);
-}
-
-std::vector<FilterWheelPortInfo> enumerate_wanderer_filterwheel_ports(std::size_t max_results) {
-    const catalog::AttachedDeviceRoots& roots = scan_roots();
-    std::vector<FilterWheelPortInfo> results;
-
-    // Resolved (canonical) paths already probed via by-id, so the raw-node
-    // pass below never re-opens a port the by-id pass already tried.
-    std::set<std::string> probed;
-
-    const std::filesystem::path& serial_by_id = roots.serial_by_id;
-    if (alpacacore::util::path_exists(serial_by_id)) {
-        for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
-            if (results.size() >= max_results) break;  // the requested match is listed
-            const std::string& name = sym.name;
-
-            // Wanderer boards use a CH340/CH341 USB-serial adapter (vendor 1a86).
-            bool is_candidate = (name.find("USB_Serial") != std::string::npos) ||
-                                (name.find("CH340") != std::string::npos) ||
-                                (name.find("CH341") != std::string::npos) || (name.find("1a86") != std::string::npos);
-            if (!is_candidate) continue;
-
-            // Use the error_code overload: a device unplugged between the directory
-            // scan and here leaves a dangling symlink, and the throwing canonical()
-            // would abort the whole enumeration. Skip the stale entry.
-            std::error_code ec;
-            std::string resolved = std::filesystem::canonical(sym.path, ec).string();
-            if (ec) continue;
-            probed.insert(resolved);
-
-            if (!detail::admit_serial_candidate(resolved, name, kSerialOwner, results)) continue;
-            std::string probe_msg = "Probing ";
-            probe_msg.append(resolved).append(" (").append(name).append(") for filter wheel...");
-            ALPACA_LOG_INFO("WandererAstro", probe_msg);
-
-            FilterWheelPortInfo info;
-            if (probe_port(resolved, info)) {
-                info.device_id = name;
-                ALPACA_LOG_INFO("WandererAstro", "Found " + info.model + " on " + resolved + " (firmware " +
-                                                     std::to_string(info.firmware_version) + ")");
-                results.push_back(info);
-            }
-        }
-    }
-
-    // Always also probe raw /dev/ttyUSB* nodes directly, not only when
-    // /dev/serial/by-id is absent. Generic CH340/CH341 adapters (used by
-    // this filter wheel, and commonly also by other devices on the same box)
-    // report identical descriptor strings with no per-device serial number,
-    // so when two such adapters are plugged in at once, udev's by-id naming
-    // collides and only ONE of them gets a symlink -- the other is silently
-    // absent from by-id even though the directory itself exists, so the loop
-    // above never sees it. Deduplicated by resolved canonical path so a port
-    // already tried via by-id isn't opened (and reset) a second time.
-    for (int i = 0; i < 10 && results.size() < max_results; ++i) {
-        std::string port = (roots.dev / ("ttyUSB" + std::to_string(i))).string();
-        if (!alpacacore::util::path_exists(port)) continue;
-
-        std::error_code ec;
-        std::string resolved = std::filesystem::canonical(port, ec).string();
-        if (ec) continue;
-        if (probed.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_filterwheel_candidate(resolved, roots.tty_class)) continue;
-        probed.insert(resolved);
-
-        if (!detail::admit_serial_candidate(resolved, std::string(), kSerialOwner, results)) continue;
-        ALPACA_LOG_INFO("WandererAstro", "Probing " + resolved + " for filter wheel...");
-        FilterWheelPortInfo info;
-        if (probe_port(resolved, info)) {
-            ALPACA_LOG_INFO("WandererAstro", "Found " + info.model + " on " + resolved + " (firmware " +
-                                                 std::to_string(info.firmware_version) + ")");
-            results.push_back(info);
-        }
-    }
-
-    return results;
+std::vector<FilterWheelPortInfo> enumerate_wanderer_filterwheel_ports(const catalog::AttachedDeviceRoots& roots) {
+    const auto matches = [](const std::string&, const std::optional<util::UsbTtyDescriptor>& descriptor) {
+        return descriptor && util::usb_tty_descriptor_matches(*descriptor, wanderer_filterwheel_usb_tokens());
+    };
+    return detail::scan_ports(roots, kSerialOwner, wanderer_filterwheel_usb_tokens(), matches, probe_port);
 }
 
 class WandererFilterWheelProtocolWrapper::Impl {
@@ -349,6 +267,7 @@ public:
         // A fresh frame from the auto-detect scan of this port is checked the same way before any read; an undated
         // scan frame does not count as a frame seen on this port, so a silent port after it is still "no status".
         bool seeded = false;
+        pending_moves_ = moves_sent_.load();  // no move is in flight here, so the scan's frame counts
         auto seed = detail::scan_seed(config.scan_frame, config.scan_frame_at, pending_);
         if (seed) {
             seed = [scan = std::move(seed), &seeded] { return seeded = scan(); };
@@ -427,6 +346,10 @@ public:
             silent_move_slot_ = 0;  // nothing went on the wire, so no silent move
             throw;
         }
+        // Counted after the write, so a frame is taken as newer than the command only when it is.
+        const auto lock = session_.lock_state();
+        moves_sent_.fetch_add(1);
+        status_.since_move = false;
     }
 
     void end_pending_move() {
@@ -438,6 +361,8 @@ public:
 
     void set_byte_hook(std::function<void(char)> hook) { session_.set_byte_hook(std::move(hook)); }
 
+    void set_reader_spawn(util::TestSpawn::Spawn spawn) { session_.set_reader_spawn(std::move(spawn)); }
+
 private:
     detail::StreamDevice device() {
         return {
@@ -446,6 +371,7 @@ private:
             .unit = "wheel",
             .fault_note = "",
             .serial_owner = kSerialOwner,
+            .model_prefix = kFilterWheelModelPrefix,
             // Commands are '\r'-terminated (unlike the WandererCover's '\n'),
             // matching the vendor's INDI reference byte-for-byte.
             .terminator = '\r',
@@ -472,10 +398,11 @@ private:
     // so a position update mid-frame keeps the letters and device ID.
     std::function<bool(char)> token_parser() {
         return [this, parser = TokenStreamParser{}, published = FilterWheelStatus{}](char ch) mutable {
-            if (!parser.feed(ch, published)) {
+            if (!parser.feed(ch, published, moves_sent_.load())) {
                 return false;
             }
             pending_ = published;
+            pending_moves_ = parser.frame_moves();
             return true;
         };
     }
@@ -483,7 +410,8 @@ private:
     // Under the session's state lock.
     bool land() {
         status_ = pending_;
-        if (silent_move_slot_ != 0 && pending_.valid && pending_.position == silent_move_slot_) {
+        status_.since_move = pending_moves_ == moves_sent_.load();
+        if (silent_move_slot_ != 0 && status_.since_move && pending_.valid && pending_.position == silent_move_slot_) {
             silent_move_slot_ = 0;  // arrived: idle silence is a dead link again
         }
         // Cache the firmware date once (YYYYMMDD int -> YYYY-MM-DD).
@@ -506,7 +434,10 @@ private:
     }
 
     FilterWheelStatus pending_;  // the token parser's last published field; the reading thread only
-    FilterWheelStatus status_;   // guarded by the session's state lock
+    // moves_sent_ when the frame of pending_ began; the reading thread only.
+    std::uint64_t pending_moves_ = 0;
+    std::atomic<std::uint64_t> moves_sent_{0};  // move commands written; changed under the session's state lock
+    FilterWheelStatus status_;                  // guarded by the session's state lock
     // Wire slot (1-8) of the commanded move that has not reported arrival, or 0.
     // Selects the longer silence limit; guarded by the session's state lock.
     int silent_move_slot_ = 0;
@@ -553,6 +484,10 @@ void WandererFilterWheelProtocolWrapper::calibrate() { impl_->calibrate(); }
 
 void WandererFilterWheelProtocolWrapper::set_byte_hook_for_testing(std::function<void(char)> hook) {
     impl_->set_byte_hook(std::move(hook));
+}
+
+void WandererFilterWheelProtocolWrapper::set_reader_spawn_for_testing(util::TestSpawn::Spawn spawn) {
+    impl_->set_reader_spawn(std::move(spawn));
 }
 
 const std::vector<std::string>& wanderer_filterwheel_usb_tokens() {

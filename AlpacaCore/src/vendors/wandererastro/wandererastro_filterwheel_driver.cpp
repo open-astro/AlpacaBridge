@@ -11,7 +11,6 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/async_connectable.h>
-#include <alpacacore/util/auto_detect.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/filterwheel_slots.h>
 #include <alpacacore/util/logging.h>
@@ -26,6 +25,8 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+#include "wandererastro_serial_scan.h"
 
 namespace alpacacore::vendor::wandererastro {
 
@@ -44,14 +45,19 @@ public:
     // Issue #358: hand the connect-failure reason to the router.
     ALPACA_EXPOSE_CONNECT_ERROR()
 
-    WandererFilterWheelDriver(int device_number, FilterWheelConnectionConfig config,
-                              util::TaskClock& clock = util::default_task_clock())
+    WandererFilterWheelDriver(int device_number, FilterWheelConnectionConfig config, util::TaskClock& clock,
+                              util::ConnectionResolver<FilterWheelConnectionConfig> resolver = {})
         : AsyncConnectable("WandererAstro"),
           device_number_(device_number),
           config_(std::move(config)),
+          resolver_(std::move(resolver)),
           connected_(false),
           clock_(clock),
           protocol_(clock) {
+        seams_.connection_spawn.bind_sink(
+            [this](util::TestSpawn::Spawn spawn) { set_connection_spawn_for_testing(std::move(spawn)); });
+        seams_.reader_spawn.bind_sink(
+            [this](util::TestSpawn::Spawn spawn) { protocol_.set_reader_spawn_for_testing(std::move(spawn)); });
         // The whole Wanderer lineup is 8-slot, so the count is published at
         // construction and never cleared: names and offsets are length-checked
         // even while disconnected (unlike SDK-enumerated wheels, issue #1991).
@@ -125,6 +131,9 @@ public:
         return protocol_.consume_link_lost_at();
     }
 
+    // The test seams, for seams_for_testing().
+    WandererFilterWheelSeams& seams() { return seams_; }
+
     void set_connected(bool connected) override {
         // Serialize the whole connect/disconnect transition (see the cover
         // driver: without this, concurrent disconnects would join the wrapper's
@@ -154,36 +163,14 @@ public:
             if (connected_.load()) {
                 teardown();  // a lost link: drop it before reconnecting, never reopen it as it was
             }
-            // Resolve an auto-detect request here (on the background connection
-            // thread), not at registration. A local copy keeps config_ as the
-            // durable intent so a later reconnect re-scans.
-            FilterWheelConnectionConfig effective = config_;
-            if (effective.serial_port.empty() && effective.auto_detect_index >= 0) {
-                auto ports =
-                    enumerate_wanderer_filterwheel_ports(static_cast<std::size_t>(effective.auto_detect_index) + 1);
-                if (ports.empty()) {
-                    throw AlpacaException(util::serial_auto_detect_failed_message("Wanderer filter wheel"),
-                                          AlpacaError::NotConnected);
-                }
-                if (effective.auto_detect_index >= static_cast<int>(ports.size())) {
-                    throw AlpacaException("Filter wheel index " + std::to_string(effective.auto_detect_index) +
-                                              " out of range (detected " + std::to_string(ports.size()) + ")",
-                                          AlpacaError::NotConnected);
-                }
-                const auto& port = ports[static_cast<std::size_t>(effective.auto_detect_index)];
-                ALPACA_LOG_INFO("WandererAstro", "Auto-detected " + port.model + " at " + port.port_path);
-                effective.serial_port = port.port_path;
-                effective.scan_frame = port.scan_frame;  // the scan's frame seeds the Connect while fresh
-                effective.scan_frame_at = port.scan_frame_at;
-            }
             // A saved serial entry with no port (#508 item 1) is registered so it stays listed;
             // refuse here, in words an operator can act on, instead of opening "".
-            if (effective.serial_port.empty()) {
+            if (!resolver_ && config_.serial_port.empty()) {
                 throw AlpacaException(
                     "WandererAstro filter wheel: portPath is required when connectionType is 'serial' (or use 'auto').",
                     AlpacaError::NotConnected);
             }
-            const std::string model = protocol_.connect(effective);
+            const std::string model = detail::connect_serial(protocol_, config_, resolved_, resolver_);
             if (!protocol_.link_alive()) {
                 // The port died before the session was published: fail this
                 // connect. disconnect() also clears the loss reason, so a
@@ -225,20 +212,23 @@ public:
     int get_position() const override {
         ensure_connected();
         ensure_link_up();  // -1 would masquerade as "moving" (issue #237)
-        const FilterWheelStatus s = protocol_.get_status();
+        // The status is read under the lock a move command holds, so it is never older than the target it is held to.
         std::lock_guard<std::mutex> lock(state_mutex_);
+        const FilterWheelStatus s = protocol_.get_status();
+        // The wheel is silent while it moves, so a slot from before the command is where it started, never an arrival
+        // (issue #3912).
+        const bool arrived = s.valid && s.since_move && s.position == target_slot_;
         // A move that failed keeps its error until the next move or a reconnect (the ASCOM async rule), never -1.
         if (!move_fault_.empty()) {
             throw AlpacaException(move_fault_, AlpacaError::DriverException);
         }
-        if (moving_ && (!s.valid || s.position != target_slot_) &&
-            clock_.now() - move_started_at_ > kMoveArrivalTimeout) {
+        if (moving_ && !arrived && clock_.now() - move_started_at_ > kMoveArrivalTimeout) {
             fail_move_locked(s);
         }
         // ASCOM: Position is -1 while the wheel is moving. So is a frame the
         // link fault invalidated after ensure_link_up() read the link: report
         // "moving/unknown" per the IFilterWheel contract rather than invent a slot.
-        if (!s.valid || (moving_ && s.position != target_slot_)) {
+        if (!s.valid || (moving_ && !arrived)) {
             return -1;
         }
         if (moving_) {
@@ -259,13 +249,14 @@ public:
         }
         ensure_connected();
         ensure_link_up();
+        seams_.move_link_checked();
         const int target = position + 1;  // Alpaca 0-based -> wire 1-based
-        const FilterWheelStatus s = protocol_.get_status();
         // Hold state_mutex_ across the write so the move target and the command
         // can't be separated by a concurrent set_position (lock order is always
         // state_mutex_ -> protocol mutex; the protocol never calls back).
         std::lock_guard<std::mutex> lock(state_mutex_);
-        if (s.valid && !moving_ && s.position == target) {
+        const FilterWheelStatus s = protocol_.get_status();
+        if (s.valid && s.since_move && !moving_ && s.position == target) {
             move_fault_.clear();  // a new move, already done: the last one's failure no longer stands
             return;               // already there — the wheel ignores same-slot moves anyway
         }
@@ -360,8 +351,10 @@ private:
         protocol_.end_pending_move();
         move_fault_ = "Filter wheel move to position " + std::to_string(target_slot_ - 1) + " did not arrive within " +
                       std::to_string(kMoveArrivalTimeout.count()) + " s";
-        if (s.valid) {
+        if (s.valid && s.since_move) {
             move_fault_ += ": the wheel still reports position " + std::to_string(s.position - 1);
+        } else {
+            move_fault_ += ": the wheel has sent no status since the command";
         }
         move_fault_ += " (check the wheel's 12 V power)";
         ALPACA_LOG_WARN("WandererAstro", move_fault_);
@@ -369,7 +362,10 @@ private:
     }
 
     int device_number_;
+    WandererFilterWheelSeams seams_;  // test seams, bound in the constructor; empty in production
     FilterWheelConnectionConfig config_;
+    util::ConnectionResolver<FilterWheelConnectionConfig> resolver_;
+    bool resolved_ = false;
     std::atomic<bool> connected_;
     util::TaskClock& clock_;  // times a move against kMoveArrivalTimeout; tests pass a FakeTaskClock
     WandererFilterWheelProtocolWrapper protocol_;
@@ -377,7 +373,7 @@ private:
     mutable std::mutex state_mutex_;
     std::string model_;  // status model token captured at connect ("WSFW368"/"WSFW508")
     // Commanded move target (wire slot, 1-based). Position reports -1 until the
-    // streamed position matches, then latches idle. Guarded by state_mutex_;
+    // position in a frame begun after the command matches, then latches idle. Guarded by state_mutex_;
     // moving_ is mutable so the arrival latch can run in const get_position().
     mutable bool moving_ = false;
     int target_slot_ = 0;
@@ -398,16 +394,22 @@ std::unique_ptr<FilterWheelDriver> create_wandererastro_filterwheel(int device_n
     return std::make_unique<WandererFilterWheelDriver>(device_number, std::move(config), clock);
 }
 
-std::unique_ptr<FilterWheelDriver> create_wandererastro_filterwheel_by_index(int device_number, int filterwheel_index) {
-    // Defer the (blocking) port scan to connect time, which runs on the
-    // driver's background connection thread — never at registration.
-    FilterWheelConnectionConfig config;
-    config.auto_detect_index = filterwheel_index;
-    return std::make_unique<WandererFilterWheelDriver>(device_number, std::move(config));
+std::unique_ptr<FilterWheelDriver> create_wandererastro_filterwheel_by_index(
+    int device_number, int filterwheel_index, const catalog::AttachedDeviceRoots& roots) {
+    auto resolve = [filterwheel_index, roots] {
+        return detail::select_port<FilterWheelConnectionConfig>(
+            enumerate_wanderer_filterwheel_ports(roots), filterwheel_index, "Wanderer filter wheel", "Filter wheel");
+    };
+    return std::make_unique<WandererFilterWheelDriver>(device_number, FilterWheelConnectionConfig{},
+                                                       util::default_task_clock(), std::move(resolve));
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FilterWheelDriver& driver) {
     return dynamic_cast<WandererFilterWheelDriver&>(driver).consume_link_lost_at_for_testing();
+}
+
+WandererFilterWheelSeams& seams_for_testing(FilterWheelDriver& driver) {
+    return dynamic_cast<WandererFilterWheelDriver&>(driver).seams();
 }
 
 }  // namespace alpacacore::vendor::wandererastro

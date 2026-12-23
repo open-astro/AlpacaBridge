@@ -91,9 +91,11 @@
                         <!-- TODO: re-enable when drivers are ready
                         <option value="bisque">Bisque (Paramount / TheSkyX)</option>
                         -->
+                        <option value="allsky">Allsky camera</option>
                         <option value="altair">Altair</option>
                         <option value="astroasis">Astroasis</option>
                         <option value="celestron">Celestron</option>
+                        <option value="conditions">Conditions safety</option>
                         <option value="deepskydad">Deep Sky Dad</option>
                         <option value="gemini">Gemini</option>
                         <option value="gphoto">DSLR / Mirrorless</option>
@@ -106,6 +108,7 @@
                         <option value="onstep">OnStep</option>
                         <option value="openweather">OpenWeather</option>
                         <option value="qhy">QHY</option>
+                        <option value="rainbowastro">Rainbow Astro</option>
                         <option value="remotealpaca">Remote Alpaca</option>
                         <option value="synscan">Sky-Watcher</option>
                         <option value="skywatcher">Sky-Watcher</option>
@@ -877,6 +880,115 @@
                           <input type="number" id="onstep-max-sync-offset" name="onstepMaxSyncOffsetDegrees" data-config-key="maxSyncOffsetDegrees" min="1" max="30" step="any" placeholder="5" data-config-blank="omit">
                           <small>1 to 30 degrees; empty means 5. A Sync that would move the pointing farther than this is refused.</small>
                       </div>
+                  </div>
+                </div>
+
+                <!-- Rainbow Astro RST/MC Mount Configuration -->
+                <div id="rainbowastro-config" data-vendor="rainbowastro" class="vendor-config" style="display: none;">
+                  <div id="rainbowastro-telescope-config" data-device-type="telescope">
+                    <h3>Rainbow Astro Mount Configuration</h3>
+                    <small style="color: var(--form-note-text);">Set the handset to the Rainbow protocol (Menu, Communication). USB and WiFi cannot be active at the same time. The mount firmware must be 200625 or newer.</small>
+
+                    <div class="form-group">
+                        <label for="rainbowastro-model">Model:</label>
+                        <select id="rainbowastro-model" name="rainbowastroModel" data-config-key="model" data-config-blank="default">
+                            <option value="RST-135">RST-135</option>
+                            <option value="RST-135E">RST-135E</option>
+                            <option value="RST-150H">RST-150H</option>
+                            <option value="RST-300">RST-300</option>
+                            <option value="RST-400">RST-400</option>
+                            <option value="RST-1500">RST-1500</option>
+                            <option value="RST-2000F">RST-2000F</option>
+                            <option value="MC700GEII">MC700GEII</option>
+                            <option value="MC200GE">MC200GE</option>
+                            <option value="MC300GE">MC300GE</option>
+                            <option value="MC500GE">MC500GE</option>
+                            <option value="MC700GE">MC700GE</option>
+                            <option value="MC1300GE">MC1300GE</option>
+                        </select>
+                        <small>The mount does not report its model. This sets the device name and whether Find Home is offered (the RST series and the MC700GEII have a home sensor).</small>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="rainbowastro-connection-type">Connection Type:</label>
+                        <select id="rainbowastro-connection-type" name="rainbowastroConnectionType" data-config-key="connectionType" required data-config-blank="default">
+                            <option value="auto">Auto-Detect</option>
+                            <option value="serial">USB Serial (Manual)</option>
+                            <option value="network">WiFi</option>
+                        </select>
+                        <small>Auto-Detect asks each FTDI USB serial port for the mount's firmware version, then tries the mount's WiFi access point (192.168.5.1). If another mount's FTDI cable is plugged in, choose USB Serial and enter the port instead.</small>
+                    </div>
+
+                    <!-- Serial Connection -->
+                    <div id="rainbowastro-serial-config" class="connection-config" style="display: none;">
+                        <div class="form-group">
+                            <label for="rainbowastro-port-path">Serial Port:</label>
+                            <input type="text" id="rainbowastro-port-path" name="rainbowastroPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-save="trim" data-config-blank="default">
+                            <small>Linux: /dev/ttyUSB0, or a /dev/serial/by-id/ path. The link runs at a fixed 115200 baud.</small>
+                        </div>
+                    </div>
+
+                    <!-- Network Connection -->
+                    <div id="rainbowastro-network-config" class="connection-config" style="display: none;">
+                        <div class="form-group">
+                            <label for="rainbowastro-host">IP Address:</label>
+                            <input type="text" id="rainbowastro-host" name="rainbowastroHost" data-config-key="host" placeholder="192.168.5.1" data-config-save="trim" data-config-blank="default">
+                            <small>Join this server to the mount's WiFi access point; the mount answers on 192.168.5.1.</small>
+                        </div>
+                        <div class="form-group">
+                            <label for="rainbowastro-tcp-port">TCP Port:</label>
+                            <input type="number" id="rainbowastro-tcp-port" name="rainbowastroTcpPort" data-config-key="tcpPort" value="7100" min="1" max="65535" data-config-save="integer-or-default" data-config-blank="default">
+                            <small>Default: 7100.</small>
+                        </div>
+                    </div>
+
+                    <h4>Site</h4>
+                    <small style="color: var(--form-note-text);">The mount stores its own latitude and longitude, read at connect. It stores no elevation.</small>
+                    <div class="form-group">
+                        <label for="rainbowastro-site-elevation">Site Elevation (m):</label>
+                        <input type="number" id="rainbowastro-site-elevation" name="rainbowastroSiteElevation" data-config-key="siteElevation" min="-300" max="10000" step="any" placeholder="42" data-config-blank="omit">
+                        <small>Optional, -300 to 10000. Empty leaves it unset until a client sets it. A client's value replaces this one.</small>
+                    </div>
+
+                    <h4>Park Position</h4>
+                    <small style="color: var(--form-note-text);">The mount has no park command: Park slews to this altitude and azimuth, then stops tracking. SetPark replaces it until the server restarts.</small>
+                    <div class="form-group">
+                        <label for="rainbowastro-park-altitude">Park Altitude (degrees):</label>
+                        <input type="number" id="rainbowastro-park-altitude" name="rainbowastroParkAltitude" data-config-key="parkAltitude" min="-90" max="90" step="any" placeholder="0" data-config-blank="omit">
+                        <small>-90 to 90; empty means 0.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="rainbowastro-park-azimuth">Park Azimuth (degrees):</label>
+                        <input type="number" id="rainbowastro-park-azimuth" name="rainbowastroParkAzimuth" data-config-key="parkAzimuth" min="0" max="360" step="any" placeholder="270" data-config-blank="omit">
+                        <small>0 to 360, north through east; empty means 270 (west).</small>
+                    </div>
+
+                    <h4>Optics</h4>
+                    <div class="form-group">
+                        <label for="rainbowastro-aperture-diameter">Aperture Diameter (mm):</label>
+                        <input type="number" id="rainbowastro-aperture-diameter" name="rainbowastroApertureDiameter" data-config-key="apertureDiameter" data-config-fill="manual" min="0" step="1" placeholder="200" data-config-save="manual">
+                        <small>Optional. Some clients may ignore this value.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="rainbowastro-aperture-area">Aperture Area (m^2):</label>
+                        <input type="number" id="rainbowastro-aperture-area" name="apertureArea" min="0" step="0.000001" placeholder="0.031416" readonly>
+                        <small>Optional. Derived from the aperture diameter; shown in m&sup2; as reported over Alpaca.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="rainbowastro-focal-length">Focal Length (mm):</label>
+                        <input type="number" id="rainbowastro-focal-length" name="rainbowastroFocalLength" data-config-key="focalLength" data-config-fill="manual" min="0" step="1" placeholder="1000" data-config-save="manual">
+                        <small>Optional. Some clients may ignore this value.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="rainbowastro-move-axis-time-limit">MoveAxis time limit (s):</label>
+                        <input type="number" id="rainbowastro-move-axis-time-limit" name="rainbowastroMoveAxisTimeLimitSeconds" data-config-key="moveAxisTimeLimitSeconds" min="5" max="300" step="1" placeholder="60" data-config-blank="omit">
+                        <small>5 to 300 s; empty means 60. A MoveAxis that no new MoveAxis renews within this time is stopped by the driver.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="rainbowastro-max-sync-offset">Sync limit (degrees):</label>
+                        <input type="number" id="rainbowastro-max-sync-offset" name="rainbowastroMaxSyncOffsetDegrees" data-config-key="maxSyncOffsetDegrees" min="1" max="30" step="any" placeholder="5" data-config-blank="omit">
+                        <small>1 to 30 degrees; empty means 5. A Sync that would move the pointing farther than this is refused.</small>
+                    </div>
                   </div>
                 </div>
 
@@ -2122,6 +2234,57 @@
 
                 </div>
 
+                <!-- Conditions safety: rules over ObservingConditions devices of this bridge (SafetyMonitor) -->
+                <div id="conditions-config" data-vendor="conditions" data-device-type="safetymonitor" class="vendor-config" style="display: none;">
+                    <h3>Conditions safety (rules over ObservingConditions devices)</h3>
+                    <p><small>Measures nothing itself: reads rain, wind, gusts and humidity from a weather device (OpenWeather,
+                       WeeWX, ...) and the cloud cover from both that and a cloud device (an allsky camera at night); the
+                       cloudier one decides. Unsafe at once when a limit is exceeded or a reading is missing or too old, but
+                       not because an allsky camera measures no clouds by day; safe again only after the hold-off.
+                       Connecting it connects both devices.</small></p>
+                    <div class="form-group">
+                        <label for="conditions-weather-device">Weather device (ObservingConditions device number):</label>
+                        <input type="number" id="conditions-weather-device" name="conditionsWeatherDevice" data-config-key="weatherDevice" value="0" min="0" max="999" step="1" data-config-blank="default">
+                    </div>
+                    <div class="form-group">
+                        <label for="conditions-cloud-device">Cloud device (ObservingConditions device number, -1 for none):</label>
+                        <input type="number" id="conditions-cloud-device" name="conditionsCloudDevice" data-config-key="cloudDevice" value="-1" min="-1" max="999" step="1" data-config-blank="default">
+                        <small>For example the allsky camera. Leave -1 to judge clouds from the weather device only.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="conditions-max-cloud">Maximum cloud cover (%):</label>
+                        <input type="number" id="conditions-max-cloud" name="conditionsMaxCloud" data-config-key="maxCloudCover" value="50" min="0" max="100" step="1" data-config-blank="default">
+                    </div>
+                    <div class="form-group">
+                        <label for="conditions-max-wind">Maximum wind speed (m/s):</label>
+                        <input type="number" id="conditions-max-wind" name="conditionsMaxWind" data-config-key="maxWindSpeed" value="10" min="0" max="60" step="0.5" data-config-blank="default">
+                    </div>
+                    <div class="form-group">
+                        <label for="conditions-max-gust">Maximum gust (m/s):</label>
+                        <input type="number" id="conditions-max-gust" name="conditionsMaxGust" data-config-key="maxWindGust" value="15" min="0" max="80" step="0.5" data-config-blank="default">
+                    </div>
+                    <div class="form-group">
+                        <label for="conditions-max-humidity">Maximum humidity (%):</label>
+                        <input type="number" id="conditions-max-humidity" name="conditionsMaxHumidity" data-config-key="maxHumidity" value="95" min="0" max="100" step="1" data-config-blank="default">
+                    </div>
+                    <div class="form-group">
+                        <label for="conditions-hold-off">Hold-off before safe (minutes):</label>
+                        <input type="number" id="conditions-hold-off" name="conditionsHoldOff" data-config-key="holdOffMinutes" value="15" min="0" max="240" step="1" data-config-blank="default">
+                    </div>
+                    <div class="form-group">
+                        <label for="conditions-weather-age">Oldest weather reading (minutes):</label>
+                        <input type="number" id="conditions-weather-age" name="conditionsWeatherAge" data-config-key="maxWeatherAgeMinutes" value="30" min="1" max="240" step="1" data-config-blank="default">
+                    </div>
+                    <div class="form-group">
+                        <label for="conditions-cloud-age">Oldest cloud reading (minutes):</label>
+                        <input type="number" id="conditions-cloud-age" name="conditionsCloudAge" data-config-key="maxCloudAgeMinutes" value="15" min="1" max="240" step="1" data-config-blank="default">
+                    </div>
+                    <div class="form-group">
+                        <label for="conditions-poll">Check interval (seconds):</label>
+                        <input type="number" id="conditions-poll" name="conditionsPollInterval" data-config-key="pollIntervalSeconds" value="30" min="5" max="600" step="1" data-config-blank="default">
+                    </div>
+                </div>
+
                 <!-- WeeWX ObservingConditions Configuration -->
                 <div id="weewx-config" data-vendor="weewx" data-device-type="observingconditions" class="vendor-config" style="display: none;">
                     <h3>WeeWX Observing Conditions</h3>
@@ -2167,6 +2330,55 @@
                     <div class="form-group">
                         <label for="openweather-timeout">HTTP Timeout (ms):</label>
                         <input type="number" id="openweather-timeout" name="openweatherTimeoutMs" data-config-key="timeoutMs" value="5000" min="1" max="60000" data-config-blank="omit">
+                    </div>
+                </div>
+
+                <!-- Allsky camera cloud cover, ObservingConditions (issue #3761) -->
+                <div id="allsky-config" data-vendor="allsky" data-device-type="observingconditions" class="vendor-config" style="display: none;">
+                    <h3>Allsky camera (cloud cover)</h3>
+                    <p><small>Counts the stars in the allsky camera's latest published image and reports CloudCover from the
+                       stars that moved over 5 minutes. Measured only at night (sun below -6 degrees): in daylight and twilight,
+                       and until two frames 5 minutes apart have arrived, CloudCover has no value.</small></p>
+                    <div class="form-group">
+                        <label for="allsky-image-url">Image URL:</label>
+                        <input type="text" id="allsky-image-url" name="allskyImageUrl" data-config-key="imageUrl" placeholder="https://example.org/allsky/image.jpg" autocomplete="off" data-config-save="raw" data-config-blank="default">
+                        <small>The latest frame the camera publishes as a JPEG (http or https), for the Allsky software its image.jpg.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="allsky-clear-sky-stars">Stars on a clear night:</label>
+                        <input type="number" id="allsky-clear-sky-stars" name="allskyClearSkyStars" data-config-key="clearSkyStars" value="200" min="10" max="5000" step="1" data-config-blank="omit">
+                        <small>Cloud cover is 0 % at or above this count of moved stars. Read it from the log on a clear moonless night (see the allsky calibration notes).</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="allsky-roi-center-x">Sky circle centre x (fraction of the width):</label>
+                        <input type="number" id="allsky-roi-center-x" name="allskyRoiCenterX" data-config-key="roiCenterX" value="0.47" min="0" max="1" step="0.01" data-config-blank="omit">
+                    </div>
+                    <div class="form-group">
+                        <label for="allsky-roi-center-y">Sky circle centre y (fraction of the height):</label>
+                        <input type="number" id="allsky-roi-center-y" name="allskyRoiCenterY" data-config-key="roiCenterY" value="0.5" min="0" max="1" step="0.01" data-config-blank="omit">
+                    </div>
+                    <div class="form-group">
+                        <label for="allsky-roi-radius">Sky circle radius (fraction of the height):</label>
+                        <input type="number" id="allsky-roi-radius" name="allskyRoiRadius" data-config-key="roiRadius" value="0.36" min="0.05" max="1" step="0.01" data-config-blank="omit">
+                        <small>Only stars inside this circle count: keep the horizon, trees, overlay text and the dome edge outside it.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="allsky-latitude">Latitude (degrees, north positive):</label>
+                        <input type="number" id="allsky-latitude" name="allskyLatitude" data-config-key="latitude" value="0" min="-90" max="90" step="any" data-config-blank="omit">
+                    </div>
+                    <div class="form-group">
+                        <label for="allsky-longitude">Longitude (degrees, east positive):</label>
+                        <input type="number" id="allsky-longitude" name="allskyLongitude" data-config-key="longitude" value="0" min="-180" max="180" step="any" data-config-blank="omit">
+                    </div>
+                    <div class="form-group">
+                        <label for="allsky-poll-interval">Image interval (seconds):</label>
+                        <input type="number" id="allsky-poll-interval" name="allskyPollIntervalSeconds" data-config-key="pollIntervalSeconds" value="60" min="30" max="3600" data-config-blank="omit">
+                        <small>Each poll asks whether there is a new frame: an unchanged one is not downloaded again.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="allsky-timeout">Request timeout (seconds):</label>
+                        <input type="number" id="allsky-timeout" name="allskyTimeoutSeconds" data-config-key="timeoutSeconds" value="60" min="5" max="600" data-config-blank="omit">
+                        <small>How long one frame may take. A full frame is several MB: over a slow link raise this to a few minutes and the interval to 300 s or more.</small>
                     </div>
                 </div>
 

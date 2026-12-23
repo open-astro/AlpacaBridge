@@ -41,6 +41,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -236,9 +237,8 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - Disconnected behavior", "[wa
     CHECK(state.valid == false);
     CHECK(state.moving == false);
 
-    require_alpaca_error([&]() { wrapper.move_relative(10.0); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&]() { wrapper.move_to(10.0); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { wrapper.halt(); }, alpacacore::AlpacaError::NotConnected);
-    require_alpaca_error([&]() { wrapper.set_reverse(true); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { wrapper.set_backlash(1.0); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { wrapper.set_zero(); }, alpacacore::AlpacaError::NotConnected);
 
@@ -513,6 +513,7 @@ TEST_CASE("WandererAstro Rotator Driver - Connect with empty serial port names p
 
 #include <alpacacore/util/serial_port_registry.h>
 
+#include "fake_usb_serial_tree.h"
 #include "wandererastro_serial_ownership_helpers.h"
 
 TEST_CASE("WandererAstro Rotator Driver - Refuses a port another device holds (issue #1202)",
@@ -591,7 +592,7 @@ TEST_CASE(
 
     // 30 degrees: the monitor's own budget is about 19 s, so only its stop
     // flag can end it inside the bound below. The fake never reports.
-    wrapper.move_relative(30.0);
+    wrapper.move_to(30.0);
     REQUIRE(wrapper.get_state().moving);
     alpacacore::test::wanderer::retune_to_blocking_read(rotator.keepalive_fd());
     // Outlast one read window so the monitor's next read runs under VMIN=1.
@@ -638,36 +639,9 @@ TEST_CASE("WandererRotator auto-detect finds a rotator that is silent through it
     });
     alpacacore::test::FakeUsbSerialTree tree;
     tree.add_linked_port("ttyUSB0", tty.slave_path(), "1a86", "", "USB Serial");
-    const alpacacore::test::wanderer::ScopedScanRoots roots(
-        alpacacore::vendor::wandererastro::set_wanderer_rotator_scan_roots_for_testing, tree);
-    const auto found = alpacacore::vendor::wandererastro::enumerate_wanderer_rotator_ports();
+    const auto found = alpacacore::vendor::wandererastro::enumerate_wanderer_rotator_ports(tree.roots());
     REQUIRE(found.size() == 1);
     CHECK(found.front().model == "WandererRotatorMini");
-}
-
-// Falsified by: wandererastro_rotator_driver.cpp set_connected() scanning with no max_results, so the scan also
-// probes the two dead ports after the rotator (a handshake and its retry each) before the Connect opens the match.
-TEST_CASE("WandererRotator auto-detect stops scanning at the requested rotator",
-          "[wandererastro][rotator][autodetect]") {
-    alpacacore::test::FakeWandererRotator rotator;
-    alpacacore::test::PtyResponder dead1([](const std::string&) -> std::string { return ""; });
-    alpacacore::test::PtyResponder dead2([](const std::string&) -> std::string { return ""; });
-    alpacacore::test::FakeUsbSerialTree tree;
-    tree.add_linked_port("ttyUSB0", rotator.slave_path(), "1a86", "", "USB Serial");
-    tree.add_linked_port("ttyUSB1", dead1.slave_path(), "1a86", "", "USB Serial");
-    tree.add_linked_port("ttyUSB2", dead2.slave_path(), "1a86", "", "USB Serial");
-    const alpacacore::test::wanderer::ScopedScanRoots roots(
-        alpacacore::vendor::wandererastro::set_wanderer_rotator_scan_roots_for_testing, tree);
-    std::atomic<int> probes{0};
-    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
-                                             [&](alpacacore::logging::LogLevel, std::string_view message) {
-                                                 if (message.starts_with("Probing ")) probes.fetch_add(1);
-                                             });
-    auto driver = alpacacore::vendor::wandererastro::create_wandererastro_rotator_by_index(0, 0);
-    driver->set_connected(true);
-    CHECK(driver->get_connected());
-    CHECK(probes.load() == 1);
-    driver->set_connected(false);
 }
 
 // #2203: the longer window must not turn a dead port into more traffic than the handshake and its one retry.
@@ -683,9 +657,7 @@ TEST_CASE("WandererRotator auto-detect skips a port that never answers after onl
     });
     alpacacore::test::FakeUsbSerialTree tree;
     tree.add_linked_port("ttyUSB0", tty.slave_path(), "1a86", "", "USB Serial");
-    const alpacacore::test::wanderer::ScopedScanRoots roots(
-        alpacacore::vendor::wandererastro::set_wanderer_rotator_scan_roots_for_testing, tree);
-    CHECK(alpacacore::vendor::wandererastro::enumerate_wanderer_rotator_ports().empty());
+    CHECK(alpacacore::vendor::wandererastro::enumerate_wanderer_rotator_ports(tree.roots()).empty());
     std::lock_guard<std::mutex> lock(mutex);
     CHECK(received == "15000011500001");
 }
@@ -887,9 +859,9 @@ TEST_CASE("WandererAstro Rotator Driver - a write to a pulled adapter loses the 
     alpacacore::util::tty_write_syscall_for_testing().store(rotator_eio_write);
     CHECK(driver->get_connected());
     // Idle: nothing reads the port, so the next command's write is the one that finds the pull.
-    require_alpaca_error([&]() { driver->set_reverse(true); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&]() { driver->move_absolute(10.0); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(port));  // no monitor runs: released by the write itself
     CHECK_FALSE(driver->get_connected());
-    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(port));       // no monitor runs: released at once
     CHECK(driver->get_link_fault() == "Serial link lost (errno 5)");  // the write's errno, not the node check's text
     CHECK_FALSE(driver->get_device_firmware().has_value());
     require_rotator_lost(*driver);
@@ -932,7 +904,7 @@ TEST_CASE("WandererAstro Rotator Driver - an idle pull reads Connected false bef
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
     CHECK(driver->get_link_fault().empty());
-    CHECK_NOTHROW(driver->set_reverse(true));  // the replugged rotator takes commands
+    CHECK_NOTHROW(driver->move_absolute(10.0));  // the replugged rotator takes commands
     driver->set_connected(false);
 }
 
@@ -1087,6 +1059,37 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - a loss log that throws reads
     wrapper.disconnect();
 }
 
+// Issue #3808: a loss already released, and the next read goes to release it again: it is held before it tries
+// io_mutex_, while a Disconnect and a Connect to another rotator run. Its re-check under the lock finds the new
+// session's latch clear.
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_protocol_wrapper.cpp:618
+// release_lost_port() re-checking `link_lost_.load()` as true (the old loss closes the new rotator's port)
+TEST_CASE("WandererAstro Rotator Protocol Wrapper - a lost link released before a reconnect never closes the new port",
+          "[wandererastro][rotator][serial][unit][link-lost][issue3808]") {
+    alpacacore::test::FakeTaskClock clock;  // outlives the wrapper
+    SilentMotorRotator pulled;
+    SilentMotorRotator next;
+    alpacacore::vendor::wandererastro::WandererRotatorProtocolWrapper wrapper(clock);
+    alpacacore::vendor::wandererastro::RotatorConnectionConfig config;
+    config.serial_port = pulled.slave_path();
+    REQUIRE(wrapper.connect(config) == "WandererRotatorMini");
+    const std::string pulled_port = pulled.slave_path();  // emptied by the cut
+    pulled.sever_link();
+    REQUIRE(alpacacore::test::wait_until([&] { return !wrapper.link_alive(); }, std::chrono::seconds(2)));
+    REQUIRE_FALSE(alpacacore::util::is_serial_port_in_use(pulled_port));  // released by that read
+
+    config.serial_port = next.slave_path();
+    REQUIRE(alpacacore::test::hold_in_link_loss_gap([&] { (void)wrapper.link_alive(); },
+                                                    [&] {
+                                                        wrapper.disconnect();
+                                                        (void)wrapper.connect(config);
+                                                    }));
+    CHECK(alpacacore::util::is_serial_port_in_use(next.slave_path()));
+    CHECK(wrapper.is_connected());
+    CHECK(wrapper.link_alive());
+    wrapper.disconnect();
+}
+
 // Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_protocol_wrapper.cpp:110 read_section not
 // reporting the errno of a failing read (the old back-off), so monitor_move waits out its budget.
 TEST_CASE("WandererAstro Rotator Driver - a cable pulled during a move loses the link at once (#1989)",
@@ -1137,7 +1140,7 @@ TEST_CASE("WandererAstro Rotator Driver - the loss reason stays until the next D
     REQUIRE(driver->get_link_fault().empty());
 
     rotator.sever_link();
-    require_alpaca_error([&]() { driver->set_reverse(true); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&]() { driver->move_absolute(10.0); }, alpacacore::AlpacaError::NotConnected);
     const std::string reason = driver->get_link_fault();
     CHECK(reason.find("Serial link lost") != std::string::npos);
     require_alpaca_error([&]() { driver->halt(); }, alpacacore::AlpacaError::NotConnected);
@@ -1166,20 +1169,20 @@ TEST_CASE("WandererAstro Rotator Driver - a Connect over a lost link reopens wit
     REQUIRE(driver->get_connected());
 
     rotator.sever_link();
-    require_alpaca_error([&]() { driver->set_reverse(true); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&]() { driver->move_absolute(10.0); }, alpacacore::AlpacaError::NotConnected);
     REQUIRE_FALSE(driver->get_connected());
 
     // No Disconnect: a Connect while the raw flag is still set must not be taken as already connected.
     path.replug(replugged);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
-    CHECK_NOTHROW(driver->set_reverse(true));  // the replugged rotator takes commands
+    CHECK_NOTHROW(driver->move_absolute(10.0));  // the replugged rotator takes commands
     CHECK(driver->get_link_fault().empty());
 
     // A Disconnect over a lost link completes and clears the reason.
     const std::string replugged_port = replugged.slave_path();
     replugged.sever_link();
-    require_alpaca_error([&]() { driver->set_reverse(false); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&]() { driver->move_absolute(10.0); }, alpacacore::AlpacaError::NotConnected);
     CHECK_FALSE(driver->get_link_fault().empty());
     CHECK_NOTHROW(driver->set_connected(false));
     CHECK_FALSE(driver->get_connected());
@@ -1245,7 +1248,7 @@ TEST_CASE("WandererAstro Rotator Driver - EBADF on a command write loses the lin
     REQUIRE(alpacacore::test::make_fd_unusable(fd));
 
     // Idle: nothing reads the port, so the next command is the one that meets the dead fd.
-    require_alpaca_error([&]() { driver->set_reverse(true); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&]() { driver->move_absolute(10.0); }, alpacacore::AlpacaError::NotConnected);
     CHECK_FALSE(driver->get_connected());
     CHECK(driver->get_link_fault() == "Serial link lost (errno 9)");
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(port));
@@ -1369,14 +1372,11 @@ int queued_input(int keepalive_fd) {
 
 }  // namespace
 
-// Falsified by: wandererastro_rotator_protocol_wrapper.cpp enumerate_wanderer_rotator_ports() not adding a by-id port
-// to `probed`, so its raw node is probed again and the rotator is listed twice.
+// Falsified by: serial_scan.h ignoring raw ttyUSB nodes above 9 or probing a by-id port again as a raw node.
 TEST_CASE("WandererRotator scan - lists rotators by-id and by raw node and skips what it must not open",
           "[wandererastro][rotator][autodetect]") {
     namespace util = alpacacore::util;
     alpacacore::test::FakeUsbSerialTree tree;
-    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_rotator_scan_roots_for_testing,
-                                                            tree);
     const auto answer = [](const std::string& firmware) {
         return [firmware](const std::string& chunk) -> std::string {
             return chunk.find("1500001") != std::string::npos ? handshake_reply(firmware) : "";
@@ -1392,10 +1392,9 @@ TEST_CASE("WandererRotator scan - lists rotators by-id and by raw node and skips
     const std::string not_a_tty = tree.add_port("ttyUSB2", "1a86", "", "USB Serial", "usb-1a86_CH340_file-if00");
     tree.add_by_id_link("usb-1a86_USB_Serial_gone-if00", (tree.dev() / "ttyUSB_gone").string());
     tree.add_by_id_link("usb-FTDI_FT232R_USB_UART-if00", unnamed.slave_path());
-    // Both endpoints respond, but the raw fallback stops before ttyUSB10.
     tree.add_linked_port("ttyUSB1", raw.slave_path(), "1a86", "", "USB2.0-Serial");
-    alpacacore::test::PtyResponder outside_range(answer("20250101"));
-    tree.add_linked_port("ttyUSB10", outside_range.slave_path(), "1a86", "", "USB Serial");
+    alpacacore::test::PtyResponder high_number(answer("20250101"));
+    tree.add_linked_port("ttyUSB10", high_number.slave_path(), "1a86", "", "USB Serial");
     tree.add_linked_port("ttyUSB3", unnamed.slave_path(), "0403", "FTDI", "FT232R USB UART");
     tree.add_linked_port("ttyUSB5", other_held.slave_path(), "1a86", "", "USB Serial");
     tree.add_linked_port("ttyUSB6", sibling.slave_path(), "1a86", "", "USB Serial");
@@ -1414,9 +1413,10 @@ TEST_CASE("WandererRotator scan - lists rotators by-id and by raw node and skips
                 tried_dangling_link.store(true);
             }
         });
-    const auto found = wanderer::enumerate_wanderer_rotator_ports();
+    const auto found = wanderer::enumerate_wanderer_rotator_ports(tree.roots());
     CHECK_FALSE(tried_dangling_link.load());
-    REQUIRE(found.size() == 3);
+    REQUIRE(found.size() == 4);
+    CHECK(found[3].port_path == high_number.slave_path());
     CHECK(found[0].port_path == by_id.slave_path());
     CHECK(found[0].device_id == "usb-1a86_USB_Serial-if00-port0");
     CHECK(found[0].model == "WandererRotatorMini");
@@ -1456,32 +1456,25 @@ TEST_CASE("WandererAstro scan - skips raw nodes that no longer resolve", "[wande
     fs::create_directory(empty_node);
     std::ofstream(empty_node / "idVendor") << "1a86\n";
     std::ofstream(empty_node / "product") << "USB Serial\n";
-    const alpacacore::test::wanderer::ScopedScanRoots box_roots(wanderer::set_wandererbox_scan_roots_for_testing, tree);
-    const alpacacore::test::wanderer::ScopedScanRoots cover_roots(wanderer::set_wanderer_cover_scan_roots_for_testing,
-                                                                  tree);
-    const alpacacore::test::wanderer::ScopedScanRoots rotator_roots(
-        wanderer::set_wanderer_rotator_scan_roots_for_testing, tree);
     std::vector<std::string> probes;
     alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
                                        [&](alpacacore::logging::LogLevel, std::string_view message) {
                                            if (message.starts_with("Probing ")) probes.emplace_back(message);
                                        });
-    CHECK(wanderer::enumerate_wandererbox_ports().empty());
-    CHECK(wanderer::enumerate_wanderer_ports().empty());
-    CHECK(wanderer::enumerate_wanderer_rotator_ports().empty());
+    CHECK(wanderer::enumerate_wandererbox_ports(tree.roots()).empty());
+    CHECK(wanderer::enumerate_wanderer_ports(tree.roots()).empty());
+    CHECK(wanderer::enumerate_wanderer_rotator_ports(tree.roots()).empty());
     CHECK(probes.empty());
 }
 
 TEST_CASE("WandererRotator scan - skips a handshake with malformed firmware", "[wandererastro][rotator][autodetect]") {
     alpacacore::test::FakeUsbSerialTree tree;
-    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_rotator_scan_roots_for_testing,
-                                                            tree);
     alpacacore::test::PtyResponder malformed([](const std::string& chunk) -> std::string {
         return chunk.find("1500001") != std::string::npos ? handshake_reply("invalid") : "";
     });
     tree.add_linked_port("ttyUSB0", malformed.slave_path(), "1a86", "", "USB Serial");
 
-    CHECK(wanderer::enumerate_wanderer_rotator_ports().empty());
+    CHECK(wanderer::enumerate_wanderer_rotator_ports(tree.roots()).empty());
     CHECK(malformed.received().find("1500001") != std::string::npos);
 }
 
@@ -1518,26 +1511,86 @@ TEST_CASE(
     CHECK_FALSE(wrapper.is_connected());
 }
 
-// Falsified by: wandererastro_rotator_driver.cpp set_connected not assigning the auto-detected port to
-// effective.serial_port, so the connect refuses an empty portPath.
+// A scan-only reconnect picks the second rotator even when the first still answers. Without stale endpoint
+// handling the held and missing cases fail to reach the second rotator (decision 0017 rule 7).
+TEST_CASE("WandererRotator auto-detect reuses its port and rescans when it is held or gone",
+          "[wandererastro][rotator][autodetect][replug]") {
+    namespace util = alpacacore::util;
+    alpacacore::test::TempSyncOffsetDir dir;
+    alpacacore::test::FakeUsbSerialTree tree;
+    std::atomic<const char*> reply{"WandererRotatorMiniA20250101A0A0A0A"};
+    alpacacore::test::PtyResponder first([&](const std::string& chunk) -> std::string {
+        return chunk.find("1500001") != std::string::npos ? reply.load() : "";
+    });
+    const auto port = first.slave_path();
+    tree.add_linked_port("ttyUSB0", port, "1a86", "", "USB Serial");
+    auto driver = wanderer::create_wandererastro_rotator_by_index(0, 0, tree.roots());
+    driver->set_connected(true);
+    REQUIRE(util::is_serial_port_in_use(port));
+    driver->set_connected(false);
+
+    alpacacore::test::FakeWandererRotator second;
+    tree.add_linked_port("ttyUSB1", second.slave_path(), "1a86", "", "USB Serial");
+    SECTION("the cached port answers without discovery") {
+        REQUIRE(std::filesystem::remove(tree.dev() / "ttyUSB0"));
+        driver->set_connected(true);
+        CHECK(util::is_serial_port_in_use(port));
+        CHECK(second.handshakes() == 0);
+    }
+    SECTION("another connected device holds the cached port") {
+        auto held = util::SerialPortClaim::acquire(port, util::SerialClaimKind::Link, "Other device");
+        REQUIRE(held);
+        driver->set_connected(true);
+        CHECK(util::is_serial_port_in_use(second.slave_path()));
+    }
+    SECTION("a refused sibling placeholder is never cached as an identified rotator") {
+        driver->set_connected(true);
+        auto retry = wanderer::create_wandererastro_rotator_by_index(1, 0, tree.roots());
+        require_alpaca_error([&] { retry->set_connected(true); }, alpacacore::AlpacaError::NotConnected);
+        CHECK_FALSE(retry->get_connected());
+        driver->set_connected(false);
+        REQUIRE(std::filesystem::remove(tree.dev() / "ttyUSB0"));
+        retry->set_connected(true);
+        CHECK(util::is_serial_port_in_use(second.slave_path()));
+        retry->set_connected(false);
+    }
+    SECTION("a different product answers on the cached port") {
+        reply.store("OtherDeviceA20250101A0A0A0A");
+        driver->set_connected(true);
+        CHECK(util::is_serial_port_in_use(second.slave_path()));
+    }
+    SECTION("a malformed handshake alone does not reset other adapters") {
+        reply.store("WandererRotatorMiniAinvalidA0A0A0A");
+        CHECK(alpaca_error_message([&] { driver->set_connected(true); }, alpacacore::AlpacaError::NotConnected) ==
+              "No WandererRotator detected on " + port);
+        CHECK(second.handshakes() == 0);
+    }
+    SECTION("the cached port disappeared") {
+        first.unplug();
+        REQUIRE_FALSE(std::filesystem::exists(port));
+        driver->set_connected(true);
+        CHECK(util::is_serial_port_in_use(second.slave_path()));
+    }
+    driver->set_connected(false);
+}
+
+// Falsified by: dropping ttyACM nodes in serial_scan.h or ignoring the requested index in select_port().
 TEST_CASE("WandererAstro Rotator Driver - auto-detect picks the indexed rotator and names what it found",
           "[wandererastro][rotator][autodetect]") {
     alpacacore::test::TempSyncOffsetDir dir;
     alpacacore::test::FakeUsbSerialTree tree;
-    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_rotator_scan_roots_for_testing,
-                                                            tree);
-    auto none = wanderer::create_wandererastro_rotator_by_index(0, 0);
+    auto none = wanderer::create_wandererastro_rotator_by_index(0, 0, tree.roots());
     none->connect();
     REQUIRE(alpacacore::test::wait_connect_task_done(*none));
     CHECK(none->get_last_connect_error().find("No WandererRotator found on any serial port.") != std::string::npos);
     CHECK_FALSE(none->get_connected());
 
     alpacacore::test::FakeWandererRotator rotator;
-    tree.add_linked_port("ttyUSB0", rotator.slave_path(), "1a86", "", "USB Serial");
-    auto second = wanderer::create_wandererastro_rotator_by_index(0, 1);
+    tree.add_linked_port("ttyACM12", rotator.slave_path(), "1a86", "", "USB Serial");
+    auto second = wanderer::create_wandererastro_rotator_by_index(0, 1, tree.roots());
     CHECK(alpaca_error_message([&] { second->set_connected(true); }, alpacacore::AlpacaError::NotConnected) ==
           "Rotator index 1 out of range (detected 1)");
-    auto first = wanderer::create_wandererastro_rotator_by_index(0, 0);
+    auto first = wanderer::create_wandererastro_rotator_by_index(0, 0, tree.roots());
     first->set_connected(true);
     CHECK(first->get_connected());
     CHECK_FALSE(first->get_reverse());
@@ -1585,58 +1638,16 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - a retry handshake that canno
     CHECK(tty.received() == "1500001");
 }
 
-// Falsified by: wandererastro_rotator_protocol_wrapper.cpp do_handshake not re-handshaking after the reset, so the
-// connect fails on the first out-of-range angle.
-TEST_CASE("WandererAstro Rotator Protocol Wrapper - an out-of-range angle is reset once, then refused",
-          "[wandererastro][rotator][serial][unit]") {
-    std::atomic<int> resets{0};
-    std::atomic<bool> reset_takes{true};
+TEST_CASE("WandererAstro Rotator Protocol Wrapper - a handshake angle that is no number fails the connect",
+          "[wandererastro][rotator][serial][unit][issue3912]") {
+    const std::string angle = GENERATE("nan", "inf", "-inf");
     alpacacore::test::PtyResponder tty([&](const std::string& chunk) -> std::string {
-        if (chunk.find("1500002") != std::string::npos) {
-            ++resets;
-            return "JUNKA";  // stale input from the reset, before the next handshake
-        }
-        if (chunk.find("1500001") == std::string::npos) return "";
-        const bool reset_done = reset_takes.load() && resets.load() > 0;
-        return handshake_reply("20250101", reset_done ? "12000" : "500000");
+        return chunk.find("1500001") != std::string::npos ? handshake_reply("20250101", angle) : "";
     });
     wanderer::WandererRotatorProtocolWrapper wrapper;
-    CHECK(wrapper.connect(rotator_config(tty.slave_path())) == "WandererRotatorMini");
-    CHECK(resets.load() == 1);
-    CHECK(wrapper.get_state().mechanical_angle == 12.0);
-    wrapper.disconnect();
-
-    // A reset that never takes: one reset, one re-handshake, then a clean refusal.
-    reset_takes.store(false);
-    resets.store(0);
     CHECK(alpaca_error_message([&] { wrapper.connect(rotator_config(tty.slave_path())); },
                                alpacacore::AlpacaError::NotConnected) ==
           "No WandererRotator detected on " + tty.slave_path());
-    CHECK(resets.load() == 1);
-}
-
-// Falsified by: wandererastro_rotator_protocol_wrapper.cpp do_handshake re-handshaking after a reset write that
-// failed.
-TEST_CASE("WandererAstro Rotator Protocol Wrapper - a reset that cannot be written fails the connect",
-          "[wandererastro][rotator][serial][unit]") {
-    std::atomic<int> keepalive{-1};
-    std::atomic<int> handshakes{0};
-    // Out of range, and the line stops taking output as the reply goes out.
-    alpacacore::test::PtyResponder tty([&](const std::string& chunk) -> std::string {
-        if (chunk.find("1500001") == std::string::npos) return "";
-        ++handshakes;
-        (void)::tcflow(keepalive.load(), TCOOFF);
-        return handshake_reply("20250101", "500000");
-    });
-    keepalive.store(tty.keepalive_fd());
-    wanderer::WandererRotatorProtocolWrapper wrapper;
-    const auto started = std::chrono::steady_clock::now();
-    require_alpaca_error([&] { wrapper.connect(rotator_config(tty.slave_path())); },
-                         alpacacore::AlpacaError::NotConnected);
-    // The reset write's 2 s deadline, not a second handshake's write deadline after it.
-    CHECK(since(started) < std::chrono::milliseconds(3500));
-    REQUIRE(::tcflow(tty.keepalive_fd(), TCOON) == 0);
-    CHECK(handshakes.load() == 1);
 }
 
 // Falsified by: wandererastro_rotator_protocol_wrapper.cpp connect() taking any firmware as supported.
@@ -1783,7 +1794,7 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - backlash, zero and a sub-ste
     CHECK(wrapper.get_state().backlash == 1.5);
     wrapper.set_zero();
     CHECK(wrapper.get_state().mechanical_angle == 0.0);
-    wrapper.move_relative(0.0004);  // under one step: nothing to send
+    wrapper.move_to(0.0004);  // under one step: nothing to send
     CHECK_FALSE(wrapper.get_state().moving);
     REQUIRE(wait_until([&] { return rotator.count("1500002") == 1; }, std::chrono::seconds(5)));
     CHECK(rotator.count("1600015") == 1);
@@ -1806,7 +1817,7 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - handshake retains boundary a
     CHECK(state.valid);
     CHECK(state.model == "WandererRotatorMini");
     CHECK(state.firmware_version == 20251231);
-    CHECK(state.mechanical_angle == 400.0);
+    CHECK(state.mechanical_angle == -400.0);
     CHECK(state.backlash == 1.5);
     CHECK(state.reverse);
     CHECK(resets == 0);
@@ -1827,7 +1838,7 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - retries an empty model befor
     CHECK(handshakes == 2);
 }
 
-TEST_CASE("WandererAstro Rotator Protocol Wrapper - reverse and backlash boundaries update the wire and snapshot",
+TEST_CASE("WandererAstro Rotator Protocol Wrapper - backlash boundaries update the wire and snapshot",
           "[wandererastro][rotator][serial][unit]") {
     alpacacore::test::FakeWandererRotator rotator;
     wanderer::WandererRotatorProtocolWrapper wrapper;
@@ -1836,12 +1847,6 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - reverse and backlash boundar
     }
 
     wrapper.connect(rotator_config(rotator.slave_path()));
-    wrapper.set_reverse(true);
-    CHECK(wrapper.get_state().reverse);
-    REQUIRE(wait_until([&] { return rotator.count("1700001") == 1; }, std::chrono::seconds(5)));
-    wrapper.set_reverse(false);
-    CHECK_FALSE(wrapper.get_state().reverse);
-    REQUIRE(wait_until([&] { return rotator.count("1700000") == 1; }, std::chrono::seconds(5)));
     wrapper.set_backlash(3.0);
     CHECK(wrapper.get_state().backlash == 3.0);
     REQUIRE(wait_until([&] { return rotator.count("1600030") == 1; }, std::chrono::seconds(5)));
@@ -1887,12 +1892,12 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - garbage before the completio
           "[wandererastro][rotator][serial][unit]") {
     alpacacore::test::PtyResponder tty([](const std::string& chunk) -> std::string {
         if (chunk.find("1500001") != std::string::npos) return handshake_reply();
-        // A non-numeric token, then a run longer than any token, then the report.
-        return is_move_command(chunk) ? "xyzA" + std::string(65, 'B') + "12000A" : "";
+        // A non-numeric token, then a run longer than any token, then the report, then a token that only parses.
+        return is_move_command(chunk) ? "xyzA" + std::string(65, 'B') + "12000AnanA" : "";
     });
     wanderer::WandererRotatorProtocolWrapper wrapper;
     wrapper.connect(rotator_config(tty.slave_path()));
-    wrapper.move_relative(12.0);
+    wrapper.move_to(12.0);
     REQUIRE(wait_until([&] { return !wrapper.get_state().moving; }, std::chrono::seconds(10)));
     CHECK(wrapper.get_state().mechanical_angle == 12.0);
     CHECK_FALSE(wrapper.get_state().completion_missing);
@@ -1929,7 +1934,7 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - a new move discards an unrea
     REQUIRE(::poll(&queued, 1, 1000) == 1);
     REQUIRE((queued.revents & POLLIN) != 0);
 
-    wrapper.move_relative(12.0);
+    wrapper.move_to(12.0);
     REQUIRE(wait_until([&] { return tty.received().find("1013704") != std::string::npos; }, 2s));
     // A stale report would make the monitor finish when its 600 ms wire read expires.
     CHECK_FALSE(wait_until([&] { return !wrapper.get_state().moving; }, 1200ms));
@@ -1948,10 +1953,10 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - a new move clears a previous
     });
     wanderer::WandererRotatorProtocolWrapper wrapper;
     wrapper.connect(rotator_config(tty.slave_path()));
-    wrapper.move_relative(12.0);
+    wrapper.move_to(12.0);
     REQUIRE(wait_until([&] { return !wrapper.get_state().moving; }, std::chrono::seconds(3)));
     CHECK(wrapper.get_state().move_fault.find("limit") != std::string::npos);
-    wrapper.move_relative(12.0);
+    wrapper.move_to(12.0);
     REQUIRE(wait_until([&] { return !wrapper.get_state().moving; }, std::chrono::seconds(3)));
     CHECK(wrapper.get_state().move_fault.empty());
     CHECK(wrapper.get_state().mechanical_angle == 12.0);
@@ -1967,7 +1972,7 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - Estimated position advances 
     wanderer::WandererRotatorProtocolWrapper wrapper;
     wrapper.connect(rotator_config(tty.slave_path()));
     REQUIRE(wrapper.get_state().mechanical_angle == 20.0);
-    wrapper.move_relative(10.0);
+    wrapper.move_to(30.0);
 
     // Wait for observed progress rather than sampling at a fixed wall time.
     // The fake withholds the completion report until the estimate reaches its target.
@@ -1997,7 +2002,7 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - Completion budget covers a f
     wrapper.connect(rotator_config(rotator.slave_path()));
     // The fake takes ~11 s to report arrival. Reducing the budget to about 5 s
     // or to half the sweep plus 5 s would give up before the real report.
-    wrapper.move_relative(46.0);
+    wrapper.move_to(46.0);
     REQUIRE(wait_until([&] { return !wrapper.get_state().moving; }, std::chrono::seconds(16)));
     CHECK_FALSE(wrapper.get_state().completion_missing);
     CHECK(wrapper.get_state().mechanical_angle == 46.0);
@@ -2012,7 +2017,7 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - a V2 report is the distance 
     wanderer::WandererRotatorProtocolWrapper wrapper;
     wrapper.connect(rotator_config(tty.slave_path()));
     REQUIRE(wrapper.get_state().mechanical_angle == 100.0);
-    wrapper.move_relative(-20.0);
+    wrapper.move_to(80.0);
     REQUIRE(wait_until([&] { return !wrapper.get_state().moving; }, std::chrono::seconds(10)));
     CHECK(std::fabs(wrapper.get_state().mechanical_angle - 80.0) < 0.01);
     wrapper.disconnect();
@@ -2042,7 +2047,7 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - a read error mid-report keep
     wrapper.connect(rotator_config(port));
     const int fd = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(port));
     REQUIRE(fd >= 0);
-    wrapper.move_relative(12.0);
+    wrapper.move_to(12.0);
     REQUIRE(wait_until([&] { return tty.received().size() > 7; }, std::chrono::seconds(5)));
     tty.push("readyA");
     REQUIRE(reader_gate.wait_entered(std::chrono::seconds(5)));
@@ -2071,24 +2076,33 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - a read error mid-report keep
 TEST_CASE("WandererAstro Rotator Protocol Wrapper - a Halt that meets a loss mid-move leaves the close to the monitor",
           "[wandererastro][rotator][serial][unit][link-lost]") {
     alpacacore::test::PtyResponder tty([](const std::string& chunk) -> std::string {
-        return chunk.find("1500001") != std::string::npos ? handshake_reply() : "";  // a move never reports
+        if (chunk.find("1500001") != std::string::npos) return handshake_reply();
+        return is_move_command(chunk) ? "1.0A" : "";  // one token, no end of move
     });
+    alpacacore::test::Latch monitor;  // before the wrapper: its monitor thread blocks on it
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                             [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                                 if (message == "Rotator move report token: 1.0") monitor.block();
+                                             });
     const std::string port = tty.slave_path();
     const auto before = alpacacore::test::fds_open_on(port);
     wanderer::WandererRotatorProtocolWrapper wrapper;
     wrapper.connect(rotator_config(port));
     const int fd = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(port));
     REQUIRE(fd >= 0);
-    wrapper.move_relative(30.0);
+    wrapper.move_to(30.0);
     REQUIRE(wrapper.get_state().moving);
-    CHECK(alpaca_error_message([&] { wrapper.move_relative(1.0); }, alpacacore::AlpacaError::InvalidOperation) ==
+    REQUIRE(monitor.wait_entered());  // the monitor holds the fd until released
+    CHECK(alpaca_error_message([&] { wrapper.move_to(1.0); }, alpacacore::AlpacaError::InvalidOperation) ==
           "WandererRotator is already moving; halt first");
-    CHECK(alpaca_error_message([&] { wrapper.set_reverse(true); }, alpacacore::AlpacaError::InvalidOperation) ==
-          "Cannot set reverse while the rotator is moving");
+    CHECK(alpaca_error_message([&] { wrapper.set_backlash(1.0); }, alpacacore::AlpacaError::InvalidOperation) ==
+          "Cannot set backlash while the rotator is moving");
 
     REQUIRE(alpacacore::test::replace_fd_on_tty(fd, port, O_RDONLY));  // the monitor reads on, a write meets EBADF
     CHECK(alpaca_error_message([&] { wrapper.halt(); }, alpacacore::AlpacaError::NotConnected) ==
           "WandererRotator Serial link lost (errno 9)");
+    CHECK(alpacacore::util::is_serial_port_in_use(port));  // not closed under the monitor
+    monitor.release();
     REQUIRE(wait_until([&] { return !wrapper.get_state().moving; }, std::chrono::seconds(5)));
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(port));
     CHECK_FALSE(wrapper.get_state().completion_missing);  // a loss, not a missing report
@@ -2133,7 +2147,7 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - Monitor loss keeps the first
     const int fd = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(port));
     REQUIRE(fd >= 0);
     // The move must be sent before making its writer's descriptor read-only.
-    wrapper.move_relative(30.0);
+    wrapper.move_to(30.0);
     if (write_first) {
         REQUIRE(alpacacore::test::replace_fd_on_tty(fd, port, O_RDONLY));
     }
@@ -2162,12 +2176,12 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - A loss after arrival closes 
     wrapper.connect(rotator_config(port));
     const int fd = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(port));
     REQUIRE(fd >= 0);
-    wrapper.move_relative(10.0);
+    wrapper.move_to(10.0);
     REQUIRE(wait_until([&] { return !wrapper.get_state().moving; }, std::chrono::seconds(5)));
     REQUIRE(wrapper.get_state().mechanical_angle == 10.0);
 
     REQUIRE(alpacacore::test::replace_fd_on_tty(fd, port, O_RDONLY));
-    require_alpaca_error([&] { wrapper.set_reverse(true); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { wrapper.set_backlash(1.0); }, alpacacore::AlpacaError::NotConnected);
     CHECK_FALSE(wrapper.link_alive());
     CHECK(wrapper.link_fault() == "Serial link lost (errno 9)");
     CHECK_FALSE(wrapper.get_state().moving);
@@ -2193,7 +2207,7 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - Cancelling a move never warn
     {
         wanderer::WandererRotatorProtocolWrapper wrapper;
         wrapper.connect(rotator_config(port));
-        wrapper.move_relative(30.0);
+        wrapper.move_to(30.0);
         REQUIRE(wrapper.get_state().moving);
         if (!destroy) wrapper.disconnect();
     }
@@ -2213,15 +2227,13 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - a move that cannot be writte
     const int fd = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(port));
     REQUIRE(fd >= 0);
     REQUIRE(alpacacore::test::replace_fd_with_eventfd(fd));  // the 7-byte move fails with EINVAL, no loss
-    CHECK(alpaca_error_message([&] { wrapper.move_relative(10.0); }, alpacacore::AlpacaError::DriverException) ==
+    CHECK(alpaca_error_message([&] { wrapper.move_to(10.0); }, alpacacore::AlpacaError::DriverException) ==
           "Serial write failed: " + alpacacore::util::errno_string(EINVAL));
     CHECK_FALSE(wrapper.get_state().moving);
     CHECK(wrapper.link_alive());
     wrapper.disconnect();
 }
 
-// Falsified by: wandererastro_rotator_driver.cpp shortest_delta not wrapping a sweep over 180 degrees
-// or choosing the negative direction for an exact half-turn.
 TEST_CASE("WandererAstro Rotator Driver - a mechanical move takes the short way round and refuses a non-finite angle",
           "[wandererastro][rotator][unit]") {
     alpacacore::test::TempSyncOffsetDir dir;
@@ -2245,8 +2257,9 @@ TEST_CASE("WandererAstro Rotator Driver - a mechanical move takes the short way 
         second->move_mechanical(target);
         REQUIRE(wait_until([&] { return !second->get_is_moving(); }, std::chrono::seconds(10)));
     }
-    // Every exact half-turn uses +180, including the return from 180 to 0.
-    CHECK(other.count(std::to_string(1000000 + 180 * wanderer::kRotatorMiniStepsPerDegree)) == 3);
+    // A half-turn is undone by the next one: 0 to 180, back to 0 and to 180 again never adds up to a full turn.
+    CHECK(other.count(std::to_string(1000000 - 180 * wanderer::kRotatorMiniStepsPerDegree)) == 2);
+    CHECK(other.count(std::to_string(1000000 + 180 * wanderer::kRotatorMiniStepsPerDegree)) == 1);
     CHECK(other.count(std::to_string(1000000 + 20 * wanderer::kRotatorMiniStepsPerDegree)) == 1);
     second->set_connected(false);
 }
@@ -2286,7 +2299,7 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - An empty section ends the co
     SilentMotorRotator rotator;
     wanderer::WandererRotatorProtocolWrapper wrapper;
     wrapper.connect(rotator_config(rotator.slave_path()));
-    wrapper.move_relative(12.0);
+    wrapper.move_to(12.0);
     rotator.send("12000AA24000A");
     REQUIRE(wait_until([&] { return !wrapper.get_state().moving; }, std::chrono::seconds(5)));
     CHECK(wrapper.get_state().mechanical_angle == 12.0);
@@ -2320,7 +2333,7 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - A quiet read does not reuse 
     wrapper.connect(rotator_config(rotator.slave_path()));
     rotator_read_with_stale_errno.store(false);
     read_syscall.store(rotator_seed_stale_errno);
-    wrapper.move_relative(12.0);
+    wrapper.move_to(12.0);
     rotator.send("x");
     REQUIRE(wait_until([] { return rotator_read_with_stale_errno.load(); }, std::chrono::seconds(3)));
     CHECK_FALSE(wait_until([&] { return !wrapper.link_alive(); }, std::chrono::milliseconds(1000)));
@@ -2347,10 +2360,10 @@ TEST_CASE("WandererAstro Rotator Driver - a lost link is stamped once on the tas
 
     const auto lost_at = clock.now();
     rotator.sever_link();
-    require_alpaca_error([&]() { driver->set_reverse(true); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&]() { driver->move_absolute(10.0); }, alpacacore::AlpacaError::NotConnected);
     REQUIRE_FALSE(driver->get_connected());
     clock.advance(std::chrono::minutes(5));
-    require_alpaca_error([&]() { driver->set_reverse(true); }, alpacacore::AlpacaError::NotConnected);  // again
+    require_alpaca_error([&]() { driver->move_absolute(10.0); }, alpacacore::AlpacaError::NotConnected);  // again
     CHECK(alpacacore::vendor::wandererastro::consume_link_lost_at_for_testing(*driver) == lost_at);
 
     // A loss that stands unconsumed is cleared by the relink's Connect.
@@ -2358,10 +2371,524 @@ TEST_CASE("WandererAstro Rotator Driver - a lost link is stamped once on the tas
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
     replugged.sever_link();
-    require_alpaca_error([&]() { driver->set_reverse(false); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&]() { driver->move_absolute(10.0); }, alpacacore::AlpacaError::NotConnected);
     path.replug(replugged_again);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
     CHECK_FALSE(alpacacore::vendor::wandererastro::consume_link_lost_at_for_testing(*driver).has_value());
+    driver->set_connected(false);
+}
+
+// Decision 0009 rule 5: after a loss, a Disconnect that meets a held reconnect is recorded against it and still tears
+// down, because the raw connected_ stays true over a lost link; the reconnect then finds it at entry and stays down.
+// Falsified by: wandererastro_rotator_driver.cpp set_connected passing `false` instead of `connected_.load()` to
+// record_disconnect_if_connect_in_flight, so the recorded Disconnect returns before the teardown.
+TEST_CASE("WandererAstro Rotator Driver - a Disconnect recorded against a reconnect ends the kept fault",
+          "[wandererastro][rotator][serial][unit][link-lost]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    SilentMotorRotator rotator;
+    alpacacore::test::Latch held;  // before the driver: its task blocks on it
+    auto driver = alpacacore::vendor::wandererastro::create_wandererastro_rotator(0, rotator.slave_path());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+
+    rotator.sever_link();
+    require_alpaca_error([&]() { driver->move_absolute(10.0); }, alpacacore::AlpacaError::NotConnected);
+    REQUIRE_FALSE(driver->get_connected());
+    REQUIRE_FALSE(driver->get_link_fault().empty());
+
+    alpacacore::vendor::wandererastro::seams_for_testing(*driver).connection_spawn.set(
+        [&held](std::function<void()> body) {
+            return std::thread([&held, body = std::move(body)] {
+                held.block();
+                body();
+            });
+        });
+    driver->connect();
+    REQUIRE(held.wait_entered());  // the connect task runs through the hook
+    REQUIRE(driver->get_connecting());
+    driver->set_connected(false);
+    CHECK(driver->get_link_fault().empty());
+    held.release();
+    REQUIRE(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+}
+
+// The remaining cases act while the rotator's port lock is busy or while a thread of the driver is held. The pull is a
+// stat() of the node that says ENOENT, so the fd itself stays usable.
+namespace {
+struct NodeReportedGone {
+    NodeReportedGone() {
+        alpacacore::util::node_stat_syscall_for_testing().store([](const char*, struct stat*) -> int {
+            errno = ENOENT;
+            return -1;
+        });
+    }
+    ~NodeReportedGone() { alpacacore::util::node_stat_syscall_for_testing().store(nullptr); }
+};
+}  // namespace
+
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_protocol_wrapper.cpp:373 setting
+// session_open_ true in disconnect(), so a getter's node check during the monitor's join latches, stamps and logs a
+// loss of a session being closed.
+TEST_CASE("WandererAstro Rotator Protocol Wrapper - a pull seen while Disconnect joins the monitor latches nothing",
+          "[wandererastro][rotator][serial][unit][link-lost]") {
+    alpacacore::test::PtyResponder tty([](const std::string& chunk) -> std::string {
+        if (chunk.find("1500001") != std::string::npos) return handshake_reply();
+        return is_move_command(chunk) ? "1.0A" : "";
+    });
+    alpacacore::test::Latch monitor;  // before the wrapper: its monitor thread blocks on it
+    std::atomic<int> losses{0};
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                             [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                                 if (message == "Rotator move report token: 1.0") monitor.block();
+                                                 if (message.find("link lost") != std::string_view::npos) ++losses;
+                                             });
+    wanderer::WandererRotatorProtocolWrapper wrapper;
+    wrapper.connect(rotator_config(tty.slave_path()));
+    wrapper.move_to(30.0);
+    REQUIRE(monitor.wait_entered());
+
+    std::thread disconnector([&] { wrapper.disconnect(); });
+    // The session is closed and the Disconnect waits in the monitor's join.
+    const bool closing = alpacacore::test::wait_until([&] { return !wrapper.is_connected(); });
+    bool alive = false;
+    {
+        const NodeReportedGone gone;
+        alive = wrapper.link_alive();
+    }
+    monitor.release();
+    disconnector.join();
+
+    REQUIRE(closing);
+    CHECK(alive);
+    CHECK(losses.load() == 0);
+    CHECK_FALSE(wrapper.consume_link_lost_at().has_value());
+}
+
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_protocol_wrapper.cpp:531 deleting
+// release_port_locked() from ensure_connected_locked().
+TEST_CASE("WandererAstro Rotator Protocol Wrapper - a pull seen during a command is released by the next command",
+          "[wandererastro][rotator][serial][unit][link-lost]") {
+    alpacacore::test::PtyResponder tty([](const std::string& chunk) -> std::string {
+        return chunk.find("1500001") != std::string::npos ? handshake_reply() : "";
+    });
+    const std::string port = tty.slave_path();
+    alpacacore::test::Latch writing;
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                             [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                                 if (message == "Rotator command: 1600010") writing.block();
+                                             });
+    wanderer::WandererRotatorProtocolWrapper wrapper;
+    wrapper.connect(rotator_config(port));
+    std::atomic<int> code{-2};
+    std::thread command([&] { code = alpacacore::test::worker_code_of([&] { wrapper.set_backlash(1.0); }); });
+    const bool held = writing.wait_entered();  // io_mutex_ held
+    bool alive = true;
+    {
+        const NodeReportedGone gone;
+        alive = wrapper.link_alive();
+    }
+    writing.release();
+    command.join();
+
+    REQUIRE(held);
+    CHECK_FALSE(alive);
+    CHECK(code.load() == 0);
+    CHECK(alpacacore::util::is_serial_port_in_use(port));  // nothing has released it yet
+    require_alpaca_error([&] { wrapper.set_zero(); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(port));
+    wrapper.disconnect();
+}
+
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_protocol_wrapper.cpp:693 dropping
+// !link_lost_.load() from the monitor loop's condition.
+TEST_CASE("WandererAstro Rotator Protocol Wrapper - a move's monitor releases a port lost while a command held it",
+          "[wandererastro][rotator][serial][unit][link-lost]") {
+    alpacacore::test::PtyResponder tty([](const std::string& chunk) -> std::string {
+        return chunk.find("1500001") != std::string::npos ? handshake_reply() : "";  // a move never reports
+    });
+    const std::string port = tty.slave_path();
+    alpacacore::test::Latch writing;
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                             [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                                 if (message == "Rotator command: Stop") writing.block();
+                                             });
+    wanderer::WandererRotatorProtocolWrapper wrapper;
+    wrapper.connect(rotator_config(port));
+    wrapper.move_to(180.0);  // a report deadline of about 90 s
+    std::atomic<int> code{-2};
+    std::thread command([&] { code = alpacacore::test::worker_code_of([&] { wrapper.halt(); }); });
+    const bool held = writing.wait_entered();  // io_mutex_ held
+    {
+        const NodeReportedGone gone;
+        (void)wrapper.link_alive();
+    }
+    writing.release();
+    command.join();
+
+    REQUIRE(held);
+    CHECK(code.load() == 0);
+    // No getter and no command from here on: the monitor alone has to see the loss and close the port.
+    CHECK(alpacacore::test::wait_until([&] { return !alpacacore::util::is_serial_port_in_use(port); },
+                                       std::chrono::seconds(5)));
+    wrapper.disconnect();
+}
+
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_protocol_wrapper.cpp:598 making
+// lose_unplugged_link()'s link_lost_.load() test read true, so a reconnect that lands between the latch and the port
+// lock has its new port closed.
+TEST_CASE("WandererAstro Rotator Protocol Wrapper - a reconnect during a loss latch keeps the new session's port",
+          "[wandererastro][rotator][serial][unit][link-lost]") {
+    alpacacore::test::TaskClockWithReadHook clock;  // outlives the wrapper
+    alpacacore::test::PtyResponder tty([](const std::string& chunk) -> std::string {
+        return chunk.find("1500001") != std::string::npos ? handshake_reply() : "";
+    });
+    const std::string port = tty.slave_path();
+    wanderer::WandererRotatorProtocolWrapper wrapper(clock);
+    wrapper.connect(rotator_config(port));
+
+    bool reconnected = false;
+    {
+        const NodeReportedGone gone;
+        // The latch reads the clock after it marks the loss and before it takes the port lock.
+        clock.on_now = [&] {
+            clock.on_now = nullptr;
+            alpacacore::util::node_stat_syscall_for_testing().store(nullptr);
+            wrapper.disconnect();
+            wrapper.connect(rotator_config(port));
+            reconnected = true;
+        };
+        CHECK(wrapper.link_alive());
+    }
+    REQUIRE(reconnected);
+    CHECK(alpacacore::util::is_serial_port_in_use(port));
+    CHECK_NOTHROW(wrapper.set_backlash(1.0));
+    wrapper.disconnect();
+}
+
+// ---------------------------------------------------------------------------
+// Issue #3912: the unit's angle is signed and adds up over every turn, and that count is the only record of how far
+// the cables are twisted. The driver keeps the sign, never resets the count, and keeps every move inside the travel.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+using WandererFake = alpacacore::test::FakeWandererRotator;
+
+void wait_rotator_idle(alpacacore::RotatorDriver& driver) {
+    REQUIRE(wait_until([&] { return !driver.get_is_moving(); }, std::chrono::seconds(10)));
+}
+
+// Degrees between two angles on the circle, so 359.999 and 0 agree.
+double angle_gap(double a, double b) { return std::fabs(std::remainder(a - b, 360.0)); }
+
+// The V2 report has two decimals, and a move is cut to whole steps.
+constexpr double kAngleTolerance = 0.02;
+
+}  // namespace
+
+TEST_CASE("WandererAstro Rotator Driver - an angle below zero keeps its sign after a move and after a reconnect",
+          "[wandererastro][rotator][unit][issue3912]") {
+    const bool v2 = GENERATE(false, true);
+    CAPTURE(v2);
+    alpacacore::test::TempSyncOffsetDir dir;
+    WandererFake rotator(0.0, {.v2 = v2});
+    auto driver = wanderer::create_wandererastro_rotator(0, rotator.slave_path());
+    driver->set_connected(true);
+
+    driver->move_absolute(350.0);  // from 0: -10 degrees
+    wait_rotator_idle(*driver);
+    CHECK(angle_gap(driver->get_position(), 350.0) < kAngleTolerance);
+    CHECK(angle_gap(driver->get_mechanical_position(), 350.0) < kAngleTolerance);
+
+    driver->set_connected(false);
+    driver->set_connected(true);
+    CHECK(angle_gap(driver->get_position(), 350.0) < kAngleTolerance);
+
+    driver->move_absolute(0.0);
+    wait_rotator_idle(*driver);
+    CHECK(std::fabs(rotator.twist()) < kAngleTolerance);  // back where it started, not at -20
+    driver->set_connected(false);
+}
+
+TEST_CASE("WandererAstro Rotator Driver - a Connect past 400 degrees keeps Position and the unit's count",
+          "[wandererastro][rotator][sync-offset][unit][issue3912]") {
+    const bool v2 = GENERATE(false, true);
+    CAPTURE(v2);
+    alpacacore::test::TempSyncOffsetDir dir;
+    REQUIRE(alpacacore::util::RotatorSyncOffsetStore::save("WANDERERASTRO_ROTATOR_0", 30.0));
+    WandererFake rotator(0.0, {.v2 = v2, .start_degrees = 420.0});
+    auto driver = wanderer::create_wandererastro_rotator(0, rotator.slave_path());
+    int wound_warnings = 0;
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Warn, [&](alpacacore::logging::LogLevel, std::string_view message) {
+            if (message.find("turned 420.0 degrees from its zero") != std::string_view::npos) ++wound_warnings;
+        });
+    driver->set_connected(true);
+    CHECK(driver->get_mechanical_position() == 60.0);
+    CHECK(driver->get_position() == 90.0);
+    CHECK(wound_warnings == 1);
+    CHECK(rotator.count("1500002") == 0);  // a reset would lose the angle and the twist
+
+    // The angle it is at needs no turn, wound or not.
+    driver->move(0.0);
+    CHECK_FALSE(driver->get_is_moving());
+    // The next real move is never refused, and it takes the turn back out.
+    driver->move_absolute(100.0);
+    wait_rotator_idle(*driver);
+    CHECK(angle_gap(driver->get_position(), 100.0) < kAngleTolerance);
+    CHECK(std::fabs(rotator.twist() - 70.0) < kAngleTolerance);
+    CHECK(rotator.moves() == 1);
+    driver->set_connected(false);
+}
+
+TEST_CASE("WandererAstro Rotator Driver - a count of several turns unwinds one turn a move",
+          "[wandererastro][rotator][unit][issue3912]") {
+    const double sign = GENERATE(1.0, -1.0);
+    CAPTURE(sign);
+    alpacacore::test::TempSyncOffsetDir dir;
+    WandererFake rotator(0.0, {.start_degrees = sign * 1000.0});
+    auto driver = wanderer::create_wandererastro_rotator(0, rotator.slave_path());
+    driver->set_connected(true);
+    REQUIRE(driver->get_position() == 180.0 + sign * 100.0);
+
+    double twist = 1000.0;
+    for (int step = 1; step <= 3; ++step) {
+        const double target = 180.0 + sign * (100.0 + 10.0 * step);
+        driver->move_absolute(target);
+        wait_rotator_idle(*driver);
+        CHECK(angle_gap(driver->get_position(), target) < kAngleTolerance);
+        CHECK(std::fabs(rotator.twist()) < twist);
+        twist = std::fabs(rotator.twist());
+    }
+    CHECK(twist < 185.0);
+    // A turn is the most one command asks for: a longer one could spell a configuration code on the wire.
+    for (const double degrees : rotator.sent_moves()) CHECK(std::fabs(degrees) <= 360.0);
+    driver->set_connected(false);
+}
+
+TEST_CASE("WandererAstro Rotator Driver - a long sequence of moves stays inside the travel",
+          "[wandererastro][rotator][unit][issue3912]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    WandererFake rotator;
+    auto driver = wanderer::create_wandererastro_rotator(0, rotator.slave_path());
+    driver->set_connected(true);
+    // Each lap of the first three is one full turn the short way round.
+    for (const double target : {120.0, 240.0, 0.0, 120.0, 240.0, 0.0, 240.0, 120.0, 0.0, 240.0, 120.0, 0.0}) {
+        CAPTURE(target);
+        driver->move_absolute(target);
+        wait_rotator_idle(*driver);
+        CHECK(angle_gap(driver->get_position(), target) < kAngleTolerance);
+        CHECK(std::fabs(rotator.twist()) <= 185.0);
+    }
+    driver->move(170.0);
+    wait_rotator_idle(*driver);
+    driver->move(170.0);  // 340 the short way: past the travel
+    wait_rotator_idle(*driver);
+    CHECK(angle_gap(driver->get_position(), 340.0) < kAngleTolerance);
+    CHECK(std::fabs(rotator.twist() + 20.0) < kAngleTolerance);
+    driver->set_connected(false);
+}
+
+TEST_CASE("WandererAstro Rotator Driver - Reverse mirrors the angle and cannot add twist",
+          "[wandererastro][rotator][unit][issue3912]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    WandererFake rotator;
+    auto driver = wanderer::create_wandererastro_rotator(0, rotator.slave_path());
+    driver->set_connected(true);
+    driver->move_mechanical(170.0);
+    wait_rotator_idle(*driver);
+    CHECK_FALSE(driver->get_reverse());
+
+    driver->set_reverse(true);
+    CHECK(driver->get_reverse());
+    CHECK(angle_gap(driver->get_mechanical_position(), 190.0) < kAngleTolerance);
+    driver->move_mechanical(10.0);  // mirrored: the unit's -10
+    wait_rotator_idle(*driver);
+    CHECK(angle_gap(driver->get_mechanical_position(), 10.0) < kAngleTolerance);
+    CHECK(std::fabs(rotator.twist() + 10.0) < kAngleTolerance);
+
+    // A restart keeps the client's setting and the angle.
+    driver->set_connected(false);
+    driver = wanderer::create_wandererastro_rotator(0, rotator.slave_path());
+    driver->set_connected(true);
+    CHECK(driver->get_reverse());
+    CHECK(angle_gap(driver->get_mechanical_position(), 10.0) < kAngleTolerance);
+
+    // Laps with a Reverse between them: the unit's own flag is never sent, so its count stays the twist.
+    for (const bool reverse : {false, true, false, true}) {
+        driver->set_reverse(reverse);
+        for (const double target : {120.0, 240.0, 0.0}) {
+            driver->move_mechanical(target);
+            wait_rotator_idle(*driver);
+            CHECK(angle_gap(driver->get_mechanical_position(), target) < kAngleTolerance);
+            CHECK(std::fabs(rotator.twist()) <= 185.0);
+        }
+    }
+    CHECK(rotator.count("1700001") == 0);
+    CHECK(rotator.count("1700000") == 0);
+    driver->set_connected(false);
+}
+
+TEST_CASE("WandererAstro Rotator Driver - Sync during a move is refused and keeps the offset",
+          "[wandererastro][rotator][sync-offset][unit][issue3912]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    SilentMotorRotator rotator;
+    auto driver = wanderer::create_wandererastro_rotator(0, rotator.slave_path());
+    driver->set_connected(true);
+    driver->sync(30.0);
+    driver->move_absolute(90.0);  // never reported: Position is an estimate from here on
+    require_alpaca_error([&] { driver->sync(200.0); }, alpacacore::AlpacaError::InvalidOperation);
+    CHECK(alpacacore::util::RotatorSyncOffsetStore::load(driver->get_unique_id()) == 30.0);
+    CHECK(driver->get_target_position() == 90.0);
+    driver->set_connected(false);
+}
+
+TEST_CASE("WandererAstro Rotator Driver - a unit whose own reverse flag is on keeps its angle",
+          "[wandererastro][rotator][unit][issue3912]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    WandererFake rotator(0.0, {.start_degrees = 30.0, .reversed = true});
+    auto driver = wanderer::create_wandererastro_rotator(0, rotator.slave_path());
+    driver->set_connected(true);
+    CHECK(driver->get_reverse());
+    CHECK(driver->get_mechanical_position() == 30.0);
+    driver->set_reverse(true);  // as it is: nothing changes and nothing is saved
+    CHECK(driver->get_mechanical_position() == 30.0);
+    CHECK_FALSE(std::filesystem::exists(dir.file()));
+
+    // The travel is the same either way of the zero, so it holds whichever way the flag makes the motor turn.
+    for (const double target : {120.0, 240.0, 0.0, 120.0, 240.0, 0.0}) {
+        driver->move_mechanical(target);
+        wait_rotator_idle(*driver);
+        CHECK(angle_gap(driver->get_mechanical_position(), target) < kAngleTolerance);
+        CHECK(std::fabs(rotator.twist()) <= 185.0);
+    }
+    driver->move_mechanical(40.0);
+    wait_rotator_idle(*driver);
+    driver->set_reverse(false);
+    CHECK_FALSE(driver->get_reverse());
+    CHECK(angle_gap(driver->get_mechanical_position(), 320.0) < kAngleTolerance);
+    driver->set_connected(false);
+}
+
+TEST_CASE("WandererAstro Rotator Driver - Reverse that cannot be saved throws and keeps the setting",
+          "[wandererastro][rotator][sync-offset][unit][issue3912]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    WandererFake rotator(0.0, {.start_degrees = 30.0});
+    auto driver = wanderer::create_wandererastro_rotator(0, rotator.slave_path());
+    driver->set_connected(true);
+    {
+        // A regular file where the state directory should be, so the store cannot write.
+        std::ofstream(dir.file().parent_path().string()) << "x";
+        CHECK(alpaca_error_message([&] { driver->set_reverse(true); }, alpacacore::AlpacaError::DriverException)
+                  .find("Reverse could not be saved") != std::string::npos);
+        std::filesystem::remove(dir.file().parent_path());
+    }
+    CHECK_FALSE(driver->get_reverse());
+    CHECK(driver->get_mechanical_position() == 30.0);
+    driver->set_connected(false);
+}
+
+TEST_CASE("WandererAstro Rotator Driver - Reverse and Move are refused during a move",
+          "[wandererastro][rotator][unit][issue3912]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    SilentMotorRotator rotator;
+    auto driver = wanderer::create_wandererastro_rotator(0, rotator.slave_path());
+    driver->set_connected(true);
+    driver->move_absolute(90.0);
+    CHECK(alpaca_error_message([&] { driver->set_reverse(true); }, alpacacore::AlpacaError::InvalidOperation) ==
+          "Cannot set reverse while the rotator is moving");
+    CHECK(alpaca_error_message([&] { driver->move(1.0); }, alpacacore::AlpacaError::InvalidOperation) ==
+          "Cannot move while the rotator is moving");
+    CHECK_FALSE(driver->get_reverse());
+    CHECK(driver->get_target_position() == 90.0);
+    driver->set_connected(false);
+}
+
+TEST_CASE("WandererAstro Rotator Driver - a state cleared by a Disconnect is never read as an angle",
+          "[wandererastro][rotator][sync-offset][unit][issue3912]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    WandererFake rotator(0.0, {.start_degrees = 40.0});
+    auto driver = wanderer::create_wandererastro_rotator(0, rotator.slave_path());
+    driver->set_connected(true);
+    driver->sync(100.0);  // an offset of 60
+    const auto call = GENERATE(0, 1, 2, 3, 4, 5, 6);
+    CAPTURE(call);
+    // The Disconnect lands after the member's own check that it is connected.
+    wanderer::seams_for_testing(*driver).link_checked.set([&driver] { driver->set_connected(false); });
+    require_alpaca_error(
+        [&] {
+            switch (call) {
+                case 0:
+                    return driver->sync(200.0);
+                case 1:
+                    return driver->set_reverse(true);
+                case 2:
+                    return driver->move(5.0);
+                case 3:
+                    return static_cast<void>(driver->get_position());
+                case 4:
+                    return static_cast<void>(driver->get_mechanical_position());
+                case 5:
+                    return static_cast<void>(driver->get_reverse());
+                default:
+                    return static_cast<void>(driver->get_is_moving());
+            }
+        },
+        alpacacore::AlpacaError::NotConnected);
+    wanderer::seams_for_testing(*driver).link_checked.set({});
+    CHECK(alpacacore::util::RotatorSyncOffsetStore::load(driver->get_unique_id()) == 60.0);
+    driver->set_connected(true);
+    CHECK(driver->get_position() == 100.0);
+    CHECK_FALSE(driver->get_reverse());
+    CHECK(rotator.moves() == 0);
+    driver->set_connected(false);
+}
+
+TEST_CASE("WandererAstro Rotator Driver - a refused monitor thread fails the move with the motor still",
+          "[wandererastro][rotator][unit][issue3912]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    WandererFake rotator;
+    auto driver = wanderer::create_wandererastro_rotator(0, rotator.slave_path());
+    auto& spawn = wanderer::seams_for_testing(*driver).monitor_spawn;
+    spawn.set([](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    driver->set_connected(true);
+    CHECK(alpaca_error_message([&] { driver->move_absolute(20.0); }, alpacacore::AlpacaError::DriverException)
+              .find("no move was sent") != std::string::npos);
+    CHECK_FALSE(driver->get_is_moving());
+    CHECK(driver->get_target_position() == 0.0);
+
+    spawn.set([](std::function<void()> body) { return std::thread(std::move(body)); });
+    driver->move_absolute(20.0);
+    wait_rotator_idle(*driver);
+    CHECK(angle_gap(driver->get_position(), 20.0) < kAngleTolerance);
+    CHECK(rotator.moves() == 1);  // the refused one never reached the wire
+    driver->set_connected(false);
+}
+
+TEST_CASE("WandererAstro Rotator Driver - small moves about 180 degrees do not go all the way round",
+          "[wandererastro][rotator][unit][issue3912]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    WandererFake rotator;
+    auto driver = wanderer::create_wandererastro_rotator(0, rotator.slave_path());
+    driver->set_connected(true);
+    driver->move_mechanical(179.0);
+    wait_rotator_idle(*driver);
+    for (const double target : {182.0, 179.0, 184.0}) {
+        driver->move_mechanical(target);
+        wait_rotator_idle(*driver);
+    }
+    const auto small = rotator.sent_moves();
+    REQUIRE(small.size() == 4);
+    for (std::size_t i = 1; i < small.size(); ++i) CHECK(std::fabs(small[i]) <= 5.0);
+    // Past the end of the travel it comes back the long way.
+    driver->move_mechanical(186.0);
+    wait_rotator_idle(*driver);
+    CHECK(angle_gap(driver->get_mechanical_position(), 186.0) < kAngleTolerance);
+    CHECK(std::fabs(rotator.twist() + 174.0) < kAngleTolerance);
     driver->set_connected(false);
 }

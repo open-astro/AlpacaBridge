@@ -26,8 +26,9 @@ std::unique_ptr<CameraDriver> create_altair_camera(int device_number, int camera
     return create_altair_camera(device_number, camera_index, AltairSDKWrapper::instance());
 }
 
-std::unique_ptr<CameraDriver> create_altair_camera(int device_number, int camera_index, touptek::ToupTekSDK& sdk) {
-    return touptek::create_toupcam_family_camera(device_number, camera_index, sdk, altair_branding());
+std::unique_ptr<CameraDriver> create_altair_camera(int device_number, int camera_index, touptek::ToupTekSDK& sdk,
+                                                   util::TaskClock& clock) {
+    return touptek::create_toupcam_family_camera(device_number, camera_index, sdk, altair_branding(), clock);
 }
 
 }  // namespace alpacacore::vendor::altair

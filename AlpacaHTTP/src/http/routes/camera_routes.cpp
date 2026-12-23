@@ -68,11 +68,11 @@ Response Router::dispatch_camera_method(std::shared_ptr<alpacacore::CameraDriver
         }
     } dispatch_exit_log{method_name, dispatch_start};
 
+    // ICamera LastExposureStartTime: the FITS form CCYY-MM-DDThh:mm:ss[.sss...], so the shared timestamp without its Z.
     auto format_utc = [](std::chrono::system_clock::time_point time_point) -> std::string {
-        auto time_t = std::chrono::system_clock::to_time_t(time_point);
-        std::ostringstream oss;
-        oss << std::put_time(std::gmtime(&time_t), "%Y-%m-%dT%H:%M:%S");
-        return oss.str();
+        std::string text = alpacacore::device_state_timestamp(time_point);
+        text.pop_back();
+        return text;
     };
 
     return call.run("camera method '" + method_name + "'", [&]() -> Response {

@@ -14,27 +14,23 @@
 
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
-#include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/serial_io.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <chrono>
-#include <filesystem>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
-#include <set>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <utility>
-#include <vector>
 
 #ifndef _WIN32
 #include <alpacacore/util/serial_link.h>
-#include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/util/serial_read.h>
 #include <errno.h>
 #include <termios.h>
@@ -128,13 +124,6 @@ std::optional<std::string> modname_of(const std::string& reply) {
     return name->as_text();
 }
 
-bool raw_port_looks_like_candidate(const std::string& port_path, const std::filesystem::path& tty_class,
-                                   const std::function<bool(const util::UsbTtyDescriptor&)>& matches) {
-    auto descriptor = util::read_raw_tty_usb_descriptor(port_path, tty_class);
-    if (!descriptor) return false;
-    return matches(*descriptor);
-}
-
 }  // namespace
 
 std::string request(std::string_view verb, std::string_view node, const std::string& inner) {
@@ -188,81 +177,6 @@ std::optional<std::string> probe_modname(const std::string& port_path, const cha
     (void)owner;
 #endif
     return std::nullopt;
-}
-
-std::vector<PrimaLucePortInfo> scan_ports(const catalog::AttachedDeviceRoots& roots, const ScanSpec& spec) {
-    std::vector<PrimaLucePortInfo> results;
-    std::set<std::string> seen;
-    struct Candidate {
-        std::string path;
-        std::string name;
-        bool sibling = false;  // a connected link of this owner holds it: count it, never open it
-    };
-    std::vector<Candidate> candidates;
-    auto add_candidate = [&candidates, &spec](const std::string& path, const std::string& name) {
-        switch (util::serial_candidate_use(path, spec.owner)) {
-            case util::SerialCandidateUse::HeldByOther:
-                ALPACA_LOG_DEBUG(kLog, "Scan skipped " + path + ": another connected device holds it");
-                return;
-            case util::SerialCandidateUse::HeldBySibling:
-                candidates.push_back({path, name, true});
-                return;
-            case util::SerialCandidateUse::Free:
-                candidates.push_back({path, name, false});
-                return;
-        }
-    };
-    const auto& tokens = *spec.tokens;
-    if (util::path_exists(roots.serial_by_id)) {
-        for (const auto& sym : util::list_serial_by_id(roots.serial_by_id)) {
-            const bool is_candidate = std::any_of(tokens.begin(), tokens.end(), [&sym](const std::string& t) {
-                return sym.name.find(t) != std::string::npos;
-            });
-            if (!is_candidate) continue;
-            std::error_code ec;
-            const std::string resolved = std::filesystem::canonical(sym.path, ec).string();
-            if (ec || !seen.insert(resolved).second) continue;
-            add_candidate(resolved, sym.name);
-        }
-    }
-    for (const char* prefix : {"ttyUSB", "ttyACM"}) {
-        for (int i = 0; i < 10; ++i) {
-            const std::filesystem::path port = roots.dev / (prefix + std::to_string(i));
-            if (!util::path_exists(port)) continue;
-            std::error_code ec;
-            const std::string resolved = std::filesystem::canonical(port, ec).string();
-            if (ec || seen.count(resolved) != 0) continue;
-            if (!raw_port_looks_like_candidate(resolved, roots.tty_class, spec.raw_node_matches)) continue;
-            seen.insert(resolved);
-            add_candidate(resolved, "");
-        }
-    }
-
-    // Probe concurrently (issue #218): a port that is not the product looked for costs the whole handshake wait.
-    std::vector<std::string> names(candidates.size());
-    std::vector<char> found(candidates.size(), 0);
-    std::vector<std::thread> workers;
-    workers.reserve(candidates.size());
-    for (std::size_t i = 0; i < candidates.size(); ++i) {
-        if (candidates[i].sibling) continue;
-        ALPACA_LOG_INFO(kLog, "Probing " + candidates[i].path + " for " + spec.what + "...");
-        workers.emplace_back([&, i] { found[i] = spec.probe(candidates[i].path, names[i]) ? 1 : 0; });
-    }
-    for (auto& w : workers) w.join();
-
-    for (std::size_t i = 0; i < candidates.size(); ++i) {
-        const auto& c = candidates[i];
-        if (c.sibling) {
-            ALPACA_LOG_INFO(kLog,
-                            "Counted " + c.path + " without probing: a connected " + spec.owner + " link holds it");
-            results.push_back({c.path, c.name, ""});
-            continue;
-        }
-        if (!found[i]) continue;
-        ALPACA_LOG_INFO(kLog, "Found " + names[i] + " on " + c.path);
-        results.push_back({c.path, c.name, names[i]});
-    }
-    return results;
 }
 
 class Transport::Io {
@@ -399,10 +313,12 @@ public:
         return {std::move(first), std::move(second)};
     }
 
-    PrimaLuceAck command(std::string_view verb, std::string_view node, const std::string& inner) {
+    PrimaLuceAck command(std::string_view verb, std::string_view node, const std::string& inner,
+                         const std::function<void()>& before_send) {
         std::lock_guard<std::mutex> lock(io_mutex_);
         ensure_open_locked();
         const std::string req = request(verb, node, inner);
+        if (before_send) before_send();
         std::optional<std::string> reply;
         try {
             reply = exchange_locked(req, kReplyTimeoutMs);
@@ -648,8 +564,9 @@ std::pair<json::Value, json::Value> Transport::get_pair(std::string_view node, s
     return io_->get_pair(node, a, b);
 }
 
-PrimaLuceAck Transport::command(std::string_view verb, std::string_view node, const std::string& inner) {
-    return io_->command(verb, node, inner);
+PrimaLuceAck Transport::command(std::string_view verb, std::string_view node, const std::string& inner,
+                                const std::function<void()>& before_send) {
+    return io_->command(verb, node, inner, before_send);
 }
 
 std::string Transport::exchange(const std::string& req, int timeout_ms) { return io_->exchange(req, timeout_ms); }

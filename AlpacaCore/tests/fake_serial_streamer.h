@@ -103,6 +103,8 @@ public:
         return frame_;
     }
     void set_muted(bool muted) { muted_.store(muted); }
+    /// Put @p bytes on the line once, from the caller's thread: with the stream muted, the only frame the driver gets.
+    void push(const std::string& bytes) { pty_write_bounded(pty_.master_fd(), bytes, stop_); }
     /// Frames written to the pty so far.
     long long frames_sent() const { return frames_sent_.load(); }
     /// Returns once the worker has finished two passes after this call: a frame it was writing when

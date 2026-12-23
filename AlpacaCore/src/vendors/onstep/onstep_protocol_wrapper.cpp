@@ -13,11 +13,11 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
-#include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/util/serial_read.h>
+#include <alpacacore/util/serial_scan.h>
 #include <alpacacore/util/sexagesimal.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/util/tcp_connect.h>
@@ -39,6 +39,8 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -47,9 +49,9 @@
 #include <map>
 #include <mutex>
 #include <optional>
-#include <set>
 #include <sstream>
 #include <thread>
+#include <utility>
 
 namespace alpacacore::vendor::onstep {
 
@@ -331,22 +333,15 @@ std::string probe_query(util::SerialLink& link, const char* cmd, int budget_ms) 
     return resp;
 }
 
-// Probe a serial port for an OnStep controller by sending :GVP# and checking
-// for "OnStep" or "On-Step" in the response; on a match, also read :GVN#
-// (into @p version) under the same claim, so no other scan or connect can
-// take the port between the two. Returns the :GVP# identity, or "" when the
-// port is not an OnStep controller or could not be opened (a refused claim
-// is logged at DEBUG: the port belongs to a connected device or another
-// scan is still probing it).
-std::string probe_onstep_port(const std::string& port_path, std::string& version,
-                              const detail::SerialScanForTesting& scan) {
+// Keep one claim across the identity and firmware queries. A valid identity with no firmware is still a match.
+std::optional<std::string> probe_onstep_port(const std::string& port_path, OnStepProbeWaits waits) {
     std::string error;
     util::SerialLink link = util::SerialLink::open(
         port_path, util::SerialClaimKind::Probe, kSerialOwner,
         [](struct termios& tty) { configure_onstep_line(tty, B9600); }, &error);
     if (!link) {
         ALPACA_LOG_DEBUG("OnStep", "Not probing " + port_path + ": " + error);
-        return "";
+        return std::nullopt;
     }
     const int fd = link.fd();
     tcflush(fd, TCIOFLUSH);
@@ -355,74 +350,30 @@ std::string probe_onstep_port(const std::string& port_path, std::string& version
     // try the identity handshake. Two attempts: first waits for boot, second
     // is a quick retry in case the first command landed mid-boot.
     for (int attempt = 0; attempt < 2; ++attempt) {
-        std::this_thread::sleep_for(attempt == 0 ? scan.boot_wait : scan.retry_wait);
+        std::this_thread::sleep_for(attempt == 0 ? waits.boot : waits.retry);
         tcflush(fd, TCIOFLUSH);
 
         const std::string response = probe_query(link, ":GVP#", 3000);
         if (response.find("OnStep") != std::string::npos || response.find("On-Step") != std::string::npos) {
             tcflush(fd, TCIOFLUSH);
-            version = probe_query(link, ":GVN#", 2000);
-            return response;
+            auto version = probe_query(link, ":GVN#", 2000);
+            std::string message = "Found OnStep mount on ";
+            message.append(port_path).append(" (").append(response).append(")");
+            ALPACA_LOG_DEBUG("OnStep", message);
+            return version;
         }
 
         ALPACA_LOG_DEBUG("OnStep",
                          "Probe attempt " + std::to_string(attempt + 1) + " got no OnStep identity from " + port_path);
     }
-    return "";
+    return std::nullopt;
 }
 
-// The raw /dev/ttyUSB*//dev/ttyACM* fallback below has no by-id symlink name
-// to filter on, so without this check it would open EVERY serial device on
-// the box -- unrelated FTDI dongles, GPS receivers, or a flat panel/focuser
-// sharing the same ttyUSB/ttyACM namespace -- not just OnStep-shaped
-// hardware. Filters the raw fallback exactly as narrowly as the by-id loop
-// below via the shared sysfs vendor-descriptor helper. Returns false --
-// never probe -- if the descriptor can't be read.
-bool raw_port_looks_like_onstep_candidate(const std::string& port_path, const std::string& tty_class_dir) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class_dir);
-    if (!descriptor) return false;
-    return alpacacore::util::usb_tty_descriptor_matches(*descriptor, onstep_usb_tokens());
+// The TCP read slice a test installed (detail::set_tcp_read_slice_for_testing), in ms; 0 is the production slice.
+std::atomic<int>& tcp_read_slice_override_ms() {
+    static std::atomic<int> ms{0};
+    return ms;
 }
-
-// Lists /dev entries whose filename starts with prefix (e.g. "ttyUSB"),
-// sorted for deterministic probe order. Unlike a fixed `for (i = 0; i < N;
-// ++i)` loop over /dev/<prefix>0..N-1, this doesn't silently stop looking on
-// a box with N or more matching devices already enumerated -- there's no
-// hardware limit on how many USB-serial adapters can be plugged into a hub.
-// Built entirely on std::error_code overloads (matching
-// alpacacore::util::list_serial_by_id()'s pattern) so a mid-scan unplug ends
-// the scan with whatever entries were already found instead of throwing
-// filesystem_error out of the whole enumeration.
-// `results` by value and filled in place (callers pass none): the caller owns it, so the closing brace here has no
-// cleanup of its own.
-std::vector<std::string> list_dev_nodes_with_prefix(const std::string& dev_dir, const std::string& prefix,
-                                                    std::vector<std::string> results = {}) {
-    std::error_code dir_ec;
-    for (auto it = std::filesystem::directory_iterator(dev_dir, dir_ec);
-         !dir_ec && it != std::filesystem::directory_iterator(); it.increment(dir_ec)) {
-        const std::string name = it->path().filename().string();
-        if (name.compare(0, prefix.size(), prefix) == 0) {
-            results.push_back(it->path().string());
-        }
-    }
-    std::sort(results.begin(), results.end());
-    return results;
-}
-
-// The scan's roots and probe waits (detail::set_serial_scan_for_testing()); the defaults unless a test set them.
-std::mutex& serial_scan_mutex() {
-    static std::mutex m;
-    return m;
-}
-std::optional<detail::SerialScanForTesting>& serial_scan_override() {
-    static std::optional<detail::SerialScanForTesting> scan;
-    return scan;
-}
-detail::SerialScanForTesting serial_scan_settings() {
-    std::lock_guard<std::mutex> lock(serial_scan_mutex());
-    return serial_scan_override().value_or(detail::SerialScanForTesting{});
-}
-
 // Never destroyed: a link still held at exit disconnects from its destructor,
 // after function-local statics built later than it are gone.
 std::mutex& link_loss_hook_mutex() {
@@ -464,11 +415,108 @@ std::mutex& link_registry_mutex() {
     return *m;
 }
 
-std::map<std::string, std::weak_ptr<OnStepProtocolWrapper>>& link_registry() {
+std::condition_variable& link_registry_cv() {       // a slot's opener is done, or its link closed
+    static auto* cv = new std::condition_variable;  // NOLINT(cppcoreguidelines-owning-memory): never destroyed
+    return *cv;
+}
+
+// One key's place in the registry. The registry mutex is a leaf held for the map only, never across an open, a close
+// or a link_alive() (#3922).
+struct LinkSlot {
+    std::weak_ptr<OnStepProtocolWrapper> link;
+    // The number of the link `link` names, until its destructor has closed the port; 0 for none. Set with an expired
+    // `link`, the last holder is still closing it.
+    std::uint64_t open_id = 0;
+    bool opening = false;  // one acquire() is looking at or opening this key's link
+};
+
+std::map<std::string, LinkSlot>& link_registry() {
     // NOLINTNEXTLINE(cppcoreguidelines-owning-memory): never destroyed (exit order)
-    static auto* registry = new std::map<std::string, std::weak_ptr<OnStepProtocolWrapper>>;
+    static auto* registry = new std::map<std::string, LinkSlot>;
     return *registry;
 }
+
+// Caller holds link_registry_mutex().
+void drop_idle_slot_locked(std::map<std::string, LinkSlot>::iterator slot) {
+    if (!slot->second.opening && slot->second.open_id == 0) {
+        link_registry().erase(slot);
+    }
+}
+
+// A registered link's deleter: the port closes in the destructor, and only then is the key free to open again. A
+// lost link another one has replaced no longer has a say in the slot.
+struct RegisteredLinkDeleter {
+    std::string key;
+    std::uint64_t id;
+    void operator()(OnStepProtocolWrapper* link) const {
+        delete link;  // NOLINT(cppcoreguidelines-owning-memory): the shared_ptr's deleter
+        {
+            std::lock_guard<std::mutex> lock(link_registry_mutex());
+            const auto slot = link_registry().find(key);
+            if (slot != link_registry().end() && slot->second.open_id == id) {
+                slot->second.open_id = 0;
+                drop_idle_slot_locked(slot);
+            }
+        }
+        link_registry_cv().notify_all();
+    }
+};
+
+// The one acquire() at work on a key. Waits for another one, and for a closing link, up to `cancel`.
+class LinkOpenerRole {
+public:
+    LinkOpenerRole(std::string key, const std::atomic<bool>* cancel) : key_(std::move(key)) {
+        constexpr auto kCancelCheck = std::chrono::milliseconds(50);
+        std::unique_lock<std::mutex> lock(link_registry_mutex());
+        for (bool waited = false; cancel == nullptr || !cancel->load(); waited = true) {
+            LinkSlot& slot = link_registry()[key_];
+            if (!slot.opening) {
+                link_ = slot.link.lock();
+                if (link_ || slot.open_id == 0) {
+                    slot.opening = true;
+                    held_ = true;
+                    return;
+                }
+            }
+            if (!waited) {
+                lock.unlock();
+                run_link_loss_hook(detail::LinkLossHookPoint::AcquireWaits);
+                lock.lock();
+                continue;  // the key may be free by now
+            }
+            link_registry_cv().wait_for(lock, kCancelCheck);
+        }
+    }
+    ~LinkOpenerRole() {
+        if (!held_) return;
+        {
+            std::lock_guard<std::mutex> lock(link_registry_mutex());
+            const auto slot = link_registry().find(key_);
+            slot->second.opening = false;
+            drop_idle_slot_locked(slot);
+        }
+        link_registry_cv().notify_all();
+    }
+    LinkOpenerRole(const LinkOpenerRole&) = delete;
+    LinkOpenerRole& operator=(const LinkOpenerRole&) = delete;
+
+    /// False: cancelled before the key was free.
+    explicit operator bool() const { return held_; }
+    /// The link registered on the key, live or lost; null when there is none.
+    std::shared_ptr<OnStepProtocolWrapper> take_link() { return std::move(link_); }
+
+    void publish(const std::shared_ptr<OnStepProtocolWrapper>& link, std::uint64_t id) {
+        std::lock_guard<std::mutex> lock(link_registry_mutex());
+        LinkSlot& slot = link_registry()[key_];
+        slot.link = link;
+        slot.open_id = id;
+    }
+
+private:
+    const std::string key_;
+    std::shared_ptr<OnStepProtocolWrapper> link_;
+    bool held_ = false;
+};
 
 // The controller a ConnectionInfo names: the serial port by its canonical path (a by-id symlink and the node it
 // points at are one port), or the host and TCP port as typed.
@@ -514,96 +562,20 @@ bool is_onstepx_version(const std::string& version) {
     return digits > 0 && digits <= 4 && std::stoi(version.substr(0, digits)) >= 10;
 }
 
-std::vector<OnStepPortInfo> enumerate_onstep_ports() {
-    const detail::SerialScanForTesting scan = serial_scan_settings();
-    std::vector<OnStepPortInfo> results;
-
-    // Resolved (canonical) paths already probed via by-id, so the raw-node
-    // pass below never re-opens a port the by-id pass already tried.
-    std::set<std::string> probed;
-
-    // One candidate, in scan order (#1202). A port another vendor's connected
-    // device holds is never opened. A port a connected OnStep mount holds is
-    // not probed either, but keeps its place in the results so the auto-detect
-    // index of every other mount stays stable; a driver that picks it joins
-    // that open link through acquire() (#2223), as the focuser's auto-detect does.
-    auto consider = [&results, &scan](const std::string& resolved, const std::string& name) {
-        switch (util::serial_candidate_use(resolved, kSerialOwner)) {
-            case util::SerialCandidateUse::HeldByOther:
-                ALPACA_LOG_DEBUG("OnStep", "Skipping " + resolved + ": held by another connected device");
-                return;
-            case util::SerialCandidateUse::HeldBySibling:
-                ALPACA_LOG_DEBUG("OnStep", "Not probing " + resolved + ": a connected OnStep device holds it");
-                results.push_back({resolved, name, ""});
-                return;
-            case util::SerialCandidateUse::Free:
-                break;
-        }
-        ALPACA_LOG_INFO("OnStep", "Probing " + resolved + (name.empty() ? "" : " (" + name + ")") + "...");
-        std::string version;
-        const std::string identity = probe_onstep_port(resolved, version, scan);
-        if (!identity.empty()) {
-            ALPACA_LOG_INFO("OnStep", "Found OnStep mount on " + resolved + " (" + identity + ")");
-            results.push_back({resolved, name, version});
-        }
+std::vector<OnStepPortInfo> enumerate_onstep_ports(const catalog::AttachedDeviceRoots& roots, OnStepProbeWaits waits) {
+    const auto matches = [](const std::string&, const auto& descriptor) {
+        return descriptor && util::usb_tty_descriptor_matches(*descriptor, onstep_usb_tokens());
     };
-
-    const std::filesystem::path serial_by_id(scan.by_id_dir);
-    if (alpacacore::util::path_exists(serial_by_id)) {
-        for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
-            const std::string& name = sym.name;
-
-            bool is_candidate =
-                (name.find("Prolific") != std::string::npos) || (name.find("PL2303") != std::string::npos) ||
-                (name.find("067b") != std::string::npos) || (name.find("FTDI") != std::string::npos) ||
-                (name.find("0403") != std::string::npos) || (name.find("CP210") != std::string::npos) ||
-                (name.find("10c4") != std::string::npos) || (name.find("Silicon_Labs") != std::string::npos) ||
-                (name.find("CH340") != std::string::npos) || (name.find("CH341") != std::string::npos) ||
-                (name.find("1a86") != std::string::npos) || (name.find("USB_Serial") != std::string::npos) ||
-                (name.find("USB-Serial") != std::string::npos) || (name.find("Arduino") != std::string::npos) ||
-                (name.find("Teensy") != std::string::npos);
-            if (!is_candidate) continue;
-
-            // error_code overload: a device unplugged after the directory
-            // scan leaves a dangling symlink; skip it instead of aborting
-            // the whole enumeration and discarding results already found.
-            std::error_code canon_ec;
-            std::string resolved = std::filesystem::canonical(sym.path, canon_ec).string();
-            if (canon_ec) continue;
-            probed.insert(resolved);
-            consider(resolved, name);
-        }
+    // The legacy by-id matcher also accepted USB-Serial. Keep raw probes limited to the catalog descriptors.
+    auto by_id = onstep_usb_tokens();
+    by_id.emplace_back("USB-Serial");
+    const auto identify = [waits](const std::string& path) { return probe_onstep_port(path, waits); };
+    std::vector<OnStepPortInfo> ports;
+    for (auto& port : util::scan_serial_ports<std::string>(
+             roots, {kSerialOwner, by_id, matches, "OnStep mount", identify, "OnStep"})) {
+        ports.push_back({std::move(port.path), std::move(port.by_id_name), std::move(port.info).value_or("")});
     }
-
-    // Always also probe raw device nodes directly, not only when
-    // /dev/serial/by-id is absent. Generic Prolific/FTDI/CP210x/CH340
-    // adapters (used by OnStep's serial cable, and commonly also by other
-    // devices on the same box) can report identical descriptor strings with
-    // no per-device serial number, so when two such adapters are plugged in
-    // at once, udev's by-id naming collides and only ONE of them gets a
-    // symlink -- the other is silently absent from by-id even though the
-    // directory itself exists, so the loop above never sees it. Cover BOTH
-    // naming schemes here too: classic USB-serial adapters enumerate as
-    // /dev/ttyUSBn, while Arduino Mega/Due/Teensy/ESP32 boards running
-    // OnStep commonly enumerate as /dev/ttyACMn (native USB-CDC).
-    for (const char* prefix : {"ttyUSB", "ttyACM"}) {
-        for (const std::string& port : list_dev_nodes_with_prefix(scan.dev_dir, prefix)) {
-            // Hot-pluggable node: it can vanish between the directory scan
-            // above and here (or during the probe below). Use the
-            // error_code overload so a mid-scan unplug skips this port
-            // instead of throwing filesystem_error out of the whole
-            // enumeration.
-            std::error_code canon_ec;
-            std::string resolved = std::filesystem::canonical(port, canon_ec).string();
-            if (canon_ec) continue;
-            if (probed.count(resolved) != 0) continue;
-            if (!raw_port_looks_like_onstep_candidate(resolved, scan.tty_class_dir)) continue;
-            probed.insert(resolved);
-            consider(resolved, "");
-        }
-    }
-
-    return results;
+    return ports;
 }
 
 class OnStepProtocolWrapper::Impl {
@@ -758,9 +730,10 @@ public:
                 if (!present) {
                     reason = "the adapter at " + link_path_ + " was removed or re-enumerated";
                 }
-            } else if (link_socket_fd_ >= 0) {
+            } else {
                 // The fd is recorded under this lock and cleared under it before the close (disconnect_locked()),
-                // so it is still open here. A hangup is a lost link at once, as a removed node is (#2220).
+                // so it is still open here. A hangup is a lost link at once, as a removed node is (#2220). With no
+                // fd (-1, a Disconnect got in first) poll() reports no hangup.
                 present = !socket_hung_up(link_socket_fd_);
                 if (!present) {
                     reason = "the controller at " + link_endpoint_ + " closed the connection";
@@ -1672,8 +1645,11 @@ private:
     // The read slice of the byte-at-a-time loop: kSerialReadSliceMs over
     // serial, the socket's SO_RCVTIMEO (kSocketTimeoutMs) over TCP.
     std::chrono::milliseconds read_slice() const {
-        return std::chrono::milliseconds(connection_type_ == ConnectionType::Serial ? kSerialReadSliceMs
-                                                                                    : kSocketTimeoutMs);
+        if (connection_type_ == ConnectionType::Serial) {
+            return std::chrono::milliseconds(kSerialReadSliceMs);
+        }
+        const int override_ms = tcp_read_slice_override_ms().load(std::memory_order_relaxed);
+        return std::chrono::milliseconds(override_ms > 0 ? override_ms : kSocketTimeoutMs);
     }
 
     // One read for both transports: util::read_until on the tty or
@@ -1945,35 +1921,36 @@ OnStepProtocolWrapper::~OnStepProtocolWrapper() = default;
 std::shared_ptr<OnStepProtocolWrapper> OnStepProtocolWrapper::acquire(const ConnectionInfo& info, std::string* error,
                                                                       const std::atomic<bool>* cancel) {
     const std::string key = link_key(info);
-    std::lock_guard<std::mutex> lock(link_registry_mutex());
-    auto& registry = link_registry();
-    if (const auto it = registry.find(key); it != registry.end()) {
-        if (auto live = it->second.lock()) {
-            if (live->link_alive()) {
-                const ConnectionInfo& opened = live->pimpl_->connection_info();
-                if (info.type == ConnectionType::Serial && info.baud_rate != opened.baud_rate) {
-                    ALPACA_LOG_WARN("OnStep", "Joining the open link on " + info.port_path + " at its " +
-                                                  std::to_string(opened.baud_rate) + " baud, not the " +
-                                                  std::to_string(info.baud_rate) + " this device is set to");
-                }
-                return live;
-            }
-            run_link_loss_hook(detail::LinkLossHookPoint::AcquireFoundLost);
-            live->pimpl_->close_lost_link();
+    LinkOpenerRole role(key, cancel);
+    if (!role) {
+        if (error != nullptr) {
+            *error = "the connect was cancelled";
         }
-        registry.erase(it);
+        return nullptr;
     }
-    for (auto it = registry.begin(); it != registry.end();) {
-        it = it->second.expired() ? registry.erase(it) : std::next(it);
+    if (const auto live = role.take_link()) {
+        if (live->link_alive()) {
+            const ConnectionInfo& opened = live->pimpl_->connection_info();
+            if (info.type == ConnectionType::Serial && info.baud_rate != opened.baud_rate) {
+                ALPACA_LOG_WARN("OnStep", "Joining the open link on " + info.port_path + " at its " +
+                                              std::to_string(opened.baud_rate) + " baud, not the " +
+                                              std::to_string(info.baud_rate) + " this device is set to");
+            }
+            return live;
+        }
+        run_link_loss_hook(detail::LinkLossHookPoint::AcquireFoundLost);
+        live->pimpl_->close_lost_link();
     }
-    auto link = std::make_shared<OnStepProtocolWrapper>();
+    static std::atomic<std::uint64_t> last_id{0};
+    const std::uint64_t id = ++last_id;
+    const std::shared_ptr<OnStepProtocolWrapper> link(new OnStepProtocolWrapper(), RegisteredLinkDeleter{key, id});
     if (!link->connect(info, cancel)) {
         if (error != nullptr) {
             *error = link->last_connect_error();
         }
         return nullptr;
     }
-    registry[key] = link;
+    role.publish(link, id);
     return link;
 }
 
@@ -2187,16 +2164,17 @@ void set_link_loss_hook(std::function<void(LinkLossHookPoint)> hook) {
 }
 
 void run_connection_check_hook() { run_link_loss_hook(LinkLossHookPoint::AfterConnectionCheck); }
+void run_link_read_hook() { run_link_loss_hook(LinkLossHookPoint::BeforeLinkRead); }
 
-void set_serial_scan_for_testing(std::optional<SerialScanForTesting> scan) {
-    std::lock_guard<std::mutex> lock(serial_scan_mutex());
-    serial_scan_override() = std::move(scan);
+void set_tcp_read_slice_for_testing(std::chrono::milliseconds slice) {
+    tcp_read_slice_override_ms().store(slice.count() > 0 ? static_cast<int>(slice.count()) : 0,
+                                       std::memory_order_relaxed);
 }
 
 std::shared_ptr<OnStepProtocolWrapper> registered_link_for_testing(const ConnectionInfo& info) {
     std::lock_guard<std::mutex> lock(link_registry_mutex());
     const auto it = link_registry().find(link_key(info));
-    return it == link_registry().end() ? nullptr : it->second.lock();
+    return it == link_registry().end() ? nullptr : it->second.link.lock();
 }
 }  // namespace detail
 

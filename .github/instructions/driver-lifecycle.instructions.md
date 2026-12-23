@@ -44,15 +44,22 @@ vendor-agnostic; do them in the driver from the start.
   in a public section, never by hand (issue #1757; `scripts/check_connect_error_hook.py`
   fails a driver without it); `set_connected` gates with
   `record_disconnect_if_connect_in_flight(...)` / `consume_pending_disconnect()`
-  after taking the driver mutex, before the idempotency early-return. A driver
+  after taking the driver mutex, before the idempotency early-return. A Connect that
+  consumes a Disconnect becomes that Disconnect (`connected = false`), not a return: of a
+  lost link it still drops the reason (issue #3922; adopted by the ToupTek, Altair, Player
+  One and QHY camera drivers and their ToupTek and Player One accessories). A driver
   with an extra sync-connect window the base can't see (e.g. the AFW's
   mutex-released homing poll) records it itself via
   `record_pending_disconnect()`. **A driver whose `set_connected(true)` is itself slow
   (a serial handshake, an HTTP fetch, a GPIO request) must also hold a driver-level
   `transition_mutex_` across the whole of `set_connected()`** (issue #528): the base gates
   only see an *async* connect, so a sync disconnect landing inside a sync connect saw
-  "not connected" twice and returned as a no-op while the connect stored true. Guard
-  `set_connected()` against `set_connected()` only; never take it in a getter.
+  "not connected" twice and returned as a no-op while the connect stored true. Never
+  take `transition_mutex_` in a getter. A command may also take it when its wire exchange
+  and state update must stay in one connection, as for Bisque MoveAxis and Celestron
+  NexStar's site and time writes. Such a command can wait several seconds for a connect
+  handshake or disconnect. Where the wrapper owns the I/O lock, the order is
+  `transition_mutex_` → `initiator_mutex_` → wrapper I/O lock → `mutex_` (decision 0016).
   **A pending network connect can be cancelled** (#2712): `connect_cancel()` is one atomic flag,
   cleared when a connect task starts, set when a Disconnect is recorded against it (async or
   sync gate), cleared when the task ends. A mount driver passes it to its wrapper's connect,
@@ -60,17 +67,20 @@ vendor-agnostic; do them in the driver from the start.
   50 ms, and the driver throws `connect_cancel_message("<device>")` ("<device> connection
   cancelled by Disconnect"). It reaches the lookup and the connect only: handshake reads keep
   their own timeouts. A flag, not a callback or a virtual (decision 0013 rule 5); a driver that
-  does not read it is unaffected. All seven mount drivers (Bisque, Celestron NexStar and CGX,
-  iOptron, OnStep, SynScan, ZWO) pass it.
+  does not read it is unaffected. All eight mount drivers that connect through it (Bisque, Celestron NexStar and
+  CGX, iOptron, OnStep, Rainbow Astro, SynScan, ZWO) and the OnStep focuser, rotator and switch pass it.
 - **Operation task threads: use the slot where a driver has adopted it.** The Celestron
   (NexStar and CGX), SynScan, Sky-Watcher and iOptron telescope drivers, the Bisque telescope's pulse guide, the OnStep
-  telescope's MoveAxis re-send (#1378), Park/FindHome tail (#1430), status poll (#1783; its slot is `util::PolledState`'s since #2495) and pulse-end tick (`pulse_measurement_`, a one-shot measurement slot that publishes through the module), the ZWO telescope's GOTO setup, pulse drain, disconnect teardown, telemetry poll (#1918) and host clock re-sync (#2419), the OnStep, Celestron NexStar and SynScan host clock re-syncs (#2419), the ZWO camera's pulse-guide turn-off (#1667), the QHY camera's temperature, telemetry, cooler-off and pulse-guide bodies (#1736), the SVBONY camera's pulse drain (#2735), and the Gemini focuser and flat panel run their operation bodies (async slew,
+  telescope's MoveAxis re-send (#1378), Park/FindHome tail (#1430), status poll (#1783; its slot is `util::PolledState`'s since #2495) and pulse-end tick (`pulse_measurement_`, a one-shot measurement slot that publishes through the module), the ZWO telescope's GOTO setup, pulse drain, disconnect teardown, telemetry poll (#1918) and host clock re-sync (#2419), the OnStep, Celestron NexStar and SynScan host clock re-syncs (#2419), the Rainbow Astro telescope's motion, pulse-end, stop-verify and host clock re-sync bodies, the ZWO camera's pulse-guide turn-off (#1667), the QHY camera's temperature, telemetry, cooler-off and pulse-guide bodies (#1736), the SVBONY camera's pulse drain (#2735), and the Gemini focuser and flat panel run their operation bodies (async slew,
   park, home, pulse-guide timer, slew-completion tail, move re-send) in a `util::AsyncOperation` slot
   (`AlpacaCore/include/alpacacore/util/async_operation.h`, [decision 0006](../../docs/decisions/0006-async-operation-ownership.md)).
   The slot owns thread start, reaping of replaced bodies, cancelled-vs-superseded stop
   reasons, cancellable `ctx.wait_for()` polling, the kept failure and the join at
   destruction; it never detaches a thread. **A new driver must not hand-roll a task
   thread (no own `std::thread` member, no `reap_*`/`task_wait_for` helper): use the slot.**
+  `wait_for_return()` waits for the current body to return without cancelling it (#3621).
+  Exclude concurrent `start()` and `cancel_all_and_join()` calls while waiting.
+  Hold no lock the body still needs.
   Call `start()` and `cancel_all_and_join()` without the driver `mutex_` held, join the
   slots in the destructor before members are destroyed, and never call `start()` or
   `cancel_all_and_join()` from a body of the same slot (the paragraph after rule 10 in the
@@ -124,7 +134,8 @@ vendor-agnostic; do them in the driver from the start.
   slot mutex, the `StateSnapshot` mutex, the `util::PolledState` mutexes (a driver
   that composes `PolledState` for its poll-fed frame), the `util::CaptureSession` mutex (a
   camera that composes the session; it never nests with the slot mutex), the
-  `util::LinkLostStamp` mutex, the `util::LostLinkLatch` mutex (#3308) and the telescope's `util::MoveAxisLeaseBook` mutex (a MoveAxis cap's
+  `util::LinkLostStamp` mutex, the `util::LostLinkLatch` mutex (#3308), the `util::TestHook` mutex (one per
+  hook, held only to swap or copy the function, #3887) and the telescope's `util::MoveAxisLeaseBook` mutex (a MoveAxis cap's
   `note_axis_stopped()`, #2856) are leaves that nest under `mutex_` (decisions 0006, 0009, 0010,
   0016, 0020). `util::MoveAxisCap` (#3304) adds no leaf: its `latest()` is one atomic load, and `arm()` and
   `cancel()` are an atomic serial bump plus the slot mutex, so they run under `mutex_`; its per-axis start lock is taken first, with no driver

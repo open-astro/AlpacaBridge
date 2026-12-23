@@ -1,0 +1,3 @@
+### Changed (tooling)
+
+- **Nightly build: the ASan + UBSan link uses lld** (CI, issue #3654). BFD ld could not link the all-vendor ASan test binary (`relocation truncated to fit: R_AARCH64_CALL26`, nightlies of 2026-12-07), so the job had moved to gold. From the nightly of 2026-12-14, gold's binary failed every iOptron serial case that builds `FakeIoptronSerial` with a UBSan report in `std::string::_M_get_allocator()`, which the trace shows called from the fake's constructor where the code calls the move constructor. The test file had not changed since the passing nightly. The same objects linked with lld pass all 39 `[ioptron][serial]` cases on a Debian 13 VM; gold did not reproduce the failure there, so the next nightly is the proof.

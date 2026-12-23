@@ -32,12 +32,14 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <typeinfo>
 #include <utility>
 #include <vector>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_http_client.h"
+#include "fake_observingconditions_source.h"
 #include "fake_task_clock.h"
 #include "loopback_http_server.h"
 
@@ -50,23 +52,23 @@ using alpacacore::test::error_code_of;
 // The scripted HTTP client's canned feed: temperature (50 F = 10 C) and humidity, observed now.
 std::string canned_feed() {
     const long long now = static_cast<long long>(std::time(nullptr));
-    return R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0},"outHumidity":{"value":40.0},"dateTime":{"value":)" +
+    return R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0,"units":"\u00b0F"},"outHumidity":{"value":40.0},"dateTime":{"value":)" +
            std::to_string(now) + "}}}}";
 }
 
 // Temperature and humidity only, observed now.
 std::string weewx_payload() {
     const long long now = static_cast<long long>(std::time(nullptr));
-    return R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0},"outHumidity":{"value":40.0},"dateTime":{"value":)" +
+    return R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0,"units":"\u00b0F"},"outHumidity":{"value":40.0},"dateTime":{"value":)" +
            std::to_string(now) + "}}}}";
 }
 
 // Every sensor the driver can serve, observed `age_s` seconds ago.
 std::string full_payload(long long age_s = 0) {
     const long long at = static_cast<long long>(std::time(nullptr)) - age_s;
-    return R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0},"outHumidity":{"value":40.0},)"
-           R"("dewpoint":{"value":32.0},"wind_speed":{"value":10.0},"barometer":{"value":30.0},)"
-           R"("sqm":{"value":21.3},"sqmTemp":{"value":41.0},"dateTime":{"value":)" +
+    return R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0,"units":"\u00b0F"},"outHumidity":{"value":40.0},)"
+           R"("dewpoint":{"value":32.0,"units":"\u00b0F"},"wind_speed":{"value":10.0,"units":"mph"},"pressure":{"value":30.0,"units":"inHg"},)"
+           R"("sqm":{"value":21.3},"sqmTemp":{"value":41.0,"units":"\u00b0F"},"dateTime":{"value":)" +
            std::to_string(at) + "}}}}";
 }
 
@@ -136,9 +138,10 @@ TEST_CASE("WeeWX current parsing", "[weewx]") {
             "outHumidity": {"value": 40.0, "units": "%"},
             "dewpoint": {"value": 32.0, "units": "\u00b0F"},
             "wind_speed": {"value": 10.0, "units": "mph"},
-            "barometer": {"value": 30.0, "units": "inHg"},
+            "barometer": {"value": 30.9, "units": "inHg"},
+            "pressure": {"value": 30.0, "units": "inHg"},
             "sqm": {"value": 21.3},
-            "sqmTemp": {"value": 41.0}
+            "sqmTemp": {"value": 41.0, "units": "\u00b0F"}
         },
         "daily_captures": {
             "rows": [
@@ -175,12 +178,12 @@ TEST_CASE("WeeWX current parsing - an unreadable value is unset", "[weewx]") {
     using alpacacore::vendor::weewx::parse_weewx_current;
     const auto values =
         parse_weewx_current(R"({"lcd_datasheet":{"current":{"outTemp":{"value":null},"outHumidity":{"value":"abc"},)"
-                            R"("dewpoint":{"value":32.0},"barometer":30.0}}})");
+                            R"("dewpoint":{"value":32.0,"units":"\u00b0F"},"pressure":30.0}}})");
     REQUIRE(values.has_value());
     CHECK(std::isnan(values->temperature_c));
     CHECK(std::isnan(values->humidity));
     CHECK(std::abs(values->dewpoint_c - 0.0) < 1e-6);
-    CHECK(std::isnan(values->pressure_hpa));  // "barometer" has no "value" after it
+    CHECK(std::isnan(values->pressure_hpa));  // "pressure" has no "value" after it
 
     const auto no_colon = parse_weewx_current(R"({"lcd_datasheet":{"current":{"sqm":{"value"}}}})");
     REQUIRE(no_colon.has_value());
@@ -403,7 +406,7 @@ TEST_CASE("WeeWX ObservingConditions Driver - Refresh pulls a new reading", "[we
     CHECK(std::abs(driver->get_temperature() - 10.0) < 1e-6);
 
     feed.set_body(
-        R"({"lcd_datasheet":{"current":{"outTemp":{"value":68.0},"outHumidity":{"value":55.0},"dateTime":{"value":)" +
+        R"({"lcd_datasheet":{"current":{"outTemp":{"value":68.0,"units":"\u00b0F"},"outHumidity":{"value":55.0},"dateTime":{"value":)" +
         std::to_string(static_cast<long long>(std::time(nullptr))) + "}}}}");
     driver->refresh();
     CHECK(std::abs(driver->get_temperature() - 20.0) < 1e-6);
@@ -427,12 +430,14 @@ TEST_CASE("WeeWX ObservingConditions Driver - stale observation time is reported
 TEST_CASE("WeeWX ObservingConditions Driver - a future observation time falls back to the fetch time", "[weewx]") {
     // Issue #3025: a station clock a few seconds ahead, one far ahead, and an epoch between 9.3e9 and 1e12 s (past
     // the int64 nanosecond range of system_clock, below the 1e12 milliseconds rescale) all give a small age, never a
-    // negative one.
+    // negative one. An epoch of exactly 1e12 is still seconds, not milliseconds (#3416): rescaled, it would read as
+    // September 2001.
     const long long now = static_cast<long long>(std::time(nullptr));
-    for (const long long epoch : {now + 5, now + 3'000'000'000LL, 500'000'000'000LL}) {
+    for (const long long epoch : {now + 5, now + 3'000'000'000LL, 500'000'000'000LL, 1'000'000'000'000LL}) {
         FakeWeeWxFeed feed;
-        feed.set_body(R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0},"dateTime":{"value":)" +
-                      std::to_string(epoch) + "}}}}");
+        feed.set_body(
+            R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0,"units":"\u00b0F"},"dateTime":{"value":)" +
+            std::to_string(epoch) + "}}}}");
         auto driver = make_driver(feed);
         driver->set_connected(true);
         REQUIRE(driver->get_connected());
@@ -467,7 +472,7 @@ TEST_CASE("WeeWX ObservingConditions Driver - connect refuses malformed replies"
     CHECK(error_code_of([&] { driver->set_connected(true); }) == driver_exception);
     feed.set_body(R"({"lcd_datasheet":{"current":)");  // truncated
     CHECK(error_code_of([&] { driver->set_connected(true); }) == driver_exception);
-    feed.set_body(R"({"lcd_datasheet":{"other":{"outTemp":{"value":50.0}}}})");  // no current block
+    feed.set_body(R"({"lcd_datasheet":{"other":{"outTemp":{"value":50.0,"units":"\u00b0F"}}}})");  // no current block
     CHECK(error_code_of([&] { driver->set_connected(true); }) == driver_exception);
     feed.set_body("");
     CHECK(error_code_of([&] { driver->set_connected(true); }) == driver_exception);
@@ -945,8 +950,8 @@ TEST_CASE("WeeWX ObservingConditions Driver - a lost feed drops its cached senso
         }
         const std::string now = std::to_string(static_cast<long long>(std::time(nullptr)));
         const std::string rh = humidity.load() ? R"("outHumidity":{"value":40.0},)" : "";
-        return R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0},)" + rh + R"("dateTime":{"value":)" + now +
-               "}}}}";
+        return R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0,"units":"\u00b0F"},)" + rh +
+               R"("dateTime":{"value":)" + now + "}}}}";
     }};
     alpacacore::vendor::weewx::WeeWxHttpConfig config;
     config.url = "http://localhost:9999/dummy";
@@ -1114,7 +1119,8 @@ namespace {
 std::string feed_with(const std::string& current, std::optional<long long> generation_s = std::nullopt) {
     const std::string generation =
         generation_s ? R"("generation_time":{"value":)" + std::to_string(*generation_s) + "}," : std::string{};
-    return "{" + generation + R"("lcd_datasheet":{"current":{"outTemp":{"value":50.0},)" + current + "}}}";
+    return "{" + generation + R"("lcd_datasheet":{"current":{"outTemp":{"value":50.0,"units":"\u00b0F"},)" + current +
+           "}}}";
 }
 
 long long now_s() { return static_cast<long long>(std::time(nullptr)); }
@@ -1165,7 +1171,7 @@ namespace {
 // A feed whose current block opens with a bare dateTime of `epoch`, before the sensors.
 std::string feed_with_bare_epoch_first(long long epoch) {
     return R"({"lcd_datasheet":{"current":{"dateTime":)" + std::to_string(epoch) +
-           R"(,"outTemp":{"value":43.7},"outHumidity":{"value":40.0}}}})";
+           R"(,"outTemp":{"value":43.7,"units":"\u00b0F"},"outHumidity":{"value":40.0}}}})";
 }
 
 }  // namespace
@@ -1218,25 +1224,58 @@ TEST_CASE("WeeWX current parsing - a sensor object with no value never takes the
     }
 }
 
+// #3483: a sensor object with no "value" of its own never takes a "value" member of the current block that follows it.
+// Falsified by: weewx_observingconditions_driver.cpp object_body() taking `close + open - 1` characters, so a
+// nested object's body runs on past its own closing brace into the members after it.
+TEST_CASE("WeeWX current parsing - a sensor object with no value never takes a value member after it", "[weewx]") {
+    const auto values = alpacacore::vendor::weewx::parse_weewx_current(
+        R"({"lcd_datasheet":{"current":{"outTemp":{"units":"F"},"value":40.0,"outHumidity":{"value":40.0}}}})");
+    REQUIRE(values.has_value());
+    CHECK(std::isnan(values->temperature_c));
+    CHECK(std::abs(values->humidity - 40.0) < 1e-6);
+}
+
+// A "value" member is read wherever it stands in its sensor's object, after any number of other members.
+// Falsified by: weewx_observingconditions_driver.cpp parse_numeric_value() comparing `start` with 42 instead of
+// text.size(), so a value that starts 42 or more characters into its object is unset.
+TEST_CASE("WeeWX current parsing - a value after long members of its object is read", "[weewx]") {
+    const auto values = alpacacore::vendor::weewx::parse_weewx_current(
+        R"({"lcd_datasheet":{"current":{"outTemp":{"units":"degree_F","label":"Outside Temperature","value":50.0}}}})");
+    REQUIRE(values.has_value());
+    CHECK(std::abs(values->temperature_c - 10.0) < 1e-6);
+}
+
+// The parser reads only the bytes it is given: a payload cut off before its closing brace has no lcd_datasheet, even
+// when the byte after the view would close it.
+// Falsified by: weewx_observingconditions_driver.cpp closing_bracket() looping while `i <= text.size()`, so it
+// reads the brace one past the view and closes the cut-off payload with it.
+TEST_CASE("WeeWX current parsing - a payload cut off before its last brace is refused", "[weewx]") {
+    const std::string whole = R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0,"units":"\u00b0F"}}}})";
+    REQUIRE(alpacacore::vendor::weewx::parse_weewx_current(whole).has_value());
+    const std::string_view cut(whole.data(), whole.size() - 1);
+    CHECK_FALSE(alpacacore::vendor::weewx::parse_weewx_current(cut).has_value());
+}
+
 // #3483: a current key that holds no object is no current block, never the object of the field after it.
 TEST_CASE("WeeWX current parsing - a current key that holds no object is refused", "[weewx]") {
     using alpacacore::vendor::weewx::parse_weewx_current;
-    CHECK_FALSE(
-        parse_weewx_current(R"({"lcd_datasheet":{"current":null,"daily":{"outTemp":{"value":50.0}}}})").has_value());
+    CHECK_FALSE(parse_weewx_current(
+                    R"({"lcd_datasheet":{"current":null,"daily":{"outTemp":{"value":50.0,"units":"\u00b0F"}}}})")
+                    .has_value());
 }
 
 // #3483: a string that spells a sensor key is not that key, and a brace or an escaped quote inside a string does not
 // end the sensor's object.
 TEST_CASE("WeeWX current parsing - a string value is never read as a key or a brace", "[weewx]") {
     const auto values = alpacacore::vendor::weewx::parse_weewx_current(
-        R"({"lcd_datasheet":{"current":{"station":"outTemp","outHumidity":{"units":"} \"value\":1","value":40.0}}}})");
+        R"({"lcd_datasheet":{"current":{"station":"outTemp","outHumidity":{"note":"} \"value\":1","value":40.0}}}})");
     REQUIRE(values.has_value());
     CHECK(std::isnan(values->temperature_c));
     CHECK(std::abs(values->humidity - 40.0) < 1e-6);
 
     // A brace inside a string that never closes (a cut-off reply) does not close the datasheet either.
     CHECK_FALSE(alpacacore::vendor::weewx::parse_weewx_current(
-                    R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0}},"note":"}})")
+                    R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0,"units":"\u00b0F"}},"note":"}})")
                     .has_value());
 }
 
@@ -1245,9 +1284,9 @@ TEST_CASE("WeeWX current parsing - a string value is never read as a key or a br
 TEST_CASE("WeeWX current parsing - a key is read only as a member of its own object", "[weewx]") {
     using alpacacore::vendor::weewx::parse_weewx_current;
     const char* const payloads[] = {
-        R"({"lcd_datasheet":{"current":{"x":{"outTemp":5},"outTemp":{"value":50.0}}}})",
-        R"({"skins":{"lcd_datasheet":"on"},"lcd_datasheet":{"current":{"outTemp":{"value":50.0}}}})",
-        R"({"lcd_datasheet":{"current":{"a \"outTemp":{"value":99.0},"outTemp":{"value":50.0}}}})",
+        R"({"lcd_datasheet":{"current":{"x":{"outTemp":5},"outTemp":{"value":50.0,"units":"\u00b0F"}}}})",
+        R"({"skins":{"lcd_datasheet":"on"},"lcd_datasheet":{"current":{"outTemp":{"value":50.0,"units":"\u00b0F"}}}})",
+        R"({"lcd_datasheet":{"current":{"a \"outTemp":{"value":99.0,"units":"\u00b0F"},"outTemp":{"value":50.0,"units":"\u00b0F"}}}})",
     };
     for (const char* payload : payloads) {
         INFO("payload=" << payload);
@@ -1262,15 +1301,16 @@ TEST_CASE("WeeWX current parsing - a key is read only as a member of its own obj
 TEST_CASE("WeeWX ObservingConditions Driver - each observation time fallback reads its own object's key", "[weewx]") {
     const std::string datasheet_time = R"("dateTime":{"value":)" + std::to_string(now_s() - 600) + "}";
     for (const char* current_time : {"null", R"("n/a")", R"({"value":0})"}) {
-        const double age = temperature_age_over(R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0},"dateTime":)" +
-                                                std::string(current_time) + "}," + datasheet_time + "}}");
+        const double age = temperature_age_over(
+            R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0,"units":"\u00b0F"},"dateTime":)" +
+            std::string(current_time) + "}," + datasheet_time + "}}");
         INFO("current dateTime=" << current_time << " age=" << age);
         CHECK(age >= 599.0);
         CHECK(age < 640.0);
     }
 
     const double generation = temperature_age_over(
-        R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0}},"generation_time":{"value":)" +
+        R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0,"units":"\u00b0F"}},"generation_time":{"value":)" +
         std::to_string(now_s() - 3600) + R"(}},"generation_time":{"value":)" + std::to_string(now_s() - 600) + "}}");
     INFO("generation=" << generation);
     CHECK(generation >= 599.0);
@@ -1293,7 +1333,7 @@ TEST_CASE("WeeWX ObservingConditions Driver - a refused poll thread fails the Co
     alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
     alpacacore::test::FakeHttpClient fake{canned_feed};
     auto driver = make_fake_driver(fake, clock);
-    alpacacore::vendor::weewx::set_poll_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+    alpacacore::vendor::weewx::seams_for_testing(*driver).poll_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
     CHECK(error_code_of([&] { driver->set_connected(true); }) == alpacacore::AlpacaError::DriverException);
@@ -1301,8 +1341,8 @@ TEST_CASE("WeeWX ObservingConditions Driver - a refused poll thread fails the Co
     CHECK(error_code_of([&] { (void)driver->get_temperature(); }) == alpacacore::AlpacaError::NotConnected);
     CHECK(clock.waiter_count() == 0);
 
-    alpacacore::vendor::weewx::set_poll_spawn_for_testing(
-        *driver, [](std::function<void()> body) { return std::thread(std::move(body)); });
+    alpacacore::vendor::weewx::seams_for_testing(*driver).poll_spawn.set(
+        [](std::function<void()> body) { return std::thread(std::move(body)); });
     connect_parked(*driver, clock);
     CHECK(std::abs(driver->get_temperature() - 10.0) < 1e-6);
     driver->set_connected(false);
@@ -1334,7 +1374,7 @@ TEST_CASE("WeeWX ObservingConditions Driver - a fetch that throws a non-std exce
 // 32 F (where every scale factor gives 0 C) converts by 5/9. A feed with no sqmTemp leaves the sky temperature unset.
 TEST_CASE("WeeWX current parsing - the current block ends at its own brace", "[weewx]") {
     const auto values = alpacacore::vendor::weewx::parse_weewx_current(
-        R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0},"dewpoint":{"value":50.0}},"sqm":{"value":9.0}}})");
+        R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0,"units":"\u00b0F"},"dewpoint":{"value":50.0,"units":"\u00b0F"}},"sqm":{"value":9.0}}})");
     REQUIRE(values.has_value());
     CHECK(std::isnan(values->sky_quality));
     CHECK(std::abs(values->dewpoint_c - 10.0) < 1e-6);
@@ -1359,8 +1399,9 @@ TEST_CASE("WeeWX ObservingConditions Driver - a sensor the feed never served is 
         driver->set_connected(false);
     };
     absent_over(R"("outHumidity":{"value":40.0})", "Temperature", [](auto& d) { return d.get_temperature(); });
-    absent_over(R"("outTemp":{"value":50.0})", "Humidity", [](auto& d) { return d.get_humidity(); });
-    absent_over(R"("outTemp":{"value":50.0})", "SkyTemperature", [](auto& d) { return d.get_sky_temperature(); });
+    absent_over(R"("outTemp":{"value":50.0,"units":"\u00b0F"})", "Humidity", [](auto& d) { return d.get_humidity(); });
+    absent_over(R"("outTemp":{"value":50.0,"units":"\u00b0F"})", "SkyTemperature",
+                [](auto& d) { return d.get_sky_temperature(); });
 }
 
 // #2959 (Mull trial): every served sensor has its own age, not only the ones the empty name reaches first.
@@ -1383,7 +1424,7 @@ TEST_CASE("WeeWX ObservingConditions Driver - TimeSinceLastUpdate answers for ev
 // number read from some other key.
 TEST_CASE("WeeWX ObservingConditions Driver - a feed with no observation time is stamped at the fetch", "[weewx]") {
     const double age = temperature_age_over(
-        R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0},"outHumidity":{"value":40.0},"sqm":{"value":21.3}}}})");
+        R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0,"units":"\u00b0F"},"outHumidity":{"value":40.0},"sqm":{"value":21.3}}}})");
     INFO("age=" << age);
     CHECK(age >= 0.0);
     CHECK(age < 5.0);
@@ -1392,16 +1433,18 @@ TEST_CASE("WeeWX ObservingConditions Driver - a feed with no observation time is
 // #2959 (Mull trial): a dateTime beside `current` is the fallback, and only when `current` has none.
 TEST_CASE("WeeWX ObservingConditions Driver - the lcd_datasheet dateTime is read only when current has none",
           "[weewx]") {
-    const double beside = temperature_age_over(R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0}},)"
-                                               R"("dateTime":{"value":)" +
-                                               std::to_string(now_s() - 600) + "}}}");
+    const double beside =
+        temperature_age_over(R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0,"units":"\u00b0F"}},)"
+                             R"("dateTime":{"value":)" +
+                             std::to_string(now_s() - 600) + "}}}");
     INFO("beside=" << beside);
     CHECK(beside >= 599.0);
     CHECK(beside < 640.0);
 
-    const double both = temperature_age_over(
-        R"({"lcd_datasheet":{"dateTime":{"value":)" + std::to_string(now_s() - 3600) +
-        R"(},"current":{"outTemp":{"value":50.0},"dateTime":{"value":)" + std::to_string(now_s() - 600) + "}}}}");
+    const double both =
+        temperature_age_over(R"({"lcd_datasheet":{"dateTime":{"value":)" + std::to_string(now_s() - 3600) +
+                             R"(},"current":{"outTemp":{"value":50.0,"units":"\u00b0F"},"dateTime":{"value":)" +
+                             std::to_string(now_s() - 600) + "}}}}");
     INFO("both=" << both);
     CHECK(both >= 599.0);
     CHECK(both < 640.0);
@@ -1540,4 +1583,343 @@ TEST_CASE(
     fake.fail_next(0);
     connect_parked(*driver, clock);
     CHECK_FALSE(consume_link_lost_at_for_testing(*driver).has_value());  // the Connect consumed it
+}
+
+// #3416: an observation time equal to the bridge's clock at the fetch is not ahead of it, so it is the stamp (cut to
+// whole seconds), not the fetch time.
+TEST_CASE("WeeWX current parsing - an observation time equal to the fetch time is kept", "[weewx]") {
+    using std::chrono::system_clock;
+    const auto fetched = system_clock::time_point(std::chrono::milliseconds(1'800'000'000'500LL));
+    const auto stamp = alpacacore::vendor::weewx::parse_weewx_timestamp_for_testing(
+        R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0,"units":"\u00b0F"},"dateTime":{"value":1800000000.5}}}})",
+        fetched);
+    CHECK(stamp == system_clock::time_point(std::chrono::seconds(1'800'000'000LL)));
+}
+
+// #3416: the empty name answers the newest sensor time wherever that sensor sits in the map, so each sensor in turn
+// is the only one a Refresh updates.
+TEST_CASE("WeeWX ObservingConditions Driver - TimeSinceLastUpdate empty name finds the newest sensor anywhere",
+          "[weewx]") {
+    const std::vector<std::string> sensors{"outTemp",  "outHumidity", "dewpoint", "wind_speed",
+                                           "pressure", "sqm",         "sqmTemp"};
+    const auto unit_of = [](const std::string& key) {
+        if (key == "wind_speed") return "mph";
+        if (key == "pressure") return "inHg";
+        return key == "outHumidity" ? "%" : "F";
+    };
+    auto feed_of = [&](const std::vector<std::string>& keys, long long at) {
+        std::string current;
+        for (const auto& key : keys) current += "\"" + key + R"(":{"value":30.0,"units":")" + unit_of(key) + R"("},)";
+        return R"({"lcd_datasheet":{"current":{)" + current + R"("dateTime":{"value":)" + std::to_string(at) + "}}}}";
+    };
+    for (const auto& newest : sensors) {
+        const std::string old_feed = feed_of(sensors, now_s() - 1000);
+        const std::string new_feed = feed_of({newest}, now_s() - 10);
+        std::atomic<bool> refreshed{false};
+        alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
+        alpacacore::test::FakeHttpClient fake{[&] { return refreshed.load() ? new_feed : old_feed; }};
+        auto driver = make_fake_driver(fake, clock);
+        connect_parked(*driver, clock);
+        refreshed.store(true);
+        driver->refresh();
+        const double any = driver->get_time_since_last_update("");
+        INFO("newest=" << newest << " any=" << any);
+        CHECK(any >= 9.0);
+        CHECK(any < 60.0);
+        driver->set_connected(false);
+    }
+}
+
+namespace {
+
+// Holds every connection task on `held` until the case releases it, so a Disconnect lands while the Connect is queued.
+std::function<std::thread(std::function<void()>)> held_spawn(alpacacore::test::Latch& held) {
+    return [&held](std::function<void()> body) {
+        return std::thread([&held, body = std::move(body)] {
+            held.block();
+            body();
+        });
+    };
+}
+
+}  // namespace
+
+// #3416: a Disconnect while an async Connect's task has not started records itself against the connect and returns;
+// the connect task then finds it at entry and stays down without fetching (the base's obligations 4 and 5).
+TEST_CASE("WeeWX ObservingConditions Driver - a Disconnect before the async Connect task runs keeps it down",
+          "[weewx]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
+    alpacacore::test::FakeHttpClient fake{canned_feed};
+    alpacacore::test::Latch held;  // before the driver: its task blocks on it
+    auto driver = make_fake_driver(fake, clock);
+    alpacacore::vendor::weewx::seams_for_testing(*driver).connection_spawn.set(held_spawn(held));
+    driver->connect();
+    REQUIRE(held.wait_entered());  // the injected spawn runs the task, not the base's own thread
+    driver->set_connected(false);
+    held.release();
+    REQUIRE(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }));
+    CHECK_FALSE(driver->get_connected());
+    CHECK_FALSE(driver->get_connecting());
+    CHECK(fake.calls() == 0);
+}
+
+// #3416: a Disconnect of a connected driver while a no-op Connect's task is held tears down at once (it is recorded
+// too, so the held connect cannot undo it).
+TEST_CASE("WeeWX ObservingConditions Driver - a Disconnect during a held no-op Connect disconnects at once",
+          "[weewx]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
+    alpacacore::test::FakeHttpClient fake{canned_feed};
+    alpacacore::test::Latch held;  // before the driver: its task blocks on it
+    auto driver = make_fake_driver(fake, clock);
+    alpacacore::vendor::weewx::seams_for_testing(*driver).connection_spawn.set(held_spawn(held));
+    connect_parked(*driver, clock);
+    driver->connect();
+    REQUIRE(driver->get_connecting());
+    driver->set_connected(false);
+    CHECK_FALSE(driver->get_connected());
+    held.release();
+    REQUIRE(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }));
+    CHECK_FALSE(driver->get_connected());
+}
+
+// Decision 0009 rule 5: after a loss, a Disconnect recorded against a held reconnect (Connected already false, so it
+// returns without a teardown) still ends the kept fault text; the reconnect then finds it at entry and stays down.
+TEST_CASE("WeeWX ObservingConditions Driver - a Disconnect recorded against a reconnect ends the kept fault",
+          "[weewx]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
+    alpacacore::test::FakeHttpClient fake{canned_feed};
+    alpacacore::test::Latch held;  // before the driver: its task blocks on it
+    auto driver = make_fake_driver(fake, clock);
+    connect_parked(*driver, clock);
+    fake.fail_next(1000);
+    lose_feed(clock);
+    REQUIRE_FALSE(driver->get_connected());
+    REQUIRE_FALSE(driver->get_link_fault().empty());
+
+    fake.fail_next(0);
+    const auto calls = fake.calls();
+    alpacacore::vendor::weewx::seams_for_testing(*driver).connection_spawn.set(held_spawn(held));
+    driver->connect();
+    REQUIRE(driver->get_connecting());
+    driver->set_connected(false);
+    CHECK(driver->get_link_fault().empty());
+    held.release();
+    REQUIRE(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    CHECK(fake.calls() == calls);
+}
+
+// The seam documents std::bad_cast for a driver the factories did not build (Mull run 50470332417).
+// Falsified by: weewx_observingconditions_driver.cpp seams_for_testing() dropping the reference cast's bad_cast throw,
+// so it reaches seams() through a null driver.
+TEST_CASE("WeeWX ObservingConditions Driver - the connection spawn seam refuses another driver", "[weewx]") {
+    alpacacore::test::FakeObservingConditionsSource foreign;
+    CHECK_THROWS_AS(alpacacore::vendor::weewx::seams_for_testing(foreign), std::bad_cast);
+}
+
+namespace {
+
+// A feed whose current block is `current`, with no observation time.
+std::string feed_of(const std::string& current) { return R"({"lcd_datasheet":{"current":{)" + current + "}}}"; }
+
+}  // namespace
+
+// #3916: the same weather in WeeWX's three unit systems (US, METRIC and METRICWX, with WeeWX's own labels) reads the
+// same: 10 C, dew point 5 C, 12 m/s, 800 hPa at the station, 5 C sky sensor.
+// Falsified by: weewx_observingconditions_driver.cpp read_sensor() always converting with units.front() (the metric
+// temperature reads -12.2 and the metric wind 19.3).
+TEST_CASE("WeeWX current parsing - US, metric and metric-wx feeds give the same readings", "[weewx]") {
+    const std::string us =
+        feed_of(R"("outTemp":{"value":50.0,"units":"\u00b0F"},"outHumidity":{"value":40.0,"units":"%"},)"
+                R"("dewpoint":{"value":41.0,"units":"\u00b0F"},"wind_speed":{"value":26.8432355,"units":" mph"},)"
+                R"("pressure":{"value":23.6239987,"units":" inHg"},"sqmTemp":{"value":41.0,"units":"\u00b0F"})");
+    const std::string metric =
+        feed_of(R"("outTemp":{"value":10.0,"units":"\u00b0C"},"outHumidity":{"value":40.0,"units":"%"},)"
+                R"("dewpoint":{"value":5.0,"units":"\u00b0C"},"wind_speed":{"value":43.2,"units":" km/h"},)"
+                R"("pressure":{"value":800.0,"units":" mbar"},"sqmTemp":{"value":5.0,"units":"\u00b0C"})");
+    const std::string metric_wx =
+        feed_of(R"("outTemp":{"value":10.0,"units":"\u00b0C"},"outHumidity":{"value":40.0,"units":"%"},)"
+                R"("dewpoint":{"value":5.0,"units":"\u00b0C"},"wind_speed":{"value":12.0,"units":" m/s"},)"
+                R"("pressure":{"value":800.0,"units":" mbar"},"sqmTemp":{"value":5.0,"units":"\u00b0C"})");
+    for (const std::string& payload : {us, metric, metric_wx}) {
+        INFO(payload);
+        const auto v = alpacacore::vendor::weewx::parse_weewx_current(payload);
+        REQUIRE(v.has_value());
+        CHECK(std::abs(v->temperature_c - 10.0) < 1e-6);
+        CHECK(std::abs(v->humidity - 40.0) < 1e-6);
+        CHECK(std::abs(v->dewpoint_c - 5.0) < 1e-6);
+        CHECK(std::abs(v->wind_speed_ms - 12.0) < 1e-5);
+        CHECK(std::abs(v->pressure_hpa - 800.0) < 1e-3);
+        CHECK(std::abs(v->sky_temperature_c - 5.0) < 1e-6);
+    }
+}
+
+// #3916: every label the driver knows, in each way a feed can write it: the degree sign as UTF-8, a JSON escape or an
+// HTML entity or left out (WeeWX's strict_ascii encoding), an escaped '/', spaces and either case.
+// Falsified by: weewx_observingconditions_driver.cpp normalize_unit() not removing "&#176;" (the html_entities feed is
+// refused).
+TEST_CASE("WeeWX current parsing - each known unit label converts to the ASCOM unit", "[weewx]") {
+    using alpacacore::vendor::weewx::WeeWxCurrentValues;
+    struct Row {
+        const char* key;
+        double WeeWxCurrentValues::*member;
+        const char* label;
+        double expected;  // of a value of 100
+    };
+    constexpr double knot = 51.4444444;
+    const Row rows[] = {
+        {"outTemp", &WeeWxCurrentValues::temperature_c, "\xC2\xB0\x46", 37.7777778},
+        {"outTemp", &WeeWxCurrentValues::temperature_c, "\\u00b0F", 37.7777778},
+        {"outTemp", &WeeWxCurrentValues::temperature_c, "\\u00B0F", 37.7777778},
+        {"outTemp", &WeeWxCurrentValues::temperature_c, "&#176;F", 37.7777778},
+        {"outTemp", &WeeWxCurrentValues::temperature_c, "&deg;F", 37.7777778},
+        {"outTemp", &WeeWxCurrentValues::temperature_c, "degree_F", 37.7777778},
+        {"outTemp", &WeeWxCurrentValues::temperature_c, "C", 100.0},
+        {"outTemp", &WeeWxCurrentValues::temperature_c, "degree_C", 100.0},
+        {"outTemp", &WeeWxCurrentValues::temperature_c, "K", -173.15},
+        {"outTemp", &WeeWxCurrentValues::temperature_c, "degree_K", -173.15},
+        {"outHumidity", &WeeWxCurrentValues::humidity, "%", 100.0},
+        {"outHumidity", &WeeWxCurrentValues::humidity, "percent", 100.0},
+        {"wind_speed", &WeeWxCurrentValues::wind_speed_ms, "MPH", 44.704},
+        {"wind_speed", &WeeWxCurrentValues::wind_speed_ms, "mile_per_hour", 44.704},
+        {"wind_speed", &WeeWxCurrentValues::wind_speed_ms, "km\\/h", 27.7777778},
+        {"wind_speed", &WeeWxCurrentValues::wind_speed_ms, "kmh", 27.7777778},
+        {"wind_speed", &WeeWxCurrentValues::wind_speed_ms, "kph", 27.7777778},
+        {"wind_speed", &WeeWxCurrentValues::wind_speed_ms, "km_per_hour", 27.7777778},
+        {"wind_speed", &WeeWxCurrentValues::wind_speed_ms, "m/s", 100.0},
+        {"wind_speed", &WeeWxCurrentValues::wind_speed_ms, "mps", 100.0},
+        {"wind_speed", &WeeWxCurrentValues::wind_speed_ms, "meter_per_second", 100.0},
+        {"wind_speed", &WeeWxCurrentValues::wind_speed_ms, " knots", knot},
+        {"wind_speed", &WeeWxCurrentValues::wind_speed_ms, "knot", knot},
+        {"wind_speed", &WeeWxCurrentValues::wind_speed_ms, "kn", knot},
+        {"wind_speed", &WeeWxCurrentValues::wind_speed_ms, "kt", knot},
+        {"wind_speed", &WeeWxCurrentValues::wind_speed_ms, "kts", knot},
+        {"pressure", &WeeWxCurrentValues::pressure_hpa, "inHg", 3386.38866667},
+        {"pressure", &WeeWxCurrentValues::pressure_hpa, "mbar", 100.0},
+        {"pressure", &WeeWxCurrentValues::pressure_hpa, "hPa", 100.0},
+        {"pressure", &WeeWxCurrentValues::pressure_hpa, "kPa", 1000.0},
+        {"pressure", &WeeWxCurrentValues::pressure_hpa, "mmHg", 133.322387},
+    };
+    for (const Row& row : rows) {
+        INFO(row.key << " in " << row.label);
+        const auto v = alpacacore::vendor::weewx::parse_weewx_current(
+            feed_of("\"" + std::string(row.key) + R"(":{"value":100.0,"units":")" + row.label + "\"}"));
+        REQUIRE(v.has_value());
+        CHECK(std::abs((*v).*(row.member) - row.expected) < 1e-5);
+    }
+}
+
+// #3916: a value whose unit is missing or unknown is never served as a number: its getter raises DriverException with
+// the reason (a safety monitor reads ValueNotSet and PropertyNotImplemented as "no such rule"), the other sensors keep
+// answering, and the sensor recovers when the feed names a known unit. The reason holds no raw byte of the feed.
+// Falsified by: weewx_observingconditions_driver.cpp get_value_or_nan() without its last_snapshot_.refused check (the
+// wind reads ValueNotSet).
+TEST_CASE("WeeWX ObservingConditions Driver - an unknown unit raises for that sensor only", "[weewx]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
+    std::string wind = R"({"value":9.0,"units":" Bft"})";
+    alpacacore::test::FakeHttpClient fake;
+    fake.set_body_source([&wind] {
+        return feed_of(R"("outTemp":{"value":10.0,"units":"C"},"outHumidity":{"value":40.0},"wind_speed":)" + wind);
+    });
+    auto driver = make_fake_driver(fake, clock, std::chrono::seconds(900));
+    connect_parked(*driver, clock);
+    const auto wind_error = [&](const std::string& reading) {
+        wind = reading;
+        driver->refresh();
+        CHECK(std::abs(driver->get_temperature() - 10.0) < 1e-6);
+        CHECK(std::abs(driver->get_humidity() - 40.0) < 1e-6);
+        CHECK(error_code_of([&] { (void)driver->get_wind_speed(); }) == alpacacore::AlpacaError::DriverException);
+        return alpaca_message_of([&] { (void)driver->get_wind_speed(); });
+    };
+    CHECK(wind_error(wind) == "WeeWX wind_speed has a unit this driver does not know: bft");
+    CHECK(driver->get_time_since_last_update("WindSpeed") == -1.0);  // never had a value
+    CHECK(driver->get_sensor_description("WindSpeed") == "Wind speed (WeeWX wind_speed)");
+    for (const auto& state : driver->get_device_state()) {
+        CHECK(state.name != "WindSpeed");
+    }
+    CHECK(wind_error(R"({"value":9.0})") == "WeeWX wind_speed has no units in the feed");
+    CHECK(wind_error(R"({"value":9.0,"units":7})") == "WeeWX wind_speed has no units in the feed");
+    CHECK(wind_error("{\"value\":9.0,\"units\":\"\xFF\x01 0123456789abcdefgh\"}") ==
+          "WeeWX wind_speed has a unit this driver does not know: ?"
+          "?0123456789abcd");
+
+    wind = R"({"value":9.0,"units":"m/s"})";
+    driver->refresh();
+    CHECK(std::abs(driver->get_wind_speed() - 9.0) < 1e-6);
+    CHECK(driver->get_time_since_last_update("WindSpeed") >= 0.0);
+    driver->set_connected(false);
+}
+
+// #3916: a humidity in anything but percent is refused too, and a value that is no finite number is unset, not
+// refused.
+// Falsified by: weewx_observingconditions_driver.cpp read_sensor() without its std::isfinite() check (the temperature
+// of 1e999 F is refused or served instead of unset).
+TEST_CASE("WeeWX ObservingConditions Driver - a humidity ratio is refused and an infinite value is unset", "[weewx]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
+    alpacacore::test::FakeHttpClient fake{
+        [] { return feed_of(R"("outTemp":{"value":1e999,"units":"x"},"outHumidity":{"value":0.4,"units":"ratio"})"); }};
+    auto driver = make_fake_driver(fake, clock);
+    connect_parked(*driver, clock);
+    CHECK(error_code_of([&] { (void)driver->get_humidity(); }) == alpacacore::AlpacaError::DriverException);
+    CHECK(error_code_of([&] { (void)driver->get_temperature(); }) == alpacacore::AlpacaError::PropertyNotImplemented);
+    driver->set_connected(false);
+}
+
+// #3916: ASCOM's Pressure is the pressure at the site. A station that reports only WeeWX's sea-level barometer has no
+// Pressure, and one that reports both serves its station pressure.
+// Falsified by: weewx_observingconditions_driver.cpp parse_snapshot() reading "barometer" for pressure_hpa.
+TEST_CASE("WeeWX ObservingConditions Driver - the sea-level barometer is never the Pressure", "[weewx]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
+    std::string station;
+    alpacacore::test::FakeHttpClient fake;
+    fake.set_body_source([&station] {
+        return feed_of(R"("outHumidity":{"value":40.0},"barometer":{"value":1013.0,"units":"mbar"})" + station);
+    });
+    auto driver = make_fake_driver(fake, clock, std::chrono::seconds(900));
+    connect_parked(*driver, clock);
+    CHECK(error_code_of([&] { (void)driver->get_pressure(); }) == alpacacore::AlpacaError::PropertyNotImplemented);
+
+    station = R"(,"pressure":{"value":795.0,"units":"mbar"})";
+    driver->refresh();
+    CHECK(std::abs(driver->get_pressure() - 795.0) < 1e-6);
+    CHECK(driver->get_sensor_description("Pressure") == "Pressure at the station (WeeWX pressure)");
+    driver->set_connected(false);
+}
+
+// #3922: a Refresh whose fetch started before a poll's and ends after it serves nothing: the poll's newer reading
+// stays, and so does a fault latched since. The poll runs inside the Refresh's fetch, so the order is fixed.
+// Falsified by: weewx_observingconditions_driver.cpp commit_snapshot_locked() without its fetch_serial check (the
+// Refresh puts 10 C back over 20 C and clears the fault).
+TEST_CASE("WeeWX ObservingConditions Driver - a slow Refresh never overwrites a newer poll", "[weewx]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
+    const auto at = [](int c) { return feed_of(R"("outTemp":{"value":)" + std::to_string(c) + R"(,"units":"C"})"); };
+    alpacacore::test::FakeHttpClient fake{[&] { return at(10); }};
+    auto driver = make_fake_driver(fake, clock);
+    connect_parked(*driver, clock);
+
+    bool with_fault = false;
+    const auto slow_refresh = [&] {
+        std::atomic<bool> first{true};
+        fake.set_body_source([&] {
+            if (!first.exchange(false)) return at(20);  // the poll's fetch
+            poll_once(clock);
+            if (with_fault) {
+                fake.fail_next(3);
+                latch_fault(clock);
+            }
+            return at(10);
+        });
+        driver->refresh();
+        fake.set_body_source([&] { return at(20); });
+    };
+    slow_refresh();
+    CHECK(std::abs(driver->get_temperature() - 20.0) < 1e-6);
+
+    with_fault = true;
+    slow_refresh();
+    CHECK_FALSE(driver->get_link_fault().empty());
+    driver->refresh();  // one that starts now is newer than everything served
+    CHECK(driver->get_link_fault().empty());
+    driver->set_connected(false);
 }

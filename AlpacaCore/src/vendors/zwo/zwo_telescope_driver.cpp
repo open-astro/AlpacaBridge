@@ -97,6 +97,9 @@ constexpr auto kDefaultSlewTimeout = std::chrono::minutes(15);
 constexpr auto kParkMotionSettle = std::chrono::seconds(2);
 constexpr auto kPulseGuideHold = std::chrono::milliseconds(500);
 
+// Every Dec offset write takes this bound (#3832): +/-90, as Sync always did; only Sync moves it more than a pulse.
+double bound_dec_offset(double degrees) { return std::clamp(degrees, -90.0, 90.0); }
+
 std::int64_t floor_div(std::int64_t value, std::int64_t divisor) {
     std::int64_t quotient = value / divisor;
     const std::int64_t remainder = value % divisor;
@@ -233,7 +236,15 @@ public:
           pending_site_latitude_(site_latitude_deg),
           pending_site_longitude_(site_longitude_deg),
           pending_site_elevation_(site_elevation_m),
-          sync_time_on_connect_(sync_time_on_connect.value_or(true)) {}
+          sync_time_on_connect_(sync_time_on_connect.value_or(true)) {
+        seams_.goto_spawn.bind(goto_slot_);
+        seams_.teardown_spawn.bind(teardown_slot_);
+        seams_.pulse_spawn.bind_sink([this](const util::TestSpawn::Spawn& spawn) {
+            for (auto& slot : pulse_slot_) slot.set_spawn_for_testing(spawn);
+        });
+        seams_.move_axis_cap_spawn.bind(move_axis_cap_);
+        seams_.clock_resync_spawn.bind(clock_resync_slot_);
+    }
 
     enum class CloseTarget : std::uint8_t { Driver, Transport };
 
@@ -361,6 +372,7 @@ public:
         if (!connected) {
             connected_.store(false);
             caches_ready_.store(false);
+            seams_.stop_verify("disconnecting");  // test seam
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 snapshot_.reset();
@@ -393,8 +405,7 @@ public:
             teardown_slot_.start([this](util::OperationContext&) {
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
-                    manual_axis_slewing_[0] = false;
-                    manual_axis_slewing_[1] = false;
+                    clear_jogs_locked();
                     slew_hold_.clear();
                     for (auto& pulse : pulse_) {
                         pulse.hold.clear();
@@ -441,8 +452,7 @@ public:
             // #2408: a redundant Connected=true (keep_telemetry_caches) keeps the bookkeeping of a motion still
             // running and the Sync offset, so the MoveAxis cap, the relink stop and the reported position hold.
             if (!keep_telemetry_caches) {
-                manual_axis_slewing_[0] = false;
-                manual_axis_slewing_[1] = false;
+                clear_jogs_locked();
                 slew_hold_.clear();
             }
             // Per axis (#2263). A kept drain (#2095) still runs the task it popped: the pulse window and the next
@@ -846,7 +856,7 @@ public:
         try {
             std::unique_lock<std::mutex> transition(transition_mutex_, std::try_to_lock);
             if (!transition.owns_lock()) {
-                if (clock_resync_hook_) clock_resync_hook_("deferred");  // test seam: between the try_lock and the flag
+                seams_.clock_resync("deferred");  // test seam: between the try_lock and the flag
                 host_clock_gate_.owe(event);
                 // The holder may have looked for the flag and released the lock before the store: look again here,
                 // so the change is never lost (and, while disconnected, is dropped now, not left for a reconnect).
@@ -1448,17 +1458,17 @@ public:
         // initiator_mutex_ keeps a SlewAsync from claiming between the fence and
         // the command; it is released before the tracking restore.
         std::unique_lock<std::mutex> initiator_lock(initiator_mutex_);
-        PendingCommand pending(*this, jog_pending_[axis]);  // a jog, from its claim until this call returns (#2459)
+        util::MotionOwner::JogStart jog;
         fence_goto();
-        if (initiator_hook_) initiator_hook_("MoveAxis fenced");  // test seam: after the fence, before the claim
+        seams_.initiator("MoveAxis fenced");  // test seam: after the fence, before the claim
         // open-astro#2094, #2263: a stop cancels and a jog claims this axis only, ending its queued and running guide
         // pulses, so no ":Mg" on this axis follows the command; a pulse on the other axis keeps running.
         if (stop) {
             stop_axes(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
         } else {
-            claim_move_axis(axis, pending);
+            claim_move_axis(axis, jog);
         }
-        if (initiator_hook_) initiator_hook_("MoveAxis");
+        seams_.initiator("MoveAxis");
 
         auto& protocol = protocol_;
 
@@ -1488,7 +1498,10 @@ public:
 
             std::optional<bool> restore_tracking;
             {
-                std::lock_guard<std::mutex> lock(mutex_);
+                std::unique_lock<std::mutex> lock(mutex_);
+                // #3905: a stop that threw never gets here, and leaves the jog and its cap.
+                end_caps(lock, util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
+                motion_owner_.set_jogging(axis, false);
                 manual_axis_slewing_[axis] = false;
                 restore_tracking = manual_axis_tracking_restore_[axis];
                 manual_axis_tracking_restore_[axis] = std::nullopt;
@@ -1511,19 +1524,7 @@ public:
                 write_frame_locked();
             }
             initiator_lock.unlock();
-
-            if (restore_tracking.has_value()) {
-                // Tracking can be dropped by stop/abort commands after manual motion; restore prior state.
-                const bool desired_tracking = restore_tracking.value();
-                try {
-                    set_tracking(desired_tracking);
-                } catch (const std::exception& ex) {
-                    ALPACA_LOG_WARN(
-                        "ZWO",
-                        "Unable to restore tracking state after MoveAxis stop: " +
-                            std::string(ex.what()));
-                }
-            }
+            restore_tracking_after_jog(restore_tracking);
             return;
         }
 
@@ -1558,7 +1559,7 @@ public:
         // forever (M9).
         try {
             const double multiplier = std::abs(rate) / kSiderealRateDegPerSec;
-            if (goto_send_hook_) goto_send_hook_(":Rv");
+            seams_.goto_send(":Rv");
             protocol.set_move_rate_sidereal_multiple(multiplier);
 
             if (axis == 0) {
@@ -1577,15 +1578,26 @@ public:
         } catch (...) {
             poll_pause_.store(false);
             restore_slew_hold(hold);
+            // #3905: the claim ended the cap of the jog this call renews, which may still run.
+            util::MoveAxisCap::Ticket kept;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (manual_axis_slewing_[axis]) kept = move_axis_cap_.arm(axis, move_axis_time_limit());
+            }
+            try {
+                move_axis_cap_.start(kept, move_axis_cap_body(axis));  // a default ticket starts nothing
+            } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): the send's own error is thrown
+            }
             throw;
         }
 
         poll_pause_.store(false);
-        if (initiator_hook_) initiator_hook_("MoveAxis sent");
+        seams_.initiator("MoveAxis sent");
 
         util::MoveAxisCap::Ticket cap;
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            jog.confirm();
             manual_axis_slewing_[axis] = true;
             // #2408, #2651: each non-zero MoveAxis restarts the dead-man, from the command's return.
             cap = move_axis_cap_.arm(axis, move_axis_time_limit());
@@ -1595,7 +1607,7 @@ public:
             park_command_active_ = false;
             park_motion_seen_ = false;
             parked_cached_ = false;
-            // Re-armed from the command's return, as before: landing still counts this guard (rule 3, open).
+            // Re-armed from the command's return.
             slew_hold_.arm(clock_.now(), std::chrono::seconds(2));
             // open-astro#575: a fresh initiator is a clean start -- a client
             // that jogs an axis after a failed GOTO must not be told the OLD
@@ -1611,8 +1623,9 @@ public:
     // util::MoveAxisCap owns the per-axis slots, the start guard and the deadline run. The driver supplies one start's
     // body: the verified stop's hooks of that axis, the outcome it keeps for Slewing until the next motion command or a
     // reconnect, and the stop of a refused start (fail closed). The body owns the move only while it is neither
-    // cancelled nor superseded (a renewal, a stop, a slew, Park, FindHome, AbortSlew or a disconnect ends it, in
-    // end_pulses()), and it takes no initiator_mutex_ (decision 0006).
+    // cancelled nor superseded, and it takes no initiator_mutex_ (decision 0006). A renewal ends it at its claim; a
+    // stop, a slew, Park, FindHome and AbortSlew once the jog's stop went out (end_caps(), #3905); so does a
+    // disconnect.
     util::MoveAxisCap::Body move_axis_cap_body(int axis) {
         return {
             .hooks = [this, axis](util::OperationContext& ctx) { return move_axis_cap_hooks(axis, ctx); },
@@ -1640,6 +1653,7 @@ public:
         }
         if (!other_axis_jogging) protocol_.abort_motion();
         std::lock_guard<std::mutex> lock(mutex_);
+        motion_owner_.cancel(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
         manual_axis_slewing_[axis] = false;
         hand_tracking_restore_to_other_axis_locked(axis);
         // As MoveAxis(axis, 0) ends the window (decision 0022 rule 2): with the other axis still jogging no ":Q" went
@@ -1647,6 +1661,25 @@ public:
         if (!other_axis_jogging) slew_hold_.clear();
         write_frame_locked();
         return true;
+    }
+
+    // Tracking can be dropped by stop/abort commands after manual motion: puts back the state the jog saved.
+    void restore_tracking_after_jog(const std::optional<bool>& saved) {
+        if (!saved.has_value()) return;
+        try {
+            set_tracking(*saved);
+        } catch (const std::exception& ex) {
+            ALPACA_LOG_WARN("ZWO", "Unable to restore tracking state after MoveAxis stop: " + std::string(ex.what()));
+        }
+    }
+
+    // Ends the caps of `axes`, whose jogs were stopped, and waits for a cap stop already past its gate: the next
+    // command follows it on the wire. `lock` (mutex_) is released while it waits.
+    void end_caps(std::unique_lock<std::mutex>& lock, std::uint8_t axes) {
+        for (int axis = 0; axis < 2; ++axis) {
+            if (has_axis(axes, axis)) move_axis_cap_.cancel(axis);
+        }
+        pulse_send_cv_.wait(lock, [this] { return cap_stops_in_flight_ == 0; });
     }
 
     // `axis` stops jogging: its saved Tracking state goes to the other axis while that one still jogs, as MoveAxis
@@ -1676,7 +1709,7 @@ public:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (!move_axis_cap_owns_locked(axis, ctx)) return;
-            other_busy = manual_axis_slewing_[1 - axis] || jog_pending_[1 - axis] != 0;
+            other_busy = motion_owner_.jogging(1 - axis);
             ++cap_stops_in_flight_;
         }
         struct EndStop {
@@ -1687,7 +1720,7 @@ public:
                 driver.pulse_send_cv_.notify_all();
             }
         } end_stop{*this};
-        if (goto_send_hook_) goto_send_hook_(axis == 0 ? ":Qe" : ":Qn");
+        seams_.goto_send(axis == 0 ? ":Qe" : ":Qn");
         if (axis == 0) {
             protocol_.stop_move_east();
             protocol_.stop_move_west();
@@ -1708,7 +1741,7 @@ public:
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (!connected_.load()) return std::nullopt;
-                if (manual_axis_slewing_[1 - axis] || jog_pending_[1 - axis] != 0) {
+                if (motion_owner_.jogging(1 - axis)) {
                     return util::MotionStatusReading{false, clock_.now()};
                 }
             }
@@ -1757,6 +1790,7 @@ public:
             return;
         }
         move_axis_leases().note_axis_stopped(axis);  // #2856: the book's MoveAxis ends with the driver's jog
+        motion_owner_.cancel(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
         manual_axis_slewing_[axis] = false;
         hand_tracking_restore_to_other_axis_locked(axis);
         write_frame_locked();
@@ -1942,21 +1976,21 @@ public:
         // claim between the fence and ":hC" (initiator_mutex_, held to the end).
         std::lock_guard<std::mutex> initiator_lock(initiator_mutex_);
         fence_goto();
-        PendingCommand pending(*this, slew_commands_pending_);
+        PendingCommand pending(*this);
         claim_slew(pending, /*home=*/true);
         clear_jog_for_initiator();
-        if (initiator_hook_) initiator_hook_("FindHome");
+        seams_.initiator("FindHome");
         bump_motion_epoch();  // open-astro#1925: before ":hC"
         // decision 0022 rule 2: Slewing is true before ":hC" goes out; a failed send gives the window back.
         const SlewHoldArm hold = arm_slew_hold(std::chrono::seconds(5));
         try {
-            if (goto_send_hook_) goto_send_hook_(":hC");
+            seams_.goto_send(":hC");
             protocol_.go_home();
         } catch (...) {
             restore_slew_hold(hold);
             throw;
         }
-        if (initiator_hook_) initiator_hook_("FindHome sent");
+        seams_.initiator("FindHome sent");
         std::lock_guard<std::mutex> lock(mutex_);
         parked_cached_ = false;
         park_command_active_ = false;
@@ -1969,8 +2003,7 @@ public:
         // that calls FindHome after a failed GOTO must not be told the OLD
         // goto failed while it's homing.
         clear_last_slew_error_locked();
-        home_command_active_ = true;  // #2408: until the poll sees it end, for refuse_while_moving()
-        slew_motion_seen_ = false;
+        home_command_active_ = true;           // #2408: until the poll sees it end, for refuse_while_moving()
         home_command_started_ = clock_.now();  // #2823: the home-search bound runs from here
     }
 
@@ -1986,10 +2019,10 @@ public:
         // lock anyway).
         std::lock_guard<std::mutex> initiator_lock(initiator_mutex_);
         fence_goto();
-        PendingCommand pending(*this, slew_commands_pending_);
+        PendingCommand pending(*this);
         claim_slew(pending);
         clear_jog_for_initiator();
-        if (initiator_hook_) initiator_hook_("Park");
+        seams_.initiator("Park");
         if (get_at_park()) {
             return;
         }
@@ -2009,13 +2042,13 @@ public:
         // the ":Td", which start no motion); a failed send gives the window back.
         const SlewHoldArm hold = arm_slew_hold(std::chrono::seconds(5));
         try {
-            if (goto_send_hook_) goto_send_hook_(":hP");
+            seams_.goto_send(":hP");
             protocol.park();
         } catch (...) {
             restore_slew_hold(hold);
             throw;
         }
-        if (initiator_hook_) initiator_hook_("Park sent");
+        seams_.initiator("Park sent");
 
         std::lock_guard<std::mutex> lock(mutex_);
         parked_cached_ = false;
@@ -2044,11 +2077,11 @@ public:
         // claiming between the fence and ":Q".
         std::lock_guard<std::mutex> initiator_lock(initiator_mutex_);
         fence_goto();
-        if (initiator_hook_) initiator_hook_("AbortSlew");
+        seams_.initiator("AbortSlew");
         protocol_.abort_motion();
-        std::lock_guard<std::mutex> lock(mutex_);
-        manual_axis_slewing_[0] = false;
-        manual_axis_slewing_[1] = false;
+        std::unique_lock<std::mutex> lock(mutex_);
+        end_caps(lock, util::MotionOwner::kBothAxes);  // #3905: a ":Q" that threw leaves the jogs and their caps
+        clear_jogs_locked();
         manual_axis_tracking_restore_[0] = std::nullopt;
         manual_axis_tracking_restore_[1] = std::nullopt;
         park_command_active_ = false;
@@ -2128,7 +2161,7 @@ public:
         task.expected_ra_hours = expected_hours;
         task.expected_dec_degrees = expected_dec;
 
-        if (initiator_hook_) initiator_hook_("PulseGuideQueue");
+        seams_.initiator("PulseGuideQueue");
         const int axis = ra_axis ? 0 : 1;  // #2263: each axis has its own queue, drain and window
         // open-astro#2096: the drain decision and its start are one step against a reset and another PulseGuide, so a
         // late start never supersedes a newer drain that already took a task.
@@ -2150,34 +2183,29 @@ public:
             // #2263, #2459, ITelescopeV4: refused while a slew, park or home runs, or while MoveAxis moves this axis;
             // nothing has changed yet. The other axis is not checked.
             refuse_pulse_during_slew_locked(now);
-            if (manual_axis_slewing_[axis] || jog_pending_[axis] != 0) {
-                throw AlpacaException("PulseGuide is not allowed on an axis MoveAxis is moving",
-                                      AlpacaError::InvalidOperation);
-            }
-            ++slew_error_epoch_;
             auto& pulse = pulse_[axis];
+            // A queued pulse shares the drain's claim. end_pulses() clears drain_active under these same locks
+            // when it claims a jog, so the next pulse on that axis must pass the new drain's jog check.
+            start_drain = !pulse.drain_active;
+            if (start_drain) claim = motion_owner_.claim(util::MotionCommand::PulseGuide, axis);
+            ++slew_error_epoch_;
             const auto start_time = std::max(pulse.queue_end, now);
             pulse.queue_end = start_time + std::chrono::milliseconds(effective_duration);
             ra_offset_hours_ += expected_hours;
-            dec_offset_deg_ += expected_dec;
-            dec_offset_deg_ = std::clamp(dec_offset_deg_, -180.0, 180.0);
+            dec_offset_deg_ = bound_dec_offset(dec_offset_deg_ + expected_dec);
             pulse_before = pulse.hold;
             pulse.hold.arm(now, (pulse.queue_end - now) + kPulseGuideHold);
             pulse_armed_until = pulse.hold.until();
             pulse.queue.push_back(task);
             snapshot_.write([](PolledFrame&) {});
-            // A drain that is running on this axis takes the task under its own claim; only the caller that finds
-            // none starts one, and claims the axis for it (#2263).
-            start_drain = !pulse.drain_active;
             if (start_drain) {
                 // A new drain has taken no task yet: a redundant connect before it pops one keeps no stale end (#2095).
                 pulse.task_end = now;
-                claim = motion_owner_.claim(util::MotionCommand::PulseGuide, axis);
             }
             pulse.drain_active = true;
         }
         if (!start_drain) return;
-        if (initiator_hook_) initiator_hook_("PulseGuide");
+        seams_.initiator("PulseGuide");
         try {
             pulse_slot_[axis].start(
                 [this, axis, claim](util::OperationContext& ctx) { drain_pulses(ctx, axis, claim); });
@@ -2276,7 +2304,7 @@ public:
         double target_ra = 0.0;
         double target_dec = 0.0;
         // Until this call returns: past the initiator_mutex_ wait and the arm.
-        PendingCommand pending(*this, slew_commands_pending_);
+        PendingCommand pending(*this);
         try {
             ensure_not_parked("SlewToTargetAsync");
             {
@@ -2294,7 +2322,7 @@ public:
             // flight, so a refused slew leaves that motion alone.
             require_tracking_for_slew("SlewToTargetAsync");
             claim_slew(pending);
-            if (initiator_hook_) initiator_hook_("SlewToTargetAsync");
+            seams_.initiator("SlewToTargetAsync");
         } catch (...) {
             poll_pause_.store(false);
             throw;
@@ -2304,6 +2332,15 @@ public:
         // started last is always the one that holds goto_claim_. Only slew initiators take it; no body, fence, getter,
         // connect or disconnect does, so holding it across start() cannot block a stale body.
         std::lock_guard<std::mutex> initiator_lock(initiator_mutex_);
+        // #3905: the jogs are stopped before the first GOTO exchange, because the GOTO may never start.
+        // TODO: no rig evidence says what the firmware does with ":MS" over a directional move. The stops make it
+        // irrelevant.
+        try {
+            clear_jog_for_initiator();
+        } catch (...) {
+            poll_pause_.store(false);
+            throw;
+        }
         std::uint64_t claim = 0;
         bool setup_was_pending = false;
         bool goto_was_active = false;
@@ -2323,10 +2360,6 @@ public:
             setup_was_pending = goto_setup_pending_;
             goto_was_active = goto_active_;
             hold_before = slew_hold_;
-            manual_axis_slewing_[0] = false;
-            manual_axis_slewing_[1] = false;
-            manual_axis_tracking_restore_[0] = std::nullopt;
-            manual_axis_tracking_restore_[1] = std::nullopt;
             slew_hold_.arm(clock_.now(), std::chrono::seconds(5));
             goto_active_ = true;
             goto_setup_pending_ = true;
@@ -2427,7 +2460,6 @@ public:
                     if (goto_claim_ == claim) {
                         goto_setup_pending_ = false;
                         slew_hold_.arm(clock_.now(), std::chrono::seconds(5));
-                        slew_motion_seen_ = false;
                         // #2408: the slew bound and the landing check run from here, on this target.
                         goto_bound_claim_ = claim;
                         goto_accepted_at_ = clock_.now();
@@ -2585,6 +2617,7 @@ public:
             }
             for (int retry = 0; retry < 5; ++retry) {
                 clock_.sleep_for(std::chrono::milliseconds(200));
+                end_jogs_sync_stopped(sync_epoch);
                 try {
                     if (!get_slewing()) {
                         break;
@@ -2600,6 +2633,7 @@ public:
                     protocol.abort_motion();
                 }
                 clock_.sleep_for(std::chrono::milliseconds(300));
+                end_jogs_sync_stopped(sync_epoch);
                 std::lock_guard<std::mutex> target_lock(target_write_mutex_);
                 require_ownership();
                 protocol.set_target_ra(target_ra);
@@ -2625,7 +2659,7 @@ public:
             if (ra_offset_hours_ < 0.0) {
                 ra_offset_hours_ += 24.0;
             }
-            dec_offset_deg_ = std::clamp(dec_offset_deg_ + dec_delta, -90.0, 90.0);
+            dec_offset_deg_ = bound_dec_offset(dec_offset_deg_ + dec_delta);
             cached_equatorial_ = raw;
             write_frame_locked();
         } else {
@@ -2633,6 +2667,34 @@ public:
             cached_equatorial_.reset();
             write_frame_locked();
         }
+    }
+
+    // #3905: the ":Q" of a Sync stops a MoveAxis too. Its jog and cap end here, once the mount reads stopped; until
+    // then, and when the read fails, both stay. A command newer than the Sync (`sync_epoch`) owns the axes.
+    void end_jogs_sync_stopped(std::uint64_t sync_epoch) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!manual_axis_slewing_[0] && !manual_axis_slewing_[1]) return;
+        }
+        try {
+            if (!protocol_.get_status().stop_or_tracking) return;
+        } catch (const std::exception&) {
+            return;
+        }
+        std::optional<bool> restore_tracking;
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            if (slew_error_epoch_ != sync_epoch) return;
+            end_caps(lock, util::MotionOwner::kBothAxes);
+            if (slew_error_epoch_ != sync_epoch) return;  // a command came during the wait
+            clear_jogs_locked();
+            for (auto& saved : manual_axis_tracking_restore_) {
+                if (saved.has_value()) restore_tracking = std::exchange(saved, std::nullopt);
+            }
+            slew_hold_.clear();
+            write_frame_locked();
+        }
+        restore_tracking_after_jog(restore_tracking);
     }
 
     void slew_to_alt_az(double, double) override {
@@ -2654,7 +2716,7 @@ public:
         check_connected();
         fence_goto();
         stop_axes(util::MotionOwner::kBothAxes);
-        if (initiator_hook_) initiator_hook_("Unpark");
+        seams_.initiator("Unpark");
         bump_motion_epoch();  // open-astro#1925: before ":Spu"
         auto& protocol = protocol_;
         // Guard the poll thread's park-state warm against re-parking us: some
@@ -2685,7 +2747,7 @@ public:
                                 "Unpark returned 0 while :Gps is unavailable/not-parked; "
                                 "treating unpark as successful");
             }
-            if (initiator_hook_) initiator_hook_("Unpark sent");
+            seams_.initiator("Unpark sent");
 
             std::lock_guard<std::mutex> lock(mutex_);
             parked_cached_ = false;
@@ -2733,11 +2795,9 @@ private:
             park_motion_seen_ = true;
             return ParkEvaluation::InProgress;
         }
-        // Early stationary/completed replies can precede motion; keep completion behind the startup guard until the
-        // mount has shown motion (decision 0022 rule 3, #3329).
-        if (park_command_active_ && !park_motion_seen_ && slew_hold_.active(now) && park_status != ParkStatus::Error) {
-            return ParkEvaluation::InProgress;
-        }
+        // decision 0022 rule 3 (#3693): the mount's answers decide a Park from the first status after ":hP", never
+        // the hold window. On an AM5 that status already reports motion and ":Gps#" reads 1 until the stop (#3448);
+        // the other AM models are unchecked. A Park that never moves is still caught by kParkMotionSettle below.
         // Every active park reaching the switch below has a stationary mandatory
         // status, except Completed, which the mount may report before GU shows N.
         const auto settled = [&] { return park_motion_seen_ || now - park_command_started_ >= kParkMotionSettle; };
@@ -2863,34 +2923,32 @@ private:
     // A slew, park or home counts as running from its claim (`pending`, in the claim's section) until its call ends,
     // on the throw path too: between the claim and its own state (goto_active_, park_command_active_, the slew window)
     // it does wire I/O or waits for initiator_mutex_, and a PulseGuide there must be refused (#2263). A jog in that gap
-    // takes an axis from the slew claim, so the refusal reads this count itself (#2459). A jog counts the same way
-    // (jog_pending_[axis]) from its claim until its call returns, over its ":Rv" and jog command, before its flag is
-    // set (#2459).
+    // takes an axis from the slew claim, so the refusal reads this count itself (#2459).
     class PendingCommand {
     public:
-        PendingCommand(ZWOTelescopeDriver& driver, int& count) : driver_(driver), count_(count) {}
+        explicit PendingCommand(ZWOTelescopeDriver& driver) : driver_(driver) {}
         PendingCommand(const PendingCommand&) = delete;
         PendingCommand& operator=(const PendingCommand&) = delete;
         ~PendingCommand() {
             if (!counted_) return;
             std::lock_guard<std::mutex> lock(driver_.mutex_);
-            --count_;
+            --driver_.slew_commands_pending_;
         }
 
     private:
         friend class ZWOTelescopeDriver;
         void count_locked() {
-            ++count_;
+            ++driver_.slew_commands_pending_;
             counted_ = true;
         }
         ZWOTelescopeDriver& driver_;
-        int& count_;
         bool counted_ = false;
     };
 
     uint64_t claim_slew(PendingCommand& pending, bool home = false) {
         return end_pulses(util::MotionOwner::kBothAxes, [&] {
-            slew_claim_ = motion_owner_.claim(util::MotionCommand::Slew);
+            // SlewAsync can claim before taking initiator_mutex_. Leave jogs intact until the slew takes over.
+            slew_claim_ = motion_owner_.claim_slew_keep_jogs();
             home_claimed_ = home;
             pending.count_locked();
             // #2966: the claim owns the mount, so an older stop check sends nothing from here on; a resend already past
@@ -2899,10 +2957,12 @@ private:
         });
     }
 
-    uint64_t claim_move_axis(int axis, PendingCommand& pending) {
+    uint64_t claim_move_axis(int axis, util::MotionOwner::JogStart& jog) {
         return end_pulses(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis), [&] {
-            static_cast<void>(motion_owner_.claim(util::MotionCommand::MoveAxis, axis));
-            pending.count_locked();
+            jog.claim(motion_owner_, axis);
+            // #2651 (decision 0006 rules 3 and 6): the cap of the jog this one renews sends no stop from here on; a cap
+            // stop already past its gate is waited for in end_pulses().
+            move_axis_cap_.cancel(axis);
             end_stop_verify_locked();  // #2966, as in claim_slew()
         });
     }
@@ -2921,8 +2981,17 @@ private:
         }
     }
 
+    void clear_jogs_locked() {
+        for (int axis = 0; axis < 2; ++axis) {
+            manual_axis_slewing_[axis] = false;
+            motion_owner_.set_jogging(axis, false);
+        }
+    }
+
+    // Sync, SetPark and Unpark only end pulses: a jog and its cap run on (#3905). A stop keeps both until its wire
+    // commands succeed.
     uint64_t stop_axes(std::uint8_t axes) {
-        return end_pulses(axes, [&] { motion_owner_.cancel(axes); });
+        return end_pulses(axes, [&] { motion_owner_.cancel_keep_jogs(axes); });
     }
 
     static constexpr bool has_axis(std::uint8_t axes, int axis) { return (axes & (1U << axis)) != 0; }
@@ -2946,9 +3015,6 @@ private:
             pulse.queue_end = std::chrono::steady_clock::time_point{};
             pulse.drain_active = false;
             pulse_slot_[axis].cancel();
-            // #2651 (decision 0006 rules 3 and 6): the claim or stop took this axis, so the cap of the jog it ends
-            // sends no stop from here on; a cap stop already past its gate is waited for below.
-            move_axis_cap_.cancel(axis);
             (axis == 0 ? ra_offset_hours_ : dec_offset_deg_) = 0.0;
             // until = now, not clear(): the no-sample deadline counts from this reset (update_link_state()).
             pulse.hold.arm(now, std::chrono::nanoseconds::zero());
@@ -3307,16 +3373,14 @@ private:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (!connected_.load() || token != snapshot_.begin_poll()) return;
-            // decision 0022 rules 2 and 3 (#3329): the window covers only the polls before the mount shows motion. A
-            // stopped status after motion lands the GOTO or FindHome and clears the window.
-            if (!goto_setup_pending_ && (goto_active_ || home_command_active_)) {
-                if (!status->stop_or_tracking) {
-                    slew_motion_seen_ = true;
-                } else if (slew_motion_seen_) {
-                    slew_hold_.clear();
-                }
-            }
-            // Frame, GOTO completion and Park evaluation must all use this mandatory sample's guard deadline.
+            // decision 0022 rules 2 and 3 (#3329, #3693): the first stopped status after the command lands the GOTO
+            // or FindHome and clears the window; landing never waits on it. A sample begun before ":MS" acceptance or
+            // ":hC" cannot get here: both write the snapshot, which drops it. On an AM5 the first ":GU#" after ":MS#"
+            // and ":hC#" already reports motion (#3448); the other AM models are unchecked.
+            const bool lands =
+                !goto_setup_pending_ && (goto_active_ || home_command_active_) && status->stop_or_tracking;
+            if (lands) slew_hold_.clear();
+            // Until then the window keeps the client's reads moving (rule 2); Park evaluation uses this sample too.
             if (slew_hold_.active(*frame.mandatory_at)) frame.status->stop_or_tracking = false;
             if (park_command_active_ || manual_axis_slewing_[0] || manual_axis_slewing_[1] ||
                 !frame.status->stop_or_tracking) {
@@ -3330,11 +3394,10 @@ private:
             last_mandatory_at_ = *frame.mandatory_at;
             restored = health_.on_reply();
             // Setup/retries are not arrival; after MS acceptance, completion still needs the final pair.
-            if (!goto_setup_pending_ && status->stop_or_tracking && !slew_hold_.active(*frame.mandatory_at)) {
+            if (lands) {
                 if (goto_active_) note_goto_landed_locked(*eq);
                 goto_active_ = false;
-                home_command_active_ = false;  // the same stopped sample past the force window ends a FindHome
-                slew_motion_seen_ = false;
+                home_command_active_ = false;  // the same stopped sample ends a FindHome
             }
         }
         if (restored) ALPACA_LOG_INFO("ZWO", "Mount communications restored");
@@ -3379,7 +3442,9 @@ private:
             unpark_in_progress_
                 ? ParkEvaluation::NotParked
                 : evaluate_park_state_locked(park_status.value_or(ParkStatus::Unknown), *status, *frame.mandatory_at);
-        if (park_was_active && evaluation == ParkEvaluation::Parked) slew_hold_.clear();  // decision 0022 rule 2
+        // decision 0022 rule 2: a Park that ended, parked or failed (#2097 at kParkMotionSettle, a ":Gps#" error),
+        // ends its window too; before #3693 a failure could only come after the window (#3693 review).
+        if (park_was_active && evaluation != ParkEvaluation::InProgress) slew_hold_.clear();
         frame.parked = evaluation == ParkEvaluation::Parked || (!unpark_in_progress_ && parked_cached_);
         if (!snapshot_.publish(token, frame)) return;
         park_state_cached_ = frame.parked;
@@ -3396,7 +3461,7 @@ private:
         }
         const auto mount_time = protocol_.get_time_info();
         const auto utc = to_utc_time_point(mount_time);
-        if (!only_if_unset && time_sampled_hook_) time_sampled_hook_();
+        if (!only_if_unset) seams_.time_sampled();
         std::lock_guard<std::mutex> lock(mutex_);
         if (!connected_.load() || poll_stop_.load() || session != utc_session_ || client_writes != utc_client_writes_ ||
             (only_if_unset && utc_offset_.valid()))
@@ -3448,6 +3513,7 @@ private:
 
     void stop_poll_thread() {
         poll_stop_.store(true);
+        seams_.stop_verify.run_noexcept("poll_stop");  // test seam; the destructor comes here too
         poll_operation_.cancel_all_and_join();
     }
 
@@ -3558,7 +3624,7 @@ private:
                     }
                 } end_send{mutex_, pulse.sends_in_flight, pulse_send_cv_};
                 try {
-                    if (goto_send_hook_) goto_send_hook_(":Mg");  // a hook that throws stands for a failed send
+                    seams_.goto_send(":Mg");  // a hook that throws stands for a failed send
                     protocol.pulse_guide(task.direction, step);
                 } catch (const std::exception& e) {
                     ALPACA_LOG_WARN("ZWO", "PulseGuide command failed: " + std::string(e.what()));
@@ -3605,7 +3671,7 @@ private:
                     if (axis == 1 || pulse_[1].hold.active(now)) {
                         const double target_dec =
                             std::clamp(cached_equatorial_->dec_degrees + dec_offset_deg_, -90.0, 90.0);
-                        dec_offset_deg_ = target_dec - eq.dec_degrees;
+                        dec_offset_deg_ = bound_dec_offset(target_dec - eq.dec_degrees);
                     }
                 }
                 cached_equatorial_ = eq;
@@ -3715,16 +3781,16 @@ private:
             }
         } end_send{lock, goto_sends_in_flight_, goto_send_cv_};
         lock.unlock();
-        if (goto_send_hook_) goto_send_hook_(label);
+        seams_.goto_send(label);
         fn();
         return true;
     }
 
     // decision 0022 rule 2 for MoveAxis (jog), FindHome and Park: the slew window is armed before the command goes
-    // out, so a Slewing read during the write is true. The arm keeps the window it replaced: a failed command
-    // restores it (restore_slew_hold()) rather than clearing it, because an earlier motion the fence did not stop (an
-    // accepted GOTO, a Park, the other axis's jog) may still own it, and a send that threw started nothing new. The
-    // caller holds initiator_mutex_, so no other initiator arms in between.
+    // out, so a Slewing read during the write is true. The arm keeps the window it replaced: a failed command gives it
+    // back (restore_slew_hold()) to an earlier motion that still runs (a Park, a FindHome, the other axis's jog), since
+    // a send that threw started nothing new; a GOTO the fence took gets none (#3693). The caller holds
+    // initiator_mutex_, so no other initiator arms in between.
     struct SlewHoldArm {
         util::HoldWindow before;
         util::HoldWindow::mono armed_until;
@@ -3738,10 +3804,19 @@ private:
         return arm;
     }
 
-    // Unless a connect or a disconnect has replaced the window since the arm.
+    // Unless a connect or a disconnect has replaced the window since the arm. The window goes back only to an owner
+    // that still runs (a Park, a FindHome, the other axis's jog). A GOTO the fence took (goto_active_ false) has no
+    // flag left for a stopped status to land (decision 0022 rule 3, #3693), so the mount's status decides Slewing.
     void restore_slew_hold(const SlewHoldArm& arm) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (slew_hold_.until() == arm.armed_until) slew_hold_ = arm.before;
+        if (slew_hold_.until() != arm.armed_until) return;
+        const bool owned =
+            park_command_active_ || home_command_active_ || manual_axis_slewing_[0] || manual_axis_slewing_[1];
+        if (owned) {
+            slew_hold_ = arm.before;
+        } else {
+            slew_hold_.clear();
+        }
     }
 
     // open-astro#720 fence, for MoveAxis, FindHome, Park, AbortSlew, Sync and Unpark, and before the GOTO slot's
@@ -3896,7 +3971,7 @@ private:
                 epoch = stop_verify_epoch_;
                 stop_verify_pending_ = false;
             }
-            if (stop_verify_hook_) stop_verify_hook_("before_start");  // test seam, no lock held
+            seams_.stop_verify("before_start");  // test seam
             stop_verify_slot_.start([this, epoch](util::OperationContext& ctx) { run_stop_verify(ctx, epoch); });
         } catch (const std::exception& ex) {
             ALPACA_LOG_WARN("ZWO", std::string("The stop check did not start: ") + ex.what());
@@ -3944,7 +4019,7 @@ private:
             protocol_.abort_motion();
         };
         const auto read_status = [&]() -> std::optional<util::MotionStatusReading> {
-            if (stop_verify_hook_) stop_verify_hook_("read_status");  // test seam, no lock held
+            seams_.stop_verify("read_status");  // test seam, no lock held
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (!owns_locked()) return std::nullopt;
@@ -3975,16 +4050,12 @@ private:
     // #2408: Park and FindHome take over from a jog the client left running, as SlewAsync and AbortSlew do, so the
     // MoveAxis dead-man and refuse_while_moving() no longer act on it. The jogging axes get their directional stops
     // first (no ":Q", which would also stop what the command starts next), so the command does not start under a jog.
-    // Under initiator_mutex_.
+    // #3905: a stop that throws refuses the command, and the jog keeps its flag and its cap. Under initiator_mutex_.
     void clear_jog_for_initiator() {
         std::array<bool, 2> jogging{};
         {
             std::lock_guard<std::mutex> lock(mutex_);
             jogging = manual_axis_slewing_;
-            manual_axis_slewing_[0] = false;
-            manual_axis_slewing_[1] = false;
-            manual_axis_tracking_restore_[0] = std::nullopt;
-            manual_axis_tracking_restore_[1] = std::nullopt;
         }
         if (jogging[0]) {
             protocol_.stop_move_east();
@@ -3994,6 +4065,11 @@ private:
             protocol_.stop_move_north();
             protocol_.stop_move_south();
         }
+        std::unique_lock<std::mutex> lock(mutex_);
+        end_caps(lock, util::MotionOwner::kBothAxes);
+        clear_jogs_locked();
+        manual_axis_tracking_restore_[0] = std::nullopt;
+        manual_axis_tracking_restore_[1] = std::nullopt;
     }
 
     void fence_goto() {
@@ -4032,10 +4108,7 @@ private:
     // flag. Whoever touches the lock last sees the flag: a failed try_lock means a newer holder, whose own exit looks
     // again. Never waits for the lock. `from_set_connected` only feeds the test seam.
     void pick_up_pending_clock_resync(bool from_set_connected) noexcept {
-        try {
-            if (from_set_connected && clock_resync_hook_) clock_resync_hook_("released");  // test seam, no lock held
-        } catch (...) {  // NOLINT(bugprone-empty-catch): a test seam must not escape a destructor
-        }
+        if (from_set_connected) seams_.clock_resync.run_noexcept("released");  // test seam, no lock held
         if (!host_clock_gate_.owed()) return;
         std::unique_lock<std::mutex> transition(transition_mutex_, std::try_to_lock);
         if (!transition.owns_lock()) return;
@@ -4069,12 +4142,10 @@ private:
     // A failed write is logged and leaves the mount clock and the UTCDate anchor as they were; it latches nothing.
     void run_clock_resync(util::OperationContext& ctx, const std::string& why) {
         struct Done {  // test seam: "done" on every way out, after the publish
-            const std::function<void(std::string_view)>& hook;
-            ~Done() {
-                if (hook) hook("done");
-            }
-        } done{clock_resync_hook_};
-        if (clock_resync_hook_) clock_resync_hook_("started");
+            const util::TestHook<void(std::string_view)>& hook;
+            ~Done() { hook.run_noexcept("done"); }
+        } done{seams_.clock_resync};
+        seams_.clock_resync("started");
         std::uint64_t generation = 0;
         std::uint64_t session = 0;
         {
@@ -4089,7 +4160,7 @@ private:
             generation = utc_write_generation_;
             session = utc_session_;
         }
-        if (clock_resync_hook_) clock_resync_hook_("decided");  // test seam: no driver lock held
+        seams_.clock_resync("decided");  // test seam: no driver lock held
         const auto give_up_at = clock_.now() + util::kHostClockResyncMotionBound;
         bool wait_logged = false;
         std::chrono::system_clock::time_point sent_utc{};
@@ -4100,7 +4171,7 @@ private:
                 std::unique_lock<std::mutex> initiator(initiator_mutex_, std::try_to_lock);
                 if (initiator.owns_lock()) {
                     // Test seam: past every check made before the exchange; the motion check below runs inside it.
-                    if (clock_resync_hook_) clock_resync_hook_("exchange");
+                    seams_.clock_resync("exchange");
                     outcome = Outcome::Superseded;
                     protocol_.set_time_info_if([&]() -> std::optional<TimeInfo> {
                         std::lock_guard<std::mutex> lock(mutex_);
@@ -4127,7 +4198,7 @@ private:
             }
             if (outcome == Outcome::Sent) break;
             if (outcome == Outcome::Superseded) return;
-            if (clock_resync_hook_) clock_resync_hook_("waiting");  // test seam: no driver lock held
+            seams_.clock_resync("waiting");  // test seam: no driver lock held
             if (!wait_logged) {
                 ALPACA_LOG_INFO("ZWO", why + "; the mount is moving, so the mount clock re-sync waits for it to stop");
                 wait_logged = true;
@@ -4140,7 +4211,7 @@ private:
             }
             if (!ctx.wait_for(util::kHostClockResyncMotionPoll)) return;
         }
-        if (clock_resync_hook_) clock_resync_hook_("sent");  // test seam: no driver lock held
+        seams_.clock_resync("sent");  // test seam: no driver lock held
         std::lock_guard<std::mutex> lock(mutex_);
         // A client UTCDate write after ours is later on the wire, so it keeps the anchor.
         if (!connected_.load() || session != utc_session_ || generation != utc_write_generation_) return;
@@ -4151,36 +4222,8 @@ private:
     }
 
 public:
-    void set_clock_resync_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        clock_resync_slot_.set_spawn_for_testing(std::move(spawn));
-    }
-    void set_time_sampled_hook_for_testing(std::function<void()> hook) { time_sampled_hook_ = std::move(hook); }
-
-    void set_clock_resync_hook_for_testing(std::function<void(std::string_view)> hook) {
-        clock_resync_hook_ = std::move(hook);
-    }
-    void set_stop_verify_hook_for_testing(std::function<void(std::string_view)> hook) {
-        stop_verify_hook_ = std::move(hook);
-    }
-    void set_goto_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        goto_slot_.set_spawn_for_testing(std::move(spawn));
-    }
-    void set_teardown_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        teardown_slot_.set_spawn_for_testing(std::move(spawn));
-    }
-    void set_pulse_spawn_for_testing(const std::function<std::thread(std::function<void()>)>& spawn) {
-        pulse_slot_[0].set_spawn_for_testing(spawn);
-        pulse_slot_[1].set_spawn_for_testing(spawn);
-    }
-    void set_goto_send_hook_for_testing(std::function<void(std::string_view)> hook) {
-        goto_send_hook_ = std::move(hook);
-    }
-    void set_move_axis_cap_spawn_for_testing(const std::function<std::thread(std::function<void()>)>& spawn) {
-        move_axis_cap_.set_spawn_for_testing(spawn);
-    }
-    void set_initiator_hook_for_testing(std::function<void(std::string_view)> hook) {
-        initiator_hook_ = std::move(hook);
-    }
+    // The test seams, for seams_for_testing().
+    ZwoTelescopeSeams& seams() { return seams_; }
 
 private:
     const int device_number_;
@@ -4275,7 +4318,7 @@ private:
     std::array<bool, 2> manual_axis_slewing_;
     std::array<std::optional<bool>, 2> manual_axis_tracking_restore_;
     // The Slewing force window (decision 0022, util::HoldWindow): armed for 2 s / 5 s by the initiators, read by
-    // get_slewing() and the frame, and by park/GOTO completion only until the mount's status shows motion (#3329).
+    // get_slewing() and the frame until the first mandatory status after the command; landing never reads it (#3693).
     // Under mutex_.
     mutable util::HoldWindow slew_hold_;
     // A GOTO this driver started may still be in flight (open-astro#1274):
@@ -4296,9 +4339,6 @@ private:
     mutable util::RelinkMotionStop relink_stop_;
     // A FindHome this driver started that the poll has not yet seen end (refuse_while_moving()).
     mutable bool home_command_active_ = false;
-    // The mount's status showed motion since this GOTO's ":MS" acceptance or this FindHome's ":hC" (#3329).
-    // Under mutex_.
-    mutable bool slew_motion_seen_ = false;
     std::chrono::steady_clock::time_point home_command_started_{};  // #2823: when ":hC" went out; under mutex_
     // open-astro#575: an async slew that fails AFTER the initiator returned
     // (mount rejects the GOTO, logged and forgotten by the setup body) used
@@ -4330,8 +4370,6 @@ private:
     util::MotionClaim slew_claim_;
     bool home_claimed_ = false;
     int slew_commands_pending_ = 0;
-    // #2459: the non-zero MoveAxis calls per axis between their claim and their return (PendingCommand). Under mutex_.
-    std::array<int, 2> jog_pending_{};
     // Serializes set_connected() bodies (sync PUT / async task / refresh) and
     // the destructor's reaps, so the poll, pulse, GOTO and teardown slots'
     // start/reap and their stop flags can never interleave between two
@@ -4372,9 +4410,9 @@ private:
     // host clock re-sync body (run_clock_resync()) and the poll body's motion bounds (enforce_motion_bounds(),
     // #2408), which only try_lock it and so never wait for it.
     std::mutex initiator_mutex_;
-    // Test seam; set before the first slew. A failure it injects is a thrown std::exception (the pulse drain's catch).
-    std::function<void(std::string_view)> goto_send_hook_;
-    std::function<void(std::string_view)> initiator_hook_;  // test seam; set before connecting
+    // Test seams, bound in the constructor; empty in production. The destructor joins every body that runs a hook
+    // before any member dies.
+    ZwoTelescopeSeams seams_;
     util::OperationGeneration goto_generation_;
     util::OperationGeneration pulse_generation_[2];  // #2263: one per axis, shared with neither the other axis nor GOTO
     util::OperationGeneration teardown_generation_;
@@ -4382,9 +4420,6 @@ private:
     // open-astro#2419: a host clock change on_host_clock_changed() saw while transition_mutex_ was held (owed), and
     // the connect's untrusted-clock warning (#2480).
     util::HostClockWriteGate host_clock_gate_{"ZWO"};
-    std::function<void()> time_sampled_hook_;                  // after the periodic clock read, without the I/O lock
-    std::function<void(std::string_view)> clock_resync_hook_;  // test seam; set before connecting
-    std::function<void(std::string_view)> stop_verify_hook_;   // test seam (#2966); set before connecting
     // start_pending_stop_verify() holds it from its epoch check across stop_verify_slot_.start(), so a start with an
     // older epoch never supersedes a newer check. Taken before mutex_; no body, getter or other lock holder takes it.
     std::mutex stop_verify_start_mutex_;
@@ -4408,64 +4443,8 @@ std::optional<std::chrono::system_clock::time_point> utc_anchor_for_testing(cons
     return zwo ? zwo->utc_anchor_for_testing() : std::nullopt;
 }
 
-void set_goto_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* zwo = dynamic_cast<ZWOTelescopeDriver*>(&driver)) {
-        zwo->set_goto_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_teardown_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* zwo = dynamic_cast<ZWOTelescopeDriver*>(&driver)) {
-        zwo->set_teardown_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_pulse_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* zwo = dynamic_cast<ZWOTelescopeDriver*>(&driver)) {
-        zwo->set_pulse_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_goto_send_hook_for_testing(TelescopeDriver& driver, std::function<void(std::string_view)> hook) {
-    if (auto* zwo = dynamic_cast<ZWOTelescopeDriver*>(&driver)) {
-        zwo->set_goto_send_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
-                                         std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* zwo = dynamic_cast<ZWOTelescopeDriver*>(&driver)) {
-        zwo->set_move_axis_cap_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_initiator_hook_for_testing(TelescopeDriver& driver, std::function<void(std::string_view)> hook) {
-    if (auto* zwo = dynamic_cast<ZWOTelescopeDriver*>(&driver)) {
-        zwo->set_initiator_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_clock_resync_spawn_for_testing(TelescopeDriver& driver,
-                                        std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* zwo = dynamic_cast<ZWOTelescopeDriver*>(&driver)) {
-        zwo->set_clock_resync_spawn_for_testing(std::move(spawn));
-    }
-}
-
-void set_time_sampled_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* zwo = dynamic_cast<ZWOTelescopeDriver*>(&driver)) zwo->set_time_sampled_hook_for_testing(std::move(hook));
-}
-
-void set_clock_resync_hook_for_testing(TelescopeDriver& driver, std::function<void(std::string_view)> hook) {
-    if (auto* zwo = dynamic_cast<ZWOTelescopeDriver*>(&driver)) {
-        zwo->set_clock_resync_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_stop_verify_hook_for_testing(TelescopeDriver& driver, std::function<void(std::string_view)> hook) {
-    if (auto* zwo = dynamic_cast<ZWOTelescopeDriver*>(&driver)) {
-        zwo->set_stop_verify_hook_for_testing(std::move(hook));
-    }
+ZwoTelescopeSeams& seams_for_testing(TelescopeDriver& driver) {
+    return dynamic_cast<ZWOTelescopeDriver&>(driver).seams();
 }
 
 std::unique_ptr<TelescopeDriver> create_zwo_telescope(int device_number, const ConnectionInfo& connection_info,

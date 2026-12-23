@@ -15,6 +15,10 @@
 #include <alpacacore/vendor/playerone/playerone_switch_driver.h>
 #include <alpacacore/version.h>
 
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+#include <alpacacore/vendor/remotealpaca/remotealpaca_switch_driver.h>
+#endif
+
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -24,6 +28,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <typeinfo>
 #include <vector>
 
 #include "catch2_compat.h"
@@ -590,7 +595,7 @@ TEST_CASE("Player One Switch Driver - a status fault standing for the staleness 
     require_alpaca_error([&] { (void)driver->get_switch_value(0); }, AlpacaError::NotConnected);
     CHECK_FALSE(driver->get_connected());
     CHECK(driver->get_device_state().empty());
-    CHECK(driver->get_link_fault().find("did not answer for 30 s") != std::string::npos);
+    CHECK(driver->get_link_fault().find("gave no good status reply for 30 s") != std::string::npos);
     CHECK(sdk.closes == closes + 1);  // the camera may still be attached
     require_alpaca_error([&] { driver->set_switch_value(0, 10.0); }, AlpacaError::NotConnected);
     clock.advance(std::chrono::seconds(5));
@@ -671,7 +676,7 @@ TEST_CASE("Player One Switch Driver - a stale fault met after a relink in the re
     driver->set_connected(true);
     bool relinked = false;
     int closes = 0;
-    alpacacore::vendor::playerone::set_read_gap_hook_for_testing(*driver, [&] {
+    alpacacore::vendor::playerone::seams_for_testing(*driver).read_gap.set([&] {
         if (relinked) return;  // the new session's own failed reads below pass through here too
         relinked = true;
         sdk.fail_reads = false;
@@ -692,10 +697,10 @@ TEST_CASE("Player One Switch Driver - a stale fault met after a relink in the re
     REQUIRE(relinked);
     CHECK(driver->get_connected());
     // The new session's own fault stands, but no loss reason: the refused loss left the link alone.
-    CHECK(driver->get_link_fault().find("did not answer") == std::string::npos);
+    CHECK(driver->get_link_fault().find("gave no good status reply") == std::string::npos);
     CHECK(sdk.closes == closes);  // the new session's camera stays open
     CHECK_FALSE(alpacacore::vendor::playerone::consume_link_lost_at_for_testing(*driver).has_value());
-    alpacacore::vendor::playerone::set_read_gap_hook_for_testing(*driver, nullptr);
+    alpacacore::vendor::playerone::seams_for_testing(*driver).read_gap.set(nullptr);
     sdk.fail_reads = false;
     CHECK(driver->get_switch_value(0) == 40.0);
     driver->set_connected(false);
@@ -1198,6 +1203,7 @@ TEST_CASE("Player One Switch Driver - a camera that reads below absolute zero is
     namespace AlpacaError = alpacacore::AlpacaError;
     alpacacore::test::FakeTaskClock clock;  // first: it and the SDK outlive the driver
     FakeThermalSdk sdk;
+    sdk.temperature = -273.15;  // absolute zero itself is still a reading, at connect and at the refill
     auto driver = alpacacore::vendor::playerone::create_playerone_switch(0, 0, sdk, clock);
     driver->set_connected(true);
     CHECK(driver->get_switch_value(0) == 40.0);
@@ -1348,7 +1354,7 @@ TEST_CASE("Player One Switch Driver - a pulled camera is found through the camer
     namespace AlpacaError = alpacacore::AlpacaError;
     alpacacore::test::FakeTaskClock clock;
     FakePlayerOneSDK sdk;
-    add_cooled_camera(sdk, 18, "Uranus-C Pro", "POA-18");
+    add_cooled_camera(sdk, 0, "Uranus-C Pro", "POA-0");  // 0 is an id the loss must close too
     auto driver =
         alpacacore::vendor::playerone::create_playerone_switch(0, alpacacore::util::kAutoThermalCamera, "", sdk, clock);
     driver->set_connected(true);
@@ -1359,7 +1365,41 @@ TEST_CASE("Player One Switch Driver - a pulled camera is found through the camer
     advance_past_status_ttl(clock);
     require_alpaca_error([&] { (void)driver->get_switch_value(0); }, AlpacaError::NotConnected);
     CHECK_FALSE(driver->get_connected());
-    CHECK(driver->get_link_fault().find("Player One camera POA-18 was removed") != std::string::npos);
-    CHECK(sdk.open_refs(18) == 0);  // the switch closed its own open
+    CHECK(driver->get_link_fault().find("Player One camera POA-0 was removed") != std::string::npos);
+    CHECK(sdk.open_refs(0) == 0);  // the switch closed its own open
     CHECK_FALSE(sdk.operation_after_close());
+}
+
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+TEST_CASE("Player One Switch Driver - the test seams refuse another vendor's driver",
+          "[playerone][switch][unit][test-seams]") {
+    alpacacore::vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 11111;
+    auto other = alpacacore::vendor::remotealpaca::create_remotealpaca_switch(0, config);
+    CHECK_THROWS_AS(alpacacore::vendor::playerone::seams_for_testing(*other), std::bad_cast);
+}
+#endif
+
+// Issue #3922: the newer Disconnect wins, and of a lost link it still drops the reason (decision 0009 rule 5).
+// Falsified by: playerone_switch_driver.cpp set_connected() returning when consume_pending_disconnect() is true.
+TEST_CASE("Player One Switch Driver - a Disconnect that overtakes a lost switch's Connect clears the loss (#3922)",
+          "[playerone][switch][unit][link][issue3922]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the SDK outlive the driver
+    FakeThermalSdk sdk;
+    auto driver = alpacacore::vendor::playerone::create_playerone_switch(0, 0, sdk, clock);
+    driver->set_connected(true);
+    sdk.fail_reads = true;
+    advance_past_status_ttl(clock);
+    for (int i = 0; i < 3; ++i) {  // the third failed read latches the fault
+        CHECK_THROWS(driver->get_switch_value(0));
+    }
+    clock.advance(alpacacore::util::kLinkStalenessBound);
+    require_alpaca_error([&] { (void)driver->get_switch_value(0); }, alpacacore::AlpacaError::NotConnected);
+    REQUIRE_FALSE(driver->get_link_fault().empty());
+    const int closes = sdk.closes;
+
+    alpacacore::test::disconnect_overtakes_connect(*driver);
+    CHECK(driver->get_link_fault().empty());
+    CHECK(sdk.closes == closes);
 }

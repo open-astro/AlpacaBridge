@@ -270,4 +270,19 @@ private:
     std::unique_ptr<Impl> pimpl_;
 };
 
+// The UDP reply parsing, apart from the socket, for the fuzz target.
+namespace detail {
+
+// A datagram without its trailing CR and LF.
+std::string datagram_text(std::string_view datagram);
+// The firmware version in a ":e1" discovery reply: "unknown" when its payload does not decode, "" when the datagram
+// is not an OK reply of that length.
+std::string version_from_datagram(std::string_view datagram);
+// Whether `reply` is "=" and `expected_data_len` characters (-1: any number).
+bool is_ok_reply(const std::string& reply, int expected_data_len);
+// The ":f" payload. Precondition: exactly three characters. Throws AlpacaException when one is not hex.
+AxisStatus parse_axis_status(const std::string& data);
+
+}  // namespace detail
+
 }  // namespace alpacacore::vendor::skywatcher

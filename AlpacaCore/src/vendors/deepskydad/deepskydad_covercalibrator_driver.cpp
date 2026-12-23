@@ -69,7 +69,10 @@ public:
                   // Every loss ends here, once: a command that saw the port gone is found by the next poll.
                   link_lost_at_.note(clock_.now());
                   if (protocol_.link_alive()) protocol_.disconnect();
-              }) {}
+              }) {
+        seams_.connection_spawn.bind_sink(
+            [this](util::TestSpawn::Spawn spawn) { set_connection_spawn_for_testing(std::move(spawn)); });
+    }
 
     ~DeepSkyDadCoverCalibratorDriver() override {
         // Blocks new connection tasks, then joins the in-flight one: first, before members it touches die.
@@ -262,9 +265,8 @@ public:
 
     void set_brightness(int brightness) override { calibrator_on(brightness); }
 
-    void set_connect_task_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        AsyncConnectable::set_connection_spawn_for_testing(std::move(spawn));
-    }
+    // The test seams, for seams_for_testing().
+    DeepSkyDadCoverCalibratorSeams& seams() { return seams_; }
 
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
         return link_lost_at_.consume();
@@ -427,6 +429,7 @@ private:
 
     util::TaskClock& clock_;
     int device_number_;
+    DeepSkyDadCoverCalibratorSeams seams_;  // test seams, bound in the constructor; empty in production
     FlatPanelConnectionConfig config_;
     util::ConnectionResolver<FlatPanelConnectionConfig> resolver_;
     bool resolved_ = false;
@@ -477,11 +480,8 @@ std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testi
     return dynamic_cast<DeepSkyDadCoverCalibratorDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
-void set_connection_spawn_for_testing(CoverCalibratorDriver& driver,
-                                      std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* panel = dynamic_cast<DeepSkyDadCoverCalibratorDriver*>(&driver)) {
-        panel->set_connect_task_spawn_for_testing(std::move(spawn));
-    }
+DeepSkyDadCoverCalibratorSeams& seams_for_testing(CoverCalibratorDriver& driver) {
+    return dynamic_cast<DeepSkyDadCoverCalibratorDriver&>(driver).seams();
 }
 
 FlatPanelConnectionConfig resolve_deepskydad_flatpanel_by_index(int panel_index) {

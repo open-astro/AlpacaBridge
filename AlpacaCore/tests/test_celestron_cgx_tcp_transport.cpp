@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "catch2_compat.h"
+#include "cgx_tcp_input.h"
 #include "driver_rig.h"
 #include "fake_celestron_aux_tcp_adapter.h"
 #include "fake_celestron_cgx_mount.h"
@@ -1045,18 +1046,17 @@ TEST_CASE("Celestron CGX AUX TCP - a motor fault report is acknowledged and fail
 TEST_CASE("Celestron CGX AUX TCP - a report between exchanges is handled by the next one, never dropped",
           "[celestron][cgx][protocol][tcp]") {
     FakeCelestronAuxTcpAdapter adapter;
-    CelestronCgxProtocol protocol;
+    alpacacore::test::CgxTcpInput input;
+    CelestronCgxProtocol protocol("test CGX", input.observe());
     connect(protocol, adapter);
     CHECK(protocol.get_axis_position(CgxAxis::Declination) == 0);
 
-    adapter.inject(FakeCelestronAuxTcpAdapter::frame(kDec, 0x20, 0x50, {0x00}));
-    std::this_thread::sleep_for(milliseconds(100));  // real time: the fake's serve slice sends it
+    input.inject(adapter, FakeCelestronAuxTcpAdapter::frame(kDec, 0x20, 0x50, {0x00}));
     CHECK(protocol.get_axis_position(CgxAxis::Declination) == 0);
     CHECK(wait_for_report_acks(adapter, 1).size() == 1);
 
     const auto session = protocol.session_generation();
-    adapter.inject(FakeCelestronAuxTcpAdapter::frame(kDec, 0x20, 0x51, {0x01}));
-    std::this_thread::sleep_for(milliseconds(100));
+    input.inject(adapter, FakeCelestronAuxTcpAdapter::frame(kDec, 0x20, 0x51, {0x01}));
     require_alpaca_error([&] { (void)protocol.get_axis_position(CgxAxis::Declination); }, AlpacaError::DriverException);
     CHECK(wait_for_report_acks(adapter, 2).size() == 2);
     CHECK(protocol.session_generation() != session);

@@ -16,6 +16,7 @@
 #include <alpacacore/util/connection_resolver.h>
 #include <alpacacore/util/motion_limits.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 #include <alpacacore/vendor/skywatcher/skywatcher_protocol_wrapper.h>
 
 #include <chrono>
@@ -23,7 +24,6 @@
 #include <functional>
 #include <memory>
 #include <optional>
-#include <thread>
 #include <utility>
 
 namespace alpacacore::vendor::skywatcher {
@@ -159,16 +159,72 @@ std::unique_ptr<TelescopeDriver> create_skywatcher_telescope(
     util::TaskClock& clock = util::default_task_clock(), DecAxisSenseSetting dec_axis_sense = DecAxisSenseSetting::Auto,
     BacklashSettings backlash = {});
 
-/// Test seam: replaces the thread factory of the driver's slew slot, so a case
-/// can hold a new body's thread back until a replaced body has finished its
-/// tail. Call only while no start is in flight. `driver` must come from the
-/// factories above; anything else is ignored.
-void set_slew_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
+/// Test seams of the Sky-Watcher telescope (issue #3888): each field is one hook point or one slot's thread factory.
+/// Empty in production. Release anything a hook blocks on before the driver is destroyed, and set a spawn field only
+/// while no start of its slot is in flight.
+struct SkyWatcherTelescopeSeams {
+    /// On the poll thread between a poll's sample and its publish, with no driver lock held, so a case can land a
+    /// client write in that window.
+    util::TestHook<void()> status_poll_after_sample;
+    /// On the thread of a non-zero MoveAxis, after the rate command and before the axis's cap body starts, with no
+    /// driver lock held, so a case can land a second MoveAxis on the axis there (#2651).
+    util::TestHook<void()> move_axis_cap_before_start;
+    /// On the thread of a MoveAxis(axis, 0) that found the axis moving, before it sends its stop, with no driver lock
+    /// held, so a case can end the move there (#3371).
+    util::TestHook<void()> move_axis_stop;
+    /// On a MoveAxis cap body's thread, with no driver lock held: with false before each stop the cap sends, with true
+    /// before it keeps the outcome of an expired cap. A case lands a newer command on the axis there (#2889).
+    util::TestHook<void(bool outcome)> move_axis_cap_stop;
+    /// On the thread that changes the RA rate, after it released io_mutex_ and mutex_ and before the rate-applied check
+    /// starts, so a case can land a disconnect and a reconnect there.
+    util::TestHook<void()> rate_verify_before_start;
+    /// On the thread of a clean set_connected(false), after the axes are stopped and before the close, with
+    /// transition_mutex_ and io_mutex_ held and mutex_ released, so a case can read a getter while the close is in
+    /// flight. What it throws skips the close and leaves set_connected(); the destructor catches it.
+    util::TestHook<void()> disconnect_before_close;
+    /// On the duty-cycle worker's thread when it is stopping, before its safety stop. The worker holds no driver lock;
+    /// a thread that joins it holds duty_transition_mutex_. A case can hold the body here.
+    util::TestHook<void()> duty_before_exit_stop;
+    /// On a slot body's thread when a sleep of a body told to stop (cancelled or superseded) returns, before the body
+    /// takes a lock back, with no driver lock held, so a case can act while a cancelled Park or FindHome body is still
+    /// winding down (#2604).
+    util::TestHook<void()> stopped_body_wake;
+    /// On the disconnecting thread once every operation slot is told to stop and before any is joined, so a case can
+    /// release a body it holds in an exchange right after the cancel (#2889). io_mutex_ and mutex_ are free;
+    /// set_connected() holds transition_mutex_. Also runs in the destructor, so what it throws is dropped.
+    util::TestHook<void()> slots_cancelled;
+    /// On the disconnecting thread once every operation slot is joined and before the disconnect takes io_mutex_ and
+    /// mutex_ to close, so a case can start a motion that the disconnect no longer joins (#3371). Locks and throws as
+    /// for slots_cancelled.
+    util::TestHook<void()> slots_joined;
 
-/// Test seam: replaces the thread factory of one axis's (1 RA, 2 Dec) pulse slot,
-/// so a case can make a pulse dispatch fail. Call only while no pulse is in flight.
-void set_pulse_spawn_for_testing(TelescopeDriver& driver, int axis,
-                                 std::function<std::thread(std::function<void()>)> spawn);
+    /// The slew slot (goto, Park and FindHome bodies).
+    util::TestSpawn slew_spawn;
+    /// The RA pulse slot.
+    util::TestSpawn pulse_ra_spawn;
+    /// The Dec pulse slot.
+    util::TestSpawn pulse_dec_spawn;
+    /// The AbortSlew stop-check slot (#2407).
+    util::TestSpawn abort_verify_spawn;
+    /// Both MoveAxis cap slots, one per axis (#2651).
+    util::TestSpawn move_axis_cap_spawn;
+    /// Both MoveAxis(axis, 0) stop-check slots, one per axis.
+    util::TestSpawn move_axis_stop_spawn;
+    /// The motion-limit guard slot.
+    util::TestSpawn limit_guard_spawn;
+    /// The status poll slot (decision 0010). Set it before the connect.
+    util::TestSpawn status_poll_spawn;
+    /// The thread the async Connect/Disconnect task runs on (AsyncConnectable). Set it before the first connect.
+    util::TestSpawn connection_spawn;
+    /// The RA rate-applied check slot.
+    util::TestSpawn rate_verify_spawn;
+    /// The duty-cycle worker slot (the sub-floor RA and Dec rates).
+    util::TestSpawn duty_spawn;
+};
+
+/// The seams of a driver from the factories in this header, valid for its lifetime. Throws std::bad_cast on any other
+/// driver.
+SkyWatcherTelescopeSeams& seams_for_testing(TelescopeDriver& driver);
 
 /// Test seam: whether the ownership window armed by the axis's last pulse is
 /// still open (1 RA, 2 Dec), read without the IsPulseGuiding guard.
@@ -179,96 +235,15 @@ bool pulse_hold_active_for_testing(TelescopeDriver& driver, int axis);
 /// what a factory injected into a disconnected driver. {-1, -1} for a driver not from the factories above.
 std::pair<double, double> optics_for_testing(const TelescopeDriver& driver);
 
-/// Test seam: replaces the thread factory of the driver's AbortSlew stop-check slot (open-astro#2407), so a case
-/// can make that check fail to start. `driver` must come from the factories above; anything else is ignored.
-void set_abort_verify_spawn_for_testing(TelescopeDriver& driver,
-                                        std::function<std::thread(std::function<void()>)> spawn);
-
-/// Test seam (issue #2651): replaces the thread factory of both MoveAxis cap slots (one per axis), so a case can make
-/// a cap body's start fail. Call only while no start is in flight. `driver` must come from the factories above;
-/// anything else is ignored.
-void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
-                                         std::function<std::thread(std::function<void()>)> spawn);
-
-/// Test seam: replaces the thread factory of both MoveAxis(axis, 0) stop-check slots (one per axis), so a case can
-/// make a stop body's start fail. Call only while no start is in flight. `driver` must come from the factories above;
-/// anything else is ignored.
-void set_move_axis_stop_spawn_for_testing(TelescopeDriver& driver,
-                                          std::function<std::thread(std::function<void()>)> spawn);
-
-/// Test seam: replaces the thread factory of the motion-limit guard slot, so a case can make the guard fail to
-/// start. Call only while no start is in flight. `driver` must come from the factories above; anything else is
-/// ignored.
-void set_limit_guard_spawn_for_testing(TelescopeDriver& driver,
-                                       std::function<std::thread(std::function<void()>)> spawn);
-
-/// Test seam: replaces the thread factory of the status poll slot (decision 0010), so a case can make the poll fail
-/// to start at connect. Call before the connect. `driver` must come from the factories above; anything else is
-/// ignored.
-void set_status_poll_spawn_for_testing(TelescopeDriver& driver,
-                                       std::function<std::thread(std::function<void()>)> spawn);
-
-/// Test seam: replaces the thread the async Connect/Disconnect task runs on (AsyncConnectable), so a case can hold
-/// a connect task before it starts. Call before the first connect. `driver` must come from the factories above;
-/// anything else is ignored.
-void set_connection_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
-
-/// Test seam: replaces the thread factory of the RA rate-applied check slot, so a case can make the check fail to
-/// start. Call only while no start is in flight. `driver` must come from the factories above; anything else is
-/// ignored.
-void set_rate_verify_spawn_for_testing(TelescopeDriver& driver,
-                                       std::function<std::thread(std::function<void()>)> spawn);
-
 /// Test seam: while paused the driver's status poll (decision 0010) wakes and
 /// samples nothing, so a case can age the snapshot's frame on the task clock
 /// without the board going quiet. `driver` must come from the factories above;
 /// anything else is ignored.
 void set_status_poll_paused_for_testing(TelescopeDriver& driver, bool paused);
 
-/// Test seam: `hook` runs on the poll thread between a poll's sample and its
-/// publish, with no driver lock held, so a case can land a client write in that
-/// window. Pass an empty function to clear it, and release anything the hook
-/// blocks on before the driver is destroyed.
-void set_status_poll_after_sample_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
-
-/// Test seam: `hook` runs on the thread of a non-zero MoveAxis, after the rate command, with the driver locks
-/// released and the axis's cap body not yet started, so a case can land a second MoveAxis on the axis in that
-/// window (#2651). Pass an empty function to clear it, and release anything the hook blocks on first.
-void set_move_axis_cap_before_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
-
-/// Test seam (#2889): `hook` runs on a MoveAxis cap body's thread with the driver locks released: with false before
-/// each stop the cap sends, with true before it keeps the outcome of an expired cap. A case lands a newer command on
-/// the axis there. Pass an empty function to clear it.
-void set_move_axis_cap_stop_hook_for_testing(TelescopeDriver& driver, std::function<void(bool outcome)> hook);
-
-/// Test seam: `hook` runs on the thread that changes the RA rate, in the window
-/// where it has released the driver locks and not yet started the rate-applied
-/// check, so a case can land a disconnect and a reconnect before the check body
-/// starts. Pass an empty function to clear it.
-void set_rate_verify_before_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
-
-/// Test seam: `hook` runs on the thread of a clean set_connected(false), after
-/// the axes are stopped, with the driver's state lock released and the close
-/// not yet sent, so a case can read a getter while the close is in flight.
-/// Pass an empty function to clear it.
-void set_disconnect_before_close_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
-
-/// Test seam: `hook` runs on the duty-cycle worker's thread when it is stopping,
-/// before its safety stop, with no driver lock held, so a case can hold the
-/// body there while another thread joins it. Pass an empty function to clear
-/// it, and release anything the hook blocks on before the driver is destroyed.
-void set_duty_before_exit_stop_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
-
-/// Test seam: `hook` runs on a slot body's thread when a sleep of a body told to stop (cancelled or superseded)
-/// returns, with no driver lock held and before the body takes one back, so a case can act while a cancelled Park
-/// or FindHome body is still winding down (open-astro#2604). Pass an empty function to clear it, and release
-/// anything the hook blocks on before the driver is destroyed.
-void set_stopped_body_wake_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
-
-/// Test seam: `hook` runs on the disconnecting thread once every operation slot is told to stop and before any is
-/// joined, with no driver lock held, so a case can release a body it holds in an exchange right after the cancel
-/// (#2889). Pass an empty function to clear it.
-void set_slots_cancelled_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
+/// Test probe (#3371): true while a limit guard body runs that nothing has told to stop. `driver` must come from the
+/// factories above; anything else reads false.
+bool limit_guard_live_for_testing(const TelescopeDriver& driver);
 
 /// Endpoint resolved at connect time by `connection_resolver` (#659); the
 /// auto-detect factory below wraps it, tests inject a fake's endpoint.

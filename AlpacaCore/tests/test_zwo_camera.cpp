@@ -14,6 +14,9 @@
 #include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/zwo/zwo_camera_driver.h>
 #include <alpacacore/version.h>
+#ifdef ALPACACORE_ENABLE_IOPTRON
+#include <alpacacore/vendor/ioptron/ioptron_iguider_camera_driver.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -27,6 +30,7 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <typeinfo>
 #include <vector>
 
 #include "camera_percent_cooler_checks.h"
@@ -338,7 +342,7 @@ TEST_CASE("ZWO Camera Driver - ElectronsPerADU and FullWellCapacity are not impl
 
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
-    CHECK(driver->get_sensor_name() == "Fake ZWO Camera");
+    CHECK(driver->get_sensor_name().empty());  // the SDK names the camera model, never the sensor part (#3911)
     for (const int gain : {0, 300}) {
         driver->set_gain(gain);
         require_alpaca_error([&] { (void)driver->get_electrons_per_adu(); },
@@ -447,14 +451,13 @@ constexpr const char* kSerial = "FAKE-ZWO-17";
 
 using StampTime = alpacacore::util::TaskClock::clock::time_point;
 
-// The loss stamp each Connect consumed, in call order (ZwoCameraTestHooks::on_relink, called on the connecting thread).
+// The loss stamp each Connect consumed, in call order (ZwoCameraSeams::on_relink, called on the connecting thread).
 struct RelinkLog {
     std::vector<std::optional<StampTime>> stamps;
 
-    alpacacore::vendor::zwo::ZwoCameraTestHooks hooks() {
-        alpacacore::vendor::zwo::ZwoCameraTestHooks hooks;
-        hooks.on_relink = [this](std::optional<StampTime> lost_at) { stamps.push_back(lost_at); };
-        return hooks;
+    void install(alpacacore::CameraDriver& camera) {
+        alpacacore::vendor::zwo::seams_for_testing(camera).on_relink.set(
+            [this](std::optional<StampTime> lost_at) { stamps.push_back(lost_at); });
     }
 };
 
@@ -519,8 +522,8 @@ void check_loss_publication_after_transition(bool reconnect) {
     FakeZWOSDK sdk;
     FakeTaskClock clock;
     auto gate = std::make_shared<LossPublicationGate>();
-    auto camera =
-        alpacacore::vendor::zwo::create_zwo_camera(0, sdk.camera.camera_id, sdk, clock, {[gate] { gate->pause(); }});
+    auto camera = alpacacore::vendor::zwo::create_zwo_camera(0, sdk.camera.camera_id, sdk, clock);
+    alpacacore::vendor::zwo::seams_for_testing(*camera).after_loss_cancel.set([gate] { gate->pause(); });
     camera->set_connected(true);
     sdk.auto_complete_exposure = false;
     camera->start_exposure(30.0, true);
@@ -633,7 +636,8 @@ TEST_CASE("ZWO Camera Driver - a removal error on a temperature read loses the l
     FakeZWOSDK sdk;
     FakeTaskClock clock;
     RelinkLog relinks;
-    auto camera = alpacacore::vendor::zwo::create_zwo_camera(0, sdk.camera.camera_id, sdk, clock, relinks.hooks());
+    auto camera = alpacacore::vendor::zwo::create_zwo_camera(0, sdk.camera.camera_id, sdk, clock);
+    relinks.install(*camera);
     camera->set_connected(true);
     CHECK(camera->get_ccd_temperature() == Catch::Approx(15.0));
     clock.advance(std::chrono::seconds(5));
@@ -984,3 +988,10 @@ TEST_CASE("ZWO ASI camera - destructor reports an SDK close refusal after droppi
         return m.find("Error during destruction: scripted close failure") != std::string::npos;
     }));
 }
+
+#ifdef ALPACACORE_ENABLE_IOPTRON
+TEST_CASE("ZWO ASI Camera Driver - the test seams refuse another vendor's driver", "[zwo][camera][unit][test-seams]") {
+    auto other = alpacacore::vendor::ioptron::create_iguider_camera(0);
+    CHECK_THROWS_AS(alpacacore::vendor::zwo::seams_for_testing(*other), std::bad_cast);
+}
+#endif

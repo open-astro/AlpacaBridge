@@ -42,6 +42,7 @@
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_mount_server.h"
+#include "fake_onstep_scripted.h"
 #include "fake_task_clock.h"
 
 namespace onstep = alpacacore::vendor::onstep;
@@ -59,54 +60,23 @@ std::chrono::system_clock::time_point mount_power_up() {
     return sys_days{year{2017} / January / day{1}} + hours{12} + seconds{42};
 }
 
-// An OnStepX that answers what the driver asks and logs every command. `goto_running` is a GOTO the :MS# started.
-struct ClockMount {
-    std::mutex mutex;
-    std::vector<std::string> log;
+// The scripted OnStepX, tracking, its clock at mount_power_up(). `goto_running` reads true once a :MS# went out.
+struct PowerUpClockMount : alpacacore::test::ScriptedOnStep {
     std::atomic<bool> goto_running{false};
-    std::atomic<bool> refuse_time{false};  // :SL# answers 0 (#2885)
-    std::atomic<bool> silent{false};       // nothing is answered (#2885)
 
-    std::size_t count(const std::string& prefix) {
-        std::lock_guard<std::mutex> lock(mutex);
-        return static_cast<std::size_t>(
-            std::count_if(log.begin(), log.end(), [&](const std::string& c) { return c.rfind(prefix, 0) == 0; }));
-    }
-
-    std::string answer(const std::string& chunk) {
-        if (silent.load()) return "";
-        if (refuse_time.load() && chunk.rfind(":SL", 0) == 0) return "0";
-        if (chunk.rfind(":GVP", 0) == 0) return "OnStep#";
-        if (chunk.rfind(":GVN", 0) == 0) return "10.23a#";
-        if (chunk.rfind(":GXEE", 0) == 0) return "1";
-        if (chunk.rfind(":GU", 0) == 0) return goto_running.load() ? "pEW180#" : "NpEW180#";  // tracking
-        if (chunk.rfind(":GRa", 0) == 0) return "12:00:00.0000#";
-        if (chunk.rfind(":GDe", 0) == 0) return "+45*00:00.000#";
-        if (chunk.rfind(":GA", 0) == 0) return "+45*00:00#";
-        if (chunk.rfind(":GZ", 0) == 0) return "180*00:00#";
-        if (chunk.rfind(":GL", 0) == 0) return "12:00:42#";
-        if (chunk.rfind(":GC", 0) == 0) return "01/01/17#";
-        if (chunk.rfind(":GG", 0) == 0) return "+00:00#";
-        if (chunk.rfind(":Gt", 0) == 0) return "+40*30#";
-        if (chunk.rfind(":Gg", 0) == 0) return "+074*00#";
-        if (chunk.rfind(":Gh", 0) == 0) return "-10*#";
-        if (chunk.rfind(":Go", 0) == 0) return "90*#";
-        if (chunk.rfind(":GE", 0) == 0) return "00#";
-        if (chunk.rfind(":MS", 0) == 0) {
+    PowerUpClockMount()
+        : ScriptedOnStep({.product = "OnStep",
+                          .version = "10.23a",
+                          .coordinate_mode = "1",
+                          .status = "NpEW180#",
+                          .local_time = "12:00:42",
+                          .local_date = "01/01/17",
+                          .utc_offset = "+00:00"}) {
+        set_on_command([this](const std::string& command) {
+            if (command != ":MS#") return;
             goto_running = true;
-            return "0";  // GOTO accepted (bare digit)
-        }
-        if (chunk.rfind(":Q", 0) == 0 || chunk.rfind(":M", 0) == 0 || chunk.rfind(":R", 0) == 0) return "";  // blind
-        if (chunk.rfind(":S", 0) == 0 || chunk.rfind(":h", 0) == 0) return "1";  // :St, :Sg, :SL, :SC, :SG, :ST ...
-        return "0#";
-    }
-
-    std::string reply(const std::string& chunk) {
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            log.push_back(chunk);
-        }
-        return answer(chunk);
+            set_status("pEW180#");  // a GOTO keeps the tracking flag
+        });
     }
 };
 
@@ -139,18 +109,19 @@ private:
 using alpacacore::test::wait_until;
 
 struct Rig {
-    std::shared_ptr<ClockMount> mount = std::make_shared<ClockMount>();
+    std::shared_ptr<PowerUpClockMount> mount = std::make_shared<PowerUpClockMount>();
     alpacacore::test::FakeTaskClock clock;
-    alpacacore::test::FakeMountServer server{[m = mount](const std::string& chunk) { return m->reply(chunk); }};
+    alpacacore::test::FakeMountServer server{alpacacore::test::onstep_responder(mount)};
     std::unique_ptr<alpacacore::TelescopeDriver> driver;
 
     // A site in the config, so the connect writes :St#/:Sg#; the poll is paused, so the frame is the connect's.
-    explicit Rig(bool sync_time_on_connect = true) {
+    // A case that lets the mount go silent may pass a shorter reply timeout, so each unanswered exchange costs less.
+    explicit Rig(bool sync_time_on_connect = true, int response_timeout_ms = 1000) {
         onstep::ConnectionInfo info;
         info.type = onstep::ConnectionType::Network;
         info.host = "127.0.0.1";
         info.tcp_port = server.port();
-        info.response_timeout_ms = 1000;
+        info.response_timeout_ms = response_timeout_ms;
         driver =
             onstep::create_onstep_telescope_with_site(0, info, 40.5, -74.0, std::nullopt, sync_time_on_connect, clock);
         onstep::set_status_poll_paused_for_testing(*driver, true);
@@ -187,6 +158,17 @@ bool near_host_now(std::chrono::system_clock::time_point utc) {
 }
 
 }  // namespace
+
+TEST_CASE("OnStep host clock - a client UTCDate write sends UTC time and date with zero offset", "[onstep][clock]") {
+    using namespace std::chrono;
+    Rig rig(false);
+    rig.connect();
+    // The getter serves the requested UTC even if the mount received different fields.
+    rig.driver->set_utc_date(sys_days{year{2026} / March / day{4}} + hours{5} + minutes{6} + seconds{7});
+    CHECK(rig.mount->count(":SL05:06:07#") == 1);
+    CHECK(rig.mount->count(":SC03/04/26#") == 1);
+    CHECK(rig.mount->count(":SG+0#") == 1);
+}
 
 TEST_CASE("OnStep host clock - an untrusted connect sends no time write and keeps the site writes", "[onstep][clock]") {
     alpacacore::test::HostClockTrustGuard untrusted(false);
@@ -306,7 +288,7 @@ TEST_CASE("OnStep host clock - a re-sync waits out a GOTO before it writes the m
     }
 
     // The GOTO lands: a poll tick reads it, and the next look writes the clock.
-    rig.mount->goto_running = false;
+    rig.mount->end_goto();
     REQUIRE(onstep::poll_status_now_for_testing(*rig.driver));
     REQUIRE_FALSE(rig.driver->get_slewing());
     rig.clock.advance(seconds(1));
@@ -325,7 +307,7 @@ TEST_CASE("OnStep host clock - a MoveAxis that starts after the host clock chang
     Rig rig;
     rig.connect();
     std::atomic<bool> moved{false};
-    onstep::set_clock_resync_before_lock_hook_for_testing(*rig.driver, [&] {
+    onstep::seams_for_testing(*rig.driver).clock_resync_before_lock.set([&] {
         if (!moved.exchange(true)) rig.driver->move_axis(0, 0.5);
     });
 
@@ -354,7 +336,7 @@ TEST_CASE("OnStep host clock - a client UTCDate write after the host clock chang
     Rig rig;
     rig.connect();
     const auto client_utc = std::chrono::system_clock::now() + std::chrono::hours(1);
-    onstep::set_clock_resync_before_lock_hook_for_testing(*rig.driver, [&] { rig.driver->set_utc_date(client_utc); });
+    onstep::seams_for_testing(*rig.driver).clock_resync_before_lock.set([&] { rig.driver->set_utc_date(client_utc); });
 
     alpacacore::util::HostClockTrust::mark_set("test step");
     rig.driver->on_host_clock_changed(kStepped);
@@ -395,14 +377,14 @@ TEST_CASE("OnStep host clock - a change that arrives as set_connected() returns 
     OnStepLog log;
     Rig rig;
     std::atomic<bool> fired{false};
-    onstep::set_connected_before_transition_unlock_hook_for_testing(*rig.driver, [&] {
+    onstep::seams_for_testing(*rig.driver).connected_before_transition_unlock.set([&] {
         if (fired.exchange(true)) return;
         // The timer thread, while this call still holds the transition lock: its try_lock fails.
         std::thread timer([&] { rig.driver->on_host_clock_changed(kStepped); });
         timer.join();
     });
     rig.connect();
-    onstep::set_connected_before_transition_unlock_hook_for_testing(*rig.driver, nullptr);
+    onstep::seams_for_testing(*rig.driver).connected_before_transition_unlock.set(nullptr);
     REQUIRE(fired.load());
     REQUIRE(rig.resync_done());
     CHECK(rig.time_writes() == 2);  // the connect's own, then the re-sync's
@@ -442,11 +424,12 @@ TEST_CASE("OnStep host clock - a re-sync against a faulted mount or a refused ti
           "[onstep][clock]") {
     alpacacore::test::HostClockTrustGuard untrusted(false);
     OnStepLog log;
-    Rig rig;
+    // Three probes time out to latch the fault: 200 ms each, not the Rig's 1 s (#3274).
+    Rig rig(/*sync_time_on_connect=*/true, /*response_timeout_ms=*/200);
     rig.connect();
     alpacacore::util::HostClockTrust::mark_set("test step");
     SECTION("faulted") {
-        rig.mount->silent = true;
+        rig.mount->mute = true;
         for (int i = 0; i < 3; ++i) {
             (void)onstep::poll_status_now_for_testing(*rig.driver);  // three failed probes latch the fault
         }
@@ -455,10 +438,10 @@ TEST_CASE("OnStep host clock - a re-sync against a faulted mount or a refused ti
         REQUIRE(rig.resync_done());
         CHECK(log.contains("the mount is not answering, so its clock is left alone"));
         CHECK(rig.time_writes() == 0);
-        rig.mount->silent = false;
+        rig.mount->mute = false;
     }
     SECTION("the time write is refused") {
-        rig.mount->refuse_time = true;
+        rig.mount->script(":SL", "0");
         rig.driver->on_host_clock_changed(kStepped);
         REQUIRE(rig.resync_done());
         CHECK(log.contains("the mount clock re-sync failed, the mount keeps its own clock"));
@@ -478,7 +461,7 @@ TEST_CASE("OnStep host clock - a re-sync superseded before its lock leaves the w
     alpacacore::util::HostClockTrust::mark_set("test step");
     std::atomic<int> entered{0};
     std::atomic<bool> second_seen{false};
-    onstep::set_clock_resync_before_lock_hook_for_testing(*rig.driver, [&] {
+    onstep::seams_for_testing(*rig.driver).clock_resync_before_lock.set([&] {
         if (entered.fetch_add(1) == 0) {
             rig.driver->on_host_clock_changed(kStepped);  // a second step: its re-sync supersedes this one
             second_seen = wait_until([&] { return entered.load() >= 2; }, seconds(5));
@@ -487,7 +470,7 @@ TEST_CASE("OnStep host clock - a re-sync superseded before its lock leaves the w
     rig.driver->on_host_clock_changed(kStepped);
     REQUIRE(wait_until([&] { return entered.load() >= 2; }, seconds(5)));
     REQUIRE(rig.resync_done());
-    onstep::set_clock_resync_before_lock_hook_for_testing(*rig.driver, {});
+    onstep::seams_for_testing(*rig.driver).clock_resync_before_lock.set({});
     CHECK(second_seen.load());
     CHECK(rig.time_writes() == 1);
     CHECK_FALSE(log.contains("a client wrote UTCDate since"));  // the newer re-sync wrote, not the superseded one
@@ -502,12 +485,15 @@ TEST_CASE("OnStep host clock - a re-sync that cannot start is logged", "[onstep]
     alpacacore::util::HostClockTrust::mark_set("test step");
     std::string expected;
     SECTION("a std::exception") {
-        onstep::set_clock_resync_spawn_for_testing(
-            *rig.driver, [](std::function<void()>) -> std::thread { throw std::runtime_error("no thread"); });
+        onstep::seams_for_testing(*rig.driver).clock_resync_spawn.set([](std::function<void()>) -> std::thread {
+            throw std::runtime_error("no thread");
+        });
         expected = "Could not start the mount clock re-sync: no thread";
     }
     SECTION("anything else") {
-        onstep::set_clock_resync_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread { throw 7; });
+        onstep::seams_for_testing(*rig.driver).clock_resync_spawn.set([](std::function<void()>) -> std::thread {
+            throw 7;
+        });
         expected = "Could not start the mount clock re-sync";
     }
     rig.driver->on_host_clock_changed(kStepped);

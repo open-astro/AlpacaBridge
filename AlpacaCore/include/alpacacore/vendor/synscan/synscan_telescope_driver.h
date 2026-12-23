@@ -15,6 +15,7 @@
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/connection_resolver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 #include <alpacacore/vendor/synscan/synscan_protocol_wrapper.h>
 
 #include <chrono>
@@ -22,7 +23,6 @@
 #include <functional>
 #include <memory>
 #include <optional>
-#include <thread>
 
 namespace alpacacore::vendor::synscan {
 
@@ -53,20 +53,50 @@ std::unique_ptr<TelescopeDriver> create_synscan_telescope_with_site(
     SynScanAlignmentSetting alignment = SynScanAlignmentSetting::Auto,
     util::TaskClock& clock = util::default_task_clock());
 
-/// Test seam: replaces the thread factory of the driver's slew slot, so a case
-/// can make a body's start fail. Call only while no start is in flight.
-/// `driver` must come from the factories above; anything else is ignored.
-void set_slew_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
-void set_pulse_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
-/// Sets the clock re-sync slot's thread factory while idle, to exercise a refused start and its next retry.
-void set_clock_resync_spawn_for_testing(TelescopeDriver& driver,
-                                        std::function<std::thread(std::function<void()>)> spawn);
-/// Test seam (#2467): runs on the PulseGuide caller's thread after the pulse's wire turn is released and before its
-/// stop timer starts, with no driver lock held. Call only while no PulseGuide is in flight.
-void set_pulse_start_hook_for_testing(TelescopeDriver& driver, std::function<void(int axis)> hook);
-/// The same for the MoveAxis cap slots (#2412, #2651), one per axis: both get the factory.
-void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
-                                         std::function<std::thread(std::function<void()>)> spawn);
+/// Test seams of the SynScan telescope (issue #3888): each field is one hook point or one slot's thread factory. Empty
+/// in production.
+struct SynScanTelescopeSeams {
+    /// On the PulseGuide caller's thread, after the pulse's wire turn is released and before its stop timer starts,
+    /// with initiator_mutex_ held and no other driver lock, so an older pulse's timer can run there; it must not start
+    /// a motion command (#2467). Its argument is the axis, 0 RA and 1 Dec.
+    util::TestHook<void(int axis)> pulse_start;
+    /// Between a probe's last exchange and its decode, with mutex_ and the wrapper's lock released and the probe still
+    /// marked as sampling, so a case can land a client write in the window where a frame is dropped (decision 0010
+    /// point 3). On the poll's thread, or on the thread that runs poll_status_now_for_testing() or a connect's first
+    /// probe; a connect holds transition_mutex_ there, and on a relink initiator_mutex_ too.
+    util::TestHook<void()> status_poll_after_sample;
+    /// When a sender has taken its wire-turn ticket and is about to wait for its turn, with turn_mutex_ and mutex_
+    /// released, so a case that holds the wire in one exchange can tell a second sender is queued behind it. A lock
+    /// the sender took before its turn (initiator_mutex_, config_write_mutex_) stays held.
+    util::TestHook<void()> wire_turn_wait;
+    /// When a Disconnect, a relink or the destructor has decided whether to raise the wrapper interrupt, so a case can
+    /// hold the teardown there and check whose exchanges it cuts (#2070). set_connected() holds transition_mutex_, the
+    /// destructor no driver lock. What it throws in the destructor is dropped.
+    util::TestHook<void()> closing;
+    /// On the slew slot's thread as each slew or Park body returns, before the slot counts it as returned, with no
+    /// driver lock held, so a case can act while a cancelled body is still winding down (#2586).
+    util::TestHook<void()> slew_body_exit;
+    /// As each host clock re-sync body ends, with no driver lock held; it is told whether the body wrote the mount
+    /// clock (open-astro#2419). Runs in a destructor, so what it throws is dropped.
+    util::TestHook<void(bool wrote)> clock_resync_done;
+    /// As a connect begins a new session, before the connect drops a host clock change left pending (open-astro#2419),
+    /// so a case can leave one there. It runs under transition_mutex_ and, on a relink (a Connected=true after the link
+    /// was lost), initiator_mutex_ too; never under mutex_ or a wire turn. It must not call the driver on the
+    /// connecting thread (it may on another thread, but must not wait there for a call that takes either lock).
+    util::TestHook<void()> connect_start;
+
+    /// The slew slot (async slew, Park, the AbortSlew stop check). Set it while no start is in flight.
+    util::TestSpawn slew_spawn;
+    /// Both pulse guide timer slots, one per axis: both get the factory. Set it while no start is in flight.
+    util::TestSpawn pulse_spawn;
+    /// The host clock re-sync slot. Set it while the slot is idle.
+    util::TestSpawn clock_resync_spawn;
+    /// Both MoveAxis cap slots, one per axis: both get the factory (#2412, #2651).
+    util::TestSpawn move_axis_cap_spawn;
+};
+
+/// The seams of a driver from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+SynScanTelescopeSeams& seams_for_testing(TelescopeDriver& driver);
 
 /// Test seams of the status poll (decision 0010): the poll's own module seams (util::PolledState). Pausing makes the
 /// poll wait its ticks on the task clock and probe nothing; poll_status_now runs one full tick (alt/az, pier side and
@@ -74,34 +104,13 @@ void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
 /// anything else is ignored.
 void set_status_poll_paused_for_testing(TelescopeDriver& driver, bool paused);
 void poll_status_now_for_testing(TelescopeDriver& driver);
-/// Runs `hook` between a probe's last exchange and its decode, no lock held, so a case can land a client write in the
-/// window where a frame is dropped (decision 0010 point 3). An empty function removes it.
-void set_status_poll_after_sample_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
-/// Runs `hook` when a sender has taken its wire-turn ticket and is about to wait for its turn, with no driver lock
-/// held, so a case that holds the wire in one exchange can tell a second sender is queued behind it. An empty
-/// function removes it.
-void set_wire_turn_wait_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
-/// Runs `hook` when a Disconnect or the destructor has decided whether to raise the wrapper interrupt, with no driver
-/// lock held, so a case can hold the teardown there and check whose exchanges it cuts (#2070). An empty function
-/// removes it.
-void set_closing_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
-/// Runs `hook` on the slew slot's thread as each slew or Park body returns, before the slot counts it as returned,
-/// with no driver lock held, so a case can act while a cancelled body is still winding down (#2586). An empty
-/// function removes it.
-void set_slew_body_exit_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
-
-/// Test seams of the host clock re-sync (open-astro#2419): `hook` runs as each re-sync body ends, with no driver lock
-/// held, and is told whether the body wrote the mount clock; an empty function removes it.
-/// clock_resync_starts_for_testing() counts the re-sync bodies started so far. `driver` must come from the factories
-/// above; anything else is ignored (and counts 0).
-void set_clock_resync_done_hook_for_testing(TelescopeDriver& driver, std::function<void(bool wrote)> hook);
+/// Isolate the two cancellations a queued AbortSlew resend can see. Disconnect cancels the axes before it
+/// stops the slot. Destruction stops the slot first. Use only with a SynScan driver at the `wire_turn_wait` hook.
+void cancel_motion_for_testing(TelescopeDriver& driver);
+void cancel_slew_slot_for_testing(TelescopeDriver& driver);
+/// Test seam (open-astro#2419): the host clock re-sync bodies started so far. A driver not from the factories above
+/// counts 0.
 int clock_resync_starts_for_testing(const TelescopeDriver& driver);
-/// Runs `hook` as a connect begins a new session, before the connect drops a host clock change left pending
-/// (open-astro#2419), so a case can leave one there. It runs under the driver's transition lock and, on a relink (a
-/// Connected=true after the link was lost), its motion initiator lock too; never under its state lock or a wire turn.
-/// `hook` runs on the connecting thread and must not call the driver on it (it may on another thread, but must not
-/// wait there for a call that takes either lock). An empty function removes it.
-void set_connect_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
 
 /// Test seam: replaces the wall time the driver uses for local sidereal time (park and SetPark target,
 /// DestinationSideOfPier, SiderealTime); an empty function restores std::chrono::system_clock. `driver` must come from
@@ -122,6 +131,9 @@ std::unique_ptr<TelescopeDriver> create_synscan_telescope_deferred(
 /// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
 /// come from the SynScan factories (anything else throws std::bad_cast).
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(TelescopeDriver& driver);
+
+/// Replace the resolver's whole scan. Install and clear only while no connect is running.
+void set_synscan_scan_for_testing(std::function<std::vector<SynScanPortInfo>()> scan);
 
 /// The serial scan behind create_synscan_telescope_auto(); throws when nothing answers.
 ConnectionInfo resolve_synscan_serial_auto(int mount_index);

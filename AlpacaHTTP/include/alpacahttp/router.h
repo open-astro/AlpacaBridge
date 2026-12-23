@@ -80,8 +80,8 @@ struct RouteMatch {
     std::string method_name;
     // open-astro#2485: the management route table row the path matched, null for a device path.
     const ManagementRoute* management = nullptr;
-    // #574: set when the path's device-number digits don't fit in a valid
-    // uint32_t range (either overflowed to a wrapped value, or the digit
+    // #574: set when the path's device number is not all digits, or doesn't
+    // fit in a uint32_t (either overflowed to a wrapped value, or the digit
     // string itself overflowed even a 64-bit parse). device_type and
     // method_name are still populated from the match so handle_device can
     // report a specific 400 instead of falling through to a device lookup

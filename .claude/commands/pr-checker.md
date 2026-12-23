@@ -17,9 +17,10 @@ A PR may target `stable/X.Y` (a fix during a beta) or be a merge-down PR `stable
 (`docs/beta-channel.md`; its head is `merge-down/X.Y-to-<main|X.Z>`, cut from the stable branch, so the
 update-branch and conflict steps below act on that branch and never on `stable/X.Y`). For a PR whose base is `stable/X.Y`, read `main` / `origin/main` in the
 steps below as that base (`gh pr view <N> --json baseRefName` says which), including the behind
-check and the format and conformu-report diffs. Both kinds of PR land as a merge commit: a PR
-into `stable/X.Y` (no queue there) with `gh pr merge <N> --merge`, and a merge-down into `main`
-through the merge queue like any PR into `main` (Step 3). A merge-down PR is **never squashed**:
+check and the format and conformu-report diffs. Both kinds of PR land as a merge commit, through
+the base branch's merge queue when the base has one (`main` does, and so does a `stable/X.Y` whose
+ruleset has the `merge_queue` rule; Step 1.3 reads which), otherwise with `gh pr merge <N> --merge`
+(Step 3). A merge-down PR is **never squashed**:
 refuse `--squash` and `--rebase` on it, and when
 `update-branch` is needed use the merge-based one. Version-file conflicts in it follow the
 Merge down rule in `.claude/commands/bump-release.md`.
@@ -81,16 +82,17 @@ Checks to make before waiting on anything:
    gh api -X DELETE repos/open-astro/AlpacaBridge/issues/<N>/labels/safe-to-review
    gh api -X POST   repos/open-astro/AlpacaBridge/issues/<N>/labels -f 'labels[]=safe-to-review'
    ```
-3. **Branch is behind main.** First check whether `main` lands PRs through the merge queue:
+3. **Branch is behind its base.** First check whether the base lands PRs through a merge queue:
    ```bash
-   QUEUE=$(gh api repos/open-astro/AlpacaBridge/rules/branches/main --jq '[.[].type] | index("merge_queue") != null')
+   BASE=$(gh pr view <N> --json baseRefName --jq .baseRefName)
+   QUEUE=$(gh api "repos/open-astro/AlpacaBridge/rules/branches/$BASE" --jq '[.[].type] | index("merge_queue") != null')
    ```
-   **`QUEUE=true` and the base is `main`: being behind is not a reason to act.** The queue tests the
-   PR merged with the current `main` itself (`ci-gates`, "Merge queue"), so never `update-branch`
-   or merge `main` in: it only re-runs CI and the bot. Act only on a real conflict
+   **`QUEUE=true`: being behind is not a reason to act.** The queue tests the
+   PR merged with the current base itself (`ci-gates`, "Merge queue"), so never `update-branch`
+   or merge the base in: it only re-runs CI and the bot. Act only on a real conflict
    (`gh pr view <N> --json mergeable --jq .mergeable` is `CONFLICTING`): resolve it locally as
    the `CONFLICTING` case at the end of this step says, then go to Step 2.
-   **`QUEUE=false`, or a `stable/X.Y` base** (no queue there): branch protection is strict, so a
+   **`QUEUE=false`** (a base with no queue): branch protection is strict, so a
    branch whose `gh api "repos/open-astro/AlpacaBridge/compare/main...$OWNER:$BRANCH" --jq .behind_by`
    is non-zero (`$OWNER`/`$BRANCH` validated in Step 0) must be updated before it can merge, and
    updating re-runs CI + the bot. Do this **now** rather than after the verdict so you do not pay
@@ -460,23 +462,24 @@ Then set `QUEUE` (the Step 1.3 command; set it again here, because a loop that w
 Step 1.4 to this step never ran Step 1.3) and read the merge state:
 
 ```bash
-QUEUE=$(gh api repos/open-astro/AlpacaBridge/rules/branches/main --jq '[.[].type] | index("merge_queue") != null')
+BASE=$(gh pr view <N> --json baseRefName --jq .baseRefName)
+QUEUE=$(gh api "repos/open-astro/AlpacaBridge/rules/branches/$BASE" --jq '[.[].type] | index("merge_queue") != null')
 gh pr view <N> --json isDraft,mergeable,mergeStateStatus --jq '"draft=\(.isDraft) mergeable=\(.mergeable) state=\(.mergeStateStatus)"'
 ```
 
 - `draft=true` (a PR converted back to draft after its review) -> `gh pr ready <N>`, which starts a new
   review of the same head: go back to Step 2 (neither merge path accepts a draft).
-- `state=BEHIND` with `QUEUE=false` (or a `stable/X.Y` base) -> `update-branch` (Step 1.3) and go
-  back to Step 2; the merge commit re-runs the bot. With `QUEUE=true` and base `main`, `BEHIND` is
+- `state=BEHIND` with `QUEUE=false` -> `update-branch` (Step 1.3) and go
+  back to Step 2; the merge commit re-runs the bot. With `QUEUE=true`, `BEHIND` is
   not a blocker: merge.
 - `state=BLOCKED` with checks still running -> wait for `gh pr checks <N> --watch`, then merge. An
   `enqueuePullRequest` error while a required check is still pending means the same: wait, then retry.
-- otherwise merge. With `QUEUE=false`, or a `stable/X.Y` base:
+- otherwise merge. With `QUEUE=false`:
   ```bash
   gh pr merge <N> --merge
   ```
   (merge commit, not squash, matching the repo history and the queue's merge method); it merges at
-  once, so confirm `state=MERGED`. **With `QUEUE=true` and base `main`, add the PR to the merge
+  once, so confirm `state=MERGED`. **With `QUEUE=true`, add the PR to the merge
   queue** with the GraphQL mutation, pinned to the head the bot approved:
   ```bash
   read -r ID HEAD < <(gh pr view <N> --json id,headRefOid --jq '"\(.id) \(.headRefOid)"')
@@ -515,7 +518,7 @@ gh pr view <N> --json isDraft,mergeable,mergeStateStatus --jq '"draft=\(.isDraft
   ```
   Exit `6` means the queue removed the PR: read the failed run
   (`gh run list --workflow=ci.yml --event=merge_group --limit 10`; its branch is
-  `gh-readonly-queue/main/pr-<N>-<sha>`). A failure on the merged commit, typically
+  `gh-readonly-queue/<base>/pr-<N>-<sha>`). A failure on the merged commit, typically
   `sanitizers-tsan` or `package-deb`, is fixed on the head branch like any CI failure: run the step 5
   gates, push, poll for the fresh verdict, queue it again. A job that failed in code the PR does not
   touch gets the flake treatment under "Keep looping" before you queue it again. A conflict with a PR

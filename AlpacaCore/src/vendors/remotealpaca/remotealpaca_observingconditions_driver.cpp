@@ -124,7 +124,13 @@ public:
         : AsyncConnectable(detail::kComponent),
           device_number_(device_number),
           proxy_({"observingconditions", "ObservingConditions", 2, [this] { return sample(supported_copy()); }}, config,
-                 std::move(http), std::move(self), clock) {}
+                 std::move(http), std::move(self), clock) {
+        proxy_.set_command_done_hook([this] { seams_.command_done(); });
+        proxy_.set_command_waiting_hook([this] { seams_.command_waiting(); });
+        proxy_.set_disconnect_hook([this] { seams_.disconnect(); });
+        seams_.poll_spawn.bind_sink(
+            [this](util::TestSpawn::Spawn spawn) { proxy_.set_poll_spawn_for_testing(std::move(spawn)); });
+    }
 
     ~RemoteAlpacaObservingConditionsDriver() override {
         // Blocks new connection tasks, then joins the in-flight one: first, before members the task touches die.
@@ -190,10 +196,10 @@ public:
             throw AlpacaException("AveragePeriod must be a number of hours of 0 or more", AlpacaError::InvalidValue);
         }
         proxy_.require_connected();
-        if (caller_hook_) caller_hook_();
+        seams_.caller();
         proxy_.run_command([this, period](util::OperationContext& ctx) {
-            proxy_.client().put("averageperiod", {{"AveragePeriod", detail::number_text(period)}});
-            if (command_hook_) command_hook_();
+            proxy_.checked_put("averageperiod", {{"AveragePeriod", detail::number_text(period)}});
+            seams_.command();
             // Write-through (decision 0010 rule 2): the next read sees the period before the next poll. A superseded
             // body writes nothing (decision 0006 rule 6): the newer command's value stands. Nor does a body whose
             // caller passed its check before a Disconnect: with no connection there is no frame, and the write's epoch
@@ -254,8 +260,8 @@ public:
     void refresh() override {
         proxy_.require_connected();
         proxy_.run_command([this](util::OperationContext& ctx) {
-            proxy_.client().put("refresh");
-            if (command_hook_) command_hook_();
+            proxy_.checked_put("refresh");
+            seams_.command();
             // A superseded body sends nothing more and publishes nothing (decision 0006 rule 6), also when the
             // supersede lands during the measurement.
             const auto superseded = [&ctx] { return ctx.stop_reason() == util::StopReason::Superseded; };
@@ -280,22 +286,8 @@ public:
         return proxy_.consume_link_lost_at_for_testing();
     }
 
-    void set_poll_spawn(std::function<std::thread(std::function<void()>)> spawn) {
-        proxy_.set_poll_spawn_for_testing(std::move(spawn));
-    }
-
-    // Set while no command runs; an AveragePeriod or Refresh body calls it after its PUT, before it touches state.
-    void set_command_hook(std::function<void()> hook) { command_hook_ = std::move(hook); }
-
-    // Set while no command runs; set_average_period() calls it after its NotConnected check, before its body starts.
-    void set_caller_hook(std::function<void()> hook) { caller_hook_ = std::move(hook); }
-
-    // Set while no command runs; a Refresh or AveragePeriod caller calls it after its body has ended, before it
-    // answers.
-    void set_command_done_hook(std::function<void()> hook) { proxy_.set_command_done_hook(std::move(hook)); }
-
-    // Set while no command runs; a caller that waits for an earlier command calls it first.
-    void set_command_waiting_hook(std::function<void()> hook) { proxy_.set_command_waiting_hook(std::move(hook)); }
+    // The test seams, for seams_for_testing().
+    RemoteAlpacaObservingConditionsSeams& seams() { return seams_; }
 
 private:
     // A sensor the upstream lacks answers the upstream's own error from the Connect's probe (NotImplemented). A stale
@@ -359,9 +351,7 @@ private:
     }
 
     const int device_number_;
-
-    std::function<void()> command_hook_;  // test seam: set_command_hook_for_testing()
-    std::function<void()> caller_hook_;   // test seam: set_caller_hook_for_testing()
+    RemoteAlpacaObservingConditionsSeams seams_;  // test seams, bound in the constructor; empty in production
 
     // Under the proxy's state lock (with_connected(), with_state(), the Connect's store): which sensors the upstream
     // has, the Connect's answer served for one it lacks, and each sensor's description.
@@ -401,35 +391,8 @@ void set_poll_paused_for_testing(ObservingConditionsDriver& driver, bool paused)
     }
 }
 
-void set_poll_spawn_for_testing(ObservingConditionsDriver& driver,
-                                std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* remote = dynamic_cast<RemoteAlpacaObservingConditionsDriver*>(&driver)) {
-        remote->set_poll_spawn(std::move(spawn));
-    }
-}
-
-void set_command_hook_for_testing(ObservingConditionsDriver& driver, std::function<void()> hook) {
-    if (auto* remote = dynamic_cast<RemoteAlpacaObservingConditionsDriver*>(&driver)) {
-        remote->set_command_hook(std::move(hook));
-    }
-}
-
-void set_caller_hook_for_testing(ObservingConditionsDriver& driver, std::function<void()> hook) {
-    if (auto* remote = dynamic_cast<RemoteAlpacaObservingConditionsDriver*>(&driver)) {
-        remote->set_caller_hook(std::move(hook));
-    }
-}
-
-void set_command_done_hook_for_testing(ObservingConditionsDriver& driver, std::function<void()> hook) {
-    if (auto* remote = dynamic_cast<RemoteAlpacaObservingConditionsDriver*>(&driver)) {
-        remote->set_command_done_hook(std::move(hook));
-    }
-}
-
-void set_command_waiting_hook_for_testing(ObservingConditionsDriver& driver, std::function<void()> hook) {
-    if (auto* remote = dynamic_cast<RemoteAlpacaObservingConditionsDriver*>(&driver)) {
-        remote->set_command_waiting_hook(std::move(hook));
-    }
+RemoteAlpacaObservingConditionsSeams& seams_for_testing(ObservingConditionsDriver& driver) {
+    return dynamic_cast<RemoteAlpacaObservingConditionsDriver&>(driver).seams();
 }
 
 }  // namespace alpacacore::vendor::remotealpaca

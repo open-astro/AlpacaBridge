@@ -24,6 +24,7 @@
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/util/polled_state.h>
 #include <alpacacore/util/rotator_sync_offset_store.h>
+#include <alpacacore/util/rotator_travel.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/vendor/onstep/onstep_protocol_wrapper.h>
@@ -88,37 +89,6 @@ void validate_angle(double degrees) {
 double wrap(double degrees) { return util::wrap_degrees(degrees); }
 
 }  // namespace
-
-namespace detail {
-
-std::optional<double> rotator_angle_within_travel(double mechanical, double current, double min, double max) {
-    if (!std::isfinite(mechanical) || !std::isfinite(current) || !std::isfinite(min) || !std::isfinite(max) ||
-        max < min) {
-        return std::nullopt;
-    }
-    constexpr double kEdge = 1e-9;  // a target on a limit stays inside it
-    // mechanical + 360 k for the turns k that land inside [min, max]; the one nearest `current` is the turn nearest
-    // (current - mechanical) / 360, clamped into that range, or one of its neighbours.
-    const double first = std::ceil((min - kEdge - mechanical) / 360.0);
-    const double last = std::floor((max + kEdge - mechanical) / 360.0);
-    if (first > last) {
-        return std::nullopt;
-    }
-    const double nearest = std::clamp(std::round((current - mechanical) / 360.0), first, last);
-    std::optional<double> best;
-    for (const double k : {nearest - 1.0, nearest, nearest + 1.0}) {
-        if (k < first || k > last) {
-            continue;
-        }
-        const double candidate = std::clamp(mechanical + 360.0 * k, min, max);
-        if (!best || std::fabs(candidate - current) < std::fabs(*best - current)) {
-            best = candidate;
-        }
-    }
-    return best;
-}
-
-}  // namespace detail
 
 class OnStepRotatorDriver : public RotatorDriver, protected alpacacore::AsyncConnectable {
 public:
@@ -283,7 +253,10 @@ public:
         std::lock_guard<std::mutex> io(io_mutex_);
         live_link()->rotator_halt();
         // Write-through: IsMoving reads false right after Halt, not after the next poll.
-        state_.write([](Frame& frame) { frame.moving = false; });
+        state_.write([](Frame& frame) {
+            frame.moving = false;
+            frame.commanded = true;
+        });
     }
 
     // IRotator.Move: relative to the current Position, so relative to the current mechanical angle too.
@@ -371,6 +344,9 @@ private:
     struct Frame {
         double angle = 0.0;
         bool moving = false;
+        // A Move, or a Halt that may have stopped the motor anywhere, went out since this frame was measured: the
+        // angle is from before it and does not say where the motor is.
+        bool commanded = false;
         bool derotating = false;
     };
 
@@ -395,8 +371,7 @@ private:
             max_angle = max_angle_;
             firmware_target = wrap(reverse_ ? -mechanical : mechanical);
         }
-        const auto destination =
-            detail::rotator_angle_within_travel(firmware_target, frame.angle, min_angle, max_angle);
+        const auto destination = util::rotator_angle_within_travel(firmware_target, frame.angle, min_angle, max_angle);
         if (!destination) {
             throw AlpacaException("Rotator mechanical position " + std::to_string(mechanical) +
                                       " is outside the OnStepX rotator's travel (" + std::to_string(min_angle) +
@@ -435,9 +410,13 @@ private:
             has_target_position_ = true;
         }
         // Write-through (decision 0010): IsMoving reads true right after a move that has somewhere to go; the angle
-        // stays the measured one until the next poll, which also drops any sample taken before the command.
+        // stays the measured one until the next poll, which also drops any sample taken before the command. It reads
+        // false only when the frame shows the rotator at rest at the target with no command since (#3922).
         const double to = *destination;
-        state_.write([to](Frame& f) { f.moving = std::fabs(f.angle - to) > kSameAngleDegrees; });
+        state_.write([to](Frame& f) {
+            f.moving = f.moving || f.commanded || std::fabs(f.angle - to) > kSameAngleDegrees;
+            f.commanded = true;
+        });
     }
 
     // The connect body. Caller holds transition_mutex_ and io_mutex_; no poll runs.
@@ -447,10 +426,13 @@ private:
         // a port a connected OnStep device holds keeps its place, so the rotator lands on the telescope's link.
         util::connect_resolved(
             connection_info_, connection_resolved_, connection_resolver_,
-            [&link](const ConnectionInfo& info) {
+            [this, &link](const ConnectionInfo& info) {
                 std::string reason;
-                link = OnStepProtocolWrapper::acquire(info, &reason);
+                link = OnStepProtocolWrapper::acquire(info, &reason, connect_cancel());
                 if (!link) {
+                    if (const std::string cancelled = connect_cancel_message("OnStep rotator"); !cancelled.empty()) {
+                        throw AlpacaException(cancelled);
+                    }
                     const std::string message = reason.empty()
                                                     ? "Failed to connect to the OnStep controller"
                                                     : "Failed to connect to the OnStep controller: " + reason;
@@ -577,11 +559,13 @@ private:
     // another device's declaration, the poll's latch); the first sight by an operation, a Connect or the poll stamps it
     // (decision 0009 rule 3). Connected reads link_live() and never stamps, so it stays lock-free (decision 0016).
     bool link_live() const {
+        detail::run_link_read_hook();  // a test lands a Disconnect here
         const auto link = link_.load();
         return link && link->link_alive() && !state_.link_lost();
     }
 
     bool link_up() const {
+        detail::run_link_read_hook();  // a test lands a Disconnect here
         const auto link = link_.load();
         const bool up = link && link->link_alive() && !state_.link_lost();
         if (!up && link && connected_.load()) {
@@ -646,7 +630,7 @@ private:
             if (!angle) {
                 throw AlpacaException("OnStep rotator angle did not read", AlpacaError::DriverException);
             }
-            return Frame{*angle, status->moving, status->derotating};
+            return Frame{.angle = *angle, .moving = status->moving, .derotating = status->derotating};
         } catch (const AlpacaException& e) {
             if (e.error_code() == AlpacaError::NotConnected) {
                 state_.lose_link();  // the link went during the exchange

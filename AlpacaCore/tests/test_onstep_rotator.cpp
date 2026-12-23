@@ -17,6 +17,7 @@
 #include <alpacacore/rotator_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/rotator_sync_offset_store.h>
+#include <alpacacore/util/rotator_travel.h>
 #include <alpacacore/util/unique_id.h>
 #include <alpacacore/vendor/onstep/onstep_protocol_wrapper.h>
 #include <alpacacore/vendor/onstep/onstep_rotator_driver.h>
@@ -119,10 +120,10 @@ TEST_CASE("OnStep Rotator Driver - a non-finite position is InvalidValue while d
 }
 
 // The move target is the angle inside the travel that reaches the requested one, nearest where the rotator is.
-// Falsified by: onstep_rotator_driver.cpp rotator_angle_within_travel() returning `mechanical` without trying the
+// Falsified by: util/rotator_travel.h rotator_angle_within_travel() returning `mechanical` without trying the
 // turns k (no -10 for 350 in -180..180).
 TEST_CASE("OnStep Rotator Driver - a mechanical angle maps into the firmware's travel", "[onstep][rotator][unit]") {
-    using onstep::detail::rotator_angle_within_travel;
+    using alpacacore::util::rotator_angle_within_travel;
     CHECK(rotator_angle_within_travel(90.0, 0.0, -180.0, 180.0) == std::optional<double>(90.0));
     CHECK(rotator_angle_within_travel(350.0, 0.0, -180.0, 180.0) == std::optional<double>(-10.0));
     CHECK(rotator_angle_within_travel(180.0, 0.0, -180.0, 180.0).has_value());
@@ -130,6 +131,13 @@ TEST_CASE("OnStep Rotator Driver - a mechanical angle maps into the firmware's t
     // A travel of more than a turn holds two angles: the nearer one is taken.
     CHECK(rotator_angle_within_travel(10.0, 340.0, 0.0, 400.0) == std::optional<double>(370.0));
     CHECK(rotator_angle_within_travel(10.0, 20.0, 0.0, 400.0) == std::optional<double>(10.0));
+    // More than two full turns. The nearest turn need not be an endpoint.
+    CHECK(rotator_angle_within_travel(350.0, -300.0, -1440.0, 1440.0) == -370.0);
+    CHECK(rotator_angle_within_travel(15.0, 15.0, 15.0, 15.0) == 15.0);
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    CHECK_FALSE(rotator_angle_within_travel(0.0, nan, 0.0, 180.0));
+    CHECK_FALSE(rotator_angle_within_travel(0.0, 0.0, nan, 180.0));
+    CHECK_FALSE(rotator_angle_within_travel(0.0, 0.0, 0.0, nan));
     // Outside a travel of less than a turn: no angle.
     CHECK_FALSE(rotator_angle_within_travel(200.0, 90.0, 0.0, 180.0).has_value());
     CHECK_FALSE(rotator_angle_within_travel(std::numeric_limits<double>::quiet_NaN(), 0.0, 0.0, 180.0).has_value());
@@ -288,6 +296,8 @@ TEST_CASE("OnStep Rotator Driver - State machine", "[onstep][rotator][unit]") {
     CHECK_FALSE(driver->get_is_moving());
     CHECK(driver->get_mechanical_position() == Catch::Approx(30.0));
 
+    driver->move_mechanical(30.0);  // already there
+    CHECK_FALSE(driver->get_is_moving());
     driver->move_mechanical(150.0);
     REQUIRE(driver->get_is_moving());
     driver->halt();
@@ -298,6 +308,39 @@ TEST_CASE("OnStep Rotator Driver - State machine", "[onstep][rotator][unit]") {
     driver->set_connected(false);
     CHECK_FALSE(driver->get_connected());
     require_alpaca_error([&] { (void)driver->get_is_moving(); }, AlpacaError::NotConnected);
+}
+
+// #3922: after a command, the frame's angle is from before it, so it does not show that the rotator is at the target.
+TEST_CASE("OnStep Rotator Driver - a move back to the last polled angle reads moving until the next poll",
+          "[onstep][rotator][unit]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    Controller controller;
+    set_rotator(controller, 0.0);
+    auto driver = controller.rotator();
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    onstep::set_onstep_rotator_poll_paused_for_testing(*driver, true);
+    driver->move_mechanical(90.0);
+    SECTION("after a move") {}
+    SECTION("after a move and a Halt") {
+        driver->halt();
+        CHECK_FALSE(driver->get_is_moving());
+    }
+    {
+        std::lock_guard<std::mutex> lock(controller.state->mutex);
+        controller.state->rotator_angle = 30.0;  // the rotator has left the polled angle
+        controller.state->rotator_target = 30.0;
+    }
+    driver->move_mechanical(0.0);
+    CHECK(driver->get_mechanical_position() == Catch::Approx(0.0));
+    CHECK(driver->get_is_moving());
+    onstep::poll_onstep_rotator_now_for_testing(*driver);
+    CHECK(driver->get_mechanical_position() == Catch::Approx(10.0));
+    CHECK(driver->get_is_moving());
+    onstep::poll_onstep_rotator_now_for_testing(*driver);
+    CHECK_FALSE(driver->get_is_moving());
+    driver->move_mechanical(0.0);  // measured at rest there since the last command
+    CHECK_FALSE(driver->get_is_moving());
 }
 
 // A move while the firmware's derotator runs (:rT# 'D') is InvalidOperation, read on the wire right before the move,
@@ -323,6 +366,30 @@ TEST_CASE("OnStep Rotator Driver - a move while derotating is InvalidOperation",
     }
     driver->move_absolute(90.0);
     CHECK(count_moves(controller) == 1);
+    driver->set_connected(false);
+}
+
+// Issue #3922: a poll that reads the derotator running is still a measurement with no command after it.
+TEST_CASE("OnStep Rotator Driver - a move to the polled angle after derotation reads not moving",
+          "[onstep][rotator][unit]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    Controller controller;
+    set_rotator(controller, 0.0);
+    auto driver = controller.rotator();
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    onstep::set_onstep_rotator_poll_paused_for_testing(*driver, true);
+    {
+        std::lock_guard<std::mutex> lock(controller.state->mutex);
+        controller.state->derotating = true;
+    }
+    onstep::poll_onstep_rotator_now_for_testing(*driver);
+    {
+        std::lock_guard<std::mutex> lock(controller.state->mutex);
+        controller.state->derotating = false;  // switched off at the controller after that poll
+    }
+    driver->move_mechanical(0.0);
+    CHECK_FALSE(driver->get_is_moving());
     driver->set_connected(false);
 }
 
@@ -383,6 +450,8 @@ TEST_CASE("OnStep Rotator Driver - Sync persists the offset across a reconnect",
     rebuilt->assign_unique_id(guid);
     rebuilt->set_connected(true);
     CHECK(rebuilt->get_position() == Catch::Approx(10.0));
+    rebuilt->move_mechanical(40.0);
+    CHECK(rebuilt->get_target_position() == Catch::Approx(10.0));
     rebuilt->set_connected(false);
 }
 
@@ -470,9 +539,19 @@ TEST_CASE("OnStep Rotator Driver - Connect refuses OnStep 4.x and a controller w
             controller.state->version = "4.24s";
         }
         auto driver = controller.rotator();
-        CHECK(connect_error(*driver).find("requires OnStepX firmware") != std::string::npos);
+        const auto message = connect_error(*driver);
+        CHECK(message.find("requires OnStepX firmware") != std::string::npos);
+        CHECK(message.find("version 4.24s") != std::string::npos);
         CHECK_FALSE(driver->get_connected());
         CHECK(controller.state->count(":r") == 0);  // nothing sent to a firmware the driver has not checked
+    }
+    SECTION("zero travel") {
+        {
+            std::lock_guard<std::mutex> lock(controller.state->mutex);
+            controller.state->rotator_max = controller.state->rotator_min;
+        }
+        auto driver = controller.rotator();
+        CHECK(connect_error(*driver).find("travel") != std::string::npos);
     }
     SECTION("the firmware reports no rotator (N)") {
         {
@@ -697,7 +776,7 @@ TEST_CASE("OnStep shared link - no other exchange lands between a rotator move a
 
 namespace {
 
-using alpacacore::test::onstep_controller::thrown_by;
+using alpacacore::test::thrown_by;
 using alpacacore::test::onstep_controller::ThrowOnceLog;
 
 void override_reply(Controller& controller, const std::string& prefix, const std::string& reply) {
@@ -832,6 +911,8 @@ TEST_CASE("OnStep Rotator Driver - a poll that loses the link drops Connected, o
     CHECK(controller.state->count(":rT#") == polls_before);
     CHECK_FALSE(driver->get_connected());
     driver->set_connected(false);
+    CHECK_FALSE(driver->get_device_firmware().has_value());
+    CHECK(driver->get_link_fault().empty());
 }
 
 TEST_CASE("OnStep Rotator Driver - Halt and Sync racing a Disconnect answer NotConnected", "[onstep][rotator][unit]") {

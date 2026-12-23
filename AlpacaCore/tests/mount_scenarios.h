@@ -1,0 +1,348 @@
+// AlpacaCore
+// Copyright (c) 2025-2026 Joey Troy and contributors
+//
+// This file is part of AlpacaCore.
+//
+// AlpacaCore is licensed under the GNU Affero General Public License,
+// version 3 or (at your option) any later version (AGPL-3.0-or-later),
+// with an additional permission allowing combination with proprietary
+// device-vendor SDKs. See the LICENSE file in this repository for the full
+// license text and the vendor-SDK linking exception, or the license online at:
+// https://www.gnu.org/licenses/agpl-3.0.html
+
+#pragma once
+
+// The fixed motion scenarios every mount with a sequence test runs (#3555). Each one is a mount ordering or timing
+// bug that was fixed on one driver and could sit in a sibling. A scenario drives the mount's own MountSequence, so it
+// gets the same fake, link faults and per-step checks as the seeded sequences. A mount that cannot run one names it
+// in its skip list with the reason, and the case prints it.
+
+#include <alpacacore/util/motion_guards.h>
+
+#include <algorithm>
+#include <chrono>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "catch2_compat.h"
+#include "driver_rig.h"
+#include "mount_sequence.h"
+
+namespace alpacacore::test {
+
+enum class Scenario {
+    PulseDuringGoTo,
+    ParkEndsJog,
+    RelinkStopsGoTo,
+    DisconnectKeepsOwedStop,
+    IgnoredRelinkStopRaises,
+    AbortKeepsTracking,
+    AbortWhileParked,
+    AbortDuringPark,
+    LateReplyKeepsJog,
+    JogEndsGoTo,
+    CappedJogEndsGoTo,
+    FailedGoToEndsJog,
+    SyncKeepsCap,
+    SetParkKeepsCap,
+    UnparkKeepsCap,
+    StopWithoutStatus,
+    FailedStopKeepsCap,
+    FailedAbortKeepsCap,
+    JogOverHome,
+    LostJogReply,
+    StopOneOfTwoJogs,
+};
+
+/// A scenario a mount does not run, and why.
+struct ScenarioSkip {
+    Scenario scenario;
+    const char* reason;
+};
+
+/// What a mount declares to the scenarios: those it skips, and its answer where a scenario allows two.
+struct ScenarioTable {
+    std::vector<ScenarioSkip> skips;
+    /// A Connect whose stop never verifies fails, where other mounts connect and Slewing raises the failed stop
+    /// (#3348). SynScan's Connect checks the stop before it returns.
+    bool relink_stop_fails_connect = false;
+};
+
+class MountScenarios {
+public:
+    using Make = std::function<std::unique_ptr<MountSequence>()>;
+
+    /// Runs every scenario on a new mount from `make`, each in its own section, except those `table` skips.
+    static void run(const Make& make, const ScenarioTable& table) {
+        const auto& skips = table.skips;
+        for (const auto& [scenario, name, body] : all()) {
+            DYNAMIC_SECTION(name) {
+                const auto skip = std::find_if(skips.begin(), skips.end(),
+                                               [&](const ScenarioSkip& s) { return s.scenario == scenario; });
+                if (skip != skips.end()) {
+                    WARN("Skipped: " << name << ": " << skip->reason);
+                } else {
+                    body(*make(), table);
+                }
+            }
+        }
+    }
+
+private:
+    struct Entry {
+        Scenario scenario;
+        const char* name;
+        std::function<void(MountSequence&, const ScenarioTable&)> body;
+    };
+
+    static bool stopped(MountSequence& m) { return !MountSequence::moving(m.state()) && !m.driver().get_slewing(); }
+
+    /// Starts a GOTO and takes `axis` from it with a MoveAxis, which then runs through the next polls.
+    static void jog_out_of_goto(MountSequence& m, int axis) {
+        // Some mounts end an interrupted GOTO with Tracking off (iOptron), and then refuse the next one.
+        if (!m.driver().get_tracking()) m.call([&] { m.driver().set_tracking(true); });
+        m.go_to(m.state());
+        m.jog(axis);
+        m.poll();
+        REQUIRE(m.state().axis_moving[axis]);
+    }
+
+    /// The interrupted GOTO ends, stopped with the jog or at its target (a firmware may run it on under a jog), and the
+    /// driver sends no other. 20 s: past the 8 s Slewing hold and any landing check.
+    static void no_further_goto(MountSequence& m) {
+        REQUIRE(m.until([&] { return !m.state().slewing; }, std::chrono::minutes(3)));
+        REQUIRE_FALSE(m.until([&] { return m.state().slewing; }, std::chrono::seconds(20)));
+    }
+
+    // #3905: whether the driver tells a client that the mount may move. False only for a plain Slewing false.
+    static bool reports_motion(MountSequence& m) {
+        bool slewing = false;
+        return error_code_of([&] { slewing = m.driver().get_slewing(); }) != 0 || slewing;
+    }
+
+    // A jog nobody stops ends within its cap (60 s) and the stop check behind it. Until then Slewing never reads false.
+    static void require_capped(MountSequence& m) {
+        if (MountSequence::moving(m.state())) REQUIRE(reports_motion(m));
+        REQUIRE(m.until([&] { return !MountSequence::moving(m.state()); }, std::chrono::seconds(90)));
+    }
+
+    // `fn` may be refused; what counts is that the jog it met is still bounded, or ended for the driver too.
+    static void require_keeps_jog_bounded(MountSequence& m, const std::function<void()>& fn) {
+        m.run(0, "MoveAxis axis=0");
+        std::string refusal;
+        const int code = error_code_of([&] { m.call(fn); }, &refusal);
+        INFO("The command answered " << code << " " << refusal);
+        m.poll();
+        if (!MountSequence::moving(m.state())) {
+            REQUIRE(m.until([&] { return !m.driver().get_slewing(); }));
+        }
+        require_capped(m);
+    }
+
+    // The stop `fn` sends never reaches the mount.
+    static void require_failed_stop_keeps_cap(MountSequence& m, const std::function<void()>& fn) {
+        m.run(0, "MoveAxis axis=0");
+        m.lose_stops(true);
+        REQUIRE(error_code_of([&] { m.call(fn); }) != 0);
+        m.lose_stops(false);
+        REQUIRE(m.state().axis_moving[0]);
+        REQUIRE(reports_motion(m));
+        require_capped(m);
+    }
+
+    static std::vector<Entry> all() {
+        return {
+            {Scenario::PulseDuringGoTo, "PulseGuide during a GOTO is refused (#2504, #2459)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 // The steps one by one: a GOTO that landed within the poll would make the pulse one at rest.
+                 m.connect();
+                 m.go_to(m.state());
+                 m.poll();
+                 REQUIRE(MountSequence::slewing(m.state()));
+                 const auto code = error_code_of([&] { m.driver().pulse_guide(0, 500); });
+                 REQUIRE(code == AlpacaError::InvalidOperation);
+                 m.abort(false);
+             }},
+            {Scenario::ParkEndsJog, "Park ends a MoveAxis, and a PulseGuide after Unpark is accepted (#3700)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 m.run(0, "MoveAxis axis=1\nPark\nUnpark\nPulseGuide direction=0");
+             }},
+            {Scenario::RelinkStopsGoTo, "A Connect after a link lost during a GOTO stops the mount (#3709)",
+             [](MountSequence& m, const ScenarioTable&) { m.run(0, "GoTo fault=drop"); }},
+            {Scenario::DisconnectKeepsOwedStop,
+             "A Disconnect over a lost link keeps the stop the next Connect owes (#3738, #3739)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 m.run(0, "MoveAxis axis=0");
+                 m.drop_link();
+                 m.call([&] { m.driver().set_connected(false); });
+                 m.connect();
+                 REQUIRE(m.until([&] { return stopped(m); }));
+             }},
+            {Scenario::IgnoredRelinkStopRaises,
+             "A Connect whose stop the mount ignores raises the failed stop (#3293, #3348)",
+             [](MountSequence& m, const ScenarioTable& table) {
+                 m.run(0, "MoveAxis axis=0");
+                 m.drop_link();
+                 struct MissedStops {
+                     MountSequence& m;
+                     ~MissedStops() { m.miss_stops(false); }
+                 } missed{m};
+                 m.miss_stops(true);
+                 std::string refusal;
+                 const int code = error_code_of([&] { m.call([&] { m.driver().set_connected(true); }); }, &refusal);
+                 INFO("Connect answered " << code << " " << refusal);
+                 if (table.relink_stop_fails_connect) {
+                     REQUIRE(code != 0);
+                     REQUIRE_FALSE(m.driver().get_connected());
+                 } else {
+                     REQUIRE(code == 0);
+                     std::string message;
+                     REQUIRE(m.until([&] {
+                         return error_code_of([&] { (void)m.driver().get_slewing(); }, &message) ==
+                                AlpacaError::DriverException;
+                     }));
+                     REQUIRE(message.find(util::kStopNotVerifiedText) != std::string::npos);
+                 }
+                 REQUIRE(MountSequence::moving(m.state()));
+             }},
+            {Scenario::AbortKeepsTracking, "AbortSlew of a GOTO leaves Tracking on (#3749, #2000)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 m.run(0, "GoTo\nAbortSlew");
+                 REQUIRE(m.driver().get_tracking());
+                 REQUIRE(m.state().tracking);
+             }},
+            {Scenario::AbortWhileParked, "AbortSlew while parked is refused (#2806)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 m.run(0, "Park");
+                 require_alpaca_error([&] { m.call([&] { m.driver().abort_slew(); }); },
+                                      AlpacaError::InvalidWhileParked);
+                 REQUIRE(m.driver().get_at_park());
+                 REQUIRE(m.state().parked);
+             }},
+            {Scenario::AbortDuringPark, "AbortSlew during Park leaves the mount at rest and unparked (#2604)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 // Away from the park position first: a fake can read parked from where its axes are.
+                 m.run(0, "GoTo");
+                 REQUIRE(m.until([&] { return stopped(m); }, std::chrono::minutes(1)));
+                 m.start_park();
+                 REQUIRE(MountSequence::slewing(m.state()));
+                 m.abort(false);
+                 REQUIRE(stopped(m));
+                 REQUIRE_FALSE(m.driver().get_at_park());
+                 REQUIRE_FALSE(m.state().parked);
+             }},
+            {Scenario::LateReplyKeepsJog, "A poll reply that comes in late does not end a MoveAxis (#3811)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 // The nightly run's shrunk steps. The refused pulses carry the faults and let the jog run on: the late
+                 // reply must hit the poll that shares its tick with OnStep's 7 s MoveAxis re-send, whose status read
+                 // goes out at once after the poll's timeout and takes the late reply.
+                 m.run(0,
+                       "MoveAxis axis=1\nPulseGuide direction=1 fault=cut\nPulseGuide direction=1\n"
+                       "PulseGuide direction=0\nPulseGuide direction=1 fault=late");
+             }},
+            {Scenario::JogEndsGoTo, "A GOTO a MoveAxis interrupted sends no further GOTO after the jog's stop (#3903)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 m.connect();
+                 for (int axis : {0, 1}) {
+                     CAPTURE(axis);
+                     jog_out_of_goto(m, axis);
+                     m.call([&] { m.driver().move_axis(axis, 0.0); });
+                     REQUIRE(m.until([&] { return !m.state().axis_moving[axis]; }));
+                     no_further_goto(m);
+                     REQUIRE(m.until([&] { return stopped(m); }));
+                 }
+             }},
+            {Scenario::CappedJogEndsGoTo,
+             "A GOTO a MoveAxis interrupted sends no further GOTO after the jog's time limit (#3903)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 m.connect();
+                 m.driver().set_move_axis_time_limit(std::chrono::seconds(5));
+                 jog_out_of_goto(m, 0);
+                 // Slewing raises why the driver ended the jog, so only the mount's own state is read.
+                 REQUIRE(m.until([&] { return !m.state().axis_moving[0]; }));
+                 no_further_goto(m);
+             }},
+            {Scenario::FailedGoToEndsJog, "A slew over a MoveAxis leaves no axis running when its GOTO is lost (#3905)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 m.run(0, "MoveAxis axis=0");
+                 m.lose_go_tos(true);
+                 (void)error_code_of([&] {
+                     m.call([&] { m.driver().slew_to_coordinates_async(m.driver().get_right_ascension(), -75); });
+                 });
+                 REQUIRE(m.until([&] { return !MountSequence::moving(m.state()); }));
+                 m.lose_go_tos(false);
+             }},
+            {Scenario::SyncKeepsCap, "A Sync during a MoveAxis leaves the axis bounded (#3905)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 require_keeps_jog_bounded(m, [&] {
+                     auto& mount = m.driver();
+                     mount.sync_to_coordinates(mount.get_right_ascension(), mount.get_declination());
+                 });
+             }},
+            {Scenario::SetParkKeepsCap, "A SetPark during a MoveAxis leaves the axis bounded (#3905)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 require_keeps_jog_bounded(m, [&] { m.driver().set_park(); });
+             }},
+            {Scenario::UnparkKeepsCap, "An Unpark during a MoveAxis leaves the axis bounded (#3905)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 require_keeps_jog_bounded(m, [&] { m.driver().unpark(); });
+             }},
+            {Scenario::StopWithoutStatus, "MoveAxis at rate 0 stops the axis when no status read is answered (#3905)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 m.run(0, "MoveAxis axis=0");
+                 m.lose_status_reads(true);
+                 // Three failed polls: the last status is too old to serve, and the driver has latched the fault.
+                 for (int n = 0; n < 3; ++n) m.poll();
+                 REQUIRE_FALSE(m.driver().get_link_fault().empty());
+                 std::string refusal;
+                 const int code = error_code_of([&] { m.call([&] { m.driver().move_axis(0, 0.0); }); }, &refusal);
+                 INFO("The stop answered " << code << " " << refusal);
+                 REQUIRE(wait_until([&] { return !MountSequence::moving(m.state()); }, MountSequence::kBound));
+                 m.lose_status_reads(false);
+             }},
+            {Scenario::FailedStopKeepsCap, "A MoveAxis at rate 0 that fails keeps Slewing and the cap (#3905)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 require_failed_stop_keeps_cap(m, [&] { m.driver().move_axis(0, 0.0); });
+             }},
+            {Scenario::FailedAbortKeepsCap, "An AbortSlew of a MoveAxis that fails keeps Slewing and the cap (#3905)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 require_failed_stop_keeps_cap(m, [&] { m.driver().abort_slew(); });
+             }},
+            {Scenario::JogOverHome, "Slewing reads false after a MoveAxis over FindHome was stopped (#3905)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 m.connect();
+                 m.call([&] { m.driver().find_home(); });
+                 m.jog(0);
+                 // The home on the other axis ends by itself, where the mount goes on with it.
+                 REQUIRE(m.until([&] { return !m.state().slewing; }, std::chrono::minutes(3)));
+                 m.poll();
+                 m.call([&] { m.driver().move_axis(0, 0.0); });
+                 REQUIRE(m.until([&] { return stopped(m); }));
+             }},
+            {Scenario::LostJogReply, "A MoveAxis start with a lost reply leaves the axis bounded (#3905)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 m.connect();
+                 m.lose_jog_reply();
+                 REQUIRE(error_code_of([&] { m.call([&] { m.driver().move_axis(0, m.jog_rate()); }); }) != 0);
+                 require_capped(m);
+             }},
+            {Scenario::StopOneOfTwoJogs,
+             "MoveAxis at rate 0 while both axes jog leaves Slewing as the mount moves (#3905)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 m.connect();
+                 m.jog(0);
+                 m.jog(1);
+                 m.call([&] { m.driver().move_axis(0, 0.0); });
+                 m.poll();
+                 REQUIRE_FALSE(m.state().axis_moving[0]);
+                 REQUIRE(m.until([&] { return m.driver().get_slewing() == MountSequence::slewing(m.state()); }));
+                 m.call([&] { m.driver().move_axis(1, 0.0); });
+                 REQUIRE(m.until([&] { return stopped(m); }));
+             }},
+        };
+    }
+};
+
+}  // namespace alpacacore::test

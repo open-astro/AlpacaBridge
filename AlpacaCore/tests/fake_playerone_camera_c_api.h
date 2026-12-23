@@ -39,6 +39,9 @@ struct Camera {
     bool listed = true;
     bool forgotten = false;
     bool open = false;
+    // The camera was pulled and plugged in again with no call between: the open from before answers POA_TEMPERATURE
+    // with -300 and every other call with POA_OK (rig, Ceres 462M, issue #3688) until it is closed.
+    bool stale_open = false;
     bool initialized = false;
     bool exposing = false;
     POABool single_frame = POA_FALSE;
