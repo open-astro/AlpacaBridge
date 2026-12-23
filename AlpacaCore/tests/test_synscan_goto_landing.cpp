@@ -1467,7 +1467,8 @@ TEST_CASE(
         returned.store(true);
     });
     ScopedJoin caller_join{caller, [&] { release_until(clock, returned); }};
-    // Advance virtual time until the landing move is under way.
+    // Advance virtual time until the landing move is under way, from the caller's first wait on.
+    CHECK(alpacacore::test::wait_for_caller(clock, caller.get_id(), [&] { return returned.load(); }));
     const auto deadline = Clock::now() + std::chrono::seconds(30);
     while (st->nudge_starts.load() < 1 && Clock::now() < deadline) {
         clock.wait_for_waiters(1, std::chrono::milliseconds(100));
@@ -1532,6 +1533,7 @@ TEST_CASE("SynScan GOTO landing - a MoveAxis claim ends the landing move wait of
     std::thread mover;
     ScopedJoin caller_join{caller, [&] { release_until(clock, returned); }};
     ScopedJoin mover_join{mover, [&] { release_until(clock, moved); }};
+    CHECK(alpacacore::test::wait_for_caller(clock, caller.get_id(), [&] { return returned.load(); }));
     const auto deadline = Clock::now() + std::chrono::seconds(30);
     while (st->nudge_starts.load() < 1 && Clock::now() < deadline) {
         clock.wait_for_waiters(1, std::chrono::milliseconds(100));
