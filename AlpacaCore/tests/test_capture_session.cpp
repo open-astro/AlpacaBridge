@@ -1224,6 +1224,10 @@ TEST_CASE("CaptureSession - lock-order storm: getters under the driver mutex rac
             });
         }
         threads.emplace_back([&] {
+            // The first body gets in before the first abort: on a loaded host every abort could else beat every body.
+            while (!s.done && s.bodies == 0) {
+                std::this_thread::yield();
+            }
             for (int i = 0; !s.done; ++i) {
                 if (i % 3 == 0) {
                     h.session->abort();
@@ -1278,6 +1282,10 @@ TEST_CASE("CaptureSession - lock-order storm: getters under the driver mutex rac
             });
             if (code == 0) {
                 ++s.starts;
+                // The bounded loop does not run out on refused starts before the first body gets in.
+                while (s.bodies == 0) {
+                    std::this_thread::yield();
+                }
             }
         }
         s.done = true;
