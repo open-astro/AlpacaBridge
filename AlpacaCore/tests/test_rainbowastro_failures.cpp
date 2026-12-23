@@ -1835,7 +1835,8 @@ TEST_CASE("Rainbow Astro Telescope Driver - a UTCDate write yields to a waiting 
             std::thread([&] { write_error = error_text([&] { d.set_utc_date(std::chrono::system_clock::now()); }); });
         REQUIRE(gate.wait_held());
         stopper = std::thread([&] { abort_error = error_text([&] { d.abort_slew(); }); });
-        std::this_thread::sleep_for(200ms);  // AbortSlew registers as waiting for the I/O lock
+        // The writer holds the I/O lock in the gated :SG, so the one client that waits for it is AbortSlew.
+        CHECK(alpacacore::test::wait_until([&] { return rainbow::client_io_waiting_for_testing(d) == 1; }));
         gate.open();
         stopper.join();
         writer.join();
@@ -1852,6 +1853,37 @@ TEST_CASE("Rainbow Astro Telescope Driver - a UTCDate write yields to a waiting 
     };
     CHECK(first(":Q#") > first(":SG"));
     CHECK(first(":Q#") < first(":SC"));
+}
+
+// #3986: a Sync that moves the :CG3# zero (by 100 degrees here) publishes the new zero with the :CY# angle read after
+// it. A SideOfPier between the two reads keeps the pre-sync pair: the new zero with the old angle reads pierEast.
+// Falsified by: rainbowastro_telescope_driver.cpp sync_to() storing dec_axis_offset_ before the :CY# read.
+TEST_CASE("Rainbow Astro Telescope Driver - a Sync publishes the Dec-axis zero and angle together",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.mount.set_sync_cg3_shift(100.0);
+    const auto& model = rig.mount.motion();
+    rig.mount.set_position(std::fmod(model.lst_hours() + 2.0, 24.0), 30.0);  // pierWest: :CY# 150, :CG3# 0
+    REQUIRE(connect_paused_error(rig).empty());
+    d.set_tracking(true);
+    REQUIRE(d.get_side_of_pier() == 1);
+    std::string sync_error;
+    std::thread syncer;
+    {
+        GatedSend gate(":CY#");
+        syncer = std::thread([&] {
+            sync_error = error_text([&] { d.sync_to_coordinates(d.get_right_ascension(), d.get_declination()); });
+        });
+        CHECK(gate.wait_held());
+        CHECK(d.get_side_of_pier() == 1);
+        gate.open();
+        syncer.join();
+    }
+    CHECK(sync_error.empty());
+    CHECK(d.get_side_of_pier() == 1);
+    CHECK(d.action("motionsafety", "").find("mechanical") != std::string::npos);
 }
 
 // ── Events, Unpark, SetPark, the GOTO dispatch and landing ──────────────────────────────────────────────────────

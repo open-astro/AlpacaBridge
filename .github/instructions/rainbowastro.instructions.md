@@ -110,10 +110,17 @@ stale means per getter:
   clock is missing too. Without a reading the side is predicted again only when a GOTO, Park or FindHome ends
   (`repredict_pier_side_locked()`): landed (a flip the mount chose included), or failed or stopped after the mount was
   seen moving (`GotoWatch::moved`), from the RA held then (Park, an Alt/Az GOTO and a failure: the RA the poll last
-  read). The RST tracks past the meridian up to its handset limit and keeps its side, so a prediction made on every
-  read would flip SideOfPier and the Dec guide sense at hour angle 0 with no axis move. A Sync moves no axis, and
-  MoveAxis and PulseGuide keep the side too. A slew the driver did not command (the handset's) can leave the side
-  wrong until the next driver slew or axis reading. A `:CY#`/`:CG3#` reading always wins;
+  read). A MoveAxis on axis 1 that passes a pole turns it over (#3986, below). The RST tracks past the meridian up to
+  its handset limit and keeps its side, so a prediction made on every read would flip SideOfPier and the Dec guide sense at hour angle 0 with no axis move. A Sync moves no axis, and
+  an RA MoveAxis and PulseGuide keep the side too. A slew the driver did not command (the handset's) can leave the side
+  wrong until the next driver slew or axis reading. A `:CY#`/`:CG3#` reading always wins.
+  A Dec jog is followed on the position readings (`follow_dec_jog_locked()`): past either pole the RA reads 12 h away,
+  so a jump over 6 h, less what a MoveAxis on axis 0 moved, turns the side over. It is not predicted from the hour
+  angle there: past the meridian that would reverse the guide sense after any centring jog. The watch runs until 5 s
+  after the stop (stop, AbortSlew, cap or GOTO), and the next Dec PulseGuide or MoveAxis reads `:GR# :GD#` (and `:CY#`)
+  first, refused `DriverException` when the mount does not answer; so do a Sync, a clock and a site write, which end
+  the watch. During a Dec jog a `:CY#` angle is served for its own poll tick only.
+  `TODO(rainbowastro-hw):` the RA jump at the pole was seen on the fake only (protocol section 9 item 16).
   `clear_session_state_locked()` forgets the side (disconnect, connect, abandoned connect). The same helper
   decides the Dec wire direction (Motion, below), so the two agree. `Action("motionsafety")` reports
   `pier_side_source` `mechanical` only while the reading is held, `ha_model` while the side is remembered, predicted or unknown
@@ -190,7 +197,7 @@ stale means per getter:
   bounded by `util::kMaxHomeSearchDuration`, never retried. `TODO(rainbowastro-hw):` `:AH#`/`:GH#` behaviour and
   `:Ch#` on the MC models (protocol section 9 item 12).
 - Sync (`:Ck`) has no reply: it is confirmed by reading the position back, and `:CG3#` is re-read after it (a
-  failed re-read drops the offset, see SideOfPier); a Sync never changes a remembered or predicted pier side.
+  failed re-read drops the offset, see SideOfPier) and published together with the `:CY#` read behind it; a Sync never changes a remembered or predicted pier side.
   `CanSetPierSide` is false. `DestinationSideOfPier` validates its arguments, then predicts with the hour-angle rule
   (`util::pier_side_for_hour_angle`): a target east of the meridian lands `pierWest`, one on or west of it `pierEast`,
   from the local sidereal time of the mount clock (`utc_offset_`) and the mount's site. Without the site or the mount

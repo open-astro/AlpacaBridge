@@ -1214,6 +1214,321 @@ TEST_CASE("Rainbow Astro Telescope Driver - the predicted pier side holds while 
     CHECK(rig.mount.protocol_violations().empty());
 }
 
+// One Dec MoveAxis on a mount without :CG3#, @p seconds long at the maximum rate towards @p sign (+1 north), with one
+// status tick a second. The jog still runs at the return.
+void run_dec_jog(Rig& rig, int sign, int seconds) {
+    const std::string move = rig.d().get_side_of_pier() == (sign > 0 ? 1 : 0) ? ":Ms#" : ":Mn#";
+    const int sent = rig.mount.count(move);
+    rig.d().move_axis(1, sign * kMaxRate);
+    REQUIRE(rig.sent(move, sent + 1));
+    for (int s = 0; s < seconds; ++s) {
+        rig.clock.advance(1s);
+        rig.poll(1);
+    }
+}
+
+// The change of the reported Declination over one 1 s North pulse.
+double north_pulse_dec_change(Rig& rig) {
+    const double before = rig.mount.sky_position().second;
+    const int moves = rig.mount.count(":Ms#") + rig.mount.count(":Mn#");
+    rig.d().pulse_guide(0, 1000);
+    REQUIRE(alpacacore::test::wait_until([&] { return rig.mount.count(":Ms#") + rig.mount.count(":Mn#") == moves + 1; },
+                                         kWireBound));
+    REQUIRE(rig.step_until([&] { return !rig.d().get_is_pulse_guiding(); }, 50ms));
+    return rig.mount.sky_position().second - before;
+}
+
+// #3986: without :CG3# the driver follows its own Dec MoveAxis through the pole, where the reported RA goes to the
+// other half of the hour circle. Each end of the jog leaves the right side and a North pulse that raises Dec, with no
+// status tick in between, in both hemispheres.
+// Falsified by: rainbowastro_telescope_driver.cpp follow_dec_jog_locked() not turning the side over at the RA jump, or
+// pulse_guide() and start_jog_locked() not reading the position back first (refresh_dec_jog_side_locked()).
+TEST_CASE("Rainbow Astro Telescope Driver - a Dec MoveAxis through the pole turns the unread pier side over",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
+    const int pole = GENERATE(+1, -1);  // the visible pole of a northern and of a southern site
+    const double ha = GENERATE(2.0, -2.0);
+    CAPTURE(pole, ha);
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.mount.motion().set_site(pole * 46.0, 7.0);
+    rig.mount.go_silent(":CG3#");
+    place_at_hour_angle(rig, ha, pole * 80.0);
+    d.set_move_axis_time_limit(std::chrono::seconds(4));
+    rig.connect_paused();
+    d.set_tracking(true);
+    const int before = ha > 0.0 ? 0 : 1;
+    REQUIRE(d.get_side_of_pier() == before);
+
+    SECTION("a client stop, the last second of the jog unseen by the poll") {
+        run_dec_jog(rig, pole, 1);
+        CHECK(d.get_side_of_pier() == before);  // 86 degrees: not there yet
+        rig.clock.advance(1s);                  // 92.5
+        d.move_axis(1, 0.0);
+    }
+    SECTION("a client stop after the poll followed the jog") {
+        run_dec_jog(rig, pole, 3);
+        CHECK(d.get_side_of_pier() == 1 - before);  // while it still runs
+        d.move_axis(1, 0.0);
+    }
+    SECTION("AbortSlew") {
+        run_dec_jog(rig, pole, 1);
+        rig.clock.advance(1s);
+        rig.abort_slew_stepping();
+    }
+    SECTION("the MoveAxis cap") {
+        run_dec_jog(rig, pole, 1);
+        REQUIRE(rig.step_until([&] { return throws([&] { return d.get_slewing(); }); }, 250ms));
+    }
+    SECTION("a MoveAxis the other way, over the running one") {
+        run_dec_jog(rig, pole, 1);
+        rig.clock.advance(1s);
+        // The sky sense is reversed past the pole, so the reverse rate is the same mechanical direction.
+        const std::string move = before == (pole > 0 ? 1 : 0) ? ":Ms#" : ":Mn#";
+        const int sent = rig.mount.count(move);
+        d.move_axis(1, -pole * kMaxRate);
+        CHECK(rig.sent(move, sent + 1));
+        d.move_axis(1, 0.0);
+    }
+    CHECK(north_pulse_dec_change(rig) > 0.001);
+    CHECK(d.get_side_of_pier() == 1 - before);
+
+    // And back over the pole.
+    run_dec_jog(rig, pole, 3);
+    d.move_axis(1, 0.0);
+    CHECK(north_pulse_dec_change(rig) > 0.001);
+    CHECK(d.get_side_of_pier() == before);
+    CHECK(rig.mount.protocol_violations().empty());
+}
+
+// A Rig without :CG3#, connected with the poll paused, Tracking on, at hour angle @p ha and Dec @p dec.
+void connect_unread_side(Rig& rig, double ha, double dec) {
+    rig.mount.go_silent(":CG3#");
+    place_at_hour_angle(rig, ha, dec);
+    rig.connect_paused();
+    rig.d().set_tracking(true);
+}
+
+// #3986: the mount tracked past the meridian and kept pierWest, so the hour-angle rule is wrong there. A Dec jog that
+// passes no pole keeps the side; one through the pole turns over the side the mount had, not the predicted one.
+// Falsified by: rainbowastro_telescope_driver.cpp follow_dec_jog_locked() predicting the side from the hour angle
+// (repredict_pier_side_locked()) instead of turning it over at the RA jump.
+TEST_CASE("Rainbow Astro Telescope Driver - a Dec MoveAxis past the meridian keeps the side it had",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.mount.set_pier_side_override(1);
+    connect_unread_side(rig, -0.5, -80.0);
+    place_at_hour_angle(rig, 0.5, -80.0);  // an hour later: the RA held, the hour angle passed 0
+    rig.poll(1);
+    REQUIRE(d.get_side_of_pier() == 1);
+
+    run_dec_jog(rig, +1, 3);  // away from the pole
+    d.move_axis(1, 0.0);
+    CHECK(north_pulse_dec_change(rig) > 0.001);
+    CHECK(d.get_side_of_pier() == 1);
+    run_dec_jog(rig, -1, 6);  // through it
+    d.move_axis(1, 0.0);
+    CHECK(north_pulse_dec_change(rig) > 0.001);
+    CHECK(d.get_side_of_pier() == 0);
+}
+
+// #3986: an RA MoveAxis beside the Dec one, with no position reading for 20 s: the RA axis alone moves the RA by more
+// than 6 h, and no pole was passed.
+// Falsified by: rainbowastro_telescope_driver.cpp follow_dec_jog_locked() not allowing for the RA jog (`jog_rate_[0] *
+// elapsed` taken as 0): the side turns over.
+TEST_CASE("Rainbow Astro Telescope Driver - an RA MoveAxis beside a Dec one does not turn the unread pier side over",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    connect_unread_side(rig, 2.0, -60.0);
+    REQUIRE(d.get_side_of_pier() == 0);
+    d.move_axis(0, -kMaxRate);
+    d.move_axis(1, kMaxRate);
+    REQUIRE(rig.sent(":Mn#"));
+    rig.clock.advance(20s);  // 125 degrees on each axis: Dec -60 to +65
+    rig.poll(1);
+    CHECK(d.get_side_of_pier() == 0);
+    d.move_axis(1, 0.0);
+    d.move_axis(0, 0.0);
+    CHECK(north_pulse_dec_change(rig) > 0.001);
+}
+
+// #3986: a slow Dec jog over a pole a pointing model does not put at Dec 90 exactly: the RA goes round in steps, none
+// of them 6 h. TODO(rainbowastro-hw): whether the mount applies such a model to :GR#.
+// Falsified by: rainbowastro_telescope_driver.cpp follow_dec_jog_locked() taking each reading near the pole as the
+// new reference (`ra_settled` always true): the side stays.
+TEST_CASE("Rainbow Astro Telescope Driver - a slow Dec MoveAxis over the pole adds the RA steps up",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    connect_unread_side(rig, 2.0, -89.9);
+    REQUIRE(d.get_side_of_pier() == 0);
+    rig.mount.override_reply(":GR#", ":GR02:00:00.0#", 1);
+    rig.mount.override_reply(":GD#", ":GD-89*30:00.0#");
+    rig.poll(1);
+    d.move_axis(1, -20.0 * kSidereal);
+    for (const auto& [reply, side] : std::vector<std::pair<std::string, int>>{
+             {":GR06:00:00.0#", 0}, {":GR10:00:00.0#", 1}, {":GR14:00:00.0#", 1}, {":GR10:00:00.0#", 1}}) {
+        CAPTURE(reply);
+        rig.mount.override_reply(":GR#", reply, 1);
+        rig.clock.advance(1s);
+        rig.poll(1);
+        CHECK(d.get_side_of_pier() == side);
+    }
+}
+
+// #3986: the Dec axis may slow down through the pole after the stop, so it is watched for 5 s more; from then on an RA
+// jump is not the driver's jog (the handset's slew, a Sync there), and the side stays.
+// Falsified by: rainbowastro_telescope_driver.cpp follow_dec_jog_locked() ending the watch at the first reading after
+// the stop (`else if (!watch.quiet_since)` branch resetting dec_jog_watch_), or never ending it.
+TEST_CASE("Rainbow Astro Telescope Driver - a stopped Dec MoveAxis is watched for the pole until the axis rests",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    connect_unread_side(rig, 2.0, -80.0);
+    run_dec_jog(rig, -1, 1);
+    d.move_axis(1, 0.0);
+    rig.poll(1);
+    REQUIRE(d.get_side_of_pier() == 0);
+    place_at_hour_angle(rig, -10.0, -89.0);  // the run-out took it through the pole
+    rig.clock.advance(1s);
+    rig.poll(1);
+    CHECK(d.get_side_of_pier() == 1);
+    rig.clock.advance(4s);
+    rig.poll(1);  // 5 s after the first reading at rest: the last one followed
+    place_at_hour_angle(rig, 2.0, -80.0);
+    rig.clock.advance(1s);
+    rig.poll(1);
+    CHECK(d.get_side_of_pier() == 1);
+}
+
+// #3986: straight after a Dec jog through the pole, with no status tick in between, a command that moves the reported
+// RA with no axis (a Sync, a UTCDate or a site write) must not lose the crossing or count as one.
+// Falsified by: rainbowastro_telescope_driver.cpp sync_to(), write_mount_clock_locked() or write_site_coordinate() not
+// calling end_dec_jog_watch_locked(), or end_dec_jog_watch_locked() dropping the watch without the last reading.
+TEST_CASE("Rainbow Astro Telescope Driver - a Sync or a clock or site write after a Dec MoveAxis keeps the crossing",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    connect_unread_side(rig, 2.0, -80.0);
+    run_dec_jog(rig, -1, 1);
+    rig.clock.advance(1s);
+    d.move_axis(1, 0.0);
+    REQUIRE(d.get_side_of_pier() == 0);  // the crossing is not read yet
+    SECTION("Sync") {
+        const auto [ra, dec] = rig.mount.sky_position();
+        rig.call_stepping([&] { d.sync_to_coordinates(ra, dec); });
+    }
+    SECTION("UTCDate") { d.set_utc_date(d.get_utc_date()); }
+    SECTION("SiteLongitude") { d.set_site_longitude(d.get_site_longitude()); }
+    CHECK(d.get_side_of_pier() == 1);
+    // The write moved the reported RA by 12 h: no crossing.
+    const auto [ra, dec] = rig.mount.sky_position();
+    rig.mount.set_position(std::fmod(ra + 12.0, 24.0), dec);
+    rig.poll(1);
+    CHECK(d.get_side_of_pier() == 1);
+}
+
+// #3986: after a Dec jog the driver asks for the position before the next Dec command, and refuses the command when
+// the mount does not answer: a guess would guide the wrong way.
+// Falsified by: rainbowastro_telescope_driver.cpp refresh_dec_jog_side_locked() returning when the position read
+// failed (`if (!position) return;`): the pulse goes out on the old side.
+TEST_CASE("Rainbow Astro Telescope Driver - Dec motion is refused while a Dec MoveAxis has no position after it",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    connect_unread_side(rig, 2.0, -80.0);
+    run_dec_jog(rig, -1, 1);
+    rig.clock.advance(1s);
+    d.move_axis(1, 0.0);
+    const std::size_t base = rig.mount.commands().size();
+    rig.mount.go_silent(":GR#", 2);
+    const std::string pulse = alpaca_error_message([&] { d.pulse_guide(0, 100); }, AlpacaError::DriverException);
+    CHECK(pulse.find("PulseGuide: the mount did not report its position") != std::string::npos);
+    const std::string jog = alpaca_error_message([&] { d.move_axis(1, kMaxRate); }, AlpacaError::DriverException);
+    CHECK(jog.find("MoveAxis: the mount did not report its position") != std::string::npos);
+    for (const std::string& command : rig.commands_from(base)) {
+        CAPTURE(command);
+        CHECK(command.starts_with(":G"));
+    }
+    CHECK_FALSE(d.get_is_pulse_guiding());
+    CHECK_FALSE(d.get_slewing());
+    CHECK(north_pulse_dec_change(rig) > 0.001);  // the mount answers again
+}
+
+// #3986: a session that ends during a Dec jog through the pole forgets the side; the next Connect predicts it from
+// where the mount stopped.
+// Falsified by: rainbowastro_telescope_driver.cpp clear_session_state_locked() keeping dec_jog_watch_ and
+// pier_side_latch_ (`pier_side_latch_.reset(); dec_jog_watch_.reset();` removed): the old side comes back.
+TEST_CASE("Rainbow Astro Telescope Driver - a session that ends in a Dec MoveAxis through the pole reads the side anew",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    connect_unread_side(rig, 2.0, -80.0);
+    run_dec_jog(rig, -1, 1);
+    rig.clock.advance(1s);
+    SECTION("Disconnect") {
+        d.set_connected(false);
+        place_at_hour_angle(rig, -1.0, -80.0);  // the handset's slew meanwhile, to the other side with no RA jump
+        rig.connect_paused();
+    }
+    SECTION("the link is lost") {
+        REQUIRE(rig.mount.drop_link());
+        (void)rainbow::poll_status_tick_for_testing(d, 1);
+        REQUIRE_FALSE(d.get_connected());
+        rig.clock.advance(1s);  // the axis still turns
+        rig.call_stepping([&] { d.set_connected(true); });
+    }
+    CHECK(rig.mount.jog_direction(Axis::Dec) == 0);
+    CHECK(d.get_side_of_pier() == 1);
+    CHECK(north_pulse_dec_change(rig) > 0.001);
+}
+
+// #3986: with :CY# and :CG3# read, a Dec jog drops the angle of an earlier tick, and the next Dec command reads it
+// again; when that read fails the side followed through the pole answers. North of the equator, where the angle passes
+// 90 degrees at the visible pole.
+// Falsified by: rainbowastro_telescope_driver.cpp sample_locked() keeping the axis angle of an earlier tick during a
+// Dec jog, or refresh_dec_jog_side_locked() not writing the :CY# reading to the frame.
+TEST_CASE("Rainbow Astro Telescope Driver - a Dec MoveAxis through the pole drops the axis angle read before it",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.mount.motion().set_site(46.0, 7.0);
+    place_at_hour_angle(rig, 2.0, 80.0);
+    rig.connect_paused();
+    d.set_tracking(true);
+    REQUIRE(d.get_side_of_pier() == 0);
+    run_dec_jog(rig, +1, 3);
+    CHECK(d.get_side_of_pier() == 1);
+    d.move_axis(1, 0.0);
+    const int asked = rig.mount.count(":CY#");
+    SECTION(":CY# answers") {
+        CHECK(north_pulse_dec_change(rig) > 0.001);
+        CHECK(d.action("motionsafety", "").find("mechanical") != std::string::npos);
+    }
+    SECTION(":CY# does not answer") {
+        rig.mount.go_silent(":CY#", 1);
+        CHECK(north_pulse_dec_change(rig) > 0.001);
+        CHECK(d.action("motionsafety", "").find("ha_model") != std::string::npos);
+    }
+    SECTION("the link drops at :CY#") {
+        rig.mount.hang_up_on(":CY#");
+        CHECK(error_code_of([&] { d.pulse_guide(0, 100); }) == AlpacaError::NotConnected);
+        return;
+    }
+    CHECK(rig.mount.count(":CY#") == asked + 1);
+    CHECK(d.get_side_of_pier() == 1);
+}
+
 // A Sync can move the :CG3# zero (the vendor V2.0.10 changelog; the fake shifts it by 100 degrees here). When the
 // re-read after the Sync fails, the pre-sync offset is dropped, not kept: kept, the new :CY# angle less the old offset
 // reads pierWest at hour angle +2. The side read before the Sync covers the gap and the slow tier reads :CG3# again.
