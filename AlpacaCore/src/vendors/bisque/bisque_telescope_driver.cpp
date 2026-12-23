@@ -907,6 +907,7 @@ public:
                 end_parking(claim);
                 throw;
             }
+            end_replaced_slew(claim);
         }
         // ITelescopeV4: Park returns at once (#2809); the slot polls IsParked, and AtPark, Slewing and a kept error
         // report the outcome. The poll runs without initiator_mutex_, so AbortSlew never waits for it.
@@ -1103,6 +1104,7 @@ public:
 
         // Decision 0022 rule 2: Slewing is true from before the command goes out.
         const SlewStart start = begin_slew_locked();
+        const uint64_t session = session_;
         lock.unlock();
         send_slew(lock, start, ra, dec, "SlewToCoordinates");
         ilock.unlock();
@@ -1110,7 +1112,7 @@ public:
 
         // Wait for completion.
         const SlewWaitGuard waiting(slew_waiters_);
-        wait_for_slew_complete(lock, start.claim, {ra, dec});
+        wait_for_slew_complete(lock, start.claim, session, {ra, dec});
     }
 
     void slew_to_coordinates_async(double ra, double dec) override {
@@ -1764,6 +1766,23 @@ private:
         slew_claim_ = start.claim_before;
     }
 
+    // #3921: TheSkyX took a Park or FindHome (`claim`), so the slew it replaced is over: its wait fails, and neither
+    // its deadline nor its landing is judged any more. Called after the send, under the initiator_mutex_ hold of that
+    // send: a refused command leaves the slew, its bound and the stop it owes a lost link untouched.
+    void end_replaced_slew(const util::MotionClaim& claim) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (motion_owner_.stop_reason(claim) != util::StopReason::None) return;
+        slew_claim_ = {};
+        slew_hold_.clear();
+        slew_poll_error_.clear();
+        settle_.clear();  // that slew may have landed during the send
+        // Cleared before the send too: only that slew's landing, or the stop its deadline sent, stored one since.
+        motion_error_.clear();
+        rest_unpublished_ = rest_unpublished_ || slewing_cached_;  // the held frame may show it moving (#2719)
+        slewing_cached_ = false;
+        drop_poll_in_flight_locked();
+    }
+
     // One sample, taken without mutex_ (the protocol wrapper serialises each exchange). The position is
     // mandatory, so a failed read throws and the tick ends there; the other fields keep the last value when
     // their own read fails. An explicit unavailable UTC mode clears its anchor. `previous` is the frame refined.
@@ -2120,11 +2139,40 @@ private:
         }
     }
 
+    // Throws unless the blocking slew of `claim` and `session` is still this driver's (#3921): NotConnected once its
+    // session ended, a reconnect since included, the failure of an AbortSlew whose stop failed, and InvalidOperation
+    // when another slew, a Park, a FindHome or an AbortSlew took it. Called with `lock` (mutex_) held. A slew command
+    // still on the wire may hand the claim back (undo_failed_slew_locked()), so a lost claim is judged once
+    // initiator_mutex_ is free.
+    void check_waiting_slew(std::unique_lock<std::mutex>& lock, const util::MotionClaim& claim, uint64_t session) {
+        const auto check_session = [&] {
+            check_connected();
+            if (session != session_) {
+                throw AlpacaException("SlewToCoordinates: the connection it started on has ended",
+                                      AlpacaError::NotConnected);
+            }
+        };
+        check_session();
+        if (owns_slewing_locked(claim)) return;
+        lock.unlock();
+        const std::lock_guard<std::mutex> ilock(initiator_mutex_);
+        lock.lock();
+        check_session();
+        if (owns_slewing_locked(claim)) return;
+        // The slew may have ended short of its target. Only a slew, Park, FindHome or AbortSlew takes the claim, so a
+        // failure of a MoveAxis started during the wait does not fail this slew (#2410).
+        if (!motion_error_.empty()) {
+            throw AlpacaException(motion_error_, AlpacaError::DriverException);
+        }
+        throw AlpacaException("SlewToCoordinates was ended by another slew, a Park, a FindHome or an AbortSlew",
+                              AlpacaError::InvalidOperation);
+    }
+
     // Called with `lock` held; each exchange runs with it released, so a getter never waits for a poll of TheSkyX.
-    // `claim` is this slew's: a newer slew start or an abort since keeps the flag it wrote.
+    // `claim` and `session` are this slew's: the wait ends with an error once either is over (#3921).
     // #2410: once TheSkyX reports the slew complete, the landing gate reads the position every kStillSampleSpacing
     // until the mount is still; a mount at rest far from `target` fails the slew (#2396 AB-7).
-    void wait_for_slew_complete(std::unique_lock<std::mutex>& lock, const util::MotionClaim& claim,
+    void wait_for_slew_complete(std::unique_lock<std::mutex>& lock, const util::MotionClaim& claim, uint64_t session,
                                 util::MountPosition target) {
         // One failed poll is tolerated (a transient TheSkyX hiccup); this many in a
         // row is a persistent fault and is reported as such, not as a 120 s timeout.
@@ -2133,6 +2181,7 @@ private:
         auto start = clock_.now();
         util::LandingGate landing(target, start);  // fed only the reads that follow TheSkyX's slew end
         while (true) {
+            check_waiting_slew(lock, claim, session);  // the lock was released since the last look
             auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(clock_.now() - start).count();
             if (elapsed > kSyncSlewDeadline.count()) {
                 stop_timed_out_sync_slew(lock, claim);
@@ -2168,41 +2217,32 @@ private:
                 if (early) {  // #2719: the mount has not left its start position yet
                     clock_.sleep_for(std::chrono::seconds(1));
                     lock.lock();
-                    check_connected();
                     continue;
                 }
                 const auto outcome = landing.feed(reading);
                 if (outcome == util::Landing::Settling) {
                     clock_.sleep_for(util::kStillSampleSpacing);
                     lock.lock();
-                    check_connected();
                     continue;
                 }
                 seams_.slew_complete();  // test seam: a retarget lands before the outcome is applied
                 lock.lock();
-                // A failure an AbortSlew stored meanwhile (its stop failed) is checked before "complete": the slew
-                // may have ended short of its target, not on it. Only an AbortSlew or a retarget takes the slew's
-                // claim, so a failure of a MoveAxis started during the wait does not fail this slew (#2410).
-                if (!owns_slewing_locked(claim) && !motion_error_.empty()) {
+                check_waiting_slew(lock, claim, session);  // before "complete": a retarget or abort owns the flag
+                slewing_cached_ = false;
+                slew_hold_.clear();  // landed: decision 0022 rule 2
+                if (outcome == util::Landing::FarMiss) {
+                    keep_motion_error_locked(far_miss_text("SlewToCoordinates", reading->position, target));
+                    ALPACA_LOG_WARN("Bisque", motion_error_);
+                    drop_poll_in_flight_locked();
                     throw AlpacaException(motion_error_, AlpacaError::DriverException);
                 }
-                if (owns_slewing_locked(claim)) {  // a retarget or abort since this slew started owns the flag
-                    slewing_cached_ = false;
-                    slew_hold_.clear();  // landed: decision 0022 rule 2
-                    if (outcome == util::Landing::FarMiss) {
-                        keep_motion_error_locked(far_miss_text("SlewToCoordinates", reading->position, target));
-                        ALPACA_LOG_WARN("Bisque", motion_error_);
-                        drop_poll_in_flight_locked();
-                        throw AlpacaException(motion_error_, AlpacaError::DriverException);
-                    }
-                    settle_.landed(clock_.now());
-                }
+                settle_.landed(clock_.now());
                 // An AbortSlew, a motion command or a disconnect ends the settle time and so this wait.
                 while (settle_.active(clock_.now())) {
                     lock.unlock();
                     clock_.sleep_for(kSettlePoll);
                     lock.lock();
-                    check_connected();
+                    check_waiting_slew(lock, claim, session);
                 }
                 return;
             }
@@ -2214,8 +2254,6 @@ private:
             }
             clock_.sleep_for(std::chrono::seconds(1));
             lock.lock();
-            // The mount may have been disconnected while the lock was released.
-            check_connected();
         }
     }
 
@@ -2782,6 +2820,7 @@ private:
                     if (!owns()) return;
                 }
                 protocol.find_home();
+                end_replaced_slew(claim);
             }
             const auto start = clock_.now();  // the bound runs from the send's reply
             while (true) {
