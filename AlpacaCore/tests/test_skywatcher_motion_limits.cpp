@@ -13,7 +13,7 @@
 // open-astro#436: the Sky-Watcher direct driver had no altitude limit, and a
 // ConformU run drove a Wave 150i OTA into a tripod leg. These cases pin the
 // goto target check over the loopback fake mount: with a floor configured, a
-// goto whose target sits below it is refused with InvalidValue BEFORE any
+// goto whose target sits below it is refused with InvalidOperation BEFORE any
 // motion command reaches the board; with the floor off (the default) or the
 // target above it, nothing changes; Park and FindHome are the recovery moves
 // and stay exempt.
@@ -287,14 +287,15 @@ struct MotionFrames {
     }
 };
 
-// The refusal the ASCOM vocabulary requires: InvalidValue (an out-of-range
-// argument for THIS device), with a message that names the setting.
+// The refusal ITelescopeV4 requires for a valid RA and Dec that a mount limit
+// forbids: InvalidOperation (#3921), with a message that names the setting.
 std::string require_below_floor_refusal(const std::function<void()>& fn) {
     try {
         fn();
-        FAIL("Expected InvalidValue for a target below the altitude floor");
+        FAIL("Expected InvalidOperation for a target below the altitude floor");
     } catch (const alpacacore::AlpacaException& ex) {
-        REQUIRE(ex.error_code() == alpacacore::AlpacaError::InvalidValue);
+        REQUIRE(ex.error_code() == alpacacore::AlpacaError::InvalidOperation);
+        CHECK(std::string_view(ex.what()).find("below the Minimum altitude limit") != std::string_view::npos);
         return ex.what();
     }
     return {};
@@ -355,6 +356,10 @@ TEST_CASE("SkyWatcher limits - an asynchronous goto below the floor is refused a
     require_alpaca_error([&] { driver->get_target_right_ascension(); }, alpacacore::AlpacaError::ValueNotSet);
     require_alpaca_error([&] { driver->get_target_declination(); }, alpacacore::AlpacaError::ValueNotSet);
     driver->set_connected(false);
+    // The connection check comes before the limit, and the range check before both.
+    require_alpaca_error([&] { driver->slew_to_coordinates_async(ra, kNearPoleDec); },
+                         alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->slew_to_coordinates_async(ra, 95.0); }, alpacacore::AlpacaError::InvalidValue);
 }
 
 TEST_CASE("SkyWatcher limits - a refused goto leaves a goto in flight running", "[skywatcher][telescope][limits]") {
@@ -372,9 +377,8 @@ TEST_CASE("SkyWatcher limits - a refused goto leaves a goto in flight running", 
     // below the floor at any time of day.
     const double low_ra = ra;
     // Not pumped: the refusal is validation before any clock wait, and a pump jumps the goto in flight.
-    require_alpaca_error([&] { driver->slew_to_coordinates(low_ra, -60.0); }, alpacacore::AlpacaError::InvalidValue);
-    require_alpaca_error([&] { driver->slew_to_coordinates_async(low_ra, -60.0); },
-                         alpacacore::AlpacaError::InvalidValue);
+    require_below_floor_refusal([&] { driver->slew_to_coordinates(low_ra, -60.0); });
+    require_below_floor_refusal([&] { driver->slew_to_coordinates_async(low_ra, -60.0); });
     CHECK(driver->get_slewing());
     REQUIRE(step_pump_until(clock, mount, [&] { return !driver->get_slewing(); }, std::chrono::seconds(30)));
     CHECK(std::abs(driver->get_declination() - kNearPoleDec) < 0.05);
@@ -544,9 +548,8 @@ TEST_CASE("SkyWatcher limits - a refused goto leaves a pulse guide in flight run
     const auto before = MotionFrames::snapshot(mount);
 
     const double ra = near_pole_ra(*driver);
-    require_alpaca_error([&] { step_pumped(clock, mount, [&] { driver->slew_to_coordinates(ra, -60.0); }); },
-                         alpacacore::AlpacaError::InvalidValue);
-    require_alpaca_error([&] { driver->slew_to_coordinates_async(ra, -60.0); }, alpacacore::AlpacaError::InvalidValue);
+    require_below_floor_refusal([&] { step_pumped(clock, mount, [&] { driver->slew_to_coordinates(ra, -60.0); }); });
+    require_below_floor_refusal([&] { driver->slew_to_coordinates_async(ra, -60.0); });
     // A reap would have stopped the pulse early and written stop frames.
     CHECK(driver->get_is_pulse_guiding());
     CHECK(mount.axis_running(2));

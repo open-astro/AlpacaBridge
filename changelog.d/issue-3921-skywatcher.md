@@ -1,3 +1,6 @@
+### Breaking changes
+- **Sky-Watcher: a slew to a target below the Minimum altitude limit is refused with `InvalidOperation`** (AlpacaCore, issue #3921), not `InvalidValue`: the coordinates are valid, and the limit in the device settings forbids the slew. A mount with no limit set is not affected. **After upgrading:** if a program or script treats `InvalidValue` as "below the limit", let it handle `InvalidOperation` there. A right ascension or declination outside its range is still `InvalidValue`.
+
 ### Fixed
 - **Sky-Watcher: a slew, Park or FindHome that was stopped before it began no longer moves the mount, or leaves the slew before it running** (AlpacaCore, issue #3921). An AbortSlew or Unpark sent in that short time was lost, and an AbortSlew that failed there left an axis moving with `Slewing` false.
 - **Sky-Watcher: a guide pulse that fails to start no longer restarts tracking** after the client turned it off, or on a faulted link (AlpacaCore, issue #3921). On a faulted link `Tracking` then reads false. A pulse that ends after a link fault starts tracking again only once the mount says that it did not restart.

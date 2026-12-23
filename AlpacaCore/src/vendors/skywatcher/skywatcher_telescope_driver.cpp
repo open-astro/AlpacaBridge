@@ -4202,14 +4202,15 @@ private:
     }
 
     // open-astro#436: refuse a goto whose target sits below the configured
-    // altitude floor. Goto entry points only; Park, FindHome, MoveAxis and Sync
+    // altitude floor. InvalidOperation, not InvalidValue: the coordinates are valid,
+    // the slew would fail at a limit (ITelescopeV4). Goto entry points only; Park, FindHome, MoveAxis and Sync
     // are exempt.
     void check_target_altitude_locked(double ra, double dec, const char* context) const {
         if (!motion_limits_.altitude_limit_enabled()) return;
         double lst = local_sidereal_hours();
         auto [alt, az] = util::alt_az_from_ra_dec(ra, dec, lst, site_latitude_);
         if (auto refusal = util::check_target(motion_limits_, alt, az)) {
-            throw AlpacaException(std::string(context) + ": " + *refusal, AlpacaError::InvalidValue);
+            throw AlpacaException(std::string(context) + ": " + *refusal, AlpacaError::InvalidOperation);
         }
     }
 
