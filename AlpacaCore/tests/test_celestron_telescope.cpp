@@ -3058,8 +3058,8 @@ TEST_CASE("Celestron Link - an acknowledged relink stop the mount ignores is not
     SECTION("control: AbortSlew") { REQUIRE_NOTHROW(driver.abort_slew()); }
     cel::set_status_poll_paused_for_testing(driver, false);  // the poll serves Dec and Slewing, as on a rig
     // The poll body and the stop check park on the fake clock before it moves; one that parks late would wait
-    // 250 ms of a clock that has already passed. Not a REQUIRE: without the fix there is no stop check.
-    (void)rig.clock.wait_for_waiters(2, std::chrono::seconds(5));
+    // 250 ms of a clock that has already passed. Not a waiter count: the MoveAxis cap's body can be one of them.
+    REQUIRE(rig.clock.wait_for_quiescent(std::chrono::seconds(5)));
     const auto read_slewing = [&]() -> std::string {
         try {
             return driver.get_slewing() ? "true" : "false";
@@ -3096,8 +3096,8 @@ TEST_CASE("Celestron Link - a relink stop that takes a resend to verify ends wit
     CHECK(driver.get_slewing());  // Connect did not wait for the check, and the stop is not yet verified
     cel::set_status_poll_paused_for_testing(driver, false);
     // The poll body and the stop check park on the fake clock before it moves; one that parks late would wait
-    // 250 ms of a clock that has already passed. Not a REQUIRE: without the fix there is no stop check.
-    (void)rig.clock.wait_for_waiters(2, std::chrono::seconds(5));
+    // 250 ms of a clock that has already passed. Not a waiter count: the MoveAxis cap's body can be one of them.
+    REQUIRE(rig.clock.wait_for_quiescent(std::chrono::seconds(5)));
     for (int i = 0; i < 120 && driver.get_slewing(); ++i) rig.advance(std::chrono::milliseconds(250));
     CHECK_FALSE(driver.get_slewing());  // throws if the check failed
     CHECK(rig.st->m_count.load() >= rig.st->obeys_stop_at.load());
@@ -3121,7 +3121,7 @@ TEST_CASE("Celestron Link - a relink stop check is taken over by AbortSlew and b
         rig.st->obeys_stop_at.store(rig.st->m_count.load() + 1);  // the AbortSlew stop is obeyed
         REQUIRE_NOTHROW(driver.abort_slew());
         cel::set_status_poll_paused_for_testing(driver, false);
-        (void)rig.clock.wait_for_waiters(2, std::chrono::seconds(5));  // the poll and the AbortSlew check
+        REQUIRE(rig.clock.wait_for_quiescent(std::chrono::seconds(5)));  // the poll and the AbortSlew check
         for (int i = 0; i < 120 && driver.get_slewing(); ++i) rig.advance(std::chrono::milliseconds(250));
         CHECK_FALSE(driver.get_slewing());
     }

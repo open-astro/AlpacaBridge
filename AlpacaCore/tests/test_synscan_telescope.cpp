@@ -198,6 +198,13 @@ struct HandsetRig {
     HandsetRig& operator=(const HandsetRig&) = delete;
 };
 
+// Steps the rig's clock 50 ms at a time until `done` holds, each step only once every driver thread is parked on the
+// clock again. A body that starts late then finds the clock where it stood, not 30 s on with the link gone stale.
+bool drive_until(HandsetRig& rig, const std::function<bool()>& done,
+                 std::chrono::milliseconds step = std::chrono::milliseconds(50)) {
+    return alpacacore::test::step_until(rig.clock, done, {.step = step, .limit = std::chrono::seconds(70)});
+}
+
 } // namespace
 
 TEST_CASE("SynScan Telescope Driver - Defaults", "[synscan][telescope][unit]") {
@@ -1904,12 +1911,7 @@ TEST_CASE("SynScan Telescope Driver - a Dec pulse whose end stop fails is tried 
     });
     d.pulse_guide(0, 2000);  // North: Dec
     // Small steps: the stop gives up well inside the pulse's 1 s completion window, which the failure must end.
-    for (int i = 0; i < 4000 && !d.get_slewing(); ++i) {
-        rig.clock.wait_for_waiters(1, std::chrono::milliseconds(100));
-        rig.clock.advance(std::chrono::milliseconds(5));
-        rig.clock.wait_for_woken_settled(std::chrono::seconds(2));
-    }
-    REQUIRE(d.get_slewing());
+    REQUIRE(drive_until(rig, [&] { return d.get_slewing(); }, std::chrono::milliseconds(5)));
     CHECK(stops.load() == 3);
     CHECK(d.get_tracking());  // no RA restore is owed for a Dec pulse
     CHECK_FALSE(d.get_is_pulse_guiding());
@@ -1927,8 +1929,7 @@ TEST_CASE(
     const auto start = rig.handset.command_snapshot();
     REQUIRE_FALSE(start.empty());
     CHECK(start.back() == variable_rate(16, 6, 30));  // 7.5"/s, the guide rate itself: no sidereal base
-    REQUIRE(rig.clock.drain_until([&] { return rig.handset.command_count('T') >= 1; }, std::chrono::milliseconds(10),
-                                  std::chrono::seconds(10)));
+    REQUIRE(drive_until(rig, [&] { return rig.handset.command_count('T') >= 1; }, std::chrono::milliseconds(10)));
     const auto end = rig.handset.command_snapshot();
     const std::vector<std::string> after(end.begin() + static_cast<std::ptrdiff_t>(start.size()), end.end());
     REQUIRE_FALSE(after.empty());
@@ -2007,18 +2008,11 @@ TEST_CASE("SynScan Telescope Driver - an AbortSlew resend that loses the link en
     REQUIRE(alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 1; }, std::chrono::seconds(5)));
     std::atomic<int> cancels{0};
     SendFault lost([&](const std::string& c) { return c == "M" && cancels.fetch_add(1) == 1; }, EPIPE);  // the resend
-    std::atomic<bool> done{false};
-    std::atomic<int> code{-1};
-    std::thread abort([&] {
-        code = alpacacore::test::worker_code_of([&] {
-            d.abort_slew();  // returns before the verify (#3202); the resend's failure surfaces through Slewing
-            while (d.get_slewing()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        });
-        done = true;
+    const int code = alpacacore::test::error_code_of([&] {
+        d.abort_slew();  // returns before the verify (#3202); the resend's failure surfaces through Slewing
+        static_cast<void>(drive_until(rig, [&] { return !d.get_slewing(); }));
     });
-    rig.clock.drain_until([&] { return done.load(); }, std::chrono::milliseconds(50), std::chrono::seconds(30));
-    abort.join();
-    CHECK(code.load() == alpacacore::AlpacaError::NotConnected);
+    CHECK(code == alpacacore::AlpacaError::NotConnected);
     CHECK(log.count("AbortSlew resend failed") == 1);  // the slot logs the resend that failed (#3202), once
 }
 
@@ -2032,17 +2026,8 @@ TEST_CASE("SynScan Telescope Driver - an AbortSlew resend that fails to send is 
     REQUIRE(alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 1; }, std::chrono::seconds(5)));
     std::atomic<int> cancels{0};
     SendFault fault([&](const std::string& c) { return c == "M" && cancels.fetch_add(1) == 1; });  // the first resend
-    std::atomic<bool> done{false};
-    std::atomic<int> code{-1};
-    std::thread abort([&] {
-        code = alpacacore::test::worker_code_of([&] { d.abort_slew(); });
-        done = true;
-    });
-    rig.clock.drain_until([&] { return done.load(); }, std::chrono::milliseconds(50), std::chrono::seconds(30));
-    abort.join();
-    // AbortSlew returned once its stops were sent; the slew slot verifies them (#3202).
-    rig.clock.drain_until([&] { return !d.get_slewing(); }, std::chrono::milliseconds(50), std::chrono::seconds(30));
-    CHECK(code.load() == 0);                     // the second resend landed and the stop verified
+    REQUIRE_NOTHROW(d.abort_slew());  // returns once its stops were sent; the slew slot verifies them (#3202)
+    REQUIRE(drive_until(rig, [&] { return !d.get_slewing(); }));  // the second resend landed and the stop verified
     CHECK(cancels.load() == 3);                  // the stop, the resend that failed to send, the one that landed
     CHECK(rig.handset.command_count('M') == 2);  // only two reached the handset
     CHECK_FALSE(d.get_slewing());
@@ -2058,21 +2043,13 @@ TEST_CASE("SynScan Telescope Driver - a refused slew start whose tracking restor
     alpacacore::vendor::synscan::seams_for_testing(d).slew_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again), "no thread");
     });
-    rig.handset.reject_tracking.store(true);  // the restore after the stop times out
-    std::atomic<bool> done{false};
-    std::atomic<int> code{-1};
-    std::thread second([&] {
-        try {
-            d.slew_to_coordinates_async(2.1, 46.0);
-            code = 0;
-        } catch (...) {
-            code = 1;
-        }
-        done = true;
+    rig.handset.reject_tracking.store(true);                         // the restore after the stop times out
+    REQUIRE(rig.clock.wait_for_quiescent(std::chrono::seconds(5)));  // the first body is parked: only the call steps
+    int code = 0;
+    alpacacore::test::call_stepping(rig.clock, [&] {  // the refusal's stop is verified on the clock before it returns
+        code = alpacacore::test::worker_code_of([&] { d.slew_to_coordinates_async(2.1, 46.0); });
     });
-    rig.clock.drain_until([&] { return done.load(); }, std::chrono::milliseconds(50), std::chrono::seconds(30));
-    second.join();
-    CHECK(code.load() == 1);  // the refusal reaches the caller
+    CHECK(code != 0);  // the refusal reaches the caller
     rig.handset.reject_tracking.store(false);
     CHECK_FALSE(d.get_tracking());  // the RA stop ended tracking and the restore never landed
 }
@@ -2214,8 +2191,7 @@ TEST_CASE(
     d.park();
     REQUIRE(alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 1; }, std::chrono::seconds(5)));
     d.park();  // still parking: harmless, no second GOTO
-    REQUIRE(rig.clock.drain_until([&] { return d.get_at_park(); }, std::chrono::milliseconds(50),
-                                  std::chrono::seconds(30)));
+    REQUIRE(drive_until(rig, [&] { return d.get_at_park(); }));
     d.park();  // parked: harmless too
     CHECK(rig.handset.goto_count.load() == 1);
     alpacacore::test::require_alpaca_error([&] { d.abort_slew(); }, alpacacore::AlpacaError::InvalidWhileParked);
@@ -2447,9 +2423,9 @@ TEST_CASE(
     d.move_axis(0, 1.0);
     rig.handset.reject_tracking.store(true);  // the cap's restore after its stop times out
     std::string message;
-    REQUIRE(rig.clock.drain_until(
-        [&] { return alpacacore::test::error_code_of([&] { (void)d.get_slewing(); }, &message) != 0; },
-        std::chrono::milliseconds(500), std::chrono::seconds(60)));
+    REQUIRE(drive_until(
+        rig, [&] { return alpacacore::test::error_code_of([&] { (void)d.get_slewing(); }, &message) != 0; },
+        std::chrono::milliseconds(500)));
     CHECK(message.find("MoveAxis on axis 0 ran 60 s, the longest allowed; the driver stopped it") != std::string::npos);
     rig.handset.reject_tracking.store(false);
     CHECK_FALSE(d.get_tracking());  // the RA stop ended tracking and its restore never landed
@@ -2535,9 +2511,9 @@ TEST_CASE("SynScan Telescope Driver - an Alt-Az Park whose landing read has no a
     REQUIRE(alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 1; }, std::chrono::seconds(5)));
     drop->store('z');  // from the GOTO on, the handset does not answer the alt/az read
     std::string message;
-    REQUIRE(rig.clock.drain_until(
-        [&] { return alpacacore::test::error_code_of([&] { (void)d.get_slewing(); }, &message) != 0; },
-        std::chrono::milliseconds(100), std::chrono::seconds(60)));
+    REQUIRE(drive_until(
+        rig, [&] { return alpacacore::test::error_code_of([&] { (void)d.get_slewing(); }, &message) != 0; },
+        std::chrono::milliseconds(100)));
     CHECK(message.find("Park: the mount did not report its altitude and azimuth") != std::string::npos);
     CHECK_FALSE(d.get_at_park());
 }
@@ -2664,14 +2640,14 @@ TEST_CASE("SynScan Telescope Driver - a relink stops the motion whose own body e
     }
     SECTION("a blocking SlewToCoordinates") {
         rig.handset.goto_never_ends.store(true);
-        std::thread dropper([&] {
-            (void)alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 1; });
-            rig.server->reset_connections();
-        });
-        int code = 0;
-        alpacacore::test::call_stepping(
-            rig.clock, [&] { code = alpacacore::test::error_code_of([&] { d.slew_to_coordinates(2.0, 46.0); }); });
-        dropper.join();
+        auto slew = alpacacore::test::async_on_clock(
+            rig.clock, [&] { return alpacacore::test::error_code_of([&] { d.slew_to_coordinates(2.0, 46.0); }); });
+        // The slew is parked on the clock, so it has read the acknowledgement the handset sent after counting the GOTO.
+        CHECK(rig.handset.goto_count.load() == 1);
+        rig.server->reset_connections();
+        CHECK(alpacacore::test::step_until(
+            rig.clock, [&] { return slew.wait_for(std::chrono::seconds(0)) == std::future_status::ready; }));
+        const int code = slew.get();
         CHECK(code == alpacacore::AlpacaError::NotConnected);
     }
     SECTION("an AbortSlew that was verifying its stops") {

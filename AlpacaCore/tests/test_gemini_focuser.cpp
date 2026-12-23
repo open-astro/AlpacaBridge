@@ -440,8 +440,9 @@ TEST_CASE("Gemini protocol wrapper - a hangup before the reply throws serial lin
     config.serial_port = fake.slave_path();
     wrapper.connect(config);
     fake.hold_next_reply(std::chrono::milliseconds(300));  // the fake sits on the :00# reply while the cable is pulled
+    const int asked = fake.count(":00#");
     std::thread pull([&] {
-        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        static_cast<void>(alpacacore::test::wait_until([&] { return fake.count(":00#") > asked; }));
         fake.unplug();
     });
     const auto start = std::chrono::steady_clock::now();
