@@ -1,0 +1,3 @@
+### Fixed (tests)
+
+- **The random ZWO AM command test waits for the right thread after AbortSlew** (AlpacaCore). The test moved its clock when it saw any new waiting thread. On a loaded runner that thread could be the MoveAxis time limit that AbortSlew had just cancelled, not the check that the mount stopped. The check then started late and still read the mount during the next link fault, so the count of position reads was one too high. The test now waits until each driver thread waits on the clock. A new case starts the check late on purpose, through a new test seam for the thread of the check. The driver behaves as before.

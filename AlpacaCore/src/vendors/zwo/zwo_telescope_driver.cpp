@@ -244,6 +244,7 @@ public:
         });
         seams_.move_axis_cap_spawn.bind(move_axis_cap_);
         seams_.clock_resync_spawn.bind(clock_resync_slot_);
+        seams_.stop_verify_spawn.bind(stop_verify_slot_);
     }
 
     enum class CloseTarget : std::uint8_t { Driver, Transport };
