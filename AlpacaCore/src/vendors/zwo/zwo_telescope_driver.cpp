@@ -2134,6 +2134,9 @@ public:
 
         // 0..kDefaultMaxPulseGuideMs: the gate refuses a longer pulse (#2292); it is no longer clamped.
         const int effective_duration = duration;
+        if (effective_duration <= 0) {
+            return;
+        }
         double guide_rate_deg_per_sec = 0.0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -2141,12 +2144,9 @@ public:
         }
         guide_rate_deg_per_sec = std::abs(guide_rate_deg_per_sec);
         if (guide_rate_deg_per_sec <= 0.0) {
-            ALPACA_LOG_WARN("ZWO", "PulseGuide requested with zero guide rate; no motion will be applied");
-            return;
-        }
-
-        if (effective_duration <= 0) {
-            return;
+            // ITelescopeV4: a pulse that cannot move the mount is refused (#3921). Only the mount's own ":Ggr" reads 0.
+            throw AlpacaException("PulseGuide requires a guide rate above zero; set a GuideRate first",
+                                  AlpacaError::InvalidOperation);
         }
 
         {

@@ -537,7 +537,7 @@ alpacacore::vendor::zwo::ConnectionInfo zwo_endpoint(int port) {
 // a wait on a driver timer is the driver's own (the fake's GOTO and park end at once, so a storm never waits for a
 // slew). The fake reports tracking on, so PulseGuide gets past its tracking gate and queues work onto the pulse
 // thread, and a non-zero guide rate (open-astro#714): with a zero rate the driver read a zero guide rate at connect
-// and returned from pulse_guide() before ever touching pulse_mutex_, so the storm never exercised the
+// and left pulse_guide() before ever touching pulse_mutex_, so the storm never exercised the
 // pulse_mutex_ -> mutex_ acquisition that inverts the connect path's mutex_ -> pulse_mutex_ order, and TSan had
 // nothing to report. ":GVP" supplies the mandatory AM identity, and ":MS" accepts, so the GOTO thread completes its
 // protocol round-trip too.

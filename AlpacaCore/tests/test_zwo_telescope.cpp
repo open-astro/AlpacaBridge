@@ -436,7 +436,7 @@ TEST_CASE(
     "survives the reconnect",
     "[zwo][telescope][unit][pulseguide]") {
     alpacacore::test::FakeTaskClock clock;
-    // :Ggr must answer a non-zero guide rate or pulse_guide() returns before
+    // :Ggr must answer a non-zero guide rate or pulse_guide() is refused before
     // it touches pulse_mutex_ and the inversion is never exercised (the same
     // gap hid it from the [stress] case). :GAT "1#" passes the tracking gate,
     // :SMTI "1#" acks the time sync the reconnect path sends (hash-terminated

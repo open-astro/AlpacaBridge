@@ -1,3 +1,6 @@
+### Breaking changes
+- **ZWO mounts: PulseGuide while the guide rate is zero is refused** (AlpacaCore, issue #3921). When the mount reported a guide rate of 0 at Connect, a PulseGuide returned success and moved nothing. It now fails with `InvalidOperation`. **After upgrading:** if your guiding software reports this error, set GuideRateRightAscension or GuideRateDeclination to 0.10 to 0.90 times the sidereal rate, or set the guide rate in the mount's own app and connect again.
+
 ### Fixed
 - **ZWO mounts: Tracking=false during a GOTO no longer ends the driver's watch over that GOTO** (AlpacaCore, issue #3921). The GOTO lost its time limit, its landing check and the stop a reconnect owes it. A new slew is still refused while Tracking is off.
 - **ZWO mounts: tracking is no longer turned on under a Park** (AlpacaCore, issue #3921). A Tracking=true, or the end of a MoveAxis, could turn tracking on just before the park command, which an AM5 then ignores, or just after the mount had parked. Tracking=true is now refused in both cases.

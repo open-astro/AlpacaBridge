@@ -2808,18 +2808,35 @@ TEST_CASE("ZWO telescope - a west guide pulse crossing zero reports right ascens
     CHECK(rig.driver->get_right_ascension() == Catch::Approx(expected).margin(1e-8));
 }
 
-TEST_CASE("ZWO telescope - a zero guide rate read from the mount leaves a requested pulse idle",
-          "[zwo][telescope][unit][clock]") {
+// ITelescopeV4, #3921: a pulse that cannot move the mount is an error, after the state checks.
+TEST_CASE("ZWO telescope - a zero guide rate read from the mount refuses a pulse", "[zwo][telescope][unit][clock]") {
     Rig rig;
     rig.mount.override_reply(":Ggr", "0");
     rig.connect();
     REQUIRE(rig.driver->get_guide_rate().ra == 0.0);
     const double ra = rig.driver->get_right_ascension();
-    rig.driver->pulse_guide(2, 1000);
+    std::string reason;
+    for (const int direction : {0, 2}) {
+        CHECK(alpacacore::test::error_code_of([&] { rig.driver->pulse_guide(direction, 1000); }, &reason) ==
+              AlpacaError::InvalidOperation);
+        CHECK(reason.find("guide rate above zero") != std::string::npos);
+    }
+    CHECK_NOTHROW(rig.driver->pulse_guide(2, 0));
     CHECK_FALSE(rig.driver->get_is_pulse_guiding());
     CHECK(rig.driver->get_right_ascension() == ra);
     rig.advance(1500ms);
     CHECK(rig.mount.count(":Mg") == 0);
+
+    rig.driver->set_tracking(false);
+    CHECK(alpacacore::test::error_code_of([&] { rig.driver->pulse_guide(2, 1000); }, &reason) ==
+          AlpacaError::InvalidOperation);
+    CHECK(reason.find("Tracking") != std::string::npos);
+    rig.driver->set_tracking(true);
+
+    rig.mount.override_reply(":Ggr", "0.50");
+    rig.driver->set_guide_rate({0.5 * 15.041067 / 3600.0, 0.5 * 15.041067 / 3600.0});
+    CHECK_NOTHROW(rig.driver->pulse_guide(2, 1000));
+    CHECK(rig.mount.wait_for_count(":Mg", 1, kReal));
 }
 
 TEST_CASE("ZWO telescope - a repeated time and site refusal reaches the synchronous slew caller",
