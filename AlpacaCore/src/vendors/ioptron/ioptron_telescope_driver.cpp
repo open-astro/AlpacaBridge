@@ -1503,8 +1503,12 @@ public:
         }
 
         StateLock lock = initiator_lock();
-        util::check_move_axis_state(kCommandLimits, abs_rate == 0.0, GateChecks{*this, "MoveAxis"});
-        if (abs_rate > 0.0) {  // #2770: a stop is never refused
+        // #3905: nothing holds a stop back, neither a latched fault nor the status read the parked check may need. Both
+        // are looked at once it is on the wire, as in AbortSlew.
+        if (abs_rate == 0.0) {
+            check_connected(/*allow_fault=*/true);
+        } else {
+            util::check_move_axis_state(kCommandLimits, /*stop=*/false, GateChecks{*this, "MoveAxis"});
             refuse_unchecked_jog_locked();
             refuse_jog_past_floor_locked(axis, rate);
         }
@@ -1552,6 +1556,9 @@ public:
             }
         }
 
+        // The stop is blind: over a faulted link nothing says that the mount heard it, so the jog and its cap stay.
+        if (rate == 0.0) check_connected();
+
         // The cap this move replaces or ends sends no stop from here on (decision 0006 rules 3 and 6). Its stop runs
         // under the operation lock this call holds, and checks its stop reason there, so a body that woke at its
         // deadline while the rate command was on the wire finds itself cancelled. A rate command that threw never
@@ -1562,8 +1569,12 @@ public:
         if (rate == 0.0) {
             motion_owner_.set_jogging(axis, false);
             (axis == 0 ? axis_move_active_primary_ : axis_move_active_secondary_) = false;
-            restore_tracking_when_axes_idle_locked();
             motion_owner_.cancel(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
+            if (parked_per_successful_read_locked()) {
+                tracking_state_before_move_.reset();
+                throw AlpacaException("MoveAxis is not allowed while parked", AlpacaError::InvalidWhileParked);
+            }
+            restore_tracking_when_axes_idle_locked();
         } else {
             util::MotionOwner::JogStart jog;
             jog.claim(motion_owner_, axis);
@@ -2080,7 +2091,6 @@ public:
         // read must answer normally again. Clear unconditionally (a
         // soft-failed goto never set is_slewing).
         motion_owner_.cancel_keep_jogs(util::MotionOwner::kBothAxes);
-        move_axis_cap_.cancel_all();
         invalidate_slew_error_locked();
         end_fast_cache_grace_locked();
         // open-astro#768: the stop is sent even when the frame says the
@@ -2093,6 +2103,8 @@ public:
             throw AlpacaException(std::string("AbortSlew failed: ") + e.what(),
                                   AlpacaError::DriverException);
         }
+        // #3905: only once the stop is out. A cap that woke meanwhile waits for the operation lock this call holds.
+        move_axis_cap_.cancel_all();
         const bool parked = !faulted && parked_per_successful_read_locked();
         // Issue #2000, ITelescopeV4 AbortSlew: an equatorial slew ends with Tracking on, and an aborted MoveAxis
         // returns Tracking to its state before the motion. The firmware reports tracking off for a whole GOTO and

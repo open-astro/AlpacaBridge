@@ -20,6 +20,8 @@ Symbol: `scan_serial_ports`
 | WandererAstro rotator | `scan_ports` | `AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_protocol_wrapper.cpp` | adopted | #3580 |  |
 | WandererAstro filter wheel | `scan_ports` | `AlpacaCore/src/vendors/wandererastro/wandererastro_filterwheel_protocol_wrapper.cpp` | adopted | #3580 |  |
 | WandererAstro box | `scan_ports` | `AlpacaCore/src/vendors/wandererastro/wandererastro_box_protocol_wrapper.cpp` | adopted | #3580 |  |
+| Rainbow Astro adapter |  | `AlpacaCore/src/vendors/rainbowastro/rainbowastro_protocol_wrapper.cpp` | adopted | #3580 |  |
+| Rainbow Astro telescope | `scan_rainbowastro_mounts` | `AlpacaCore/src/vendors/rainbowastro/rainbowastro_telescope_driver.cpp` | adopted | #3580 |  |
 | Gemini focuser |  | `AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp` | adopted | #3580 |  |
 | Gemini flat panel |  | `AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp` | adopted | #3580 |  |
 | Gemini PDH |  | `AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp` | adopted | #3580 |  |

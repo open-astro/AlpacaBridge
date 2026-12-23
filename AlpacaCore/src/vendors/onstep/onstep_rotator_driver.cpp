@@ -630,7 +630,7 @@ private:
             if (!angle) {
                 throw AlpacaException("OnStep rotator angle did not read", AlpacaError::DriverException);
             }
-            return Frame{*angle, status->moving, status->derotating};
+            return Frame{.angle = *angle, .moving = status->moving, .derotating = status->derotating};
         } catch (const AlpacaException& e) {
             if (e.error_code() == AlpacaError::NotConnected) {
                 state_.lose_link();  // the link went during the exchange

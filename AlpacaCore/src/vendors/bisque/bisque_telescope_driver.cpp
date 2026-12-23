@@ -132,6 +132,7 @@ constexpr util::TelescopeCommandLimits kCommandLimits = [] {
     // Bisque's stop is |rate| < 1e-9, strictly under: 1e-9 itself stays a move (#2582, #2606).
     limits.move_axis_stop_epsilon = util::kMoveAxisStopBelow1e9;
     limits.move_axis_order = util::ParkedFaultOrder::FaultFirst;
+    limits.stop_checks_fault = false;  // #3905: MoveAxis(axis, 0) goes out over a faulted link, as AbortSlew does
     limits.slew_order = util::ParkedFaultOrder::FaultFirst;
     limits.sync_order = util::ParkedFaultOrder::FaultFirst;
     limits.guide_rate_ra_min = 0.0;
@@ -1206,16 +1207,25 @@ public:
 
     void move_axis(int axis, double rate) override {
         const AbortVerifyStarter start_stop_check_after{*this};  // a stop's check (#3701), once the locks are released
-        const std::optional<util::MoveAxisCap::Ticket> cap = move_axis_under_initiator(axis, rate);
+        std::exception_ptr unconfirmed;
+        const std::optional<util::MoveAxisCap::Ticket> cap = move_axis_under_initiator(axis, rate, unconfirmed);
         // The initiator lock is released: the cap body's stop takes it (decision 0006 rule 4).
         if (cap) {
             seams_.move_axis_cap_before_start();
-            start_move_axis_cap(axis, *cap);
+            try {
+                start_move_axis_cap(axis, *cap);
+            } catch (const std::exception&) {
+                if (!unconfirmed) throw;  // else the start's own error is thrown
+            }
         }
+        if (unconfirmed) std::rethrow_exception(unconfirmed);
     }
 
-    // Returns the cap's ticket when the move runs (a non-zero rate), armed when TheSkyX accepted the start.
-    std::optional<util::MoveAxisCap::Ticket> move_axis_under_initiator(int axis, double rate) {
+    // Returns the cap's ticket when the move runs (a non-zero rate), armed when TheSkyX accepted the start. With no
+    // usable reply to the start the axis may move all the same (#3905): the stop has been tried, `unconfirmed` holds
+    // the error for the client, and the ticket's cap bounds the axis until that stop is verified.
+    std::optional<util::MoveAxisCap::Ticket> move_axis_under_initiator(int axis, double rate,
+                                                                       std::exception_ptr& unconfirmed) {
         // #627: argument validation precedes the connection check.
         if (axis < 0 || axis > 1) {  // the axis in the text, as get_axis_rate_range() words it
             throw AlpacaException("Invalid axis: " + std::to_string(axis), AlpacaError::InvalidValue);
@@ -1247,27 +1257,7 @@ public:
         auto& protocol = BisqueProtocolWrapper::instance();
 
         if (stop) {
-            // Stop motion.
-            try {
-                protocol.stop_open_loop_motion();
-            } catch (...) {
-                std::lock_guard<std::mutex> lock(mutex_);
-                restore_motion_after_failed_stop_locked(owed.slew, owed.axes);
-                throw;
-            }
-            std::lock_guard<std::mutex> lock(mutex_);
-            owed.axes[axis] = owed.axes[axis] || manual_axis_slewing_[axis];
-            end_jog_locked(axis);
-            drop_poll_in_flight_locked();
-            // DoCommand(10) stopped both axes, but only this axis's stop is the client's; the cap of the other axis
-            // finds its own flag still set and stops (and verifies) as before.
-            // #3701: the reply is not a stopped axis, so the stop check verifies it and only then ends this axis's
-            // cap. During a slew it cannot: the slew moves the mount, and the landing gate sees it at rest.
-            if (!slewing_cached_ && (owed.axes[0] || owed.axes[1])) {
-                owe_stop_check_locked(owed);
-            } else {
-                move_axis_cap_.cancel(axis);
-            }
+            stop_jogs_under_initiator(owed);
             return std::nullopt;
         }
 
@@ -1288,13 +1278,32 @@ public:
         const std::uint64_t hangups_before = protocol.hangup_count();
         try {
             protocol.start_open_loop_motion(direction, speed_index);
-        } catch (...) {
+        } catch (const std::exception& e) {
             if (protocol.hangup_count() != hangups_before) {
                 std::lock_guard<std::mutex> lock(mutex_);
                 relink_move_stop_.note_link_lost(true);
+                throw;
             }
-            throw;
+            const auto* alpaca = dynamic_cast<const AlpacaException*>(&e);
+            const bool unsent = alpaca != nullptr && alpaca->error_code() == AlpacaError::NotConnected;
+            if (is_theskyx_refusal(e) || unsent) throw;  // nothing started, as send_slew() judges it
+            unconfirmed = std::current_exception();
         }
+        const util::MoveAxisCap::Ticket cap = note_jog_started(axis, jog);
+        if (unconfirmed) {
+            ALPACA_LOG_WARN("Bisque", "MoveAxis: TheSkyX did not confirm the start; the driver stops the axes");
+            try {
+                stop_jogs_under_initiator({});
+            } catch (const std::exception& e) {
+                ALPACA_LOG_ERROR("Bisque", std::string("MoveAxis: the stop of an unconfirmed start failed: ") +
+                                               e.what() + "; the axis may still be moving");
+            }
+        }
+        return cap;
+    }
+
+    // The jog of `axis` runs, or may run. With initiator_mutex_ held and mutex_ free.
+    util::MoveAxisCap::Ticket note_jog_started(int axis, util::MotionOwner::JogStart& jog) {
         std::lock_guard<std::mutex> lock(mutex_);
         jog.confirm();
         manual_axis_slewing_[axis] = true;
@@ -1372,6 +1381,8 @@ public:
         std::exception_ptr error;
         try {
             protocol.abort();
+            // TODO: no evidence says whether TheSkyX's Abort() alone ends an open-loop jog, so a jog always gets
+            // DoCommand(10) as well. That needs its flag, which an unconfirmed start sets too (#3905).
             if (moving.axes[0] || moving.axes[1]) {
                 protocol.stop_open_loop_motion();
             }
@@ -2202,6 +2213,34 @@ private:
         check_link_locked();
     }
 
+    // MoveAxis(axis, 0): DoCommand(10), with initiator_mutex_ held and mutex_ free. It stops both axes, so it ends the
+    // jogs of both (#3905): starting the other axis again would command motion that no client asked for just now.
+    // `owed` is what an earlier stop's check has not verified yet. A stop that throws leaves the jogs and their caps.
+    void stop_jogs_under_initiator(AbortVerifyRequest owed) {
+        try {
+            BisqueProtocolWrapper::instance().stop_open_loop_motion();
+        } catch (...) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            restore_motion_after_failed_stop_locked(owed.slew, owed.axes);
+            throw;
+        }
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (int axis = 0; axis < 2; ++axis) {
+            if (!manual_axis_slewing_[axis]) continue;
+            owed.axes[axis] = true;
+            end_jog_locked(axis);
+            move_axis_leases().note_axis_stopped(axis);  // #2856: the book's MoveAxis ends with the driver's jogs
+        }
+        drop_poll_in_flight_locked();
+        // #3701: the reply is not a stopped axis, so the stop check verifies it and only then ends the caps. During a
+        // slew it cannot: the slew moves the mount, and the landing gate sees it at rest.
+        if (!slewing_cached_ && (owed.axes[0] || owed.axes[1])) {
+            owe_stop_check_locked(owed);
+        } else {
+            move_axis_cap_.cancel_all();
+        }
+    }
+
     // Puts back what AbortSlew cleared when its stop failed or was not verified. Under mutex_.
     void restore_motion_after_failed_stop_locked(bool slew_active, const bool (&axes_active)[2]) {
         if (slew_active) {
@@ -2741,7 +2780,8 @@ private:
         };
         body.outcome = std::bind_front(&BisqueTelescopeDriver::keep_move_axis_cap_outcome, this, axis, other_at_stop);
         body.emergency_stop = [this, axis] {
-            static_cast<void>(move_axis_under_initiator(axis, 0.0));
+            std::exception_ptr none;  // a stop leaves it empty
+            static_cast<void>(move_axis_under_initiator(axis, 0.0, none));
             return true;
         };
         move_axis_cap_.start(ticket, body);

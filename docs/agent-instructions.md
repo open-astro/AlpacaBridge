@@ -57,6 +57,7 @@ These hold the cross-vendor rules. Read every one the task touches.
 | Conditions safety monitor (rules over the bridge's ObservingConditions devices) | [Conditions](../.github/instructions/conditions.instructions.md) |
 | remotealpaca upstream Alpaca client and proxied devices (OmniSim) | [remotealpaca](../.github/instructions/remotealpaca.instructions.md) |
 | OnStep mounts, focusers, rotators and auxiliary switches | [OnStep](../.github/instructions/onstep.instructions.md) |
+| Rainbow Astro RST/MC mounts (HUBO-i controller) | [Rainbow Astro](../.github/instructions/rainbowastro.instructions.md) |
 | GPhoto DSLR and mirrorless cameras (Canon, Nikon, Sony via libgphoto2) | [GPhoto](../.github/instructions/gphoto.instructions.md) |
 | Any AlpacaHTTP change, routing, serialization, API or HTTP tests | [AlpacaHTTP conformance](../.github/instructions/alpaca-http-conformance.instructions.md) |
 | WiFi management, startup, routing, web UI, polkit or network setup | [WiFi manager](../.github/instructions/wifi-manager.instructions.md) |

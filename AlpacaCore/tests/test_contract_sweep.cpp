@@ -108,6 +108,11 @@
 
 #include "fake_bisque_mount.h"
 #endif
+#ifdef ALPACACORE_ENABLE_RAINBOWASTRO
+#include <alpacacore/vendor/rainbowastro/rainbowastro_telescope_driver.h>
+
+#include "fake_rainbowastro_mount.h"
+#endif
 #if defined(ALPACACORE_ENABLE_ZWO) || defined(ALPACACORE_ENABLE_CELESTRON) || defined(ALPACACORE_ENABLE_SYNSCAN) || \
     defined(ALPACACORE_ENABLE_ONSTEP) || defined(ALPACACORE_ENABLE_BISQUE)
 #include "fake_mount_server.h"
@@ -703,6 +708,18 @@ const std::vector<ProbeExemption> kProbeExemptions = {
     {"zwo_telescope", kOff, "sync_to_alt_az(91, 0)", kPermanent, "sync_to_alt_az is not implemented"},
     {"zwo_telescope", kOn, "sync_to_alt_az(91, 0)", kPermanent, "sync_to_alt_az is not implemented"},
     {"zwo_telescope", kParked, "sync_to_alt_az(91, 0)", kPermanent, "sync_to_alt_az is not implemented"},
+    // Rainbow Astro: no pier-side write (CanSetPierSide false) and no rate offsets (CanSetRightAscensionRate and
+    // CanSetDeclinationRate false). SyncToAltAz checks its arguments first, so its probes answer InvalidValue and need
+    // no row.
+    {"rainbowastro_telescope", kOff, "set_declination_rate(NaN)", kPermanent, "set_declination_rate is not implemented"},
+    {"rainbowastro_telescope", kOn, "set_declination_rate(NaN)", kPermanent, "set_declination_rate is not implemented"},
+    {"rainbowastro_telescope", kParked, "set_declination_rate(NaN)", kPermanent, "set_declination_rate is not implemented"},
+    {"rainbowastro_telescope", kOff, "set_right_ascension_rate(NaN)", kPermanent, "set_right_ascension_rate is not implemented"},
+    {"rainbowastro_telescope", kOn, "set_right_ascension_rate(NaN)", kPermanent, "set_right_ascension_rate is not implemented"},
+    {"rainbowastro_telescope", kParked, "set_right_ascension_rate(NaN)", kPermanent, "set_right_ascension_rate is not implemented"},
+    {"rainbowastro_telescope", kOff, "set_side_of_pier(5)", kPermanent, "set_side_of_pier is not implemented"},
+    {"rainbowastro_telescope", kOn, "set_side_of_pier(5)", kPermanent, "set_side_of_pier is not implemented"},
+    {"rainbowastro_telescope", kParked, "set_side_of_pier(5)", kPermanent, "set_side_of_pier is not implemented"},
     // #2287, Bisque.
     {"bisque_telescope", kOff, "set_declination_rate(NaN)", kPermanent, "set_declination_rate is not implemented"},
     {"bisque_telescope", kOn, "set_declination_rate(NaN)", kPermanent, "set_declination_rate is not implemented"},
@@ -3089,6 +3106,80 @@ Tier2Host tier2_host_bisque_telescope() {
 }
 #endif
 
+#ifdef ALPACACORE_ENABLE_RAINBOWASTRO
+// The fake behind a Rainbow Astro row's Hosted: the stateful mount of fake_rainbowastro_mount.h and the
+// FakeMountServer that serves it here, declared after it so the server (whose handler threads call the mount) stops
+// first. The mount's '1' acks go out with its reply bytes (latency 0) and its MM/MME frames go in front of a reply, so
+// every byte it writes comes back through this server's responder; the mount's own listener is never connected to.
+struct RainbowAstroHosted {
+    std::shared_ptr<alpacacore::test::FakeRainbowAstroMount> mount;
+    std::shared_ptr<alpacacore::test::FakeMountServer> server;
+};
+
+// The driver over a FakeRainbowAstroMount whose motion is `motion`, on `clock`. With `hold` the first reply (the :AV#
+// identity read) waits on the connect hold (connect_hold_gate.h), under a reply timeout raised past it.
+Hosted rainbowastro_telescope_hosted(bool hold, alpacacore::util::TaskClock& clock,
+                                     alpacacore::test::FakeMountMotionModel::Config motion) {
+    namespace ra = alpacacore::vendor::rainbowastro;
+    auto fake = std::make_shared<RainbowAstroHosted>();
+    fake->mount = std::make_shared<alpacacore::test::FakeRainbowAstroMount>(std::move(motion));
+    fake->mount->set_ack_latency(std::chrono::milliseconds(0));
+    auto first = std::make_shared<std::atomic<bool>>(hold);
+    fake->server =
+        std::make_shared<alpacacore::test::FakeMountServer>([first, mount = fake->mount](const std::string& chunk) {
+            if (first->exchange(false)) alpacacore::test::connect_hold(kHold);
+            return mount->respond(chunk);
+        });
+    REQUIRE(fake->server->ok());
+    ra::ConnectionInfo info;
+    info.type = ra::ConnectionType::Network;
+    info.host = "127.0.0.1";
+    info.tcp_port = fake->server->port();
+    info.response_timeout_ms = hold ? kHeldReplyTimeoutMs : 250;
+    Hosted hosted;
+    hosted.driver = ra::create_rainbowastro_telescope(0, info, {}, clock);
+    hosted.fake = fake;
+    return hosted;
+}
+
+// Recipe of test_rainbowastro_concurrency_stress.cpp: the stateful mount on the real clock (the fake ConformU
+// motion), which answers the identity, the poll set and the '1' acks, and runs a GOTO, a MoveAxis and the host-side
+// park (an alt/az GOTO, then tracking off). The parked case steps the driver's park body and status poll, and the
+// fake's motion with them, on a FakeTaskClock (connectable_on_clock).
+Tier2Host tier2_host_rainbowastro_telescope() {
+    Tier2Host h{"rainbowastro_telescope",
+                "rainbowastro",
+                "telescope",
+                "fake_mount_server.h",
+                DeviceType::Telescope,
+                "rainbowastro_telescope",
+                {},
+                true,
+                {},
+                ""};
+    h.target_unset_error = err::InvalidOperation;  // a new driver follows Master Interfaces 1.0.27 (ascom-contract)
+    h.connectable = [](bool hold) {
+        return rainbowastro_telescope_hosted(hold, alpacacore::util::default_task_clock(),
+                                             alpacacore::test::FakeRainbowAstroMount::conformu_motion_config());
+    };
+    h.failing = [] {
+        return host_over_held_port(SOCK_STREAM, [](int port) -> std::unique_ptr<AlpacaDriver> {
+            namespace ra = alpacacore::vendor::rainbowastro;
+            ra::ConnectionInfo info;
+            info.type = ra::ConnectionType::Network;
+            info.host = "127.0.0.1";
+            info.tcp_port = port;
+            info.response_timeout_ms = 250;
+            return ra::create_rainbowastro_telescope(0, info);
+        });
+    };
+    h.connectable_on_clock = [](alpacacore::util::TaskClock& clock) {
+        return rainbowastro_telescope_hosted(false, clock, alpacacore::test::FakeRainbowAstroMount::motion_on(clock));
+    };
+    return h;
+}
+#endif
+
 #ifdef ALPACACORE_ENABLE_IOPTRON
 // Recipe of test_ioptron_telescope.cpp (HAE16 EQ, 0012) and test_ioptron_ieaf_focuser.cpp.
 Tier2Host tier2_host_ioptron_telescope() {
@@ -4934,6 +5025,11 @@ Tier2Host tier2_host_jackery_switch() { return tier2_host_jackery("jackery_switc
 #else
 #define CS2_WANDERERASTRO(X)
 #endif
+#ifdef ALPACACORE_ENABLE_RAINBOWASTRO
+#define CS2_RAINBOWASTRO(X) X(rainbowastro_telescope, TEL)
+#else
+#define CS2_RAINBOWASTRO(X)
+#endif
 #define CONTRACT_SWEEP_TIER2_HOSTS(X) \
     CS2_ZWO(X) \
     CS2_CELESTRON(X) \
@@ -4958,7 +5054,8 @@ Tier2Host tier2_host_jackery_switch() { return tier2_host_jackery("jackery_switc
     CS2_SVBONY_POWER(X) \
     CS2_PLAYERONE(X) \
     CS2_GPHOTO(X) \
-    CS2_WANDERERASTRO(X)
+    CS2_WANDERERASTRO(X) \
+    CS2_RAINBOWASTRO(X)
 // clang-format on
 
 // ---------------------------------------------------------------------------
@@ -5625,6 +5722,45 @@ Tier3Recipe tier3_recipe_bisque_telescope() {
                         [mount](Hosted& hosted) { mount(hosted).mute = false; }, "FakeBisqueMount::mute mid-slew",
                         [clock](bool) { return bisque_telescope_hosted(false, *clock); }},
                        DeviceType::Telescope, clock);
+}
+#endif
+
+#ifdef ALPACACORE_ENABLE_RAINBOWASTRO
+// The tier-3 mount's GOTO speed: the slew from the pole to Dec +30 (120 degrees) takes 240 s of the recipe's clock,
+// far past the 21 s the case steps, so the healthy mount keeps the GOTO running and never sends its :MM0#.
+constexpr double kRainbowAstroTier3SlewDegPerSec = 0.5;
+
+// A Rainbow Astro GOTO the healthy mount keeps running (:CL# reads 1), then the mount stops answering with the socket
+// open (FakeRainbowAstroMount::set_dark: no reply, no ack, no MM frame). The driver and the fake's motion are on the
+// recipe's clock, so the driver's GOTO body, its 1 s status poll and its fault latch are stepped, never waited out.
+// The target is 1 h west of the meridian in the fake's own sky, not from the driver's SiderealTime: the driver reads
+// SiderealTime from the mount clock, which a trusted host clock sets to the wall time at Connect, while the fake's sky
+// stays on its model clock. With SiderealTime the target's altitude would depend on the time of day, and the fake
+// would refuse it below the horizon.
+// Falsified by: get_slewing() answering from the GOTO watch, or reporting the GOTO done, while the status poll's
+// fault is latched.
+Tier3Recipe tier3_recipe_rainbowastro_telescope() {
+    auto clock = std::make_shared<alpacacore::test::FakeTaskClock>();
+    const auto mount = [](Hosted& hosted) -> alpacacore::test::FakeRainbowAstroMount& {
+        return *t3_fake<RainbowAstroHosted>(hosted).mount;
+    };
+    return t3_on_clock_windows(t3_on_clock(
+        {[mount](Hosted& hosted) {
+             auto& t = dynamic_cast<alpacacore::TelescopeDriver&>(*hosted.driver);
+             if (!t.get_tracking()) t.set_tracking(true);
+             t.slew_to_coordinates_async(std::fmod(mount(hosted).motion().lst_hours() - 1.0 + 24.0, 24.0), 30.0);
+         },
+         [mount](Hosted& hosted) {
+             REQUIRE(mount(hosted).goto_active());  // the fault lands on a GOTO the mount is running
+             mount(hosted).set_dark(true);
+         },
+         [mount](Hosted& hosted) { mount(hosted).set_dark(false); }, "FakeRainbowAstroMount::set_dark mid-GOTO",
+         [clock](bool) {
+             auto motion = alpacacore::test::FakeRainbowAstroMount::motion_on(*clock);
+             motion.slew_deg_per_s = kRainbowAstroTier3SlewDegPerSec;
+             return rainbowastro_telescope_hosted(false, *clock, std::move(motion));
+         }},
+        DeviceType::Telescope, clock));
 }
 #endif
 
@@ -6386,6 +6522,11 @@ Tier3Recipe tier3_recipe_gphoto_camera() {
 #else
 #define CT3_GPHOTO(X)
 #endif
+#ifdef ALPACACORE_ENABLE_RAINBOWASTRO
+#define CT3_RAINBOWASTRO(X) X(rainbowastro_telescope, OK)
+#else
+#define CT3_RAINBOWASTRO(X)
+#endif
 #define CONTRACT_SWEEP_TIER3_HOSTS(X) \
     CT3_CELESTRON(X) \
     CT3_SYNSCAN(X) \
@@ -6404,7 +6545,8 @@ Tier3Recipe tier3_recipe_gphoto_camera() {
     CT3_ALTAIR(X) \
     CT3_SVBONY(X) \
     CT3_PLAYERONE(X) \
-    CT3_GPHOTO(X)
+    CT3_GPHOTO(X) \
+    CT3_RAINBOWASTRO(X)
 // clang-format on
 
 }  // namespace
@@ -6497,6 +6639,7 @@ const std::vector<std::string>& name_brands_of(const std::string& vendor) {
         {"playerone", {"Player One"}},
         {"primalucelab", {"PrimaLuceLab"}},
         {"qhy", {"QHY"}},
+        {"rainbowastro", {"Rainbow Astro"}},
         // Disconnected, "Remote Alpaca ObservingConditions" or "Remote Alpaca SafetyMonitor"; connected, "Remote
         // Alpaca" and the upstream's Name.
         {"remotealpaca", {"Remote Alpaca"}},
@@ -6814,6 +6957,9 @@ TEST_CASE("Contract sweep tier 2 - hosts match kFakeConnectableRoster", "[contra
 #endif
 #ifdef ALPACACORE_ENABLE_ONSTEP
     CS2_ENABLED("onstep")
+#endif
+#ifdef ALPACACORE_ENABLE_RAINBOWASTRO
+    CS2_ENABLED("rainbowastro")
 #endif
 #ifdef ALPACACORE_ENABLE_SKYWATCHER
     CS2_ENABLED("skywatcher")
@@ -7178,6 +7324,9 @@ TEST_CASE("Contract sweep - registry is not vacuous", "[contract][contract-sweep
 #endif
 #ifdef ALPACACORE_ENABLE_GPHOTO
     CS_EXPECT_VENDOR("GPHOTO", "gphoto");
+#endif
+#ifdef ALPACACORE_ENABLE_RAINBOWASTRO
+    CS_EXPECT_VENDOR("RAINBOWASTRO", "rainbowastro");
 #endif
 #undef CS_EXPECT_VENDOR
     // Entries under a second macro: the vendor check above passes without them, so pin the entry itself.
@@ -8157,6 +8306,32 @@ std::unique_ptr<SnapshotRig> snapshot_rig_zwo_telescope() {
 }
 #endif
 
+#ifdef ALPACACORE_ENABLE_RAINBOWASTRO
+// The Rainbow Astro mount over FakeRainbowAstroMount on its own loopback listener, its motion on the rig's clock: the
+// paused poll holds the frame (1 s period, frame max_age 3 s); the loss case darkens the mount (the socket stays open
+// and nothing answers) and resumes the poll, so the fault latches after three silent polls and the link is lost once
+// the latched fault has stood for util::kLinkStalenessBound. The holder keeps the clock alive until the mount, whose
+// handler threads read it, has stopped.
+std::unique_ptr<SnapshotRig> snapshot_rig_rainbowastro_telescope() {
+    namespace ra = alpacacore::vendor::rainbowastro;
+    auto rig_owner = std::make_unique<SnapshotRig>();
+    SnapshotRig& rig = *rig_owner;
+    auto mount = std::make_shared<alpacacore::test::FakeRainbowAstroMount>(*rig.clock);
+    REQUIRE(mount->ok());
+    rig.fake = std::make_shared<std::pair<std::shared_ptr<FakeTaskClock>, decltype(mount)>>(rig.clock, mount);
+    rig.driver = ra::create_rainbowastro_telescope(0, mount->connection_info(100), {}, *rig.clock);
+    rig.driver->set_connected(true);
+    rig.await_poll();
+    auto* driver = static_cast<alpacacore::TelescopeDriver*>(rig.driver.get());
+    rig.hold_frame = [driver] { ra::set_status_poll_paused_for_testing(*driver, true); };
+    rig.lose_link = [driver, mount] {
+        mount->set_dark(true);
+        ra::set_status_poll_paused_for_testing(*driver, false);
+    };
+    return rig_owner;
+}
+#endif
+
 #ifdef ALPACACORE_ENABLE_JACKERY
 // The Jackery drivers over the tier-2 unit on the rig's clock: the paused poll holds the frame (5 s period, frame
 // max_age 8 s); the loss case silences the unit and resumes the poll, so the frame ages past the bound with every
@@ -8265,9 +8440,14 @@ std::unique_ptr<SnapshotRig> snapshot_rig_jackery_switch() {
 #else
 #define CS3_PRIMALUCELAB(X)
 #endif
+#ifdef ALPACACORE_ENABLE_RAINBOWASTRO
+#define CS3_RAINBOWASTRO(X) X(rainbowastro_telescope, snapshot_telescope_getters(true))
+#else
+#define CS3_RAINBOWASTRO(X)
+#endif
 #define CONTRACT_SWEEP_SNAPSHOT_ADOPTERS(X) \
     CS3_ZWO(X) CS3_SKYWATCHER(X) CS3_CELESTRON(X) CS3_BISQUE(X) CS3_SYNSCAN(X) CS3_IOPTRON(X) CS3_ONSTEP(X) CS3_GEMINI(X) CS3_QHY(X) \
-        CS3_ASTROASIS(X) CS3_REMOTEALPACA(X) CS3_DEEPSKYDAD(X) CS3_PRIMALUCELAB(X) CS3_JACKERY(X)
+        CS3_ASTROASIS(X) CS3_REMOTEALPACA(X) CS3_DEEPSKYDAD(X) CS3_PRIMALUCELAB(X) CS3_JACKERY(X) CS3_RAINBOWASTRO(X)
 // clang-format on
 
 // Every getter must answer on the live link first: a getter that throws here is a setup defect of the hook,

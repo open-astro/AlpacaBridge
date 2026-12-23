@@ -23,7 +23,8 @@
 // helper's state mutex (the leaf of the driver's own locks; a driver's own fields read under with_connected() or
 // with_state() live under it too), then the module's snapshot and health mutexes. No upstream call runs under the
 // state mutex.
-// The command order mutex stands apart from that chain: only a command's caller takes it, holding no other lock, across
+// The command order mutex (a util::FifoMutex: commands go in the order their callers asked) stands apart from that
+// chain: only a command's caller takes it, holding no other lock, across
 // run_command(), and under it takes only the slot's and the outcome's own mutexes. No command body, poll, Connect or
 // Disconnect takes it, so the join of the slot by a Connect or a Disconnect always ends the body a waiting caller waits
 // for. A driver's own slot body may be a caller (the Telescope's MoveAxis cap sends its stop as a command); the driver
@@ -35,6 +36,7 @@
 #include <alpacacore/util/device_description.h>
 #include <alpacacore/util/device_name.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/fifo_mutex.h>
 #include <alpacacore/util/http_client.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
@@ -407,7 +409,7 @@ public:
             std::exception_ptr error;
         };
         const std::uint64_t session = session_.load();
-        std::unique_lock<std::mutex> order(command_order_mutex_, std::try_to_lock);
+        std::unique_lock<util::FifoMutex> order(command_order_mutex_, std::try_to_lock);
         if (!order.owns_lock()) {
             if (command_waiting_hook_) command_waiting_hook_();  // test seam: this caller waits for an earlier command
             order.lock();
@@ -548,9 +550,8 @@ private:
 
     // The poll's probe, on the poll thread with no driver lock held (decision 0016 rule 1): one measurement, which the
     // module publishes. A call with no usable reply throws (a failed exchange for the module's latch); a refused
-    // connection is a lost link at once. A link a command lost is not called again: the cycle ends the poll.
-    std::optional<Frame> probe() {
-        if (state_.link_lost()) return std::nullopt;
+    // connection is a lost link at once. The module never calls it on a lost link.
+    Frame probe() {
         try {
             return sample_();
         } catch (const RemoteConnectRefused& e) {
@@ -616,7 +617,7 @@ private:
     std::function<void()> command_waiting_hook_;  // test seam: set_command_waiting_hook()
     // Held by a command's caller across run_command(), so commands reach the upstream in caller order (see the lock
     // order at the top). No other lock is held when it is taken.
-    std::mutex command_order_mutex_;
+    util::FifoMutex command_order_mutex_;
     std::mutex slot_gate_;                   // join_commands() against start_command()
     std::function<void()> disconnect_hook_;  // test seam: set_disconnect_hook()
     std::atomic<int> disconnecting_{0};      // DisconnectScopes alive

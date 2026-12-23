@@ -2812,6 +2812,24 @@ TEST_CASE("Remote Alpaca Telescope MoveAxis - a cap that cannot start stops the 
     }
 }
 
+// Issue #3922: the emergency stop the upstream took ends this server's jog, so the Disconnect has no axis to stop.
+TEST_CASE("Remote Alpaca Telescope MoveAxis - an axis the emergency stop halted is no longer this server's",
+          "[remotealpaca][telescope][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    remote::seams_for_testing(*rig.driver).move_axis_cap_spawn.set([](const std::function<void()>&) -> std::thread {
+        throw std::runtime_error("cap worker unavailable");
+    });
+    require_alpaca_error([&] { rig.driver->move_axis(0, 2.0); }, AlpacaError::DriverException);
+    const auto stops = [&rig] {
+        const auto puts = rig.upstream.puts();
+        return std::count(puts.begin(), puts.end(), "moveaxis 0 0");
+    };
+    REQUIRE(stops() == 1);
+    rig.driver->set_connected(false);
+    CHECK(stops() == 1);
+}
+
 // The move's PUT and its best-effort stop both get no reply, and the cap cannot start either: the MoveAxis fails with
 // the PUT's own error (the cap's refusal was logged and sent one more stop).
 TEST_CASE("Remote Alpaca Telescope MoveAxis - a MoveAxis with no reply whose cap cannot start fails with its own error",
