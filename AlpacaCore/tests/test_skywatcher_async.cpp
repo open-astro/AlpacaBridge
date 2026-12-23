@@ -7662,6 +7662,31 @@ TEST_CASE("SkyWatcher async - AbortSlew in the settle time of a synchronous slew
     CHECK(rig.mount.axis_running(1));
 }
 
+TEST_CASE("SkyWatcher async - a Disconnect in the settle time of a synchronous slew ends the call as NotConnected",
+          "[skywatcher][async][settle]") {
+    SettleRig rig(20);
+    std::atomic<int> code{-1};
+    std::optional<JoinOnExit> slewer;
+    slewer.emplace(
+        [&] {
+            code = alpacacore::test::error_code_of(
+                [&] { rig.driver->slew_to_coordinates(rig.ra_at_hour_angle(1.0), 40.0); });
+        },
+        [&] {
+            for (int i = 0; i < 40; ++i) rig.clock.advance(std::chrono::seconds(1));
+        });
+    slewer->wait_on(rig.clock);  // the clock knows the caller from its first wait (#3782)
+    REQUIRE(rig.run_until_tracking_restarts());
+    const auto settle_from = rig.clock.now() + 2s;  // past the rate check
+    REQUIRE(rig.run_until([&] { return rig.clock.now() >= settle_from; }, 5s));
+    REQUIRE(code.load() == -1);  // still settling
+    rig.driver->set_connected(false);
+    // Not the rest of the 20 s. The rig's own step writes UTCDate, which a disconnected mount refuses.
+    REQUIRE(alpacacore::test::step_until(rig.clock, [&] { return code.load() != -1; },
+                                         {.step = kClockStep, .limit = 5s, .rendezvous = kRendezvous}));
+    CHECK(code.load() == static_cast<int>(alpacacore::AlpacaError::NotConnected));
+}
+
 // #2889: a Park or FindHome failure a disconnect cancels while its stop is on the wire, and a Park deadline a
 // disconnect cancels while its wait reads the board or its verified stop runs, are left to the disconnect: no
 // failure is stored or logged.
