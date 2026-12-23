@@ -19,7 +19,9 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/motion_policy.h>
+#include <alpacacore/util/serial_io.h>
 #include <alpacacore/vendor/zwo/zwo_telescope_driver.h>
+#include <sys/socket.h>
 
 #include <algorithm>
 #include <atomic>
@@ -2914,4 +2916,46 @@ TEST_CASE("ZWO telescope clock - AbortSlew while a GOTO waits for a client's tar
     CHECK(rig.mount.count(":Sd") == 1);  // the client's
     CHECK(rig.mount.count(":Sr") == 0);
     CHECK(rig.mount.count(":MS") == 0);
+}
+
+namespace {
+
+// Sends the ":Q#" of a stop, then cuts the TCP link behind it, so the read that follows meets the end of the link.
+class LinkCutBehindStop {
+public:
+    LinkCutBehindStop() : previous_(alpacacore::util::send_syscall_for_testing().exchange(send)) {}
+    ~LinkCutBehindStop() { alpacacore::util::send_syscall_for_testing().store(previous_); }
+    LinkCutBehindStop(const LinkCutBehindStop&) = delete;
+    LinkCutBehindStop& operator=(const LinkCutBehindStop&) = delete;
+
+private:
+    static ssize_t send(int fd, const void* data, std::size_t size, int flags) {
+        const ssize_t sent = ::send(fd, data, size, flags);
+        if (std::string_view(static_cast<const char*>(data), size) == ":Q#") ::shutdown(fd, SHUT_RDWR);
+        return sent;
+    }
+    alpacacore::util::SendFn previous_;
+};
+
+}  // namespace
+
+// The stops are blind. When the link ends right behind the last one, nothing says that the mount got it.
+TEST_CASE(
+    "ZWO telescope clock - a link that dies behind the Disconnect's MoveAxis stop owes it to the next Connect "
+    "(#3904)",
+    "[zwo][telescope][unit][clock][moveaxis][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    rig.driver->set_tracking(false);  // no ":Te" follows, so ":Q" is the last stop
+    rig.driver->move_axis(0, 1.0);
+    {
+        const LinkCutBehindStop cut;
+        REQUIRE_NOTHROW(rig.driver->set_connected(false));
+    }
+    REQUIRE_FALSE(rig.driver->get_connected());
+    const auto before = rig.mount.commands().size();
+    rig.connect();
+    const auto sent = rig.mount.commands();
+    const auto first = sent.begin() + static_cast<std::ptrdiff_t>(before);
+    CHECK(std::find(first, sent.end(), ":Q") != sent.end());
 }

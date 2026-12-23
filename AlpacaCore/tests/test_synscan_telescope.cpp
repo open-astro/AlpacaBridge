@@ -2331,6 +2331,30 @@ TEST_CASE("SynScan Telescope Driver - a relink with no known tracking mode write
     CHECK(rig.handset.command_count('T') == 0);  // T 0 would switch tracking off
 }
 
+// The link is up and the stop did not go out, so the axis still turns when the Disconnect closes the link.
+TEST_CASE(
+    "SynScan Telescope Driver - a Disconnect that cannot send the MoveAxis stop owes it to the next Connect "
+    "(#3904)",
+    "[synscan][telescope][unit][goto-safety]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.move_axis(1, 1.0);
+    {
+        SendFault fault([](const std::string& c) { return !c.empty() && c[0] == 'P'; });
+        REQUIRE_NOTHROW(d.set_connected(false));
+    }
+    REQUIRE_FALSE(d.get_connected());
+    const auto before = rig.handset.command_snapshot().size();
+    alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); });  // the relink stop is verified
+    REQUIRE(d.get_connected());
+    const auto sent = rig.handset.command_snapshot();
+    REQUIRE(sent.size() > before);
+    CHECK(sent[before] == "M");  // ahead of every other command the handset logs
+    CHECK(std::any_of(sent.begin() + static_cast<std::ptrdiff_t>(before), sent.end(), [](const std::string& c) {
+        return c.size() == 8 && c[0] == 'P' && c[2] == 17 && c[4] == 0 && c[5] == 0;  // Dec at rate 0
+    }));
+}
+
 // A GOTO over an axis that still turns has an unknown end, so none goes out when the stop of the jog cannot be sent.
 TEST_CASE("SynScan Telescope Driver - a slew that cannot stop the running MoveAxis sends no GOTO (#3905)",
           "[synscan][telescope][unit][goto-safety]") {

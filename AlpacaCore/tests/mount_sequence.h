@@ -218,6 +218,13 @@ protected:
     /// With `ignored` the mount misses every stop until the next abort(false), and the driver gives up verifying.
     virtual void abort(bool ignored) = 0;
     virtual void reconnect() = 0;
+    /// Loses the link for good, or until the next Connect. The driver finds out
+    /// by itself.
+    virtual void lose_link() = 0;
+    /// The mount hears and answers nothing while on; the link itself stays up.
+    virtual void go_silent(bool on) = 0;
+    /// Hands the driver over, for a test that destroys it. The sequence takes no driver step after it.
+    virtual std::unique_ptr<TelescopeDriver> release_driver() = 0;
     /// Loses the link and returns once the driver reads it lost. Nothing connects again.
     virtual void drop_link() = 0;
     /// The mount misses every stop while on; the driver still reads an acknowledgement.
@@ -443,9 +450,6 @@ protected:
     SteppedSequence() { clock_.set_track_task_starts(true); }
 
     virtual double lst_hours() = 0;
-    /// Loses the link for good, or until the next Connect. The driver finds out
-    /// by itself.
-    virtual void lose_link() = 0;
     /// Puts `fault` on one reply, most often to the status poll (on Sky-Watcher,
     /// to the next frame of any kind), and returns once the driver has had it.
     virtual void spoil_reply(Fault fault) = 0;
@@ -644,6 +648,10 @@ protected:
     void lose_status_reads(bool on) override { wire_.pass_only(on ? mount_.stops : std::vector<std::string>{}); }
 
     void lose_link() override { REQUIRE(wire_.server().drop_connections()); }
+    void go_silent(bool on) override {
+        wire_.swallow(on ? std::vector<std::string>{""} : std::vector<std::string>{}, "");
+    }
+    std::unique_ptr<TelescopeDriver> release_driver() override { return std::move(driver_); }
 
     void spoil_reply(Fault fault) override {
         wire_.arm(fault, mount_.poll_reads[faults_++ % mount_.poll_reads.size()],

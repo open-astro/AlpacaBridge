@@ -110,6 +110,10 @@ public:
     void set_tracking_mode(int mode);
     void move_axis_fixed_rate(int axis, int rate);
     void move_axis_variable_rate(int axis, double rate_deg_per_sec);
+    /// The last commands before disconnect() (#3904): the rate-0 frames of each given axis. All their replies together
+    /// get @p budget; once one is late the rest are written without waiting. Throws when a write failed or a reply is
+    /// missing, so the stop is not known to have arrived.
+    void stop_axes_before_close(bool ra, bool dec, std::chrono::milliseconds budget);
 
     std::pair<uint32_t, uint32_t> get_ra_dec_raw(bool precise);
     std::pair<uint32_t, uint32_t> get_alt_az_raw(bool precise);

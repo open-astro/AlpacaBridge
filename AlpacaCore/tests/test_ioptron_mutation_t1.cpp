@@ -330,6 +330,24 @@ TEST_CASE("iOptron telescope - stopping a Dec MoveAxis sends :qD# and ends Slewi
     driver->set_connected(false);
 }
 
+// #3904: the Disconnect sends the stop of the jogging axis alone, which leaves a GOTO of the other running. ":Q#" would
+// end both.
+TEST_CASE("iOptron telescope - a Disconnect during a MoveAxis sends that axis's stop and no :Q#",
+          "[ioptron][telescope][unit][fake][moveaxis]") {
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    FakeTaskClock clock;
+    auto driver = connected_driver(mount, clock);
+    idle_move_axis_caps(*driver, clock);
+    int axis = 0;
+    SECTION("RA") { axis = 0; }
+    SECTION("Dec") { axis = 1; }
+    driver->move_axis(axis, driver->get_axis_rate_range(axis).first);
+    driver->set_connected(false);
+    REQUIRE(wait_until([&] { return mount.count(axis == 0 ? ":qR#" : ":qD#") == 1; }));
+    CHECK(mount.count(axis == 0 ? ":qD#" : ":qR#") == 0);
+    CHECK(mount.count(":Q#") == 0);
+}
+
 // The mount parked under the jog, by its hand controller. The stop goes out before the parked check, and the Tracking
 // from before the jog does not come back on a parked mount.
 TEST_CASE("iOptron telescope - MoveAxis at rate 0 on a mount that parked stops the axis and starts no tracking (#3905)",

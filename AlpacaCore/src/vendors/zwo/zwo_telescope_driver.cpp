@@ -370,11 +370,13 @@ public:
         host_clock_gate_.drop_owed();
 
         if (!connected) {
-            connected_.store(false);
+            const bool was_connected = connected_.exchange(false);
             caches_ready_.store(false);
             seams_.stop_verify("disconnecting");  // test seam
+            std::string fault;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
+                fault = health_.fault();
                 snapshot_.reset();
                 health_.reset();
                 loss_reason_.clear();
@@ -384,6 +386,7 @@ public:
             }
             poll_stop_.store(true);
             protocol_.cancel_pending_io();
+            if (was_connected) stop_jogs_before_close(fault);
             // open-astro#720: fence before teardown, so a pending GOTO setup
             // cannot send ":MS" after Connected=false returns. Disconnect is a
             // stop path, so it also reaps the body (decision 0006 rule 3).
@@ -398,8 +401,8 @@ public:
             // The teardown runs in its own slot, never detached: the destructor
             // (and the next connect) reaps it, so it can never touch a destroyed
             // driver (C2). Reap the previous teardown first, so two never run
-            // at once. A disconnect sends no stop: an accepted GOTO keeps
-            // running after Connected=false.
+            // at once. A disconnect stops a MoveAxis only (above): an accepted
+            // GOTO keeps running after Connected=false.
             teardown_slot_.cancel_all_and_join();
             // The body ignores its stop reason: the wipe and the close always run.
             teardown_slot_.start([this](util::OperationContext&) {
@@ -4070,6 +4073,37 @@ private:
         clear_jogs_locked();
         manual_axis_tracking_restore_[0] = std::nullopt;
         manual_axis_tracking_restore_[1] = std::nullopt;
+    }
+
+    // #3904: a MoveAxis has no end of its own, so a Disconnect (and the destructor, through it) stops it, with what
+    // MoveAxis(axis, 0) sends: the directional stops, ":Q" unless a GOTO, Park or FindHome runs, and ":Te" when the jog
+    // found Tracking on. Called after cancel_pending_io(), so a MoveAxis still at its send is refused by the wrapper
+    // and one already sent has its claim here. A stop that failed, or one sent to a mount whose telemetry is failing
+    // (`fault`; the commands are blind), is owed by the next Connect.
+    void stop_jogs_before_close(std::string fault) {
+        std::vector<std::string> stops;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            const auto jogging = [this](int axis) { return manual_axis_slewing_[axis] || motion_owner_.jogging(axis); };
+            if (jogging(0)) stops.insert(stops.end(), {":Qe", ":Qw"});
+            if (jogging(1)) stops.insert(stops.end(), {":Qn", ":Qs"});
+            if (stops.empty()) return;
+            if (!own_goto_in_flight_locked() && !park_command_active_ && !home_command_active_) {
+                stops.emplace_back(":Q");
+                if (manual_axis_tracking_restore_[0].value_or(false) ||
+                    manual_axis_tracking_restore_[1].value_or(false))
+                    stops.emplace_back(":Te");
+            }
+        }
+        try {
+            protocol_.send_final_stops(stops);
+        } catch (const std::exception& e) {
+            fault = e.what();
+        }
+        if (fault.empty()) return;
+        ALPACA_LOG_WARN("ZWO", "Disconnect: stopping MoveAxis failed: " + fault);
+        std::lock_guard<std::mutex> lock(mutex_);
+        relink_stop_.note_link_lost(true);
     }
 
     void fence_goto() {

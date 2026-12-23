@@ -130,6 +130,11 @@ public:
     void set_tracking_mode(int mode);
     void move_axis_fixed_rate(int axis, int rate);
     void move_axis_variable_rate(int axis, double rate_deg_per_sec);
+    /// The last commands before disconnect() (#3904), sent although set_interrupt(true) is on: the rate-0 frames of
+    /// each given axis, then @p tracking_mode when it is not 0. The replies together get @p budget; once one is late
+    /// the rest are written without waiting, and an echo then shows whether the handset took them (some firmware does
+    /// not answer a move). Throws when a write failed or the handset answered neither.
+    void stop_axes_before_close(bool ra, bool dec, int tracking_mode, std::chrono::milliseconds budget);
 
     std::pair<uint32_t, uint32_t> get_ra_dec_raw(bool precise);
     std::pair<uint32_t, uint32_t> get_alt_az_raw(bool precise);
