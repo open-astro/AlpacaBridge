@@ -662,6 +662,73 @@ TEST_CASE("SkyWatcher link loss - a MoveAxis stop checks for a board restart its
     sw::set_status_poll_paused_for_testing(*r.driver, false);
 }
 
+// #3921: a pulse whose stop or drive restore is the first exchange after a link fault. Its answer clears the latch, so
+// the pulse asks itself whether the board restarted before it starts RA again. The paused poll cannot do it.
+TEST_CASE("SkyWatcher link loss - an RA pulse checks for a board restart itself before it drives RA again (#3921)",
+          "[skywatcher][linkloss][serial][pulse]") {
+    const bool dispatch_fails = GENERATE(false, true);
+    const bool latched = GENERATE(true, false);
+    const bool restarted = GENERATE(true, false);
+    CAPTURE(dispatch_fails, latched, restarted);
+    RestartedBoardRig r;
+    struct HookReset {
+        ~HookReset() { sw::detail::set_pulse_dispatch_failure_hook(nullptr); }
+    } reset;
+    const auto fault = [&] {
+        sw::set_status_poll_paused_for_testing(*r.driver, true);
+        r.mute(true);
+        for (int i = 0; i < 3; ++i) CHECK_THROWS(r.protocol->inquire_position(sw::kAxisRa));
+        CHECK(r.protocol->link_faulted());
+        if (restarted) r.board.set_init_done(false);
+        r.mute(false);
+        for (int i = 0; !latched && i < 20 && r.protocol->link_faulted(); ++i) {
+            try {
+                r.protocol->inquire_status(sw::kAxisRa);
+            } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): still recovering
+            }
+            r.clock.advance(std::chrono::milliseconds(100));
+        }
+        CHECK(r.protocol->link_faulted() == latched);
+    };
+    std::atomic<std::size_t> from{0};
+    const std::size_t sent = r.board.frames().size();
+    if (dispatch_fails) {
+        sw::detail::set_pulse_dispatch_failure_hook([&] {
+            fault();
+            from = r.board.frames().size();
+        });
+        r.board.reject_start_motion(1, 1);  // the dispatch ":J" after the live ":I"
+        r.driver->pulse_guide(2, 12000);
+        REQUIRE(alpacacore::test::wait_until([&] { return from > 0; }, std::chrono::seconds(20)));
+    } else {
+        r.driver->pulse_guide(2, 12000);
+        REQUIRE(alpacacore::test::wait_until([&] { return r.frames_since(sent, "I") >= 1; }, std::chrono::seconds(5)));
+        r.step(60);  // dispatch and its rate check are done; the hold is in flight
+        fault();
+        from = r.board.frames().size();
+    }
+    // The pulse is through once RA was started, the restart was found, or (a failed dispatch on a latched fault) RA was
+    // stopped for good. The exchange after a fault takes real time, so each step waits for it a little.
+    const auto through = [&] {
+        return r.frames_since(from, "J") >= 1 || !r.driver->get_link_fault().empty() ||
+               (dispatch_fails && latched && !restarted && r.frames_since(from, "K") >= 1);
+    };
+    const auto settled = [&] { return !(latched && r.protocol->link_faulted()) && through(); };
+    for (int i = 0; i < 400 && !alpacacore::test::wait_until(settled, std::chrono::milliseconds(20)); ++i) r.step();
+    REQUIRE(settled());
+    r.step(10);
+
+    if (restarted) {
+        CHECK(r.frames_since(from, "K") >= 1);
+        CHECK(r.frames_since(from, "GIJ") == 0);
+        CHECK(r.driver->get_link_fault().find("restarted") != std::string::npos);
+    } else {
+        // The session is intact: RA is back on its drive, but for the dispatch that ended on the latched fault.
+        CHECK((r.frames_since(from, "J") >= 1) == !(dispatch_fails && latched));
+    }
+    sw::set_status_poll_paused_for_testing(*r.driver, false);
+}
+
 // open-astro#2068: a client's stop must still reach the board while the link fault is latched (best
 // effort); starts stay refused. The fault is latched by muting the fake board for three exchanges and then
 // unmuting it (a board that would obey a stop); no step() runs, so the status poll cannot clear the latch.

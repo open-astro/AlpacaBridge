@@ -8946,6 +8946,45 @@ TEST_CASE("SkyWatcher async - a pulse dispatch failure after the live :I restore
     driver->set_connected(false);
 }
 
+// #3921: the recovery is a start. Tracking=false, or a link that faulted, leaves it the stop alone.
+TEST_CASE("SkyWatcher async - a pulse dispatch failure restarts no RA drive after Tracking=false or a fault (#3921)",
+          "[skywatcher][async][pulse]") {
+    const bool south = GENERATE(false, true);
+    const bool faulted = GENERATE(false, true);
+    CAPTURE(south, faulted);
+    PulseHooksReset reset;
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount);
+    if (south) driver->set_site_latitude(-33.856784);
+    driver->set_tracking(true);
+    REQUIRE(wait_until([&] { return mount.axis_running(1); }, 3s));
+    std::atomic<int> rate_writes{-1};
+    alpacacore::vendor::skywatcher::detail::set_pulse_dispatch_failure_hook([&] {
+        if (faulted) {
+            mount.set_silent(true);
+            wait_until([&] { return !driver->get_link_fault().empty(); }, 15s);
+            // The board answers again, and no poll clears the latch before the recovery reads it.
+            sw::set_status_poll_paused_for_testing(*driver, true);
+            mount.set_silent(false);
+        } else {
+            driver->set_tracking(false);
+        }
+        rate_writes = mount.frames_seen('I');
+    });
+    mount.reject_start_motion(1, 1);  // the dispatch ":J" after the live ":I"
+    driver->pulse_guide(2, 800);
+    REQUIRE(wait_until([&] { return rate_writes >= 0; }, 20s));
+    CHECK(wait_until([&] { return !mount.axis_running(1); }, 5s));
+    sw::set_status_poll_paused_for_testing(*driver, false);
+    REQUIRE(wait_until([&] { return driver->get_link_fault().empty(); }, 10s));
+    // The failure is kept before the pulse gives RA back, and what gives it back could start RA.
+    REQUIRE(wait_until([&] { return raises_pulse_failure(*driver); }, 8s));
+    CHECK_FALSE(wait_until([&] { return mount.frames_seen('I') != rate_writes || mount.axis_running(1); }, 1s));
+    CHECK_FALSE(driver->get_tracking());
+    driver->set_connected(false);
+}
+
 // open-astro#1720, the dispatch-failure sibling of the pulse-end restore: a sub-floor RightAscensionRate written
 // between the failed dispatch and the drive-rate recovery is applied by stopping RA for the duty worker, not by a
 // floor-clamped ":I".

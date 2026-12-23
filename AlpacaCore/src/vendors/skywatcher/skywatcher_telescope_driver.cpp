@@ -2160,12 +2160,24 @@ public:
             // drive rate. Give the drive-rate restore the same retried care
             // as the end-of-pulse stop (#249 review).
             bool ra_live_write_sent = false;
+            // open-astro#770: Tracking=false landed while a rate check below
+            // was sampling RA; the check read the stopped axis as "did not
+            // take" and resent ":I"+":J". Stop RA again, unless a reaper owns
+            // the axis now. Called with mutex_ held.
+            auto stop_ra_if_tracking_off_locked = [this, &stopped_by_other]() {
+                if (tracking_effectively_on_locked() || !connected_ || stopped_by_other()) {
+                    return;
+                }
+                static_cast<void>(stop_ra_with_retries_locked("Tracking=false"));
+            };
             // Same re-derivation as stop_axis() below, for the same reason:
             // this runs after the pulse, so a SiteLatitude write during it
             // must be honoured rather than the dispatch-time snapshot.
-            auto recover_ra_drive_rate = [this, &ra_live_write_sent, &superseded_locked]() {
+            // Returns true when it left RA stopped for a link fault: the pulse then ends with no restart of RA.
+            auto recover_ra_drive_rate = [this, &ra_live_write_sent, &superseded_locked, &stopped_by_other,
+                                          &stop_ra_if_tracking_off_locked]() -> bool {
                 if (!ra_live_write_sent) {
-                    return;
+                    return false;
                 }
                 detail::run_pulse_dispatch_failure_hook();
                 constexpr int kRestoreAttempts = 3;
@@ -2173,14 +2185,26 @@ public:
                 for (int attempt = 0; attempt < kRestoreAttempts; ++attempt) {
                     try {
                         StateLock lock(lock_gate_);
+                        check_board_survived_recovery_locked();  // may drop the state lock: before every read below
                         if (superseded_locked()) {
-                            return;  // the MoveAxis that took RA re-commanded it
+                            return false;  // the MoveAxis that took RA re-commanded it
+                        }
+                        // The restore is a start (#3921): not after Tracking=false, and not on a faulted link.
+                        if (!tracking_effectively_on_locked()) {
+                            stop_ra_if_tracking_off_locked();
+                            return false;
+                        }
+                        if (link_faulted_locked()) {
+                            if (connected_ && !stopped_by_other() && stop_ra_with_retries_locked("a link fault")) {
+                                note_ra_left_stopped_locked(0);
+                            }
+                            return true;
                         }
                         if (ra_drive_needs_duty_locked()) {
                             // A sub-floor rate written since the dispatch: stop RA and leave the drive to the
                             // duty worker, never a floor-clamped ":I" (open-astro#1720).
                             apply_ra_drive_locked(lock);
-                            return;
+                            return false;
                         }
                         const double restore_rate = effective_ra_rate_locked();
                         const Wire proto = wire();
@@ -2189,7 +2213,7 @@ public:
                             // ":I" went out: an in-place ":I" cannot turn the axis
                             // round, so stop and restart it in the new direction.
                             restart_ra_in_current_direction_locked(lock);
-                            return;
+                            return false;
                         }
                         proto.set_step_period(kAxisRa, tracking_step_period_for(restore_rate),
                                               /*with_readback=*/false);
@@ -2198,7 +2222,7 @@ public:
                         }
                         anchor_model_locked();  // the rate change applies from now, not from the last anchor
                         set_commanded_rate_locked(0, restore_rate);
-                        return;
+                        return false;
                     } catch (const std::exception& e) {
                         last_error = e.what();
                     } catch (...) {
@@ -2211,6 +2235,18 @@ public:
                                  "the drive-rate restore failed " +
                                      std::to_string(kRestoreAttempts) +
                                      " times: RA may be running at the guide rate: " + last_error);
+                return false;
+            };
+            const auto end_failed_dispatch = [&](const std::string& error) {
+                const bool stopped_for_fault = recover_ra_drive_rate();
+                StateLock lock(lock_gate_);
+                check_board_survived_recovery_locked();  // the release may start RA or a Dec offset (#3921)
+                fail_pulse_locked(error);
+                if (stopped_for_fault) {
+                    end_pulse_locked();
+                } else {
+                    release_pulse_locked(lock);
+                }
             };
             try {
                 StateLock lock(lock_gate_);
@@ -2282,46 +2318,13 @@ public:
                 } else {
                     ALPACA_LOG_WARN("SkyWatcher", std::string("PulseGuide dispatch failed: ") + e.what());
                 }
-                recover_ra_drive_rate();
-                StateLock lock(lock_gate_);
-                fail_pulse_locked(std::string("PulseGuide dispatch failed: ") + e.what());
-                release_pulse_locked(lock);
+                end_failed_dispatch(std::string("PulseGuide dispatch failed: ") + e.what());
                 return;
             } catch (...) {
                 ALPACA_LOG_WARN("SkyWatcher", "PulseGuide dispatch failed with unknown exception");
-                recover_ra_drive_rate();
-                StateLock lock(lock_gate_);
-                fail_pulse_locked("PulseGuide dispatch failed with unknown exception");
-                release_pulse_locked(lock);
+                end_failed_dispatch("PulseGuide dispatch failed with unknown exception");
                 return;
             }
-            // open-astro#770: Tracking=false landed while a rate check below
-            // was sampling RA; the check read the stopped axis as "did not
-            // take" and resent ":I"+":J". Stop RA again, unless a reaper owns
-            // the axis now. Called with mutex_ held. Same three attempts as
-            // the pulse stop below, and the same runaway flag if all fail.
-            auto stop_ra_if_tracking_off_locked = [this, &stopped_by_other]() {
-                if (tracking_effectively_on_locked() || !connected_ || stopped_by_other()) {
-                    return;
-                }
-                constexpr int kAttempts = 3;
-                std::string last_error;
-                for (int attempt = 0; attempt < kAttempts; ++attempt) {
-                    try {
-                        wire().stop_motion(kAxisRa);
-                        set_commanded_rate_locked(0, 0.0);
-                        invalidate_position_cache_locked(false);
-                        return;
-                    } catch (const std::exception& e) {
-                        last_error = e.what();
-                    }
-                }
-                ALPACA_LOG_ERROR("SkyWatcher", "Pulse: failed to stop RA after Tracking=false (" +
-                                                   std::to_string(kAttempts) +
-                                                   " attempts) -- axis may still be moving: " + last_error);
-                manual_axis_slewing_[0] = true;
-                motion_owner_.set_jogging(0, cmd_axis_rate_deg_s_[0] != 0.0);
-            };
             // Time spent verifying counts as pulse time: on this path the axis
             // is ALREADY running at the pulse rate before the check starts, so
             // the hold below must be shortened by however long it took.
@@ -2361,7 +2364,8 @@ public:
                               &restore_still_wanted, &restored_by_drive_applier, &stop_ra_if_tracking_off_locked,
                               &superseded_locked, &lost_axis, &dec_restore]() {
                 restored_by_drive_applier = false;  // a retried stop decides afresh
-                // Every exchange below runs under a lock that first checks the pulse still owns its axis.
+                // Every exchange below that commands the axis runs under a lock that first checks the pulse still
+                // owns it. Only the board-restart check comes before that, and it reads status alone.
                 const auto lost_locked = [&] { return lost_axis = superseded_locked(); };
                 const Wire proto = wire();
                 // Re-derived here, NOT the value captured at dispatch: since
@@ -2385,6 +2389,9 @@ public:
                 // It is released only around the pulse-restore hook below, which re-checks after it.
                 detail::run_pulse_stop_hook();
                 StateLock lock(lock_gate_);
+                // #3921: a good reply may have cleared a fault that no status poll has looked into yet. The check may
+                // drop the state lock, so it precedes every read below.
+                check_board_survived_recovery_locked();
                 if (lost_locked()) {
                     return;
                 }
@@ -2587,6 +2594,9 @@ public:
                 // took the busy-axis deferral and waited on a restore this
                 // task had already run: the write was stranded.
                 StateLock lock(lock_gate_);
+                // #3921: the answered stop above may itself have cleared the fault, and the release then drives RA
+                // again: not on a board that restarted.
+                check_board_survived_recovery_locked();
                 // open-astro#770: Tracking=false after the restore, either
                 // during the rate check above or between stop_axis()'s
                 // tracking_ read and its unlocked ":I"+":J".
@@ -6835,6 +6845,29 @@ private:
         manual_axis_slewing_[axis] = false;
         note_ra_left_stopped_locked(axis);
         return true;
+    }
+
+    // Stops RA at the end of a pulse that must leave it at rest. Same three attempts as the pulse's own stop, and the
+    // same runaway flag if all fail; true when the board answered one.
+    [[nodiscard]] bool stop_ra_with_retries_locked(const char* after) {
+        constexpr int kAttempts = 3;
+        std::string last_error;
+        for (int attempt = 0; attempt < kAttempts; ++attempt) {
+            try {
+                wire().stop_motion(kAxisRa);
+                set_commanded_rate_locked(0, 0.0);
+                invalidate_position_cache_locked(false);
+                return true;
+            } catch (const std::exception& e) {
+                last_error = e.what();
+            }
+        }
+        ALPACA_LOG_ERROR("SkyWatcher", std::string("Pulse: failed to stop RA after ") + after + " (" +
+                                           std::to_string(kAttempts) +
+                                           " attempts) -- axis may still be moving: " + last_error);
+        manual_axis_slewing_[0] = true;
+        motion_owner_.set_jogging(0, cmd_axis_rate_deg_s_[0] != 0.0);
+        return false;
     }
 
     // The driver ended the jog on `axis` and restores nothing: Tracking is off when RA stands still, which is the
