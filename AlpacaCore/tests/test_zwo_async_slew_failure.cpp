@@ -127,6 +127,9 @@ struct Rig {
             tick(std::chrono::milliseconds(50));
         }
         REQUIRE(mount.count(":GU") > base);
+        // That ":GU" can come in the middle of the first poll after the connect, on a slow host. Wait until the loop is
+        // parked: a poll that ends while an AbortSlew sends its ":Q" starts the stop check too.
+        REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(5)));
     }
 };
 
