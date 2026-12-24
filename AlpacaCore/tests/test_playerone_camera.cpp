@@ -39,6 +39,7 @@
 #include <utility>
 #include <vector>
 
+#include "camera_disconnected_reads.h"
 #include "camera_percent_cooler_checks.h"
 #include "camera_pulse_guide_checks.h"
 #include "catch2_compat.h"
@@ -233,7 +234,6 @@ TEST_CASE("Player One Camera Driver - Disconnected state", "[playerone][camera][
     CHECK(driver->get_can_abort_exposure() == true);
     CHECK(driver->get_can_stop_exposure() == false);
     CHECK(driver->get_can_asymmetric_bin() == false);
-    CHECK(driver->get_has_shutter() == false);
 }
 
 TEST_CASE("Player One Camera Driver - Actions", "[playerone][camera][unit]") {
@@ -293,10 +293,10 @@ TEST_CASE("Player One Camera Driver - an out-of-range readout mode is InvalidVal
           "[playerone][camera][unit]") {
     alpacacore::test::FakePlayerOneSDK sdk;
     auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
-    REQUIRE(driver->get_readout_modes().size() == 1);
     require_alpaca_error([&] { driver->set_readout_mode(1); }, alpacacore::AlpacaError::InvalidValue);
     require_alpaca_error([&] { driver->set_readout_mode(-1); }, alpacacore::AlpacaError::InvalidValue);
     driver->set_connected(true);
+    REQUIRE(driver->get_readout_modes() == std::vector<std::string>{"Normal"});
     require_alpaca_error([&] { driver->set_readout_mode(1); }, alpacacore::AlpacaError::InvalidValue);
     driver->set_readout_mode(0);
     CHECK(driver->get_readout_mode() == 0);
@@ -1967,9 +1967,11 @@ TEST_CASE("Player One Camera Driver - FullWellCapacity is not implemented, Senso
 
 TEST_CASE("Player One Camera Driver - an unknown SensorName is empty", "[playerone][camera][unit]") {
     alpacacore::test::FakePlayerOneSDK sdk;
-    sdk.set_no_cameras(true);
+    sdk.set_sensor_model("");
     auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
     CHECK(driver->get_sensor_name().empty());
+    driver->set_connected(false);
 }
 
 // A cancelled or failed body can still be configuring the camera, so the exposure settings stay locked until it
@@ -2178,7 +2180,7 @@ TEST_CASE("Player One Camera Driver - Name and identity getters answer while a c
     if (entered) {
         CHECK(timed([&] { (void)camera->get_name(); }) < kGetterBudget);
         CHECK(timed([&] { (void)camera->get_unique_id(); }) < kGetterBudget);
-        CHECK(timed([&] { (void)camera->get_sensor_name(); }) < kGetterBudget);
+        CHECK(timed([&] { alpacacore::test::check_camera_static_reads_not_connected(*camera); }) < kGetterBudget);
         CHECK(timed([&] { CHECK_FALSE(camera->get_connected()); }) < kGetterBudget);
         CHECK_FALSE(info_read_during_open.load());  // the name getter does not reach the SDK behind the open
         CHECK_FALSE(release_open.load());           // the open is still held, so the timings above are not vacuous
@@ -2553,10 +2555,18 @@ TEST_CASE("Player One Camera Driver - the sensor getters answer from the connect
     CHECK(driver->get_pixel_size_y() == Catch::Approx(2.9));
     CHECK(driver->get_exposure_resolution() == Catch::Approx(0.000001));
     CHECK(driver->get_image_array_variant() == "Int32");
+    CHECK_FALSE(driver->get_has_shutter());
     driver->set_connected(false);
+}
+
+TEST_CASE("Player One Camera Driver - MaxADU is 0 for a camera that reports no bit depth",
+          "[playerone][camera][unit]") {
+    FakePlayerOneSDK sdk;
+    sdk.set_bit_depth(0);
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
     CHECK(driver->get_max_adu() == 0);
-    CHECK(driver->get_camera_y_size() == 0);
-    CHECK(driver->get_pixel_size_x() == 0.0);
+    driver->set_connected(false);
 }
 
 TEST_CASE("Player One Camera Driver - the SDK version is the library's, none when it reports none",
@@ -3294,16 +3304,6 @@ TEST_CASE("Player One Camera Driver - Gain and Offset accept the ends of their r
     driver->set_connected(false);
 }
 
-// Falsified by: playerone_camera_driver.cpp:763 `supported_bins.empty()` reads false (MaxBinX dereferences the end of
-// an empty bin list).
-TEST_CASE("Player One Camera Driver - MaxBinX is 1 when no camera is found", "[playerone][camera][unit]") {
-    FakePlayerOneSDK sdk;
-    sdk.set_no_cameras(true);
-    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
-    CHECK(driver->get_max_bin_x() == 1);
-    CHECK(driver->get_max_bin_y() == 1);
-}
-
 // Falsified by: playerone_camera_driver.cpp:879 `temperature < target_temp_min` becomes `<=` (-50 is refused); :880
 // `temperature > target_temp_max` becomes `>=` (20 is refused); :881 `temperature < INT_MIN` becomes `<=` (with caps
 // past the int range, INT_MIN is refused).
@@ -3740,6 +3740,7 @@ TEST_CASE("Player One Camera Driver - a -300 CCDTemperature is a lost link, neve
     CHECK(driver->get_link_fault() == reason);
     CHECK(not_connected_text([&] { (void)driver->get_camera_state(); }) == reason);
     CHECK(sdk.close_count() == 1);  // the dead handle is closed at the loss
+    alpacacore::test::check_camera_static_reads_not_connected(*driver);
 
     clock.advance(5s);
     (void)not_connected_text([&] { (void)driver->get_ccd_temperature(); });

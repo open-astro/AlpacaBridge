@@ -44,6 +44,7 @@
 #include <utility>
 #include <vector>
 
+#include "camera_disconnected_reads.h"
 #include "camera_percent_cooler_checks.h"
 #include "camera_pulse_guide_checks.h"
 #include "catch2_compat.h"
@@ -2600,6 +2601,7 @@ TEST_CASE("GPhoto camera fake - a camera gone from the bus is a lost link with a
         CHECK(e.error_code() == alpacacore::AlpacaError::NotConnected);
         CHECK(std::string(e.what()).find(reason) != std::string::npos);
     }
+    alpacacore::test::check_camera_static_reads_not_connected(*driver);
 
     clock.advance(std::chrono::seconds(5));
     require_alpaca_error([&] { driver->start_exposure(0.01, true); }, alpacacore::AlpacaError::NotConnected);
@@ -2742,10 +2744,7 @@ TEST_CASE("GPhoto camera fake - Name and identity getters answer while a connect
     REQUIRE(wait_for_flag(entered));
 
     CHECK(timed([&] { (void)driver->get_name(); }) < kGetterBudget);
-    CHECK(timed([&] { (void)driver->get_sensor_name(); }) < kGetterBudget);
-    CHECK(timed([&] {
-              require_alpaca_error([&] { (void)driver->get_sensor_type(); }, alpacacore::AlpacaError::NotConnected);
-          }) < kGetterBudget);
+    CHECK(timed([&] { alpacacore::test::check_camera_static_reads_not_connected(*driver); }) < kGetterBudget);
     CHECK(timed([&] { CHECK_FALSE(driver->get_connected()); }) < kGetterBudget);
     CHECK(enumerations_while_held.load() == 0);
     CHECK_FALSE(release.load());  // the call is still held, so the timings above are not vacuous
@@ -2877,7 +2876,7 @@ TEST_CASE("GPhoto camera fake - Name and identity getters answer while a disconn
     REQUIRE(wait_for_flag(entered));
 
     CHECK(timed([&] { (void)driver->get_name(); }) < kGetterBudget);
-    CHECK(timed([&] { (void)driver->get_sensor_name(); }) < kGetterBudget);
+    CHECK(timed([&] { alpacacore::test::check_camera_static_reads_not_connected(*driver); }) < kGetterBudget);
     CHECK(timed([&] { CHECK_FALSE(driver->get_connected()); }) < kGetterBudget);
     CHECK(timed([&] {
               require_alpaca_error([&] { (void)driver->get_gain(); }, alpacacore::AlpacaError::NotConnected);
@@ -3197,7 +3196,6 @@ TEST_CASE("GPhoto camera fake - an enumerate failure leaves the default Name at 
     auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder);  // the preload fails
 
     CHECK(driver->get_name() == "GPhoto Camera");  // the refresh fails too
-    CHECK(driver->get_sensor_name().empty());
     CHECK(count_calls(fake, "enumerate_cameras") == 2);
 }
 
@@ -3894,7 +3892,7 @@ TEST_CASE("GPhoto camera fake - SensorName is empty, not the camera's model", "[
     fake.cameras.push_back(make_camera());
     FakeRawDecoder decoder;
     auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder);
-    CHECK(driver->get_sensor_name().empty());
+    require_alpaca_error([&] { (void)driver->get_sensor_name(); }, alpacacore::AlpacaError::NotConnected);
     driver->set_connected(true);
     REQUIRE_FALSE(driver->get_name().empty());
     CHECK(driver->get_sensor_name().empty());

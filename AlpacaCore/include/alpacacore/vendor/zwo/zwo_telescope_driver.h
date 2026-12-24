@@ -34,14 +34,17 @@ struct ZwoTelescopeSeams {
     /// ...) and a MoveAxis cap stop (":Qe" or ":Qn", axis 0 or 1, #2651) call it once counted at their send gate, and
     /// a guide pulse step (":Mg") once counted after its check, each on its own body with mutex_ released; ":Sr", ":Sd"
     /// and ":MS" run under target_write_mutex_. ":Rv" (a MoveAxis jog), ":hC" (FindHome) and ":hP" (Park) run on the
-    /// caller's thread once the slew window is armed, with initiator_mutex_ held.
+    /// caller's thread once the slew window is armed, with initiator_mutex_ held. ":MS accepted" comes after the mount
+    /// accepted a GOTO and before the driver watches it, with the locks of ":MS".
     /// A hook that throws at ":Mg", ":Rv", ":hC" or ":hP" stands for that command failing to send. It must throw a
     /// std::exception, as the tests' injected_send_failure() does: the pulse drain catches only that around ":Mg".
     util::TestHook<void(std::string_view)> goto_send;
     /// Called on the initiator's thread, never with mutex_ held; it may block. "Park", "FindHome", "MoveAxis" and
     /// "AbortSlew" come after the initiator's GOTO fence and before its first wire command, "MoveAxis fenced" right
     /// after that fence and before the axis claim, and "Park sent", "FindHome sent" and "MoveAxis sent" (a jog) right
-    /// after the command, all with initiator_mutex_ held. "Unpark" and "Unpark sent" are the same points, with
+    /// after the command, all with initiator_mutex_ held. "MoveAxis stopped" is that point of a MoveAxis(axis, 0).
+    /// "Sync stopped" and "Sync sent" come right after the ":Q" of a Sync and after its sync command was accepted, with
+    /// target_write_mutex_ held. "Unpark" and "Unpark sent" are the same points, with
     /// initiator_mutex_ held too. "Slew start" comes once a slew has its target and before its checks, with no driver
     /// lock held. "SlewToTargetAsync" comes after the slew claimed the axes and before it waits for initiator_mutex_,
     /// and "PulseGuideQueue" after a PulseGuide's checks and before it queues its pulse, both with no driver lock held.
