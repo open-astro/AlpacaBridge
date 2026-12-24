@@ -98,5 +98,6 @@ TEST_CASE("SynScan - shared motion scenarios", "[synscan][telescope][unit][mount
                                                    {Scenario::ParkDuringUnpark, kNoUnpark},
                                                },
                                            .relink_stop_fails_connect = true,
-                                           .one_mount_per_bridge = true});
+                                           .one_mount_per_bridge = true,
+                                           .refuses_pulse_in_settle = true});
 }
