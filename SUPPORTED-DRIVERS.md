@@ -751,6 +751,8 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the ObservingCondi
 
 ## Rotator Drivers
 
+**Reverse and `MechanicalPosition`**: with Reverse on, the ZWO CAA and the iOptron iFR report the physical angle as `MechanicalPosition`, so before a Sync it differs from `Position` (30 against 330 degrees). The WandererAstro, PrimaLuceLab ARCO and OnStep rotators report the mirrored angle, so before a Sync the two are equal. `MoveMechanical` uses the same angle as `MechanicalPosition`. A Remote Alpaca rotator does what the other server does.
+
 The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Rotator device of another Alpaca server through this one. `IsMoving`, `Position` and `MechanicalPosition` are the values of the last poll of the other server; a move reads `IsMoving` true at once, and `Halt` is sent even while the polls fail. ConformU 4.6.0-rc.1 passes it with no errors, warnings or issues against the ASCOM Alpaca Simulators 0.4.0 through this server on the Raspberry Pi 5 rig on the 7.0 code (`stable/7.0` 044689d86, 2026-12-15, `AlpacaCore/conformu/Remote Alpaca/OmniSim/OmniSim-rotator-Linux-arm64.txt`); a run on 2026-11-30 was also clean; a simulator is not hardware, so it has no row here yet.
 
 ### iOptron
