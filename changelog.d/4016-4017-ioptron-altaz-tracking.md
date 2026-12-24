@@ -1,0 +1,2 @@
+### Fixed
+- **iOptron: an Alt/Az slew ends on the Alt/Az it was asked for** (AlpacaCore, issue #4016): the mount went to the point where the requested Alt/Az was at the start of the slew, so after a slew of 60 s it stood up to 15 arcminutes off. When the landing is more than 60 arcseconds off, the driver now sends one correcting slew, and `Slewing` stays true until it has ended. The time limit of the slew includes the correction, `AbortSlew` ends both, and a correction that the mount refuses is an error of the slew. The comparison includes the offset of a Sync.
