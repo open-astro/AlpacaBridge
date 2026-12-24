@@ -1608,10 +1608,10 @@ public:
         return cap;
     }
 
-    // What Tracking is when the first jog that starts now has ended. A GOTO under the jog runs on (#843) and decides
-    // it: while the mount shows it moving, its status hides Tracking, so the answer is what the landing leaves, off
-    // when the GOTO owes its :ST0# (untrack_after_slew_) and on otherwise (#4017). Read before the jog supersedes the
-    // slew.
+    // What Tracking is when the first jog that starts now has ended, or after the stop of a GOTO that a MoveAxis
+    // superseded (tracking_to_restore_after_stop_locked()). A GOTO under the jog runs on (#843) and decides it: while
+    // the mount shows it moving, its status hides Tracking, so the answer is what the landing leaves, off when the
+    // GOTO owes its :ST0# (untrack_after_slew_) and on otherwise (#4017). Read before the jog supersedes the slew.
     bool tracking_without_jog_locked() const {
         const MountStatus status = known_status_locked().value_or(MountStatus{});
         const bool own_goto = slew_in_progress_ || driver_motion_ == DriverMotion::Goto;
@@ -2636,8 +2636,10 @@ public:
         if (driver_motion_ != DriverMotion::None || stop_unverified_locked()) {
             motion_owner_.cancel_keep_jogs(util::MotionOwner::kBothAxes);
         }
-        // Nor does it end the settle time of a landed one.
-        if (!slew_in_progress_ && !settle_.active(clock_.now())) supersede_slew_dispatch_locked();
+        // Nor does it end the settle time of a landed one, or a GOTO that a MoveAxis superseded (#4032).
+        if (!slew_in_progress_ && driver_motion_ != DriverMotion::Goto && !settle_.active(clock_.now())) {
+            supersede_slew_dispatch_locked();
+        }
         write_motion_started_locked();
         park_override_until_ = clock_.now() + kUnparkGrace;
         park_finalize_pending_ = false;
@@ -4035,11 +4037,13 @@ private:
 
     // Issue #2000, #2762: the Tracking a stop restores, read before the motion flags are cleared: on after a GOTO
     // during which the client turned it on, and after an equatorial one unless the client turned it off, the pre-move
-    // state after a MoveAxis, nothing otherwise (Park, FindHome, idle). The :ST0# a slew owes (untrack_after_slew_) is
-    // AbortSlew's own; after a bound's stop the poll sends it.
+    // state after a MoveAxis, nothing otherwise (Park, FindHome, idle). A GOTO that a MoveAxis superseded runs on
+    // (DriverMotion::Goto, #843), so its stop restores what its landing leaves (#4032). The :ST0# a slew owes
+    // (untrack_after_slew_) is AbortSlew's own; after a bound's stop the poll sends it.
     std::optional<bool> tracking_to_restore_after_stop_locked() const {
         if (slew_in_progress_ && tracking_write_in_slew_.value_or(equatorial_slew_)) return true;
         if (axis_move_active_primary_ || axis_move_active_secondary_) return tracking_state_before_move_;
+        if (driver_motion_ == DriverMotion::Goto) return tracking_without_jog_locked();
         return std::nullopt;
     }
 

@@ -1,0 +1,2 @@
+### Fixed
+- **iOptron: Tracking is on again after an AbortSlew that follows a MoveAxis 0** (AlpacaCore, issue #4032): on firmware that reads Tracking off during a slew, a `MoveAxis` with rate 0 during an equatorial slew, alone or as the end of a jog, made the driver forget that slew. `AbortSlew` then left Tracking off, and the next equatorial slew was refused. `AbortSlew` now turns Tracking on again. After an Alt/Az slew Tracking stays off, and a `Tracking` value that the client wrote during the slew stays as written. An `Unpark` after the `MoveAxis` does not change this.
