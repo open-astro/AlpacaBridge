@@ -207,11 +207,14 @@ BindResult bind_camera(vendor::zwo::ZWOSDK& sdk, const DeviceConfig& config, int
     claims->retain(other_numbers);
     binding.connect_claims = claims;
     if (context.learned_at_connect) {
-        binding.on_identity_learned = [store = context.learned_at_connect](const std::string& serial,
-                                                                           const std::string& model_name) {
+        // With the configured serial or name too: together they say which camera learned the other one (#4033).
+        binding.on_identity_learned = [store = context.learned_at_connect, configured = binding.identity](
+                                          const std::string& serial, const std::string& model_name) {
             DeviceConfig learned;
-            if (!serial.empty()) learned.set(kZwoCamSerial.key, serial);
-            if (!model_name.empty()) learned.set(kZwoCamName.key, model_name);
+            const std::string& known_serial = serial.empty() ? configured.serial : serial;
+            const std::string& known_name = model_name.empty() ? configured.camera_name : model_name;
+            if (!known_serial.empty()) learned.set(kZwoCamSerial.key, known_serial);
+            if (!known_name.empty()) learned.set(kZwoCamName.key, known_name);
             store(learned);
         };
     }

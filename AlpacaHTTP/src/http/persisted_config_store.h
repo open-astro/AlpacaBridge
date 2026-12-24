@@ -22,6 +22,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <nlohmann/json.hpp>
 #include <optional>
@@ -104,28 +105,34 @@ public:
 
     // Replaces the entry matching the config's type and number (whatever its
     // vendor), or appends it. A config without all three is ignored. Does not save.
+    // The edits made under the Reservation of the config's uniqueId run on the new entry.
     void add_or_replace(const nlohmann::json& config);
     // Removes the entry matching the type and number. True when one was
     // removed. Does not save.
     bool remove(const std::string& device_type, int device_number);
 
-    // Runs `edit` on the entry matching the type and number, under the list lock;
-    // `edit` returns true when it changed the entry and must not call into this
-    // store. A change is saved after the lock is released.
+    // Runs `edit` on the entry of the device `unique_id`, when it has that type,
+    // under the list lock; `edit` returns true when it changed the entry and must not
+    // call into this store. A change is saved after the lock is released. Issue #4033:
+    // a replaced driver can still write, so an ID that a configuredevice call replaced
+    // names the device that has its place, at whatever number. While such a call
+    // registers or replaces the device, `edit` is also kept and runs on the entry that
+    // call stores, later and on another thread, so it must own what it uses.
     struct EditResult {
         bool changed = false;
         bool saved = false;
+        std::optional<nlohmann::json> entry{};  // a copy of the entry after `edit`; none matched when empty
     };
     using Edit = std::function<bool(nlohmann::json&)>;
-    EditResult edit_by_type_and_number(const std::string& device_type, int device_number, const Edit& edit);
+    EditResult edit_by_unique_id(const std::string& device_type, const std::string& unique_id, const Edit& edit);
 
-    // Sets each member of `fields` (an object) on the entry matching the type and
-    // number, unless `accept`, when given, returns false for that entry. A member
+    // Sets each member of `fields` (an object) on the entry edit_by_unique_id() finds,
+    // unless `accept`, when given, returns false for that entry. A member
     // the entry already holds with an equal value is left alone, so a client that
     // re-sends a value causes no write. A change is saved after the lock is
-    // released. `accept` runs under the list lock and must not call into this store.
+    // released. `accept` runs as an Edit does and has the same limits.
     using Accept = std::function<bool(const nlohmann::json&)>;
-    EditResult update_fields(const std::string& device_type, int device_number, const nlohmann::json& fields,
+    EditResult update_fields(const std::string& device_type, const std::string& unique_id, const nlohmann::json& fields,
                              const Accept& accept = {});
 
     // The one wording of a failed save for a caller's log line: "could NOT be
@@ -160,8 +167,12 @@ public:
     // open-astro#2292: a call that adds an entry counts against kMaxEntries with
     // the adding calls still in flight, so concurrent calls cannot pass it
     // together. std::nullopt, with config unchanged, when the cap is reached.
+    // The edits of the new and the replaced device are kept meanwhile (issue #4033), so
+    // they need not wait for the caller, which can wait for a Connect.
     std::optional<Reservation> reserve_unique_id(nlohmann::json& config,
                                                  const std::optional<PersistedKey>& replaces = std::nullopt);
+    // Runs the edits kept so far under the Reservation of `config`'s uniqueId on `config`.
+    void apply_kept_edits(nlohmann::json& config) const;
 
 private:
     // load() with its result passed in by value: a result returned by name would
@@ -180,9 +191,18 @@ private:
     mutable std::mutex mutex_;
     std::vector<nlohmann::json> entries_;
     bool loaded_ = false;
+    struct Reserved {
+        std::string device_type;    // of the new entry, lowercase; a device of another type has other fields
+        std::set<std::string> ids;  // of the new entry and of the ones it replaces
+        std::vector<Edit> edits;    // of those devices since the reservation, oldest first
+    };
+    void apply_kept_edits_locked(nlohmann::json& config) const;
     // Decision 0018: IDs a configuredevice call has chosen and not stored yet,
     // so two concurrent calls sending one ID cannot both keep it.
-    std::set<std::string> reserved_unique_ids_;
+    std::map<std::string, Reserved> reserved_;
+    // Issue #4033: each ID that a configuredevice call stored or replaced, and the ID
+    // that the device has now.
+    std::map<std::string, std::string> current_ids_;
     // open-astro#2292: configuredevice calls that add an entry and have not
     // stored it yet, counted against the entry cap.
     std::size_t pending_new_entries_ = 0;

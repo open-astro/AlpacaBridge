@@ -596,8 +596,9 @@ private:
         Router* router = nullptr;
     };
     std::shared_ptr<LearnedConfigSink> learned_sink_ = std::make_shared<LearnedConfigSink>();
-    // Merges @p learned into the stored entry @p entry names, then saves. An empty @p unique_id matches any ID.
-    void store_learned_config(const nlohmann::json& entry, const nlohmann::json& learned, const std::string& unique_id);
+    // Merges @p learned into the stored entry of the device that @p entry is the config of, then saves. Not when that
+    // entry now names another unit than @p entry and @p learned do.
+    void store_learned_config(const nlohmann::json& entry, const nlohmann::json& learned);
 
     // #1969: what the bind hook said about a device that did register (a ZWO
     // camera that learned no identity), keyed by type and number, shown as

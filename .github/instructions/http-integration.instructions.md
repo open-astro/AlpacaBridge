@@ -120,6 +120,13 @@ vendor that ignores either ships a silently broken form:
   a call can wait for a slow Connect while it holds one. Declare the driver that leaves the registry before the
   `DeviceEdit`: its destructor can take long and must run after the hold ends. No driver destructor, bind hook or
   Connect may wait for a `DeviceEdit`. Tests: the #4021 cases in `test_router_management.cpp`.
+- **A stored value that a driver or a device request writes does not wait for a `DeviceEdit`** (issue #4033): a site
+  PUT and config learned at a Connect go to `PersistedConfigStore::edit_by_unique_id()` or `update_fields()` with the
+  unique ID of the driver, never its number. While a `configuredevice` call registers or replaces that device, the
+  store also keeps the write and runs it again on the new entry, so the value written last is stored. After the call,
+  the ID of a replaced driver still finds the new entry. The write runs later on another thread: capture by value.
+  Learned config is not stored when the edit selected another unit: `BindContext::learned_at_connect` gets all the
+  identity keys that the driver knows, not only the new ones. Tests: the #4033 cases in `test_router_management.cpp`.
 
 ## Logging, Threading, and Errors
 

@@ -570,7 +570,9 @@ void run_remote_and_serial_vendor_config(alpacahttp::Router& router) {
         {
             // updatedevice: the optics reach the saved entry.
             auto router = fresh_router();
-            EXPECT(registry.register_device(std::make_shared<TelescopeClockStubDriver>(9670)));
+            const auto stub = std::make_shared<TelescopeClockStubDriver>(9670);
+            stub->assign_unique_id(file_entry("telescope", 9670).value("uniqueId", ""));  // as a registration does
+            EXPECT(registry.register_device(stub));
             const nlohmann::json body = {{"deviceType", "telescope"}, {"deviceNumber", 9670}, {"focalLength", 0.7}};
             EXPECT(error_number(route_request(*router, "POST", "/management/v1/updatedevice", body.dump())) == 0);
             EXPECT(std::fabs(file_entry("telescope", 9670).value("focalLength", 0.0) - 0.7) < 1e-9);
@@ -632,8 +634,9 @@ void run_remote_and_serial_vendor_config(alpacahttp::Router& router) {
             }
             return nlohmann::json();
         };
-        const std::string uid_before = stub->get_unique_id();
         const std::string stored_uid_before = file_entry().value("uniqueId", "");
+        stub->assign_unique_id(stored_uid_before);  // as a registration does
+        const std::string uid_before = stub->get_unique_id();
         const nlohmann::json id = {{"deviceType", "telescope"}, {"deviceNumber", 9650}};
 
         auto ok = id;

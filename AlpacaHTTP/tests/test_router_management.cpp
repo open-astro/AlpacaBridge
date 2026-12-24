@@ -300,8 +300,17 @@ public:
         if (aperture_fails) throw std::runtime_error("aperture refused");
     }
     std::vector<std::string> get_supported_actions() const override { return actions; }
+    void set_site_latitude(double) override {
+        if (on_site) on_site();
+    }
+    bool get_connecting() const override {
+        if (auto hook = std::exchange(on_connecting, nullptr)) hook();
+        return false;
+    }
     bool aperture_fails = false;
     std::vector<std::string> actions;
+    std::function<void()> on_site;
+    mutable std::function<void()> on_connecting;  // runs once
 };
 
 struct Registered {
@@ -325,8 +334,11 @@ void unregister(DeviceType type, int number) {
 namespace catalog = alpacacore::catalog;
 const catalog::Field<std::int64_t> kCount{.key = "count", .default_value = 1};
 const catalog::Field<std::string> kPortPath{.key = "portPath", .default_value = "", .role = catalog::Role::PortPath};
+const catalog::Field<std::int64_t> kUnit{
+    .key = "unitIndex", .default_value = 0, .role = catalog::Role::EnumerationIndex, .min = 0};
+const catalog::Field<double> kLatitude{.key = "siteLatitude", .default_value = 0.0};
 const std::vector<catalog::FieldRef>& uuu_fields() {
-    static const std::vector<catalog::FieldRef> fields{kCount.ref(), kPortPath.ref()};
+    static const std::vector<catalog::FieldRef> fields{kCount.ref(), kPortPath.ref(), kUnit.ref(), kLatitude.ref()};
     return fields;
 }
 catalog::Schema uuu_schema(DeviceType type) {
@@ -335,15 +347,19 @@ catalog::Schema uuu_schema(DeviceType type) {
     schema.display_name = "Uuu Probe";
     schema.build_option = "ALPACACORE_ENABLE_UUU";
     schema.fields = uuu_fields();
+    schema.forget_dropped_selectors = true;
     return schema;
 }
 
-// The server of the device edit cases (issue #4021): a "uuu" focuser and telescope catalog in a directory of its own,
-// with a hook in the next registration and one in the destructor of every focuser.
+// The server of the device edit cases (issues #4021, #4033): a "uuu" focuser and telescope catalog in a directory of
+// its own, with a hook in the next registration and one in the destructor of every focuser.
 struct EditRig {
     struct Hooks {
         std::function<void()> on_bind;  // runs once, before the driver is built; a throw refuses the config
         std::function<void()> on_destroyed;
+        // Of the last registration: what its driver calls at a connect that learns config, and its site.
+        std::function<void(const catalog::DeviceConfig&)> learned_at_connect;
+        std::optional<double> built_latitude;
     };
     class Focuser final : public ProbeDriver {
     public:
@@ -357,20 +373,27 @@ struct EditRig {
         std::shared_ptr<Hooks> hooks_;
     };
 
-    explicit EditRig(const std::string& name)
-        : cwd(name), router([hooks = hooks](catalog::DeviceCatalog& c) {
+    // `saved` is the stored device list that the server starts with.
+    explicit EditRig(const std::string& name, const nlohmann::json& saved = nlohmann::json::array())
+        : cwd(name, saved), router([hooks = hooks](catalog::DeviceCatalog& c) {
               for (const DeviceType type : {DeviceType::Focuser, DeviceType::Telescope}) {
                   c.add(uuu_schema(type));
-                  c.add(catalog::Factory{{"uuu", type}, [hooks, type](const catalog::DeviceConfig&, int n) {
-                                             if (auto hook = std::exchange(hooks->on_bind, nullptr)) hook();
-                                             std::unique_ptr<alpacacore::AlpacaDriver> driver;
-                                             if (type == DeviceType::Focuser) {
-                                                 driver = std::make_unique<Focuser>(n, hooks);
-                                             } else {
-                                                 driver = std::make_unique<ProbeTelescope>(n);
-                                             }
-                                             return driver;
-                                         }});
+                  catalog::Factory factory;
+                  factory.key = {"uuu", type};
+                  factory.bind = [hooks, type](const catalog::DeviceConfig& config, int n,
+                                               const catalog::BindContext& context) {
+                      if (auto hook = std::exchange(hooks->on_bind, nullptr)) hook();
+                      hooks->learned_at_connect = context.learned_at_connect;
+                      hooks->built_latitude = config.find(kLatitude);
+                      catalog::BindResult result;
+                      if (type == DeviceType::Focuser) {
+                          result.driver = std::make_unique<Focuser>(n, hooks);
+                      } else {
+                          result.driver = std::make_unique<ProbeTelescope>(n);
+                      }
+                      return result;
+                  };
+                  c.add(std::move(factory));
               }
           }) {}
     ~EditRig() { alpacacore::management::DeviceRegistry::instance().clear(); }
@@ -386,6 +409,25 @@ struct EditRig {
         body["vendor"] = "uuu";
         if (replaced) body["replaces"] = nlohmann::json::parse(device(type, *replaced));
         return body.dump();
+    }
+    // The same body with the members of `more`.
+    static std::string with(const std::string& body, const nlohmann::json& more) {
+        nlohmann::json out = nlohmann::json::parse(body);
+        out.update(more);
+        return out.dump();
+    }
+    int put_latitude(int number, double value) {
+        return error_number(route(router, "PUT", "/api/v1/telescope/" + std::to_string(number) + "/sitelatitude",
+                                  "SiteLatitude=" + std::to_string(value)));
+    }
+    static std::shared_ptr<ProbeTelescope> telescope(int number) {
+        return std::dynamic_pointer_cast<ProbeTelescope>(
+            alpacacore::management::DeviceRegistry::instance().get_device(DeviceType::Telescope, number));
+    }
+    static catalog::DeviceConfig learned_port(const std::string& port) {
+        catalog::DeviceConfig learned;
+        learned.set(kPortPath.key, port);
+        return learned;
     }
     int post(const std::string& call, const std::string& body) {
         return error_number(route(router, "POST", "/management/v1/" + call, body));
@@ -407,12 +449,14 @@ struct EditRig {
         return id;
     }
 
-    // One management call on another thread.
+    // One call on another thread.
     class Other {
     public:
         Other(EditRig& rig, std::string call, std::string body)
-            : thread_([this, &rig, call = std::move(call), body = std::move(body)] {
-                  answer_ = rig.post(call, body);
+            : Other([&rig, call = std::move(call), body = std::move(body)] { return rig.post(call, body); }) {}
+        explicit Other(std::function<int()> request)
+            : thread_([this, request = std::move(request)] {
+                  answer_ = request();
                   std::lock_guard<std::mutex> lock(mutex_);
                   done_ = true;
                   changed_.notify_all();
@@ -439,7 +483,12 @@ struct EditRig {
     static constexpr std::chrono::milliseconds kMeanwhile{300};
     static constexpr std::chrono::milliseconds kLong{20000};
 
-    ScratchCwd cwd;
+    struct SavedCwd : ScratchCwd {
+        SavedCwd(const std::string& name, const nlohmann::json& saved) : ScratchCwd(name) {
+            std::ofstream("config/registered_devices.json") << saved;
+        }
+    };
+    SavedCwd cwd;
     std::shared_ptr<Hooks> hooks = std::make_shared<Hooks>();
     CaseSink sink;
     alpacahttp::Router router;
@@ -1504,6 +1553,263 @@ int main() {
             EXPECT(EditRig::agreed_id("focuser", 9750).empty());
             EXPECT(!EditRig::agreed_id("focuser", 9751).empty());
         }
+    }
+
+    {
+        // case: a site written while an edit registers the telescope wins over the site of the form (#4033)
+        EditRig rig("site_during_edit");
+        const std::string add = EditRig::config("telescope", 9750);
+        const std::string edit = EditRig::config("telescope", 9750, 9750);
+        const auto latitude = [] { return EditRig::stored("telescope", 9750).value("siteLatitude", 0.0); };
+        // The new device is in the registry and its entry is not stored yet.
+        const auto write_during = [&](const std::string& body, double value) {
+            std::optional<EditRig::Other> write;
+            bool answered = false;
+            rig.sink.on_line("Registered Uuu telescope", [&] {
+                write.emplace([&] { return rig.put_latitude(9750, value); });
+                answered = write->answered(EditRig::kLong);
+            });
+            EXPECT(rig.post("configuredevice", body) == 0);
+            EXPECT(answered && write->answer() == 0);
+        };
+        write_during(EditRig::with(add, {{"siteLatitude", 10.0}}), 11.0);
+        EXPECT(latitude() == 11.0);
+        // Also when the stored entry holds that value already and only the form differs.
+        write_during(EditRig::with(edit, {{"siteLatitude", 20.0}}), 11.0);
+        EXPECT(latitude() == 11.0);
+        // An edit sent after the write is the last to write the site.
+        EXPECT(rig.post("configuredevice", EditRig::with(edit, {{"siteLatitude", 30.0}})) == 0);
+        EXPECT(latitude() == 30.0);
+        // The opt-out in the form applies to the new device.
+        write_during(EditRig::with(edit, {{"siteLatitude", 40.0}, {"learnSiteFromClient", false}}), 11.0);
+        EXPECT(latitude() == 40.0);
+    }
+
+    {
+        // case: a site written while an edit waits for a slow Connect does not wait and moves with the device (#4033)
+        EditRig rig("site_during_slow_connect");
+        EXPECT(rig.post("configuredevice", EditRig::config("telescope", 9750)) == 0);
+        std::promise<void> connecting;
+        std::promise<void> release;
+        EditRig::telescope(9750)->on_connecting = [&] {
+            connecting.set_value();
+            release.get_future().wait();
+        };
+        std::thread client(
+            [&] { static_cast<void>(route(rig.router, "PUT", "/api/v1/telescope/9750/connected", "Connected=true")); });
+        connecting.get_future().wait();
+        EditRig::Other edit(rig, "configuredevice",
+                            EditRig::with(EditRig::config("telescope", 9751, 9750), {{"siteLatitude", 20.0}}));
+        EXPECT(!edit.answered(EditRig::kMeanwhile));
+        EditRig::Other write([&] { return rig.put_latitude(9750, 11.0); });
+        EXPECT(write.answered(EditRig::kLong));
+        release.set_value();
+        client.join();
+        EXPECT(write.answer() == 0 && edit.answer() == 0);
+        EXPECT(!EditRig::agreed_id("telescope", 9751).empty() && EditRig::agreed_id("telescope", 9750).empty());
+        EXPECT(EditRig::stored("telescope", 9751).value("siteLatitude", 0.0) == 11.0);
+        EXPECT(rig.hooks->built_latitude == 11.0);  // the running driver has the site of the entry
+    }
+
+    {
+        // case: a site written during an edit that is refused stays in the entry of the old telescope (#4033)
+        EditRig rig("site_during_refused_edit");
+        EXPECT(rig.post("configuredevice", EditRig::config("telescope", 9750)) == 0);
+        // A client that is still in the old driver when the edit takes that driver out.
+        std::promise<void> writing;
+        std::promise<void> release;
+        EditRig::telescope(9750)->on_site = [&] {
+            writing.set_value();
+            release.get_future().wait();
+        };
+        EditRig::Other write([&] { return rig.put_latitude(9750, 11.0); });
+        writing.get_future().wait();
+        rig.hooks->on_bind = [&] {
+            release.set_value();
+            EXPECT(write.answered(EditRig::kLong));
+            throw std::runtime_error("factory refused");
+        };
+        EXPECT(rig.post("configuredevice",
+                        EditRig::with(EditRig::config("telescope", 9751, 9750), {{"siteLatitude", 20.0}})) != 0);
+        EXPECT(write.answer() == 0);
+        EXPECT(!EditRig::agreed_id("telescope", 9750).empty() && EditRig::agreed_id("telescope", 9751).empty());
+        EXPECT(EditRig::stored("telescope", 9750).value("siteLatitude", 0.0) == 11.0);
+    }
+
+    {
+        // case: a site written while the telescope is removed goes to no entry, a later one included (#4033)
+        enum class Written : std::uint8_t { AfterRemoval, WhileAdded, AfterAdd };
+        for (const Written when : {Written::AfterRemoval, Written::WhileAdded, Written::AfterAdd}) {
+            EditRig rig("site_during_removal");
+            EXPECT(rig.post("configuredevice", EditRig::config("telescope", 9750)) == 0);
+            std::promise<void> writing;
+            std::promise<void> release;
+            EditRig::telescope(9750)->on_site = [&] {
+                writing.set_value();
+                release.get_future().wait();
+            };
+            EditRig::Other write([&] { return rig.put_latitude(9750, 11.0); });
+            writing.get_future().wait();
+            EXPECT(rig.post("removedevice", EditRig::device("telescope", 9750)) == 0);
+            const auto finish = [&] {
+                release.set_value();
+                EXPECT(write.answered(EditRig::kLong));
+            };
+            if (when == Written::AfterRemoval) finish();
+            EXPECT(EditRig::agreed_id("telescope", 9750).empty());
+            // Another telescope gets the number, while the old driver can still answer its client.
+            if (when == Written::WhileAdded) rig.sink.on_line("Registered Uuu telescope", finish);
+            EXPECT(rig.post("configuredevice", EditRig::config("telescope", 9750)) == 0);
+            if (when == Written::AfterAdd) finish();
+            EXPECT(write.answer() == 0);
+            EXPECT(!EditRig::stored("telescope", 9750).contains("siteLatitude"));
+        }
+    }
+
+    {
+        // case: a site written while an edit makes the telescope a focuser is not in the focuser's entry (#4033)
+        EditRig rig("site_during_type_change");
+        EXPECT(rig.post("configuredevice", EditRig::config("telescope", 9750)) == 0);
+        std::promise<void> writing;
+        std::promise<void> release;
+        EditRig::telescope(9750)->on_site = [&] {
+            writing.set_value();
+            release.get_future().wait();
+        };
+        EditRig::Other write([&] { return rig.put_latitude(9750, 11.0); });
+        writing.get_future().wait();
+        rig.sink.on_line("Registered Uuu focuser", [&] {
+            release.set_value();
+            EXPECT(write.answered(EditRig::kLong));
+        });
+        EXPECT(rig.post("configuredevice",
+                        EditRig::with(EditRig::config("focuser", 9750),
+                                      {{"replaces", nlohmann::json::parse(EditRig::device("telescope", 9750))}})) == 0);
+        EXPECT(write.answer() == 0);
+        EXPECT(!EditRig::agreed_id("focuser", 9750).empty() && EditRig::agreed_id("telescope", 9750).empty());
+        EXPECT(!EditRig::stored("focuser", 9750).contains("siteLatitude"));
+    }
+
+    {
+        // case: an identity that a Connect learns while its device is registered is in the stored entry (#4033)
+        EditRig rig("learned_during_edit");
+        const auto port = [] { return EditRig::stored("focuser", 9750).value("portPath", std::string()); };
+        const auto learn = [&] { rig.hooks->learned_at_connect(EditRig::learned_port("learned")); };
+        rig.sink.on_line("Registered Uuu focuser", learn);
+        EXPECT(rig.post("configuredevice", EditRig::config("focuser", 9750)) == 0);
+        EXPECT(port() == "learned");
+        rig.sink.on_line("Registered Uuu focuser", learn);
+        EXPECT(rig.post("configuredevice", EditRig::config("focuser", 9750, 9750)) == 0);
+        EXPECT(port() == "learned");
+    }
+
+    {
+        // case: an identity that the replaced driver learns is not stored for a device at another index (#4033)
+        EditRig rig("learned_by_old_driver");
+        const auto edit_to_unit = [&](int unit) {
+            // The Connect of the old driver ends while the edit registers the new one.
+            rig.hooks->on_bind = [learn = rig.hooks->learned_at_connect] { learn(EditRig::learned_port("learned")); };
+            EXPECT(rig.post("configuredevice",
+                            EditRig::with(EditRig::config("focuser", 9750, 9750), {{"unitIndex", unit}})) == 0);
+            return EditRig::stored("focuser", 9750).value("portPath", std::string());
+        };
+        EXPECT(rig.post("configuredevice", EditRig::with(EditRig::config("focuser", 9750), {{"unitIndex", 0}})) == 0);
+        EXPECT(edit_to_unit(1).empty());
+        EXPECT(edit_to_unit(0).empty());
+        EXPECT(edit_to_unit(0) == "learned");  // the same unit, so the same device
+    }
+
+    {
+        // case: a site that ends in the old driver after the edit is stored for the new device (#4033)
+        EditRig rig("site_after_edit");
+        EXPECT(rig.post("configuredevice", EditRig::config("telescope", 9750)) == 0);
+        const std::string first_id = EditRig::agreed_id("telescope", 9750);
+        // Edits telescope `from` with `more` in the form while one client is still in its driver.
+        const auto write_across = [&](int from, int to, double value, const nlohmann::json& more) {
+            std::promise<void> writing;
+            std::promise<void> release;
+            EditRig::telescope(from)->on_site = [&] {
+                writing.set_value();
+                release.get_future().wait();
+            };
+            EditRig::Other write([&] { return rig.put_latitude(from, value); });
+            writing.get_future().wait();
+            nlohmann::json form{{"siteLatitude", 50.0}};
+            form.update(more);
+            EXPECT(rig.post("configuredevice", EditRig::with(EditRig::config("telescope", to, from), form)) == 0);
+            EXPECT(EditRig::stored("telescope", to).value("siteLatitude", 0.0) == 50.0);
+            release.set_value();
+            EXPECT(write.answer() == 0);
+            EXPECT(EditRig::stored("telescope", to).value("siteLatitude", 0.0) == value);
+            return EditRig::agreed_id("telescope", to);
+        };
+        EXPECT(write_across(9750, 9751, 11.0, {{"uniqueId", first_id}}) == first_id);  // another number
+        const std::string second_id = write_across(9751, 9751, 12.0, nlohmann::json::object());
+        EXPECT(second_id != first_id);  // a form without the ID gets a new one
+        EXPECT(write_across(9751, 9750, 13.0, nlohmann::json::object()) != second_id);
+        // Two edits later, and back at the first ID.
+        std::promise<void> writing;
+        std::promise<void> release;
+        const auto oldest = EditRig::telescope(9750);
+        oldest->on_site = [&] {
+            writing.set_value();
+            release.get_future().wait();
+        };
+        EditRig::Other write([&] { return rig.put_latitude(9750, 14.0); });
+        writing.get_future().wait();
+        EXPECT(rig.post("configuredevice", EditRig::config("telescope", 9750, 9750)) == 0);
+        EXPECT(rig.post("configuredevice",
+                        EditRig::with(EditRig::config("telescope", 9751, 9750), {{"uniqueId", first_id}})) == 0);
+        release.set_value();
+        EXPECT(write.answer() == 0);
+        EXPECT(EditRig::agreed_id("telescope", 9751) == first_id);
+        EXPECT(EditRig::stored("telescope", 9751).value("siteLatitude", 0.0) == 14.0);
+        // A new device that takes an ID of the past is that device alone.
+        EXPECT(rig.post("removedevice", EditRig::device("telescope", 9751)) == 0);
+        EXPECT(rig.post("configuredevice",
+                        EditRig::with(EditRig::config("telescope", 9752), {{"uniqueId", second_id}})) == 0);
+        EXPECT(rig.put_latitude(9752, 15.0) == 0);
+        EXPECT(EditRig::stored("telescope", 9752).value("siteLatitude", 0.0) == 15.0);
+    }
+
+    {
+        // case: an identity that the replaced driver learns does not replace the one that the edit selects (#4033)
+        EditRig rig("learned_other_identity");
+        const auto port = [] { return EditRig::stored("focuser", 9750).value("portPath", std::string()); };
+        const auto learn = [&] { return rig.hooks->learned_at_connect; };
+        const std::string add = EditRig::config("focuser", 9750);
+        const std::string edit = EditRig::config("focuser", 9750, 9750);
+        EXPECT(rig.post("configuredevice", add) == 0);
+        // The same driver can learn another unit at a later connect.
+        learn()(EditRig::learned_port("first"));
+        learn()(EditRig::learned_port("A"));
+        EXPECT(port() == "A");
+        const auto old = learn();
+        rig.hooks->on_bind = [old] { old(EditRig::learned_port("A")); };
+        const std::string id = EditRig::agreed_id("focuser", 9750);
+        EXPECT(rig.post("configuredevice", EditRig::with(edit, {{"uniqueId", id}, {"portPath", "B"}})) == 0);
+        EXPECT(port() == "B");
+        old(EditRig::learned_port("A"));  // and after the edit
+        EXPECT(port() == "B");
+        // A form that selects the unit as the entry did, in other words: the default value for an absent one.
+        rig.hooks->on_bind = [now = learn()] { now(EditRig::learned_port("C")); };
+        EXPECT(rig.post("configuredevice", EditRig::with(edit, {{"portPath", "B"}, {"unitIndex", 0}})) == 0);
+        EXPECT(port() == "C");
+        // The user cleared the identity, to select by the index.
+        rig.hooks->on_bind = [now = learn()] { now(EditRig::learned_port("D")); };
+        EXPECT(rig.post("configuredevice", edit) == 0);
+        EXPECT(port().empty());
+    }
+
+    {
+        // case: a stored entry whose selector is dropped at the start stores the identity that it learns (#4033)
+        nlohmann::json entry = nlohmann::json::parse(EditRig::config("focuser", 9750));
+        entry["unitIndex"] = -5;
+        EditRig rig("learned_after_dropped_selector", nlohmann::json::array({entry}));
+        EXPECT(!EditRig::agreed_id("focuser", 9750).empty());
+        EXPECT(!EditRig::stored("focuser", 9750).contains("unitIndex"));
+        rig.hooks->learned_at_connect(EditRig::learned_port("learned"));
+        EXPECT(EditRig::stored("focuser", 9750).value("portPath", std::string()) == "learned");
     }
 
     {
