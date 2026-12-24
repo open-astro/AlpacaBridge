@@ -714,12 +714,8 @@ TEST_CASE("QHY Q-Focuser Driver - sync disconnect during sync connect is not dro
 
     alpacacore::test::ConnectHoldGate gate;
     fake.hold_next_reply(std::chrono::milliseconds(1));  // held until the gate opens, not for this time
-    std::thread a([&] {
-        try {
-            driver->set_connected(true);
-        } catch (const std::exception&) {
-        }
-    });
+    int connect_code = -1;
+    std::thread a([&] { connect_code = alpacacore::test::worker_code_of([&] { driver->set_connected(true); }); });
     const bool held = gate.wait_entered(std::chrono::seconds(4));
     std::atomic<bool> b_returned{false};
     int disconnect_code = 0;
@@ -727,18 +723,19 @@ TEST_CASE("QHY Q-Focuser Driver - sync disconnect during sync connect is not dro
         disconnect_code = alpacacore::test::worker_code_of([&] { driver->set_connected(false); });
         b_returned.store(true);
     });
-    // Only a dropped disconnect returns while the connect is held: give it the time to do so.
+    // Only a dropped disconnect returns while the connect is held: give it the time to do so. The wrapper reads in
+    // 200 ms slices and drops a frame that a slice end cuts, so the hold ends in the middle of a slice.
     const bool dropped =
-        alpacacore::test::wait_until([&] { return b_returned.load(); }, std::chrono::milliseconds(200));
+        alpacacore::test::wait_until([&] { return b_returned.load(); }, std::chrono::milliseconds(300));
     gate.release();
     a.join();
     b.join();
 
     CHECK(held);
     CHECK_FALSE(dropped);
+    CHECK(connect_code == 0);  // not connects() == 1: a cut frame makes a correct driver send the handshake again
     CHECK(disconnect_code == 0);
     CHECK(driver->get_connected() == false);
-    CHECK(fake.connects() == 1);
     driver->set_connected(false);
 }
 

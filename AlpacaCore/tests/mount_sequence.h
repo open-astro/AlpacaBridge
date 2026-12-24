@@ -375,8 +375,10 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         return delivered_;
     }
-    /// The mount never sees a command that holds one of `texts`; the driver still reads `reply`.
+    /// The mount never sees a command that holds one of `texts`; the driver still reads `reply`. As pass_only(), it
+    /// applies from the next command on: one that is still on its way meets the rule it was sent under.
     void swallow(std::vector<std::string> texts, std::string reply) {
+        static_cast<void>(server_.wait_received());
         std::lock_guard<std::mutex> lock(mutex_);
         swallowed_ = std::move(texts);
         swallow_reply_ = std::move(reply);
@@ -384,6 +386,7 @@ public:
     /// The mount sees only the commands that hold one of `texts`, and the driver reads no reply to any other. Empty
     /// lets every command through.
     void pass_only(std::vector<std::string> texts) {
+        static_cast<void>(server_.wait_received());
         std::lock_guard<std::mutex> lock(mutex_);
         passed_ = std::move(texts);
     }
@@ -662,7 +665,10 @@ public:
 
 protected:
     TelescopeDriver& driver() override { return *driver_; }
-    State state() override { return mount_.state ? mount_.state() : mount_.model->state(); }
+    State state() override {
+        static_cast<void>(wire_.server().wait_received());  // as take_commands()
+        return mount_.state ? mount_.state() : mount_.model->state();
+    }
     double lst_hours() override { return mount_.model->lst_hours(); }
 
     void miss_stops(bool on) override {

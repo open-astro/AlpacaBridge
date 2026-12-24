@@ -38,6 +38,7 @@
 #include "catch2_compat.h"
 #include "connect_hold_gate.h"
 #include "driver_rig.h"
+#include "fake_mount_motion_model.h"
 #include "fake_mount_server.h"
 #include "fake_onstep_mount.h"
 #include "fake_onstep_scripted.h"
@@ -48,12 +49,16 @@
 #ifdef ALPACACORE_ENABLE_ONSTEP
 #include "onstep_controller_model.h"
 #endif
+#ifdef ALPACACORE_ENABLE_IOPTRON
+#include "fake_ioptron_mount.h"
+#endif
 #ifdef ALPACACORE_ENABLE_RAINBOWASTRO
 #include "fake_rainbowastro_mount.h"
 #endif
 
 namespace {
 
+using alpacacore::test::FakeMountMotionModel;
 using alpacacore::test::FakeMountServer;
 using alpacacore::test::FakeOnStepMount;
 using alpacacore::test::FakeTaskClock;
@@ -212,6 +217,9 @@ TEST_CASE("FakeOnStepMount - the log and the motion wait for a command that is s
     SECTION("state()") {
         CHECK(read_while_a_command_is_late(mount.responder(), ":Me#", [&] { return mount.state().axis_moving[0]; }));
     }
+    SECTION("motion()") {
+        CHECK(read_while_a_command_is_late(mount.responder(), ":Me#", [&] { return mount.motion().pulse_active(); }));
+    }
     CHECK(mount.count(":GVP") == 1);  // the server is gone: nothing to wait for
 }
 
@@ -281,10 +289,77 @@ TEST_CASE("FakeMountServer under FaultyWire - the taken commands hold the one th
         const ReleaseSoon release([&] { busy.release(); });
         CHECK(wire.take_commands() == std::vector<std::string>{":GVP#", ":Q#"});
     }
+    // The rule a command is sent under also applies to it when it comes late.
+    const std::string rule = GENERATE(as<std::string>{}, "swallow", "pass_only");
+    CAPTURE(rule);
+    Latch late;
+    std::atomic<bool> mount_saw_stop{false};
+    FaultyWire faulty([&](const std::string& command) {
+        if (command == ":GVP#") late.block();
+        if (command == ":Q#") mount_saw_stop = true;
+        return std::string();
+    });
+    const Client sender(faulty.server().port());
+    if (rule == "swallow") {
+        faulty.swallow({":Q"}, {});
+    } else {
+        faulty.pass_only({":GVP"});
+    }
+    sender.send(":GVP#");
+    REQUIRE(late.wait_entered());
+    sender.send(":Q#");
+    {
+        const ReleaseSoon release([&] { late.release(); });
+        if (rule == "swallow") {
+            faulty.swallow({}, {});
+        } else {
+            faulty.pass_only({});
+        }
+    }
+    CHECK(faulty.take_commands() == std::vector<std::string>{":GVP#", ":Q#"});
+    CHECK_FALSE(mount_saw_stop.load());
     // A late reply is not waited for.
     wire.arm(FaultyWire::Fault::Late, ":GVN#", std::chrono::milliseconds(kPastTheWait));
     client.send(":GVN#");
     CHECK(wire.server().wait_received());
+}
+
+TEST_CASE("FakeMountServer under WireSequence - the motion state holds a command that is still on its way",
+          "[fake][mount-server][unit]") {
+    struct Sequence : alpacacore::test::WireSequence {
+        using WireSequence::state;
+        using WireSequence::WireSequence;
+    };
+    Latch busy;
+    int port = 0;
+    Sequence sequence([&](FakeTaskClock&) {
+        auto model = std::make_shared<FakeMountMotionModel>(FakeMountMotionModel::Config{});
+        return alpacacore::test::WireMount{.fake = model,
+                                           .model = model.get(),
+                                           .respond =
+                                               [&busy, model](const std::string& command) {
+                                                   if (command == ":GVP#") busy.block();
+                                                   if (command == ":Td#") model->set_tracking(false);
+                                                   return std::string();
+                                               },
+                                           .make_driver =
+                                               [&port](int server_port, FakeTaskClock&) {
+                                                   port = server_port;
+                                                   return std::unique_ptr<alpacacore::TelescopeDriver>();
+                                               },
+                                           .poll_reads = {},
+                                           .stops = {},
+                                           .stop_reply = {},
+                                           .go_to = {},
+                                           .reply_timeout = 0ms};
+    });
+    REQUIRE(sequence.state().tracking);
+    const Client client(port);
+    client.send(":GVP#");
+    REQUIRE(busy.wait_entered());
+    client.send(":Td#");  // the mount is still at the first command
+    const ReleaseSoon release([&] { busy.release(); });
+    CHECK_FALSE(sequence.state().tracking);
 }
 
 TEST_CASE("FakeZwoMount - the log waits for a blind command, not for a held reply", "[zwo][fake][mount-server][unit]") {
@@ -323,6 +398,36 @@ TEST_CASE("FakeZwoMount - the log waits for a blind command, not for a held repl
     }
 }
 
+TEST_CASE("FakeZwoMount - a state read waits for a blind command that is still on its way",
+          "[zwo][fake][mount-server][unit]") {
+    struct Read {
+        const char* command;
+        std::function<bool(FakeZwoMount&)> shows;
+        bool modelled = false;
+    };
+    const Read read =
+        GENERATE(Read{":Me#", [](FakeZwoMount& m) { return m.jogging(); }},
+                 Read{":Me#", [](FakeZwoMount& m) { return m.jogging_axes() == 1; }},
+                 Read{":Me#", [](FakeZwoMount& m) { return m.slewing(); }},
+                 Read{":hP#", [](FakeZwoMount& m) { return m.park_state() == 1; }},
+                 Read{":TL#", [](FakeZwoMount& m) { return m.tracking_rate() == 1; }},
+                 Read{":Rv0720.00#", [](FakeZwoMount& m) { return m.move_rate() == 720.0; }},
+                 Read{":Rg0.30#", [](FakeZwoMount& m) { return m.guide_rate() == "0.30"; }},
+                 Read{":Rv0720.00#:Me#", [](FakeZwoMount& m) { return m.motion()->state().axis_moving[0]; }, true});
+    FakeTaskClock clock;
+    const auto mount = read.modelled ? std::make_unique<FakeZwoMount>(clock, FakeZwoMount::conformu_motion_config())
+                                     : std::make_unique<FakeZwoMount>(clock);
+    CAPTURE(read.command, read.modelled);
+    const Client client(mount->port());
+    const Client blind(mount->port());
+    mount->hold_reply(":GU");
+    client.send(":GU#");
+    REQUIRE(mount->wait_until_held(5s));  // the mount takes no other command until the release
+    blind.send(read.command);
+    const ReleaseSoon release([&] { mount->release(); });
+    CHECK(read.shows(*mount));
+}
+
 #ifdef ALPACACORE_ENABLE_ONSTEP
 TEST_CASE("FakeMountServer under OnStepXController - the log waits for a command that is still on its way",
           "[onstep][fake][mount-server][unit]") {
@@ -345,6 +450,34 @@ TEST_CASE("FakeMountServer under OnStepXController - the log waits for a command
 }
 #endif
 
+#ifdef ALPACACORE_ENABLE_IOPTRON
+TEST_CASE("FakeIoptronMount - the motion state and set_position() wait for a command that is still on its way",
+          "[ioptron][fake][mount-server][unit]") {
+    alpacacore::test::FakeIoptronMount mount("0025", 0.0);
+    mount.ignore_stops(0);  // the fake models motion
+    const Client client(mount.port());
+    SECTION("moving()") {
+        for (int i = 1; i <= 200; ++i) {  // read right after each send, as the Rainbow Astro cases below
+            const bool on = i % 2 == 1;
+            client.send(on ? ":mw#" : ":Q#");
+            CAPTURE(i);
+            REQUIRE(mount.moving() == on);
+        }
+    }
+    SECTION("the position") {
+        for (int i = 1; i <= 200; ++i) {
+            mount.set_position(10.0, 20.0);
+            client.send(":ZS01000#");
+            CAPTURE(i);
+            REQUIRE(mount.ra_hours() != 10.0);
+            client.send(":ZS01000#");
+            mount.set_position(11.0, 20.0);
+            REQUIRE(mount.ra_hours() == Catch::Approx(11.0));
+        }
+    }
+}
+#endif
+
 #ifdef ALPACACORE_ENABLE_RAINBOWASTRO
 TEST_CASE("FakeRainbowAstroMount - the log waits for a blind command", "[rainbowastro][fake][mount-server][unit]") {
     FakeTaskClock clock;
@@ -357,6 +490,24 @@ TEST_CASE("FakeRainbowAstroMount - the log waits for a blind command", "[rainbow
         client.send(":Q#");
         CAPTURE(i);
         REQUIRE((counts ? mount.count(":Q") : static_cast<int>(mount.commands().size())) == i);
+    }
+}
+
+TEST_CASE("FakeRainbowAstroMount - a state read waits for a blind command",
+          "[rainbowastro][fake][mount-server][unit]") {
+    FakeTaskClock clock;
+    alpacacore::test::FakeRainbowAstroMount mount(clock);
+    const Client client(mount.port());
+    const bool jogs = GENERATE(true, false);
+    for (int i = 1; i <= 200; ++i) {  // read right after each send, as the case above
+        const bool on = i % 2 == 1;
+        client.send(jogs ? (on ? ":Me#" : ":Qe#") : (on ? ":RG#" : ":RC#"));
+        CAPTURE(i);
+        if (jogs) {
+            REQUIRE(mount.motion().state().axis_moving[0] == on);
+        } else {
+            REQUIRE(mount.selected_rate_slot() == (on ? 0 : 1));
+        }
     }
 }
 #endif

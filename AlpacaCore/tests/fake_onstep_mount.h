@@ -99,7 +99,10 @@ public:
         return config;
     }
 
-    FakeMountMotionModel& motion() { return model_; }
+    FakeMountMotionModel& motion() {
+        source_.wait_received();  // as state()
+        return model_;
+    }
     /// The model's state with a MoveAxis told from a pulse: this fake runs both as model pulses.
     FakeMountMotionModel::State state() const {
         source_.wait_received();  // the model has every command the driver sent, as count()
