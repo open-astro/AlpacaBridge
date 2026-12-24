@@ -370,14 +370,15 @@ TEST_CASE("iOptron AbortSlew - an Unpark during the GOTO does not change the Tra
     CHECK(rig.driver->get_tracking() == !alt_az);
 }
 
-// A Park replaces the GOTO, and its stop leaves Tracking alone (#2000).
-TEST_CASE("iOptron AbortSlew - a Park during the GOTO gets no Tracking command, also after a MoveAxis 0",
+// A Park or FindHome replaces the GOTO, and its stop leaves Tracking alone (#2000).
+TEST_CASE("iOptron AbortSlew - a Park or FindHome during the GOTO gets no Tracking command, also after a MoveAxis 0",
           "[ioptron][telescope][unit][fake][motion-end-tracking]") {
+    const bool park = GENERATE(false, true);
     const bool stop_axis = GENERATE(false, true);
-    CAPTURE(stop_axis);
+    CAPTURE(park, stop_axis);
     Rig rig;
     rig.start_goto(/*alt_az=*/false);
-    rig.driver->park();
+    park ? rig.driver->park() : rig.driver->find_home();
     if (stop_axis) rig.stop_jog_in_goto();
     const int restores = rig.mount.count(":ST1#");
     rig.driver->abort_slew();
@@ -386,11 +387,21 @@ TEST_CASE("iOptron AbortSlew - a Park during the GOTO gets no Tracking command, 
     CHECK(rig.mount.count(":ST0#") == rig.untracks);
 }
 
-// The MoveAxis ends the slew before its :MS1# went out, so no GOTO turns Tracking on.
-TEST_CASE("iOptron AbortSlew - an Alt/Az slew that a MoveAxis 0 ended before its GOTO leaves Tracking off",
+// The MoveAxis ends the slew before its :MS1# went out, so no GOTO turns Tracking on. An Unpark or a Park that runs
+// makes the status read a motion (2), which is not that GOTO's.
+TEST_CASE("iOptron AbortSlew - an Alt/Az slew that a MoveAxis ended before its GOTO leaves Tracking off",
           "[ioptron][telescope][unit][fake][motion-end-tracking]") {
+    const std::string other = GENERATE("nothing", "Unpark before", "Unpark after", "Park before", "FindHome before");
+    const bool jog = GENERATE(false, true);
+    CAPTURE(other, jog);
     Rig rig;
     rig.set_tracking(false);
+    if (other == "Park before") rig.driver->park();
+    if (other == "FindHome before") rig.driver->find_home();
+    if (other.ends_with(" before") && other != "Unpark before") {
+        rig.mount.set_system_status(2);
+        advance_polling(rig.clock, 3s);
+    }
     alpacacore::test::Latch gate;
     io::seams_for_testing(*rig.driver).slew_spawn.set([&gate](std::function<void()> body) {
         return std::thread([&gate, body = std::move(body)] {
@@ -400,12 +411,78 @@ TEST_CASE("iOptron AbortSlew - an Alt/Az slew that a MoveAxis 0 ended before its
     });
     rig.driver->slew_to_alt_az_async(80.0, 120.0);
     REQUIRE(gate.wait_entered());
+    if (other == "Unpark before") rig.driver->unpark();
+    if (jog) rig.jog();
     rig.driver->move_axis(0, 0.0);
+    if (other == "Unpark after") rig.driver->unpark();
     gate.release();
-    const int restores = rig.mount.count(":ST1#");
     rig.driver->abort_slew();
     CHECK(rig.mount.count(":MS1#") == 0);
-    CHECK(rig.mount.count(":ST1#") == restores);
+    CHECK(rig.mount.count(":ST1#") == 0);
     advance_polling(rig.clock, 5s);
     CHECK_FALSE(rig.driver->get_tracking());
+}
+
+// The mount refuses the second GOTO and runs the first one on, which the driver no longer follows.
+TEST_CASE("iOptron AbortSlew - a refused second slew does not change the Tracking that the stop leaves",
+          "[ioptron][telescope][unit][fake][motion-end-tracking]") {
+    const std::string then = GENERATE("AbortSlew", "MoveAxis 0", "a jog", "Unpark");
+    CAPTURE(then);
+    Rig rig;
+    rig.start_goto(/*alt_az=*/false);
+    rig.mount.set_reject_goto(true);
+    rig.driver->slew_to_coordinates_async(7.0, -80.0);
+    REQUIRE(step_until(rig.clock, [&] { return !rig.slewing_error().empty(); }, {.limit = 10s}));
+    if (then == "MoveAxis 0") rig.stop_jog_in_goto();
+    if (then == "a jog") rig.jog();
+    if (then == "Unpark") rig.driver->unpark();
+    rig.driver->abort_slew();
+    advance_polling(rig.clock, 5s);
+    CHECK(rig.driver->get_tracking());
+}
+
+// A GOTO that has ended is not the motion that a later AbortSlew stops.
+TEST_CASE("iOptron AbortSlew - a GOTO that ended gets no Tracking command from a later AbortSlew",
+          "[ioptron][telescope][unit][fake][motion-end-tracking]") {
+    const std::string end = GENERATE("landed", "landed under a MoveAxis 0", "landed after a refused slew", "stopped",
+                                     "stopped in a disconnect");
+    CAPTURE(end);
+    Rig rig;
+    rig.start_goto(/*alt_az=*/false);
+    if (end == "landed under a MoveAxis 0") rig.stop_jog_in_goto();
+    if (end == "landed after a refused slew") {
+        rig.mount.set_reject_goto(true);
+        rig.driver->slew_to_coordinates_async(7.0, -80.0);
+        REQUIRE(step_until(rig.clock, [&] { return !rig.slewing_error().empty(); }, {.limit = 10s}));
+        rig.land();
+        advance_polling(rig.clock, 3s);
+    } else if (end.starts_with("landed")) {
+        rig.land();
+        REQUIRE(step_until(rig.clock, [&] { return !rig.driver->get_slewing(); }, {.limit = 20s}));
+    } else if (end == "stopped") {
+        rig.driver->abort_slew();
+    } else {
+        rig.driver->set_connected(false);
+        rig.driver->set_connected(true);
+        wait_for_ioptron_connect_parked(rig.clock);
+    }
+    const int restores = rig.mount.count(":ST1#");
+    const int untracks = rig.mount.count(":ST0#");
+    rig.driver->abort_slew();
+    CHECK(rig.mount.count(":ST1#") == restores);
+    CHECK(rig.mount.count(":ST0#") == untracks);
+}
+
+TEST_CASE("iOptron Unpark - clears the stored Slewing error while a GOTO runs on under a MoveAxis",
+          "[ioptron][telescope][unit][fake][motion-end-tracking]") {
+    Rig rig;
+    rig.start_goto(/*alt_az=*/false);
+    rig.jog();
+    REQUIRE(step_until(rig.clock, [&] { return !rig.slewing_error().empty(); }, {.limit = 70s}));
+    rig.mount.set_system_status(2);  // the GOTO moves on after the :ST1# of the time limit
+    advance_polling(rig.clock, 1s);
+    rig.driver->unpark();
+    CHECK(rig.slewing_error() == "");
+    advance_polling(rig.clock, 5s);
+    CHECK(rig.slewing_error() == "");
 }

@@ -1608,14 +1608,13 @@ public:
         return cap;
     }
 
-    // What Tracking is when the first jog that starts now has ended, or after the stop of a GOTO that a MoveAxis
-    // superseded (tracking_to_restore_after_stop_locked()). A GOTO under the jog runs on (#843) and decides it: while
-    // the mount shows it moving, its status hides Tracking, so the answer is what the landing leaves, off when the
-    // GOTO owes its :ST0# (untrack_after_slew_) and on otherwise (#4017). Read before the jog supersedes the slew.
+    // What Tracking is when the first jog that starts now has ended, or after the stop of a GOTO that the driver no
+    // longer follows (tracking_to_restore_after_stop_locked()). A GOTO that the mount runs decides it (#843): while the
+    // mount shows it moving, its status hides Tracking, so the answer is what the landing leaves, off when the GOTO
+    // owes its :ST0# (untrack_after_slew_) and on otherwise (#4017).
     bool tracking_without_jog_locked() const {
         const MountStatus status = known_status_locked().value_or(MountStatus{});
-        const bool own_goto = slew_in_progress_ || driver_motion_ == DriverMotion::Goto;
-        return own_goto && reports_motion(status) ? !untrack_after_slew_ : status.is_tracking;
+        return goto_running_ && reports_motion(status) ? !untrack_after_slew_ : status.is_tracking;
     }
 
     // Both axes idle: the tracking state from before the first MoveAxis comes back (a MoveAxis stop and a cap stop
@@ -1740,6 +1739,7 @@ public:
         if (slew_in_progress_) stop_tracking_after_slew_locked(frame);
         if (slew_in_progress_ && last_slew_error_.empty()) settle_.landed(clock_.now());
         slew_in_progress_ = false;
+        goto_running_ = false;
     }
 
     // The :MS1# a slew sends turns tracking on when the GOTO lands, "regardless of previous tracking status" (RS-232
@@ -1955,6 +1955,7 @@ public:
         landing_gate_claim_.reset();
         if (ra_sky_arcsec > util::kLandingFarMissArcsec || dec_arcsec > util::kLandingFarMissArcsec) {
             slew_in_progress_ = false;
+            goto_running_ = false;
             last_slew_error_ = "Async GoTo failed: the mount stopped " +
                                std::to_string(static_cast<long>(std::lround(ra_sky_arcsec))) + " arcsec (RA) and " +
                                std::to_string(static_cast<long>(std::lround(dec_arcsec))) +
@@ -2102,6 +2103,7 @@ public:
             });
             claim_slew_locked();
             driver_motion_ = zero_search ? DriverMotion::HomeSearch : DriverMotion::Home;
+            goto_running_ = false;
             arrival_deadline_.reset();
             if (zero_search) {
                 home_search_deadline_ = clock_.now() + kZeroSearchTimeout;  // the search's own bound (#2432)
@@ -2152,6 +2154,7 @@ public:
         }
         claim_slew_locked();
         driver_motion_ = DriverMotion::Park;
+        goto_running_ = false;
         arrival_deadline_.reset();
         // #2824: a park still moving at util::park_time_budget() is stopped by the motion bound watchdog, and the stop
         // is verified (run_stop_verify()).
@@ -2241,6 +2244,7 @@ public:
         reset_landing_sample_locked();
         note_unlanded_zero_search_locked();
         driver_motion_ = DriverMotion::None;
+        goto_running_ = false;
         clear_jogs_locked();
         tracking_state_before_move_.reset();
         clear_slew_hold_locked();
@@ -2636,10 +2640,8 @@ public:
         if (driver_motion_ != DriverMotion::None || stop_unverified_locked()) {
             motion_owner_.cancel_keep_jogs(util::MotionOwner::kBothAxes);
         }
-        // Nor does it end the settle time of a landed one, or a GOTO that a MoveAxis superseded (#4032).
-        if (!slew_in_progress_ && driver_motion_ != DriverMotion::Goto && !settle_.active(clock_.now())) {
-            supersede_slew_dispatch_locked();
-        }
+        // Nor does it end the settle time of a landed one.
+        if (!slew_in_progress_ && !settle_.active(clock_.now())) supersede_slew_dispatch_locked();
         write_motion_started_locked();
         park_override_until_ = clock_.now() + kUnparkGrace;
         park_finalize_pending_ = false;
@@ -3382,6 +3384,7 @@ private:
         clear_pulse_windows_locked();
         settle_.clear();
         untrack_after_slew_ = false;  // nor with a slew's :ST0# owed
+        goto_running_ = false;
     }
 
     // Every pulse window: IsPulseGuiding's, and the position holds and predictions of PulseGuide.
@@ -3480,6 +3483,7 @@ private:
         // The mount took the GOTO, so its landing replaces the last one's: an equatorial GOTO ends with Tracking on and
         // an Alt/Az one with Tracking off, unless the client wrote Tracking since the slew was started.
         untrack_after_slew_ = !tracking_write_in_slew_.value_or(equatorial_slew_);
+        goto_running_ = true;
     }
 
     // The hand controller can lower the maximum slewing speed while the driver is connected, and a deadline from the
@@ -3761,7 +3765,11 @@ private:
         // Issue #2063: the GOTO has ended for the PulseGuide mask and MoveAxis even if no client reads Slewing.
         // slew_in_progress_ stays for the poll's advance_motion_locked(), which still runs the settle trim and clears
         // it.
-        if (stopped) goto_seen_stopped_ = true;
+        if (stopped) {
+            goto_seen_stopped_ = true;
+            // While the driver follows the GOTO a stopped status can be too early: advance_motion_locked() ends it.
+            if (!slew_in_progress_) goto_running_ = false;
+        }
     }
 
     // A Park or a :MH# FindHome that stopped, asked at each such status (#3907). True while the mount may still report
@@ -4037,13 +4045,13 @@ private:
 
     // Issue #2000, #2762: the Tracking a stop restores, read before the motion flags are cleared: on after a GOTO
     // during which the client turned it on, and after an equatorial one unless the client turned it off, the pre-move
-    // state after a MoveAxis, nothing otherwise (Park, FindHome, idle). A GOTO that a MoveAxis superseded runs on
-    // (DriverMotion::Goto, #843), so its stop restores what its landing leaves (#4032). The :ST0# a slew owes
+    // state after a MoveAxis, nothing otherwise (Park, FindHome, idle). A GOTO that the driver no longer follows
+    // runs on (goto_running_), so its stop restores what its landing leaves (#4032). The :ST0# a slew owes
     // (untrack_after_slew_) is AbortSlew's own; after a bound's stop the poll sends it.
     std::optional<bool> tracking_to_restore_after_stop_locked() const {
         if (slew_in_progress_ && tracking_write_in_slew_.value_or(equatorial_slew_)) return true;
         if (axis_move_active_primary_ || axis_move_active_secondary_) return tracking_state_before_move_;
-        if (driver_motion_ == DriverMotion::Goto) return tracking_without_jog_locked();
+        if (goto_running_ && !slew_in_progress_) return tracking_without_jog_locked();
         return std::nullopt;
     }
 
@@ -5443,6 +5451,10 @@ private:
     // at rest, by a :ST0# that could not be sent, a client's Tracking=true, an AbortSlew that turns Tracking on, an
     // equatorial GOTO the mount took, a connect and a disconnect.
     mutable bool untrack_after_slew_ = false;
+    // Under mutex_: the mount took a :MS1# (or a correcting one) and runs it, whether or not the driver still follows
+    // it: a MoveAxis, an Unpark and a next slew that the mount did not take leave it running (#4032). False again when
+    // it lands, and after a Park, a FindHome, an AbortSlew, a connect and a disconnect.
+    mutable bool goto_running_ = false;
     // Under mutex_: the client's last Tracking write since the last motion command, none after a new one. Read only for
     // a slew: a write between an async slew's initiator and its :MS1# must hold at the landing.
     mutable std::optional<bool> tracking_write_in_slew_;
