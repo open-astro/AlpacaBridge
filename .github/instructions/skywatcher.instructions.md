@@ -222,15 +222,22 @@ datagrams before each send so replies cannot get off-by-one.
   In a test, make a duty-cycled RA with `RightAscensionRate` 0.99, not
   with the rate that cancels the drive: arm64 Release fuses the multiply and add and leaves about 1e-19 deg/s (duty
   bursts), where other builds get exactly zero (no bursts).
-- **The last command decides Tracking, also across a wait (#4048).** `set_tracking_locked()` is the one place that
-  starts or stops the drive. It writes `tracking_` in the lock hold in which its wait for RA ended with the claim still
+- **The last Tracking write decides Tracking, also across a wait (#4048).** `set_tracking_locked()` is the one place
+  that starts or stops the drive. It writes `tracking_` in the lock hold in which its wait for RA ended with the claim still
   held, and `dec_offset_running_` in the same way for Dec, never later. A `Tracking=false` is no no-op while a
-  `Tracking=true` or a restore waits for RA (`tracking_on_pending_`), nor a `Tracking=true` while a `Tracking=false` waits
+  `Tracking=true` or a restore waits for RA or Dec (`tracking_on_pending_`), nor a `Tracking=true` while a `Tracking=false` waits
   (`tracking_off_pending_`): it takes RA, and the older wait ends as superseded. An older restore that lost Dec only
   leaves Dec to the newer command. Consequences:
   - During a GOTO, Park or FindHome that has RA, `Tracking=false` sends nothing. A Park and a FindHome end with Tracking
     off, so the motion goes on to its end. On a faulted link the stop goes out and ends the motion (#2068).
-  - `Tracking=false` stops a DeclinationRate offset, but not a MoveAxis or a pulse that has Dec.
+  - During a FindHome, `Tracking=true` takes the mount (a Park refuses it). `end_find_home_locked()` stops the axes that
+    the FindHome drives and ends it before its body wakes, as AbortSlew does: a body that fails later would stop RA and
+    write `tracking_` under the newer command. RA then tracks, and Slewing raises "FindHome failed". It is no no-op when
+    Tracking reads true: a FindHome that found Tracking on reads so to its end (AutoHome: until its first phase).
+  - The end of a MoveAxis over a FindHome restores neither RA nor the DeclinationRate offset: Tracking reads false.
+  - `Tracking=false` stops a DeclinationRate offset, but not a MoveAxis or a pulse that has Dec. The time limit of an RA
+    MoveAxis turns Tracking off and leaves the offset running, so `Tracking=false` is no no-op then either
+    (`dec_offset_moves_locked()`).
   - A Tracking write that takes RA from a MoveAxis ends that MoveAxis (`end_overtaken_ra_jog_locked()`): Slewing reads
     false, and the leg of an interrupted GOTO stops too. `Tracking=true` with Tracking already true leaves the jog alone.
   - A MoveAxis has its axis from its claim on (`MotionOwner::jogging()`), not from its start. No offset, rate write or

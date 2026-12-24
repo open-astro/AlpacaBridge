@@ -953,6 +953,231 @@ TEST_CASE("SkyWatcher state - a FindHome waits on when the time limit of the jog
     rig.driver->set_connected(false);
 }
 
+// #4048: Tracking=true during a FindHome takes the mount from it. The FindHome ends there, so its late body stops
+// nothing under the newer command: RA tracks, a DeclinationRate offset runs, the home leg on Dec does not. A
+// Tracking=false after it stops both axes.
+TEST_CASE("SkyWatcher state - Tracking=true during a FindHome takes the mount from it (#4048)",
+          "[skywatcher][async][homefailure][goto-safety]") {
+    struct Search {
+        std::string from;
+        bool sensors;
+    };
+    const auto search = GENERATE(Search{"tracking off", false}, Search{"tracking on", false},
+                                 Search{"tracking off", true}, Search{"tracking on", true});
+    const auto delay = GENERATE(0ms, 50ms, 100ms, 200ms, 400ms, 3000ms);
+    const double dec_rate = GENERATE(0.0, 10.0);
+    const bool off_first = GENERATE(false, true);  // without it Tracking may read true already
+    CAPTURE(search.from, search.sensors, delay.count(), dec_rate, off_first);
+    const alpacacore::test::CaseLog log;
+    auto profile = FakeMountProfile::rig_mc347();  // ":K" and ":L" ramp down
+    if (search.sensors) profile.features |= 0x04;  // home index sensors: AutoHome
+    Rig rig(profile);
+    rig.mount.jump_axis_degrees(1, 30.0);
+    rig.mount.jump_axis_degrees(2, 60.0);
+    rig.driver->set_declination_rate(dec_rate);
+    if (search.from == "tracking on") rig.call([&] { rig.driver->set_tracking(true); });
+    rig.call([&] { rig.driver->move_axis(1, 3.0); });  // Dec still brakes when the FindHome dispatches
+    rig.run_for(3s);
+    rig.driver->find_home();
+    if (off_first) rig.call([&] { rig.driver->set_tracking(false); });
+    if (delay > 0ms) rig.run_for(delay);
+    rig.call([&] { rig.driver->set_tracking(true); });
+    rig.run_for(10s);
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.ra_tracks());
+    CHECK(rig.mount.axis_running(2) == (dec_rate != 0.0));
+    CHECK_FALSE(rig.mount.axis_in_goto(2));
+    CHECK(rig.slewing_error() == "FindHome failed: another motion command took the mount");
+    CHECK(log.count("FindHome failed", alpacacore::logging::LogLevel::Info) == 1);
+    CHECK(log.count("FindHome failed", alpacacore::logging::LogLevel::Warn) == 0);
+    rig.call([&] { rig.driver->set_tracking(false); });
+    rig.run_for(1s);
+    CHECK_FALSE(rig.driver->get_tracking());
+    CHECK_FALSE(rig.mount.axis_running(1));
+    CHECK_FALSE(rig.mount.axis_running(2));
+    rig.driver->set_connected(false);
+}
+
+// #4048: that Tracking=true ends the home leg on Dec in each case, since the FindHome that owned it is gone.
+TEST_CASE("SkyWatcher state - Tracking=true during a FindHome does not leave Dec running (#4048)",
+          "[skywatcher][async][homefailure][goto-safety]") {
+    Rig rig(FakeMountProfile::eqm35_pro());
+    rig.mount.jump_axis_degrees(1, 40.0);
+    rig.mount.jump_axis_degrees(2, 60.0);
+    rig.driver->find_home();
+    REQUIRE(rig.until([&] { return rig.mount.axis_in_goto(1) && rig.mount.axis_in_goto(2); }));
+    SECTION("the board acknowledges the stop of Dec and drives on") {
+        rig.mount.ignore_instant_stops(2, 1);
+        rig.call([&] { rig.driver->set_tracking(true); });
+        CHECK(rig.until([&] { return !rig.mount.axis_running(2); }, 6s));  // the stop check sends it again
+    }
+    SECTION("a MoveAxis on RA still waits for the axis") {
+        rig.mount.hold_running(1, true);
+        const int stops = rig.mount.stop_count(1);
+        auto jog = async_on_clock(rig.clock, [&] { return error_code_of([&] { rig.driver->move_axis(0, 1.0); }); });
+        REQUIRE(rig.until([&] { return rig.mount.stop_count(1) > stops; }, 2s));
+        auto on = async_on_clock(rig.clock, [&] { rig.driver->set_tracking(true); });
+        rig.run_for(200ms);
+        rig.mount.hold_running(1, false);
+        REQUIRE(rig.until([&] { return on.wait_for(0s) == std::future_status::ready; }, 5s));
+        REQUIRE_NOTHROW(on.get());
+        REQUIRE(rig.until([&] { return jog.wait_for(0s) == std::future_status::ready; }, 5s));
+        CHECK(jog.get() != 0);
+        CHECK_FALSE(rig.mount.axis_running(2));
+    }
+    rig.run_for(1s);
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.ra_tracks());
+    CHECK_FALSE(rig.driver->get_at_home());
+    rig.driver->set_connected(false);
+}
+
+// #4048: that Tracking=true releases the locks while it starts the stop check of Dec. A Tracking=false that lands there
+// is the last command, although Tracking reads false already.
+TEST_CASE("SkyWatcher state - a Tracking=false while Tracking=true ends a FindHome holds (#4048)",
+          "[skywatcher][async][homefailure][goto-safety]") {
+    Rig rig(FakeMountProfile::eqm35_pro());
+    rig.mount.jump_axis_degrees(1, 40.0);
+    rig.mount.jump_axis_degrees(2, 60.0);
+    rig.driver->find_home();
+    REQUIRE(rig.until([&] { return rig.mount.axis_in_goto(1) && rig.mount.axis_in_goto(2); }));
+    std::atomic<int> off{-1};
+    sw::seams_for_testing(*rig.driver).abort_verify_spawn.set([&](std::function<void()> body) {
+        std::thread([&] { off = error_code_of([&] { rig.driver->set_tracking(false); }); }).join();
+        return std::thread(std::move(body));
+    });
+    CHECK(error_code_of([&] { rig.call([&] { rig.driver->set_tracking(true); }); }) != 0);
+    CHECK(off == 0);
+    rig.run_for(5s);
+    CHECK_FALSE(rig.driver->get_tracking());
+    CHECK_FALSE(rig.mount.axis_running(1));
+    CHECK_FALSE(rig.mount.axis_running(2));
+    rig.driver->set_connected(false);
+}
+
+// #4048: the same for a FindHome that a MoveAxis interrupted, during the MoveAxis or right after its end.
+TEST_CASE("SkyWatcher state - Tracking=true after a MoveAxis over a FindHome holds (#4048)",
+          "[skywatcher][async][moveaxis][homefailure][goto-safety]") {
+    const int axis = GENERATE(0, 1);
+    const bool ended = GENERATE(false, true);
+    CAPTURE(axis, ended);
+    Rig rig(FakeMountProfile::eqm35_pro());
+    rig.mount.jump_axis_degrees(1, 40.0);
+    rig.mount.jump_axis_degrees(2, 40.0);
+    rig.driver->set_declination_rate(10.0);
+    rig.call([&] { rig.driver->set_tracking(true); });
+    rig.driver->find_home();
+    REQUIRE(rig.until([&] { return rig.mount.axis_in_goto(1) && rig.mount.axis_in_goto(2); }));
+    rig.call([&] { rig.driver->move_axis(axis, 1.0); });
+    rig.run_for(1s);
+    if (ended) rig.call([&] { rig.driver->move_axis(axis, 0.0); });
+    rig.call([&] { rig.driver->set_tracking(true); });
+    rig.run_for(5s);
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.ra_tracks());
+    CHECK(rig.slewing_error() == "FindHome failed: another motion command took the mount");
+    CHECK(rig.mount.axis_running(2));  // the offset, or the client's jog
+    CHECK_FALSE(rig.mount.axis_in_goto(2));
+    if (!ended && axis == 1) rig.call([&] { rig.driver->move_axis(1, 0.0); });
+    rig.run_for(2s);
+    CHECK(rig.driver->get_tracking());
+    rig.call([&] { rig.driver->move_axis(0, 0.0); });  // moves nothing, and clears the error
+    CHECK(rig.idle());
+    rig.call([&] { rig.driver->set_tracking(false); });
+    CHECK_FALSE(rig.mount.axis_running(1));
+    CHECK_FALSE(rig.mount.axis_running(2));
+    rig.driver->set_connected(false);
+}
+
+// #4048: a FindHome ends with Tracking off, also when a MoveAxis interrupted it. The end of the MoveAxis starts neither
+// RA nor the DeclinationRate offset, which would run on after the failure of the FindHome turned Tracking off.
+TEST_CASE("SkyWatcher state - the end of a MoveAxis over a FindHome leaves both axes at rest (#4048)",
+          "[skywatcher][async][moveaxis][homefailure][goto-safety]") {
+    const int axis = GENERATE(0, 1);
+    CAPTURE(axis);
+    Rig rig(FakeMountProfile::rig_mc347());
+    rig.mount.jump_axis_degrees(1, 40.0);
+    rig.mount.jump_axis_degrees(2, 40.0);
+    rig.driver->set_declination_rate(10.0);
+    rig.call([&] { rig.driver->set_tracking(true); });
+    rig.driver->find_home();
+    REQUIRE(rig.until([&] { return rig.mount.axis_in_goto(1) && rig.mount.axis_in_goto(2); }));
+    rig.call([&] { rig.driver->move_axis(axis, 1.0); });
+    rig.run_for(1s);
+    const int ra_starts = rig.mount.start_count(1);
+    const int dec_starts = rig.mount.start_count(2);
+    rig.call([&] { rig.driver->move_axis(axis, 0.0); });
+    REQUIRE(rig.until([&] { return !rig.slewing_error().empty(); }, 10s));
+    rig.run_for(5s);
+    CHECK(rig.slewing_error().starts_with("FindHome failed"));
+    CHECK_FALSE(rig.driver->get_tracking());
+    CHECK_FALSE(rig.mount.axis_running(1));
+    CHECK_FALSE(rig.mount.axis_running(2));
+    CHECK(rig.mount.start_count(1) == ra_starts);
+    CHECK(rig.mount.start_count(2) == dec_starts);
+    rig.driver->set_connected(false);
+}
+
+// #4048: the time limit of an RA jog turns Tracking off, and the DeclinationRate offset runs on or still waits for Dec.
+// Tracking=false is no no-op then: it stops Dec.
+TEST_CASE("SkyWatcher state - Tracking=false stops a DeclinationRate offset that outlived Tracking (#4048)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    const bool waits = GENERATE(false, true);
+    CAPTURE(waits);
+    Rig rig;
+    rig.driver->set_move_axis_time_limit(1s);
+    rig.driver->set_declination_rate(10.0);
+    std::future<int> on;
+    if (waits) {
+        rig.mount.hold_running(2, true);
+        on = async_on_clock(rig.clock, [&] { return error_code_of([&] { rig.driver->set_tracking(true); }); });
+        REQUIRE(rig.until([&] { return rig.ra_tracks() && rig.mount.stop_count(2) > 0; }, 3s));
+    } else {
+        rig.call([&] { rig.driver->set_tracking(true); });
+        REQUIRE(rig.mount.axis_running(2));
+    }
+    rig.call([&] { rig.driver->move_axis(0, 1.0); });
+    REQUIRE(rig.until([&] { return !rig.driver->get_tracking(); }, 4s));
+    auto off = async_on_clock(rig.clock, [&] { rig.driver->set_tracking(false); });
+    rig.run_for(200ms);
+    rig.mount.hold_running(2, false);
+    REQUIRE(rig.until([&] { return off.wait_for(0s) == std::future_status::ready; }, 5s));
+    REQUIRE_NOTHROW(off.get());
+    if (waits) {
+        REQUIRE(rig.until([&] { return on.wait_for(0s) == std::future_status::ready; }, 5s));
+        CHECK(on.get() == 0);
+    }
+    rig.run_for(5s);
+    CHECK_FALSE(rig.driver->get_tracking());
+    CHECK_FALSE(rig.mount.axis_running(1));
+    CHECK_FALSE(rig.mount.axis_running(2));
+    rig.driver->set_connected(false);
+}
+
+// #4048: the board refuses a stop that a Tracking=true sends to end a FindHome. The write fails, the FindHome still has
+// the mount, and its own end stops both axes.
+TEST_CASE("SkyWatcher state - a FindHome keeps the mount when Tracking=true cannot stop it (#4048)",
+          "[skywatcher][async][homefailure][goto-safety]") {
+    const int refused = GENERATE(1, 2);
+    CAPTURE(refused);
+    Rig rig(FakeMountProfile::eqm35_pro());
+    rig.mount.jump_axis_degrees(1, 40.0);
+    rig.mount.jump_axis_degrees(2, 40.0);
+    rig.driver->find_home();
+    REQUIRE(rig.until([&] { return rig.mount.axis_in_goto(1) && rig.mount.axis_in_goto(2); }));
+    rig.mount.reject_instant_stop(refused, 1);
+    CHECK(error_code_of([&] { rig.call([&] { rig.driver->set_tracking(true); }); }) != 0);
+    CHECK_FALSE(rig.driver->get_tracking());
+    CHECK_FALSE(rig.idle());
+    REQUIRE(rig.until([&] { return !rig.slewing_error().empty(); }, 120s));
+    CHECK(rig.slewing_error().starts_with("FindHome failed"));
+    CHECK_FALSE(rig.driver->get_at_home());
+    CHECK_FALSE(rig.driver->get_tracking());
+    CHECK_FALSE(rig.mount.axis_running(1));
+    CHECK_FALSE(rig.mount.axis_running(2));
+    rig.driver->set_connected(false);
+}
+
 // #4018, decision 0007 rule 9: a client can send AbortSlew as often as it likes, so the end of its goto is no warning.
 TEST_CASE("SkyWatcher state - an aborted goto is not logged as a failure (#4018)", "[skywatcher][async][abort]") {
     const alpacacore::test::CaseLog log;
