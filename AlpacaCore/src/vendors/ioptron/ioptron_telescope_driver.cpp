@@ -1582,8 +1582,12 @@ public:
             jog_floor_[axis].direction = rate > 0.0 ? 1 : -1;
             (axis == 0 ? axis_move_active_primary_ : axis_move_active_secondary_) = true;
             // Read before the jog supersedes the slew. A GOTO under the jog runs on (#843) and a stop check that the
-            // jog ends still owes its restore: both keep the value they have.
-            if (tracking_restore_ == TrackingRestore::None) {
+            // jog ends still owes its restore: both keep the value they have. A GOTO that a status showed stopped is
+            // finished (issue #2063), so the jog returns to what the mount reports then.
+            const MountStatus held = held_frame_locked().status;
+            if (slew_in_progress_ && goto_seen_stopped_ && !reports_motion(held)) {
+                take_tracking_at_rest_locked(held);
+            } else if (tracking_restore_ == TrackingRestore::None) {
                 tracking_after_motion_ = tracking_to_restore_after_stop_locked().value_or(tracking_after_motion_);
             }
             tracking_restore_ = TrackingRestore::EveryStop;
@@ -1625,6 +1629,12 @@ public:
             !axis_move_active_secondary_) {
             tracking_restore_ = TrackingRestore::AbortOnly;
         }
+    }
+
+    // The mount is at rest and no stop owes Tracking, so it is what `status` reports.
+    void take_tracking_at_rest_locked(const MountStatus& status) const {
+        tracking_after_motion_ = overlay_status_locked(status).is_tracking;
+        tracking_restore_ = TrackingRestore::None;
     }
 
     // A Park, a FindHome, a connect or a disconnect: no stop restores Tracking, which the motion leaves off.
@@ -1742,7 +1752,7 @@ public:
         if (slew_in_progress_ && correct_alt_az_landing_locked(frame, sampled_at, async_gate, settled)) return;
         if (slew_in_progress_) stop_tracking_after_slew_locked(frame);
         if (slew_in_progress_ && last_slew_error_.empty()) settle_.landed(clock_.now());
-        if (slew_in_progress_) tracking_restore_ = TrackingRestore::None;  // not what a stopped GOTO still owes
+        if (slew_in_progress_) take_tracking_at_rest_locked(frame.status);  // not what a stopped GOTO still owes
         slew_in_progress_ = false;
     }
 
@@ -1959,7 +1969,7 @@ public:
         landing_gate_claim_.reset();
         if (ra_sky_arcsec > util::kLandingFarMissArcsec || dec_arcsec > util::kLandingFarMissArcsec) {
             slew_in_progress_ = false;
-            tracking_restore_ = TrackingRestore::None;
+            take_tracking_at_rest_locked(frame.status);
             last_slew_error_ = "Async GoTo failed: the mount stopped " +
                                std::to_string(static_cast<long>(std::lround(ra_sky_arcsec))) + " arcsec (RA) and " +
                                std::to_string(static_cast<long>(std::lround(dec_arcsec))) +
@@ -3788,7 +3798,7 @@ private:
         // (a pulse reads 2 on some firmware, #843), so then the last value stays.
         if (tracking_restore_ == TrackingRestore::None && driver_motion_ == DriverMotion::None &&
             (!moving || status.is_tracking)) {
-            tracking_after_motion_ = overlay_status_locked(status).is_tracking;
+            take_tracking_at_rest_locked(status);
         }
     }
 

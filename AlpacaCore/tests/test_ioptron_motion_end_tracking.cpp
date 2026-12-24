@@ -663,3 +663,49 @@ TEST_CASE("iOptron AbortSlew - a status that read stopped too early does not cha
     rig.driver->abort_slew();
     CHECK(rig.driver->get_tracking());
 }
+
+// The mount came to rest untracked, for example at a limit. A jog right after it, before the next status, returns to
+// the Tracking that the mount had then, not to what the GOTO would leave.
+TEST_CASE("iOptron MoveAxis - a jog after a GOTO that came to rest untracked leaves Tracking off",
+          "[ioptron][telescope][unit][fake][motion-end-tracking]") {
+    const std::string end = GENERATE("on the target", "far from the target", "far from the target, not yet confirmed");
+    const std::string stop = GENERATE("AbortSlew", "MoveAxis 0");
+    CAPTURE(end, stop);
+    Rig rig;
+    if (end != "on the target") rig.mount.set_landing_ra_error(9000.0);
+    rig.start_goto(/*alt_az=*/false);
+    const int restores = rig.mount.count(":ST1#");
+    rig.mount.set_system_status(0);
+    if (end == "on the target") {
+        REQUIRE(step_until(rig.clock, [&] { return !rig.driver->get_slewing(); }, {.limit = 20s}));
+    } else if (end == "far from the target") {
+        REQUIRE(step_until(rig.clock, [&] { return !rig.slewing_error().empty(); }, {.limit = 20s}));
+    } else {
+        advance_polling(rig.clock, 250ms);
+        REQUIRE(rig.driver->get_slewing());
+    }
+    REQUIRE_FALSE(rig.driver->get_tracking());
+    rig.jog();
+    stop == "AbortSlew" ? rig.driver->abort_slew() : rig.driver->move_axis(0, 0.0);
+    advance_polling(rig.clock, 5s);
+    CHECK(rig.mount.count(":ST1#") == restores);
+    CHECK_FALSE(rig.driver->get_tracking());
+}
+
+TEST_CASE("iOptron MoveAxis - a jog on a GOTO that read stopped too early and moves again ends with Tracking on",
+          "[ioptron][telescope][unit][fake][motion-end-tracking]") {
+    const std::string stop = GENERATE("AbortSlew", "MoveAxis 0");
+    CAPTURE(stop);
+    Rig rig;
+    rig.mount.set_landing_ra_error(9000.0);
+    rig.start_goto(/*alt_az=*/false);
+    rig.mount.set_system_status(0);
+    advance_polling(rig.clock, 250ms);
+    rig.mount.set_system_status(2);
+    advance_polling(rig.clock, 250ms);
+    REQUIRE(rig.driver->get_slewing());
+    rig.jog();
+    stop == "AbortSlew" ? rig.driver->abort_slew() : rig.driver->move_axis(0, 0.0);
+    advance_polling(rig.clock, 5s);
+    CHECK(rig.driver->get_tracking());
+}
