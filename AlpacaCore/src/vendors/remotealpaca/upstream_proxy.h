@@ -106,6 +106,23 @@ auto answer_of(Fn&& call) -> Answer<decltype(call())> {
     }
 }
 
+// A Camera's or Telescope's pulse guiding where the CanPulseGuide the Connect read is false: ICameraV4 and ITelescopeV4
+// have both members not implemented then, whatever the upstream would answer. A CanPulseGuide that did not read says
+// nothing about the device, so the upstream is asked.
+inline bool cannot_pulse_guide(const Answer<bool>& can_pulse_guide) { return can_pulse_guide.value == false; }
+
+inline Answer<bool> no_is_pulse_guiding() {
+    return {std::nullopt, AlpacaError::PropertyNotImplemented,
+            "IsPulseGuiding is not implemented: the upstream's CanPulseGuide is false"};
+}
+
+inline void refuse_missing_pulse_guide(const Answer<bool>& can_pulse_guide) {
+    if (cannot_pulse_guide(can_pulse_guide)) {
+        throw AlpacaException("PulseGuide is not implemented: the upstream's CanPulseGuide is false",
+                              AlpacaError::MethodNotImplemented);
+    }
+}
+
 // Decision 0024 rules 1 and 2: the brand, then the upstream's Name as the model, without its " (...)" qualifiers and
 // cut at its first comma, so no '(' or ',' reaches Name. An empty result keeps the default Name.
 inline constexpr const char* kBrand = "Remote Alpaca";
