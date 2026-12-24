@@ -584,6 +584,19 @@ TEST_CASE("SkyWatcher link loss - Tracking=false stops an RA axis that turns whi
     CHECK_FALSE(r.board.axis_running(1));
 }
 
+TEST_CASE("SkyWatcher link loss - Tracking=false with tracking off leaves a MoveAxis running",
+          "[skywatcher][linkloss][serial]") {
+    RestartedBoardRig r;
+    r.driver->set_tracking(false);
+    r.driver->move_axis(0, 1.0);
+    r.step(3);  // a poll reads RA turning, for the jog
+    REQUIRE(r.board.axis_running(1));
+    const std::size_t from = r.board.frames().size();
+    r.driver->set_tracking(false);
+    CHECK(r.frames_since(from, "KL") == 0);
+    CHECK(r.board.axis_running(1));
+}
+
 TEST_CASE("SkyWatcher link loss - a rate-applied check in flight does not re-kick a board that restarted",
           "[skywatcher][linkloss][serial]") {
     RestartedBoardRig r;
