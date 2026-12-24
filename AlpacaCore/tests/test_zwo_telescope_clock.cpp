@@ -1556,8 +1556,10 @@ TEST_CASE("ZWO telescope clock - FindHome lands on the first stopped status, not
 // mount. Until #1834 this case pinned Slewing true for the rest of the 2 s window after the stop.
 // Falsified by: zwo_telescope_driver.cpp move_axis(): removing the slew_hold_.clear() in the stop branch, so Slewing
 // stays true for 2 s after the jog stops.
-TEST_CASE("ZWO telescope - DestinationSideOfPier uses the sampled direction while the site is unavailable",
-          "[zwo][telescope][unit][clock]") {
+
+// #4018: the side the mount is on now says nothing about a target, so with no site the member refuses, as SiderealTime
+// does. SideOfPier still answers the direction the mount reports.
+TEST_CASE("ZWO telescope - DestinationSideOfPier with no site is refused (#4018)", "[zwo][telescope][unit][clock]") {
     Rig rig("AM5N", false);
     rig.mount.override_reply(":GMGE", "e1#");
     const std::string direction = GENERATE(as<std::string>{}, "E#", "W#", "N#", "e1#");
@@ -1566,12 +1568,17 @@ TEST_CASE("ZWO telescope - DestinationSideOfPier uses the sampled direction whil
     rig.connect();
     rig.advance(250ms);
     require_alpaca_error([&] { (void)rig.driver->get_site_longitude(); }, AlpacaError::InvalidOperation);
+    require_alpaca_error([&] { (void)rig.driver->get_sidereal_time(); }, AlpacaError::InvalidOperation);
     if (direction == "e1#") {
-        require_alpaca_error([&] { (void)rig.driver->get_destination_side_of_pier(6.0, 10.0); },
-                             AlpacaError::DriverException);
+        require_alpaca_error([&] { (void)rig.driver->get_side_of_pier(); }, AlpacaError::DriverException);
     } else {
-        const int side = direction == "E#" ? 1 : direction == "W#" ? 0 : -1;
-        CHECK(rig.driver->get_destination_side_of_pier(6.0, 10.0) == side);
+        CHECK(rig.driver->get_side_of_pier() == (direction == "E#" ? 1 : direction == "W#" ? 0 : -1));
+    }
+    for (const double ra : {6.0, 18.0}) {
+        std::string message;
+        CHECK(alpacacore::test::error_code_of([&] { (void)rig.driver->get_destination_side_of_pier(ra, 10.0); },
+                                              &message) == AlpacaError::InvalidOperation);
+        CHECK(message.find("SiteLongitude") != std::string::npos);
     }
 }
 

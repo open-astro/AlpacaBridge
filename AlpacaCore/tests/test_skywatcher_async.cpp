@@ -11238,8 +11238,8 @@ TEST_CASE("SkyWatcher async - a FindHome at home with tracking on goes home and 
 }
 
 // AbortSlew restores tracking, so its stop check sends the second stop to Dec alone.
-// Falsified by: skywatcher_telescope_driver.cpp run_abort_verify() dropping `if (!rest.at_rest(channel)) continue;`,
-// (the repeated stop ends the tracking that Tracking still reports).
+// Falsified by: skywatcher_telescope_driver.cpp run_abort_verify() dropping
+// `if ((held & axis_bit(channel)) == 0) continue;`, (the repeated stop ends the tracking that Tracking still reports).
 TEST_CASE("SkyWatcher async - AbortSlew's repeated stop leaves a tracking RA axis alone",
           "[skywatcher][async][abort][goto-safety]") {
     FakeTaskClock clock;
