@@ -7562,8 +7562,9 @@ struct DriftingSlewStop : ClockedBisque {
         REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
         clock.advance(std::chrono::seconds(301));
         mount.drift_ra_step_hours = 0.01;
+        const auto starts = clock.task_start_count();
         poll_now(*driver);
-        REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(5)));
+        wait_for_bodies(starts);
     }
 };
 
@@ -7573,8 +7574,9 @@ TEST_CASE("Bisque slew stop - a poll that reads complete while the stop verifies
           "[bisque][telescope][goto-safety][taskclock]") {
     ClockedBisque rig;
     const auto poll_while_the_stop_verifies = [&] {
-        poll_now(*rig.driver);                                            // starts the stop
-        REQUIRE(rig.clock.wait_for_waiters(1, std::chrono::seconds(5)));  // its Abort() went out, it waits to read
+        const auto starts = rig.clock.task_start_count();
+        poll_now(*rig.driver);        // starts the stop
+        rig.wait_for_bodies(starts);  // its Abort() went out, it waits to read
         poll_now(*rig.driver);
     };
     SECTION("a Park's stop sent again keeps its outcome") {
@@ -7682,9 +7684,9 @@ TEST_CASE("Bisque slew stop - a poll that reads complete after a failed stop lea
     }
     SECTION("a FindHome takes the mount: no stop aborts it") {
         rig.mount.find_home_ms = 60000;
-        const auto waits = rig.clock.wait_count();
+        const auto starts = rig.clock.task_start_count();
         REQUIRE_NOTHROW(rig.driver->find_home());
-        REQUIRE(rig.clock.wait_for_wait_count(waits + 1, std::chrono::seconds(5)));  // FindHome went out
+        rig.wait_for_bodies(starts);  // FindHome went out
         rig.clock.advance(std::chrono::seconds(11));
         poll_now(*rig.driver);
         rig.advance_caps(std::chrono::seconds(0));
@@ -7764,11 +7766,11 @@ TEST_CASE("Bisque slew stop - a refused slew does not end the stop that still ve
         CHECK(rig.mount.abort_commands.load() == 3);
     }
     SECTION("refused by TheSkyX: the stop starts again") {
-        const auto waits = rig.clock.wait_count();
+        const auto starts = rig.clock.task_start_count();
         const int sent = rig.mount.abort_commands.load();
         rig.mount.fail_slew_commands = 1;
         CHECK_THROWS_AS(slew(), alpacacore::AlpacaException);
-        REQUIRE(rig.clock.wait_for_wait_count(waits + 1, std::chrono::seconds(5)));  // the new stop waits to read
+        rig.wait_for_bodies(starts);  // the new stop waits to read
         rig.settle_slew_stop();
         CHECK(rig.mount.abort_commands.load() == sent + 3);
     }
