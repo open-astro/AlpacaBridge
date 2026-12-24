@@ -226,7 +226,7 @@ public:
         }
     }
 
-    // ---- Capabilities (static) -------------------------------------------
+    // ---- Capabilities (static; only HasShutter needs a connection) -------
 
     bool get_can_abort_exposure() const override { return true; }
     bool get_can_asymmetric_bin() const override { return false; }
@@ -235,7 +235,7 @@ public:
     bool get_can_pulse_guide() const override { return false; }
     bool get_can_set_ccd_temperature() const override { return false; }
     bool get_can_stop_exposure() const override { return false; }
-    bool get_has_shutter() const override { return false; }
+    bool get_has_shutter() const override { return connected_value(false); }
 
     // ---- Sensor --------------------------------------------------------------
 

@@ -148,7 +148,8 @@ bound.
   poll and does not fail the move. `Position` stays the measured one until the next poll.
 - **Sync** is forwarded (the upstream keeps the offset; this driver stores none, so decision 0018 rule 4 has nothing to
   move) and writes `Position` through. The **Reverse** write is forwarded and written through. Both are refused while
-  faulted.
+  faulted. The upstream decides what Reverse does to `MechanicalPosition`
+  ([ascom-contract](ascom-contract.instructions.md#rotator-reverse-and-mechanicalposition-all-rotator-drivers)).
 - **Halt** is forwarded even while the link is faulted: the safety stop is refused only for a lost link
   (`NotConnected`). Its body writes `IsMoving` false through. A Halt sent while a move's body runs waits for it (the
   caller order above), so it reaches the upstream after the move.

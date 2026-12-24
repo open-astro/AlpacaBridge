@@ -119,7 +119,8 @@ landing never read the settle time.
 Every driver checks the value with `util::check_slew_settle_time()`: 0 to 300 s. A client waits for `Slewing` to read
 false, so a longer time looks like a slew that never ends; 300 s is also the longest slew the drivers allow
 (`util::kMaxSlewDuration`). The remotealpaca proxy passes the value on, because
-the upstream mount owns the limit. A Park, a FindHome and a MoveAxis have no settle time in this rule.
+the upstream mount owns the limit. A flip that a `SideOfPier` write starts is a slew too, so its end starts the settle
+time (#4018). A Park, a FindHome and a MoveAxis have no settle time in this rule.
 
 A PulseGuide never ends the settle time: it runs in full (owner decision, 2026-12-24). ITelescopeV4 lets a driver refuse
 a PulseGuide with `InvalidOperation` while `Slewing` is true, and says that `Slewing` must not be true during one, so a new
@@ -229,7 +230,7 @@ SDK call during the exposure to renew the reading. The first reading after the e
 
 - `DoesRefraction` throws `PropertyNotImplemented` on read and write in a driver that neither knows nor computes refraction (ITelescopeV4). Never store the flag and read it back: it would claim a correction the driver does not apply. OnStep reads it from the firmware.
 - `SiteElevation` throws `InvalidOperation` until the device config or a client sets it, never 0 m ([decision 0019](../../docs/decisions/0019-connect-without-site.md)).
-- `SiderealTime` throws `InvalidOperation` until the driver knows the site longitude in this session: from the device config, a client write or the mount. Never compute it for longitude 0 or for the site of the last connection, which can be another mount (#3909). A `DestinationSideOfPier` that needs the hour angle answers `InvalidOperation` or `pierUnknown` then, never the side the mount is on now (ZWO AM still does). `DeviceState` leaves the refused members out.
+- `SiderealTime` throws `InvalidOperation` until the driver knows the site longitude in this session: from the device config, a client write or the mount. Never compute it for longitude 0 or for the site of the last connection, which can be another mount (#3909). A `DestinationSideOfPier` that needs the hour angle answers `InvalidOperation` or `pierUnknown` then, never the side the mount is on now. `DeviceState` leaves the refused members out.
 - `AxisRates` lists what `MoveAxis` takes, and `MoveAxis` refuses any other rate with `InvalidValue`; 0 is a stop and is in no range. A mount with fixed speeds lists one range of one rate for each (Bisque, #3909). Never round a client's rate to a speed the mount has.
 - `ApertureDiameter`, `ApertureArea`, `FocalLength` and `SlewSettleTime` (read and write) throw `NotConnected` while disconnected, after the `SlewSettleTime` write's `InvalidValue` check; they are the client's values, so a latched fault does not refuse them. `set_aperture_diameter()` and `set_focal_length()` are not ASCOM members (ASCOM has no setter for either): the catalog factories and `updatedevice` (#2057) inject the configured optics with them, connected or not (the CGX backend still refuses them while disconnected; its factory passes the optics in its connection info), and a test reads the injected values through a seam, never the ASCOM getter. The contract sweep probes all five members.
 - `DestinationSideOfPier` throws `InvalidValue` for RA outside [0, 24) or Dec outside [-90, 90], before the connection check.
@@ -441,6 +442,14 @@ value checks, whose text names the value.
   name. The camera model is not a sensor name either, and clients write the value to FITS: return `""` unless the SDK
   names the sensor part, as Player One's does (issue #3911). Checked by: the contract sweep's "SensorName is not the
   camera model" case, on every camera host.
+- **Every ICameraV4 property that describes the sensor, the frame or the readout modes raises `NotConnected` while
+  disconnected** (#4019), also when the value is a constant or was read before the Connect, during a Connect and after
+  a lost link: `SensorName`, `SensorType`, `CameraXSize`/`YSize`, `PixelSizeX`/`Y`, `MaxADU`, `HasShutter`,
+  `ExposureResolution`, `BinX`/`Y`, `MaxBinX`/`Y`, `NumX`/`Y`, `StartX`/`Y`, `ReadoutMode`, `ReadoutModes`. A driver
+  that keeps such a value under `mutex_` checks before the lock and again under it. A write of the only valid value
+  (`ReadoutMode` 0, `BinX`/`BinY` 1) is refused too, never dropped with success. The `Can*` capabilities are the
+  exception: they answer connected or not. Checked by: the tier 2 sweep's "sensor and frame reads need a connection"
+  case, on every camera host, with the list in `camera_disconnected_reads.h`.
 
 ### Mount `gps_status` action (iOptron, Celestron)
 
@@ -615,6 +624,30 @@ neither camera. The rules:
   resized, with a warning, at the next connect. A lost link keeps the count until the Disconnect.
 - **DeviceState includes operational fields only** (e.g. `Position`); omit `Connected`
   for ConformU compatibility.
+
+### Rotator Reverse and MechanicalPosition (all rotator drivers)
+
+With Reverse on, the native drivers report `MechanicalPosition` in one of two ways. The owner decided on
+2026-12-24 to keep both (issue #3922). Do not change a driver from one to the other. Without Reverse and without
+a Sync, `Position` equals `MechanicalPosition` on each of them.
+
+| Driver | `MechanicalPosition` with Reverse on | `Position` with Reverse on and no Sync | Reverse is applied by |
+| --- | --- | --- | --- |
+| ZWO CAA | the physical angle; Reverse does not change it | 360 - `MechanicalPosition` | the SDK |
+| iOptron iFR | the physical angle; Reverse does not change it | 360 - `MechanicalPosition` | the firmware |
+| WandererAstro | the mirrored angle | equal to `MechanicalPosition` | the driver |
+| PrimaLuceLab ARCO | the mirrored angle | equal to `MechanicalPosition` | the driver |
+| OnStep | the mirrored angle | equal to `MechanicalPosition` | the driver |
+| remotealpaca | the value of the upstream server | the value of the upstream server | the upstream server |
+
+- The mirrored angle is 360 - the angle without Reverse, wrapped into 0-360.
+- `MoveMechanical` uses the same frame as `MechanicalPosition`. With Reverse on, the same `MoveMechanical` angle
+  thus turns a ZWO CAA or an iFR to a different physical angle than a rotator that mirrors.
+- ASCOM says that `Position` equals `MechanicalPosition` until the first Sync. With Reverse on, ZWO CAA and iFR
+  do not agree with that text. This is the accepted difference, not a defect to correct.
+- WandererAstro mirrors relative to the unit's own reverse flag. A unit whose flag is on reads `Reverse` true
+  and its angle is not mirrored; there, Reverse off gives the mirrored angle.
+- A new rotator driver adds its row to this table.
 
 ### GPIO power-switch / soft-PWM drivers (general rules)
 

@@ -1253,7 +1253,8 @@ public:
         }
         util::check_destination_side_of_pier_state(kCommandLimits, GateChecks{*this, "DestinationSideOfPier"});
         if (!has_longitude) {
-            return get_side_of_pier();
+            throw AlpacaException("SiteLongitude is not available for DestinationSideOfPier",
+                                  AlpacaError::InvalidOperation);
         }
 
         const double lst_hours = util::local_sidereal_hours(sidereal_at, longitude);
@@ -1483,6 +1484,7 @@ public:
                 std::lock_guard<std::mutex> lock(mutex_);
                 other_axis_jogging = manual_axis_slewing_[1 - axis];
             }
+            std::optional<GotoEnder> ender(std::in_place, *this);
             if (axis == 0) {
                 protocol.stop_move_east();
                 protocol.stop_move_west();
@@ -1496,6 +1498,7 @@ public:
                 // other axis idle, the generic stop affects nothing else.
                 protocol.abort_motion();
             }
+            seams_.initiator("MoveAxis stopped");  // test seam
 
             std::optional<bool> restore_tracking;
             {
@@ -1527,6 +1530,7 @@ public:
                 }
                 write_frame_locked();
             }
+            ender.reset();  // the tracking restore below can wait for a pulse
             initiator_lock.unlock();
             restore_tracking_after_jog(restore_tracking);
             return;
@@ -1561,6 +1565,7 @@ public:
         // Always un-pause, even when a protocol call throws — a throw here
         // previously left poll_pause_ stuck true and the poll thread parked
         // forever (M9).
+        const GotoEnder ender(*this);
         try {
             const double multiplier = std::abs(rate) / kSiderealRateDegPerSec;
             seams_.goto_send(":Rv");
@@ -1999,6 +2004,7 @@ public:
         bump_motion_epoch();  // open-astro#1925: before ":hC"
         // decision 0022 rule 2: Slewing is true before ":hC" goes out; a failed send gives the window back.
         const SlewHoldArm hold = arm_slew_hold(std::chrono::seconds(5));
+        const GotoEnder ender(*this);
         try {
             seams_.goto_send(":hC");
             protocol_.go_home();
@@ -2061,6 +2067,7 @@ public:
         // decision 0022 rule 2: Slewing is true before ":hP" goes out (after the no-op return, the AltAz refusal and
         // the ":Td", which start no motion); a failed send gives the window back.
         const SlewHoldArm hold = arm_slew_hold(std::chrono::seconds(5));
+        const GotoEnder ender(*this);
         try {
             seams_.goto_send(":hP");
             protocol.park();
@@ -2477,6 +2484,7 @@ public:
         // The mount took the sync, so it is at rest: a GOTO it ran is over, and its target means nothing in the new
         // coordinates. Under target_write_mutex_, so a newer GOTO is not accepted yet.
         auto goto_at_rest = [&]() {
+            seams_.initiator("Sync sent");  // test seam
             std::lock_guard<std::mutex> lock(mutex_);
             if (goto_watch_) end_goto_watch_locked();
         };
@@ -2484,6 +2492,7 @@ public:
         auto attempt_sync = [&]() {
             std::lock_guard<std::mutex> target_lock(target_write_mutex_);
             require_ownership();
+            const GotoEnder ender(*this);  // the poll could compare the new coordinates with the GOTO's target
             try {
                 protocol.sync_target_equatorial(target_ra, target_dec);
                 goto_at_rest();
@@ -2508,7 +2517,9 @@ public:
         auto stop_motion = [&]() {
             std::lock_guard<std::mutex> target_lock(target_write_mutex_);
             require_ownership();
+            const GotoEnder ender(*this);
             protocol.abort_motion();
+            seams_.initiator("Sync stopped");  // test seam
             std::lock_guard<std::mutex> lock(mutex_);
             if (goto_watch_) goto_watch_->target.reset();
         };
@@ -2529,6 +2540,7 @@ public:
             }
             if (!attempt_sync()) {
                 // Last resort: abort again and try the set-target + :CM path.
+                // The sync command needs no GotoEnder here: this stop takes the target away.
                 stop_motion();
                 clock_.sleep_for(std::chrono::milliseconds(300));
                 end_jogs_sync_stopped(sync_epoch);
@@ -3441,8 +3453,11 @@ private:
             }
             const bool home_waits = home_owed && home_deadline_ && *frame.mandatory_at < *home_deadline_;
             if (home_waits) frame.status->stop_or_tracking = false;
-            const bool lands =
-                goto_claim_ == 0 && (goto_watch_ || home_command_active_) && status->stop_or_tracking && !home_waits;
+            // While a command that can end the GOTO is on the wire, nobody knows yet whether its target still counts
+            // (GotoEnder, and a fenced ":MS" of a retarget): a later poll lands it.
+            const bool target_in_doubt = goto_enders_in_flight_ != 0 || goto_sends_in_flight_ != 0;
+            const bool lands = goto_claim_ == 0 && !target_in_doubt && (goto_watch_ || home_command_active_) &&
+                               status->stop_or_tracking && !home_waits;
             if (lands) slew_hold_.clear();
             // Until then the window keeps the client's reads moving (rule 2); Park evaluation uses this sample too.
             if (slew_hold_.active(*frame.mandatory_at)) frame.status->stop_or_tracking = false;
@@ -4249,6 +4264,29 @@ private:
         snapshot_.write([](PolledFrame&) {});
     }
 
+    // Held from before a command that can end the watched GOTO goes out until its result is in the watch: MoveAxis,
+    // MoveAxis(axis, 0), FindHome, Park, and the ":Q" and the sync command of a Sync. Between the two, a poll can read
+    // the mount this command stopped, or the coordinates it changed, and would call that a missed target. So the poll
+    // lands nothing meanwhile. A command that could not be sent leaves the watch as it was, and the next poll judges
+    // it. AbortSlew and the GOTO time limit need none: they take the target away before their ":Q", because the stop
+    // check sends that ":Q" again when it fails. Construct and destroy it without mutex_.
+    class GotoEnder {
+    public:
+        explicit GotoEnder(ZWOTelescopeDriver& driver) : driver_(driver) {
+            std::lock_guard<std::mutex> lock(driver_.mutex_);
+            ++driver_.goto_enders_in_flight_;
+        }
+        ~GotoEnder() {
+            std::lock_guard<std::mutex> lock(driver_.mutex_);
+            --driver_.goto_enders_in_flight_;
+        }
+        GotoEnder(const GotoEnder&) = delete;
+        GotoEnder& operator=(const GotoEnder&) = delete;
+
+    private:
+        ZWOTelescopeDriver& driver_;
+    };
+
     // A GOTO still being set up goes on. Under mutex_.
     void end_goto_watch_locked() {
         goto_watch_.reset();
@@ -4275,6 +4313,7 @@ private:
             }
             throw;
         }
+        seams_.goto_send(":MS accepted");  // test seam
         std::lock_guard<std::mutex> lock(mutex_);
         watch_goto_locked(claim, util::MountPosition{target_ra, target_dec});
         if (goto_claim_ == claim) {
@@ -4604,6 +4643,7 @@ private:
     // calls GOTO bodies have committed, and the wait for them.
     std::uint64_t goto_claim_ = 0;
     unsigned goto_sends_in_flight_ = 0;
+    unsigned goto_enders_in_flight_ = 0;  // mutex_: the GotoEnder scopes that are open
     // #2651: the MoveAxis cap stops (send_move_axis_cap_stop()) between their gate and the end of their wire calls,
     // under mutex_. Every claim and stop waits for it to reach 0 in end_pulses(), after its claim is visible, so a
     // command that took the axes first is never followed by a cap stop. Its own count, not goto_sends_in_flight_: a

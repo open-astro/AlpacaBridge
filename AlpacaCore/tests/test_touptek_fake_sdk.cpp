@@ -1601,18 +1601,17 @@ TEST_CASE("ToupTek camera - identity getters keep the start-up values after a co
           "[touptek][camera][unit][fakesdk]") {
     auto fake = make_fake_with_camera();
     fake.cameras[0].supports_cg = true;  // two readout modes: HCG and LCG
+    fake.cameras[0].supports_pulse_guide = true;
     auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
-    const auto modes = driver->get_readout_modes();
-    const int width = driver->get_camera_x_size();
     const std::string name = driver->get_name();
-    REQUIRE(modes.size() == 2);
-    REQUIRE(width == 1920);
+    REQUIRE(name == "ToupTek FakeCam One");
+    REQUIRE(driver->get_can_pulse_guide());
 
     driver->set_connected(true);
     driver->set_connected(false);
 
-    CHECK(driver->get_readout_modes() == modes);
-    CHECK(driver->get_camera_x_size() == width);
+    CHECK(driver->get_can_pulse_guide());
     CHECK(driver->get_name() == name);
+    // The mode list is kept too: index 1 is not InvalidValue.
     require_alpaca_error([&] { driver->set_readout_mode(1); }, alpacacore::AlpacaError::NotConnected);
 }

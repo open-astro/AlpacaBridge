@@ -560,12 +560,16 @@ public:
     }
 
     int get_bin_x() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
         return bin_;
     }
     void set_bin_x(int bin_x) override { set_bin_common(bin_x); }
     int get_bin_y() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
         return bin_;
     }
     void set_bin_y(int bin_y) override { set_bin_common(bin_y); }
@@ -576,11 +580,15 @@ public:
     }
 
     int get_camera_x_size() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
         return camera_info_valid_ ? camera_info_.max_width : 0;
     }
     int get_camera_y_size() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
         return camera_info_valid_ ? camera_info_.max_height : 0;
     }
 
@@ -688,7 +696,10 @@ public:
         }
         return static_cast<double>(caps_.exposure_min_us) / 1'000'000.0;
     }
-    double get_exposure_resolution() const override { return 0.000001; }
+    double get_exposure_resolution() const override {
+        ensure_connected();
+        return 0.000001;
+    }
 
     bool get_fast_readout() const override {
         ensure_connected();
@@ -751,7 +762,10 @@ public:
         throw AlpacaException("Gain descriptions not supported", AlpacaError::PropertyNotImplemented);
     }
 
-    bool get_has_shutter() const override { return false; }
+    bool get_has_shutter() const override {
+        ensure_connected();
+        return false;
+    }
     double get_heat_sink_temperature() const override {
         ensure_connected();
         throw AlpacaException("Heat sink temperature not supported", AlpacaError::NotImplemented);
@@ -767,7 +781,10 @@ public:
         }
         return *image;
     }
-    std::string get_image_array_variant() const override { return "Int32"; }
+    std::string get_image_array_variant() const override {
+        ensure_connected();
+        return "Int32";
+    }
 
     bool get_image_ready() const override {
         ensure_connected();
@@ -803,25 +820,33 @@ public:
     }
 
     int get_max_adu() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
         if (!camera_info_valid_ || camera_info_.bit_depth <= 0) return 0;
         return static_cast<int>((1ULL << camera_info_.bit_depth) - 1ULL);
     }
 
     int get_max_bin_x() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
-        if (camera_info_.supported_bins.empty()) return 1;
+        ensure_connected_locked();
+        // Never empty while connected: the connect refuses a camera whose bin is not in the list.
         return *std::max_element(camera_info_.supported_bins.begin(), camera_info_.supported_bins.end());
     }
     int get_max_bin_y() const override { return get_max_bin_x(); }
 
     int get_num_x() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
         return num_x_;
     }
     void set_num_x(int num_x) override { set_roi_size_common(num_x, std::nullopt); }
     int get_num_y() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
         return num_y_;
     }
     void set_num_y(int num_y) override { set_roi_size_common(std::nullopt, num_y); }
@@ -880,7 +905,9 @@ public:
     }
 
     double get_pixel_size_x() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
         return camera_info_valid_ ? camera_info_.pixel_size_um : 0.0;
     }
     double get_pixel_size_y() const override {
@@ -888,24 +915,35 @@ public:
         return get_pixel_size_x();
     }
 
-    int get_readout_mode() const override { return 0; }
+    int get_readout_mode() const override {
+        ensure_connected();
+        return 0;
+    }
     void set_readout_mode(int mode) override {
         // ReadoutModes is {"Normal"}: any other index is out of range, InvalidValue even while disconnected.
         if (mode != 0) {
             throw AlpacaException("Invalid readout mode", AlpacaError::InvalidValue);
         }
+        ensure_connected();
     }
-    std::vector<std::string> get_readout_modes() const override { return {"Normal"}; }
+    std::vector<std::string> get_readout_modes() const override {
+        ensure_connected();
+        return {"Normal"};
+    }
 
     std::string get_sensor_name() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
         if (camera_info_valid_ && !camera_info_.sensor_model.empty()) {
             return camera_info_.sensor_model;
         }
         return std::string();  // unknown: "" (ICameraV4 SensorName)
     }
     SensorType get_sensor_type() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
         if (!camera_info_valid_ || !camera_info_.is_color) return SensorType::Monochrome;
         return bayer_to_sensor_type(camera_info_.bayer);
     }
@@ -942,12 +980,16 @@ public:
     }
 
     int get_start_x() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
         return start_x_;
     }
     void set_start_x(int start_x) override { set_start_pos_common(start_x, std::nullopt); }
     int get_start_y() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
         return start_y_;
     }
     void set_start_y(int start_y) override { set_start_pos_common(std::nullopt, start_y); }

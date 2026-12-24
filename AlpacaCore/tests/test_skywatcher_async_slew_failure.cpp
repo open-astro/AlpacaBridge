@@ -653,7 +653,7 @@ TEST_CASE("SkyWatcher async - an AutoHome whose last approach stops short raises
 // MoveAxis while parking is refused with InvalidWhileParked before it touches the epoch.)
 // Only Dec has a way to go here, and it stalls in goto mode, so the body's 180 s wait gives up with Dec still
 // running; the MoveAxis drives the idle RA axis (a jog, started and stopped) or commands nothing (the no-op). The
-// jog's stop also stops Dec (#3306), so after a jog the body fails on its landing check instead.
+// jog's stop also stops Dec (#3306), so after a jog the body fails on its lost claim instead.
 namespace {
 
 // The body's 180 s wait started before this budget does, so it times out inside it. Kept tight: once the body has
@@ -706,9 +706,10 @@ void check_home_failure_after_move_axis(MidBodyMoveAxis move) {
         kPastSlewTimeout));
     REQUIRE(last == SlewingRead::Threw);  // the failure is kept, not a silent false
     CHECK(message.find("FindHome failed") != std::string::npos);
-    // #3306: the end of a jog that took RA from the FindHome stops Dec too, so the count-frame slew ends short of home
+    // #3306: the end of a jog that took RA from the FindHome stops Dec too, so the count-frame slew ends, and says why,
     // instead of timing out with Dec still stalled.
-    CHECK(message.find(move == MidBodyMoveAxis::Jog ? "did not reach home" : "Slew timed out") != std::string::npos);
+    CHECK(message.find(move == MidBodyMoveAxis::Jog ? "another motion command took the mount" : "Slew timed out") !=
+          std::string::npos);
     CHECK_FALSE(mount.axis_running(2));  // the failure stop ran
     CHECK_FALSE(mount.axis_running(1));
     CHECK_FALSE(driver->get_at_home());
@@ -1327,9 +1328,9 @@ TEST_CASE("SkyWatcher async - an AbortSlew whose status reads fail is not confir
     driver->set_connected(false);
 }
 
-// open-astro#2407: Unpark during a Park cancels the park body and stops the axes itself. When its ":K" fails, the
-// stop is owed to the next connect. The body's own ":L" is acked but ignored here, so only Unpark's failed stop
-// can mark it, and the paused poll publishes no Slewing frame that the disconnect would also read.
+// open-astro#2407: Unpark during a Park cancels the park body and stops the axes itself. When its ":L" fails, the
+// stop is owed to the next connect. The clock stands still after the Unpark, so its stop check sends nothing before the
+// disconnect, and the paused poll publishes no Slewing frame that the disconnect would also read.
 TEST_CASE("SkyWatcher async - an Unpark stop the board refused is owed to the next connect",
           "[skywatcher][async][park][goto-safety]") {
     alpacacore::test::FakeTaskClock clock;
@@ -1342,9 +1343,7 @@ TEST_CASE("SkyWatcher async - an Unpark stop the board refused is owed to the ne
     REQUIRE_NOTHROW(driver->park());
     REQUIRE(run_clock_until(
         clock, [&] { return mount.axis_running(1) && mount.axis_running(2); }, std::chrono::milliseconds(5000)));
-    mount.ignore_instant_stops(1, 10);  // keep both axes moving until Unpark's own ramped stops
-    mount.ignore_instant_stops(2, 10);
-    mount.reject_ramped_stops(1, 10);
+    mount.reject_instant_stop(1, 10);
     driver->unpark();
     REQUIRE(mount.axis_running(1));
     CHECK_FALSE(mount.axis_running(2));

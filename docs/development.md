@@ -688,6 +688,7 @@ Most ConformU checks can be replicated without hardware. The key is knowing whic
 **Camera drivers** must also test:
 - `CameraState` and `PercentCompleted` throw `NotConnected` while disconnected, and `CameraState` is `Idle` when connected before the first exposure
 - `get_percent_completed_checked()` raises `InvalidOperation` unless `CameraState` is `Exposing` (the shared rule is tested once in `test_device_state.cpp`); add a per-driver case that the camera leaves `Exposing` after a completed and a failed exposure
+- The sensor, frame and readout mode properties (the list in `camera_disconnected_reads.h`) throw `NotConnected` while disconnected; the tier 2 contract sweep checks it (#4019)
 - `CoolerOn` and `CoolerPower` raise `PropertyNotImplemented` on a camera without a cooler
 - `IsPulseGuiding` throws `NotConnected` while disconnected; connected and idle, it is false, or `PropertyNotImplemented` where `CanPulseGuide` is false (#3831, #3922; `check_is_pulse_guiding_without_port()` in `camera_pulse_guide_checks.h`)
 - `ImageReady` is false before any exposure (or throws NotConnected)
