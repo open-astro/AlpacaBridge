@@ -58,7 +58,7 @@ public:
 
     bool active(mono now) const { return window_.active(now); }
 
-    /// An abort, a motion command, a connect or a disconnect ends the settle time.
+    /// An abort, a motion command, a connect or a disconnect ends the settle time. A PulseGuide does not.
     void clear() { window_.clear(); }
 
 private:

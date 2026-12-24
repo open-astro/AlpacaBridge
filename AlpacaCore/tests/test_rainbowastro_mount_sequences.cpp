@@ -114,5 +114,6 @@ TEST_CASE("Rainbow Astro - shared motion scenarios", "[rainbowastro][telescope][
                                                    {Scenario::LostJogReply, kBlind},
                                                    {Scenario::ParkDuringUnpark, kBlindUnpark},
                                                },
-                                           .relink_stop_fails_connect = true});
+                                           .relink_stop_fails_connect = true,
+                                           .refuses_pulse_in_settle = true});
 }

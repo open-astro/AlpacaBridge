@@ -76,7 +76,8 @@ TEST_CASE(
 }
 
 TEST_CASE("Celestron NexStar - shared motion scenarios", "[celestron][telescope][unit][mount-scenarios]") {
-    alpacacore::test::MountScenarios::run(
-        [] { return std::make_unique<WireSequence>(make_mount); },
-        {.skips = {{Scenario::ParkDuringUnpark, kNoUnpark}}, .one_mount_per_bridge = true});
+    alpacacore::test::MountScenarios::run([] { return std::make_unique<WireSequence>(make_mount); },
+                                          {.skips = {{Scenario::ParkDuringUnpark, kNoUnpark}},
+                                           .one_mount_per_bridge = true,
+                                           .refuses_pulse_in_settle = true});
 }

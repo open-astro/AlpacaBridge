@@ -1,0 +1,2 @@
+### Fixed (tests)
+- **The Bisque test cases that stop a mount no longer fail at random on a busy host** (AlpacaCore tests). After an AbortSlew or a MoveAxis stop, the test moved the simulated clock when any thread waited on it. During a Park that thread could be the Park, and the check of the stop then missed the clock step. The tests now wait for the check itself. No time limit is longer and no check is weaker.
