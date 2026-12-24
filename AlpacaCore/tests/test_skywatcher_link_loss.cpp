@@ -543,6 +543,21 @@ TEST_CASE("SkyWatcher link loss - a refused start that moved the axis is followe
     CHECK_FALSE(r.driver->get_tracking());
 }
 
+TEST_CASE("SkyWatcher link loss - a failed stop after a refused start keeps the error of the start",
+          "[skywatcher][linkloss][serial]") {
+    RestartedBoardRig r;
+    r.driver->set_tracking(false);
+    r.board.reject_but_start(1, 1);
+    r.board.answer_next('K', "!2", 1, 1);  // the start's own ":K" is acked, the one after the failed ":J" is not
+    CHECK_THROWS_WITH(r.driver->set_tracking(true), Catch::Matchers::ContainsSubstring("Not initialized"));
+    CHECK(r.board.axis_running(1));
+
+    // The poll reads RA turning, so the client can still stop it.
+    r.step(3);
+    r.driver->set_tracking(false);
+    CHECK_FALSE(r.board.axis_running(1));
+}
+
 TEST_CASE("SkyWatcher link loss - Tracking=false stops an RA axis that turns while tracking is off",
           "[skywatcher][linkloss][serial]") {
     RestartedBoardRig r;
