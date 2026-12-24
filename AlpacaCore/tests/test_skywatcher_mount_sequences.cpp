@@ -103,6 +103,9 @@ protected:
     void lose_stops(bool on) override { board_.lose_frames(on ? "KL" : ""); }
     void lose_go_tos(bool on) override { board_.lose_frames(on ? "S" : ""); }
     void lose_status_reads(bool on) override { board_.lose_frames(on ? "fj" : ""); }
+    void stop_by_itself() override {
+        for (int channel : {1, 2}) board_.set_axis_running(channel, false, /*speed_mode=*/false);
+    }
 
     // A GOTO takes seconds here and lands by itself before the driver has given
     // up on its stop.
@@ -166,7 +169,6 @@ TEST_CASE("Sky-Watcher - shared motion scenarios", "[skywatcher][telescope][unit
              {Scenario::DisconnectKeepsGoTo, "the driver runs a GOTO itself, and its Disconnect stops both axes"},
              {Scenario::SetParkAfterReconnect, "its Disconnect stops both axes, so no GOTO runs on"},
              {Scenario::SilentMountDisconnect, "its verified stop of both axes takes longer on a silent board"},
-             {Scenario::StoppedParkRaises, "a Park whose axes stop short ends as parked: no landing check (#3987)"},
              {Scenario::ParkDuringUnpark, "the board has no park command, so an Unpark sends none"},
          }});
 }
