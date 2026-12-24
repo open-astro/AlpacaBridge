@@ -593,11 +593,15 @@ public:
     }
 
     /// Every complete command received, '#' included, in order (also while dark, silent or dropped).
+    /// Over TCP, commands() and count() first wait until the fake has every command the driver sent: the driver does
+    /// not wait for a blind command (":Q#", ":CtM#"), so on a busy host it goes on before the fake reads it.
     std::vector<std::string> commands() const {
+        if (server_) static_cast<void>(server_->wait_received());
         std::lock_guard<std::mutex> lock(mutex_);
         return log_;
     }
     int count(const std::string& prefix) const {
+        if (server_) static_cast<void>(server_->wait_received());
         std::lock_guard<std::mutex> lock(mutex_);
         return static_cast<int>(
             std::count_if(log_.begin(), log_.end(), [&](const std::string& c) { return c.rfind(prefix, 0) == 0; }));

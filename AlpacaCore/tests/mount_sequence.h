@@ -389,6 +389,7 @@ public:
     }
     /// Every command that came in since the last call.
     std::vector<std::string> take_commands() {
+        static_cast<void>(server_.wait_received());  // a command with no reply can still be on its way
         std::lock_guard<std::mutex> lock(mutex_);
         return std::exchange(commands_, {});
     }
@@ -414,7 +415,10 @@ private:
         if (!armed) return reply;
         if (armed->fault == Fault::Lost) reply.clear();
         // Real time, as the reply deadline it has to miss (decision 0005 rule 6).
-        if (armed->fault == Fault::Late) std::this_thread::sleep_for(armed->late_by);
+        if (armed->fault == Fault::Late) {
+            FakeMountServer::note_taken();
+            std::this_thread::sleep_for(armed->late_by);
+        }
         if (armed->fault == Fault::Cut) reply.resize(reply.size() / 2);
         if (armed->fault == Fault::Repeated) reply += reply;
         std::lock_guard<std::mutex> lock(mutex_);

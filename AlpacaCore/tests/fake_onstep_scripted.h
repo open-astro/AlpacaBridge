@@ -195,6 +195,7 @@ struct ScriptedOnStep {
     std::string dec_text;          // :GDe# when not empty
     std::string status;            // :GU# (under `mutex`)
     std::vector<std::string> log;  // under `mutex`
+    FakeMountServer::Source source;
     // Replies a case states instead of the table's, by command prefix (under `mutex`; script(), refuse(), unscript()),
     // each with the code it leaves for :GE#. A new one-reply scenario goes here, not into another knob above.
     struct ScriptedReply {
@@ -305,17 +306,22 @@ struct ScriptedOnStep {
         alt_text = alt;
         az_text = az;
     }
+    // count(), commands() and clear_log() first wait until the fake has every command the driver sent: the driver does
+    // not wait for a command with no reply (:Q#, :Qe#, :Mn#), so on a busy host it goes on before the fake reads it.
     std::size_t count(const std::string& prefix) {
+        source.wait_received();
         std::lock_guard<std::mutex> lock(mutex);
         return static_cast<std::size_t>(
             std::count_if(log.begin(), log.end(), [&](const std::string& c) { return c.rfind(prefix, 0) == 0; }));
     }
     // The commands sent so far, in order.
     std::vector<std::string> commands() {
+        source.wait_received();
         std::lock_guard<std::mutex> lock(mutex);
         return log;
     }
     void clear_log() {
+        source.wait_received();
         std::lock_guard<std::mutex> lock(mutex);
         log.clear();
     }
@@ -516,12 +522,15 @@ struct ScriptedOnStep {
 
     std::string reply(const std::string& chunk) {
         exchanges.fetch_add(1);
+        source.note();
         std::function<void(const std::string&)> hook;
         {
             std::lock_guard<std::mutex> lock(mutex);
             log.push_back(chunk);
             hook = on_command;
         }
+        // The command is in the log: from here on a hook, a held status or a slow reply does not hold count().
+        if (hook || block_status.load() || latency_ms.load() > 0) FakeMountServer::note_taken();
         if (hook) hook(chunk);
         if (mute.load()) return "";
         std::string r = answer(chunk);

@@ -378,12 +378,18 @@ public:
 
     // ---- Command record ---------------------------------------------------
 
+    /// FakeMountServer::wait_received() of this mount's server.
+    bool wait_received() const { return server_.wait_received(); }
+    // commands() and count() first wait until the fake has every command the driver sent: the driver does not wait for
+    // a blind command (":Q", ":Me"), so on a busy host it goes on before the fake reads it.
     std::vector<std::string> commands() const {
+        static_cast<void>(wait_received());
         std::lock_guard<std::mutex> lock(record_mutex_);
         return commands_;
     }
     /// Commands received that start with @p prefix (the trailing '#' is not part of the match).
     int count(const std::string& prefix) const {
+        static_cast<void>(wait_received());
         std::lock_guard<std::mutex> lock(record_mutex_);
         return static_cast<int>(std::count_if(commands_.begin(), commands_.end(), [&](const std::string& command) {
             return command.rfind(prefix, 0) == 0;
@@ -458,6 +464,7 @@ private:
     void maybe_hold(const std::string& command) {
         std::unique_lock<std::mutex> lock(hold_mutex_);
         if (hold_prefix_.empty() || released_ || command.rfind(hold_prefix_, 0) != 0) return;
+        FakeMountServer::note_taken();
         held_ = true;
         hold_cv_.notify_all();
         hold_cv_.wait(lock, [&] { return released_; });
@@ -503,12 +510,14 @@ private:
                 owed = pending_.substr(0, end + 1);
                 pending_.erase(0, end + 1);
                 const std::string command = owed.substr(0, owed.size() - 1);
+                FakeMountServer::expect_more(pending_.find('#') != std::string::npos);
                 {
                     std::lock_guard<std::mutex> record(record_mutex_);
                     commands_.push_back(command);
                 }
                 maybe_hold(command);
                 if (const int delay = reply_delay_ms_.load(); delay > 0) {
+                    FakeMountServer::note_taken();
                     std::this_thread::sleep_for(std::chrono::milliseconds(delay));
                 }
                 delay_once(command);
@@ -530,6 +539,7 @@ private:
             delay_ms_ = 0;
             delayed_command_ = true;
         }
+        FakeMountServer::note_taken();
         std::this_thread::sleep_for(std::chrono::milliseconds(delay));
     }
     void finish_delay() {
