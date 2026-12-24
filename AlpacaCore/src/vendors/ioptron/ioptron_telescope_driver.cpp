@@ -1175,6 +1175,12 @@ public:
         protocol.set_tracking(tracking);
         write_tracking_locked(tracking);
         stop_verify_restore_tracking_.reset();  // #2762: the client's write wins over a bound stop's pending restore
+        // And over what a GOTO's landing does to Tracking: Tracking=true drops an owed :ST0#, Tracking=false while a
+        // GOTO moves, followed by the driver or not, owes it, since the landing turns tracking on after this write.
+        tracking_write_in_slew_ = tracking;
+        const MountStatus held = held_frame_locked().status;
+        untrack_after_slew_ = !tracking && (untrack_after_slew_ || slew_in_progress_ ||
+                                            driver_motion_ == DriverMotion::Goto || reports_motion(held));
         if (axis_move_active_primary_ || axis_move_active_secondary_) {
             tracking_state_before_move_ = tracking;
         } else {
@@ -1690,7 +1696,7 @@ public:
     // What the poll decides once the status reads stopped and no early return applies: the GOTO's settle gate and
     // trim (goto_refine_active() mounts), the async landing gate and, when neither is pending, the end of the slew.
     // `frame` is the tick's own sample, `sampled_at` the task-clock time its status exchange began.
-    void advance_motion_locked(const PolledFrame& frame, std::chrono::steady_clock::time_point sampled_at) const {
+    void advance_motion_locked(PolledFrame& frame, std::chrono::steady_clock::time_point sampled_at) const {
         // Only the first probe after a connect may publish a partial position sample. A tick with no position sample
         // is no sample: it supplies neither a trim measurement nor either sample of a settle or landing pair.
         if (!frame.position_known) {
@@ -1706,9 +1712,9 @@ public:
         // GOTO ends, so the trim is measured, and the GOTO lands, only once two position samples at least
         // kLandingSampleGap apart agree within kGotoSettleArcsec. Slewing stays true meanwhile; an async GOTO's wait is
         // bounded by its deadline as the landing gate is: still not settled then, it is stopped. The gate and the trim
-        // need a frame that reads tracking: an untracked mount (an Alt/Az GOTO runs with Tracking off, #1377) gains RA
-        // at the sidereal rate at rest, so no RA pair of it agrees and no RA error of it is a settle error; it lands
-        // on its first stopped status, as since #3328.
+        // need a frame that reads tracking: a mount at rest untracked (an Alt/Az GOTO, #1377, on a firmware that does
+        // not turn tracking on when it lands) gains RA at the sidereal rate, so no RA pair of it agrees and no RA error
+        // of it is a settle error; it lands on its first stopped status, as since #3328.
         if (slew_in_progress_ && goto_refine_active() && frame.status.is_tracking) {
             if (!landing_sample_pair_agrees_locked(frame, sampled_at, kGotoSettleArcsec, /*ra_on_sky=*/false)) {
                 if (async_gate && sampled_at >= slew_bound_deadline_) stop_unsettled_goto_locked();
@@ -1719,8 +1725,34 @@ public:
         }
         // Issue #2396 (AB-7): an async GOTO ends only on a confirmed landing, never on the status alone.
         if (async_gate && equatorial_slew_ && !async_goto_landed_locked(frame, sampled_at, settled)) return;
+        if (slew_in_progress_) stop_tracking_after_slew_locked(frame);
         if (slew_in_progress_ && last_slew_error_.empty()) settle_.landed(clock_.now());
         slew_in_progress_ = false;
+    }
+
+    // The :MS1# a slew sends turns tracking on when the GOTO lands, "regardless of previous tracking status" (RS-232
+    // v3.10). An Alt/Az slew ran with Tracking off (#1377), and so does an equatorial one after a client's
+    // Tracking=false: :ST0# holds the mount where it is. Sent before Slewing reads false, and only when the tick reads
+    // tracking. A failed send is kept for Slewing to raise. The tick publishes `frame`, so the stop is written there
+    // and into the read-back window, not into the held frame. A stopped status may be too early, tracking or not
+    // (wait_for_slew_completion()), and the landing after it turns tracking on again. So the debt stays, also after the
+    // :ST0#, until run_poll_effects_locked() sees the mount at rest; Tracking reads false from it until then.
+    void stop_tracking_after_slew_locked(PolledFrame& frame) const {
+        if (!untrack_after_slew_ || !frame.status.is_tracking) return;
+        try {
+            wire().set_tracking(false);
+        } catch (const std::exception& e) {
+            untrack_after_slew_ = false;
+            throw_if_link_lost();
+            last_slew_error_ += std::string(last_slew_error_.empty() ? "" : "; ") +
+                                "The slew landed, but Tracking could not be turned off: " + e.what();
+            ALPACA_LOG_WARN("iOptron", last_slew_error_);
+            return;
+        }
+        frame.status.is_tracking = false;
+        frame.status.system_status = 0;
+        tracking_written_ = false;
+        tracking_override_until_ = clock_.now() + std::chrono::seconds(2);
     }
 
     // HAE29C/HAE16 firmware quirk (hardware-verified 2026-07-14 / 2026-08-25): GOTO stops compensating sidereal motion
@@ -2125,10 +2157,15 @@ public:
         // Issue #2000, ITelescopeV4 AbortSlew: an equatorial slew ends with Tracking on, and an aborted MoveAxis
         // returns Tracking to its state before the motion. The firmware reports tracking off for a whole GOTO and
         // :Q# leaves it as it is, so a stopped GOTO would otherwise stay untracked. An Alt/Az slew needs Tracking
-        // off (#1377) and Park and FindHome end without it, so those are left as the stop leaves them.
-        const std::optional<bool> restore_tracking = tracking_to_restore_after_stop_locked();
+        // off (#1377), and it may have landed and track already with no status read since, so it gets the :ST0#. The
+        // client's Tracking write during a GOTO of either kind wins over both. The :ST0# stays owed until the poll
+        // sees the mount at rest: a mount that missed the :Q# (#2760) can still land, and track, after it. Park and
+        // FindHome end without it, so those are left as the stop leaves them.
+        std::optional<bool> restore_tracking = tracking_to_restore_after_stop_locked();
+        if (untrack_after_slew_ && !restore_tracking) restore_tracking = false;
         slew_in_progress_ = false;
         equatorial_slew_ = false;
+        if (restore_tracking.value_or(false)) untrack_after_slew_ = false;
         reset_landing_sample_locked();
         note_unlanded_zero_search_locked();
         driver_motion_ = DriverMotion::None;
@@ -2716,6 +2753,12 @@ private:
         if (tracking_override_until_ > now) {
             status.is_tracking = tracking_written_;
         }
+        // The driver owes a slew's :ST0# (stop_tracking_after_slew_locked()): between the GOTO's
+        // end and that command the mount tracks, but Tracking stays off for the client, so a new Alt/Az slew is
+        // accepted.
+        if (untrack_after_slew_) {
+            status.is_tracking = false;
+        }
         if (tracking_rate_override_until_ > now) {
             status.tracking_rate = tracking_rate_written_;
         }
@@ -2990,6 +3033,15 @@ private:
         }
         ingest_status_locked(frame.status, sampled_at);
         check_zero_search_started_locked(frame.status, sampled_at);
+        // A GOTO the driver no longer follows (it landed, a MoveAxis took over, the next slew was refused, a stop was
+        // sent) still owes its :ST0#, whatever failure is stored. The status can read stopped, tracking or not, while
+        // the mount moves, so two position samples that agree end the debt, with a :ST0# if the mount tracks then.
+        if (untrack_after_slew_ && !slew_in_progress_ && !driver_motion_active_locked() && goto_seen_stopped_ &&
+            !reports_motion(frame.status) &&
+            landing_sample_pair_agrees_locked(frame, sampled_at, kLandingStableArcsec, /*ra_on_sky=*/true)) {
+            stop_tracking_after_slew_locked(frame);
+            untrack_after_slew_ = false;
+        }
         if (!last_slew_error_.empty() || axis_move_active_primary_ || axis_move_active_secondary_ ||
             !goto_seen_stopped_ || reports_motion(frame.status) || pulse_window_open()) {
             return;
@@ -3068,15 +3120,17 @@ private:
     // so the getter reads a GOTO as off, and refusing there would refuse a
     // retarget of a GOTO in flight (guiding (3) and a meridian flip (4) read
     // as on since #2186). Off is a commanded Tracking=false still in its
-    // read-back window, or a stopped mount (0, or 7 at home); parked (6) is
-    // refused before this runs.
+    // read-back window, or a stopped mount (0, or 7 at home, or any stopped
+    // status while a slew's :ST0# is owed, when Tracking reads false); parked
+    // (6) is refused before this runs.
     bool tracking_off_for_slew_locked() const { return tracking_off_locked(status_for_command_locked()); }
 
     bool tracking_off_locked(const MountStatus& status) const {
         if (tracking_override_until_ > clock_.now()) {
             return !status.is_tracking;
         }
-        return status.system_status == 0 || status.system_status == 7;
+        return status.system_status == 0 || status.system_status == 7 ||
+               (untrack_after_slew_ && !reports_motion(status));
     }
 
     void prepare_slew_state_locked(double ascom_ra, double ascom_dec, double phys_ra, double phys_dec,
@@ -3199,6 +3253,7 @@ private:
         end_fast_cache_grace_locked();
         slew_in_progress_ = false;
         equatorial_slew_ = false;
+        tracking_write_in_slew_.reset();
         reset_landing_sample_locked();
         note_unlanded_zero_search_locked();
         driver_motion_ = DriverMotion::None;
@@ -3241,6 +3296,7 @@ private:
         clear_slew_hold_locked();
         clear_pulse_windows_locked();
         settle_.clear();
+        untrack_after_slew_ = false;  // nor with a slew's :ST0# owed
     }
 
     // Every pulse window: IsPulseGuiding's, and the position holds and predictions of PulseGuide.
@@ -3300,6 +3356,8 @@ private:
                 throw;
             }
             if (!confirmed) {
+                // An Alt/Az GOTO that did reach the mount may have landed before the stop, and tracks then.
+                if (!tracking_write_in_slew_.value_or(equatorial_slew_)) untrack_after_slew_ = true;
                 failure = std::string(label) + " failed: the mount gave " +
                           (reply == GotoReply::NoReply ? "no reply" : "an unknown reply") +
                           " to the GOTO (:MS1#) and its status does not confirm the slew; " +
@@ -3332,6 +3390,9 @@ private:
             }
             throw AlpacaException(failure);
         }
+        // The mount took the GOTO, so its landing replaces the last one's: an equatorial GOTO ends with Tracking on and
+        // an Alt/Az one with Tracking off, unless the client wrote Tracking since the slew was started.
+        untrack_after_slew_ = !tracking_write_in_slew_.value_or(equatorial_slew_);
     }
 
     // The hand controller can lower the maximum slewing speed while the driver is connected, and a deadline from the
@@ -3876,10 +3937,12 @@ private:
         return true;
     }
 
-    // Issue #2000, #2762: the Tracking a stop restores, read before the motion flags are cleared: on after an
-    // equatorial GOTO, the pre-move state after a MoveAxis, nothing otherwise (Alt/Az slew, Park, FindHome, idle).
+    // Issue #2000, #2762: the Tracking a stop restores, read before the motion flags are cleared: on after a GOTO
+    // during which the client turned it on, and after an equatorial one unless the client turned it off, the pre-move
+    // state after a MoveAxis, nothing otherwise (Park, FindHome, idle). The :ST0# a slew owes (untrack_after_slew_) is
+    // AbortSlew's own; after a bound's stop the poll sends it.
     std::optional<bool> tracking_to_restore_after_stop_locked() const {
-        if (slew_in_progress_ && equatorial_slew_) return true;
+        if (slew_in_progress_ && tracking_write_in_slew_.value_or(equatorial_slew_)) return true;
         if (axis_move_active_primary_ || axis_move_active_secondary_) return tracking_state_before_move_;
         return std::nullopt;
     }
@@ -4687,7 +4750,7 @@ private:
         bool do_clock_sync = false;
         bool connect_pass_done = false;
         std::optional<std::chrono::system_clock::time_point> mount_utc;
-        // Client write generations seen with our own write (start snapshot, then the successful send).
+        // Client write generations seen with our own successful send.
         uint64_t lat_generation = 0, lon_generation = 0;
         {
             StateLock lock(lock_gate_, StateLock::Mode::State);
@@ -4697,8 +4760,6 @@ private:
             lat = pending_site_latitude_;
             lon = pending_site_longitude_;
             do_clock_sync = sync_time_on_connect_;
-            lat_generation = site_latitude_write_generation_;
-            lon_generation = site_longitude_write_generation_;
             mount_utc = utc_offset_.current(clock_.now());
             connect_pass_done = clock_sync_connect_pass_done_;
         }
@@ -4783,9 +4844,12 @@ private:
             }
         }
 
+        // Only a coordinate whose commands all went through is published below: the mount points by its own site, so a
+        // configured value it did not take must not become the driver's site.
+        bool lat_taken = false, lon_taken = false;
         if (lat.has_value()) {
             double latitude = lat.value();
-            retry_mount_command(
+            const bool latitude_sent = retry_mount_command(
                 "site latitude",
                 [&]() {
                     gated_write([&] {
@@ -4794,12 +4858,13 @@ private:
                     });
                 },
                 &ctx);
-            retry_mount_command(
+            const bool hemisphere_sent = retry_mount_command(
                 "hemisphere", [&]() { gated_write([&] { protocol.set_hemisphere(latitude >= 0.0); }); }, &ctx);
+            lat_taken = latitude_sent && hemisphere_sent;
         }
         if (lon.has_value()) {
             double longitude = lon.value();
-            retry_mount_command(
+            lon_taken = retry_mount_command(
                 "site longitude",
                 [&]() {
                     gated_write([&] {
@@ -4808,6 +4873,25 @@ private:
                     });
                 },
                 &ctx);
+        }
+
+        const bool lat_failed = lat.has_value() && !lat_taken;
+        const bool lon_failed = lon.has_value() && !lon_taken;
+        if (lat_failed || lon_failed) {
+            // A failed write can still have reached the mount (only its reply was lost), so ask the mount which site it
+            // has. When that read fails too, a coordinate whose write failed is unknown: the next read asks the mount
+            // again, and nothing serves the connect's value or computes with it.
+            try {
+                exchange([&] { cache_site_locked(protocol.get_site_info(), clock_.now()); });
+            } catch (const std::exception& e) {
+                ALPACA_LOG_WARN("iOptron",
+                                std::string("Failed to read the site after a failed site write: ") + e.what());
+                StateLock lock(lock_gate_, StateLock::Mode::State);
+                if (!connected_ || ctx.stop_reason() != util::StopReason::None) return;
+                if (lat_failed) site_latitude_known_ = false;
+                if (lon_failed) site_longitude_known_ = false;
+                site_info_valid_ = false;
+            }
         }
 
         util::UtcOffset synced_time;
@@ -4866,12 +4950,12 @@ private:
                 return;
             }
             // A client site write after our own send is later on the wire, so it keeps its value.
-            if (lat.has_value() && lat_generation == site_latitude_write_generation_) {
+            if (lat_taken && lat_generation == site_latitude_write_generation_) {
                 site_latitude_cached_ = lat.value();
                 hemisphere_north_ = (lat.value() >= 0.0);
                 note_site_coordinate_locked(site_latitude_known_);
             }
-            if (lon.has_value() && lon_generation == site_longitude_write_generation_) {
+            if (lon_taken && lon_generation == site_longitude_write_generation_) {
                 site_longitude_cached_ = lon.value();
                 note_site_coordinate_locked(site_longitude_known_);
             }
@@ -5239,6 +5323,16 @@ private:
     // them), so AbortSlew turns Tracking back on (issue #2000). False for an Alt/Az slew, cleared by a superseding
     // initiator and by AbortSlew.
     mutable bool equatorial_slew_ = false;
+    // Under mutex_: the GOTO that the mount runs owes a :ST0#: tracking the firmware turns on when it lands is turned
+    // off again (stop_tracking_after_slew_locked()). Set when the mount takes (or may have taken) an Alt/Az GOTO, or by
+    // a client's Tracking=false while a GOTO moves, never by a slew the mount refused. It outlives slew_in_progress_,
+    // since the GOTO can run on when the driver no longer follows it. Cleared when the poll sees the mount
+    // at rest, by a :ST0# that could not be sent, a client's Tracking=true, an AbortSlew that turns Tracking on, an
+    // equatorial GOTO the mount took, a connect and a disconnect.
+    mutable bool untrack_after_slew_ = false;
+    // Under mutex_: the client's last Tracking write since the last motion command, none after a new one. Read only for
+    // a slew: a write between an async slew's initiator and its :MS1# must hold at the landing.
+    mutable std::optional<bool> tracking_write_in_slew_;
     mutable DriverMotion driver_motion_ = DriverMotion::None;
     // Under mutex_: until when a Park or :MH# FindHome that stopped may still report its arrival. Empty while it moves.
     mutable std::optional<std::chrono::steady_clock::time_point> arrival_deadline_;

@@ -387,6 +387,13 @@ datagrams before each send so replies cannot get off-by-one.
   the count-frame FindHome settle after their landing. Never settle between a goto leg and its landing check: tracking
   is off there, so the sky moves on, the check reads a miss and each re-goto settles again. The mount tracks in the
   settle time, so the limit guard runs there (`tracking_restart_pending_locked()`).
+- **Two stopped axes are no proof of a landing (#3987).** A stall or a stop from another controller ends a GOTO short.
+  Before `parked_` or `at_home_` is set, the body reads both axes again and compares them with the axis angles it sent
+  them to (`axes_at_locked()`, 0.1 degrees on each axis): Park after the settle time and the tracking stop, the
+  count-frame FindHome at the same point, and AutoHome before it writes home into the count frame with `:E`. Outside
+  that, the body throws: Slewing raises the error, AtPark and AtHome stay false, and a second command works. 0.1 degrees
+  is wide for a good landing (the largest measured residual is 11 counts, 1.5 arc seconds). Tests: the `(#3987)` cases
+  in `test_skywatcher_async_slew_failure.cpp` and the `StoppedParkRaises` scenario. Fake-only: no hardware check.
 - **Slewing must be a STATE FLAG spanning the whole goto + landing refinement**
   (`goto_in_progress_`, same pattern as `parking_`/`homing_`), never a timed
   hold: the old 3 s timed slew window expired during a slow refine iteration

@@ -542,6 +542,110 @@ TEST_CASE("SkyWatcher async - count-frame FindHome rejects a short landing", "[s
     driver->set_connected(false);
 }
 
+// #3987: a Park whose axis ends its GOTO short (a stall, a stop from another controller) is a failed Park. One axis at
+// a time, on a board with home sensors and one without, and with a park position away from home.
+TEST_CASE("SkyWatcher async - a Park whose axis stops short raises, and a second Park parks (#3987)",
+          "[skywatcher][async][parkfailure]") {
+    const int channel = GENERATE(1, 2);
+    const bool home_sensors = GENERATE(true, false);
+    CAPTURE(channel, home_sensors);
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(home_sensors ? alpacacore::test::FakeMountProfile::wave_100i()
+                                           : alpacacore::test::FakeMountProfile::eqm35_pro(),
+                              clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    mount.jump_axis_degrees(1, 10.0);
+    mount.jump_axis_degrees(2, 15.0);
+    driver->set_park();
+    mount.jump_axis_degrees(1, 40.0);
+    mount.jump_axis_degrees(2, 45.0);
+
+    driver->park();
+    REQUIRE(run_clock_until(clock, [&] { return mount.axis_in_goto(channel); }, std::chrono::milliseconds(10000)));
+    mount.set_axis_running(channel, false, /*speed_mode=*/false);
+    std::string message;
+    REQUIRE(run_clock_until(
+        clock,
+        [&] {
+            CHECK_FALSE(driver->get_at_park());
+            const auto read = read_slewing(*driver, &message);
+            REQUIRE(read != SlewingRead::False);
+            return read == SlewingRead::Threw;
+        },
+        std::chrono::milliseconds(60000)));
+    CHECK(message.find("Park failed: the axes stopped short of the park position") != std::string::npos);
+    CHECK_FALSE(driver->get_at_park());
+    CHECK_FALSE(driver->get_at_home());
+
+    driver->park();
+    REQUIRE(run_clock_until(clock, [&] { return driver->get_at_park(); }, std::chrono::milliseconds(60000)));
+    CHECK(read_slewing(*driver) == SlewingRead::False);
+    CHECK(std::abs(mount.axis_degrees(1) - 10.0) < 0.001);
+    CHECK(std::abs(mount.axis_degrees(2) - 15.0) < 0.001);
+    driver->set_connected(false);
+}
+
+// #3987: a landing that still creeps in when the settle wait gives up is a good Park: 0.08 degrees of axis is far more
+// than any measured landing residual (11 counts, 1.5 arc seconds).
+TEST_CASE("SkyWatcher async - a Park that lands within 0.1 degrees of the park position is parked (#3987)",
+          "[skywatcher][async][parkfailure]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    mount.jump_axis_degrees(1, 5.0);
+    mount.jump_axis_degrees(2, 5.0);
+    mount.land_short_by(1, 1, 0.08, 3600000);
+    mount.land_short_by(2, 1, 0.08, 3600000);
+
+    driver->park();
+    REQUIRE(run_clock_until(
+        clock, [&] { return read_slewing(*driver) != SlewingRead::True; }, std::chrono::milliseconds(60000)));
+    CHECK(read_slewing(*driver) == SlewingRead::False);
+    CHECK(driver->get_at_park());
+    CHECK(std::abs(mount.axis_degrees(1)) > 0.05);
+    CHECK(std::abs(mount.axis_degrees(2)) > 0.05);
+    driver->set_connected(false);
+}
+
+// #3987: AutoHome writes home into the count frame where its last approach ends, so an approach that ends short must
+// write nothing: every later position would be off by the missing part.
+TEST_CASE("SkyWatcher async - an AutoHome whose last approach stops short raises and keeps the count frame (#3987)",
+          "[skywatcher][async][homefailure]") {
+    const int channel = GENERATE(1, 2);
+    CAPTURE(channel);
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    mount.set_home_index_degrees(1, 2.0);
+    mount.set_home_index_degrees(2, 2.0);
+    auto driver = connected_driver(mount, clock);
+
+    driver->find_home();
+    // The starts of one axis: the step off the sensor, the detect sweep, the back-off, the last approach.
+    REQUIRE(run_clock_until(
+        clock, [&] { return mount.start_count(channel) == 4 && mount.axis_in_goto(channel); },
+        std::chrono::milliseconds(120000)));
+    mount.set_axis_running(channel, false, /*speed_mode=*/false);
+    std::string message;
+    REQUIRE(run_clock_until(
+        clock,
+        [&] {
+            REQUIRE_FALSE(driver->get_at_home());
+            return read_slewing(*driver, &message) == SlewingRead::Threw;
+        },
+        std::chrono::milliseconds(60000)));
+    CHECK(message.find("FindHome failed: AutoHome: the axes stopped short of the home index") != std::string::npos);
+    CHECK_FALSE(driver->get_at_home());
+    CHECK(mount.frames_seen('E') == 0);
+
+    driver->find_home();
+    REQUIRE(run_clock_until(clock, [&] { return driver->get_at_home(); }, std::chrono::milliseconds(300000)));
+    CHECK(std::abs(mount.physical_degrees(channel) - 2.0) < 0.001);
+    driver->set_connected(false);
+}
+
 // open-astro#2552: a MoveAxis takes no slew-slot claim, so it does not supersede a FindHome body, and a rate-0
 // MoveAxis on an axis with no jog commands nothing at all. Neither may hide the body's later failure. Both used to
 // start a new failure epoch, and the body's failure path then returned before it dropped homing_: Slewing read

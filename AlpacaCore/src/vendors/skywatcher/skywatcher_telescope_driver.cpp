@@ -1803,10 +1803,15 @@ public:
             });
     }
 
-    // The cached axis angles are the count frame's home (0, 0), within 0.1 degrees. Under mutex_, after a refresh.
-    bool axes_at_home_locked() const {
-        return std::abs(cached_ra_axis_deg_) < 0.1 && std::abs(cached_dec_axis_deg_) < 0.1;
+    // The cached axis angles are the given ones within 0.1 degrees: far wider than a real landing's residual (11
+    // counts, 1.5 arc seconds, on the EQM-35 Pro) and far under any stop on the way (#3987). Under mutex_, after a
+    // refresh.
+    bool axes_at_locked(double ra_axis_deg, double dec_axis_deg) const {
+        return std::abs(cached_ra_axis_deg_ - ra_axis_deg) < 0.1 && std::abs(cached_dec_axis_deg_ - dec_axis_deg) < 0.1;
     }
+
+    // The count frame's home (0, 0).
+    bool axes_at_home_locked() const { return axes_at_locked(0.0, 0.0); }
 
     // Park is an asynchronous initiator (ITelescopeV4): dispatch the park slew
     // in the background and return inside the STANDARD response target; AtPark
@@ -1875,6 +1880,12 @@ public:
                         return;  // superseded: the newer operation owns the axes
                     }
                     set_tracking_locked(lock, false);
+                    // Two stopped axes are no proof of the park position: a stall or a stop from another controller
+                    // ends the GOTO short (#3987).
+                    refresh_position_cache_locked(true);
+                    if (!axes_at_locked(target_ra_axis, target_dec_axis)) {
+                        throw AlpacaException("the axes stopped short of the park position");
+                    }
                     // AtPark and Slewing flip in the same locked step: no window
                     // where a poller can see Slewing false with AtPark false.
                     if (owns_slew_state_locked(ctx)) {
@@ -6412,9 +6423,14 @@ private:
         dispatch_goto_locked(lock, idx_to_deg(0, home_idx[0]) - 10.0, idx_to_deg(1, home_idx[1]) - 10.0,
                              /*compensate_backlash=*/false);
         autohome_wait_axes_stopped(lock);
-        dispatch_goto_locked(lock, idx_to_deg(0, home_idx[0]), idx_to_deg(1, home_idx[1]),
-                             /*compensate_backlash=*/false);
+        const double index_deg[2] = {idx_to_deg(0, home_idx[0]), idx_to_deg(1, home_idx[1])};
+        dispatch_goto_locked(lock, index_deg[0], index_deg[1], /*compensate_backlash=*/false);
         autohome_wait_axes_stopped(lock);
+        // The stamp below makes this position home, so an approach that ended short must not reach it (#3987).
+        refresh_position_cache_locked(true);
+        if (!axes_at_locked(index_deg[0], index_deg[1])) {
+            throw AlpacaException("AutoHome: the axes stopped short of the home index");
+        }
         proto.set_position(kAxisRa, kHomeCounts);
         proto.set_position(kAxisDec, kHomeCounts);
         pointing_branch_ = 1;  // open-astro#459: re-anchored at home, no branch commanded yet
