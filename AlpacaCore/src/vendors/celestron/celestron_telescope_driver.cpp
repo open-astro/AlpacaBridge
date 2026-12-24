@@ -2005,7 +2005,11 @@ public:
             axis = direction <= 1 ? 1 : 0;
             motion_owner_.check_pulse_axis(axis);  // refuse before the pier read, while the initiator lock holds
             // #3306: refused on the axis a GOTO or FindHome still drives after a jog took the other one from it.
-            if ((goto_axes_ & util::MotionOwner::axes_of(util::MotionCommand::PulseGuide, axis)) != 0) {
+            // #4014: on both axes while the check of a stopped home search runs. The pulse's claim would end that
+            // check, which alone ends the record of the search.
+            const bool home_stop_check = goto_axes_ != 0 && goto_is_home_ && abort_verify_.running();
+            if (home_stop_check ||
+                (goto_axes_ & util::MotionOwner::axes_of(util::MotionCommand::PulseGuide, axis)) != 0) {
                 throw AlpacaException(kPulseRefusedText, AlpacaError::InvalidOperation);
             }
             const int sign = (direction == 0 || direction == 3) ? 1 : -1;
@@ -2621,7 +2625,9 @@ public:
                 last_home_error_.clear();
                 last_slew_error_ = "Unpark could not stop the park slew: " + stop_error;
             }
-            start_stop_check(lock, "Unpark", stop_error, verify_stop);  // verified as AbortSlew's are (#2409)
+            // Verified as AbortSlew's stops are (#2409). With no stop sent there is nothing to check: the check of a
+            // home search would stop it (#4014).
+            if (was_parking) start_stop_check(lock, "Unpark", stop_error, verify_stop);
         }
         if (!stop_error.empty()) {
             throw AlpacaException("Unpark could not stop the park slew: " + stop_error, AlpacaError::DriverException);
@@ -2845,15 +2851,16 @@ public:
     }
 
     // #2409, #3921: the check that follows a caller's stop, answered or failed. Under mutex_, released around the start
-    // and held again on return: publishes Slewing true and starts verify_abort_stop() on abort_verify_. The check
-    // watches the motion owner's axes from now (observe(), after the caller's stop cancelled them): a newer motion
-    // command claims them, a newer stop or a disconnect cancels them, and either ends the check. A refused worker
-    // leaves the stop unverified. Retain both the initiating failure and the reason the stop could not be checked.
-    // `stop_error` (#3921): why the caller's stop failed; its failure is stored. The check then sends the stops again
-    // and keeps that failure whatever it finds; it ends the motion state only once a stop was answered and the mount
-    // is still. On a lost link nothing can be sent: Slewing stays true, so the next Connect owes the stop
-    // (relink_stop_). An answered stop is checked only when `verify_answered`, or when a home search may still drive an
-    // axis (#4014): the end of a home search that was stopped can be read by this check only (goto_axes_).
+    // and held again on return: publishes Slewing true and starts verify_abort_stop() on abort_verify_. Call it only
+    // when a stop was sent, or when the motion has no owner: the check stops what it finds moving. The check watches
+    // the motion owner's axes from now (observe(), after the caller's stop cancelled them): a newer motion command
+    // claims them, a newer stop or a disconnect cancels them, and either ends the check. A refused worker leaves the
+    // stop unverified. Retain both the initiating failure and the reason the stop could not be checked. `stop_error`
+    // (#3921): why the caller's stop failed; its failure is stored. The check then sends the stops again and keeps that
+    // failure whatever it finds; it ends the motion state only once a stop was answered and the mount is still. On a
+    // lost link nothing can be sent: Slewing stays true, so the next Connect owes the stop (relink_stop_). An answered
+    // stop is checked only when `verify_answered`, or when a home search may still drive an axis (#4014): the end of a
+    // home search that was stopped can be read by this check only (goto_axes_).
     void start_stop_check(std::unique_lock<std::mutex>& lock, const char* who, const std::string& stop_error,
                           bool verify_answered = false) {
         const bool stop_answered = stop_error.empty();
@@ -4963,7 +4970,8 @@ private:
     // the GOTO (#2458). mutex_; `goto_is_home_` says that the motion is a home search. The poll reads its end with
     // MC_LEVEL_DONE, and that of a GOTO with MC_SLEW_DONE. A home search that was stopped may never report its end
     // (TODO: not measured on a mount), so the check of a stop ends it: start_stop_check() starts one after every stop
-    // of both axes while the search is recorded here.
+    // of both axes while the search is recorded here, and a PulseGuide, whose claim would end that check, is refused on
+    // both axes while it runs. An Unpark with no Park in flight sends no stop and starts no check.
     mutable std::uint8_t goto_axes_ = 0;
     mutable bool goto_is_home_ = false;
     std::optional<util::MotionClaim> settling_;  // the blocking slew that landed and waits out SlewSettleTime

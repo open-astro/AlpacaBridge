@@ -1048,18 +1048,20 @@ TEST_CASE("Celestron motion owner - a GOTO or FindHome that was stopped blocks n
         AllStopsLost,
         SlewOverJog,
         ParkBeforeGoto,
-        RefusedStart
+        RefusedStart,
+        AbortAfterJog
     };
     const bool home = GENERATE(false, true);
     const auto end =
         GENERATE(End::Abort, End::AbortResent, End::Failure, End::RefusedCap, End::AbortAgain, End::AbortNotVerified,
-                 End::AllStopsLost, End::SlewOverJog, End::ParkBeforeGoto, End::RefusedStart);
+                 End::AllStopsLost, End::SlewOverJog, End::ParkBeforeGoto, End::RefusedStart, End::AbortAfterJog);
+    const int first_axis = GENERATE(0, 1);         // the axis that the client guides first, and the one that it jogs
     const bool move_axis = GENERATE(false, true);  // the last stop: AbortSlew or MoveAxis(axis, 0)
     const bool hand_controller = GENERATE(true, false);
     const bool stops_itself =
         end == End::Failure || end == End::RefusedCap || end == End::SlewOverJog || end == End::ParkBeforeGoto;
     if (stops_itself && move_axis) return;  // the client sends no stop here
-    CAPTURE(home, end, move_axis, hand_controller);
+    CAPTURE(home, end, first_axis, move_axis, hand_controller);
     alpacacore::test::Latch body;
     NexstarRig rig(300, kKnownModel, hand_controller);
     const alpacacore::test::ReleaseLatchOnExit release_body{body};
@@ -1068,7 +1070,10 @@ TEST_CASE("Celestron motion owner - a GOTO or FindHome that was stopped blocks n
     const auto refuse = [](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     };
-    const auto stop = [&] { move_axis ? driver.move_axis(0, 0.0) : driver.abort_slew(); };
+    const auto stop = [&] { move_axis ? driver.move_axis(first_axis, 0.0) : driver.abort_slew(); };
+    const auto pulse_code = [&](int axis) {
+        return alpacacore::test::error_code_of([&] { driver.pulse_guide(axis == 0 ? 2 : 0, 100); });
+    };
     const auto wait_error = [&](const char* text) {
         REQUIRE(alpacacore::test::step_until(rig.clock,
                                              [&] { return slewing_error(driver).find(text) != std::string::npos; }));
@@ -1094,7 +1099,7 @@ TEST_CASE("Celestron motion owner - a GOTO or FindHome that was stopped blocks n
             break;
         case End::RefusedCap:
             seams.move_axis_cap_spawn.set(refuse);
-            require_alpaca_error([&] { driver.move_axis(0, 0.5); }, alpacacore::AlpacaError::DriverException);
+            require_alpaca_error([&] { driver.move_axis(first_axis, 0.5); }, alpacacore::AlpacaError::DriverException);
             break;
         case End::AbortAgain:
             rig.lose_cancels = 1;
@@ -1118,14 +1123,14 @@ TEST_CASE("Celestron motion owner - a GOTO or FindHome that was stopped blocks n
             stop();
             break;
         case End::SlewOverJog:
-            driver.move_axis(0, 0.5);
+            driver.move_axis(first_axis, 0.5);
             rig.lose_cancels = 1;
             driver.slew_to_coordinates_async(5.5, 20.0);
             wait_error("the running MoveAxis could not be stopped");
             break;
         case End::ParkBeforeGoto:
             seams.slew_spawn.set(alpacacore::test::spawn_held_by(body));
-            if (!hand_controller) driver.move_axis(0, 0.5);
+            if (!hand_controller) driver.move_axis(first_axis, 0.5);
             driver.park();
             REQUIRE(body.wait_entered());
             rig.st->aligned = false;
@@ -1139,17 +1144,45 @@ TEST_CASE("Celestron motion owner - a GOTO or FindHome that was stopped blocks n
             require_alpaca_error([&] { driver.slew_to_coordinates_async(5.5, 20.0); },
                                  alpacacore::AlpacaError::DriverException);
             break;
+        case End::AbortAfterJog:
+            driver.move_axis(first_axis, 0.5);
+            stop();
+            break;
     }
-    if (end == End::Abort || end == End::AbortResent) {  // the stop is not checked yet
-        CHECK(alpacacore::test::error_code_of([&] { driver.pulse_guide(0, 100); }) ==
-              alpacacore::AlpacaError::InvalidOperation);
+    // The stop is not checked yet. After a home search, a pulse on the axis of the MoveAxis would end that check too.
+    if (end == End::Abort || end == End::AbortResent || (end == End::AbortAfterJog && home)) {
+        CHECK(pulse_code(first_axis) == alpacacore::AlpacaError::InvalidOperation);
     }
     CHECK(alpacacore::test::step_until(rig.clock, [&] {
         cel::poll_status_now_for_testing(driver);  // it asks the motors as well
-        return alpacacore::test::error_code_of([&] { driver.pulse_guide(0, 100); }) == 0;
+        const int first = pulse_code(first_axis);
+        return pulse_code(1 - first_axis) == 0 && first == 0;
     }));
-    CHECK_NOTHROW(driver.pulse_guide(0, 100));
-    CHECK_NOTHROW(driver.pulse_guide(2, 100));
+}
+
+// An Unpark with no Park in flight sends no stop, so it must not check one: the check would stop the home search, or
+// take axes that have not started to move for a mount that stands still.
+TEST_CASE("Celestron motion owner - an Unpark during a FindHome leaves the home search alone (#4014)",
+          "[celestron][telescope][pulseguide][motion-owner][goto-safety]") {
+    const bool position_changes = GENERATE(false, true);
+    const bool hand_controller = GENERATE(true, false);
+    CAPTURE(position_changes, hand_controller);
+    NexstarRig rig(6000, kKnownModel, hand_controller);
+    auto& driver = *rig.driver;
+    rig.st->hold_home = true;
+    driver.find_home();
+    rig.st->unsettled = position_changes;
+    driver.unpark();
+    step_virtual(rig.clock, 3s);
+    CHECK(rig.st->cancel_goto_count == 0);
+    CHECK(zero_rate_stops(*rig.st, 0) + zero_rate_stops(*rig.st, 1) == 0);
+    CHECK(driver.get_slewing());
+    CHECK(alpacacore::test::error_code_of([&] { driver.pulse_guide(0, 100); }) ==
+          alpacacore::AlpacaError::InvalidOperation);
+    rig.st->unsettled = rig.st->hold_home = false;
+    REQUIRE(cel::poll_status_now_for_testing(driver));
+    CHECK(driver.get_at_home());
+    CHECK_FALSE(driver.get_slewing());
 }
 
 // The jog ends with its own stop, and FindHome is only on the wire: the RA motor homes and Dec waits for its command.
