@@ -238,6 +238,7 @@ public:
         shutdown_connection();
         stop_move_axis_caps();
         proxy_.stop();
+        stop_jogs_at_removal();
     }
 
     int get_device_number() const override { return device_number_; }
@@ -577,7 +578,7 @@ public:
         }
         require_frame();
         run([this, side](util::OperationContext& ctx) {
-            owned_motion("sideofpier", {{"SideOfPier", std::to_string(side)}});
+            replacing_motion("sideofpier", {{"SideOfPier", std::to_string(side)}});
             started_motion(ctx);
         });
     }
@@ -628,14 +629,9 @@ public:
         const auto index = static_cast<std::size_t>(axis);
         if (stop) {
             run(
-                [this, axis, index](util::OperationContext&) {
-                    put_axis_stop(axis);
-                    move_axis_cap_[index]->cancel();
-                    proxy_.with_state([this, index](Proxy::State&) {
-                        axis_moving_[index] = false;
-                        motion_error_.clear();
-                        offset_model_.drop(proxy_.clock().now());
-                    });
+                [this, axis](util::OperationContext&) {
+                    end_jog(axis);
+                    proxy_.with_state([this](Proxy::State&) { motion_error_.clear(); });
                 },
                 /*stop=*/true);
             return;
@@ -677,8 +673,8 @@ public:
         util::check_equatorial_slew_arguments(ra, dec, "SlewToCoordinatesAsync");
         require_frame();
         run([this, ra, dec](util::OperationContext& ctx) {
-            owned_motion("slewtocoordinatesasync",
-                         {{"RightAscension", number_text(ra)}, {"Declination", number_text(dec)}});
+            replacing_motion("slewtocoordinatesasync",
+                             {{"RightAscension", number_text(ra)}, {"Declination", number_text(dec)}});
             started_motion(ctx);
             read_targets(ctx);
         });
@@ -687,7 +683,7 @@ public:
     void slew_to_target_async() override {
         require_frame();
         run([this](util::OperationContext& ctx) {
-            owned_motion("slewtotargetasync");
+            replacing_motion("slewtotargetasync");
             started_motion(ctx);
         });
     }
@@ -696,7 +692,8 @@ public:
         util::check_alt_az_arguments(kLimits, altitude, azimuth, "SlewToAltAzAsync");
         require_frame();
         run([this, altitude, azimuth](util::OperationContext& ctx) {
-            owned_motion("slewtoaltazasync", {{"Altitude", number_text(altitude)}, {"Azimuth", number_text(azimuth)}});
+            replacing_motion("slewtoaltazasync",
+                             {{"Altitude", number_text(altitude)}, {"Azimuth", number_text(azimuth)}});
             started_motion(ctx);
         });
     }
@@ -717,7 +714,7 @@ public:
     void park() override {
         require_frame();
         run([this](util::OperationContext& ctx) {
-            owned_motion("park");
+            replacing_motion("park");
             started_motion(ctx);
         });
     }
@@ -725,7 +722,7 @@ public:
     void find_home() override {
         require_frame();
         run([this](util::OperationContext& ctx) {
-            owned_motion("findhome");
+            replacing_motion("findhome");
             started_motion(ctx);
         });
     }
@@ -1068,13 +1065,43 @@ private:
         }
     }
 
-    void put_axis_stop(int axis) { proxy_.client().put("moveaxis", {{"Axis", std::to_string(axis)}, {"Rate", "0"}}); }
+    // owned_motion() for a command that replaces a jog (a GoTo, Park, FindHome or flip): each axis this server's
+    // MoveAxis still runs is stopped first (#3905). Else its cap, a Disconnect or the destructor would send that axis's
+    // stop during the new motion. A stop the upstream did not take fails the command, and the jog stays capped.
+    void replacing_motion(const char* member, const RemoteParams& params = {}) {
+        proxy_.require_sendable();
+        for (int axis = 0; axis < kAxes; ++axis) {
+            if (axis_moving(axis)) end_jog(axis);
+        }
+        owned_motion(member, params);
+    }
+
+    // In a command body: MoveAxis(axis, 0), then the end of its cap and of this server's jog. Throws, with both kept,
+    // when the upstream did not take the stop.
+    void end_jog(int axis) {
+        put_axis_stop(axis);
+        move_axis_cap_[static_cast<std::size_t>(axis)]->cancel();
+        proxy_.with_state([this, axis](Proxy::State&) {
+            axis_moving_[static_cast<std::size_t>(axis)] = false;
+            move_axis_leases().note_axis_stopped(axis);  // #2856: so does the book's MoveAxis
+            offset_model_.drop(proxy_.clock().now());
+        });
+    }
+
+    static RemoteParams axis_stop_params(int axis) { return {{"Axis", std::to_string(axis)}, {"Rate", "0"}}; }
+
+    void put_axis_stop(int axis) { proxy_.client().put("moveaxis", axis_stop_params(axis)); }
 
     // MoveAxis(axis, 0) with no lock held, best effort: true when the upstream answered (an error answer included),
-    // false when the call got no usable reply. Logged either way; it never throws.
-    bool send_axis_stop(int axis, const char* why) {
+    // false when no call got a usable reply. One call, or with `tries` that many of put_stop()'s. Logged either way; it
+    // never throws.
+    bool send_axis_stop(int axis, const char* why, std::optional<int> tries = std::nullopt) {
         try {
-            put_axis_stop(axis);
+            if (tries) {
+                proxy_.put_stop("moveaxis", axis_stop_params(axis), *tries);
+            } else {
+                put_axis_stop(axis);
+            }
             return true;
         } catch (const RemoteTransportError& e) {
             ALPACA_LOG_WARN(detail::kComponent,
@@ -1117,6 +1144,18 @@ private:
                 proxy_.with_state([this](Proxy::State&) { relink_stop_.note_link_lost(true); });
                 break;
             }
+        }
+    }
+
+    // The destructor, after every thread is joined: a removal and a service shutdown reach this driver only here
+    // (#3904). Each axis this server's MoveAxis still runs gets its stop, on this thread. No Connect follows that could
+    // send a lost stop again, so it is repeated here. The bound: three tries for the first axis that gets no reply,
+    // then one for each axis after it, each of kStopTryTimeout. Not on a lost link: nothing answers there.
+    void stop_jogs_at_removal() {
+        if (!proxy_.connected()) return;
+        int tries = detail::kStopTries;
+        for (int axis = 0; axis < kAxes; ++axis) {
+            if (axis_moving(axis) && !send_axis_stop(axis, "at removal", tries)) tries = 1;
         }
     }
 

@@ -93,7 +93,9 @@ Config (`remotealpaca_fields.h`, the same four fields for every proxied device t
   PUT with `UpstreamProxy::checked_put()`, which refuses it (`NotConnected`) from the start of a Disconnect
   (`DisconnectScope`), and in a later connect session than the one the command came in. A command that needs two PUTs
   checks before the first only. A stop uses a plain `client().put()`: AbortSlew, Halt, HaltCover, AbortExposure,
-  StopExposure, `MoveAxis(axis, 0)` and CancelAsync. A stop that arrives while the Disconnect joins the slot waits for
+  StopExposure, `MoveAxis(axis, 0)` and CancelAsync. HaltCover and the Telescope destructor's jog stops use
+  `UpstreamProxy::put_stop()`, which sends a stop with no usable reply again, three tries of 2 s in all, because nothing
+  repeats those later (#4013); a refused connection is a lost link and is not tried again. A stop that arrives while the Disconnect joins the slot waits for
   the join (`slot_gate_`) and then goes out. A new command uses `checked_put()` unless it only stops something, and gets
   a row in `test_remotealpaca_commands_after_disconnect.cpp`.
 - Actions and `Command*` are not forwarded (`ActionNotImplemented`, `NotImplemented`).
@@ -297,6 +299,16 @@ bound. The mount rules apply on top (AGENTS.md: ConformU telescope runs on a bar
   as a command, so they queue behind a move already sent; from the Disconnect's start every other body refuses its
   PUT (`checked_put()`, `require_sendable()` in `owned_motion()`), and the caps are joined after the stops. The first stop with no reply owes the relink stop. `AbortSlew` and
   `MoveAxis(axis, 0)` cancel a cap only once the upstream answered the stop.
+- **Removal and service shutdown** reach the driver only through its destructor (#4013). After it joined the
+  connection task, the caps, the poll and the command slot, it stops each axis this server's `MoveAxis` still runs, on
+  its own thread and only while connected (a latched fault does not hold the stop back). No Connect follows that could
+  send a lost stop again, so it uses `put_stop()`: three tries for the first axis with no reply, then one for each axis
+  after it, so at most 10 s for three axes, after the calls the joins waited for. It forwards no Disconnect, as the
+  other proxied devices do not.
+- **A command that replaces a jog stops it first** (#3905): a GoTo, `Park`, `FindHome` or `SideOfPier` write sends
+  `MoveAxis(axis, 0)` for each axis this server moves and ends its cap, then its own PUT (`replacing_motion()`). So no
+  cap, Disconnect or removal sends a jog's stop during the new motion. A stop the upstream did not take fails the
+  command, and the jog stays capped.
 
 #### The Focuser proxied device (issue #1753 slice 5, #2707)
 
@@ -461,7 +473,8 @@ bound.
   command and writes `CalibratorState` `NotReady` through, and `CalibratorChanging` true from a V2 upstream; CalibratorOn
   also writes `Brightness` as sent. Only the poll writes the calibrator `Ready` or `Off`.
 - **HaltCover** is forwarded even while the link is faulted: the safety stop is refused only for a lost link
-  (`NotConnected`). Its body writes `CoverMoving` false through and then reads the upstream's `CoverState` and writes it
+  (`NotConnected`). One with no usable reply is sent again (`put_stop()`, decision 0030 rule 2); after the third try it
+  throws `DriverException` with the move still reported. Its body writes `CoverMoving` false through and then reads the upstream's `CoverState` and writes it
   through (only the upstream knows where the cover stopped); a read with no usable reply leaves it to the next poll and
   does not fail the Halt. A HaltCover sent while an OpenCover's body runs waits for it (the caller order above).
 - A refused connection on any command is a lost link at once; another call with no reply is `DriverException`.
