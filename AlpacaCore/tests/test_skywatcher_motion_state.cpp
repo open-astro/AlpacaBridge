@@ -49,6 +49,7 @@ using alpacacore::test::FakeMountProfile;
 using alpacacore::test::FakeSkyWatcherMount;
 using alpacacore::test::FakeTaskClock;
 using alpacacore::test::step_until;
+using alpacacore::test::wait_until;
 using namespace std::chrono_literals;
 
 // A connected driver and its board on one clock.
@@ -336,7 +337,15 @@ TEST_CASE("SkyWatcher state - a command on one axis leaves the lost stop of the 
         return;
     }
     const int moved = next == "Tracking" ? 0 : 1 - lost;
-    rig.call([&] { next == "Tracking" ? rig.driver->set_tracking(true) : rig.driver->move_axis(moved, 0.5); });
+    const auto command = [&] {
+        rig.call([&] { next == "Tracking" ? rig.driver->set_tracking(true) : rig.driver->move_axis(moved, 0.5); });
+    };
+    if (stop == "AbortSlew" && refused) {
+        // The Park refuses the command until its cancelled body has ended, on a thread that waits for no clock.
+        REQUIRE(wait_until([&] { return error_code_of(command) == 0; }));
+    } else {
+        command();
+    }
     const int stops = rig.mount.stop_count(moved + 1);
     if (lost != moved) {
         CHECK_FALSE(rig.idle());
@@ -349,6 +358,98 @@ TEST_CASE("SkyWatcher state - a command on one axis leaves the lost stop of the 
     CHECK(rig.mount.stop_count(moved + 1) == stops);
     CHECK(rig.slewing_error().empty());
     CHECK(rig.idle() == (next == "Tracking"));
+    rig.driver->set_connected(false);
+}
+
+// #4018: AbortSlew turns Tracking on again once RA has braked, and it waits for that with the locks free. A command
+// that another client sends in that time takes its axis from AbortSlew's stop check: the check sends that axis no stop.
+TEST_CASE("SkyWatcher state - AbortSlew leaves an axis that a command took while RA braked to that command (#4018)",
+          "[skywatcher][async][abort][moveaxis][goto-safety]") {
+    struct Command {
+        std::string name;
+        double dec_rate;  // arcsec/s: AbortSlew restarts this offset too, and may refuse a Dec jog for it
+    };
+    const auto [next, dec_rate] =
+        GENERATE(Command{"Tracking", 0.0}, Command{"Tracking", 10.0}, Command{"MoveAxis 0", 0.0},
+                 Command{"MoveAxis 0", 10.0}, Command{"MoveAxis 1", 0.0});
+    const auto delay = GENERATE(50ms, 150ms, 300ms, 450ms, 600ms);
+    CAPTURE(next, dec_rate, delay.count());
+    Rig rig(FakeMountProfile::rig_mc347());  // ":L" ramps down
+    rig.driver->set_declination_rate(dec_rate);
+    rig.start_tracking_goto();
+    rig.run_for(2s);
+    auto abort = async_on_clock(rig.clock, [&] { rig.driver->abort_slew(); });
+    rig.run_for(delay);
+    REQUIRE(abort.wait_for(0s) != std::future_status::ready);
+    REQUIRE(rig.mount.axis_running(1));
+    const int moved = next == "MoveAxis 1" ? 1 : 0;
+    rig.call([&] { next == "Tracking" ? rig.driver->set_tracking(true) : rig.driver->move_axis(moved, 0.5); });
+    const int stops = rig.mount.stop_count(moved + 1);
+    REQUIRE(rig.until([&] { return abort.wait_for(0s) == std::future_status::ready; }));
+    REQUIRE_NOTHROW(abort.get());
+    rig.run_for(8s);
+    CHECK(rig.mount.axis_running(moved + 1));
+    CHECK(rig.mount.stop_count(moved + 1) == stops);
+    CHECK(rig.slewing_error().empty());
+    CHECK(rig.idle() == (next == "Tracking"));
+    if (next == "Tracking") {
+        CHECK(rig.driver->get_tracking());
+        CHECK(rig.mount.axis_running(2) == (dec_rate != 0.0));
+    } else if (next == "MoveAxis 0") {
+        CHECK_FALSE(rig.mount.axis_running(2));
+    } else {
+        CHECK(rig.driver->get_tracking());
+        CHECK(rig.ra_tracks());
+    }
+    rig.driver->set_connected(false);
+}
+
+// #4018: AbortSlew's restore of Tracking claims the axes it starts. When the board refuses it, those claims are
+// AbortSlew's own, so the stop check still stops an axis that runs with Tracking off.
+TEST_CASE("SkyWatcher state - AbortSlew stops the axes when it cannot turn Tracking on again (#4018)",
+          "[skywatcher][async][abort][goto-safety]") {
+    const std::string refused = GENERATE("RA stop", "Dec start");
+    CAPTURE(refused);
+    Rig rig;
+    if (refused == "Dec start") rig.driver->set_declination_rate(10.0);
+    rig.start_tracking_goto();
+    if (refused == "RA stop") {
+        rig.mount.ignore_instant_stops(1, 1);  // RA drives on, so the restore finds it running
+        rig.mount.reject_ramped_stops(1, 1);
+    } else {
+        rig.mount.reject_start_motion(2, 1);  // after RA tracks again
+    }
+    rig.call([&] { rig.driver->abort_slew(); });
+    REQUIRE(rig.mount.axis_running(1));
+    CHECK_FALSE(rig.driver->get_tracking());
+    CHECK_FALSE(rig.idle());
+    CHECK(rig.until([&] { return !rig.mount.axis_running(1) && !rig.mount.axis_running(2); }, 3s));
+    CHECK(rig.until([&] { return rig.idle(); }, 3s));
+    CHECK(rig.slewing_error().empty());
+    rig.driver->set_connected(false);
+}
+
+// #4018: a second AbortSlew arrives while the first one waits for RA to brake, and the board loses both stops of Dec.
+// The stop check is the second one's from there: the first one, which ends later, does not replace it.
+TEST_CASE("SkyWatcher state - an AbortSlew that a newer one overtook leaves the stop check to it (#4018)",
+          "[skywatcher][async][abort][goto-safety]") {
+    Rig rig(FakeMountProfile::rig_mc347());
+    rig.start_tracking_goto();
+    rig.mount.jump_axis_degrees(2, -60.0);  // a long way to go
+    rig.run_for(2s);
+    rig.mount.ignore_instant_stops(2, 2);
+    auto abort = async_on_clock(rig.clock, [&] { rig.driver->abort_slew(); });
+    rig.run_for(150ms);
+    REQUIRE(abort.wait_for(0s) != std::future_status::ready);
+    rig.call([&] { rig.driver->abort_slew(); });
+    REQUIRE(rig.until([&] { return abort.wait_for(0s) == std::future_status::ready; }));
+    REQUIRE_NOTHROW(abort.get());
+    REQUIRE(rig.mount.axis_in_goto(2));
+    CHECK_FALSE(rig.idle());
+    CHECK(rig.until([&] { return !rig.mount.axis_running(2); }, 8s));
+    CHECK(rig.until([&] { return rig.idle(); }, 5s));
+    CHECK(rig.slewing_error().empty());
+    CHECK_FALSE(rig.mount.axis_running(1));
     rig.driver->set_connected(false);
 }
 

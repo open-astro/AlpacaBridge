@@ -530,7 +530,10 @@ datagrams before each send so replies cannot get off-by-one.
     owes a stop. The check watches those axes with `motion_owner_.observe()` (a claim that takes nothing, #2263). A
     newer motion command or stop takes its own axis from the check, which sends and reads nothing there and goes on
     for the other axis (#4018); when the check fails after that, it runs once more for the axis that is left. A check
-    with no axis left ends, and it never cancels its slot.
+    with no axis left ends, and it never cancels its slot. AbortSlew takes the watch before it turns Tracking on again
+    (below), because that waits with the locks free: a command accepted in that wait takes its axis from the check.
+    The restore's own claims do not (`AbortClaimScope`), so when the restore fails the check stops what it started.
+    With no axis left, AbortSlew starts no check: a newer AbortSlew may run its own on the same slot.
     The rig's MC 3.47 board ramps down on `:L` exactly as on `:K`, over ~0.6 s from 1 deg/s and longer from goto
     speed (measured 2026-11-29, `FakeMountProfile::rig_mc347()`); a braking axis gets `:L` again at a round's end,
     which leaves its ramp running. Until #2966 the driver had its own loop that sent no stop to a braking axis and

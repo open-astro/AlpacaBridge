@@ -3440,8 +3440,12 @@ public:
         invalidate_position_cache_locked();
         bool need_duty = false;
         bool restarted = false;
+        // What the stop check watches (open-astro#2407). Taken before the restore, which waits with the locks free: a
+        // command accepted in that wait takes its axis from the check (#4018), the restore's own claims do not.
+        util::MotionClaim abort_watch = motion_owner_.observe(util::MotionOwner::kBothAxes);
         if (restore_tracking && !link_faulted_locked()) {  // the restore is a start (open-astro#2068)
             try {
+                const AbortClaimScope own_claims(abort_watch);
                 set_tracking_locked(lock, true);
             } catch (const std::exception& e) {
                 ALPACA_LOG_WARN("SkyWatcher", std::string("AbortSlew: failed to restore tracking: ") + e.what());
@@ -3451,8 +3455,8 @@ public:
         }
         abort_restoring_tracking_ = false;
         restore_scope.flag = nullptr;  // cleared under the lock: the scope ends after the unlock below
-        // The stop check leaves an axis once a newer motion command or stop reaches it (open-astro#2407, #4018).
-        const util::MotionClaim abort_watch = motion_owner_.observe(abort_axes_at_rest_locked());
+        abort_watch.axes &= abort_axes_at_rest_locked();
+        abort_watch.axes = held_axes_locked(abort_watch);
         // A board that brakes on ":L" still reports its axes running here: Slewing reads true until the stop check
         // sees them at rest, so a client never reads a stopped mount that is still moving. A failed read leaves it
         // to the stop check.
@@ -3464,12 +3468,13 @@ public:
                     braking.axes &= ~axis;
                 }
             }
-            abort_braking_watch_ = braking;
+            // With no axis left, the watch and the stop check may be those of a newer AbortSlew.
+            if (abort_watch.axes != 0) abort_braking_watch_ = braking;
         } catch (const std::exception& e) {
             ALPACA_LOG_WARN("SkyWatcher", std::string("AbortSlew: status read after the stop failed: ") + e.what());
         }
         lock.unlock();
-        start_abort_verify(abort_watch);
+        if (abort_watch.axes != 0) start_abort_verify(abort_watch);
         // As in set_tracking(): the restore's RA stop-wait releases mutex_
         // while tracking_ reads false, and a limit guard polling in that window
         // exits, so start it (and the duty worker) again for the restored
@@ -5030,7 +5035,13 @@ private:
         if (slew_claim_) {
             return claim_both_axes_locked();
         }
-        return motion_owner_.claim(util::MotionCommand::AxisUpdate, channel - 1);
+        const util::MotionClaim claim = motion_owner_.claim(util::MotionCommand::AxisUpdate, channel - 1);
+        if (abort_claims_) {
+            const auto axis = static_cast<std::size_t>(channel - 1);
+            abort_claims_->generation[axis] = claim.generation[axis];
+            abort_claims_->cancels[axis] = claim.cancels[axis];
+        }
+        return claim;
     }
 
     // A command on both axes. Outside a slew operation (sync, reconnect) it ends at once, so it leaves a
@@ -7299,6 +7310,17 @@ private:
         SkyWatcherTelescopeDriver& driver;
         StateLock& lock;
         util::MotionClaim claim;  // the operation's newest claim
+    };
+
+    // #4018: the watch of the AbortSlew that restores tracking on this thread; null on every other thread. It follows
+    // the claims of that restore, so when the restore fails the stop check still has the axes the restore started.
+    static inline thread_local util::MotionClaim* abort_claims_ = nullptr;
+
+    struct AbortClaimScope {
+        explicit AbortClaimScope(util::MotionClaim& watch) { abort_claims_ = &watch; }
+        AbortClaimScope(const AbortClaimScope&) = delete;
+        AbortClaimScope& operator=(const AbortClaimScope&) = delete;
+        ~AbortClaimScope() { abort_claims_ = nullptr; }
     };
 
     // True when the body running on this thread has been cancelled or replaced.
