@@ -3133,8 +3133,7 @@ TEST_CASE("Player One Camera Driver - a sync Disconnect while a connect task is 
 }
 
 // Falsified by: playerone_camera_driver.cpp:275 consume_pending_disconnect() is passed true (a held connect of a
-// disconnected camera opens it before the recorded Disconnect runs); also passed false (a no-op connect of a
-// connected camera eats the recorded Disconnect and the camera stays connected).
+// disconnected camera opens it before the recorded Disconnect runs).
 TEST_CASE("Player One Camera Driver - a Disconnect recorded against a held connect wins", "[playerone][camera][unit]") {
     for (const bool connected_before : {false, true}) {
         CAPTURE(connected_before);
@@ -4508,7 +4507,7 @@ TEST_CASE("Player One Camera Driver - a relink joins the body of a loss found af
     CHECK(sdk.open_count() == sdk.close_count());
 }
 
-// Falsified by: playerone_camera_driver.cpp apply_connected() returning when consume_pending_disconnect() is true.
+// Falsified by: async_connectable.h consume_pending_disconnect() clearing pending_disconnect_ on every call.
 TEST_CASE("Player One Camera Driver - a Disconnect that overtakes a lost camera's Connect clears the loss (#3922)",
           "[playerone][camera][unit][link][issue3922]") {
     alpacacore::test::FakePlayerOneSDK sdk;

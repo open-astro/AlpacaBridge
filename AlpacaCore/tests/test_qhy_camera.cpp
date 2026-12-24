@@ -7823,8 +7823,7 @@ TEST_CASE("QHY Camera Driver - SetCCDTemperature during an exposure is taken and
     }));
 }
 
-// Falsified by: qhy_camera_driver.cpp set_connected_impl() returning on a consumed Disconnect before the teardown of
-// a lost link.
+// Falsified by: async_connectable.h consume_pending_disconnect() clearing pending_disconnect_ on every call.
 TEST_CASE("QHY Camera Driver - a Disconnect that overtakes a lost camera's Connect clears the loss (#3922)",
           "[qhy][camera][unit][link][taskclock][issue3922]") {
     auto fake = FakeQHYSDK::with_one_cooled_camera();

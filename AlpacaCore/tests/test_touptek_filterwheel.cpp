@@ -1284,7 +1284,7 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - the test seams refuse another vendo
 #endif
 
 // Issue #3922: the newer Disconnect wins, and of a lost link it still drops the reason (decision 0009 rule 5).
-// Falsified by: touptek_filterwheel_driver.cpp set_connected() returning when consume_pending_disconnect() is true.
+// Falsified by: async_connectable.h consume_pending_disconnect() clearing pending_disconnect_ on every call.
 TEST_CASE(
     "ToupTek AFW Filter Wheel Driver - a Disconnect that overtakes a lost wheel's Connect clears the loss (#3922)",
     "[touptek][filterwheel][unit][link][issue3922]") {

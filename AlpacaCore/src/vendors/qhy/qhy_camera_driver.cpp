@@ -445,7 +445,7 @@ private:
         // Base gate (obligation 5) BEFORE the idempotency check: a connect must
         // honor a newer pending disconnect by staying down. This function split
         // on `connected` above, so only the connect-side gate belongs here.
-        const bool superseded = consume_pending_disconnect(link_.is_open());
+        if (consume_pending_disconnect(link_.is_open())) return;
         if (link_.is_open()) {
             return; // already connected
         }
@@ -456,8 +456,6 @@ private:
             disconnect_locked(true);
             lock.lock();
         }
-        // The newer Disconnect wins; of a lost link it has dropped the reason above (issue #3922).
-        if (superseded) return;
         // A new epoch, the reason cleared: a call that captured the lost link cannot drop this one. The relink
         // consumes the loss stamp (decision 0009 rule 3).
         (void)link_.begin_connect();

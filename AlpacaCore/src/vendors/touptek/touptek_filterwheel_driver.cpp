@@ -156,9 +156,9 @@ public:
             return;
         }
         // A Disconnect that arrived after this connect was requested but before this thread took the transition lock
-        // is newer: it wins and runs below. Of a lost link it still drops the reason (issue #3922).
+        // is newer: it wins, and the connect task's tail runs it.
         if (connected && consume_pending_disconnect(link_.is_open())) {
-            connected = false;
+            return;
         }
         // A Disconnect of a lost link (Connected already reads false) still runs: it drops the kept loss reason
         // (decision 0009 rule 5).
@@ -262,6 +262,7 @@ public:
                 // the slot wait: the connect failed, so the device already ends in the
                 // disconnected state that request wanted — and a stale flag must
                 // not abort the user's NEXT (retry) connect at its entry check.
+                // Under a connect task the flag stays for the task's tail, which clears it.
                 consume_pending_disconnect(link_.is_open());
                 throw;
             }

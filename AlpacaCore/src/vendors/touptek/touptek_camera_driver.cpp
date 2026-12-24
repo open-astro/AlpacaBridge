@@ -298,7 +298,7 @@ public:
         // pending disconnect by staying down. Both read the snapshot above: a Connect that found the link open
         // stays a no-op if a loss lands now, and the poller or the next call closes it (no teardown ran here).
         if (connected && consume_pending_disconnect(open)) {
-            connected = false;  // the newer Disconnect wins: of a lost link it still closes the handle below
+            return;  // the task's tail runs the Disconnect, which clears closing_ and closes a lost link's handle
         }
         if (connected == open && (connected || !lost)) {
             // Connect/disconnect are idempotent (ASCOM): a redundant call while
@@ -1667,7 +1667,8 @@ private:
     struct CoolerSetting {
         std::optional<T> value;  // the last one read from the camera or written by a client; empty when unknown
         bool held = false;       // `value` still has to be sent
-        std::string failure;     // why a held write did not reach the camera; kept until the next write or Connect
+        std::string failure;     // why a held write did not reach the camera; kept until the next write, a refused one
+                                 // too, or Connect
     };
     static constexpr int kTecTargetDefaultDeciC{-2730};
     mutable CoolerSetting<bool> cooler_on_;
@@ -1889,7 +1890,10 @@ private:
     void cooler_write(CoolerSetting<T>& setting, T value, Write&& write) {
         with_handle([&](HToupcam h) {
             const bool hold = session_.settings_locked();
-            if (!hold) write(h, value);
+            if (!hold) {
+                setting = {};  // a write the camera refuses ends an older failure too; the next getter reads the camera
+                write(h, value);
+            }
             setting = {value, hold, {}};
         });
     }

@@ -647,7 +647,7 @@ TEST_CASE("Jackery Switch Driver - a poll that starts on a link already lost sen
 
 // Decision 0009 rule 4 (#1289), the SafetyMonitor's sibling site: a Disconnect queued against a relink over a lost link
 // that has not run yet still reaches the driver.
-// Falsified by: jackery_switch_driver.cpp set_connected() returning on a consumed Disconnect without teardown() (the
+// Falsified by: async_connectable.h consume_pending_disconnect() clearing pending_disconnect_ on every call (the
 // lost session stays held, so LinkFault keeps the loss text after the client's Disconnect).
 TEST_CASE("Jackery Switch Driver - a Disconnect queued against a relink over a lost link disconnects",
           "[jackery][switch][unit][link]") {
