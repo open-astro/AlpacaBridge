@@ -39,6 +39,7 @@
 #include <utility>
 #include <vector>
 
+#include "camera_disconnected_reads.h"
 #include "camera_percent_cooler_checks.h"
 #include "camera_pulse_guide_checks.h"
 #include "catch2_compat.h"
@@ -53,9 +54,9 @@ using alpacacore::test::qhy_mutex_watch;
 using alpacacore::test::QhyMutexWatch;
 
 pthread_mutex_t* camera_state_lock(alpacacore::CameraDriver& camera) {
-    // BinX takes the camera state lock without calling the SDK.
+    // CanPulseGuide takes the camera state lock without calling the SDK, also while disconnected.
     QhyMutexWatch watch;
-    (void)camera.get_bin_x();
+    (void)camera.get_can_pulse_guide();
     return watch.state_lock;
 }
 }  // namespace
@@ -218,7 +219,6 @@ TEST_CASE("QHY Camera Driver - Disconnected state", "[qhy][camera][unit]") {
     CHECK(driver->get_can_abort_exposure() == true);
     CHECK(driver->get_can_stop_exposure() == false);
     CHECK(driver->get_can_asymmetric_bin() == false);
-    CHECK(driver->get_has_shutter() == false);
 }
 
 TEST_CASE("QHY Camera Driver - Unsupported actions", "[qhy][camera][unit]") {
@@ -5915,9 +5915,12 @@ TEST_CASE("QHY Camera Driver - disconnected requests refuse without waiting for 
     REQUIRE(disconnect_gate.wait_entered());
 
     auto reader = std::async(std::launch::async, [&] {
-        std::vector<int> errors;
+        std::vector<std::pair<const char*, int>> errors;
         for (const auto& request : requests) {
-            errors.push_back(worker_code_of([&] { request.call(*driver); }));
+            errors.emplace_back(request.name, worker_code_of([&] { request.call(*driver); }));
+        }
+        for (const auto& member : alpacacore::test::camera_static_reads(*driver)) {
+            errors.emplace_back(member.name, worker_code_of(member.read));
         }
         return errors;
     });
@@ -5928,9 +5931,9 @@ TEST_CASE("QHY Camera Driver - disconnected requests refuse without waiting for 
     const auto errors = reader.get();
 
     CHECK(refused_before_unlock);
-    for (std::size_t i = 0; i < errors.size(); ++i) {
-        CAPTURE(requests[i].name);
-        CHECK(errors[i] == AlpacaError::NotConnected);
+    for (const auto& [name, error] : errors) {
+        CAPTURE(name);
+        CHECK(error == AlpacaError::NotConnected);
     }
     REQUIRE(wait_until([&] { return !driver->get_connecting(); }));
     CHECK(fake.call_count("open_camera") == 0);
@@ -6699,6 +6702,7 @@ TEST_CASE("QHY Camera Driver - a removal code on a device call is a lost link; t
     CHECK(driver->get_link_fault() == reason);
     CHECK(not_connected_text([&] { (void)driver->get_camera_state(); }) == reason);
     CHECK(fake.ref_count("fake-qhy-0") == 0);  // the dead handle is closed at the loss
+    alpacacore::test::check_camera_static_reads_not_connected(*driver);
 
     (void)not_connected_text([&] { driver->set_gain(5); });
     CHECK(consume_link_lost_at_for_testing(*driver).has_value());  // stamped once, by the first call
@@ -7823,8 +7827,7 @@ TEST_CASE("QHY Camera Driver - SetCCDTemperature during an exposure is taken and
     }));
 }
 
-// Falsified by: qhy_camera_driver.cpp set_connected_impl() returning on a consumed Disconnect before the teardown of
-// a lost link.
+// Falsified by: async_connectable.h consume_pending_disconnect() clearing pending_disconnect_ on every call.
 TEST_CASE("QHY Camera Driver - a Disconnect that overtakes a lost camera's Connect clears the loss (#3922)",
           "[qhy][camera][unit][link][taskclock][issue3922]") {
     auto fake = FakeQHYSDK::with_one_cooled_camera();

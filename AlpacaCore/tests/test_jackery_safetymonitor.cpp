@@ -506,9 +506,9 @@ TEST_CASE("Jackery SafetyMonitor Driver - a poll that starts on a link already l
 
 // Decision 0009 rule 4 (#1289): over a lost link Connected already reads false, yet a Disconnect queued against the
 // client's Connect before that Connect runs still reaches the driver. The spawn hook holds the connect task until the
-// Disconnect is recorded, so the task's own entry gate consumes it.
-// Falsified by: jackery_safetymonitor_driver.cpp set_connected() returning on a consumed Disconnect without
-// teardown() (connected_ stays true over the lost session, so IsSafe reads false and LinkFault keeps the loss).
+// Disconnect is recorded, so the task finds it at its own entry gate.
+// Falsified by: async_connectable.h consume_pending_disconnect() clearing pending_disconnect_ on every call (the
+// Disconnect never runs, so IsSafe reads false and LinkFault keeps the loss).
 TEST_CASE("Jackery SafetyMonitor Driver - a Disconnect queued against a relink over a lost link disconnects",
           "[jackery][safetymonitor][unit][link]") {
     std::atomic<bool> go{false};

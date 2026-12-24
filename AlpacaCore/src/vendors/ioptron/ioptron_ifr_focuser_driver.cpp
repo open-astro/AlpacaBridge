@@ -107,7 +107,7 @@ public:
         // Whole transitions are serialized against each other (#528); getters never take this lock.
         std::lock_guard<std::mutex> transition(transition_mutex_);
         if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) return;
-        if (connected && consume_pending_disconnect(connected_.load())) return;
+        if (connected && consume_pending_disconnect(get_connected())) return;
         // Connect over a lost link reconnects (decision 0009 rule 4); a disconnect after a loss still tears down.
         if (connected ? connected_.load() && session_.alive() : !connected_.load()) return;
 

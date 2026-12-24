@@ -445,7 +445,7 @@ private:
         // Base gate (obligation 5) BEFORE the idempotency check: a connect must
         // honor a newer pending disconnect by staying down. This function split
         // on `connected` above, so only the connect-side gate belongs here.
-        const bool superseded = consume_pending_disconnect(link_.is_open());
+        if (consume_pending_disconnect(link_.is_open())) return;
         if (link_.is_open()) {
             return; // already connected
         }
@@ -456,8 +456,6 @@ private:
             disconnect_locked(true);
             lock.lock();
         }
-        // The newer Disconnect wins; of a lost link it has dropped the reason above (issue #3922).
-        if (superseded) return;
         // A new epoch, the reason cleared: a call that captured the lost link cannot drop this one. The relink
         // consumes the loss stamp (decision 0009 rule 3).
         (void)link_.begin_connect();
@@ -642,7 +640,9 @@ public:
     }
 
     int get_bin_x() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return bin_x_;
     }
 
@@ -651,7 +651,9 @@ public:
     }
 
     int get_bin_y() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return bin_y_;
     }
 
@@ -857,6 +859,7 @@ public:
     }
 
     double get_exposure_resolution() const override {
+        ensure_connected();
         return 0.000001; // 1 microsecond
     }
 
@@ -929,7 +932,9 @@ public:
 
     bool get_has_shutter() const override {
         ALPACA_LOG_TRACE("QHY", "get_has_shutter entry");
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         bool v = camera_info_valid_ && camera_info_.has_shutter;
         ALPACA_LOG_TRACE("QHY", "get_has_shutter exit");
         return v;
@@ -950,6 +955,7 @@ public:
     }
 
     std::string get_image_array_variant() const override {
+        ensure_connected();
         return "Int32";
     }
 
@@ -998,6 +1004,7 @@ public:
     }
 
     int get_max_bin_x() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
         ensure_connected();
         return max_bin_.get();
@@ -1008,14 +1015,18 @@ public:
     }
 
     int get_num_x() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return num_x_;
     }
 
     void set_num_x(int num_x) override { set_roi_size_locked(num_x, std::nullopt); }
 
     int get_num_y() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return num_y_;
     }
 
@@ -1276,14 +1287,18 @@ public:
     }
 
     int get_start_x() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return start_x_;
     }
 
     void set_start_x(int start_x) override { set_start_pos_locked(start_x, std::nullopt); }
 
     int get_start_y() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return start_y_;
     }
 

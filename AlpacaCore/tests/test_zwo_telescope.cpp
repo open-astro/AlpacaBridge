@@ -698,6 +698,10 @@ TEST_CASE("ZWO Telescope Driver - MoveAxis stop on one axis leaves the other axi
             if (chunk.find(":GU") != std::string::npos) {
                 return counts->tracking.load() ? "0#" : "n#";
             }
+            // No reply to a stop, a jog or a rate, like the mount: a late one would answer the driver's next read.
+            for (const char* blind : {":Q", ":M", ":R"}) {
+                if (chunk.find(blind) != std::string::npos) return "";
+            }
             return "0#";
         });
         REQUIRE(server.ok());
@@ -730,7 +734,7 @@ TEST_CASE("ZWO Telescope Driver - MoveAxis stop on one axis leaves the other axi
 
         const int tracking_on_before_stop = counts->tracking_on.load();
         driver->move_axis(stopped_axis, 0.0);
-        REQUIRE_NOTHROW(driver->command_string(":GVP", false));  // Drain the preceding blind commands.
+        REQUIRE(server.wait_received());  // the stops have no reply on the wire
         CHECK(counts->stop_all.load() == 0);
         CHECK((stopped_axis == 0 ? counts->stop_ew : counts->stop_ns).load() > 0);
         CHECK((stopped_axis == 0 ? counts->stop_ns : counts->stop_ew).load() == 0);
@@ -740,7 +744,7 @@ TEST_CASE("ZWO Telescope Driver - MoveAxis stop on one axis leaves the other axi
         CHECK(counts->tracking_on.load() == tracking_on_before_stop);
 
         driver->move_axis(1 - stopped_axis, 0.0);
-        REQUIRE_NOTHROW(driver->command_string(":GVP", false));
+        REQUIRE(server.wait_received());  // the stops have no reply on the wire
         CHECK(counts->tracking_on.load() > tracking_on_before_stop);
         // The other axis is idle now, so the generic stop is sent.
         CHECK(counts->stop_all.load() > 0);

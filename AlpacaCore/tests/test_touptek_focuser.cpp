@@ -1007,7 +1007,7 @@ TEST_CASE("ToupTek AAF Focuser Driver - the test seams refuse another vendor's d
 #endif
 
 // Issue #3922: the newer Disconnect wins, and of a lost link it still drops the reason (decision 0009 rule 5).
-// Falsified by: touptek_focuser_driver.cpp set_connected() returning when consume_pending_disconnect() is true.
+// Falsified by: async_connectable.h consume_pending_disconnect() clearing pending_disconnect_ on every call.
 TEST_CASE("ToupTek AAF Focuser Driver - a Disconnect that overtakes a lost focuser's Connect clears the loss (#3922)",
           "[touptek][focuser][unit][link][issue3922]") {
     alpacacore::test::FakeTaskClock clock;  // first: it and the SDK outlive the driver

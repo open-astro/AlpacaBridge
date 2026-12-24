@@ -11,6 +11,7 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/async_connectable.h>
+#include <alpacacore/util/device_description.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/hold_window.h>
 #include <alpacacore/util/link_health.h>
@@ -99,11 +100,10 @@ public:
     std::string fallback_unique_id() const override { return "PRIMALUCELAB_ROTATOR_" + std::to_string(device_number_); }
     std::string get_description() const override {
         std::lock_guard<std::mutex> lock(identity_mutex_);
-        std::string d = "PrimaLuceLab ARCO rotator";
-        if (!host_.empty()) d += " plugged into the " + host_;
-        if (!port_.empty()) d += " (" + port_ + ")";
-        if (!serial_.empty()) d += ", SN " + serial_;
-        return d;
+        if (port_.empty()) return "PrimaLuceLab ARCO rotator";
+        return util::describe_device("PrimaLuceLab ARCO rotator",
+                                     {" on " + host_, " (" + std::string(util::short_port_name(port_)) + ")",
+                                      serial_.empty() ? std::string() : ", SN " + serial_});
     }
     std::string get_driver_info() const override { return "AlpacaCore PrimaLuceLab ARCO Rotator Driver"; }
     std::string get_driver_version() const override { return alpacacore::kVersion; }
@@ -121,7 +121,7 @@ public:
     void set_connected(bool connected) override {
         std::lock_guard<std::mutex> transition(transition_mutex_);
         if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) return;
-        if (connected && consume_pending_disconnect(connected_.load())) return;
+        if (connected && consume_pending_disconnect(get_connected())) return;
         if (connected ? connected_.load() && session_.alive() : !connected_.load()) return;
 
         if (!connected) {

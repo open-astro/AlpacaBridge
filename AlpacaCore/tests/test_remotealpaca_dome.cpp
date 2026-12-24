@@ -843,14 +843,16 @@ TEST_CASE("Remote Alpaca Dome Driver - a Disconnect while a connect task is queu
         d.set_connected(false);
         const bool connected_on_return = d.get_connected();
         const int disconnects_on_return = rig.upstream.calls("disconnect");
+        const int teardowns_on_return = teardowns.load();
         held.release();
         CHECK(alpacacore::test::wait_until([&] { return !d.get_connecting(); }, kRendezvous));
         CHECK_FALSE(connected_on_return);
         CHECK(disconnects_on_return == 1);
-        CHECK(teardowns.load() == 1);
+        CHECK(teardowns_on_return == 1);
+        CHECK(rig.upstream.calls("disconnect") == 1);  // the task's tail had nothing left to disconnect
         CHECK_FALSE(d.get_connected());
     }
-    SECTION("a lost link keeps the reason it was lost") {
+    SECTION("a lost link keeps the reason it was lost until the connect task ends") {
         rig.http.refuse_next(1);
         require_alpaca_error([&] { d.slew_to_azimuth(200.0); }, AlpacaError::NotConnected);
         REQUIRE_FALSE(d.get_link_fault().empty());
@@ -858,10 +860,12 @@ TEST_CASE("Remote Alpaca Dome Driver - a Disconnect while a connect task is queu
         REQUIRE(held.wait_entered());
         d.set_connected(false);
         const std::string fault_on_return = d.get_link_fault();
+        const int teardowns_on_return = teardowns.load();
         held.release();
         CHECK(alpacacore::test::wait_until([&] { return !d.get_connecting(); }, kRendezvous));
         CHECK(fault_on_return.find("connection refused") != std::string::npos);
-        CHECK(teardowns.load() == 0);
+        CHECK(teardowns_on_return == 0);
+        CHECK(d.get_link_fault().empty());  // the Disconnect ran at the end of the task (issue #4020)
         CHECK(rig.upstream.calls("disconnect") == 0);
     }
 }
@@ -872,8 +876,6 @@ TEST_CASE("Remote Alpaca Dome Driver - a Connect consumes the Disconnect recorde
           "[remotealpaca][dome][unit]") {
     Rig rig;
     auto& d = *rig.driver;
-    std::atomic<int> teardowns{0};
-    remote::seams_for_testing(d).disconnect.set([&] { ++teardowns; });
     alpacacore::test::Latch held;
     alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
                                        [&](alpacacore::logging::LogLevel, std::string_view message) {
@@ -899,7 +901,6 @@ TEST_CASE("Remote Alpaca Dome Driver - a Connect consumes the Disconnect recorde
         CHECK(alpacacore::test::wait_until([&] { return !d.get_connecting(); }, kRendezvous));
         CHECK(rig.upstream.calls("connect") == 0);
         CHECK(rig.upstream.calls("disconnect") == 0);
-        CHECK(teardowns.load() == 0);
         CHECK_FALSE(d.get_connected());
     }
 }

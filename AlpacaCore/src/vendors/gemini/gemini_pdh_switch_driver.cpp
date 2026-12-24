@@ -233,10 +233,6 @@ public:
         if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {
             return;
         }
-        // Over a lost link the pending disconnect is consumed here without a
-        // teardown, so the raw connected_ may stay true. That is harmless: the
-        // port is already released, Connected reads false, and the next
-        // Disconnect or Connect runs teardown_locked().
         if (connected && consume_pending_disconnect(live)) {
             return;
         }
