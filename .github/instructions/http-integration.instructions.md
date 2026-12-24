@@ -114,6 +114,12 @@ vendor that ignores either ships a silently broken form:
   new one registers and puts it back when the config is refused (`Router::DeviceBeingReplaced`). Never remove a
   device first and add it after: a refused config, a closed browser or a server that stops then loses it. Tests:
   the `replaces` case in `test_router_management.cpp` and the edit case in `sky_watcher_vendor.test.js`.
+- **A call that changes a configured device holds a `Router::DeviceEdit` for each device it names** (issue #4021):
+  `configuredevice` (the new and the replaced one), `removedevice` and `updatedevice`. Calls for one device run one
+  after the other, so the registry and the stored list change together; calls for other devices do not wait, because
+  a call can wait for a slow Connect while it holds one. Declare the driver that leaves the registry before the
+  `DeviceEdit`: its destructor can take long and must run after the hold ends. No driver destructor, bind hook or
+  Connect may wait for a `DeviceEdit`. Tests: the #4021 cases in `test_router_management.cpp`.
 
 ## Logging, Threading, and Errors
 
