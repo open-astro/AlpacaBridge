@@ -3194,6 +3194,7 @@ TEST_CASE("iOptron PulseGuide and Tracking renew the unpark window while firmwar
     REQUIRE_FALSE(driver->get_at_park());
     REQUIRE_NOTHROW(driver->abort_slew());  // The delayed parked flag must not mask a real safety stop.
     REQUIRE(mount.count(":Q#") >= 1);
+    REQUIRE(alpacacore::test::slewing_ends_verified(*driver, clock));  // a pulse is refused until then (#4017)
     if (GENERATE(false, true)) {
         REQUIRE_NOTHROW(driver->set_tracking(true));
     } else {
@@ -4528,6 +4529,9 @@ TEST_CASE("iOptron Telescope Driver - an Alt/Az slew is refused while Tracking i
         REQUIRE(accepted.wait_for(std::chrono::seconds(0)) == std::future_status::ready);
         CHECK_NOTHROW(accepted.get());
         CHECK(wait_until([&] { return mount.count(":MS") >= 1; }));  // the async GOTO goes out from the slot's thread
+        // The slew has ended, so no correcting GOTO (#4016) can follow.
+        REQUIRE(alpacacore::test::step_until(clock, [&] { return !driver->get_slewing(); },
+                                             {.limit = std::chrono::seconds(30)}));
 
         // Parked (status 6): refused under its own name with InvalidWhileParked, and nothing more is sent (the
         // synchronous form used to report this as SlewToCoordinates).
@@ -5901,6 +5905,7 @@ TEST_CASE("iOptron GOTO deadline - a maximum slewing speed lowered after the con
     CHECK(slewing_failure(*driver).empty());
     mount.set_system_status(alt_az ? 0 : 1);          // landed on the target
     advance_polling(clock, std::chrono::seconds(6));  // two polls: the HAE16 settle pair (#3449)
+    if (alt_az) advance_polling(clock, std::chrono::seconds(6));  // the correcting GOTO lands too (#4016)
     CHECK(mount.count(":Q#") == 0);
     CHECK(slewing_failure(*driver).empty());
     CHECK_FALSE(driver->get_slewing());
@@ -6994,19 +6999,27 @@ TEST_CASE("iOptron Alt/Az slew - Tracking stays false while the :ST0# is on the 
     rig.driver->set_connected(false);
 }
 
-// The status can read stopped while the GOTO still moves (seen over Wi-Fi, wait_for_slew_completion()): the landing,
-// and the tracking it turns on, then comes after Slewing has read false.
+// The status can read stopped while the GOTO still moves (seen over Wi-Fi, wait_for_slew_completion()). Near the
+// request the slew ends, and the landing, with the tracking it turns on, comes after Slewing has read false. Away from
+// it Slewing stays true until the mount rests (#4016).
 TEST_CASE("iOptron Alt/Az slew - a status that reads stopped before the landing still ends with Tracking off",
           "[ioptron][telescope][unit][fake][goto-safety]") {
     const std::string model = GENERATE("0025", "0036");
-    CAPTURE(model);
+    const bool near_request = GENERATE(true, false);
+    CAPTURE(model, near_request);
     AltAzSlewRig rig(model);
-    for (int i = 0; i < 8; ++i) {
-        rig.mount.set_position(0.0, -80.0 + 0.5 * i);  // still moving
+    const double ra = rig.driver->get_right_ascension() + 4.0 / 3600.0;  // the sky since the start of the slew
+    const double dec = rig.driver->get_declination();
+    for (int i = 0; i < 8; ++i) {  // still moving
+        if (near_request) {
+            rig.mount.set_position(ra, dec + (i % 4 < 2 ? 0.0 : 0.012));  // each pair of samples differs
+        } else {
+            rig.mount.set_position(0.0, -80.0 + 0.5 * i);
+        }
         rig.mount.set_system_status(0);
         poll_ticks(rig.clock, 1);
     }
-    CHECK_FALSE(rig.driver->get_slewing());
+    CHECK(rig.driver->get_slewing() == !near_request);
     rig.land();
     rig.check_ends_untracked();
 }
