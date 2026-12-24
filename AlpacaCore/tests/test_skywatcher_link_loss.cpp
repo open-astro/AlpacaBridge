@@ -484,6 +484,119 @@ struct RestartedBoardRig {
 
 }  // namespace
 
+// open-astro#4009: a mains cut of a few seconds ends before the third failed exchange, so no fault latches and no
+// recovery is counted. The cleared initialization bit is the only sign of the restart.
+TEST_CASE("SkyWatcher link loss - a board restart too short to latch a link fault is found by the status poll",
+          "[skywatcher][linkloss][serial]") {
+    RestartedBoardRig r;
+    r.driver->set_tracking(false);
+    r.board.set_init_done(false);
+    for (int i = 0; i < 50 && r.driver->get_link_fault().empty(); ++i) r.step();
+    CHECK(r.driver->get_link_fault().find("restarted") != std::string::npos);
+    CHECK_FALSE(r.protocol->link_faulted());
+
+    std::size_t from = r.board.frames().size();
+    CHECK_THROWS(r.driver->set_tracking(true));
+    CHECK(r.frames_since(from, "GIJ") == 0);
+
+    // Once latched, a poll reads each axis once: the check does not run again on every frame.
+    r.step(2);
+    from = r.board.frames().size();
+    r.step(30);
+    CHECK(r.frames_since(from, "f") > 0);
+    CHECK(r.frames_since(from, "f") <= r.frames_since(from, "j") + 1);
+
+    // A reconnect initializes the board again and clears the fault.
+    r.driver->set_connected(false);
+    r.driver->set_connected(true);
+    CHECK(r.driver->get_link_fault().empty());
+    CHECK_NOTHROW(r.driver->set_tracking(true));
+}
+
+TEST_CASE("SkyWatcher link loss - one status reply with the initialization cleared is checked, not latched",
+          "[skywatcher][linkloss][serial]") {
+    RestartedBoardRig r;
+    r.board.answer_next('f', "=110", 1);
+    r.step(5);
+    CHECK(r.driver->get_link_fault().empty());
+    CHECK_NOTHROW(r.driver->get_right_ascension());
+}
+
+TEST_CASE("SkyWatcher link loss - a board that never reports its initialization connects without a fault",
+          "[skywatcher][linkloss][serial]") {
+    RestartedBoardRig r;
+    r.driver->set_connected(false);
+    r.board.answer_next('f', "=100", 100000);
+    r.driver->set_connected(true);
+    r.step(5);
+    CHECK(r.driver->get_link_fault().empty());
+    CHECK_NOTHROW(r.driver->get_right_ascension());
+}
+
+TEST_CASE("SkyWatcher link loss - a refused start that moved the axis is followed by a stop",
+          "[skywatcher][linkloss][serial]") {
+    RestartedBoardRig r;
+    r.driver->set_tracking(false);
+    r.board.reject_but_start(1, 1);
+    CHECK_THROWS(r.driver->set_tracking(true));
+    CHECK_FALSE(r.board.axis_running(1));
+    CHECK_FALSE(r.driver->get_tracking());
+}
+
+TEST_CASE("SkyWatcher link loss - a failed stop after a refused start keeps the error of the start",
+          "[skywatcher][linkloss][serial]") {
+    RestartedBoardRig r;
+    r.driver->set_tracking(false);
+    r.board.reject_but_start(1, 1);
+    r.board.answer_next('K', "!2", 1, 1);  // the start's own ":K" is acked, the one after the failed ":J" is not
+    CHECK_THROWS_WITH(r.driver->set_tracking(true), Catch::Matchers::ContainsSubstring("Not initialized"));
+    CHECK(r.board.axis_running(1));
+
+    // The poll reads RA turning, so the client can still stop it.
+    r.step(3);
+    r.driver->set_tracking(false);
+    CHECK_FALSE(r.board.axis_running(1));
+}
+
+TEST_CASE("SkyWatcher link loss - Tracking=false stops an RA axis that turns while tracking is off",
+          "[skywatcher][linkloss][serial]") {
+    RestartedBoardRig r;
+    r.driver->set_tracking(false);
+    r.step(3);
+    std::size_t from = r.board.frames().size();
+    r.driver->set_tracking(false);
+    CHECK(r.frames_since(from, "KL") == 0);  // at rest: still a no-op
+
+    r.board.set_axis_running(1, true);
+    r.step(3);
+    from = r.board.frames().size();
+    r.driver->set_tracking(false);
+    CHECK(r.frames_since(from, "K") == 1);
+    CHECK_FALSE(r.board.axis_running(1));
+
+    // The same once the restart fault is latched: a stop still goes out (open-astro#2068).
+    r.restart_board();
+    r.board.set_axis_running(1, true);
+    r.step(3);
+    from = r.board.frames().size();
+    CHECK_NOTHROW(r.driver->set_tracking(false));
+    CHECK(r.frames_since(from, "K") == 1);
+    CHECK_FALSE(r.board.axis_running(1));
+}
+
+TEST_CASE("SkyWatcher link loss - Tracking=false with tracking off leaves a MoveAxis running",
+          "[skywatcher][linkloss][serial]") {
+    RestartedBoardRig r;
+    r.driver->set_tracking(false);
+    r.driver->move_axis(0, 1.0);
+    r.step(3);  // a poll reads RA turning, for the jog
+    REQUIRE(r.board.axis_running(1));
+    const std::size_t from = r.board.frames().size();
+    r.driver->set_tracking(false);
+    CHECK(r.frames_since(from, "KL") == 0);
+    CHECK(r.board.axis_running(1));
+}
+
 TEST_CASE("SkyWatcher link loss - a rate-applied check in flight does not re-kick a board that restarted",
           "[skywatcher][linkloss][serial]") {
     RestartedBoardRig r;

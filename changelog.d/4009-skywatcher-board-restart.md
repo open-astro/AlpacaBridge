@@ -1,0 +1,2 @@
+### Fixed
+- **Sky-Watcher direct: a short power cut to the motor board is found, and RA no longer keeps turning while Tracking reads false** (Sky-Watcher direct driver, issue #4009): a cut too short to latch a link fault left the driver on a board that had lost its initialization, and the next `Tracking=true` failed while the RA axis turned. The status poll now sees the cleared initialization and refuses reads and motion until a reconnect, an axis whose start fails is stopped, and `Tracking=false` stops an RA axis that turns while tracking is off.
