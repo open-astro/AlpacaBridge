@@ -43,6 +43,7 @@
 #include <vector>
 
 #include "../src/catalog/builtin_descriptors.h"
+#include "camera_disconnected_reads.h"
 #include "camera_percent_cooler_checks.h"
 #include "camera_pulse_guide_checks.h"
 #include "catch2_compat.h"
@@ -94,7 +95,6 @@ TEST_CASE("SVBONY Camera Driver - Disconnected state", "[svbony][camera][unit]")
     CHECK(driver->get_can_abort_exposure() == true);
     CHECK(driver->get_can_stop_exposure() == false);
     CHECK(driver->get_can_asymmetric_bin() == false);
-    CHECK(driver->get_has_shutter() == false);
 }
 
 TEST_CASE("SVBONY Camera Driver - Unsupported actions", "[svbony][camera][unit]") {
@@ -193,14 +193,12 @@ TEST_CASE("SVBONY Camera Driver - a failed connect publishes no capabilities and
     alpacacore::test::FakeSVBSDK fake;
     auto driver = alpacacore::vendor::svbony::create_svbony_camera(0, 0, fake);
     const bool fast_readout_before = driver->get_can_fast_readout();
-    const int x_size_before = driver->get_camera_x_size();
     const std::string name_before = driver->get_name();
 
     fake.fail_next("get_serial_number");
     require_alpaca_error([&] { driver->set_connected(true); }, alpacacore::AlpacaError::DriverException);
     CHECK_FALSE(driver->get_connected());
     CHECK(driver->get_can_fast_readout() == fast_readout_before);
-    CHECK(driver->get_camera_x_size() == x_size_before);
     CHECK(driver->get_name() == name_before);
     CHECK(fake.open_count() == 0);
 
@@ -244,8 +242,7 @@ TEST_CASE("SVBONY Camera Driver - Name and identity getters answer while a conne
     REQUIRE(wait_for_flag(open_entered));
 
     (void)camera->get_name();
-    (void)camera->get_sensor_name();
-    (void)camera->get_camera_x_size();
+    alpacacore::test::check_camera_static_reads_not_connected(*camera);
     (void)camera->get_can_pulse_guide();
     (void)camera->get_can_get_cooler_power();
     CHECK_FALSE(camera->get_connected());
@@ -326,8 +323,7 @@ TEST_CASE("SVBONY Camera Driver - Name and identity getters answer while a disco
     REQUIRE(wait_for_flag(close_entered));
 
     (void)camera->get_name();
-    (void)camera->get_sensor_name();
-    (void)camera->get_camera_x_size();
+    alpacacore::test::check_camera_static_reads_not_connected(*camera);
     CHECK_FALSE(camera->get_connected());
     require_alpaca_error([&] { (void)camera->get_gain(); }, alpacacore::AlpacaError::NotConnected);
     CHECK(enumerations_during_close.load() == 0);
@@ -595,9 +591,10 @@ TEST_CASE(
 
 TEST_CASE("SVBONY Camera Driver - an unknown SensorName is empty", "[svbony][camera][unit]") {
     alpacacore::test::FakeSVBSDK fake;
-    fake.set_camera_present(false);
     auto driver = alpacacore::vendor::svbony::create_svbony_camera(0, 0, fake);
+    driver->set_connected(true);
     CHECK(driver->get_sensor_name().empty());
+    driver->set_connected(false);
 }
 
 // ICameraV4 HeatSinkTemperature is "the current heat sink (aka ambient) temperature" and raises
@@ -1784,20 +1781,15 @@ std::unique_ptr<alpacacore::CameraDriver> svbony_camera_after(alpacacore::test::
 
 }  // namespace
 
-TEST_CASE("SVBONY Camera Driver - with no camera the static getters answer their defaults",
+TEST_CASE("SVBONY Camera Driver - a camera that lists no bins answers MaxBinX and MaxBinY 1",
           "[svbony][camera][unit][fake-sdk]") {
     alpacacore::test::FakeSVBSDK sdk;
-    sdk.set_camera_present(false);
-    auto camera = alpacacore::vendor::svbony::create_svbony_camera(0, 0, sdk);
-    CHECK(camera->get_max_adu() == 0);
+    auto camera = svbony_camera_after(sdk, [&] { sdk.edit_camera([](auto& info) { info.supported_bins.clear(); }); });
     CHECK(camera->get_max_bin_x() == 1);
     CHECK(camera->get_max_bin_y() == 1);
-    CHECK(camera->get_sensor_type() == alpacacore::SensorType::Monochrome);
-    CHECK(camera->get_pixel_size_x() == 0.0);
-    CHECK(camera->get_pixel_size_y() == 0.0);
     CHECK(camera->get_exposure_resolution() == 0.000001);
     CHECK(camera->get_image_array_variant() == "Int32");
-    CHECK(camera->get_readout_modes() == std::vector<std::string>{"Normal"});
+    CHECK_FALSE(camera->get_has_shutter());
 }
 
 TEST_CASE("SVBONY Camera Driver - UniqueID is the serial once connected and an empty SDK version is absent",
@@ -1815,11 +1807,11 @@ TEST_CASE("SVBONY Camera Driver - an enumerate that fails at construction or on 
     alpacacore::test::FakeSVBSDK sdk;
     sdk.fail_next("enumerate_cameras");
     auto camera = alpacacore::vendor::svbony::create_svbony_camera(0, 0, sdk);
-    CHECK(camera->get_camera_x_size() == 0);  // the preload failed
+    CHECK_FALSE(camera->get_can_pulse_guide());  // the preload failed
     sdk.fail_next("enumerate_cameras");
     CHECK(camera->get_name() == "SVBONY Camera");  // the refresh failed too
     CHECK(camera->get_name() == "SVBONY Fake SVBONY Camera");
-    CHECK(camera->get_camera_x_size() == 16);
+    CHECK(camera->get_can_pulse_guide());
 }
 
 TEST_CASE("SVBONY Camera Driver - a connect tolerates failed default restore, warm-up, pixel-size and firmware calls",
@@ -2274,6 +2266,7 @@ TEST_CASE("SVBONY Camera Driver - a loss reason with control characters reaches 
     CHECK(code == alpacacore::AlpacaError::NotConnected);
     CHECK(text == "gone??[31m");
     CHECK(camera->get_link_fault() == "gone??[31m");
+    alpacacore::test::check_camera_static_reads_not_connected(*camera);
 }
 
 // Falsified by: svbony_camera_driver.cpp:121 `opened_.load()` in the destructor reads false (the lost camera whose
@@ -2317,9 +2310,9 @@ TEST_CASE("SVBONY Camera Driver - a redundant Disconnect keeps the camera info r
           "[svbony][camera][unit][fake-sdk]") {
     alpacacore::test::FakeSVBSDK sdk;
     auto camera = alpacacore::vendor::svbony::create_svbony_camera(0, 0, sdk);
-    REQUIRE(camera->get_max_adu() == 4095);
+    REQUIRE(camera->get_can_pulse_guide());
     camera->set_connected(false);
-    CHECK(camera->get_max_adu() == 4095);
+    CHECK(camera->get_can_pulse_guide());
     CHECK(sdk.call_count("stop_video_capture") == 0);
 }
 
@@ -2410,7 +2403,6 @@ TEST_CASE("SVBONY Camera Driver - a Disconnect clears the capabilities and the s
     CHECK_FALSE(camera->get_can_get_cooler_power());
     CHECK_FALSE(camera->get_can_fast_readout());
     CHECK_FALSE(camera->get_can_set_ccd_temperature());
-    CHECK(camera->get_readout_modes() == std::vector<std::string>{"Normal"});
     CHECK(camera->get_unique_id() == "SVBONY_0");
 }
 

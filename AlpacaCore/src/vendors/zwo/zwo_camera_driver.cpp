@@ -389,14 +389,18 @@ public:
     }
 
     int get_bin_x() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return bin_x_;
     }
 
     void set_bin_x(int bin_x) override { set_bin_locked(bin_x); }
 
     int get_bin_y() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return bin_y_;
     }
 
@@ -410,12 +414,16 @@ public:
     }
 
     int get_camera_x_size() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return camera_info_valid_ ? camera_info_.max_width : 0;
     }
 
     int get_camera_y_size() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return camera_info_valid_ ? camera_info_.max_height : 0;
     }
 
@@ -498,7 +506,10 @@ public:
         return static_cast<double>(caps.min_value) / 1'000'000.0;
     }
 
-    double get_exposure_resolution() const override { return 0.000001; }
+    double get_exposure_resolution() const override {
+        ensure_connected();
+        return 0.000001;
+    }
 
     bool get_fast_readout() const override {
         ensure_connected();
@@ -552,7 +563,9 @@ public:
     }
 
     bool get_has_shutter() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return camera_info_valid_ && camera_info_.has_shutter;
     }
 
@@ -578,7 +591,10 @@ public:
         return *image;
     }
 
-    std::string get_image_array_variant() const override { return "Int32"; }
+    std::string get_image_array_variant() const override {
+        ensure_connected();
+        return "Int32";
+    }
 
     bool get_image_ready() const override {
         ensure_connected();
@@ -619,7 +635,9 @@ public:
     }
 
     int get_max_adu() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         if (!camera_info_valid_ || camera_info_.bit_depth <= 0) {
             return 0;
         }
@@ -627,7 +645,9 @@ public:
     }
 
     int get_max_bin_x() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         if (camera_info_.supported_bins.empty()) {
             return 1;
         }
@@ -637,14 +657,18 @@ public:
     int get_max_bin_y() const override { return get_max_bin_x(); }
 
     int get_num_x() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return num_x_;
     }
 
     void set_num_x(int num_x) override { set_roi_size_locked(num_x, std::nullopt); }
 
     int get_num_y() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return num_y_;
     }
 
@@ -683,14 +707,16 @@ public:
     }
 
     double get_pixel_size_x() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return camera_info_valid_ ? camera_info_.pixel_size_um : 0.0;
     }
 
     double get_pixel_size_y() const override { return get_pixel_size_x(); }
 
     int get_readout_mode() const override {
-        if (!can_get_control(ZWOControlType::HighSpeedMode)) {
+        if (!has_high_speed_mode()) {
             return 0;
         }
         return get_fast_readout() ? 1 : 0;
@@ -698,8 +724,8 @@ public:
 
     void set_readout_mode(int mode) override {
         if (!can_get_control(ZWOControlType::HighSpeedMode)) {
+            ensure_connected();  // the caps are empty while disconnected (#1919)
             if (mode != 0) {
-                ensure_connected();  // the caps are empty while disconnected (#1919)
                 throw AlpacaException("Readout mode not supported", AlpacaError::NotImplemented);
             }
             return;
@@ -711,17 +737,22 @@ public:
     }
 
     std::vector<std::string> get_readout_modes() const override {
-        if (can_get_control(ZWOControlType::HighSpeedMode)) {
+        if (has_high_speed_mode()) {
             return {"Normal", "High Speed"};
         }
         return {"Normal"};
     }
 
     // The SDK names the camera model, not the sensor part, and a model is not a sensor name (ICameraV4: "" if unknown).
-    std::string get_sensor_name() const override { return {}; }
+    std::string get_sensor_name() const override {
+        ensure_connected();
+        return {};
+    }
 
     SensorType get_sensor_type() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         if (!camera_info_valid_ || !camera_info_.is_color) {
             return SensorType::Monochrome;
         }
@@ -741,14 +772,18 @@ public:
     }
 
     int get_start_x() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return start_x_;
     }
 
     void set_start_x(int start_x) override { set_start_pos_locked(start_x, std::nullopt); }
 
     int get_start_y() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return start_y_;
     }
 
@@ -1877,6 +1912,14 @@ private:
     bool can_get_control(ZWOControlType type) const {
         std::lock_guard<std::mutex> lock(mutex_);
         return control_caps_.find(type) != control_caps_.end();
+    }
+
+    // ReadoutMode and ReadoutModes: NotConnected while disconnected, when the caps are empty.
+    bool has_high_speed_mode() const {
+        ensure_connected();
+        std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
+        return control_caps_.find(ZWOControlType::HighSpeedMode) != control_caps_.end();
     }
 
     // Requires mutex_ held. The reference is only valid while the lock is.
