@@ -1,0 +1,317 @@
+// AlpacaCore
+// Copyright (c) 2025-2026 Joey Troy and contributors
+//
+// This file is part of AlpacaCore.
+//
+// AlpacaCore is licensed under the GNU Affero General Public License,
+// version 3 or (at your option) any later version (AGPL-3.0-or-later),
+// with an additional permission allowing combination with proprietary
+// device-vendor SDKs. See the LICENSE file in this repository for the full
+// license text and the vendor-SDK linking exception, or the license online at:
+// https://www.gnu.org/licenses/agpl-3.0.html
+
+// Issue #4017: what Tracking reads after a jog that began during a GOTO and after a blocking slew that failed, and a
+// PulseGuide while the check of a stop runs.
+
+#include <alpacacore/telescope_driver.h>
+#include <alpacacore/vendor/ioptron/ioptron_protocol_wrapper.h>
+#include <alpacacore/vendor/ioptron/ioptron_telescope_driver.h>
+
+#include <atomic>
+#include <cerrno>
+#include <chrono>
+#include <functional>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <thread>
+
+#include "catch2_compat.h"
+#include "driver_rig.h"
+#include "fake_ioptron_mount.h"
+#include "send_fault_guard.h"
+
+namespace {
+
+using namespace std::chrono_literals;
+using alpacacore::AlpacaException;
+using alpacacore::test::advance_polling;
+using alpacacore::test::require_alpaca_error;
+using alpacacore::test::run_stepping_clock;
+using alpacacore::test::step_until;
+using alpacacore::test::wait_until;
+namespace io = alpacacore::vendor::ioptron;
+
+// A 0025 (no settle gate) with Tracking on: a GOTO reads status 2 until land(), and :Q# leaves tracking off (#2000).
+struct Rig {
+    Rig() : mount("0025", /*landing_ra_error_arcsec=*/0.0) {
+        REQUIRE(mount.ok());
+        mount.set_goto_tracks_off(true);
+        mount.set_position(0.0, -80.0);
+        io::ConnectionInfo info;
+        info.type = io::ConnectionType::Network;
+        info.host = "127.0.0.1";
+        info.tcp_port = mount.port();
+        driver = io::create_ioptron_telescope_with_site(0, info, std::nullopt, std::nullopt, std::nullopt,
+                                                        /*sync_time_on_connect=*/false, clock);
+        driver->set_connected(true);
+        REQUIRE(driver->get_connected());
+        wait_for_ioptron_connect_parked(clock);
+    }
+    ~Rig() { driver->set_connected(false); }
+
+    void set_tracking(bool on) {
+        driver->set_tracking(on);
+        advance_polling(clock, 3s);  // past the read-back window of the write
+    }
+    // An async slew the poll has seen moving.
+    void start_goto(bool alt_az) {
+        set_tracking(!alt_az);
+        if (alt_az) {
+            driver->slew_to_alt_az_async(80.0, 120.0);
+        } else {
+            driver->slew_to_coordinates_async(6.0, -80.0);
+        }
+        REQUIRE(wait_until([&] { return mount.count(":MS1#") == 1; }));
+        advance_polling(clock, 3s);
+        REQUIRE(driver->get_slewing());
+        untracks = mount.count(":ST0#");
+    }
+    void jog() { driver->move_axis(0, driver->get_axis_rate_range(0).second); }
+    // The scripted :ST1#/:ST0# set the status; on a real mount the GOTO moves on.
+    void stop_jog_in_goto() {
+        driver->move_axis(0, 0.0);
+        mount.set_system_status(2);
+        advance_polling(clock, 3s);
+    }
+    void land() {
+        mount.set_system_status(1);
+        advance_polling(clock, 1s);
+    }
+    std::string slewing_error() {
+        try {
+            (void)driver->get_slewing();
+            return {};
+        } catch (const AlpacaException& e) {
+            return e.what();
+        }
+    }
+    bool stop_check_ends() {
+        return step_until(clock, [&] { return !slewing_error().empty() || !driver->get_slewing(); }, {.limit = 10s});
+    }
+    // The blocking slew, which fails.
+    void failing_slew(const std::function<void()>& slew) {
+        std::string message;
+        try {
+            if (const auto error = run_stepping_clock(clock, slew)) std::rethrow_exception(error);
+        } catch (const AlpacaException& e) {
+            message = e.what();
+        }
+        CAPTURE(message);
+        REQUIRE_FALSE(message.empty());
+    }
+
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeIoptronMount mount;
+    std::unique_ptr<alpacacore::TelescopeDriver> driver;
+    int untracks = 0;  // :ST0# sent before the jog
+};
+
+}  // namespace
+
+TEST_CASE("iOptron MoveAxis - a jog that began during an equatorial GOTO ends with Tracking on",
+          "[ioptron][telescope][unit][fake][motion-end-tracking]") {
+    const std::string how = GENERATE("MoveAxis 0", "AbortSlew", "time limit");
+    CAPTURE(how);
+    Rig rig;
+    rig.start_goto(/*alt_az=*/false);
+    rig.jog();
+    rig.land();
+    if (how == "MoveAxis 0") {
+        rig.driver->move_axis(0, 0.0);
+    } else if (how == "AbortSlew") {
+        rig.driver->abort_slew();
+    } else {
+        REQUIRE(step_until(rig.clock, [&] { return !rig.slewing_error().empty(); }, {.limit = 70s}));
+    }
+    CHECK(rig.mount.count(":ST0#") == rig.untracks);
+    advance_polling(rig.clock, 5s);
+    CHECK(rig.driver->get_tracking());
+}
+
+TEST_CASE("iOptron MoveAxis - a jog that began during an Alt/Az slew ends with Tracking off",
+          "[ioptron][telescope][unit][fake][motion-end-tracking]") {
+    Rig rig;
+    rig.start_goto(/*alt_az=*/true);
+    rig.jog();
+    rig.land();
+    rig.driver->move_axis(0, 0.0);
+    CHECK(rig.mount.count(":ST0#") > rig.untracks);
+    advance_polling(rig.clock, 5s);
+    CHECK_FALSE(rig.driver->get_tracking());
+}
+
+TEST_CASE("iOptron MoveAxis - a second jog during the same GOTO ends as the GOTO does",
+          "[ioptron][telescope][unit][fake][motion-end-tracking]") {
+    const bool alt_az = GENERATE(false, true);
+    CAPTURE(alt_az);
+    Rig rig;
+    rig.start_goto(alt_az);
+    rig.jog();
+    rig.stop_jog_in_goto();
+    rig.jog();
+    rig.land();
+    rig.driver->move_axis(0, 0.0);
+    advance_polling(rig.clock, 5s);
+    CHECK(rig.driver->get_tracking() == !alt_az);
+    CHECK((rig.mount.count(":ST0#") == rig.untracks) == !alt_az);
+}
+
+TEST_CASE("iOptron MoveAxis - the client's Tracking write during the GOTO holds after a jog",
+          "[ioptron][telescope][unit][fake][motion-end-tracking]") {
+    const bool alt_az = GENERATE(false, true);
+    CAPTURE(alt_az);
+    Rig rig;
+    rig.start_goto(alt_az);
+    rig.driver->set_tracking(alt_az);  // the opposite of how the GOTO ends
+    rig.mount.set_system_status(2);
+    advance_polling(rig.clock, 3s);
+    rig.jog();
+    rig.land();
+    rig.driver->move_axis(0, 0.0);
+    advance_polling(rig.clock, 5s);
+    CHECK(rig.driver->get_tracking() == alt_az);
+}
+
+TEST_CASE("iOptron blocking slew - one that timed out turns Tracking on again after its stop",
+          "[ioptron][telescope][unit][fake][motion-end-tracking][goto-safety]") {
+    Rig rig;
+    rig.set_tracking(true);
+    rig.failing_slew([&] { rig.driver->slew_to_coordinates(6.0, -80.0); });
+    CHECK(rig.mount.count(":Q#") == 1);
+    CHECK(rig.stop_check_ends());
+    CHECK(rig.driver->get_tracking());
+    advance_polling(rig.clock, 5s);
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.slewing_error() == "");
+    CHECK_NOTHROW(rig.driver->slew_to_coordinates_async(6.5, -80.0));
+}
+
+TEST_CASE("iOptron blocking slew - one that timed out keeps Tracking off for an Alt/Az slew and after Tracking=false",
+          "[ioptron][telescope][unit][fake][motion-end-tracking][goto-safety]") {
+    const std::string slew = GENERATE("Alt/Az", "Alt/Az, Tracking=true", "equatorial, Tracking=false");
+    CAPTURE(slew);
+    Rig rig;
+    const bool alt_az = slew.starts_with("Alt/Az");
+    const bool tracking = slew == "Alt/Az, Tracking=true";
+    rig.set_tracking(!alt_az);
+    // The client's write lands while the GOTO moves, which it does not end.
+    std::atomic<bool> written{slew == "Alt/Az"};
+    auto call = alpacacore::test::async_on_clock(rig.clock, [&] {
+        try {
+            alt_az ? rig.driver->slew_to_alt_az(80.0, 120.0) : rig.driver->slew_to_coordinates(6.0, -80.0);
+        } catch (const AlpacaException& e) {
+            return std::string(e.what());
+        }
+        return std::string();
+    });
+    if (!written) {
+        rig.driver->set_tracking(tracking);
+        rig.mount.set_system_status(2);
+    }
+    REQUIRE(step_until(rig.clock, [&] { return call.wait_for(0s) == std::future_status::ready; }, {.limit = 310s}));
+    CHECK(call.get().find("timed out") != std::string::npos);
+    CHECK(rig.stop_check_ends());
+    advance_polling(rig.clock, 5s);
+    CHECK(rig.driver->get_tracking() == tracking);
+}
+
+// The status read stopped too early, so the poll has ended the GOTO: the mount still moves and the stop ends it.
+TEST_CASE("iOptron blocking slew - one whose landing cannot be confirmed turns Tracking on again",
+          "[ioptron][telescope][unit][fake][motion-end-tracking][goto-safety]") {
+    Rig rig;
+    rig.set_tracking(true);
+    rig.mount.set_goto_tracks_off(false);  // the GOTO reads status 1 at once
+    rig.mount.set_landing_ra_error(300.0);
+    rig.mount.set_position_drift_per_read(200.0);
+    rig.mount.set_status_on_command(":Q#", 0);
+    rig.mount.set_status_on_command(":ST1#", 1);
+    rig.mount.set_on_command([&](const std::string& command) {
+        if (command == ":Q#") rig.mount.set_position_drift_per_read(0.0);
+    });
+    const int restores = rig.mount.count(":ST1#");
+    rig.failing_slew([&] { rig.driver->slew_to_coordinates(6.0, -80.0); });
+    CHECK(rig.stop_check_ends());
+    CHECK(rig.mount.count(":ST1#") == restores + 1);
+    advance_polling(rig.clock, 5s);
+    CHECK(rig.driver->get_tracking());
+}
+
+// The mount may have stopped at a limit: the driver leaves its Tracking alone, as after an async far miss.
+TEST_CASE("iOptron blocking slew - a far miss writes no Tracking",
+          "[ioptron][telescope][unit][fake][motion-end-tracking][goto-safety]") {
+    Rig rig;
+    rig.set_tracking(true);
+    rig.mount.set_landing_ra_error(9000.0);
+    rig.mount.set_status_on_command(":MS1#", 0);
+    rig.mount.set_goto_tracks_off(false);
+    const int restores = rig.mount.count(":ST1#");
+    rig.failing_slew([&] { rig.driver->slew_to_coordinates(6.0, -80.0); });
+    CHECK(rig.stop_check_ends());
+    advance_polling(rig.clock, 5s);
+    CHECK(rig.mount.count(":ST1#") == restores);
+    CHECK_FALSE(rig.driver->get_tracking());
+}
+
+TEST_CASE("iOptron blocking slew - a stop that could not be sent is sent again before Tracking comes back",
+          "[ioptron][telescope][unit][fake][motion-end-tracking][goto-safety]") {
+    Rig rig;
+    rig.set_tracking(true);
+    alpacacore::test::SendFaultGuard<io::iOptronProtocolWrapper> fault(
+        EHOSTUNREACH, [&](const std::string& command) { return command == ":Q#" && fault.failed() == 0; });
+    fault.arm();
+    rig.failing_slew([&] { rig.driver->slew_to_coordinates(6.0, -80.0); });
+    CHECK(rig.mount.count(":Q#") == 0);
+    CHECK(rig.driver->get_slewing());
+    CHECK(rig.stop_check_ends());
+    CHECK(rig.mount.count(":Q#") == 1);
+    advance_polling(rig.clock, 5s);
+    CHECK(rig.driver->get_tracking());
+}
+
+// Firmware that reads status 2 during a pulse (#843): the check would take the pulse for motion and stop it.
+TEST_CASE("iOptron PulseGuide - refused while the check of a stop runs, accepted once it ended",
+          "[ioptron][telescope][unit][fake][motion-end-tracking][goto-safety]") {
+    Rig rig;
+    rig.set_tracking(true);
+    rig.driver->abort_slew();
+    require_alpaca_error([&] { rig.driver->pulse_guide(0, 3000); }, alpacacore::AlpacaError::InvalidOperation);
+    CHECK(rig.mount.count(":Z") == 0);
+    REQUIRE(rig.stop_check_ends());
+    const int stops = rig.mount.count(":Q#");
+    REQUIRE_NOTHROW(rig.driver->pulse_guide(0, 3000));
+    rig.mount.set_system_status(2);
+    advance_polling(rig.clock, 2s);
+    CHECK(rig.mount.count(":Z") == 1);
+    CHECK(rig.mount.count(":Q#") == stops);
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
+TEST_CASE("iOptron PulseGuide - accepted after a stop check that ended with an error",
+          "[ioptron][telescope][unit][fake][motion-end-tracking][goto-safety]") {
+    const bool no_thread = GENERATE(false, true);
+    CAPTURE(no_thread);
+    Rig rig;
+    rig.set_tracking(true);
+    if (no_thread) {
+        io::seams_for_testing(*rig.driver).stop_verify_spawn.set([](std::function<void()>) -> std::thread {
+            throw std::runtime_error("no thread");
+        });
+    } else {
+        rig.mount.set_position_drift_per_read(400.0);  // never at rest
+    }
+    rig.driver->abort_slew();
+    REQUIRE(step_until(rig.clock, [&] { return !rig.slewing_error().empty(); }, {.limit = 10s}));
+    CHECK_NOTHROW(rig.driver->pulse_guide(0, 100));
+    CHECK(rig.mount.count(":Z") == 1);
+}
