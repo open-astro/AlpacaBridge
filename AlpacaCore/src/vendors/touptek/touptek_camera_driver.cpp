@@ -1890,10 +1890,10 @@ private:
     void cooler_write(CoolerSetting<T>& setting, T value, Write&& write) {
         with_handle([&](HToupcam h) {
             const bool hold = session_.settings_locked();
-            if (!hold) {
-                setting = {};  // a write the camera refuses ends an older failure too; the next getter reads the camera
-                write(h, value);
-            }
+            // A write the camera refuses ends an older failure too. It leaves a held value: that one is still to be
+            // sent.
+            setting.failure.clear();
+            if (!hold) write(h, value);
             setting = {value, hold, {}};
         });
     }

@@ -872,14 +872,16 @@ private:
 };
 
 /// Sends a Disconnect while a Connect task is held before it touches the driver, then lets the task run to its end:
-/// the Connect finds the newer Disconnect recorded against it. `step` runs at each poll of that end: a driver whose
-/// teardown waits on a fake clock advances it there.
+/// the Connect finds the newer Disconnect recorded against it and stands down, with no call to the device. `step` runs
+/// at each poll of that end: a driver whose teardown waits on a fake clock advances it there.
 template <class Driver>
 void disconnect_overtakes_connect(Driver& driver, const std::function<void()>& step = [] {}) {
     Latch held;
+    std::atomic<bool> stood_down{false};
     {
         CaseLogSink sink(logging::LogLevel::Trace, [&](logging::LogLevel, std::string_view message) {
             if (message == "run_connection_task: entry connect=true") held.block();
+            if (message == "consume_pending_disconnect: connect dropped") stood_down.store(true);
         });
         driver.connect();
         REQUIRE(held.wait_entered());
@@ -890,6 +892,7 @@ void disconnect_overtakes_connect(Driver& driver, const std::function<void()>& s
             return !driver.get_connecting();
         }));
     }
+    CHECK(stood_down.load());
     CHECK_FALSE(driver.get_connected());
 }
 

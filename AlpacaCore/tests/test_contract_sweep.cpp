@@ -8670,6 +8670,26 @@ CONTRACT_SWEEP_SNAPSHOT_ADOPTERS(CS3_CASE)
 
 namespace {
 
+// The loss of a driver whose poll is held: a getter finds the frame past the loss bound and latches the loss, so
+// Connected reads false before the poll's on_lost() has run.
+[[maybe_unused]] void getter_finds_the_loss(SnapshotRig& rig, const std::vector<SnapshotGetter>& getters) {
+    rig.hold_frame();
+    rig.pass(kSnapshotLostStep);
+    for (const auto& g : getters) {
+        try {
+            (void)g.read(*rig.driver);
+        } catch (const AlpacaException&) {
+        }
+    }
+    REQUIRE_FALSE(rig.driver->get_connected());
+}
+
+[[maybe_unused]] void overtaking_disconnect_wins(AlpacaDriver& driver, const std::function<void()>& step) {
+    alpacacore::test::disconnect_overtakes_connect(driver, step);
+    CHECK(driver.get_link_fault().empty());
+    CHECK(driver.get_last_connect_error().empty());  // the Connect stood down; it did not try the lost device first
+}
+
 [[maybe_unused]] void disconnect_wins_over_a_lost_link(AlpacaDriver& driver, const std::function<void()>& step) {
     REQUIRE(alpacacore::test::wait_until([&] {
         step();
@@ -8677,9 +8697,7 @@ namespace {
     }));
     INFO("the loss: " << driver.get_link_fault());
     REQUIRE_FALSE(driver.get_link_fault().empty());
-    alpacacore::test::disconnect_overtakes_connect(driver, step);
-    CHECK(driver.get_link_fault().empty());
-    CHECK(driver.get_last_connect_error().empty());  // the Connect stood down; it did not try the lost device first
+    overtaking_disconnect_wins(driver, step);
 }
 
 struct LinkLoss {
@@ -9180,18 +9198,27 @@ LinkLoss link_loss_wandererastro_rotator() {
 // Falsified by: async_connectable.h consume_pending_disconnect() clearing pending_disconnect_ on every call (the
 // Connect that finds the Disconnect returns, and nothing runs the Disconnect). A driver that drops the lost session
 // before that gate passes this one, and fails with consume_pending_disconnect() returning false (the Connect relinks).
+// The getterloss cases: a driver's set_connected() giving that gate its raw connected flag, not its link-aware value.
 #define CLL_NAME(id) "Contract sweep lost link - " #id " - a Disconnect that overtakes the Connect clears the loss"
 #define CLL_CASE(id) \
     TEST_CASE(CLL_NAME(id), "[contract][lostlink][" #id "]") { case_link_loss(link_loss_##id()); }
 CONTRACT_SWEEP_LINK_LOSS_HOSTS(CLL_CASE)
 #undef CLL_CASE
-#define CLL_SNAPSHOT_CASE(id, getters)                                                                 \
-    TEST_CASE(CLL_NAME(id), "[contract][lostlink][" #id "]") {                                         \
-        auto rig_owner = snapshot_rig_##id();                                                          \
-        REQUIRE(rig_owner->driver != nullptr);                                                         \
-        snapshot_lose_link(*rig_owner);                                                                \
-        disconnect_wins_over_a_lost_link(*rig_owner->driver,                                           \
-                                         [&] { rig_owner->clock->advance(snap_chrono::seconds(1)); }); \
+#define CLL_GETTER_NAME(id) \
+    "Contract sweep lost link - " #id " - a Disconnect overtakes the Connect after a getter found the loss"
+#define CLL_SNAPSHOT_CASE(id, getters)                                                                               \
+    TEST_CASE(CLL_NAME(id), "[contract][lostlink][" #id "]") {                                                       \
+        auto rig_owner = snapshot_rig_##id();                                                                        \
+        REQUIRE(rig_owner->driver != nullptr);                                                                       \
+        snapshot_lose_link(*rig_owner);                                                                              \
+        disconnect_wins_over_a_lost_link(*rig_owner->driver,                                                         \
+                                         [&] { rig_owner->clock->advance(snap_chrono::seconds(1)); });               \
+    }                                                                                                                \
+    TEST_CASE(CLL_GETTER_NAME(id), "[contract][lostlink][getterloss][" #id "]") {                                    \
+        auto rig_owner = snapshot_rig_##id();                                                                        \
+        REQUIRE(rig_owner->driver != nullptr);                                                                       \
+        getter_finds_the_loss(*rig_owner, getters);                                                                  \
+        overtaking_disconnect_wins(*rig_owner->driver, [&] { rig_owner->clock->advance(snap_chrono::seconds(1)); }); \
     }
 CONTRACT_SWEEP_SNAPSHOT_ADOPTERS(CLL_SNAPSHOT_CASE)
 #undef CLL_SNAPSHOT_CASE

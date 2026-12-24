@@ -48,8 +48,9 @@ vendor-agnostic; do them in the driver from the start.
   `consume_pending_disconnect()` answers with true returns at once, in every driver: the
   connect task's tail then runs `set_connected(false)`, which drops the loss reason and closes
   what a lost link left open (issue #4020). Do not tear down there. A driver whose link can be
-  lost passes its link-aware value to `consume_pending_disconnect()`; the lost link cases of
-  `test_contract_sweep.cpp` run every fake-backed host. A driver
+  lost passes its link-aware value to `consume_pending_disconnect()`, or drops the lost session
+  before that call: with the raw flag the Connect tries the lost device first. The lost link cases
+  of `test_contract_sweep.cpp` run every fake-backed host. A driver
   with an extra sync-connect window the base can't see (e.g. the AFW's
   mutex-released homing poll) records it itself via
   `record_pending_disconnect()`. **A driver whose `set_connected(true)` is itself slow
