@@ -251,6 +251,10 @@ if(TARGET alpacacore_ioptron)
     list(APPEND TEST_SOURCES test_ioptron_polled_state.cpp)
     # AbortSlew fences the async dispatch thread (issue #768).
     list(APPEND TEST_SOURCES test_ioptron_abort_slew.cpp)
+    # The correcting GOTO of an Alt/Az slew (issue #4016).
+    list(APPEND TEST_SOURCES test_ioptron_alt_az_correction.cpp)
+    # Tracking after a jog in a GOTO and after a failed blocking slew, a pulse during a stop check (issue #4017).
+    list(APPEND TEST_SOURCES test_ioptron_motion_end_tracking.cpp)
     # Mull survivors of the telescope driver, lines 387-2181 (issue #3149, group T1).
     list(APPEND TEST_SOURCES test_ioptron_mutation_t1.cpp)
     # Mull survivors of the telescope driver's MoveAxis cap, clock sync and conversions (issue #3149, group T3).
