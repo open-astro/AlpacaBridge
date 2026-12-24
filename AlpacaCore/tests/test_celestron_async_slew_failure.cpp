@@ -607,8 +607,13 @@ TEST_CASE("Celestron sync slew - three status-poll failures abort the wait",
     std::string stored;
     if (takeover) {
         CHECK(read_slewing(*driver, &stored) == SlewingRead::True);
-        driver->move_axis(0, 0.0);
-        CHECK(read_slewing(*driver) == SlewingRead::False);
+        if (stop_answered) {
+            driver->move_axis(0, 0.0);
+            CHECK(read_slewing(*driver) == SlewingRead::False);
+        } else {  // no stop reached the GOTO, so it still drives Dec (#4014)
+            require_alpaca_error([&] { driver->move_axis(0, 0.0); }, alpacacore::AlpacaError::DriverException);
+            CHECK(read_slewing(*driver) == SlewingRead::Threw);
+        }
     } else {
         REQUIRE(read_slewing(*driver, &stored) == SlewingRead::Threw);
         CHECK(stored.find("3 consecutive failures") != std::string::npos);
