@@ -629,6 +629,10 @@ protected:
         return true;
     }
 
+    // The model's sky runs on clock_, from a fixed date, and a fake that is given the host's time does not turn its sky
+    // to it. A driver that writes its clock then has the mount hours away from where it points: iOptron's MoveAxis
+    // stopped at the altitude limit, or not, by the time of day (#4034). Untrusted, each mount keeps its own clock.
+    HostClockTrustGuard keep_mount_clock_{false};
     FakeTaskClock clock_;
     MountTraits traits_;  // the subclass's constructor sets it
 };
