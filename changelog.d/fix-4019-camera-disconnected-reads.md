@@ -3,6 +3,7 @@
 
 ### Fixed
 - **Cameras: writing ReadoutMode 0 while disconnected is refused** (AlpacaCore, issue #4019): the write did nothing and reported success on ZWO, Player One and GPhoto cameras. It now answers with `NotConnected`.
+- **GPhoto cameras: writing BinX 1 or BinY 1 while disconnected is refused** (AlpacaCore, issue #4019): the write did nothing and reported success. It now answers with `NotConnected`, as on the other cameras.
 
 ### Added (tests)
 - **The contract sweep reads the sensor, frame and readout mode properties of every camera before a Connect, during one and after a Disconnect** (AlpacaCore, issue #4019).

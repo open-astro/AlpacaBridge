@@ -1238,11 +1238,12 @@ private:
         }
     }
 
-    // The DSLR's one bin is known without the camera, so the supported-bin check runs with no connection check.
-    // Then the exposing check (#2259 step 4), which a disconnected camera passes: its session is idle.
+    // The DSLR's one bin is known without the camera, so both value checks come before the connection check. Bin 1
+    // changes nothing, but a disconnected camera still refuses it (#4019). Then the exposing check (#2259 step 4).
     void set_bin(int value) {
         util::check_bin(value, kRequestTexts);
         util::check_bin_supported(value, kDslrBins, kRequestTexts);
+        ensure_connected();
         (void)session_.wait_until_idle();  // an aborted body (rule 5); refused below if it outlasts kBodyStopWait
         std::lock_guard<std::mutex> lock(mutex_);
         session_.ensure_settings_unlocked();

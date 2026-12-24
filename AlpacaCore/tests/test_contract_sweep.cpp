@@ -2086,7 +2086,8 @@ const std::map<std::string, StateType>* ascom_device_state_types(DeviceType type
 }
 
 // #4019, camera rows only: the sensor, frame and readout mode reads are NotConnected before a Connect, while one runs
-// and after a Disconnect, and answer while connected. ReadoutMode is also NotConnected to write, a valid mode included.
+// and after a Disconnect, and answer while connected. ReadoutMode, BinX and BinY are also NotConnected to write, with a
+// value every camera takes, so a camera with one mode or one bin does not report success for a write it dropped.
 [[maybe_unused]] void case_t2_static_reads_need_a_connection(const Tier2Host& h) {
     alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
     REQUIRE(h.type == DeviceType::Camera);
@@ -2099,6 +2100,8 @@ const std::map<std::string, StateType>* ascom_device_state_types(DeviceType type
         INFO(when);
         alpacacore::test::check_camera_static_reads_not_connected(c);
         CHECK(error_code_of([&c] { c.set_readout_mode(0); }) == err::NotConnected);
+        CHECK(error_code_of([&c] { c.set_bin_x(1); }) == err::NotConnected);
+        CHECK(error_code_of([&c] { c.set_bin_y(1); }) == err::NotConnected);
     };
     check_refused("before the first Connect");
     c.connect();

@@ -445,7 +445,8 @@ value checks, whose text names the value.
   disconnected** (#4019), also when the value is a constant or was read before the Connect, during a Connect and after
   a lost link: `SensorName`, `SensorType`, `CameraXSize`/`YSize`, `PixelSizeX`/`Y`, `MaxADU`, `HasShutter`,
   `ExposureResolution`, `BinX`/`Y`, `MaxBinX`/`Y`, `NumX`/`Y`, `StartX`/`Y`, `ReadoutMode`, `ReadoutModes`. A driver
-  that keeps such a value under `mutex_` checks before the lock and again under it. The `Can*` capabilities are the
+  that keeps such a value under `mutex_` checks before the lock and again under it. A write of the only valid value
+  (`ReadoutMode` 0, `BinX`/`BinY` 1) is refused too, never dropped with success. The `Can*` capabilities are the
   exception: they answer connected or not. Checked by: the tier 2 sweep's "sensor and frame reads need a connection"
   case, on every camera host, with the list in `camera_disconnected_reads.h`.
 

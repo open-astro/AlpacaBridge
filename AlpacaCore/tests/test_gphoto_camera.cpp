@@ -128,6 +128,8 @@ TEST_CASE("GPhoto Camera Driver - Value range validation and ASCOM error codes",
         require_alpaca_error([&]() { driver->set_bin_x(bin); }, alpacacore::AlpacaError::InvalidValue);
         require_alpaca_error([&]() { driver->set_bin_y(bin); }, alpacacore::AlpacaError::InvalidValue);
     }
+    require_alpaca_error([&]() { driver->set_bin_x(1); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&]() { driver->set_bin_y(1); }, alpacacore::AlpacaError::NotConnected);
     for (const int mode : {-1, 1}) {
         require_alpaca_error([&]() { driver->set_readout_mode(mode); }, alpacacore::AlpacaError::InvalidValue);
     }
