@@ -147,6 +147,8 @@ public:
     void task_started(std::thread::id thread) override {
         std::lock_guard<std::mutex> guard(mutex_);
         if (bodyless_.erase(thread) != 0) return;
+        task_starts_.push_back(thread);
+        count_cv_.notify_all();
         {
             std::lock_guard<std::mutex> tracked(tracker_->mutex);
             tracker_->started.insert(thread);
@@ -426,6 +428,31 @@ public:
         });
     }
 
+    /// The number of util::AsyncOperation bodies started on this clock so far. A start is counted before start()
+    /// returns, so a snapshot taken before a command and wait_for_started_tasks() after it name the command's bodies.
+    std::size_t task_start_count() const {
+        std::lock_guard<std::mutex> guard(mutex_);
+        return task_starts_.size();
+    }
+
+    /// Blocks the test thread until at least `count` bodies were started since the snapshot `since`
+    /// (task_start_count()) and each of those has a wait registered on this clock, or until `real_timeout` of real time
+    /// passes; returns whether they do. Unlike wait_count(), another thread's next wait does not count for a body that
+    /// has not run yet; unlike wait_for_quiescent(), a body started earlier may still be off the clock. A body that
+    /// returned keeps it false.
+    bool wait_for_started_tasks(std::size_t since, std::size_t count, std::chrono::milliseconds real_timeout) {
+        std::unique_lock<std::mutex> guard(mutex_);
+        return count_cv_.wait_for(guard, real_timeout, [this, since, count] {
+            if (task_starts_.size() < since + count) return false;
+            return std::all_of(task_starts_.begin() + static_cast<std::ptrdiff_t>(since), task_starts_.end(),
+                               [this](std::thread::id body) {
+                                   return std::any_of(waiters_.begin(), waiters_.end(), [body](const auto& waiter) {
+                                       return waiter.second.thread == body;
+                                   });
+                               });
+        });
+    }
+
     /// Blocks the test thread until a thread outside `others` has a wait registered on this clock, or until
     /// `real_timeout` of real time passes; returns whether one did. `others` is the threads that were parked before
     /// the operation started (waiter_threads()), such as a driver's status poll, so a stepping loop advances only
@@ -636,6 +663,7 @@ private:
     std::uint64_t next_id_ = 0;
     std::map<std::uint64_t, Entry> waiters_;
     std::shared_ptr<WokenTracker> tracker_ = std::make_shared<WokenTracker>();
+    std::vector<std::thread::id> task_starts_;  // every AsyncOperation body started, in order
     std::set<std::thread::id> bodyless_;  // spawn_without_body() threads whose task_started() is still to come
     std::shared_ptr<const BeforeBlock> before_block_;            // guarded by mutex_
     std::shared_ptr<const std::function<void()>> before_sleep_;  // guarded by mutex_
