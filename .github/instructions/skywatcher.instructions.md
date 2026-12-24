@@ -237,7 +237,11 @@ datagrams before each send so replies cannot get off-by-one.
   - The end of a MoveAxis over a FindHome restores neither RA nor the DeclinationRate offset: Tracking reads false.
   - `Tracking=false` stops a DeclinationRate offset, but not a MoveAxis or a pulse that has Dec. The time limit of an RA
     MoveAxis turns Tracking off and leaves the offset running, so `Tracking=false` is no no-op then either
-    (`dec_offset_moves_locked()`).
+    (`dec_offset_moves_locked()`): it stops Dec and sends RA nothing.
+  - When RA has stopped and the stop of Dec fails, the call throws and `tracking_` stays false: only the stop of Dec is
+    owed (`dec_stop_`), and no command but `Tracking=true` starts RA. `Tracking=false`, `DeclinationRate=0` and a
+    TrackingRate write send that stop again, also after an AbortSlew that failed. A command that takes Dec settles it.
+    The limit guard runs while the offset runs, whatever Tracking reads (`drive_moves_locked()`).
   - A Tracking write that takes RA from a MoveAxis ends that MoveAxis (`end_overtaken_ra_jog_locked()`): Slewing reads
     false, and the leg of an interrupted GOTO stops too. `Tracking=true` with Tracking already true leaves the jog alone.
   - A MoveAxis has its axis from its claim on (`MotionOwner::jogging()`), not from its start. No offset, rate write or

@@ -1080,8 +1080,8 @@ public:
                 throw AlpacaException("DeclinationRate can only be set at the Sidereal drive rate",
                                       AlpacaError::InvalidOperation);
             }
-            if (rate == dec_rate_arcsec_per_sec_) {
-                return;  // idempotent rewrite: leave the running motion alone
+            if (rate == dec_rate_arcsec_per_sec_ && !(rate == 0.0 && dec_offset_moves_locked())) {
+                return;  // idempotent rewrite: leave the running motion alone (a zero whose stop failed is sent again)
             }
         }
         stop_duty_worker();
@@ -1110,7 +1110,8 @@ public:
             if (!busy) {
                 anchor_model_locked();  // continuous anchor: no position jump on a rate change
             }
-            if (tracking_) {
+            if (tracking_ ||
+                (rate == 0.0 && dec_offset_moves_locked())) {  // #4048: a zero stops an offset in any state
                 apply_dec_rate_offset_locked(lock, /*defer_motion=*/busy);
             }
             need_duty = ra_duty_rate_deg_s_ != 0.0 || dec_duty_rate_deg_s_ != 0.0;
@@ -1154,7 +1155,7 @@ public:
             // may read Tracking true to its end but turns it off there. Tracking=false also stops a DeclinationRate
             // offset that runs on with Tracking off.
             const bool already = tracking ? tracking_effectively_on_locked() && !ra_stop_held_locked() && !homing_
-                                          : !tracking_ && tracking_on_pending_ == 0 && !dec_offset_moves_locked();
+                                          : !tracking_ && !tracking_write_waits_locked() && !dec_offset_moves_locked();
             if (already) {
                 // Keep-alive reassertion (many clients poll-set Tracking):
                 // the requested state already holds — do not stop/restart
@@ -1168,7 +1169,12 @@ public:
             if (tracking && from_rest) {
                 seed_limit_guard_baseline_locked();
             }
-            if (!tracking && link_faulted_locked()) {
+            // With Tracking off only the offset moves, so RA is left alone: a stop of RA that failed would turn
+            // Tracking on, and the next restore would start RA.
+            const bool only_dec = !tracking && !tracking_ && !tracking_write_waits_locked();
+            if (only_dec) {
+                faulted_stop_locked([&] { stop_dec_offset_locked(lock); });
+            } else if (!tracking && link_faulted_locked()) {
                 // Before the goto branch: a stop on a faulted link goes out now, and ends a goto (#2068, #3903).
                 faulted_stop_locked([&] { set_tracking_locked(lock, false); });
             } else if (goto_drives_ra_locked() && !(tracking && homing_)) {
@@ -1640,6 +1646,8 @@ public:
                 apply_ra_tracking_rate_locked(lock, previous);
             }
             apply_dec_rate_offset_locked(lock, /*defer_motion=*/axis_busy_locked(kAxisDec));
+        } else if (dec_offset_moves_locked()) {
+            stop_dec_offset_locked(lock);  // DeclinationRate reads zero from here (#4048)
         }
     }
 
@@ -3124,7 +3132,7 @@ public:
                 // true forever (ConformU Wi-Fi finding).
                 // From rest: as in set_tracking(), no baseline carries over
                 // from a guarded motion that has already ended.
-                const bool from_rest = !tracking_ && !manual_axis_slewing_[0] && !manual_axis_slewing_[1];
+                const bool from_rest = !drive_moves_locked() && !manual_axis_slewing_[0] && !manual_axis_slewing_[1];
                 if (from_rest) {
                     seed_limit_guard_baseline_locked();
                 }
@@ -3362,6 +3370,7 @@ public:
                 return false;
             }
         }();
+        const bool dec_stop_owed = dec_stop_owed_locked();
         motion_owner_.cancel_keep_jogs(util::MotionOwner::kBothAxes);
         cancel_rate_verify_locked();  // AbortSlew stops RA too: no resend into it
         const Wire protocol = wire();
@@ -3388,6 +3397,9 @@ public:
             driver_stop_unverified_ = true;
             if (leftover != 0) {
                 leftover_ = motion_owner_.observe(leftover);
+            }
+            if (dec_stop_owed) {
+                dec_stop_ = motion_owner_.observe(axis_bit(kAxisDec));
             }
             if (was_slewing) {
                 // The slew's body is cancelled, so nobody else ends what still moves: the stop check sends the stop
@@ -5263,10 +5275,10 @@ private:
         if (rate == 0.0) {
             dec_duty_rate_deg_s_ = 0.0;
             if (dec_offset_running_ && !defer_motion) {
-                const util::MotionClaim claim = claim_axis_locked(kAxisDec);
-                static_cast<void>(stop_axis_and_wait_locked(lock, kAxisDec, claim));
+                stop_dec_offset_locked(lock);
+            } else {
+                dec_offset_running_ = false;
             }
-            dec_offset_running_ = false;
             return;
         }
         refresh_position_cache_locked(false);
@@ -5616,9 +5628,31 @@ private:
         const int step;
     };
 
-    // True while a DeclinationRate offset moves Dec, with no jog, pulse or slew on it.
+    // True while a stop of the DeclinationRate offset waits for Dec, or has failed, and nothing newer has Dec.
+    bool dec_stop_owed_locked() const { return dec_stop_ && !claim_lost_locked(*dec_stop_); }
+
+    // True while a DeclinationRate offset moves Dec, or may still move it, with no jog, pulse or slew on it.
     bool dec_offset_moves_locked() const {
-        return dec_offset_running_ && cmd_axis_rate_deg_s_[1] != 0.0 && !axis_busy_locked(kAxisDec);
+        return ((dec_offset_running_ && cmd_axis_rate_deg_s_[1] != 0.0) || dec_stop_owed_locked()) &&
+               !axis_busy_locked(kAxisDec);
+    }
+
+    // True while the RA drive or a DeclinationRate offset moves an axis: the offset can outlive Tracking (#4048).
+    bool drive_moves_locked() const { return tracking_ || dec_offset_moves_locked(); }
+
+    // Stops the DeclinationRate offset. A stop that throws stays owed (dec_stop_), whatever Tracking reads. A stop that
+    // lost Dec leaves it to the newer command, but reports no success over a newer stop that is still owed.
+    void stop_dec_offset_locked(StateLock& lock) {
+        const util::MotionClaim claim = claim_axis_locked(kAxisDec);
+        dec_stop_ = claim;
+        if (stop_axis_and_wait_locked(lock, kAxisDec, claim)) {
+            dec_stop_.reset();
+            dec_offset_running_ = false;  // not when it lost Dec: a newer start has set the flag (#4048)
+        } else if (dec_stop_owed_locked()) {
+            throw MotionSupersededError("Stop of the DeclinationRate offset superseded by a concurrent command",
+                                        motion_owner_.stop_reason(claim));
+        }
+        invalidate_position_cache_locked(false);
     }
 
     // #4048: a client's Tracking=true takes the mount from a FindHome. The FindHome ends here, as AbortSlew ends one
@@ -5675,6 +5709,7 @@ private:
             // false, and a Tracking=false must still end the offset that starts after it.
             const PendingWrite pending(tracking_on_pending_);
             try {
+                const PendingWrite drive(ra_drive_pending_);
                 // Track: RA axis in the direction of increasing SKY hour angle
                 // (increasing counts north of the equator, decreasing south of
                 // it -- effective_ra_rate_locked() carries the sign) at the
@@ -5700,16 +5735,18 @@ private:
             }
         } else {
             const util::MotionClaim claim = claim_axis_locked(kAxisRa);
+            const bool drives = tracking_ || ra_drive_pending_ > 0;  // else RA rests, whatever becomes of its stop
             bool stopped = false;
             try {
                 const PendingWrite pending(tracking_off_pending_);
+                const PendingWrite drive(ra_drive_pending_, drives);
                 stopped = stop_axis_and_wait_locked(lock, kAxisRa, claim);
             } catch (...) {
                 // The ":K" went out and the commanded rate is already zero, but
                 // the stop was not confirmed: Tracking reads true while
                 // the axis may still move, and get_tracking() drops it once a
                 // poll taken after this point sees RA stopped.
-                if (connected_) tracking_ = true;  // it was false over a restore that waited (#4048)
+                if (connected_ && drives) tracking_ = true;  // it was false over a restore that waited (#4048)
                 ra_stop_ = RaStop{claim, clock_.now(), /*owes_tracking=*/false};
                 throw;
             }
@@ -5729,18 +5766,7 @@ private:
             if (dec_taken()) {
                 dec_offset_running_ = false;
             } else if (dec_offset_running_) {
-                const util::MotionClaim dec_claim = claim_axis_locked(kAxisDec);
-                try {
-                    if (stop_axis_and_wait_locked(lock, kAxisDec, dec_claim)) dec_offset_running_ = false;
-                } catch (...) {
-                    // Tracking reads false, since RA rests. tracking_ stays true, so that a second Tracking=false sends
-                    // the stop of Dec again (#4048).
-                    if (connected_ && !claim_lost_locked(claim)) {
-                        tracking_ = true;
-                        ra_stop_ = RaStop{claim, clock_.now(), /*owes_tracking=*/true};
-                    }
-                    throw;
-                }
+                stop_dec_offset_locked(lock);  // when it throws, Tracking is off all the same: RA rests
             }
         }
         invalidate_position_cache_locked();
@@ -6799,7 +6825,7 @@ private:
     // stopped, so a mount below the floor can always be driven back up).
     // One body per guarded motion: every MoveAxis start and every Tracking
     // false -> true starts a new one, superseding the last, and the body
-    // returns once neither runs. The previous sample lives in the driver
+    // returns once neither runs, nor a DeclinationRate offset. The previous sample lives in the driver
     // (limit_guard_baseline_, under mutex_), not in the body, so a body
     // superseded between two polls never takes an edge with it; a motion
     // that starts from rest re-seeds it before its first command
@@ -6841,7 +6867,7 @@ private:
             StateLock lock(lock_gate_, StateLock::Mode::State);
             stop_ra = manual_axis_slewing_[0];
             stop_dec = manual_axis_slewing_[1];
-            stop_tracking = tracking_;
+            stop_tracking = drive_moves_locked();
         }
         const auto stop = [](bool wanted, const auto& command) {
             if (!wanted) {
@@ -6942,7 +6968,7 @@ private:
                     return;
                 }
                 const bool manual = manual_axis_slewing_[0] || manual_axis_slewing_[1];
-                if (!connected_ || (!manual && !tracking_)) {
+                if (!connected_ || (!manual && !drive_moves_locked())) {
                     limit_guard_baseline_.reset();
                     return;
                 }
@@ -6974,12 +7000,12 @@ private:
                 if (crossing != util::LimitCrossing::None) {
                     stop_ra = manual_axis_slewing_[0];
                     stop_dec = manual_axis_slewing_[1];
-                    stop_tracking = tracking_;
+                    stop_tracking = drive_moves_locked();
                 } else {
                     // Only what still runs: a client's own stop in between settles the debt.
                     stop_ra = owed_ra && manual_axis_slewing_[0];
                     stop_dec = owed_dec && manual_axis_slewing_[1];
-                    stop_tracking = owed_tracking && tracking_;
+                    stop_tracking = owed_tracking && drive_moves_locked();
                 }
             }
             const bool owed = stop_ra || stop_dec || stop_tracking;
@@ -8169,6 +8195,9 @@ private:
     // Number of Tracking=true writes and restores in flight. They wait for RA and then for Dec, while tracking_ may
     // read false: a Tracking=false is no no-op then (#4048).
     int tracking_on_pending_ = 0;
+    // Number of Tracking writes and restores that wait for RA while the drive runs, or may run. A Tracking=false whose
+    // stop fails then leaves tracking_ true (#4048).
+    int ra_drive_pending_ = 0;
     // Number of Tracking=false stop-waits in flight (under mutex_), while
     // tracking_ still reads true. A counter, not a flag: a second setter can
     // enter the wait while the first is in its unlocked poll, and the first
@@ -8282,6 +8311,8 @@ private:
     double ra_duty_rate_deg_s_ = 0.0;            // sub-floor effective RA rate (duty-cycled)
     double dec_duty_rate_deg_s_ = 0.0;           // sub-floor Dec rate (duty-cycled)
     bool dec_offset_running_ = false;
+    // The latest stop of the DeclinationRate offset until Dec was seen at rest (dec_stop_owed_locked()).
+    std::optional<util::MotionClaim> dec_stop_;
     mutable double cmd_axis_rate_deg_s_[2] = {0.0, 0.0};  // dead-reckoning rates
     // #2263: who owns each axis. Every motion command claims the axes it moves (claim_axis_locked(),
     // claim_both_axes_locked()) and every unlocked stop-wait checks its claim (claim_lost_locked()).
