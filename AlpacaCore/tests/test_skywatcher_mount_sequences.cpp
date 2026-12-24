@@ -178,12 +178,17 @@ TEST_CASE(
 TEST_CASE("Sky-Watcher - shared motion scenarios", "[skywatcher][telescope][unit][mount-scenarios]") {
     alpacacore::test::MountScenarios::run(
         [] { return std::make_unique<SkyWatcherSequence>(); },
-        {.skips = {
-             {Scenario::RelinkStopsGoToTrackingOff, "the board lands its GOTO before the driver finds the link lost"},
-             {Scenario::JogOverHome, "a MoveAxis fails the AutoHome it interrupts, and Slewing raises that (#3903)"},
-             {Scenario::LostJogReply, "the driver sends a frame with no reply again, so one lost reply fails no start"},
-             {Scenario::DisconnectKeepsGoTo, "the driver runs a GOTO itself, and its Disconnect stops both axes"},
-             {Scenario::SetParkAfterReconnect, "its Disconnect stops both axes, so no GOTO runs on"},
-             {Scenario::SilentMountDisconnect, "its verified stop of both axes takes longer on a silent board"},
-         }});
+        {.skips =
+             {
+                 {Scenario::RelinkStopsGoToTrackingOff,
+                  "the board lands its GOTO before the driver finds the link lost"},
+                 {Scenario::JogOverHome,
+                  "a MoveAxis fails the AutoHome it interrupts, and Slewing raises that (#3903)"},
+                 {Scenario::LostJogReply,
+                  "the driver sends a frame with no reply again, so one lost reply fails no start"},
+                 {Scenario::DisconnectKeepsGoTo, "the driver runs a GOTO itself, and its Disconnect stops both axes"},
+                 {Scenario::SetParkAfterReconnect, "its Disconnect stops both axes, so no GOTO runs on"},
+                 {Scenario::SilentMountDisconnect, "its verified stop of both axes takes longer on a silent board"},
+             },
+         .refuses_pulse_in_settle = true});
 }

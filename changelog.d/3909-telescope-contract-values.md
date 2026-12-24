@@ -7,7 +7,7 @@
 
 ### Fixed
 - **ZWO AM, iOptron, OnStep, Bisque and SynScan: SlewSettleTime now works for every program** (AlpacaCore, issue #3909): `Slewing` read false as soon as the mount landed, so a camera could start before the settle time was over. `Slewing` now stays true for the settle time after a slew. On Celestron NexStar this is also true during a `SlewToCoordinates` call. AbortSlew, a new motion command or a reconnect ends the settle time at once.
-- **Rainbow Astro: the mount takes a new motion command during the settle time** (AlpacaCore, issue #3909): after a slew landed, `MoveAxis`, `PulseGuide`, `FindHome` and a new slew were refused until `SlewSettleTime` was over. The driver now accepts them, and they end the settle time at once, as AbortSlew does. The driver also turns tracking back on when the mount lands, not after the settle time.
+- **Rainbow Astro: the mount takes a new motion command during the settle time** (AlpacaCore, issue #3909): after a slew landed, `MoveAxis`, `FindHome` and a new slew were refused until `SlewSettleTime` was over. The driver now accepts them, and they end the settle time at once, as AbortSlew does. The driver also turns tracking back on when the mount lands, not after the settle time.
 - **SynScan: an RA pulse is refused when tracking was switched off at the hand controller** (AlpacaCore, issue #3909): the driver reads the tracking mode before it moves RA, and now uses it for the Tracking check too.
 - **Celestron NexStar, SynScan and Sky-Watcher (direct): AbortSlew ends a `SlewToCoordinates` call that waits out SlewSettleTime** (AlpacaCore, issue #3909): `Slewing` read false at once, but the call returned only when the full settle time was over. The call now returns within a second.
 

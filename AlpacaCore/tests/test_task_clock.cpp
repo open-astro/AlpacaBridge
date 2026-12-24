@@ -379,6 +379,32 @@ TEST_CASE("FakeTaskClock - wait_for_waiter_thread waits for the named thread and
     late.join();
 }
 
+TEST_CASE("FakeTaskClock - wait_for_started_tasks waits for the bodies started since the snapshot",
+          "[util][taskclock][unit]") {
+    FakeTaskClock fake;
+    TaskClock& clock = fake;
+    const auto starts = fake.task_start_count();
+    std::promise<void> release;
+    auto released = release.get_future();
+    std::thread body([&clock, &released] {
+        released.wait();
+        clock.sleep_for(1s);
+    });
+    clock.task_started(body.get_id());  // as util::AsyncOperation::start() does
+    // Another thread's new wait raises wait_count(), but the started body does not wait yet.
+    const auto waits = fake.wait_count();
+    Sleeper other(clock, 1h, &fake);
+    CHECK(fake.wait_for_wait_count(waits + 1, kBound));
+    CHECK_FALSE(fake.wait_for_started_tasks(starts, 1, 50ms));
+    release.set_value();
+    CHECK(fake.wait_for_started_tasks(starts, 1, kBound));
+    CHECK_FALSE(fake.wait_for_started_tasks(starts, 2, 50ms));  // only one body was started
+    CHECK_FALSE(fake.wait_for_started_tasks(fake.task_start_count(), 1, 50ms));
+    CHECK(fake.wait_for_waiter_thread(body.get_id(), kBound));  // so the step below reaches it
+    fake.advance(1s);
+    body.join();
+}
+
 TEST_CASE("TaskClock fake - wait_count grows per registration and advance reports the waiters it woke",
           "[util][taskclock][unit]") {
     // open-astro#743: wait_count() is the cumulative registration count;

@@ -2624,6 +2624,10 @@ public:
         if (motion_owner_.slew_running() || goto_watch_.has_value()) {
             throw AlpacaException(kPulseDuringSlewText, AlpacaError::InvalidOperation);
         }
+        if (settle_.active(clock_.now())) {  // Slewing still reads true, and the settle time runs in full
+            throw AlpacaException("PulseGuide is not allowed until the settle time has ended",
+                                  AlpacaError::InvalidOperation);
+        }
         motion_owner_.check_pulse_axis(axis);  // the owner's jog mirrors jog_[axis] (#3305)
         // The guide speed is slot 0 at its own value; a jog on the other axis through another speed would be retimed
         // by :RG# (DESIGN A.6).
@@ -2672,7 +2676,6 @@ public:
         const util::MotionClaim claim =
             motion_owner_.claim(util::MotionCommand::PulseGuide, axis, kPulseDuringSlewText);
         end_stop_check_locked();
-        settle_.clear();
         at_home_ = false;
         const bool tracking = served_frame_locked().tracking;
         rates_.release_axes(bit);
@@ -3041,7 +3044,8 @@ private:
     // the completion property every motion shares, so a GOTO, Park, FindHome, Unpark, AbortSlew or a MoveAxis on
     // either axis ends every kept failure, a MoveAxis cap's included (the iOptron precedent clears its cap text on
     // every initiator). Otherwise a slew that lands would read as failed. The same commands end the settle time
-    // (decision 0022 rule 6), and so do a PulseGuide, a MoveAxis stop of an idle axis and the end of the session.
+    // (decision 0022 rule 6), and so do a MoveAxis stop of an idle axis and the end of the session. A PulseGuide does
+    // not: it is refused until the settle time has ended.
     void clear_kept_errors_locked() {
         motion_error_.reset();
         stop_error_.reset();

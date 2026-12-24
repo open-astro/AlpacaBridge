@@ -112,8 +112,8 @@ the pulse.
 A slew is complete when the mount has landed and `SlewSettleTime` has passed (ITelescopeV4), so `Slewing` stays true for
 the settle time ([decision 0022](../../docs/decisions/0022-hold-window.md) rule 6). A new driver holds a
 `util::SlewSettle` (`util/slew_settle.h`), arms it where the GOTO lands and clears it on AbortSlew, on each motion
-command, at connect and at disconnect. A driver whose slew body waits after the landing does so with
-`ctx.wait_for()` before it publishes the end, and a synchronous slew that waits on the client's thread uses
+command other than a PulseGuide, at connect and at disconnect. A driver whose slew body waits after the landing does so
+with `ctx.wait_for()` before it publishes the end, and a synchronous slew that waits on the client's thread uses
 `util::wait_out_slew_settle()`, which a stop or a newer motion command ends. The driver's own waits for a
 landing never read the settle time.
 Every driver checks the value with `util::check_slew_settle_time()`: 0 to 300 s. A client waits for `Slewing` to read
@@ -121,6 +121,12 @@ false, so a longer time looks like a slew that never ends; 300 s is also the lon
 (`util::kMaxSlewDuration`). The remotealpaca proxy passes the value on, because
 the upstream mount owns the limit. A flip that a `SideOfPier` write starts is a slew too, so its end starts the settle
 time (#4018). A Park, a FindHome and a MoveAxis have no settle time in this rule.
+
+A PulseGuide never ends the settle time: it runs in full (owner decision, 2026-12-24). ITelescopeV4 lets a driver refuse
+a PulseGuide with `InvalidOperation` while `Slewing` is true, and says that `Slewing` must not be true during one, so a new
+driver refuses it in the settle time, before anything is sent and for a zero duration too. Rainbow Astro, Sky-Watcher,
+Celestron NexStar, Celestron CGX and SynScan do. Bisque, iOptron, OnStep and ZWO AM accept the pulse, and the settle time
+goes on. The `SettleOutlastsPulse` scenario holds both answers (`refuses_pulse_in_settle` in a mount's table).
 
 ### Telescope refusal order (all mount drivers)
 
