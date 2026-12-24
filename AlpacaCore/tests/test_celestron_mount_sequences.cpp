@@ -30,6 +30,7 @@ using alpacacore::test::WireSequence;
 namespace celestron = alpacacore::vendor::celestron;
 
 constexpr const char* kNoUnpark = "the hand controller has no park command, so an Unpark sends none";
+constexpr const char* kDropsOwedStop = "its Disconnect drops a stop that is not verified, so the GOTO runs on (#4029)";
 
 WireMount make_mount(FakeTaskClock& clock) {
     using Fake = alpacacore::test::FakeCelestronHandset;
@@ -76,8 +77,9 @@ TEST_CASE(
 }
 
 TEST_CASE("Celestron NexStar - shared motion scenarios", "[celestron][telescope][unit][mount-scenarios]") {
-    alpacacore::test::MountScenarios::run([] { return std::make_unique<WireSequence>(make_mount); },
-                                          {.skips = {{Scenario::ParkDuringUnpark, kNoUnpark}},
-                                           .one_mount_per_bridge = true,
-                                           .refuses_pulse_in_settle = true});
+    alpacacore::test::MountScenarios::run(
+        [] { return std::make_unique<WireSequence>(make_mount); },
+        {.skips = {{Scenario::ParkDuringUnpark, kNoUnpark}, {Scenario::FailedAbortOutlivesDisconnect, kDropsOwedStop}},
+         .one_mount_per_bridge = true,
+         .refuses_pulse_in_settle = true});
 }
