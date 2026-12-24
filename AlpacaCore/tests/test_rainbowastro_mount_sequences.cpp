@@ -15,6 +15,7 @@
 #include <cmath>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <utility>
 
 #include "catch2_compat.h"
@@ -37,8 +38,11 @@ constexpr const char* kNoJogInGoTo = "the driver refuses a MoveAxis while a GOTO
 
 // The mount has no pulse command: a pulse is a move at the guide rate that the driver ends itself. It has no park
 // command either: parked is at rest on the pole, the park position below, with tracking off.
-alpacacore::test::MountSequence::State mount_state(const alpacacore::test::FakeMountMotionModel& model) {
-    auto state = alpacacore::test::state_parked_at_pole(model);
+alpacacore::test::MountSequence::State mount_state(alpacacore::test::FakeRainbowAstroMount& mount) {
+    auto state = alpacacore::test::state_parked_at_pole(mount.motion());
+    // The model's Dec axis goes on past the pole, and a pulse there puts it at -90.002: compare what the mount reports.
+    std::tie(state.ra_hours, state.dec_degrees) = mount.sky_position();
+    state.parked = state.parked && std::abs(state.dec_degrees) > 89.9;
     for (int axis : {0, 1}) {
         if (state.axis_moving[axis] && std::abs(state.axis_rate[axis]) < 0.05) {
             state.axis_moving[axis] = false;
@@ -79,7 +83,7 @@ WireMount make_mount(FakeTaskClock& clock) {
             .go_to = ":MS",
             .reply_timeout = 800ms,
             .traits = {.connect_unparks = true},
-            .state = [fake] { return mount_state(fake->motion()); }};
+            .state = [fake] { return mount_state(*fake); }};
 }
 
 class RainbowSequence : public WireSequence {
@@ -87,6 +91,13 @@ public:
     RainbowSequence() : WireSequence(make_mount) {}
 
 protected:
+    // The driver ends the pulse itself on the clock, and the start has no reply: the clock stands still until the mount
+    // has it, or a late start arrives together with its stop.
+    void pulse_guide(int direction) override {
+        driver().pulse_guide(direction, 500);
+        REQUIRE(alpacacore::test::wait_until([this] { return state().pulse_active; }));
+    }
+
     // The tracking command has no reply: the driver returns before the mount has it.
     void unpark() override {
         WireSequence::unpark();
@@ -98,7 +109,8 @@ protected:
 
 TEST_CASE("Rainbow Astro - seeded commands keep the reported motion consistent with the mount",
           "[rainbowastro][telescope][unit][rainbowastro-sequence]") {
-    alpacacore::test::run_mount_sequences({3904u, 2097u, 2459u}, [] { return std::make_unique<RainbowSequence>(); });
+    alpacacore::test::run_mount_sequences({3904u, 2097u, 2459u, 3237236156u},
+                                          [] { return std::make_unique<RainbowSequence>(); });
 }
 
 TEST_CASE("Rainbow Astro - shared motion scenarios", "[rainbowastro][telescope][unit][mount-scenarios]") {

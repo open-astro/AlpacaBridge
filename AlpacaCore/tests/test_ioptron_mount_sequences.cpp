@@ -60,7 +60,7 @@ WireMount make_mount(FakeTaskClock& clock) {
 
 TEST_CASE("iOptron - seeded commands keep the reported motion consistent with the mount",
           "[ioptron][telescope][unit][ioptron-sequence]") {
-    alpacacore::test::run_mount_sequences({3547u, 2097u, 2459u},
+    alpacacore::test::run_mount_sequences({3547u, 2097u, 2459u, 2362670959u},
                                           [] { return std::make_unique<WireSequence>(make_mount); });
 }
 
