@@ -855,15 +855,16 @@ TEST_CASE("Celestron initiator supersede - a superseded slew body sends nothing 
     REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
     REQUIRE(rig.clock.wait_for_waiters(1, std::chrono::seconds(5)));
     if (during_settle) {
-        const int reads_before_settle = rig.st->position_reads.load();
-        // The GOTO has landed by 3 s. The body remains in the configured settle and cannot start its landing reads.
-        for (int step = 0; step < 16; ++step) {
+        const int tracking_writes = rig.st->t_count.load();
+        // The GOTO has landed by 3 s and its landing check ends within a second. The body then waits in the settle.
+        for (int step = 0; step < 24; ++step) {
             REQUIRE(rig.clock.wait_for_waiters(2, 5s));
             rig.clock.advance(250ms);
             REQUIRE(rig.clock.wait_for_woken_settled(2s));
         }
         CHECK_FALSE(rig.st->goto_in_progress());
-        CHECK(rig.st->position_reads.load() == reads_before_settle);
+        CHECK(rig.st->t_count.load() == tracking_writes + 1);  // the tracking restore came before the settle (#4015)
+        CHECK(rig.driver->get_slewing());
         CHECK(rig.bodies_done.load() == 0);
     }
     rig.driver->move_axis(0, 0.5);
@@ -1917,10 +1918,9 @@ TEST_CASE("Celestron motion owner - a refused Park or async slew leaves a runnin
     rig.driver->abort_slew();
 }
 
-// A blocking SlewToCoordinates owns the mount until it returns, its settle and tracking restore included: Slewing reads
-// false once it lands, but a PulseGuide in the settle is refused and does not supersede the slew (#2263), so the call
-// returns success and restores tracking, as it did before the motion owner. A PulseGuide after the call returns is
-// accepted.
+// A blocking SlewToCoordinates owns the mount until it returns, its tracking restore and settle included: Slewing reads
+// true, and a PulseGuide in the settle is refused and does not supersede the slew (#2263), so the call returns success.
+// A PulseGuide after the call returns is accepted.
 TEST_CASE(
     "Celestron motion owner - a PulseGuide during a blocking slew's settle is refused and the slew completes (#2263)",
     "[celestron][telescope][pulseguide][motion-owner]") {

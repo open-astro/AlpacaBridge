@@ -1344,7 +1344,7 @@ public:
                     return message;
                 };
                 const auto complete = [&] {
-                    // run_park_slew checked supersession after verify_at_target with mutex_ still held. A new
+                    // run_park_slew checked supersession after stop_tracking with mutex_ still held. A new
                     // initiator claims the slot under that mutex before it starts another body. Recheck after
                     // the measurement releases the lock, before publishing AtPark and Slewing together.
                     publish_measurement_released(lock, superseded);

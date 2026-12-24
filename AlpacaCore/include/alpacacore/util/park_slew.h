@@ -30,8 +30,8 @@ namespace alpacacore::util {
  * The asynchronous Park flow shared by the Celestron and SynScan telescope
  * drivers (ascom-contract.instructions.md, "Telescope Park / MoveAxis(axis, 0) are asynchronous
  * initiators"): dispatch the park GOTO, poll the hardware until the slew has
- * ended, wait out the settle time, stop tracking, check the mount landed at the park
- * target, then publish AtPark and Slewing in one locked step. The driver keeps what differs between mounts
+ * ended, check the mount landed at the park target, wait out the settle time, stop
+ * tracking, then publish AtPark and Slewing in one locked step. The driver keeps what differs between mounts
  * (the target, the wire commands, the state it clears) in the hooks.
  *
  * Every hook is entered and left with the driver mutex held. The flow itself
@@ -66,7 +66,7 @@ struct ParkSlewHooks {
     /// verified stop (util/motion_guards.h) and record the failure, as `fail` does.
     std::function<void(const std::string&)> fail_at_deadline;
     /// Optional; empty means no check. Reads where the mount landed and returns an empty string when it is within
-    /// tolerance of the park target, else the failure message. Run after the tracking stop on every completion,
+    /// tolerance of the park target, else the failure message. Run before the settle time on every completion,
     /// because a mount that acked the GOTO and never moved ends the poll like one that arrived. Like the other hooks
     /// it may throw; it checks `superseded` itself when it releases the mutex.
     std::function<std::string()> verify_at_target;
@@ -85,7 +85,7 @@ struct ParkSlewHooks {
 
 /**
  * Body of the slot that parks the mount. `lock` is the driver mutex, held on
- * entry and on return. `settle_seconds` is the settle time after the slew ends.
+ * entry and on return. `settle_seconds` is the settle time after the landing check.
  */
 inline void run_park_slew(OperationContext& ctx, std::unique_lock<std::mutex>& lock, TaskClock& clock,
                           int settle_seconds, const ParkSlewHooks& hooks) {
@@ -151,7 +151,24 @@ inline void run_park_slew(OperationContext& ctx, std::unique_lock<std::mutex>& l
             return;
         }
     }
-    if (settle_seconds > 0) {
+    // Checked before the settle time (#4015): a mount that does not track drifts from the park target in RA.
+    std::string miss;
+    // A check that throws fails the park at once: a repeat GOTO would not fix a position that cannot be read.
+    std::string check_error;
+    if (hooks.verify_at_target) {
+        try {
+            miss = hooks.verify_at_target();
+        } catch (const std::exception& ex) {
+            check_error = std::string("Park: position check failed: ") + ex.what();
+        } catch (...) {
+            check_error = "Park: position check failed with unknown exception";
+        }
+        if (hooks.superseded && hooks.superseded()) {
+            hooks.abandon();
+            return;
+        }
+    }
+    if (settle_seconds > 0 && check_error.empty() && miss.empty()) {
         lock.unlock();
         const bool keep_going = ctx.wait_for(std::chrono::seconds(settle_seconds));
         lock.lock();
@@ -160,6 +177,8 @@ inline void run_park_slew(OperationContext& ctx, std::unique_lock<std::mutex>& l
             return;
         }
     }
+    // After the settle time, so an AbortSlew or an Unpark during it leaves Tracking as it was. A missed park stops
+    // tracking too, before its repeat or its failure.
     try {
         hooks.stop_tracking();
     } catch (const std::exception& ex) {
@@ -173,35 +192,19 @@ inline void run_park_slew(OperationContext& ctx, std::unique_lock<std::mutex>& l
         hooks.abandon();
         return;
     }
-    if (hooks.verify_at_target) {
-        std::string miss;
-        // A check that throws fails the park at once: a repeat GOTO would not fix a position that cannot be read.
-        std::string check_error;
-        try {
-            miss = hooks.verify_at_target();
-        } catch (const std::exception& ex) {
-            check_error = std::string("Park: position check failed: ") + ex.what();
-        } catch (...) {
-            check_error = "Park: position check failed with unknown exception";
-        }
-        if (hooks.superseded && hooks.superseded()) {
-            hooks.abandon();
+    if (!check_error.empty()) {
+        hooks.fail(check_error);
+        return;
+    }
+    if (!miss.empty()) {
+        if (hooks.repeat_on_miss && (!hooks.repeat_allowed || hooks.repeat_allowed())) {
+            ParkSlewHooks again = hooks;
+            again.repeat_on_miss = false;
+            run_park_slew(ctx, lock, clock, settle_seconds, again);
             return;
         }
-        if (!check_error.empty()) {
-            hooks.fail(check_error);
-            return;
-        }
-        if (!miss.empty()) {
-            if (hooks.repeat_on_miss && (!hooks.repeat_allowed || hooks.repeat_allowed())) {
-                ParkSlewHooks again = hooks;
-                again.repeat_on_miss = false;
-                run_park_slew(ctx, lock, clock, settle_seconds, again);
-                return;
-            }
-            hooks.fail(hooks.repeat_on_miss ? miss + "; the GOTO was not repeated" : miss);
-            return;
-        }
+        hooks.fail(hooks.repeat_on_miss ? miss + "; the GOTO was not repeated" : miss);
+        return;
     }
     hooks.complete();
 }

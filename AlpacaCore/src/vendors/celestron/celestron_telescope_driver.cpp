@@ -2213,9 +2213,9 @@ public:
         claim_slew_locked();  // supersedes a slew, park or pulse body in flight; none is joined
         const util::MotionClaim mine = slew_claim_;
         const auto still_mine = [this, mine] { return !lost_locked(mine); };
-        // #2263: the call owns the mount until it returns. Slewing reads false once the slew lands, but the motion
-        // owner hears finished() only here, on every exit, so a PulseGuide during the landing read, the settle and
-        // the tracking restore is refused instead of superseding the slew (set_slewing_flag_locked()).
+        // #2263: the call owns the mount until it returns, and Slewing stays true (get_slewing_locked()). The motion
+        // owner hears finished() only here, on every exit, so a PulseGuide during the landing read, the tracking
+        // restore and the settle is refused instead of superseding the slew (set_slewing_flag_locked()).
         blocking_slew_ = mine;
         // Every unlocked wire read, write and sleep has its own relock guard, so this runs with mutex_ held
         // on success and exception alike. The claim and lock both outlive this cleanup.
@@ -2241,6 +2241,16 @@ public:
         }
         restore_tracking_after_slew(lock, still_mine);
         learn_ra_offset(lock, ra, still_mine);
+        // The settle time is last, so the mount tracks through it (#4015).
+        const auto sleep_unlocked = [&](std::chrono::milliseconds step) {
+            without_lock(lock, [&] { clock_.sleep_for(step); });
+            check_connected();
+        };
+        util::wait_out_slew_settle(clock_, std::chrono::seconds(slew_settle_time_seconds_.load()), sleep_unlocked,
+                                   [&] { return lost_locked(mine); });
+        if (lost_locked(mine)) {
+            throw AlpacaException("Slew superseded by a concurrent motion command", AlpacaError::InvalidOperation);
+        }
     }
 
     void slew_to_coordinates_async(double ra, double dec) override {
@@ -2402,13 +2412,6 @@ public:
                         return;
                     }
                 }
-                if (const int settle_seconds = slew_settle_time_seconds_.load(); settle_seconds > 0) {
-                    // Settle without holding the mutex (a settle of many seconds
-                    // must not block GETs); bail out if cancelled meanwhile.
-                    if (!ctx.wait_for(std::chrono::seconds(settle_seconds))) {
-                        return;
-                    }
-                }
                 // The whole async tail is guarded: a disconnect racing this thread
                 // makes restore_tracking_after_slew_locked()/learn_ra_offset_locked()
                 // throw NotConnected, and an exception escaping the thread lambda
@@ -2453,9 +2456,18 @@ public:
                         fail_slew(lock, kPierLandingNotVerified, ctx);
                         return;
                     }
-                    // Slewing, the flags and the position the mount stopped at flip in one locked step.
                     publish_measurement_locked(landed);
                     goto_axes_ = 0;
+                    // The settle time is last, so the mount tracks through it and it is no part of the 120 s limit
+                    // (#4015). With none, Slewing flips beside the position in one locked step.
+                    if (const std::chrono::seconds settle{slew_settle_time_seconds_.load()}; settle.count() > 0) {
+                        lock.unlock();
+                        static_cast<void>(ctx.wait_for(settle));
+                        lock.lock();
+                        if (!owns()) {
+                            return;
+                        }
+                    }
                     set_slewing_locked(false);
                     slew_hold_.clear();
                 } catch (const std::exception& ex) {
@@ -4156,8 +4168,9 @@ private:
         if (manual_axis_slewing_[0] || manual_axis_slewing_[1]) {
             return true;
         }
-        // An AbortSlew, a motion command, a connect or a disconnect takes the claim and so ends the settle time.
-        if ((settling_ && !lost_locked(*settling_)) || (starting_ && !lost_locked(*starting_))) {
+        // A blocking slew is a slew until its call returns, the settle time included. An AbortSlew, a motion command, a
+        // connect or a disconnect takes the claim and so ends it.
+        if ((blocking_slew_ && !lost_locked(*blocking_slew_)) || (starting_ && !lost_locked(*starting_))) {
             return true;
         }
         // The async body owns its completion polling; a getter serves its
@@ -4831,15 +4844,6 @@ private:
         publish_measurement_locked(landed);
         set_slewing_locked(false);
         slew_hold_.clear();
-        if (const int settle_seconds = slew_settle_time_seconds_.load(); settle_seconds > 0) {
-            settling_ = mine;  // Slewing stays true for the settle time (decision 0022 rule 6)
-            util::wait_out_slew_settle(clock_, std::chrono::seconds(settle_seconds), sleep_unlocked,
-                                       [&] { return lost_locked(mine); });
-            if (lost_locked(mine)) {
-                return false;
-            }
-            settling_.reset();
-        }
         return true;
     }
 
@@ -4997,10 +5001,10 @@ private:
     // start never supersedes a newer check. Lock order: initiator_mutex_, this, mutex_. No abort_verify_ body, getter
     // or other holder of mutex_ takes it.
     std::mutex stop_check_start_mutex_;
-    std::optional<util::MotionClaim> settling_;  // the blocking slew that landed and waits out SlewSettleTime
     std::optional<util::MotionClaim> starting_;  // the slew, Park or FindHome inside send_over_jogs_locked()
     // The claim of a blocking SlewToCoordinates from its claim until it returns; mutex_. While it is the newest slew
-    // claim, a published Slewing false does not end it for the owner (set_slewing_flag_locked()).
+    // claim, Slewing reads true (get_slewing_locked()) and a published Slewing false does not end it for the owner
+    // (set_slewing_flag_locked()).
     std::optional<util::MotionClaim> blocking_slew_;
     // The send gate (send_motion_locked()): how many motion command groups are on the wire, and the wait for one to
     // end. Both guarded by mutex_.

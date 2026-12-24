@@ -1153,6 +1153,27 @@ TEST_CASE("run_park_slew - a mount that has not reported slewing is polled throu
     CHECK(completed_at - start >= std::chrono::seconds(5));  // the grace, then the 3 s settle
 }
 
+TEST_CASE("run_park_slew - the target is checked before the settle time, and tracking stops after it (#4015)",
+          "[motion-guards][park-slew]") {
+    FakeTaskClock clock;
+    ParkRecord r;
+    ParkSlewHooks h = park_hooks(r);
+    auto checked_at = clock.now();
+    auto stopped_at = checked_at;
+    h.verify_at_target = [&] {
+        r.calls.emplace_back("verify");
+        checked_at = clock.now();
+        return std::string();
+    };
+    h.stop_tracking = [&] {
+        r.calls.emplace_back("stop_tracking");
+        stopped_at = clock.now();
+    };
+    run_park(clock, 30, h);
+    CHECK(r.calls == std::vector<std::string>{"dispatch", "verify", "stop_tracking", "complete"});
+    CHECK(stopped_at - checked_at >= 30s);
+}
+
 TEST_CASE("run_park_slew - a cancel or an unpark during the settle abandons the park", "[motion-guards][park-slew]") {
     for (const bool cancel : {true, false}) {
         CAPTURE(cancel);
@@ -1234,8 +1255,8 @@ TEST_CASE("run_park_slew - a missed target repeats once at most", "[motion-guard
 
     run_park(clock, 0, hooks);
 
-    CHECK(r.calls == std::vector<std::string>{"dispatch", "stop_tracking", "verify", "dispatch", "stop_tracking",
-                                              "verify", "fail"});
+    CHECK(r.calls == std::vector<std::string>{"dispatch", "verify", "stop_tracking", "dispatch", "verify",
+                                              "stop_tracking", "fail"});
     CHECK(r.failure == "park target missed");
 }
 
@@ -1256,7 +1277,7 @@ TEST_CASE("run_park_slew - a repeat refusal keeps the original miss and sends no
 
     run_park(clock, 0, hooks);
 
-    CHECK(r.calls == std::vector<std::string>{"dispatch", "stop_tracking", "verify", "repeat_allowed", "fail"});
+    CHECK(r.calls == std::vector<std::string>{"dispatch", "verify", "stop_tracking", "repeat_allowed", "fail"});
     CHECK(r.failure == "park target missed; the GOTO was not repeated");
 }
 

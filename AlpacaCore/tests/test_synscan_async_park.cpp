@@ -1732,7 +1732,7 @@ TEST_CASE("SynScan - a failed Park status read after AbortSlew leaves no Park wa
 
 TEST_CASE("SynScan Park - AbortSlew during the tracking stop or landing samples leaves the mount unparked",
           "[park][synscan][telescope]") {
-    const int held_sample = GENERATE(0, 1, 2);  // tracking stop, target verification, AtPark publication
+    const int held_sample = GENERATE(0, 1, 2);  // tracking stop, target verification before it, AtPark publication
     alpacacore::test::FakeTaskClock clock;
     auto handset = make_handset(clock);
     alpacacore::test::FakeMountServer server(handset->responder());
@@ -1740,14 +1740,14 @@ TEST_CASE("SynScan Park - AbortSlew during the tracking stop or landing samples 
     ParkBodyThread park_body;
     alpacacore::test::Latch landing;
     std::atomic<int> samples{0};
-    std::atomic<bool> tracking_stopped{false};
+    std::atomic<bool> status_read{false};
     std::atomic<bool> abort_claimed{false};
     std::atomic<bool> sample_returned_after_claim{false};
     SynScanSendFault observe(EHOSTUNREACH, [&](const std::string& command) {
         if (park_body.on_body_thread()) {
             const bool stop = command == std::string("T\0", 2);
-            if (stop) tracking_stopped = true;
-            if ((stop && held_sample == 0) || (tracking_stopped && command == "e" && ++samples == held_sample)) {
+            if (command == "L") status_read = true;
+            if ((stop && held_sample == 0) || (status_read && command == "e" && ++samples == held_sample)) {
                 landing.block();
                 sample_returned_after_claim = abort_claimed.load();
             }
@@ -1764,8 +1764,8 @@ TEST_CASE("SynScan Park - AbortSlew during the tracking stop or landing samples 
     REQUIRE(park_body.parked(clock));
     clock.advance(8s);
     REQUIRE(landing.wait_entered());
-    // The tracking stop is written through to the frame at once: the body is held at its verification read.
-    if (held_sample == 1) CHECK_FALSE(driver->get_tracking());
+    // Tracking stops after the verification read (#4015), and the stop is written through to the frame at once.
+    if (held_sample != 0) CHECK(driver->get_tracking() == (held_sample == 1));
 
     alpacacore::vendor::synscan::seams_for_testing(*driver).wire_turn_wait.set([&] {
         abort_claimed = true;
@@ -1776,7 +1776,7 @@ TEST_CASE("SynScan Park - AbortSlew during the tracking stop or landing samples 
     alpacacore::vendor::synscan::seams_for_testing(*driver).wire_turn_wait.set({});
     REQUIRE(sample_returned_after_claim.load());
     // A T0 that went out before the abort took over does not leave the cache off: AbortSlew restores tracking.
-    if (held_sample == 0) CHECK(driver->get_tracking());
+    if (held_sample != 2) CHECK(driver->get_tracking());
     CHECK_FALSE(driver->get_at_park());
     CHECK_FALSE(driver->get_slewing());
     driver->set_connected(false);
@@ -1796,12 +1796,12 @@ TEST_CASE("SynScan Park - AbortSlew during the target verification leaves no Par
     REQUIRE(server.ok());
     ParkBodyThread park_body;
     alpacacore::test::Latch verification;
-    std::atomic<bool> tracking_stopped{false};
+    std::atomic<bool> status_read{false};
     std::atomic<bool> held{false};
     SynScanSendFault observe(EHOSTUNREACH, [&](const std::string& command) {
         if (!park_body.on_body_thread()) return false;
-        if (command == std::string("T\0", 2)) tracking_stopped = true;
-        if (tracking_stopped && command == "e" && !held.exchange(true)) verification.block();
+        if (command == "L") status_read = true;
+        if (status_read && command == "e" && !held.exchange(true)) verification.block();
         return false;
     });
     auto driver = mk(server.port(), clock);
@@ -2416,12 +2416,12 @@ TEST_CASE("SynScan - Park completes with both positions unknown when its final r
     REQUIRE(server.ok());
     ParkBodyThread park_body;
     int position_reads = 0;
-    bool tracking_stopped = false;
+    bool status_read = false;
     SynScanSendFault final_read(EHOSTUNREACH, [&](const std::string& command) {
-        // After stopping tracking the Park body reads twice: first to verify arrival, then to publish the final frame.
+        // After its GOTO the Park body reads twice: first to verify arrival, then to publish the final frame.
         if (!park_body.on_body_thread()) return false;
-        if (command.size() == 2 && command.front() == 'T' && command.back() == 0) tracking_stopped = true;
-        return tracking_stopped && (command == "e" || command == "E") && ++position_reads == 2;
+        if (command == "L") status_read = true;
+        return status_read && (command == "e" || command == "E") && ++position_reads == 2;
     });
     auto driver = mk(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));

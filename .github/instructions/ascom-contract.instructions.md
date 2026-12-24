@@ -121,6 +121,9 @@ false, so a longer time looks like a slew that never ends; 300 s is also the lon
 (`util::kMaxSlewDuration`). The remotealpaca proxy passes the value on, because
 the upstream mount owns the limit. A flip that a `SideOfPier` write starts is a slew too, so its end starts the settle
 time (#4018). A Park, a FindHome and a MoveAxis have no settle time in this rule.
+The settle time is the last step. A driver that checks the landing or restarts tracking itself does both first: a mount
+that does not track drifts 15 arcsec each second, and the settle time is no part of the time limit of the slew (#4015).
+`util::run_park_slew()` also checks the arrival before the settle time. It stops tracking after it.
 
 A PulseGuide never ends the settle time: it runs in full (owner decision, 2026-12-24). ITelescopeV4 lets a driver refuse
 a PulseGuide with `InvalidOperation` while `Slewing` is true, and says that `Slewing` must not be true during one, so a new
