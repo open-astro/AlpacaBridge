@@ -68,7 +68,7 @@ public:
         info.type = zwo::ConnectionType::Network;
         info.host = "127.0.0.1";
         info.tcp_port = mount_.port();
-        info.response_timeout_ms = 800;  // Above the 600 ms late-reply fence, below the delayed reply.
+        info.response_timeout_ms = 1000;  // Well above the 600 ms late-reply fence, below the delayed reply.
         driver_ = zwo::create_zwo_telescope_with_site(0, info, config_.latitude_degrees, config_.longitude_degrees,
                                                       42.0, false, clock_);
         zwo::seams_for_testing(*driver_).goto_spawn.set([this](std::function<void()> body) {

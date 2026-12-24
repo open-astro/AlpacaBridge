@@ -1775,12 +1775,15 @@ TEST_CASE("ZWO async - AbortSlew and Connected=false together during a held GOTO
     const std::function<void()> disconnect = [&] { driver->set_connected(false); };
     auto first = std::async(std::launch::async, abort_first ? abort : disconnect);
     auto second = std::async(std::launch::async, abort_first ? disconnect : abort);
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));  // real time: both calls reach their fences
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));  // real time: time for both calls to overlap
+    // The disconnect ends the GOTO: with the reply released before it, the GOTO would go on.
+    const bool disconnected = wait_until([&] { return !driver->get_connected(); }, 5s);
     mount.release();  // before any REQUIRE can unwind, so the futures' destructors never wait on the held reply
     const bool first_returned = first.wait_for(kInitiatorBudget) == std::future_status::ready;
     const bool second_returned = second.wait_for(kInitiatorBudget) == std::future_status::ready;
     first.wait();
     second.wait();
+    CHECK(disconnected);
     CHECK(first_returned);
     CHECK(second_returned);
     const int setup_at_return = setup_count(mount);

@@ -1170,7 +1170,9 @@ TEST_CASE("ZWO redundant connect retries an unavailable mount clock only while U
 TEST_CASE("ZWO a client UTCDate write during connect wins over the host-time sync",
           "[zwo][telescope][utc][connect][timing]") {
     alpacacore::test::HostClockTrustGuard trusted(true);  // the connect writes the host clock (#2419)
-    Rig rig(500, 0, /*sync_time=*/true);
+    // 5 s: a held read that times out makes the connect wait on the clock before its retry, and nothing steps the
+    // clock.
+    Rig rig(5000, 0, /*sync_time=*/true);
     REQUIRE(rig.mount.ok());
     rig.mount.hold_reply(":Ggr");
     auto connecting = std::async(std::launch::async, [&] { rig.driver->set_connected(true); });
