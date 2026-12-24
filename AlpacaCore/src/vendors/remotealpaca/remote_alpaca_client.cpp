@@ -551,6 +551,11 @@ std::string RemoteAlpacaClient::encoded_locked(const RemoteParams& params) {
 }
 
 RemoteAlpacaClient::Reply RemoteAlpacaClient::call(Verb verb, std::string_view member, const RemoteParams& params) {
+    return call(verb, member, params, timeout_);
+}
+
+RemoteAlpacaClient::Reply RemoteAlpacaClient::call(Verb verb, std::string_view member, const RemoteParams& params,
+                                                   std::chrono::milliseconds timeout) {
     if (!lower_letters(member)) {
         throw AlpacaException("Alpaca member name must be lower-case letters", AlpacaError::InvalidValue);
     }
@@ -561,8 +566,8 @@ RemoteAlpacaClient::Reply RemoteAlpacaClient::call(Verb verb, std::string_view m
         std::lock_guard<std::mutex> lock(call_mutex_);
         const std::string encoded = encoded_locked(params);
         try {
-            response = verb == Verb::Get ? http_->get(member_url(member) + "?" + encoded, timeout_)
-                                         : http_->put_form(member_url(member), encoded, timeout_);
+            response = verb == Verb::Get ? http_->get(member_url(member) + "?" + encoded, timeout)
+                                         : http_->put_form(member_url(member), encoded, timeout);
         } catch (const util::HttpConnectRefused& e) {
             throw RemoteConnectRefused(prefix_ + "no reply to " + name + ": " + e.what());
         } catch (const std::exception& e) {
@@ -690,7 +695,11 @@ std::vector<std::pair<double, double>> RemoteAlpacaClient::get_rate_list(std::st
                                " Value, not an array of Minimum and Maximum rates");
 }
 
-void RemoteAlpacaClient::put(std::string_view member, const RemoteParams& params) { call(Verb::Put, member, params); }
+void RemoteAlpacaClient::put(std::string_view member, const RemoteParams& params) { put(member, params, timeout_); }
+
+void RemoteAlpacaClient::put(std::string_view member, const RemoteParams& params, std::chrono::milliseconds timeout) {
+    call(Verb::Put, member, params, timeout);
+}
 
 std::chrono::system_clock::time_point RemoteAlpacaClient::get_utc_time(std::string_view member,
                                                                        const RemoteParams& params) {

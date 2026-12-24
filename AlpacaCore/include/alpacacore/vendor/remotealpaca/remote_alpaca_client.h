@@ -128,6 +128,8 @@ public:
 
     // PUT `member` with a form body; a Value in the reply is ignored.
     void put(std::string_view member, const RemoteParams& params = {});
+    // The same with its own timeout, for a call that is sent again (UpstreamProxy::put_stop()).
+    void put(std::string_view member, const RemoteParams& params, std::chrono::milliseconds timeout);
 
     const UpstreamDevice& upstream() const { return upstream_; }
     std::uint32_t client_id() const { return client_id_; }
@@ -138,7 +140,8 @@ public:
 private:
     enum class Verb : std::uint8_t { Get, Put };
     struct Reply;
-    Reply call(Verb verb, std::string_view member, const RemoteParams& params);
+    Reply call(Verb verb, std::string_view member, const RemoteParams& params);  // at timeout_
+    Reply call(Verb verb, std::string_view member, const RemoteParams& params, std::chrono::milliseconds timeout);
     // The form body or query: `params`, then ClientID and the next ClientTransactionID. Under call_mutex_.
     std::string encoded_locked(const RemoteParams& params);
     // The reply's ErrorNumber (rule 2) and its JSON object (rule 3).
