@@ -82,6 +82,7 @@ enum class Scenario {
     SettleHoldsSlewing,
     SettleEnds,
     SettleOfSyncSlewEnds,
+    SettleOutlastsPulse,
     PulseNeedsTracking,
     AxisRatesAreMoveAxisRates,
     BlockingSlewEndsWithSession,
@@ -101,6 +102,9 @@ struct ScenarioTable {
     bool relink_stop_fails_connect = false;
     /// The bridge drives one mount of this vendor at a time: a second entry's Connect is refused (#3906).
     bool one_mount_per_bridge = false;
+    /// A PulseGuide in the settle time after a slew is refused, where other mounts take it. The settle time goes on in
+    /// both cases (decision 0022 rule 6).
+    bool refuses_pulse_in_settle = false;
 };
 
 class MountScenarios {
@@ -819,6 +823,25 @@ private:
                              wait_until(returned, std::chrono::milliseconds(100));
                  }
                  REQUIRE(ended);
+             }},
+            {Scenario::SettleOutlastsPulse, "A PulseGuide does not end the settle time (#3909)",
+             [](MountSequence& m, const ScenarioTable& table) {
+                 m.connect();
+                 constexpr std::chrono::seconds kSettle{90};
+                 land_go_to(m, kSettle);  // returns with up to 30 s of the settle time left
+                 for (int direction : {0, 1, 2, 3}) {
+                     CAPTURE(direction);
+                     const int code = error_code_of([&] { m.call([&] { m.driver().pulse_guide(direction, 500); }); });
+                     REQUIRE(code == (table.refuses_pulse_in_settle ? AlpacaError::InvalidOperation : 0));
+                     REQUIRE(m.driver().get_slewing());
+                     if (table.refuses_pulse_in_settle) REQUIRE_FALSE(MountSequence::moving(m.state()));
+                     REQUIRE(m.until([&] { return !m.driver().get_is_pulse_guiding(); }));
+                     REQUIRE(m.driver().get_slewing());
+                 }
+                 REQUIRE_FALSE(m.until([&] { return !m.driver().get_slewing(); }, std::chrono::seconds(10)));
+                 REQUIRE(m.until([&] { return stopped(m); }, kSettle));
+                 m.pulse_guide(2);
+                 REQUIRE(m.until([&] { return stopped(m) && !m.driver().get_is_pulse_guiding(); }));
              }},
             {Scenario::PulseNeedsTracking, "PulseGuide with Tracking off is refused (#3909)",
              [](MountSequence& m, const ScenarioTable&) {
