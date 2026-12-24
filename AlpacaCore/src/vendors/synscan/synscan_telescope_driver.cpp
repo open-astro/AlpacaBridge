@@ -4913,19 +4913,19 @@ private:
     bool send_goto_in_turn_locked(std::unique_lock<std::mutex>& lock, Owns&& owns, Fn&& fn, bool ends_slewing) {
         ReplacedJogs jogs;
         int restore_mode = 0;
+        // Named, not inline: GCC's gcov reports an argument lambda's opening line as never run.
+        const auto owns_at_turn = [&] {
+            for (const int axis : {0, 1}) {
+                if (manual_axis_slewing_[axis]) jogs[axis] = manual_axis_move_id_[axis];
+            }
+            restore_mode = tracking_mode_cached_;  // read at the turn, as AbortSlew's restore
+            return owns();
+        };
+        const auto send = [&] {
+            if ((!jogs[0] && !jogs[1]) || end_replaced_jogs(jogs, owns, restore_mode)) fn();
+        };
         try {
-            return send_in_turn(
-                lock,
-                [&] {
-                    for (const int axis : {0, 1}) {
-                        if (manual_axis_slewing_[axis]) jogs[axis] = manual_axis_move_id_[axis];
-                    }
-                    restore_mode = tracking_mode_cached_;  // read at the turn, as AbortSlew's restore
-                    return owns();
-                },
-                [&] {
-                    if ((!jogs[0] && !jogs[1]) || end_replaced_jogs(jogs, owns, restore_mode)) fn();
-                });
+            return send_in_turn(lock, owns_at_turn, send);
         } catch (...) {
             if (owns()) {
                 slew_hold_.clear();
