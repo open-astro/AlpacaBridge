@@ -39,10 +39,12 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <mutex>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -150,9 +152,11 @@ public:
         alpacacore::logging::set_log_sink([this](LogLevel level, std::string_view, std::string_view message) {
             const std::string text(message);
             bool hit = false;
+            std::function<void()> hook;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 lines_.emplace_back(level, text);
+                if (hook_ && text.rfind(hook_prefix_, 0) == 0) hook = std::exchange(hook_, nullptr);
                 for (auto it = throw_on_.begin(); it != throw_on_.end() && !hit; ++it) {
                     if (text.rfind(*it, 0) == 0) {
                         hit = true;
@@ -161,6 +165,7 @@ public:
                     }
                 }
             }
+            if (hook) hook();
             if (hit) throw std::runtime_error("test sink refused: " + text.substr(0, 40));
         });
     }
@@ -171,6 +176,12 @@ public:
     CaseSink(const CaseSink&) = delete;
     CaseSink& operator=(const CaseSink&) = delete;
 
+    // Runs `hook` once, on the thread that logs the next line that starts with `prefix`.
+    void on_line(std::string prefix, std::function<void()> hook) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        hook_prefix_ = std::move(prefix);
+        hook_ = std::move(hook);
+    }
     // The level of the first line that starts with `prefix`, if one was logged.
     std::optional<LogLevel> level_of(std::string_view prefix) const {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -193,6 +204,8 @@ private:
     LogLevel level_ = alpacacore::logging::get_log_level();
     alpacacore::logging::LogSink sink_ = alpacacore::logging::get_log_sink();
     std::vector<std::string> throw_on_;
+    std::string hook_prefix_;
+    std::function<void()> hook_;
     mutable std::mutex mutex_;
     std::vector<std::pair<LogLevel, std::string>> lines_;
 };
@@ -324,6 +337,113 @@ catalog::Schema uuu_schema(DeviceType type) {
     schema.fields = uuu_fields();
     return schema;
 }
+
+// The server of the device edit cases (issue #4021): a "uuu" focuser and telescope catalog in a directory of its own,
+// with a hook in the next registration and one in the destructor of every focuser.
+struct EditRig {
+    struct Hooks {
+        std::function<void()> on_bind;  // runs once, before the driver is built; a throw refuses the config
+        std::function<void()> on_destroyed;
+    };
+    class Focuser final : public ProbeDriver {
+    public:
+        Focuser(int number, std::shared_ptr<Hooks> hooks)
+            : ProbeDriver(DeviceType::Focuser, number), hooks_(std::move(hooks)) {}
+        ~Focuser() override {
+            if (auto hook = std::exchange(hooks_->on_destroyed, nullptr)) hook();
+        }
+
+    private:
+        std::shared_ptr<Hooks> hooks_;
+    };
+
+    explicit EditRig(const std::string& name)
+        : cwd(name), router([hooks = hooks](catalog::DeviceCatalog& c) {
+              for (const DeviceType type : {DeviceType::Focuser, DeviceType::Telescope}) {
+                  c.add(uuu_schema(type));
+                  c.add(catalog::Factory{{"uuu", type}, [hooks, type](const catalog::DeviceConfig&, int n) {
+                                             if (auto hook = std::exchange(hooks->on_bind, nullptr)) hook();
+                                             std::unique_ptr<alpacacore::AlpacaDriver> driver;
+                                             if (type == DeviceType::Focuser) {
+                                                 driver = std::make_unique<Focuser>(n, hooks);
+                                             } else {
+                                                 driver = std::make_unique<ProbeTelescope>(n);
+                                             }
+                                             return driver;
+                                         }});
+              }
+          }) {}
+    ~EditRig() { alpacacore::management::DeviceRegistry::instance().clear(); }
+    EditRig(const EditRig&) = delete;
+    EditRig& operator=(const EditRig&) = delete;
+
+    static std::string device(const std::string& type, int number) {
+        return R"({"deviceType":")" + type + R"(","deviceNumber":)" + std::to_string(number) + "}";
+    }
+    // Body of a configuredevice; `replaced` is the number of the device it replaces.
+    static std::string config(const std::string& type, int number, std::optional<int> replaced = std::nullopt) {
+        nlohmann::json body = nlohmann::json::parse(device(type, number));
+        body["vendor"] = "uuu";
+        if (replaced) body["replaces"] = nlohmann::json::parse(device(type, *replaced));
+        return body.dump();
+    }
+    int post(const std::string& call, const std::string& body) {
+        return error_number(route(router, "POST", "/management/v1/" + call, body));
+    }
+    // The stored entry of a device, null when there is none.
+    static nlohmann::json stored(const std::string& type, int number) {
+        for (const auto& entry : nlohmann::json::parse(read_text("config/registered_devices.json"))) {
+            if (entry["deviceType"] == type && entry["deviceNumber"] == number) return entry;
+        }
+        return nullptr;
+    }
+    // The unique ID of the registered device, empty when there is none. The same device must be the stored one.
+    static std::string agreed_id(const std::string& type, int number) {
+        const auto kind = type == "focuser" ? DeviceType::Focuser : DeviceType::Telescope;
+        const auto running = alpacacore::management::DeviceRegistry::instance().get_device(kind, number);
+        const std::string id = running ? running->get_unique_id() : std::string();
+        const nlohmann::json entry = stored(type, number);
+        EXPECT((entry.is_null() ? std::string() : entry.value("uniqueId", "no ID")) == id);
+        return id;
+    }
+
+    // One management call on another thread.
+    class Other {
+    public:
+        Other(EditRig& rig, std::string call, std::string body)
+            : thread_([this, &rig, call = std::move(call), body = std::move(body)] {
+                  answer_ = rig.post(call, body);
+                  std::lock_guard<std::mutex> lock(mutex_);
+                  done_ = true;
+                  changed_.notify_all();
+              }) {}
+        // True when the call answered within `bound`.
+        bool answered(std::chrono::milliseconds bound) {
+            std::unique_lock<std::mutex> lock(mutex_);
+            return changed_.wait_for(lock, bound, [this] { return done_; });
+        }
+        int answer() {
+            thread_.join();
+            return answer_;
+        }
+
+    private:
+        std::mutex mutex_;
+        std::condition_variable changed_;
+        bool done_ = false;
+        int answer_ = -1;
+        std::thread thread_;  // last: it uses the members above
+    };
+
+    // Long enough for a call that does not wait to finish; a case that passes always spends it.
+    static constexpr std::chrono::milliseconds kMeanwhile{300};
+    static constexpr std::chrono::milliseconds kLong{20000};
+
+    ScratchCwd cwd;
+    std::shared_ptr<Hooks> hooks = std::make_shared<Hooks>();
+    CaseSink sink;
+    alpacahttp::Router router;
+};
 
 std::string today_log_name() { return alpacahttp::util::current_log_filename(); }
 
@@ -1267,6 +1387,160 @@ int main() {
         EXPECT(read_text("config/registered_devices.json").find("9741") != std::string::npos);
         EXPECT(read_text("config/secrets.json").find("new-key") != std::string::npos);
         unregister(DeviceType::Focuser, 9741);
+    }
+
+    {
+        // case: a removedevice sent while configuredevice adds the device leaves it in no list (#4021)
+        EditRig rig("remove_during_add");
+        std::optional<EditRig::Other> removal;
+        // The new driver is in the registry and its entry is not stored yet.
+        rig.sink.on_line("Registered Uuu focuser", [&] {
+            removal.emplace(rig, "removedevice", EditRig::device("focuser", 9750));
+            removal->answered(EditRig::kMeanwhile);
+        });
+        EXPECT(rig.post("configuredevice", EditRig::config("focuser", 9750)) == 0);
+        EXPECT(removal->answer() == 0);
+        EXPECT(EditRig::agreed_id("focuser", 9750).empty());
+    }
+
+    {
+        // case: a removedevice sent while an edit replaces the device leaves the new one in no list (#4021)
+        EditRig rig("remove_during_edit");
+        EXPECT(rig.post("configuredevice", EditRig::config("focuser", 9750)) == 0);
+        std::optional<EditRig::Other> removal;
+        rig.sink.on_line("Registered Uuu focuser", [&] {
+            removal.emplace(rig, "removedevice", EditRig::device("focuser", 9750));
+            removal->answered(EditRig::kMeanwhile);
+        });
+        EXPECT(rig.post("configuredevice", EditRig::config("focuser", 9750, 9750)) == 0);
+        EXPECT(removal->answer() == 0);
+        EXPECT(EditRig::agreed_id("focuser", 9750).empty());
+    }
+
+    {
+        // case: a device added at the number of an edit in progress is refused when the refused edit keeps it (#4021)
+        EditRig rig("add_during_refused_edit");
+        EXPECT(rig.post("configuredevice", EditRig::config("focuser", 9750)) == 0);
+        const std::string id = EditRig::agreed_id("focuser", 9750);
+        std::optional<EditRig::Other> add;
+        // The old driver is out of the registry while the new one is built.
+        rig.hooks->on_bind = [&] {
+            add.emplace(rig, "configuredevice", EditRig::config("focuser", 9750));
+            add->answered(EditRig::kMeanwhile);
+            throw std::runtime_error("factory refused");
+        };
+        EXPECT(rig.post("configuredevice", EditRig::config("focuser", 9751, 9750)) != 0);
+        EXPECT(add->answer() == 0x401);
+        EXPECT(!id.empty() && EditRig::agreed_id("focuser", 9750) == id);
+        EXPECT(EditRig::agreed_id("focuser", 9751).empty());
+    }
+
+    {
+        // case: an updatedevice sent while an edit replaces the telescope is kept in the new entry (#4021)
+        EditRig rig("update_during_edit");
+        EXPECT(rig.post("configuredevice", EditRig::config("telescope", 9750)) == 0);
+        std::optional<EditRig::Other> update;
+        rig.sink.on_line("Registered Uuu telescope", [&] {
+            update.emplace(rig, "updatedevice", R"({"deviceType":"telescope","deviceNumber":9750,"focalLength":0.5})");
+            update->answered(EditRig::kMeanwhile);
+        });
+        EXPECT(rig.post("configuredevice", EditRig::config("telescope", 9750, 9750)) == 0);
+        EXPECT(update->answer() == 0);
+        EXPECT(!EditRig::agreed_id("telescope", 9750).empty());
+        EXPECT(EditRig::stored("telescope", 9750).value("focalLength", 0.0) == 0.5);
+    }
+
+    {
+        // case: edits that wait for a slow Connect of their device do not stop the edit of another device (#4021)
+        EditRig rig("slow_connect");
+        EXPECT(rig.post("configuredevice", EditRig::config("focuser", 9750)) == 0);
+        EXPECT(rig.post("configuredevice", EditRig::config("focuser", 9751)) == 0);
+        std::promise<void> connecting;
+        std::promise<void> release;
+        {
+            const auto slow = std::dynamic_pointer_cast<ProbeDriver>(
+                alpacacore::management::DeviceRegistry::instance().get_device(DeviceType::Focuser, 9750));
+            slow->on_connecting = [&] {
+                connecting.set_value();
+                release.get_future().wait();
+            };
+        }
+        std::thread client(
+            [&] { static_cast<void>(route(rig.router, "PUT", "/api/v1/focuser/9750/connected", "Connected=true")); });
+        connecting.get_future().wait();
+        EditRig::Other removal(rig, "removedevice", EditRig::device("focuser", 9750));
+        EditRig::Other edit(rig, "configuredevice", EditRig::config("focuser", 9750, 9750));
+        EXPECT(!removal.answered(EditRig::kMeanwhile) && !edit.answered(EditRig::kMeanwhile));
+        EditRig::Other other(rig, "configuredevice", EditRig::config("focuser", 9752, 9751));
+        EXPECT(other.answered(EditRig::kLong));
+        EXPECT(other.answer() == 0);
+        EXPECT(!EditRig::agreed_id("focuser", 9752).empty());
+        release.set_value();
+        client.join();
+        EXPECT(removal.answer() == 0 && edit.answer() == 0);
+        static_cast<void>(EditRig::agreed_id("focuser", 9750));  // either one may run first
+    }
+
+    {
+        // case: a driver that an edit or a removal destroys does not hold up the next edit of its device (#4021)
+        for (const std::string call : {"configuredevice", "removedevice"}) {
+            // The destructor waits for another edit of its device, as a slow teardown meets one.
+            EditRig rig("slow_teardown");
+            EXPECT(rig.post("configuredevice", EditRig::config("focuser", 9750)) == 0);
+            std::optional<EditRig::Other> next;
+            bool answered = false;
+            std::string id;
+            rig.hooks->on_destroyed = [&] {
+                id = EditRig::agreed_id("focuser", 9750);
+                next.emplace(rig, "configuredevice", EditRig::config("focuser", 9751, 9750));
+                answered = next->answered(EditRig::kLong);
+            };
+            const bool edit = call == "configuredevice";
+            EXPECT(rig.post(call, edit ? EditRig::config("focuser", 9750, 9750) : EditRig::device("focuser", 9750)) ==
+                   0);
+            EXPECT(answered);
+            EXPECT(next->answer() == 0);
+            EXPECT(id.empty() != edit);
+            EXPECT(EditRig::agreed_id("focuser", 9750).empty());
+            EXPECT(!EditRig::agreed_id("focuser", 9751).empty());
+        }
+    }
+
+    {
+        // case: both 403 replies echo the ClientTransactionID by the rule of the refused request (#4021)
+        alpacahttp::Router router;
+        router.set_host_check_enabled(true);
+        struct Row {
+            const char* method;
+            const char* target;
+            const char* body;
+            int id;
+        };
+        const std::string device = "/api/v1/focuser/0/move";
+        const std::string device_query = device + "?clienttransactionid=9";
+        for (const Row& row : {
+                 // A device request, as DeviceCall reads it: a PUT its body, under the exact name only.
+                 Row{"PUT", device.c_str(), "Position=1&ClientTransactionID=7", 7},
+                 Row{"PUT", device.c_str(), "Position=1&clienttransactionid=7", 0},
+                 Row{"PUT", device.c_str(), R"({"ClientTransactionID":5})", 5},
+                 Row{"PUT", device.c_str(), R"({"clienttransactionid":5})", 0},
+                 Row{"PUT", device_query.c_str(), "Position=1", 0},
+                 Row{"POST", device_query.c_str(), R"({"ClientTransactionID":5})", 0},
+                 // A management request: the query, else the JSON body, in any casing.
+                 Row{"POST", "/management/v1/restart", R"({"clienttransactionid":5})", 5},
+                 Row{"POST", "/management/v1/restart?clienttransactionid=9", R"({"ClientTransactionID":5})", 9},
+             }) {
+            for (const std::string headers :
+                 {"Host: attacker.example\r\n", "Host: localhost\r\nOrigin: http://a.b\r\n"}) {
+                alpacahttp::Request request;
+                EXPECT(request.parse(std::string(row.method) + " " + row.target + " HTTP/1.1\r\n" + headers +
+                                     "Content-Length: " + std::to_string(std::strlen(row.body)) + "\r\n\r\n" +
+                                     row.body));
+                const auto response = router.route(request, 1);
+                EXPECT(response.status_code() == 403);
+                EXPECT(json_of(response).value("ClientTransactionID", -1) == row.id);
+            }
+        }
     }
 
     {

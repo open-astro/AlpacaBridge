@@ -488,6 +488,13 @@ private:
     // to edit the entry that is at fault. Persisted configs are registered
     // anyway and left for the driver's connect-time guard to refuse.
     class DeviceBeingReplaced;  // router.cpp
+    // Issue #4021: the devices (lowercase type, number) that a configuredevice, removedevice or updatedevice call is
+    // changing now. Only DeviceEdit (router.cpp) uses these; the mutex is a leaf, held for no work.
+    class DeviceEdit;
+    using EditedDevice = std::pair<std::string, int>;
+    std::mutex device_edits_mutex_;
+    std::condition_variable device_edit_ended_;
+    std::set<EditedDevice> device_edits_;
     enum class ConfigSource : std::uint8_t { Api, Persisted };
 
     //

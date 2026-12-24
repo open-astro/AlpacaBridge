@@ -91,6 +91,9 @@ void case_query_before_json() {
     auto request = make("PUT", "/x?Tracking=true", "{\"Tracking\":false}", "application/json");
     DeviceCall call(*request, kServerTx);
     EXPECT(call.get_bool("Tracking") == true);
+    // A PUT query name matches in any case, unlike a body name, and wins over a form body too.
+    auto miscased = make("PUT", "/x?tracking=true", "Tracking=false");
+    EXPECT(DeviceCall(*miscased, kServerTx).get_bool("Tracking") == true);
 }
 
 // Issue #3922: "Value" is a parameter of its own (SetSwitchValue), never another name for a missing one.
