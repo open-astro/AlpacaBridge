@@ -15,6 +15,7 @@
 // that could not be rebuilt while the route was gone. All on the fake clock.
 
 #include <alpacacore/util/link_health.h>
+#include <alpacacore/util/motion_guards.h>
 #include <alpacacore/vendor/skywatcher/skywatcher_telescope_driver.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -303,6 +304,125 @@ TEST_CASE("SkyWatcher state - an Unpark whose stop did not stop the axis sends i
     rig.driver->set_connected(false);
 }
 
+// #4018: the board loses the stop of one axis (it refuses the ":L", or acknowledges it and drives on), and the client's
+// next command moves the other one. Nobody but the stop check ends the park's leg on the first axis, so that command
+// takes only its own axis from the check: the stop goes out again to the first axis, and never to the other.
+TEST_CASE("SkyWatcher state - a command on one axis leaves the lost stop of the other to the stop check (#4018)",
+          "[skywatcher][async][park][abort][moveaxis][goto-safety]") {
+    const std::string stop = GENERATE("Unpark", "AbortSlew");
+    const bool refused = GENERATE(true, false);
+    const int lost = GENERATE(0, 1);  // the axis whose stop is lost
+    const auto delay = GENERATE(0ms, 300ms, 700ms);
+    const std::string next = GENERATE("Tracking", "MoveAxis", "Disconnect");
+    CAPTURE(stop, refused, lost, delay.count(), next);
+    Rig rig;
+    rig.mount.jump_axis_degrees(1, 60.0);
+    rig.mount.jump_axis_degrees(2, 60.0);
+    rig.driver->park();
+    REQUIRE(rig.until([&] { return rig.mount.axis_in_goto(1) && rig.mount.axis_in_goto(2); }));
+    refused ? rig.mount.reject_instant_stop(lost + 1, 1) : rig.mount.ignore_instant_stops(lost + 1, 1);
+    if (stop == "Unpark") {
+        rig.call([&] { rig.driver->unpark(); });
+    } else {
+        const int code = error_code_of([&] { rig.call([&] { rig.driver->abort_slew(); }); });
+        CHECK((code != 0) == refused);
+    }
+    if (delay > 0ms) rig.run_for(delay);
+    // The body of the park stops the axes itself after an AbortSlew that failed.
+    if (stop == "Unpark" || !refused) REQUIRE(rig.mount.axis_in_goto(lost + 1));
+    if (next == "Disconnect") {
+        rig.call([&] { rig.driver->set_connected(false); });
+        CHECK(rig.until([&] { return !rig.mount.axis_running(1) && !rig.mount.axis_running(2); }, 3s));
+        return;
+    }
+    const int moved = next == "Tracking" ? 0 : 1 - lost;
+    rig.call([&] { next == "Tracking" ? rig.driver->set_tracking(true) : rig.driver->move_axis(moved, 0.5); });
+    const int stops = rig.mount.stop_count(moved + 1);
+    if (lost != moved) {
+        CHECK_FALSE(rig.idle());
+        CHECK(rig.until([&] { return !rig.mount.axis_running(lost + 1); }, 3s));
+    }
+    rig.run_for(6s);
+    CHECK_FALSE(rig.mount.axis_running(2 - moved));
+    CHECK(rig.mount.axis_running(moved + 1));
+    CHECK_FALSE(rig.mount.axis_in_goto(moved + 1));
+    CHECK(rig.mount.stop_count(moved + 1) == stops);
+    CHECK(rig.slewing_error().empty());
+    CHECK(rig.idle() == (next == "Tracking"));
+    rig.driver->set_connected(false);
+}
+
+// #4018: the stop check gives up after util::kStopResendRounds stops. An axis that never stops raises through Slewing,
+// also while the other one tracks. An axis that a jog takes just before that is the client's: the check runs again for
+// the other axis, which rests, and nothing raises.
+TEST_CASE("SkyWatcher state - the stop check fails only for an axis that no newer command took (#4018)",
+          "[skywatcher][async][park][moveaxis][goto-safety]") {
+    const bool taken = GENERATE(true, false);
+    CAPTURE(taken);
+    Rig rig;
+    rig.mount.jump_axis_degrees(1, 60.0);
+    rig.mount.jump_axis_degrees(2, 60.0);
+    rig.driver->park();
+    REQUIRE(rig.until([&] { return rig.mount.axis_in_goto(1) && rig.mount.axis_in_goto(2); }));
+    rig.mount.ignore_instant_stops(2, 100);
+    rig.call([&] { rig.driver->unpark(); });
+    if (taken) {
+        rig.run_for(2800ms);  // the check gives up after util::kStopVerifyBudget (3 s)
+        REQUIRE(rig.mount.axis_in_goto(2));
+        rig.call([&] { rig.driver->move_axis(1, 0.5); });
+        rig.run_for(6s);
+        CHECK(rig.slewing_error().empty());
+        CHECK(rig.mount.axis_running(2));
+        CHECK_FALSE(rig.mount.axis_in_goto(2));
+    } else {
+        rig.call([&] { rig.driver->set_tracking(true); });
+        CHECK(rig.until([&] { return rig.slewing_error() == alpacacore::util::kStopNotVerifiedText; }, 10s));
+        CHECK(rig.mount.axis_in_goto(2));
+        CHECK(rig.ra_tracks());
+    }
+    rig.driver->set_connected(false);
+}
+
+// #4018: the board refuses one stop of an AbortSlew, so the cancelled body stops the axes as well. It ends late, after
+// the client's next command, and sends no stop to the axis that command moves.
+TEST_CASE("SkyWatcher state - the late stop of a cancelled body spares an axis that a newer command took (#4018)",
+          "[skywatcher][async][abort][moveaxis][goto-safety]") {
+    struct Late {
+        std::string motion;
+        std::string next;
+    };
+    // No Park: until its body has ended, both commands are refused.
+    const auto late = GENERATE(Late{"goto", "Tracking"}, Late{"goto", "MoveAxis"}, Late{"FindHome", "Tracking"},
+                               Late{"FindHome", "MoveAxis"});
+    const int lost = GENERATE(0, 1);
+    CAPTURE(late.motion, late.next, lost);
+    alpacacore::test::Latch body;  // before the driver, which joins the held body
+    Rig rig(FakeMountProfile::eqm35_pro());
+    const alpacacore::test::ReleaseLatchOnExit release{body};
+    rig.mount.jump_axis_degrees(1, 60.0);
+    rig.mount.jump_axis_degrees(2, 60.0);
+    if (late.motion == "goto") {
+        rig.start_tracking_goto();
+    } else {
+        rig.driver->find_home();
+        REQUIRE(rig.until([&] { return rig.mount.axis_in_goto(1) && rig.mount.axis_in_goto(2); }));
+    }
+    rig.mount.reject_instant_stop(lost + 1, 1);
+    sw::seams_for_testing(*rig.driver).stopped_body_wake.set([&body] { body.block(); });
+    CHECK(error_code_of([&] { rig.call([&] { rig.driver->abort_slew(); }); }) != 0);
+    REQUIRE(body.wait_entered());
+    const int moved = late.next == "Tracking" ? 0 : 1 - lost;
+    rig.call([&] { late.next == "Tracking" ? rig.driver->set_tracking(true) : rig.driver->move_axis(moved, 0.5); });
+    const int stops = rig.mount.stop_count(moved + 1);
+    body.release();
+    rig.run_for(6s);
+    CHECK(rig.mount.axis_running(moved + 1));
+    CHECK(rig.mount.stop_count(moved + 1) == stops);
+    CHECK_FALSE(rig.mount.axis_running(2 - moved));
+    CHECK(rig.slewing_error().empty());
+    rig.driver->set_connected(false);
+}
+
 // #4018, decision 0007 rule 9: a client can send AbortSlew as often as it likes, so the end of its goto is no warning.
 TEST_CASE("SkyWatcher state - an aborted goto is not logged as a failure (#4018)", "[skywatcher][async][abort]") {
     const alpacacore::test::CaseLog log;
@@ -500,7 +620,7 @@ TEST_CASE("SkyWatcher state - a MoveAxis during the stop of a FindHome past its 
                                  Search{"AutoHome", true, false});
     const int axis = GENERATE(0, 1);
     struct Jog {
-        std::chrono::milliseconds length;  // the check gives up after 4 s
+        std::chrono::milliseconds length;  // the check gives up after 3 s and up to three polls
         bool slow_brake;                   // the axis brakes for longer than that before the jog can start
     };
     const auto jog = GENERATE(Jog{20s, false}, Jog{3500ms, false}, Jog{20s, true});
@@ -989,7 +1109,7 @@ TEST_CASE("SkyWatcher state - an answered AbortSlew settles the stop an earlier 
     CAPTURE(relink);
     Rig rig;
     if (relink) rig.reconnect_with_refused_stop();
-    rig.call([&] { rig.driver->set_tracking(true); });  // ends the relink's stop check
+    rig.call([&] { rig.driver->set_tracking(true); });  // takes RA from the relink's stop check
     if (!relink) {
         rig.mount.reject_instant_stop(2, 1);
         CHECK(error_code_of([&] { rig.call([&] { rig.driver->abort_slew(); }); }) != 0);
