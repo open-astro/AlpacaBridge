@@ -3034,6 +3034,73 @@ TEST_CASE("ToupTek Camera Driver - a held cooler write that fails is raised unti
     driver->set_connected(false);
 }
 
+// Issue #4020: the getter raises a failed held write until the next write, and that write can fail too.
+// Falsified by: touptek_camera_driver.cpp cooler_write() without `setting.failure.clear();` before the write.
+TEST_CASE("ToupTek Camera Driver - a refused cooler write ends the failure of the held write before it",
+          "[touptek][camera][unit][taskclock][cooler]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto fake = make_fake_camera();
+    fake.set_tec_state(true, -50);
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+    REQUIRE(alpacacore::test::connect_and_park(*driver, clock, 5s));
+    fake.hold_wait_image(true);
+    driver->start_exposure(100.0, true);
+    REQUIRE(wait_until([&] { return fake.call_count("trigger") == 1; }));
+    driver->set_cooler_on(false);
+    driver->set_set_ccd_temperature(40.0);  // outside the camera's range
+    fake.fail_from("put_tec_enable");
+    driver->abort_exposure();
+    fake.release_wait_image();
+    REQUIRE(wait_until([&] {
+        clock.advance(1s);
+        return fake.call_count("put_tec_target_deciC") == 1;
+    }));
+    require_alpaca_error([&] { (void)driver->get_cooler_on(); }, AlpacaError::DriverException);
+    require_alpaca_error([&] { (void)driver->get_set_ccd_temperature(); }, AlpacaError::DriverException);
+
+    CHECK_THROWS_AS(driver->set_cooler_on(false), alpacacore::AlpacaException);
+    CHECK_THROWS_AS(driver->set_set_ccd_temperature(50.0), alpacacore::AlpacaException);
+    CHECK(driver->get_cooler_on());  // the camera's own state
+    CHECK(near(driver->get_set_ccd_temperature(), -5.0));
+    driver->set_connected(false);
+}
+
+// Issue #4020: the frame is ready, and the poll has not sent the held write yet. A later write that the camera refuses
+// does not take the place of the held one.
+// Falsified by: touptek_camera_driver.cpp cooler_write() with `setting = {};` for its `setting.failure.clear();`.
+TEST_CASE("ToupTek Camera Driver - a refused cooler write leaves an accepted one that still waits to be sent",
+          "[touptek][camera][unit][taskclock][cooler]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto fake = make_fake_camera();
+    fake.set_tec_state(true, -50);
+    fake.deliver_frame = true;
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+    REQUIRE(alpacacore::test::connect_and_park(*driver, clock, 5s));
+    fake.hold_next_wait_image();
+    driver->start_exposure(1.0, true);
+    REQUIRE(fake.wait_for_held_image(5s));
+    driver->set_set_ccd_temperature(-10.0);
+    driver->set_cooler_on(false);
+    fake.release_wait_image();
+    REQUIRE(wait_until([&] { return frame_ready(*driver); }));
+
+    CHECK_THROWS_AS(driver->set_set_ccd_temperature(50.0), alpacacore::AlpacaException);  // outside the range
+    fake.fail_from("put_tec_enable");
+    CHECK_THROWS_AS(driver->set_cooler_on(true), alpacacore::AlpacaException);
+    fake.clear_fail("put_tec_enable");
+    CHECK(near(driver->get_set_ccd_temperature(), -10.0));
+    CHECK_FALSE(driver->get_cooler_on());
+
+    REQUIRE(wait_until([&] {
+        clock.advance(1s);
+        return fake.call_count("put_tec_enable") == 2;  // the refused one, then the held one
+    }));
+    CHECK(fake.call_count("put_tec_target_deciC") == 2);
+    CHECK(near(driver->get_set_ccd_temperature(), -10.0));  // the camera's own state
+    CHECK_FALSE(driver->get_cooler_on());
+    driver->set_connected(false);
+}
+
 // Falsified by: touptek_camera_driver.cpp send_held() keeping a removal code as a failed write, not a lost link.
 TEST_CASE("ToupTek Camera Driver - a held cooler write that meets a pulled camera is a lost link (#3922)",
           "[touptek][camera][unit][taskclock][cooler][link][issue3922]") {
@@ -3160,7 +3227,7 @@ TEST_CASE("ToupTek Camera Driver - an IsPulseGuiding read does not end a pulse t
 
 // A Connect to a lost camera, then a Disconnect before the Connect ran: the Disconnect wins and does what a
 // Disconnect of a lost link does (decision 0009 rule 5).
-// Falsified by: touptek_camera_driver.cpp set_connected() returning when consume_pending_disconnect() is true.
+// Falsified by: async_connectable.h consume_pending_disconnect() clearing pending_disconnect_ on every call.
 TEST_CASE("ToupTek Camera Driver - a Disconnect that overtakes a lost camera's Connect clears the loss (#3922)",
           "[touptek][camera][unit][taskclock][link][issue3922]") {
     alpacacore::test::FakeTaskClock clock;

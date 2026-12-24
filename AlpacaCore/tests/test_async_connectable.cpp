@@ -89,10 +89,11 @@ public:
         if (in_disconnect_task) {
             ++tail_connects_;
         }
-        if (consume_pending_disconnect(connected_.load())) {
+        // A lost link reads disconnected for a connect, as in the drivers.
+        if (consume_pending_disconnect(get_connected())) {
             return;
         }
-        if (connected_.load()) {
+        if (get_connected()) {
             return;
         }
         alpacacore::test::connect_hold(op_delay_);  // the "slow" connect work; a case's ConnectHoldGate holds it
@@ -240,8 +241,8 @@ TEST_CASE("AsyncConnectable - a disconnect queued against a connect reaches a dr
     d.lose_link_on_connect_.store(true);
     ConnectHoldGate gate;
     d.connect();
-    // Past its pending-disconnect gate (#2402): a Disconnect recorded before the connect thread reaches it is
-    // consumed there instead, the newer request winning, and neither counter moves.
+    // Past its pending-disconnect gate (#2402): a Disconnect recorded before the connect thread reaches it keeps the
+    // connect down, and connect_completions_ does not move.
     REQUIRE(gate.wait_entered(2000ms));
     d.disconnect();  // queued against it
     gate.release();
@@ -250,6 +251,51 @@ TEST_CASE("AsyncConnectable - a disconnect queued against a connect reaches a dr
     CHECK(d.connect_completions_.load() == 1);
     CHECK_FALSE(d.get_connected());
     CHECK(d.disconnect_completions_.load() == 1);  // the teardown ran
+}
+
+// Issue #4020: a Connect of a lost link, then a Disconnect before the connect task ran. The Connect finds the newer
+// Disconnect at its gate and stays down, and the Disconnect still reaches the driver, which holds the lost session.
+TEST_CASE("AsyncConnectable - a disconnect that overtakes a connect of a lost link still runs",
+          "[async_connectable][unit]") {
+    TestConnectable d;
+    d.op_delay_ = 0ms;
+    d.lose_link_on_connect_.store(true);
+    d.connect();
+    wait_until_idle(d);
+    REQUIRE(d.connect_completions_.load() == 1);
+    REQUIRE_FALSE(d.get_connected());
+
+    alpacacore::test::disconnect_overtakes_connect(d);
+    CHECK(d.connect_completions_.load() == 1);     // the Connect stayed down
+    CHECK(d.disconnect_completions_.load() == 1);  // the lost session was torn down
+
+    // The Disconnect is spent: the next Connect runs.
+    d.lose_link_on_connect_.store(false);
+    d.connect();
+    wait_until_idle(d);
+    CHECK(d.get_connected());
+}
+
+// Issue #4020: Connected=true on a client's own thread meets the Disconnect recorded against the connect in flight. A
+// Connect never cancels a queued Disconnect, so it stays down and leaves the Disconnect to the task.
+TEST_CASE("AsyncConnectable - a sync connect does not take the disconnect recorded against the connect task",
+          "[async_connectable][unit]") {
+    alpacacore::test::Latch held;  // first: the connect task blocks on it
+    TestConnectable d;
+    d.op_delay_ = 0ms;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "run_connection_task: entry connect=true") held.block();
+                                       });
+    d.connect();
+    REQUIRE(held.wait_entered());
+    d.disconnect();
+    d.set_connected(true);
+    CHECK(d.connect_completions_.load() == 0);
+    held.release();
+    REQUIRE(alpacacore::test::wait_until([&] { return !d.get_connecting(); }));
+    CHECK(d.connect_completions_.load() == 0);
+    CHECK_FALSE(d.get_connected());
 }
 
 TEST_CASE("AsyncConnectable - disconnect/connect/disconnect chain lands disconnected", "[async_connectable][unit]") {

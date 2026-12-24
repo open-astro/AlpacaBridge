@@ -158,7 +158,7 @@ public:
         if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {
             return;
         }
-        if (connected && consume_pending_disconnect(connected_.load())) {
+        if (connected && consume_pending_disconnect(get_connected())) {
             return;
         }
         // The connect check reads the link-aware value, so Connect over a lost

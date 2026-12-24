@@ -616,7 +616,7 @@ public:
         if (!connected && record_disconnect_if_connect_in_flight(connected_)) {
             return;
         }
-        if (connected && consume_pending_disconnect(connected_)) {
+        if (connected && consume_pending_disconnect(connected_ && !lost)) {
             return;
         }
         // The connect check reads the link sample, so Connect over a lost link

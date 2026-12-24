@@ -42,9 +42,11 @@ namespace alpacacore {
  *   spawns a thread after shutdown began (a connect racing the destructor
  *   would otherwise leave an unjoined thread -> std::terminate).
  * - A disconnect racing an in-flight connect is NEVER dropped: it is recorded
- *   (pending_disconnect_) and either consumed by the connect at entry (newer
- *   request wins, camera stays disconnected) or run by the task's tail, even
- *   when Connected already reads false (a link lost meanwhile, #1289).
+ *   (pending_disconnect_) and run by the task's tail, even when Connected
+ *   already reads false (a link lost meanwhile, #1289). A connect that finds
+ *   it at entry stays down (newer request wins), and the tail still runs it:
+ *   over a lost link the driver holds the loss reason, and maybe a handle,
+ *   that only set_connected(false) drops (#4020).
  * - A connect racing an in-flight DISCONNECT is likewise never dropped: it is
  *   recorded (pending_connect_) and run by the disconnect task's tail, with
  *   Connecting staying true across the whole teardown+reconnect. This mirror
@@ -93,9 +95,12 @@ namespace alpacacore {
  *        if (record_disconnect_if_connect_in_flight(connected_.load())) return;
  * 5. The set_connected(true) body, same position:
  *        if (consume_pending_disconnect(connected_.load())) return;
- *    (newer disconnect wins; consumed only when this is a REAL connect —
- *    a no-op connect on an already-connected device must leave the flag
- *    for the task tail, or the recorded disconnect is silently lost)
+ *    A driver whose link can be lost passes its link-aware value here (false
+ *    over a lost link) and the raw flag in rule 4. The return is enough over a
+ *    lost link too: the task's tail then runs set_connected(false).
+ *    (newer disconnect wins; honored only when this is a REAL connect —
+ *    a no-op connect on an already-connected device goes on to its
+ *    idempotency return, and the tail runs the recorded disconnect)
  * Rules 4/5 keep the driver's own `connected_` reads under the driver's own
  * mutex; the base's pending flag has a dedicated leaf mutex (lock order:
  * driver mutex -> pending flag mutex; never the reverse).
@@ -304,9 +309,9 @@ protected:
         // the flag so the in-flight task cannot undo it — a NO-OP connect
         // task that finds the device freshly disconnected would otherwise
         // pass its consume gate empty-handed and RECONNECT at the idempotency
-        // fall-through (round-6 finding). The task consumes the flag at entry
-        // and stays down; the tail then sees no flag and no deferred
-        // disconnect runs (no double-teardown).
+        // fall-through (round-6 finding). The task finds the flag at entry and
+        // stays down; the tail then runs set_connected(false), a no-op on a
+        // driver this caller has torn down.
         pending_disconnect_ = true;
         connect_cancel_.store(true);
         // Skip-hardware only when there is nothing to tear down.
@@ -329,6 +334,12 @@ protected:
     /// connect (device currently disconnected) — the caller must return
     /// without connecting.
     ///
+    /// With a connect task in flight the flag stays set, whichever thread
+    /// asks, and the task's tail runs set_connected(false) (#4020): "currently
+    /// disconnected" can be a lost link, whose reason and handle only that
+    /// teardown drops. With no task in flight the flag is one a driver set
+    /// with record_pending_disconnect(), and this call takes it.
+    ///
     /// A NO-OP connect (device already connected — possible whenever a client
     /// calls Connect/Connected=true on a connected device) must NOT consume
     /// the flag: it performs no hardware transition, so eating the flag here
@@ -342,12 +353,10 @@ protected:
             return false;
         }
         std::lock_guard<std::mutex> pending_lock(pending_mutex_);
-        if (pending_disconnect_) {
-            pending_disconnect_ = false;
-            ALPACA_LOG_TRACE(log_tag_, "consume_pending_disconnect: consumed, connect dropped");
-            return true;
-        }
-        return false;
+        if (!pending_disconnect_) return false;
+        if (conn_task_.load() != kConnConnect) pending_disconnect_ = false;
+        ALPACA_LOG_TRACE(log_tag_, "consume_pending_disconnect: connect dropped");
+        return true;
     }
 
     /// The cancel flag of the connect in flight (#2712): cleared when a connect task starts, set when a Disconnect is
