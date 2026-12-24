@@ -421,7 +421,7 @@ public:
             start_pending_abort_verify();
         } else {
             const bool axis_moving = manual_axis_slewing_[0] || manual_axis_slewing_[1];
-            note_relink_stop_if_check_owed_locked();  // the join below ends the check with no verdict
+            note_relink_stop_if_owed_locked();  // the joins below end the check or the stop with no verdict
             ++session_;
             ++pulse_request_;
             pulse_generation_.bump();
@@ -1100,11 +1100,10 @@ public:
         target_dec_degrees_ = dec;
         target_ra_set_ = true;
         target_dec_set_ = true;
-        slew_target_ = {ra, dec};
         begin_motion_command_locked();
 
         // Decision 0022 rule 2: Slewing is true from before the command goes out.
-        const SlewStart start = begin_slew_locked();
+        const SlewStart start = begin_slew_locked({ra, dec});
         const uint64_t session = session_;
         lock.unlock();
         send_slew(lock, start, ra, dec, "SlewToCoordinates");
@@ -1132,10 +1131,9 @@ public:
         target_dec_degrees_ = dec;
         target_ra_set_ = true;
         target_dec_set_ = true;
-        slew_target_ = {ra, dec};
         begin_motion_command_locked();
 
-        const SlewStart start = begin_slew_locked();  // see slew_to_coordinates()
+        const SlewStart start = begin_slew_locked({ra, dec});  // see slew_to_coordinates()
         lock.unlock();
         send_slew(lock, start, ra, dec, "SlewToCoordinatesAsync");
     }
@@ -1417,7 +1415,9 @@ public:
         // The cap bodies run on until the stop went out and verified: a stop that fails puts the jog back, and the
         // jog keeps its 60 s cap. A body that wakes meanwhile waits on initiator_mutex_ and finds its flag cleared.
         drop_poll_in_flight_locked();
-        abort_on_wire_ = moving.any();
+        // The stop is owed from before it goes out: a session that ends during the exchange leaves it to the next
+        // connect (note_relink_stop_if_owed_locked(), #4012).
+        if (moving.any()) abort_verify_owed_ = moving;
         // Release the driver mutex before the abort: protocol.abort() waits on
         // the wrapper mutex, which a pending pulse guide holds until TheSkyX
         // replies, and getters must not stall behind that wait. The abort is
@@ -1439,9 +1439,9 @@ public:
         seams_.stop_sent();
         if (error) {
             lock.lock();
-            abort_on_wire_ = false;
             // A disconnect or connect since: the state is the new session's (decision 0016 rule 6).
             if (session == session_ && moving.any()) {
+                abort_verify_owed_.reset();  // on a lost link the flags below leave the stop to the next connect
                 // An owed slew stop (the FindHome was not sent yet) stays: the restore below hands it back.
                 if (park_or_home && !slew_stop_owed_) {
                     arm_slew_stop_locked(util::park_time_budget(), "The motion ran on after a failed AbortSlew");
@@ -1459,7 +1459,6 @@ public:
         // #2396 AB-4, #2966: a stop that went out is not a stopped mount. The stop check verifies it on its own slot
         // (run_abort_verify()), started as this call returns, and ends the caps of the jogs it stopped (#3701).
         lock.lock();
-        abort_on_wire_ = false;
         if (session != session_) return;
         owe_stop_check_locked(moving);
         if (!moving.any()) move_axis_cap_.cancel_all();
@@ -1724,11 +1723,11 @@ private:
 
     // The slew state a SlewToRaDec replaces (decision 0022 rule 2). The window and Slewing are armed before the
     // command goes out; a command TheSkyX refused started nothing, so undo_failed_slew_locked() puts back what an
-    // accepted earlier slew had: its window, its Slewing, its kept poll error and its slew_claim_, so a
-    // SlewToCoordinates still waiting for that slew lowers Slewing when it lands. The owner's own claim cannot be
-    // handed back (its generations only grow), which is why slew_claim_ is kept apart from it. The caller holds
-    // initiator_mutex_ from the arm to the undo, as every slew_claim_ writer does, so no other slew start or abort
-    // lands in between.
+    // accepted earlier slew had: its window, its Slewing, its kept poll error, its target with the landing gate, its
+    // start, its time limit (#4012) and its slew_claim_, so a SlewToCoordinates still waiting for that slew lowers
+    // Slewing when it lands. The owner's own claim cannot be handed back (its generations only grow), which is why
+    // slew_claim_ is kept apart from it. The caller holds initiator_mutex_ from the arm to the undo, as every
+    // slew_claim_ writer does, so no other slew start or abort lands in between.
     struct SlewStart {
         util::HoldWindow hold;
         bool slewing = false;
@@ -1739,10 +1738,18 @@ private:
         bool stop_owed = false;   // the driver's stop of the motion it replaces has not verified (slew_stop_owed_)
         std::string stop_reason;
         Motion stop_of = Motion::Slew;
+        // #4012: the target, landing gate, start and time limit of the slew it replaces.
+        util::HoldWindow stop_window;
+        bool stop_started = false;
+        util::MountPosition target;
+        util::LandingGate landing;
+        std::optional<util::MountPosition> started_from;
+        util::MotionTime started_at;
+        bool rest_unpublished = false;
     };
 
     // A slew claims both axes (#2263) before it sets its flags (decision 0006 rule 3).
-    SlewStart begin_slew_locked() {
+    SlewStart begin_slew_locked(const util::MountPosition& target) {
         return arm_slew_locked({slew_hold_,
                                 slewing_cached_,
                                 slew_poll_error_,
@@ -1751,11 +1758,20 @@ private:
                                 {},
                                 slew_stop_owed_,
                                 slew_stop_reason_,
-                                slew_stop_of_});
+                                slew_stop_of_,
+                                slew_stop_window_,
+                                slew_stop_started_,
+                                slew_target_,
+                                landing_,
+                                slew_start_,
+                                slew_started_at_,
+                                rest_unpublished_},
+                               target);
     }
 
     // `start` holds the state the slew replaces; it is taken by value, so the caller owns its cleanup.
-    SlewStart arm_slew_locked(SlewStart start) {
+    SlewStart arm_slew_locked(SlewStart start, const util::MountPosition& target) {
+        slew_target_ = target;
         slew_claim_ = motion_owner_.claim(util::MotionCommand::Slew);
         start.claim = slew_claim_;
         note_slew_started_locked();
@@ -1767,8 +1783,10 @@ private:
         return slew_claim_.generation == claim.generation;
     }
 
-    // Unless a disconnect, a connect or a landing has lowered Slewing since the arm: the state those wrote stands.
+    // Unless a disconnect, a connect or a landing has lowered Slewing since the arm: the state those wrote stands. A
+    // disconnect found only the refused slew, so the stop owed to the earlier one is left to the next connect here.
     void undo_failed_slew_locked(const SlewStart& start) {
+        if (!connected_ && start.slewing && start.stop_owed) relink_abort_.note_link_lost(true);
         if (!owns_slewing_locked(start.claim) || !slewing_cached_) {
             return;
         }
@@ -1777,6 +1795,15 @@ private:
         slew_poll_error_ = start.poll_error;
         slew_poll_error_code_ = start.poll_error_code;
         slew_claim_ = start.claim_before;
+        slew_target_ = start.target;
+        landing_ = start.landing;
+        slew_start_ = start.started_from;
+        slew_started_at_ = start.started_at;
+        rest_unpublished_ = start.rest_unpublished;
+        slew_stop_window_ = start.stop_window;
+        slew_stop_reason_ = start.stop_reason;
+        slew_stop_of_ = start.stop_of;
+        slew_stop_started_ = start.stop_started;
         // The arm of the refused slew ended the stop that still verified: it is due again at once.
         if (start.slewing && start.stop_owed) {
             owe_slew_stop_locked(std::chrono::nanoseconds::zero(), start.stop_reason, start.stop_of);
@@ -1789,7 +1816,12 @@ private:
     // owed ends too: it would abort the Park or FindHome, which has its own deadline and stop.
     void end_replaced_slew(const util::MotionClaim& claim) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (motion_owner_.stop_reason(claim) != util::StopReason::None) return;
+        if (motion_owner_.stop_reason(claim) != util::StopReason::None) {
+            // Only a disconnect retires the claim during the send. The Park or FindHome took the mount from the slew,
+            // so the stop that disconnect left for the slew would end it at the next connect (#4012).
+            if (!connected_) relink_abort_.stop_sent();
+            return;
+        }
         slew_claim_ = {};
         slew_hold_.clear();
         slew_poll_error_.clear();
@@ -2062,7 +2094,7 @@ private:
         if (manual_axis_slewing_[0] || manual_axis_slewing_[1]) return true;
         // A stop of AbortSlew or a reconnect is not a stopped mount until its check has verified it (#3348, #3907). A
         // MoveAxis(axis, 0) is not held: clients guide right after it.
-        return abort_on_wire_ || (abort_verify_owed_ && (abort_verify_owed_->relink || abort_verify_owed_->abort));
+        return abort_verify_owed_ && (abort_verify_owed_->relink || abort_verify_owed_->abort);
     }
 
     bool get_slewing_locked() const {
@@ -2307,7 +2339,7 @@ private:
     // A session that ends on a lost link while the driver had a slew or a MoveAxis running leaves the matching stop
     // for the next connect to send first: Abort() for a slew, DoCommand(10) for a MoveAxis. Under mutex_.
     void note_relink_stop_if_moving_locked() {
-        note_relink_stop_if_check_owed_locked();
+        note_relink_stop_if_owed_locked();
         if (slewing_cached_) {
             relink_abort_.note_link_lost(true);
         }
@@ -2316,9 +2348,13 @@ private:
         }
     }
 
-    // #2966: a stop whose check has not ended is not verified: the mount may still move. A lost link and a client
-    // disconnect both leave that stop to the next connect (decision 0009). Under mutex_.
-    void note_relink_stop_if_check_owed_locked() {
+    // #2966, #4012: a stop that is not verified leaves a mount that may still move: the driver's own stop of a slew, a
+    // Park or a FindHome (slew_stop_owed_), and AbortSlew's or MoveAxis(axis, 0)'s, on the wire or in its check. A lost
+    // link and a client disconnect both leave that stop to the next connect (decision 0009). Under mutex_.
+    void note_relink_stop_if_owed_locked() {
+        if (slew_stop_owed_ && (slewing_cached_ || parking_ || homing_locked())) {
+            relink_abort_.note_link_lost(true);
+        }
         if (!abort_verify_owed_) return;
         if (abort_verify_owed_->slew) {
             relink_abort_.note_link_lost(true);
@@ -2616,6 +2652,8 @@ private:
                                             int code = AlpacaError::DriverException) {
         lock.lock();
         const std::string unconfirmed = std::string(who) + ": TheSkyX did not confirm the slew (" + why + ")";
+        // The session ended during the exchange, so no body stops the mount in it: the next connect does (#4012).
+        if (!connected_) relink_abort_.note_link_lost(true);
         owe_slew_stop_locked(std::chrono::nanoseconds::zero(), unconfirmed);
         ALPACA_LOG_WARN("Bisque", unconfirmed + "; the driver stops the mount");
         drop_poll_in_flight_locked();
@@ -2753,11 +2791,7 @@ private:
             // Landed, aborted, re-armed, the link lost, or a disconnect since the arm (start_armed_slew_stop()).
             if (!connected_ || session != session_ || !owns_locked()) return;
         }
-        const auto end_locked = [this] {
-            slewing_cached_ = false;
-            slew_stop_owed_ = false;
-        };
-        stop_at_deadline(ctx, of, owns_locked, reason, end_locked, window, true);
+        stop_at_deadline(ctx, of, owns_locked, reason, [this] { slewing_cached_ = false; }, window, true);
     }
 
     // A FindHome body runs and still owns its claim. A claim or stop that retired the home (a MoveAxis stop or a
@@ -2938,6 +2972,12 @@ private:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             session = session_;
+            // The driver has decided to stop a Park or FindHome (a slew's stop is owed already): a session that ends
+            // before the stop verifies leaves it to the next connect (#4012), and an AbortSlew that fails hands it
+            // back.
+            if (connected_ && !slew_stop_owed_ && owns_locked()) {
+                owe_slew_stop_locked(kFailedStopRetry, timed_out, of);
+            }
         }
         // A disconnect and reconnect during the stop leave the state to the new session (decision 0016 rule 6).
         const auto owns = [&] { return connected_ && session == session_ && owns_locked(); };
@@ -2970,6 +3010,7 @@ private:
         std::lock_guard<std::mutex> lock(mutex_);
         if (!owns()) return;
         end_locked();
+        slew_stop_owed_ = false;
         drop_poll_in_flight_locked();
         if (stop_failure.empty()) {
             keep_motion_error_locked(timed_out + "; the driver stopped the mount", of);
@@ -3164,8 +3205,9 @@ private:
     // (arm_slew_stop_locked()).
     util::HoldWindow slew_stop_window_;
     bool slew_stop_started_ = false;
-    // Under mutex_: the driver's own stop of the motion Slewing reports is due or sent and has not verified. The status
-    // poll and the slew gate then leave the end of the motion to the stop's body, whatever IsSlewComplete reads.
+    // Under mutex_: the driver's own stop of the motion Slewing reports (a slew, or a Park or FindHome past its
+    // deadline) is due or sent and has not verified. The status poll and the slew gate then leave the end of the motion
+    // to the stop's body, whatever IsSlewComplete reads.
     bool slew_stop_owed_ = false;
     // #2410, under mutex_: the target of the slew in flight, why its stop is owed (the slew stop names it),
     // and the async slew's landing gate, armed by each slew start and fed after IsSlewComplete reads true.
@@ -3198,12 +3240,10 @@ private:
     // starts once the locks are released; the next motion command and a connect move the epoch on and cancel it
     // (end_abort_verify_locked()). Joined with no driver lock held, by every disconnect and relink.
     std::optional<AbortVerifyRequest> abort_verify_pending_;  // under mutex_
-    // The request of the check that has not ended yet (pending or running), so a second AbortSlew takes it over and
-    // does not drop an unverified stop. Under mutex_.
+    // The stop that is not verified yet: AbortSlew's from before its Abort() goes out (#3907, #4012), then the request
+    // of the check that has not ended (pending or running), so a second AbortSlew takes it over and does not drop an
+    // unverified stop. Under mutex_.
     std::optional<AbortVerifyRequest> abort_verify_owed_;
-    // AbortSlew cleared the motion flags of a moving mount and its stop has not gone out yet (#3907). Under mutex_, and
-    // written only with initiator_mutex_ held.
-    bool abort_on_wire_ = false;
     uint64_t abort_verify_epoch_ = 0;  // under mutex_
     util::OperationGeneration abort_verify_generation_;
     util::AsyncOperation abort_verify_{"Bisque AbortSlew stop check", abort_verify_generation_, clock_};
