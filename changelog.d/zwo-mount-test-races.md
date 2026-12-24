@@ -1,0 +1,2 @@
+### Fixed (tests)
+- **The ZWO AM mount tests no longer fail on a slow host** (AlpacaCore tests): many tests stepped the test clock before the driver or the simulated mount had finished its work. The tests now wait for that work: the end of the slew setup, the receipt of each command by the simulated mount, and the end of a status poll. Tests that drop the link now accept that the status poll can end at any time. Tests with a short real-time limit try again when the host is slow. The driver did not change.

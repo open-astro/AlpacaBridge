@@ -26,7 +26,9 @@
 #include <ctime>
 #include <exception>
 #include <functional>
+#include <future>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -592,7 +594,7 @@ TEST_CASE("ZWO Telescope Driver - a same-value Tracking write does not drop the 
     conn.type = alpacacore::vendor::zwo::ConnectionType::Network;
     conn.host = "127.0.0.1";
     conn.tcp_port = server.port();
-    conn.response_timeout_ms = 250;
+    conn.response_timeout_ms = 5000;  // the status reply is held for as long as the write takes on a busy host
     auto driver = alpacacore::vendor::zwo::create_zwo_telescope_with_site(0, conn, 30.0, -100.0, {}, false, clock);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
@@ -822,12 +824,13 @@ namespace {
 // The AM5 for the getter-stall cases: a FakeZwoMount on a FakeTaskClock. A case holds one exchange open with
 // hold_reply() (released when its assertions are done) or delays it with delay_next() (transport latency, real time;
 // never a driver timer), and waits for the exchange to be in flight by its command count.
+constexpr std::chrono::milliseconds kHeldExchange{2000};  // how long the driver waits for a reply that is held
 alpacacore::vendor::zwo::ConnectionInfo slow_mount_connection(const alpacacore::test::FakeZwoMount& mount) {
     alpacacore::vendor::zwo::ConnectionInfo conn;
     conn.type = alpacacore::vendor::zwo::ConnectionType::Network;
     conn.host = "127.0.0.1";
     conn.tcp_port = mount.port();
-    conn.response_timeout_ms = 2000;
+    conn.response_timeout_ms = static_cast<int>(kHeldExchange.count());
     return conn;
 }
 
@@ -848,8 +851,8 @@ TEST_CASE("ZWO Mount Telescope Driver - Name and UniqueID answer while a connect
     driver->connect();
     REQUIRE(mount.wait_until_held(std::chrono::seconds(2)));
 
-    CHECK(timed([&] { (void)driver->get_name(); }) < kGetterBudget);
-    CHECK(timed([&] { (void)driver->get_unique_id(); }) < kGetterBudget);
+    CHECK(returns_within(kGetterBudget, [&] { (void)driver->get_name(); }, {}, kHeldExchange / 2));
+    CHECK(returns_within(kGetterBudget, [&] { (void)driver->get_unique_id(); }, {}, kHeldExchange / 2));
     CHECK(driver->get_connecting());  // the reply is still held, so the timings above are not vacuous
 
     mount.release();
@@ -903,9 +906,9 @@ TEST_CASE("ZWO Mount Telescope Driver - Name answers while a site write is in fl
     });
     REQUIRE(mount.wait_until_held(std::chrono::seconds(2)));
 
-    CHECK(timed([&] { (void)driver->get_name(); }) < kGetterBudget);
-    CHECK(timed([&] { (void)driver->get_unique_id(); }) < kGetterBudget);
-    CHECK(timed([&] { (void)driver->get_aperture_diameter(); }) < kGetterBudget);
+    CHECK(returns_within(kGetterBudget, [&] { (void)driver->get_name(); }, {}, kHeldExchange / 2));
+    CHECK(returns_within(kGetterBudget, [&] { (void)driver->get_unique_id(); }, {}, kHeldExchange / 2));
+    CHECK(returns_within(kGetterBudget, [&] { (void)driver->get_aperture_diameter(); }, {}, kHeldExchange / 2));
 
     mount.release();
     writer.join();
@@ -1029,25 +1032,35 @@ TEST_CASE("ZWO Mount Telescope Driver - A disconnect returns while an exchange i
           "[zwo][telescope][unit][getter-stall]") {
     using namespace alpacacore::test;
     FakeTaskClock clock;
-    FakeZwoMount mount(clock, "AM5");
-    REQUIRE(mount.ok());
-    auto driver = alpacacore::vendor::zwo::create_zwo_telescope(0, slow_mount_connection(mount), clock);
-    driver->connect();
-    REQUIRE(wait_until_connected(*driver));
+    std::unique_ptr<FakeZwoMount> mount;
+    std::unique_ptr<alpacacore::TelescopeDriver> driver;
+    std::future<void> worker;
+    const auto end_try = [&] {
+        if (mount) mount->release();
+        if (worker.valid()) worker.get();
+        driver.reset();
+    };
+    const auto exchange_in_flight = [&] {
+        end_try();
+        mount = std::make_unique<FakeZwoMount>(clock, "AM5");
+        REQUIRE(mount->ok());
+        driver = alpacacore::vendor::zwo::create_zwo_telescope(0, slow_mount_connection(*mount), clock);
+        driver->connect();
+        REQUIRE(wait_until_connected(*driver));
 
-    mount.hold_reply(":GVP");
-    std::thread worker([&] {
-        try {
-            (void)driver->command_string(":GVP", false);
-        } catch (const std::exception&) {
-        }
-    });
-    REQUIRE(mount.wait_until_held(std::chrono::seconds(2)));
-
-    CHECK(timed([&] { driver->set_connected(false); }) < kHoldOpen / 3);  // well under the hold, inside 5 s
-    mount.release();
-    worker.join();
+        mount->hold_reply(":GVP");
+        worker = std::async(std::launch::async, [&] {
+            try {
+                (void)driver->command_string(":GVP", false);
+            } catch (const std::exception&) {
+            }
+        });
+        REQUIRE(mount->wait_until_held(std::chrono::seconds(2)));
+    };
+    // Well under the hold, inside 5 s.
+    CHECK(returns_within(kHoldOpen / 3, [&] { driver->set_connected(false); }, exchange_in_flight));
     CHECK_FALSE(driver->get_connected());
+    end_try();
 }
 
 // ── #1478 spec-audit items ───────────────────────────────────────────────────

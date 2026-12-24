@@ -34,6 +34,7 @@
 #include <functional>
 #include <future>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -630,30 +631,31 @@ TEST_CASE("ZWO wrapper - a reply of exactly 64 KiB with no hash is refused as to
 TEST_CASE("ZWO wrapper - a background exchange goes as soon as the last waiting client has the I/O lock",
           "[zwo][telescope][unit][wrapper][mutation]") {
     alpacacore::test::CaseWatchdog watchdog(60s);
-    MountRig rig(10000);
-    rig.mount.hold_reply(":GD");
-    auto first = std::async(std::launch::async, [&] { return rig.wrapper.send_command(":GD", true, 10000); });
-    REQUIRE(rig.mount.wait_until_held(5s));
-    std::promise<void> entering;
-    auto second = std::async(std::launch::async, [&] {
-        entering.set_value();
-        return rig.wrapper.send_command(":GU", false, 2000);
-    });
-    REQUIRE(entering.get_future().wait_for(5s) == std::future_status::ready);
-    REQUIRE(second.wait_for(50ms) == std::future_status::timeout);
-    std::promise<void> polling;
-    auto background = std::async(std::launch::async, [&] {
-        const ZWOMountProtocolWrapper::BackgroundIoScope scope;
-        polling.set_value();
-        return rig.wrapper.send_command(":GR", true, 2000);
-    });
-    REQUIRE(polling.get_future().wait_for(5s) == std::future_status::ready);
-    REQUIRE(background.wait_for(50ms) == std::future_status::timeout);
-    rig.mount.release();
-    CHECK(background.wait_for(800ms) == std::future_status::ready);  // the 1 s timeout must not fire
-    CHECK_FALSE(background.get().empty());
-    CHECK_FALSE(first.get().empty());
-    CHECK_FALSE(second.get().empty());
+    std::unique_ptr<MountRig> rig;
+    std::future<std::string> first, second, background;
+    const auto background_waits = [&] {
+        rig = std::make_unique<MountRig>(10000);
+        rig->mount.hold_reply(":GD");
+        first = std::async(std::launch::async, [&] { return rig->wrapper.send_command(":GD", true, 10000); });
+        REQUIRE(rig->mount.wait_until_held(5s));
+        second = alpacacore::test::async_running([&] { return rig->wrapper.send_command(":GU", false, 2000); });
+        REQUIRE(second.wait_for(50ms) == std::future_status::timeout);
+        background = alpacacore::test::async_running([&] {
+            const ZWOMountProtocolWrapper::BackgroundIoScope scope;
+            return rig->wrapper.send_command(":GR", true, 2000);
+        });
+        REQUIRE(background.wait_for(50ms) == std::future_status::timeout);
+    };
+    // The 1 s timeout must not fire.
+    CHECK(alpacacore::test::returns_within(
+        800ms,
+        [&] {
+            rig->mount.release();
+            CHECK_FALSE(background.get().empty());
+            CHECK_FALSE(first.get().empty());
+            CHECK_FALSE(second.get().empty());
+        },
+        background_waits));
 }
 
 // Falsified by: zwo_mount_protocol_wrapper.cpp exchange() without its closing_ check (the waiting commands go out
@@ -745,8 +747,10 @@ TEST_CASE("ZWO wrapper - an unterminated reply still quiet at the read's deadlin
     alpacacore::test::CaseWatchdog watchdog(60s);
     MountRig rig(1000);
     rig.mount.override_wire_reply(":GU", "GN", 1);
-    // The bytes come inside the first 100 ms read slice; the 150 ms deadline then ends the quiet second one.
-    rig.mount.delay_next(":GU", 30ms);
+    // The bytes come inside the first 100 ms read slice; the 150 ms deadline then ends the quiet second one. Late in
+    // the slice, so a host that is slow to begin the read does not find them there and see the whole 100 ms gap after
+    // them.
+    rig.mount.delay_next(":GU", 75ms);
     CHECK(rig.wrapper.send_command(":GU", false, 150).empty());
 }
 

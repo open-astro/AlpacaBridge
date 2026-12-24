@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "catch2_compat.h"
+#include "driver_rig.h"
 #include "fake_task_clock.h"
 #include "fake_zwo_mount.h"
 
@@ -62,7 +63,7 @@ public:
         std::string reply;
         char ch = 0;
         while (reply.empty() || reply.back() != '#') {
-            if (::recv(fd_, &ch, 1, 0) != 1) break;
+            if (receive(ch) != 1) break;
             reply += ch;
         }
         return reply;
@@ -75,11 +76,20 @@ public:
     /// timeout.
     bool closed() {
         char ch = 0;
-        const auto n = ::recv(fd_, &ch, 1, 0);
+        const auto n = receive(ch);
         return n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK);
     }
 
 private:
+    // A stopped and continued process gets EINTR from a recv with a timeout: that is not the end of the reply.
+    ssize_t receive(char& ch) {
+        ssize_t n = 0;
+        do {
+            n = ::recv(fd_, &ch, 1, 0);
+        } while (n < 0 && errno == EINTR);
+        return n;
+    }
+
     int fd_ = -1;
 };
 
@@ -323,9 +333,8 @@ TEST_CASE("FakeZwoMount - delay_next holds one reply and wait_for_delayed_reply 
     REQUIRE(rig.mount.wait_for_delayed_reply(5s));
     CHECK(std::chrono::steady_clock::now() - start >= 400ms);
     CHECK(reply.get() == "12:00:00#");
-    const auto second = std::chrono::steady_clock::now();
-    CHECK(rig.client.ask(":GR#") == "12:00:00#");
-    CHECK(std::chrono::steady_clock::now() - second < 300ms);  // one shot: the delay is spent
+    // One shot: the delay is spent.
+    CHECK(alpacacore::test::returns_within(300ms, [&] { CHECK(rig.client.ask(":GR#") == "12:00:00#"); }));
 }
 
 TEST_CASE("FakeZwoMount - set_reply_delay holds every reply for the real-time delay", "[zwo][fake][unit]") {

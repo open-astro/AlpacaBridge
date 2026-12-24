@@ -277,11 +277,9 @@ TEST_CASE("ZWO a blocked sibling exchange cannot stall another telescope",
     b.mount.hold_reply(":GU");
     b.clock.advance(250ms);
     REQUIRE(b.mount.wait_until_held(5s));
-    const auto begin = std::chrono::steady_clock::now();
-    CHECK(a.driver->get_right_ascension() == 12.0);
-    CHECK(std::chrono::steady_clock::now() - begin < 100ms);
+    CHECK(test::returns_within(100ms, [&] { CHECK(a.driver->get_right_ascension() == 12.0); }, {}, 2s));
     auto command = std::async(std::launch::async, [&] { return a.driver->command_string(":GVP", false); });
-    const auto ready = command.wait_for(250ms);
+    const auto ready = command.wait_for(2s);  // b's read is held for 5 s
     const auto disconnect_start = std::chrono::steady_clock::now();
     b.driver->set_connected(false);
     b.driver.reset();
@@ -300,12 +298,12 @@ TEST_CASE("ZWO initial unavailable telemetry never performs getter I/O", "[zwo][
     rig.fail(":GD", failure == 2);
     rig.connect();
     const int gu = rig.mount.count(":GU"), gr = rig.mount.count(":GR"), gd = rig.mount.count(":GD");
-    const auto begin = std::chrono::steady_clock::now();
-    error([&] { rig.driver->get_alignment_mode(); }, AlpacaError::DriverException, "not available");
-    error([&] { rig.driver->get_at_home(); }, AlpacaError::DriverException, "not available");
-    error([&] { rig.driver->get_slewing(); }, AlpacaError::DriverException, "not available");
-    rig.driver->get_device_state();
-    CHECK(std::chrono::steady_clock::now() - begin < 100ms);
+    CHECK(test::returns_within(100ms, [&] {
+        error([&] { rig.driver->get_alignment_mode(); }, AlpacaError::DriverException, "not available");
+        error([&] { rig.driver->get_at_home(); }, AlpacaError::DriverException, "not available");
+        error([&] { rig.driver->get_slewing(); }, AlpacaError::DriverException, "not available");
+        rig.driver->get_device_state();
+    }));
     CHECK(rig.mount.count(":GU") == gu);
     CHECK(rig.mount.count(":GR") == gr);
     CHECK(rig.mount.count(":GD") == gd);
@@ -510,9 +508,7 @@ TEST_CASE("ZWO commanded getters themselves expire a fault while the wire is hel
     const auto commands = rig.mount.commands();
     error(reads[member], AlpacaError::DriverException, fault);
     rig.clock.advance(1ms);
-    const auto begin = std::chrono::steady_clock::now();
-    error(reads[member], AlpacaError::NotConnected);
-    CHECK(std::chrono::steady_clock::now() - begin < 100ms);
+    CHECK(test::returns_within(100ms, [&] { error(reads[member], AlpacaError::NotConnected); }, {}, 2s));
     CHECK_FALSE(rig.driver->get_connected());
     CHECK(rig.driver->get_device_state().empty());
     CHECK(rig.driver->get_link_fault() == fault);
@@ -654,17 +650,18 @@ TEST_CASE("ZWO mandatory telemetry alone controls fault recovery and loss", "[zw
 
 TEST_CASE("ZWO stalled poll keeps getters responsive but cannot preserve a frame forever",
           "[zwo][telescope][telemetry][getter-stall]") {
-    Rig rig;
+    Rig rig(5000);
     rig.connect();
     rig.mount.hold_reply(":GU");
     rig.clock.advance(250ms);
     REQUIRE(rig.mount.wait_until_held(5s));
-    const auto begin = std::chrono::steady_clock::now();
-    CHECK(rig.driver->get_alignment_mode() == AlignmentMode::GermanPolar);
-    CHECK_FALSE(rig.driver->get_at_home());
-    CHECK_FALSE(rig.driver->get_slewing());
-    rig.driver->get_device_state();
-    CHECK(std::chrono::steady_clock::now() - begin < 100ms);
+    const auto reads = [&] {
+        CHECK(rig.driver->get_alignment_mode() == AlignmentMode::GermanPolar);
+        CHECK_FALSE(rig.driver->get_at_home());
+        CHECK_FALSE(rig.driver->get_slewing());
+        rig.driver->get_device_state();
+    };
+    CHECK(test::returns_within(100ms, reads, {}, 2s));  // a read that waits for the held reply takes 5 s
     rig.clock.advance(29749ms);
     CHECK(rig.driver->get_connected());
     rig.clock.advance(1ms);
@@ -906,20 +903,27 @@ TEST_CASE("ZWO serial transport removal is immediate loss rather than a timeout 
 TEST_CASE("ZWO disconnect and destruction stay bounded under a silent telemetry exchange",
           "[zwo][telescope][telemetry]") {
     const bool queued_goto = GENERATE(false, true);
-    Rig rig(5000);
-    rig.connect();
-    const int polls = rig.mount.count(":GU");
-    rig.silence(true);
-    rig.clock.advance(250ms);
-    REQUIRE(wait_until([&] { return rig.mount.count(":GU") > polls; }));
-    if (queued_goto) rig.driver->slew_to_coordinates_async(6.0, 20.0);
-    const auto begin = std::chrono::steady_clock::now();
-    rig.driver->set_connected(false);
-    CHECK(std::chrono::steady_clock::now() - begin < (queued_goto ? 1s : 100ms));
-    const int writes_at_return = rig.writes();
-    rig.driver.reset();
-    CHECK(std::chrono::steady_clock::now() - begin < 1s);
-    CHECK(rig.writes() == writes_at_return);
+    std::unique_ptr<Rig> rig;
+    const auto silent_poll = [&] {
+        rig = std::make_unique<Rig>(5000);
+        rig->connect();
+        const int polls = rig->mount.count(":GU");
+        rig->silence(true);
+        rig->clock.advance(250ms);
+        REQUIRE(wait_until([&] { return rig->mount.count(":GU") > polls; }));
+        if (queued_goto) rig->driver->slew_to_coordinates_async(6.0, 20.0);
+    };
+    CHECK(test::returns_within(queued_goto ? 1s : 100ms, [&] { rig->driver->set_connected(false); }, silent_poll));
+    int writes_at_return = 0;
+    CHECK(test::returns_within(
+        1s,
+        [&] {
+            rig->driver->set_connected(false);
+            writes_at_return = rig->writes();
+            rig->driver.reset();
+        },
+        silent_poll));
+    CHECK(rig->writes() == writes_at_return);
 }
 
 TEST_CASE("ZWO fault recovery races disconnect without reviving a frame", "[zwo][telescope][telemetry][stress]") {
@@ -1172,7 +1176,7 @@ TEST_CASE("ZWO a client UTCDate write during connect wins over the host-time syn
     auto connecting = std::async(std::launch::async, [&] { rig.driver->set_connected(true); });
     REQUIRE(rig.mount.wait_until_held(5s));
     const auto client = std::chrono::sys_days{std::chrono::year{2020} / 1 / 2} + 3h + 4min + 5s;
-    auto writing = std::async(std::launch::async, [&] { rig.driver->set_utc_date(client); });
+    auto writing = test::async_running([&] { rig.driver->set_utc_date(client); });
     // The write takes time_write_mutex_ first and then waits on the wire behind the held read; give it time to get
     // that far, so the connect's sync can only reach the time write after the write has bumped the counter.
     (void)writing.wait_for(300ms);

@@ -321,57 +321,71 @@ public:
     }
 
     // ---- State ----------------------------------------------------------
+    // A driver call that ends on a blind command (":Me", ":Mg", ":Q") returns while the command is still on its way, so
+    // each accessor here and in the command record first waits until the mount has taken what was sent. A command it
+    // holds or delays counts as taken: it is recorded, and its effect comes with its answer.
 
     bool slewing() {
+        take_sent();
         std::lock_guard<std::mutex> lock(mutex_);
         return slewing_locked();
     }
     double ra_hours() {
+        take_sent();
         std::lock_guard<std::mutex> lock(mutex_);
         settle_locked();
         return ra_hours_;
     }
     double dec_degrees() {
+        take_sent();
         std::lock_guard<std::mutex> lock(mutex_);
         settle_locked();
         return dec_degrees_;
     }
     bool tracking() {
+        take_sent();
         std::lock_guard<std::mutex> lock(mutex_);
         return tracking_;
     }
     int park_state() {
+        take_sent();
         std::lock_guard<std::mutex> lock(mutex_);
         settle_locked();
         return park_state_;
     }
     bool jogging() {
+        take_sent();
         std::lock_guard<std::mutex> lock(mutex_);
         return jog_[0] || jog_[1] || jog_[2] || jog_[3];
     }
     /// The axes with a jog on (0: east or west, 1: north or south): the MoveAxis cap bodies (#2651) a case has running.
     int jogging_axes() {
+        take_sent();
         std::lock_guard<std::mutex> lock(mutex_);
         return static_cast<int>(jog_[0] || jog_[1]) + static_cast<int>(jog_[2] || jog_[3]);
     }
     /// At the home position: a ":hC" slew has landed and nothing has moved the mount since.
     bool at_home() {
+        take_sent();
         std::lock_guard<std::mutex> lock(mutex_);
         settle_locked();
         return at_home_;
     }
     /// ":TQ" 0 sidereal, ":TL" 1 lunar, ":TS" 2 solar; ":GT#" reports it.
     int tracking_rate() {
+        take_sent();
         std::lock_guard<std::mutex> lock(mutex_);
         return tracking_rate_;
     }
     /// The last ":Rv" move rate, a sidereal multiple (the wire sends "NNNN.NN", not an index).
     double move_rate() {
+        take_sent();
         std::lock_guard<std::mutex> lock(mutex_);
         return move_rate_;
     }
     /// The last ":Rg" payload; ":Ggr#" answers it.
     std::string guide_rate() {
+        take_sent();
         std::lock_guard<std::mutex> lock(mutex_);
         return guide_rate_;
     }
@@ -379,11 +393,13 @@ public:
     // ---- Command record ---------------------------------------------------
 
     std::vector<std::string> commands() const {
+        take_sent();
         std::lock_guard<std::mutex> lock(record_mutex_);
         return commands_;
     }
     /// Commands received that start with @p prefix (the trailing '#' is not part of the match).
     int count(const std::string& prefix) const {
+        take_sent();
         std::lock_guard<std::mutex> lock(record_mutex_);
         return static_cast<int>(std::count_if(commands_.begin(), commands_.end(), [&](const std::string& command) {
             return command.rfind(prefix, 0) == 0;
@@ -399,6 +415,15 @@ public:
     }
 
 private:
+    void take_sent() const {
+        {
+            // A held mount takes nothing more before release().
+            std::lock_guard<std::mutex> lock(hold_mutex_);
+            if (held_ && !released_) return;
+        }
+        static_cast<void>(server_.wait_received());
+    }
+
     // The model is a member before server_, so the server's threads never see it half built. A modelled mount ignores
     // ":hP" while tracking is on, as an AM5 on firmware 1.8.8 does (open-astro#2097).
     FakeZwoMount(util::TaskClock& clock, std::unique_ptr<FakeMountMotionModel> motion, std::string identity)
@@ -458,6 +483,7 @@ private:
     void maybe_hold(const std::string& command) {
         std::unique_lock<std::mutex> lock(hold_mutex_);
         if (hold_prefix_.empty() || released_ || command.rfind(hold_prefix_, 0) != 0) return;
+        FakeMountServer::note_taken();
         held_ = true;
         hold_cv_.notify_all();
         hold_cv_.wait(lock, [&] { return released_; });
@@ -509,6 +535,7 @@ private:
                 }
                 maybe_hold(command);
                 if (const int delay = reply_delay_ms_.load(); delay > 0) {
+                    FakeMountServer::note_taken();
                     std::this_thread::sleep_for(std::chrono::milliseconds(delay));
                 }
                 delay_once(command);
@@ -530,6 +557,7 @@ private:
             delay_ms_ = 0;
             delayed_command_ = true;
         }
+        FakeMountServer::note_taken();
         std::this_thread::sleep_for(std::chrono::milliseconds(delay));
     }
     void finish_delay() {
@@ -948,7 +976,7 @@ private:
     mutable std::mutex record_mutex_;
     std::vector<std::string> commands_;
 
-    std::mutex hold_mutex_;
+    mutable std::mutex hold_mutex_;
     std::condition_variable hold_cv_;
     std::string hold_prefix_;
     bool held_ = false;

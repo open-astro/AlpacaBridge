@@ -323,9 +323,9 @@ TEST_CASE("ZWO blocked identity keeps operational calls offline and configuratio
         return errors;
     });
     ReleaseProbe release_calls{rig.probe};
-    const bool fast = calls.wait_for(250ms) == std::future_status::ready;
-    if (!fast) rig.probe.release();
-    REQUIRE(fast);
+    const bool while_held = calls.wait_for(2s) == std::future_status::ready;  // the held probe ends after 5 s
+    if (!while_held) rig.probe.release();
+    REQUIRE(while_held);
     for (const auto code : calls.get()) CHECK(code == AlpacaError::NotConnected);
     CHECK_FALSE(rig.driver->get_connected());
     CHECK(rig.driver->get_device_state().empty());
@@ -662,7 +662,7 @@ TEST_CASE("ZWO discovery probes accept terminated models with a valid serial on 
         for (const bool whitespace : {false, true}) {
             CAPTURE(serial, model, whitespace);
             rig.set_identity(whitespace ? " \t\r\n" + std::string(model) + " \t\r\n#" : std::string(model) + "#");
-            const auto found = inputs.enumerate(750);
+            const auto found = inputs.enumerate(5000);
             REQUIRE(found.size() == 1);
             CHECK(found.front().model_name == model);
             CHECK(found.front().type == (serial ? ConnectionType::Serial : ConnectionType::Network));
@@ -696,7 +696,7 @@ TEST_CASE("ZWO discovery probes reject malformed and unterminated models and per
         CHECK(std::chrono::steady_clock::now() - start < 3s);
         if (serial) CHECK_FALSE(util::is_serial_port_in_use(tty.slave_path()));
         rig.set_identity("AM5#");
-        const auto retry = inputs.enumerate(750);
+        const auto retry = inputs.enumerate(5000);
         REQUIRE(retry.size() == 1);
         CHECK(retry.front().model_name == "AM5");
     }
@@ -734,7 +734,7 @@ TEST_CASE("ZWO discovery passes a foreign serial device and lists a serial mount
     test::FakeUsbSerialTree tree;
     tree.add_linked_port("ttyACM0", foreign.slave_path(), "03c3", "ZWO Systems", "ZWO Device");
     tree.add_linked_port("ttyACM1", tty.slave_path(), "03c3", "ZWO Systems", "ZWO Device");
-    const auto found = enumerate_zwo_mounts(750, tree.roots(), ZwoWifiTarget{"127.0.0.1", network.server.port()});
+    const auto found = enumerate_zwo_mounts(5000, tree.roots(), ZwoWifiTarget{"127.0.0.1", network.server.port()});
     REQUIRE(found.size() == 2);
     CHECK(found[0].model_name == "AM7");
     CHECK(found[0].type == ConnectionType::Serial);
@@ -883,7 +883,7 @@ TEST_CASE("ZWO discovery moves past a candidate with no valid serial (#2204)",
     test::PtyResponder foreign_tty([&](const std::string& chunk) { return foreign.respond(chunk); });
     test::FakeUsbSerialTree tree;
     tree.add_linked_port("ttyACM0", foreign_tty.slave_path(), "03c3", "ZWO Systems", "ZWO Device");
-    const auto found = enumerate_zwo_mounts(750, tree.roots(), ZwoWifiTarget{"127.0.0.1", mount.server.port()});
+    const auto found = enumerate_zwo_mounts(5000, tree.roots(), ZwoWifiTarget{"127.0.0.1", mount.server.port()});
     REQUIRE(found.size() == 1);
     CHECK(found.front().model_name == "AM3N");
     CHECK(found.front().label == "WiFi AP");
