@@ -3564,7 +3564,7 @@ private:
     // not ask slew_in_progress_. @p at_rest: the mount came to rest far from the target, maybe at a limit, and its
     // Tracking is left alone, as after an async far miss.
     [[noreturn]] void fail_synchronous_slew(std::string failure, const util::MotionClaim& claim, bool at_rest = false) {
-        const StopVerifyStarter start_stop_verify_after{*this};
+        const StopVerifyStarter start_stop_verify_after{*this};  // NOLINT(clang-analyzer-deadcode.DeadStores): a guard
         StateLock lock(lock_gate_);
         require_own_slew_locked(claim);
         std::optional<bool> restore_tracking;
