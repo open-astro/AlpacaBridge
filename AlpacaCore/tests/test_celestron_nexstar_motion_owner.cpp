@@ -50,7 +50,9 @@ using namespace std::chrono_literals;
 struct NexstarRig {
     alpacacore::test::FakeTaskClock clock;
     std::shared_ptr<FakeCelestronHandset> st;
-    std::atomic<alpacacore::test::Latch*> hold_next_guide{nullptr};  // keeps the next pulse chunk on the wire
+    std::atomic<alpacacore::test::Latch*> hold_next_guide{nullptr};   // keeps the next pulse chunk on the wire
+    std::atomic<alpacacore::test::Latch*> hold_next_cancel{nullptr};  // keeps the next GOTO cancel on the wire
+    std::atomic<int> lose_cancels{0};                                 // this many cancels never reach the mount
     std::unique_ptr<alpacacore::test::FakeMountServer> server;
     std::unique_ptr<alpacacore::TelescopeDriver> driver;
 
@@ -62,6 +64,13 @@ struct NexstarRig {
             [this, answer = st->responder()](const std::string& command) {
                 if (command.size() >= 4 && command[0] == 'P' && command[3] == 0x26) {
                     if (auto* latch = hold_next_guide.exchange(nullptr)) latch->block();
+                }
+                if (!command.empty() && command[0] == 'M') {
+                    if (auto* latch = hold_next_cancel.exchange(nullptr)) latch->block();
+                    if (lose_cancels > 0) {
+                        --lose_cancels;
+                        return std::string();
+                    }
                 }
                 return answer(command);
             });
@@ -483,4 +492,223 @@ TEST_CASE("Celestron motion owner - the cap of a jog that took one axis from a G
     CHECK(rig.st->cancel_goto_count.load() > cancels);
     CHECK(zero_rate_stops(*rig.st, 1) > dec_stops);
     rig.driver->abort_slew();
+}
+
+namespace {
+
+using Command = std::function<void(alpacacore::TelescopeDriver&)>;
+const Command kPark = [](alpacacore::TelescopeDriver& d) { d.park(); };
+const Command kSlewAsync = [](alpacacore::TelescopeDriver& d) { d.slew_to_coordinates_async(5.5, 20.0); };
+const Command kSlew = [](alpacacore::TelescopeDriver& d) { d.slew_to_coordinates(5.5, 20.0); };
+const Command kFindHome = [](alpacacore::TelescopeDriver& d) { d.find_home(); };
+
+constexpr char kKnownModel = 7;  // an SLT: Unpark needs a model it knows
+
+// Jogs `axis` under a cap of 2 s and returns the thread of the cap body once it waits on the task clock.
+std::thread::id jog_capped(NexstarRig& rig, int axis) {
+    std::promise<std::thread::id> started;
+    auto& seam = cel::nexstar_seams_for_testing(*rig.driver).move_axis_cap_spawn;
+    seam.set([&started](std::function<void()> body) {
+        std::thread thread(std::move(body));
+        started.set_value(thread.get_id());
+        return thread;
+    });
+    rig.driver->set_move_axis_time_limit(2s);
+    rig.driver->move_axis(axis, 0.5);
+    seam.set([](std::function<void()> body) { return std::thread(std::move(body)); });
+    const auto cap = started.get_future().get();
+    REQUIRE(rig.clock.wait_for_waiter_thread(cap, 5s));
+    return cap;
+}
+
+// Text that Slewing raises, or empty.
+std::string slewing_error(alpacacore::TelescopeDriver& driver) {
+    std::string text;
+    alpacacore::test::error_code_of([&] { (void)driver.get_slewing(); }, &text);
+    return text;
+}
+
+// The driver still takes Dec as moved by a MoveAxis: a Disconnect sends the stop of such an axis only.
+void require_disconnect_stops_dec(NexstarRig& rig) {
+    const int stops = zero_rate_stops(*rig.st, 1);
+    rig.driver->set_connected(false);
+    CHECK(zero_rate_stops(*rig.st, 1) > stops);
+}
+
+}  // namespace
+
+// #4014: a command that replaces a jog stops it itself, because its GOTO or home search can be refused or lost.
+TEST_CASE("Celestron motion owner - a slew, Park or FindHome stops the running MoveAxis before its own command (#4014)",
+          "[celestron][telescope][motion-owner][goto-safety][motion-limits]") {
+    const auto& [name, command] = GENERATE(
+        table<const char*, Command>({{"Park", kPark}, {"async", kSlewAsync}, {"sync", kSlew}, {"home", kFindHome}}));
+    CAPTURE(name);
+    NexstarRig rig(6000, kKnownModel);
+    jog_capped(rig, 1);
+    const int stops = zero_rate_stops(*rig.st, 1);
+    alpacacore::test::call_stepping(rig.clock, [&] { command(*rig.driver); });
+    REQUIRE(wait_until([&] { return rig.st->goto_count.load() + rig.st->level_start_count.load() > 0; }, 5s));
+    const int sent = zero_rate_stops(*rig.st, 1);
+    CHECK(sent > stops);
+    REQUIRE(rig.st->cancel_goto_count.load() == 1);
+    if (rig.st->goto_count.load() > 0) CHECK(rig.st->cancel_first_seq.load() < rig.st->goto_last_seq.load());
+    // The jog and its cap ended with that stop: nothing holds Slewing, and nothing stops the axis again.
+    cel::set_status_poll_paused_for_testing(*rig.driver, false);
+    CHECK(advance_until(rig.clock, [&] { return !rig.driver->get_slewing(); }));
+    step_virtual(rig.clock, 3s);
+    CHECK(zero_rate_stops(*rig.st, 1) == sent);
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
+// A jog runs until the stop in front of the GOTO, and so does its cap. The cap ends the jog only, not the operation.
+TEST_CASE("Celestron motion owner - the cap of a jog that a waiting slew or Park replaces ends the jog only (#4014)",
+          "[celestron][telescope][motion-owner][goto-safety][motion-limits]") {
+    const bool park = GENERATE(false, true);
+    CAPTURE(park);
+    alpacacore::test::Latch body;
+    NexstarRig rig(6000, kKnownModel);
+    const alpacacore::test::ReleaseLatchOnExit release_body{body};
+    const auto cap = jog_capped(rig, 1);
+    const int stops = zero_rate_stops(*rig.st, 1);
+    std::atomic<bool> cap_reported{false};
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info, [&](auto, std::string_view message) {
+        if (message.find("the driver stopped it") != std::string_view::npos) cap_reported = true;
+    });
+    cel::nexstar_seams_for_testing(*rig.driver).slew_spawn.set(alpacacore::test::spawn_held_by(body));
+    (park ? kPark : kSlewAsync)(*rig.driver);
+    REQUIRE(body.wait_entered());
+    REQUIRE(alpacacore::test::step_until(rig.clock, [&] { return cap_reported.load(); }, {.on_thread = cap}));
+    CHECK(zero_rate_stops(*rig.st, 1) > stops);
+    CHECK(rig.driver->get_slewing());  // throws for a stored error
+    body.release();
+    REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
+    REQUIRE(advance_until(rig.clock, [&] { return !rig.driver->get_slewing(); }));
+    CHECK(rig.driver->get_at_park() == park);
+}
+
+TEST_CASE("Celestron motion owner - a command that cannot stop the running MoveAxis is not sent (#4014)",
+          "[celestron][telescope][motion-owner][goto-safety][motion-limits]") {
+    const auto& [name, command] = GENERATE(
+        table<const char*, Command>({{"Park", kPark}, {"async", kSlewAsync}, {"sync", kSlew}, {"home", kFindHome}}));
+    CAPTURE(name);
+    NexstarRig rig(300, kKnownModel);
+    // Stepped only once the call waits on the clock, which a blocking slew does after its GOTO.
+    const auto run = [&](const Command& start) {
+        alpacacore::test::call_stepping(rig.clock, [&] { start(*rig.driver); });
+    };
+    SECTION("the stop of the failure works and ends the jog with its cap") {
+        jog_capped(rig, 1);
+        const int running = zero_rate_stops(*rig.st, 1);
+        rig.lose_cancels = 1;
+        std::string error;  // from the call, or from Slewing for an async command
+        alpacacore::test::error_code_of([&] { run(command); }, &error);
+        if (error.empty()) {
+            REQUIRE(wait_until([&] { return !(error = slewing_error(*rig.driver)).empty(); }, 10s));
+        }
+        // Two stops of two frames each: the one whose cancel was lost, and that of the failure, which follows the text.
+        const int stops = running + 4;
+        REQUIRE(wait_until([&] { return zero_rate_stops(*rig.st, 1) == stops; }, 10s));
+        CHECK(rig.st->cancel_goto_count.load() == 1);
+        CHECK(error.find("the running MoveAxis could not be stopped") != std::string::npos);
+        CHECK(error.find("may still be moving") == std::string::npos);
+        step_virtual(rig.clock, 6s);
+        CHECK(zero_rate_stops(*rig.st, 1) == stops);
+        CHECK_NOTHROW(rig.driver->pulse_guide(0, 100));  // refused on an axis that a MoveAxis moves
+    }
+    SECTION("no stop works, so the jog keeps its flag") {
+        jog_capped(rig, 1);
+        rig.lose_cancels = 1000;
+        alpacacore::test::error_code_of([&] { run(command); });
+        REQUIRE(wait_until([&] { return slewing_error(*rig.driver).find("may still be moving") != std::string::npos; },
+                           10s));
+        require_disconnect_stops_dec(rig);
+    }
+    CHECK(rig.st->goto_requests.load() == 0);
+    CHECK(rig.st->level_start_count.load() == 0);
+}
+
+TEST_CASE("Celestron motion owner - Unpark before the Park's GOTO ends the MoveAxis that the Park replaces (#4014)",
+          "[celestron][telescope][motion-owner][goto-safety][motion-limits]") {
+    alpacacore::test::Latch body;
+    NexstarRig rig(6000, kKnownModel);
+    const alpacacore::test::ReleaseLatchOnExit release_body{body};
+    jog_capped(rig, 1);
+    cel::nexstar_seams_for_testing(*rig.driver).slew_spawn.set(alpacacore::test::spawn_held_by(body));
+    rig.driver->park();
+    REQUIRE(body.wait_entered());
+    alpacacore::test::call_stepping(rig.clock, [&] { rig.driver->unpark(); });
+    // Its stop is verified on the task clock, while the held Park body stays off it.
+    step_virtual(rig.clock, 1500ms);
+    CHECK_FALSE(rig.driver->get_slewing());
+    const int stops = zero_rate_stops(*rig.st, 1);
+    step_virtual(rig.clock, 4s);
+    CHECK(zero_rate_stops(*rig.st, 1) == stops);
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
+TEST_CASE("Celestron motion owner - a refused start over a waiting slew ends the MoveAxis both replace (#4014)",
+          "[celestron][telescope][motion-owner][goto-safety][motion-limits]") {
+    const bool stops_lost = GENERATE(false, true);
+    CAPTURE(stops_lost);
+    alpacacore::test::Latch body;
+    NexstarRig rig(300, kKnownModel);
+    const alpacacore::test::ReleaseLatchOnExit release_body{body};
+    jog_capped(rig, 1);
+    auto& spawn = cel::nexstar_seams_for_testing(*rig.driver).slew_spawn;
+    spawn.set(alpacacore::test::spawn_held_by(body));
+    rig.driver->slew_to_coordinates_async(5.5, 20.0);
+    REQUIRE(body.wait_entered());
+    spawn.set([](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    if (stops_lost) rig.lose_cancels = 1000;
+    require_alpaca_error([&] { rig.driver->park(); }, alpacacore::AlpacaError::DriverException);
+    if (stops_lost) {  // the axis may still turn: the jog keeps its flag
+        require_disconnect_stops_dec(rig);
+    } else {
+        CHECK_FALSE(rig.driver->get_slewing());
+        CHECK_NOTHROW(rig.driver->pulse_guide(0, 100));
+    }
+    body.release();
+}
+
+// The waiting GOTO drives no axis yet, so the MoveAxis takes nothing over and the older jog keeps its own cap.
+TEST_CASE(
+    "Celestron motion owner - a MoveAxis over a waiting slew leaves the jog of the other axis its own cap (#4014)",
+    "[celestron][telescope][motion-owner][goto-safety][motion-limits]") {
+    alpacacore::test::Latch body;
+    NexstarRig rig;
+    const alpacacore::test::ReleaseLatchOnExit release_body{body};
+    const auto cap = jog_capped(rig, 1);
+    cel::nexstar_seams_for_testing(*rig.driver).slew_spawn.set(alpacacore::test::spawn_held_by(body));
+    rig.driver->slew_to_coordinates_async(5.5, 20.0);
+    REQUIRE(body.wait_entered());
+    rig.driver->set_move_axis_time_limit(60s);
+    rig.driver->move_axis(0, 0.5);
+    const int ra_stops = zero_rate_stops(*rig.st, 0);
+    const int dec_stops = zero_rate_stops(*rig.st, 1);
+    CHECK(alpacacore::test::step_until(rig.clock, [&] { return zero_rate_stops(*rig.st, 1) > dec_stops; },
+                                       {.on_thread = cap}));
+    step_virtual(rig.clock, 2s);
+    CHECK(zero_rate_stops(*rig.st, 0) == ra_stops);
+    CHECK(rig.st->goto_requests.load() == 0);
+}
+
+// The stop in front of the GOTO is on the wire when the client starts a new jog on the same axis.
+TEST_CASE("Celestron motion owner - the stop of a replaced MoveAxis does not end a newer one (#4014)",
+          "[celestron][telescope][motion-owner][goto-safety][motion-limits]") {
+    alpacacore::test::Latch cancel;
+    NexstarRig rig;
+    const alpacacore::test::ReleaseLatchOnExit release_cancel{cancel};
+    jog_capped(rig, 1);
+    cel::nexstar_seams_for_testing(*rig.driver).send_queued.set([&] { cancel.release(); });
+    rig.hold_next_cancel = &cancel;
+    rig.driver->slew_to_coordinates_async(5.5, 20.0);
+    REQUIRE(cancel.wait_entered());
+    rig.driver->move_axis(1, 0.25);  // claims the axis, then waits for the send gate
+    cel::nexstar_seams_for_testing(*rig.driver).send_queued.set({});
+    CHECK(rig.st->goto_requests.load() == 0);
+    const int stops = zero_rate_stops(*rig.st, 1);
+    CHECK(rig.driver->get_slewing());
+    CHECK(advance_until(rig.clock, [&] { return zero_rate_stops(*rig.st, 1) > stops; }));  // its cap still runs
 }

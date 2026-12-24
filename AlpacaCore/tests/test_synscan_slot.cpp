@@ -126,6 +126,45 @@ void refused_start_keeps_move_axis(const std::function<void(alpacacore::Telescop
     CHECK(rig.st->command_count('M') == cancels_before);  // nothing in the slot: nothing to cancel
     CHECK(rig.st->command_count('P') == passthrough_before);
     CHECK(rig.driver->get_slewing());  // axis 0 is still driven
+    // The jog keeps its 60 s limit, which stops it (#4014).
+    CHECK(alpacacore::test::step_until(rig.clock, [&] { return rig.st->command_count('P') > passthrough_before; },
+                                       {.step = 500ms, .limit = 62s}));
+}
+
+using Command = std::function<void(alpacacore::TelescopeDriver&)>;
+const Command kPark = [](alpacacore::TelescopeDriver& d) { d.park(); };
+const Command kSlewAsync = [](alpacacore::TelescopeDriver& d) { d.slew_to_coordinates_async(5.5, 20.0); };
+const Command kSlew = [](alpacacore::TelescopeDriver& d) { d.slew_to_coordinates(5.5, 20.0); };
+
+// Jogs Dec under a cap of 2 s and returns the thread of the cap body once it waits on the task clock.
+std::thread::id jog_dec_capped(Rig& rig) {
+    std::promise<std::thread::id> started;
+    auto& seam = alpacacore::vendor::synscan::seams_for_testing(*rig.driver).move_axis_cap_spawn;
+    seam.set([&started](std::function<void()> body) {
+        std::thread thread(std::move(body));
+        started.set_value(thread.get_id());
+        return thread;
+    });
+    rig.driver->set_move_axis_time_limit(2s);
+    rig.driver->move_axis(1, 0.5);
+    seam.set([](std::function<void()> body) { return std::thread(std::move(body)); });
+    const auto cap = started.get_future().get();
+    REQUIRE(rig.clock.wait_for_waiter_thread(cap, 5s));
+    return cap;
+}
+
+bool is_dec_stop(const std::string& c) { return c.size() >= 6 && c[0] == 'P' && c[2] == 17 && c[4] == 0 && c[5] == 0; }
+
+int dec_stops(Rig& rig) {
+    const auto log = rig.st->command_snapshot();
+    return static_cast<int>(std::count_if(log.begin(), log.end(), is_dec_stop));
+}
+
+void step_virtual(alpacacore::test::FakeTaskClock& clock, std::chrono::milliseconds span) {
+    for (auto done = 0ms; done < span; done += 250ms) {
+        clock.advance(250ms);
+        clock.wait_for_woken_settled(2s);
+    }
 }
 
 }  // namespace
@@ -475,4 +514,137 @@ TEST_CASE("SynScan slot - a refused goto or Park start does not revive a pulse e
         require_alpaca_error([&] { driver.park(); }, alpacacore::AlpacaError::DriverException);
     }
     CHECK(driver.get_declination() == mount_dec);
+}
+
+// #4014: Park's GOTO can be refused or lost, so the jog it replaces is stopped first, as for a slew (#3905).
+TEST_CASE("SynScan slot - a slew or Park stops the running MoveAxis before its GOTO (#4014)",
+          "[synscan][telescope][async][slot][goto-safety]") {
+    const auto& [name, command] =
+        GENERATE(table<const char*, Command>({{"Park", kPark}, {"async", kSlewAsync}, {"sync", kSlew}}));
+    CAPTURE(name);
+    Rig rig;
+    rig.st->land_on_goto.store(true);
+    jog_dec_capped(rig);
+    std::atomic<int> stops_at_goto{-1};
+    std::atomic<int> stops{0};
+    {
+        const std::lock_guard<std::mutex> lock(rig.st->before_reply_mutex);
+        rig.st->before_reply = [&](const std::string& c) {
+            if (is_dec_stop(c)) ++stops;
+            const bool go_to = !c.empty() && std::string("rRbB").find(c[0]) != std::string::npos;
+            if (int none = -1; go_to) stops_at_goto.compare_exchange_strong(none, stops.load());
+        };
+    }
+    alpacacore::test::call_stepping(rig.clock, [&] { command(*rig.driver); });
+    REQUIRE(wait_until([&] { return stops_at_goto.load() >= 0; }, 5s));
+    CHECK(stops_at_goto.load() > 0);
+    const int sent = stops.load();
+    step_virtual(rig.clock, 4s);
+    CHECK(stops.load() == sent);  // the jog's cap ended with it
+    {
+        const std::lock_guard<std::mutex> lock(rig.st->before_reply_mutex);
+        rig.st->before_reply = {};
+    }
+}
+
+// A jog runs until the stop in front of the GOTO, and so does its cap. The cap ends the jog only, not the operation.
+TEST_CASE("SynScan slot - the cap of a MoveAxis that a waiting slew or Park replaces ends the jog only (#4014)",
+          "[synscan][telescope][async][slot][goto-safety]") {
+    const bool park = GENERATE(false, true);
+    CAPTURE(park);
+    alpacacore::test::Latch body;
+    Rig rig;
+    const alpacacore::test::ReleaseLatchOnExit release_body{body};
+    const auto cap = jog_dec_capped(rig);
+    std::atomic<bool> cap_reported{false};
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info, [&](auto, std::string_view message) {
+        if (message.find("the driver stopped it") != std::string_view::npos) cap_reported = true;
+    });
+    alpacacore::vendor::synscan::seams_for_testing(*rig.driver).slew_spawn.set(alpacacore::test::spawn_held_by(body));
+    (park ? kPark : kSlewAsync)(*rig.driver);
+    REQUIRE(body.wait_entered());
+    REQUIRE(alpacacore::test::step_until(rig.clock, [&] { return cap_reported.load(); }, {.on_thread = cap}));
+    CHECK(dec_stops(rig) > 0);
+    CHECK(rig.driver->get_slewing());  // throws for a stored error
+    body.release();
+    CHECK(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
+}
+
+TEST_CASE("SynScan slot - a Park that cannot stop the running MoveAxis sends no GOTO (#4014)",
+          "[synscan][telescope][async][slot][goto-safety][send-fault]") {
+    using SendFault = alpacacore::test::SendFaultGuard<alpacacore::vendor::synscan::SynScanProtocolWrapper>;
+    const bool all_stops_lost = GENERATE(false, true);
+    CAPTURE(all_stops_lost);
+    std::atomic<int> cancels{0};
+    SendFault fault(EHOSTUNREACH, [&](const std::string& c) { return c == "M" && (cancels++ == 0 || all_stops_lost); });
+    Rig rig;
+    jog_dec_capped(rig);
+    fault.arm();
+    rig.driver->park();
+    std::string error;
+    const auto failed = [&] {
+        return alpacacore::test::error_code_of([&] { (void)rig.driver->get_slewing(); }, &error) != 0;
+    };
+    REQUIRE(alpacacore::test::step_until(rig.clock, failed, {.step = 50ms}));
+    CHECK(error.find("the running MoveAxis could not be stopped") != std::string::npos);
+    CHECK(rig.st->goto_count.load() == 0);
+    CHECK_FALSE(rig.driver->get_at_park());
+    if (all_stops_lost) {  // the axis may still turn: the jog keeps its flag
+        CHECK(error.find("may still be moving") != std::string::npos);
+        require_alpaca_error([&] { rig.driver->pulse_guide(0, 100); }, alpacacore::AlpacaError::InvalidOperation);
+    } else {  // the stop of the failure ended the jog
+        CHECK(error.find("may still be moving") == std::string::npos);
+        CHECK_NOTHROW(rig.driver->pulse_guide(0, 100));
+    }
+    fault.disarm();
+}
+
+TEST_CASE("SynScan slot - Unpark before the Park's GOTO ends the MoveAxis that the Park replaces (#4014)",
+          "[synscan][telescope][async][slot][goto-safety]") {
+    alpacacore::test::Latch body;
+    Rig rig;
+    const alpacacore::test::ReleaseLatchOnExit release_body{body};
+    jog_dec_capped(rig);
+    alpacacore::vendor::synscan::seams_for_testing(*rig.driver).slew_spawn.set(alpacacore::test::spawn_held_by(body));
+    rig.driver->park();
+    REQUIRE(body.wait_entered());
+    alpacacore::test::call_stepping(rig.clock, [&] { rig.driver->unpark(); });
+    CHECK_FALSE(rig.driver->get_slewing());
+    const int stops = dec_stops(rig);
+    step_virtual(rig.clock, 4s);
+    CHECK(dec_stops(rig) == stops);
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
+// The stops in front of the GOTO are on the wire when the client starts a new jog. A GOTO sent now would end it.
+TEST_CASE("SynScan slot - a slew or Park that loses the mount during its MoveAxis stops sends no GOTO (#4014)",
+          "[synscan][telescope][async][slot][goto-safety]") {
+    alpacacore::test::Latch cancel;
+    std::atomic<bool> held{false};
+    std::atomic<bool> returned{false};
+    Rig rig;
+    const alpacacore::test::ReleaseLatchOnExit release_cancel{cancel};
+    auto& seams = alpacacore::vendor::synscan::seams_for_testing(*rig.driver);
+    jog_dec_capped(rig);
+    {
+        const std::lock_guard<std::mutex> lock(rig.st->before_reply_mutex);
+        rig.st->before_reply = [&](const std::string& c) {
+            if (c == "M" && !held.exchange(true)) cancel.block();
+        };
+    }
+    seams.slew_body_exit.set([&] { returned = true; });
+    rig.driver->slew_to_coordinates_async(5.5, 20.0);
+    REQUIRE(cancel.wait_entered());
+    seams.wire_turn_wait.set([&] { cancel.release(); });
+    rig.driver->move_axis(1, 0.25);  // claims the axis, then waits for its wire turn
+    seams.wire_turn_wait.set({});
+    REQUIRE(wait_until([&] { return returned.load(); }, 5s));
+    CHECK(rig.st->goto_count.load() == 0);
+    CHECK(rig.driver->get_slewing());
+    const int stops = dec_stops(rig);
+    CHECK(alpacacore::test::step_until(rig.clock, [&] { return dec_stops(rig) > stops; }));  // its cap still runs
+    {
+        const std::lock_guard<std::mutex> lock(rig.st->before_reply_mutex);
+        rig.st->before_reply = {};
+    }
 }

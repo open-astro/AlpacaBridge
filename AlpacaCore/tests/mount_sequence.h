@@ -240,6 +240,9 @@ protected:
     virtual void lose_stops(bool /*on*/) { no_such_step("lose_stops"); }
     /// Each GOTO is lost on the way while on, as lose_stops() loses the stops.
     virtual void lose_go_tos(bool /*on*/) { no_such_step("lose_go_tos"); }
+    /// The status poll waits for its reply when this returns, and gets it a moment later (real time, inside
+    /// the reply timeout).
+    virtual void hold_wire() { no_such_step("hold_wire"); }
     /// The mount obeys the next MoveAxis start, and its reply is lost.
     virtual void lose_jog_reply() { no_such_step("lose_jog_reply"); }
     /// While on, the mount obeys its stops and answers no status read.
@@ -668,6 +671,12 @@ protected:
     void lose_stops(bool on) override { wire_.swallow(on ? mount_.stops : std::vector<std::string>{}, {}); }
     void lose_go_tos(bool on) override {
         wire_.swallow(on ? std::vector<std::string>{mount_.go_to} : std::vector<std::string>{}, {});
+    }
+    void hold_wire() override {
+        poll();
+        wire_.arm(Fault::Late, mount_.poll_reads.front(), std::chrono::milliseconds(300));
+        clock_.advance(std::chrono::seconds(2));  // no step_clock(): it returns only once the poll has its reply
+        REQUIRE(wait_until([this] { return wire_.hit(); }, kBound));
     }
     void lose_jog_reply() override {
         REQUIRE_FALSE(mount_.jog_start.empty());

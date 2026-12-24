@@ -102,6 +102,17 @@ protected:
 
     void lose_stops(bool on) override { board_.lose_frames(on ? "KL" : ""); }
     void lose_go_tos(bool on) override { board_.lose_frames(on ? "S" : ""); }
+    void hold_wire() override {
+        poll();
+        auto held = std::make_shared<std::atomic<bool>>(false);
+        board_.edit_next_reply([held](const std::string& reply) -> std::vector<std::string> {
+            held->store(true);
+            std::this_thread::sleep_for(kReplyTimeout / 2);
+            return {reply};
+        });
+        clock_.advance(2s);
+        REQUIRE(alpacacore::test::wait_until([&] { return held->load(); }, kBound));
+    }
     void lose_status_reads(bool on) override { board_.lose_frames(on ? "fj" : ""); }
     void stop_by_itself() override {
         for (int channel : {1, 2}) board_.set_axis_running(channel, false, /*speed_mode=*/false);

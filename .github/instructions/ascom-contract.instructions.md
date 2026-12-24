@@ -176,7 +176,8 @@ Every telescope driver keeps these rules; the motion guards above (`util/motion_
   guide pulse does not refuse it, except on OnStep, whose firmware does, and on
   Rainbow Astro, whose driver does. CGX has no SetPark, and remotealpaca leaves
   the decision to the upstream. A command that replaces the jog (a slew, Park, FindHome) stops it before its own first
-  exchange, because that command may be refused. A start whose reply is lost counts as a start. The `#3905` cases in `AlpacaCore/tests/mount_scenarios.h` hold every mount with a sequence test to this.
+  exchange, because that command may be refused. Until that stop is out the jog keeps its flag and its cap, so a
+  Disconnect in between stops the axis (#4014). A start whose reply is lost counts as a start. The `#3905` and `#4014` cases in `AlpacaCore/tests/mount_scenarios.h` hold every mount with a sequence test to this.
 - A Disconnect stops a running MoveAxis (#3904), and so do a device removal and a service shutdown, which reach the driver only through its destructor: nobody is left to end the jog, and the MoveAxis cap goes with the session. The driver sends the stop of each jogging axis before the link closes, never a stop that would end a GOTO: an accepted GOTO runs on (Sky-Watcher direct, whose driver runs the GOTO itself, stops both axes). The stop is best effort with a short bound, so a silent mount does not hold up the Disconnect, and it takes the locks of any other exchange. A stop that could not be sent, was not answered where the protocol answers it, or went to a mount whose poll was failing is owed by the next Connect through the driver's relink stop.
 - Raw pass-through never carries motion, limit, site or time commands by default (#2818, below).
 - A client treats a raised `Slewing` as a failed move.
