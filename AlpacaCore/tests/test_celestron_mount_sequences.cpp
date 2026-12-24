@@ -30,8 +30,7 @@ using alpacacore::test::WireSequence;
 namespace celestron = alpacacore::vendor::celestron;
 
 constexpr const char* kNoUnpark = "the hand controller has no park command, so an Unpark sends none";
-constexpr const char* kDropsOwedStop =
-    "its Disconnect drops a stop that is not verified, so the GOTO runs on: the Bisque defect of #4012, open here";
+constexpr const char* kDropsOwedStop = "its Disconnect drops a stop that is not verified, so the GOTO runs on (#4029)";
 
 WireMount make_mount(FakeTaskClock& clock) {
     using Fake = alpacacore::test::FakeCelestronHandset;

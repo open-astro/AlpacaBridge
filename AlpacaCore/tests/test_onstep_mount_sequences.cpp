@@ -31,8 +31,7 @@ using alpacacore::test::WireSequence;
 namespace onstep = alpacacore::vendor::onstep;
 
 constexpr const char* kBlind = "the firmware answers no axis move and no stop, so no reply can be lost";
-constexpr const char* kDropsOwedStop =
-    "its Disconnect drops a stop that is not verified, so the GOTO runs on: the Bisque defect of #4012, open here";
+constexpr const char* kDropsOwedStop = "its Disconnect drops a stop that is not verified, so the GOTO runs on (#4029)";
 
 WireMount make_mount(FakeTaskClock& clock) {
     auto fake = std::make_shared<alpacacore::test::FakeOnStepMount>(

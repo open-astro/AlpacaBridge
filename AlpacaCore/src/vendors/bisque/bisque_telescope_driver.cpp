@@ -858,6 +858,7 @@ public:
     // ── Telescope methods ──
 
     void find_home() override {
+        const AbortVerifyStarter start_stop_check_after{*this};  // see stop_jogs_before_motion()
         util::MotionClaim claim;
         {
             std::lock_guard<std::mutex> ilock(
@@ -884,6 +885,7 @@ public:
     }
 
     void park() override {
+        const AbortVerifyStarter start_stop_check_after{*this};  // see stop_jogs_before_motion()
         auto& protocol = BisqueProtocolWrapper::instance();
         util::MotionClaim claim;
         {
@@ -1289,7 +1291,6 @@ public:
             // Park refuses both above, and a slew's Slewing stays the slew's own (slew_claim_) until TheSkyX reports
             // it complete. MoveAxis runs no body, so the claim is not kept.
             if (stop) {
-                end_abort_verify_locked();  // stop_jogs_under_initiator() takes `owed` over
                 motion_owner_.cancel_keep_jogs(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
             } else {
                 jog.claim(motion_owner_, axis);
@@ -1348,7 +1349,16 @@ public:
     // With initiator_mutex_ held and mutex_ free.
     util::MoveAxisCap::Ticket note_jog_started(int axis, util::MotionOwner::JogStart& jog, bool taken) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (taken) end_motion_send_locked(/*taken=*/true);
+        if (taken) {
+            // A MoveAxis does not end a GOTO, so the Abort() still owed to one stays owed. It does not cut the jog: the
+            // check starts again when the jogs end (resume_slew_stop_check_locked(), #4012).
+            const auto owed = abort_verify_owed_;
+            end_motion_send_locked(/*taken=*/true);
+            if (owed && owed->slew) {
+                abort_verify_owed_ = owed;
+                abort_verify_owed_->axes[0] = abort_verify_owed_->axes[1] = false;
+            }
+        }
         jog.confirm();
         manual_axis_slewing_[axis] = true;
         // Each nonzero MoveAxis renews the cap: the old body sends no stop from here on (decision 0006 rules 3 and
@@ -2106,7 +2116,7 @@ private:
         if (parking_ || homing_locked()) return true;  // a Park or FindHome body still running (#2809)
         if (manual_axis_slewing_[0] || manual_axis_slewing_[1]) return true;
         // A stop of AbortSlew or a reconnect is not a stopped mount until its check has verified it (#3348, #3907). A
-        // MoveAxis(axis, 0) is not held: clients guide right after it.
+        // MoveAxis(axis, 0) of a jog alone is not held: clients guide right after it.
         return abort_verify_owed_ && (abort_verify_owed_->relink || abort_verify_owed_->abort);
     }
 
@@ -2359,7 +2369,8 @@ private:
     // (abort_verify_owed_): it ends when it verifies or when TheSkyX takes a new motion, and nothing else drops it.
     // Called once for each motion command that went out, when its outcome is known. Not `taken`: what was owed is
     // still owed, by the next connect if the session ended meanwhile. A MoveAxis does not end a slew in flight, so the
-    // stop of that slew stays. Under mutex_, in the initiator_mutex_ hold of the send.
+    // stop of that slew stays (an AbortSlew's or a reconnect's: note_jog_started()). Under mutex_, in the
+    // initiator_mutex_ hold of the send.
     void end_motion_send_locked(bool taken) {
         motion_on_wire_ = false;
         if (taken) {
@@ -2456,17 +2467,20 @@ private:
         end_jog_locked(0);
         end_jog_locked(1);
         move_axis_cap_.cancel_all();
+        resume_slew_stop_check_locked();  // TheSkyX may still refuse the command
         check_link_locked();
     }
 
     // MoveAxis(axis, 0): DoCommand(10), with initiator_mutex_ held and mutex_ free. It stops both axes, so it ends the
     // jogs of both (#3905): starting the other axis again would command motion that no client asked for just now.
-    // `owed` is what an earlier stop's check has not verified yet. A stop that throws leaves the jogs and their caps.
+    // `owed` is what an earlier stop's check has not verified yet: a new check takes it over, or runs on. A stop that
+    // throws leaves the jogs and their caps.
     void stop_jogs_under_initiator(AbortVerifyRequest owed) {
         try {
             BisqueProtocolWrapper::instance().stop_open_loop_motion();
         } catch (...) {
             std::lock_guard<std::mutex> lock(mutex_);
+            end_abort_verify_locked();
             const bool other_slew = slewing_cached_ && !owed.slew;  // moves the mount: no check can verify, the cap can
             for (int axis = 0; axis < 2; ++axis) owed.axes[axis] = owed.axes[axis] || manual_axis_slewing_[axis];
             restore_motion_after_failed_stop_locked(owed.slew, owed.axes);
@@ -2474,6 +2488,9 @@ private:
             throw;
         }
         std::lock_guard<std::mutex> lock(mutex_);
+        // No jog to stop: the check of the Abort() runs on. A new one would put the next Abort() off at each stop.
+        if (owed.slew && !manual_axis_slewing_[0] && !manual_axis_slewing_[1]) return;
+        end_abort_verify_locked();
         for (int axis = 0; axis < 2; ++axis) {
             if (!manual_axis_slewing_[axis]) continue;
             owed.axes[axis] = true;
@@ -2524,6 +2541,15 @@ private:
         request.epoch = abort_verify_epoch_;
         abort_verify_owed_ = request;
         abort_verify_pending_ = request;
+    }
+
+    // The jogs that held back the Abort() owed to a slew (note_jog_started()) have ended: its check starts again. Under
+    // mutex_, as owe_stop_check_locked().
+    void resume_slew_stop_check_locked() {
+        if (!abort_verify_owed_ || !abort_verify_owed_->slew) return;
+        const AbortVerifyRequest owed = *abort_verify_owed_;
+        end_abort_verify_locked();
+        owe_stop_check_locked(owed);
     }
 
     // #3921: the check of a stop that failed sends it again. On a lost link nothing can be sent: the motion flags, put
@@ -3184,14 +3210,25 @@ private:
     void keep_move_axis_cap_outcome(int axis, const std::shared_ptr<const util::MoveAxisCap::Ticket>& other_at_stop,
                                     const util::OperationContext& ctx, util::MoveAxisCap::Outcome outcome,
                                     const std::string& text) {
+        const AbortVerifyStarter start_stop_check_after{*this};
         std::lock_guard<std::mutex> lock(mutex_);
         if (link_lost() || !move_axis_cap_owns_locked(axis, ctx)) {
             return;  // a newer command, a stop, AbortSlew or a disconnect owns the axis
         }
         keep_motion_error_locked(text);
         drop_poll_in_flight_locked();
+        const int other = 1 - axis;
         if (outcome == util::MoveAxisCap::Outcome::StopFailed) {
             ALPACA_LOG_WARN("Bisque", motion_error_);
+            // The GOTO of an earlier AbortSlew may be what still moves the mount: its Abort() goes out now, with the
+            // jogs' stop, unless the client has started the other axis since (#4012).
+            if (abort_verify_owed_ && abort_verify_owed_->slew &&
+                (move_axis_cap_.latest(*other_at_stop) || !manual_axis_slewing_[other])) {
+                AbortVerifyRequest owed = *abort_verify_owed_;
+                for (int i = 0; i < 2; ++i) owed.axes[i] = manual_axis_slewing_[i];
+                end_abort_verify_locked();
+                owe_failed_stop_check_locked(owed);
+            }
             return;
         }
         // DoCommand(10) stops open loop motion on both axes. The other axis's jog ended with it only while the ticket
@@ -3199,13 +3236,13 @@ private:
         // went out still runs, under its own cap. Then its cap has nothing left to stop.
         end_jog_locked(axis);
         move_axis_leases().note_axis_stopped(axis);  // #2856: the book's MoveAxis ends with the driver's jogs
-        const int other = 1 - axis;
         // A default ticket (the other axis was never armed when the stop went out) has serial 0, never the latest.
         if (move_axis_cap_.latest(*other_at_stop)) {
             end_jog_locked(other);
             move_axis_leases().note_axis_stopped(other);
             move_axis_cap_.cancel(other);
         }
+        if (!manual_axis_slewing_[other]) resume_slew_stop_check_locked();
         ALPACA_LOG_INFO("Bisque", motion_error_);
     }
 
@@ -3324,8 +3361,8 @@ private:
     // (end_abort_verify_locked()). Joined with no driver lock held, by every disconnect and relink.
     std::optional<AbortVerifyRequest> abort_verify_pending_;  // under mutex_
     // The stop that is not verified yet: AbortSlew's from before its Abort() goes out (#3907, #4012), then the request
-    // of the check that has not ended (pending or running), so a second AbortSlew takes it over and does not drop an
-    // unverified stop. Under mutex_.
+    // of the check that has not ended (pending, running, or held back while a jog runs), so a second AbortSlew takes it
+    // over and does not drop an unverified stop. Under mutex_.
     std::optional<AbortVerifyRequest> abort_verify_owed_;
     uint64_t abort_verify_epoch_ = 0;  // under mutex_
     util::OperationGeneration abort_verify_generation_;
