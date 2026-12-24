@@ -336,9 +336,19 @@ TEST_CASE("SynScan Park - a Park start clears a stored slew error", "[synscan][t
         0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
 
+    // The body stores its error before it returns, and SetPark is refused while the slew slot still runs a body
+    // (#2412).
+    std::atomic<bool> body_returned{false};
+    alpacacore::vendor::synscan::seams_for_testing(*driver).slew_spawn.set([&](std::function<void()> body) {
+        return std::thread([&, body = std::move(body)] {
+            body();
+            body_returned = true;
+        });
+    });
     st->reject_goto.store(true);
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
     REQUIRE(wait_until([&] { return read_slewing(*driver) == SlewingRead::Threw; }, 10s));
+    REQUIRE(wait_until([&] { return body_returned.load(); }, 10s));
 
     st->reject_goto.store(false);
     driver->set_park();
