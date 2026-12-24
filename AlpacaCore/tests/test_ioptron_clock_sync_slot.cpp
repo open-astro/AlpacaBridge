@@ -951,6 +951,8 @@ TEST_CASE("iOptron host clock re-sync - a client UTCDate write while the re-sync
         if (command.rfind(":SUT", 0) == 0) CHECK(sut_time(command) == client_utc);
     }
     CHECK(log.contains("Host clock stepped by 24507000 ms; a client wrote UTCDate since"));
+    // The pass is counted before the body publishes: read what it left, not what it has yet to write.
+    REQUIRE(wait_until([&] { return !ioptron::clock_sync_running_for_testing(*rig.driver); }));
     const auto utc = rig.driver->get_utc_date();
     CHECK(utc >= client_utc);
     CHECK(utc - client_utc < std::chrono::seconds(2));
@@ -996,6 +998,8 @@ TEST_CASE("iOptron host clock re-sync - a client UTCDate write while the re-sync
         if (command.rfind(":SUT", 0) == 0) CHECK(sut_time(command) == client_utc);
     }
     CHECK(log.contains("Host clock stepped by 24507000 ms; a client wrote UTCDate since"));
+    // The pass is counted before the body publishes: read what it left, not what it has yet to write.
+    REQUIRE(wait_until([&] { return !ioptron::clock_sync_running_for_testing(*rig.driver); }));
     const auto utc = rig.driver->get_utc_date();
     CHECK(utc >= client_utc);
     CHECK(utc - client_utc < std::chrono::seconds(2));
