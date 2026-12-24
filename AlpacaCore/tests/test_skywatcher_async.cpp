@@ -302,6 +302,32 @@ bool call_on_clock(FakeTaskClock& clock, const std::function<void()>& call, std:
     return ok;
 }
 
+// std::async() for a driver call that blocks on the clock and that the case then steps to its end: returns once the
+// call waits on the clock or has returned, and fails the case when neither happens.
+template <typename Fn>
+std::future<void> async_on_clock(FakeTaskClock& clock, Fn fn) {
+    std::promise<std::thread::id> id;
+    auto started = id.get_future();
+    auto call = std::async(std::launch::async, [&id, fn = std::move(fn)]() mutable {
+        id.set_value(std::this_thread::get_id());
+        fn();
+    });
+    const auto caller = started.get();
+    CHECK(wait_until(
+        [&] {
+            return call.wait_for(0s) == std::future_status::ready ||
+                   clock.wait_for_waiter_thread(caller, std::chrono::milliseconds(0));
+        },
+        10s));
+    return call;
+}
+
+// RA runs in a burst, and the duty worker waits on the clock beside the status poll.
+void require_ra_burst(FakeTaskClock& clock, FakeSkyWatcherMount& mount) {
+    REQUIRE(wait_until([&] { return mount.axis_running(1); }, 5s));
+    REQUIRE(clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous));
+}
+
 }  // namespace
 
 TEST_CASE("SkyWatcher async - connect and live reads through the fake mount", "[skywatcher][async]") {
@@ -4761,18 +4787,17 @@ static void expect_tracking_off_succeeds_with_ramp(FakeSkyWatcherMount& mount, a
     mount.set_stop_ramp_ms(ramp_ms);
     std::atomic<bool> threw{false};
     std::string what;
-    // The setter's stop-wait polls on the clock, so it needs a thread and a clock that moves.
-    REQUIRE(call_on_clock(
-        clock,
-        [&] {
-            try {
-                driver.set_tracking(false);
-            } catch (const std::exception& e) {
-                what = e.what();
-                threw = true;
-            }
-        },
-        std::chrono::milliseconds(10000)));
+    // Parked in its stop-wait before the clock moves: a late setter would meet another point of the pulse or burst.
+    auto off = async_on_clock(clock, [&] {
+        try {
+            driver.set_tracking(false);
+        } catch (const std::exception& e) {
+            what = e.what();
+            threw = true;
+        }
+    });
+    REQUIRE(run_clock_until(
+        clock, [&] { return off.wait_for(0s) == std::future_status::ready; }, std::chrono::milliseconds(10000)));
     INFO(what);
     CHECK_FALSE(threw.load());
     CHECK_FALSE(driver.get_tracking());
@@ -5134,6 +5159,53 @@ TEST_CASE("SkyWatcher async - Tracking=false as a pulse dispatched with tracking
     REQUIRE(advance_through(clock, std::chrono::milliseconds(700)));
     expect_tracking_off_succeeds_with_ramp(mount, *driver, clock, 2000);
     driver->set_connected(false);
+}
+
+// #4034: a sub-floor RightAscensionRate runs RA in bursts. A Tracking=false inside a burst takes RA from it and waits
+// for its own stop. The duty worker must not stop the burst with a fresh claim: that ends the setter's wait with
+// "superseded" and Tracking stays on.
+TEST_CASE("SkyWatcher async - Tracking=false inside an RA duty burst stops RA (#4034)", "[skywatcher][async][duty]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
+    driver->set_right_ascension_rate(0.99);
+    require_ra_burst(clock, mount);  // the worker's first tick started a burst
+    const int starts = mount.start_count(1);
+    expect_tracking_off_succeeds_with_ramp(mount, *driver, clock, 2000);
+    elapse(clock, std::chrono::milliseconds(4000));  // past the next burst's start
+    CHECK(mount.start_count(1) == starts);
+    driver->set_connected(false);
+}
+
+// #4034: a DeclinationRate write joins the duty worker, whose exit stop claims each axis with a duty rate. RA belongs
+// to a Tracking=false that still waits for its stop.
+TEST_CASE("SkyWatcher async - a duty worker's exit stop leaves RA to a Tracking=false in its stop-wait (#4034)",
+          "[skywatcher][async][duty]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
+    driver->set_right_ascension_rate(0.99);
+    require_ra_burst(clock, mount);  // the worker's first tick started a burst
+    mount.set_stop_ramp_ms(1000);
+    int off_code = -2;
+    int rate_code = -2;
+    auto off = async_on_clock(
+        clock, [&] { off_code = alpacacore::test::worker_code_of([&] { driver->set_tracking(false); }); });
+    auto rate = async_on_clock(
+        clock, [&] { rate_code = alpacacore::test::worker_code_of([&] { driver->set_declination_rate(10.0); }); });
+    const auto ready = [](const auto& call) { return call.wait_for(0s) == std::future_status::ready; };
+    REQUIRE(run_clock_until(clock, [&] { return ready(off) && ready(rate); }, std::chrono::milliseconds(20000)));
+    CHECK(off_code == 0);
+    CHECK(rate_code == 0);
+    CHECK_FALSE(driver->get_tracking());
+    CHECK(run_clock_until(clock, [&] { return !mount.axis_running(1); }, std::chrono::milliseconds(4000)));
+    mount.set_stop_ramp_ms(0);
+    // On the clock: when the case fails, the worker still runs and its exit stop waits.
+    CHECK(call_on_clock(clock, [&] { driver->set_connected(false); }, std::chrono::milliseconds(20000)));
 }
 
 TEST_CASE("SkyWatcher async - Tracking=false as a Dec pulse with a rate offset ends stops RA",
@@ -6942,6 +7014,41 @@ TEST_CASE("SkyWatcher async - a post-slew restart a newer command takes over is 
                     "drive was not restarted"));
     }
     CHECK(rig.mount.start_count(1) == starts);  // the check restarted nothing
+}
+
+// #4034: the same settle wait ends while a Tracking=false still waits for its own stop: Tracking reads true until
+// then, and a restart would end that wait with "superseded" and leave RA running.
+TEST_CASE("SkyWatcher async - a post-slew restart yields to a Tracking=false in its stop-wait (#4034)",
+          "[skywatcher][async][postslew]") {
+    PostSlewRig rig;
+    SlewLog log;
+    std::atomic<bool> condemned{false};
+    log.on_line = [&](std::string_view message) {
+        if (message.rfind("Post-slew tracking restart", 0) == 0) condemned = true;
+    };
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Trace,
+        [&](alpacacore::logging::LogLevel level, std::string_view message) { log.record(level, message); });
+    rig.mount.restart_tracking_at_wrong_rate(1, 1);
+    rig.slew();
+    REQUIRE(run_clock_until(rig.clock, [&] { return condemned.load(); }, std::chrono::milliseconds(20000)));
+    REQUIRE(run_clock_until(rig.clock, [&] { return !rig.mount.axis_running(1); }, std::chrono::milliseconds(5000)));
+    const int starts = rig.mount.start_count(1);
+    rig.mount.hold_running(1, true);  // RA reads running again: both waits go on, the settle for 2 s, the stop for 5 s
+    int code = -2;
+    auto off = async_on_clock(
+        rig.clock, [&] { code = alpacacore::test::worker_code_of([&] { rig.driver->set_tracking(false); }); });
+    const bool skipped =
+        run_clock_until(rig.clock, [&] { return log.has("rate check skipped"); }, std::chrono::milliseconds(4000));
+    CHECK(off.wait_for(0s) != std::future_status::ready);  // the check decided inside the setter's wait
+    rig.mount.hold_running(1, false);
+    REQUIRE(run_clock_until(
+        rig.clock, [&] { return off.wait_for(0s) == std::future_status::ready; }, std::chrono::milliseconds(6000)));
+    CHECK(run_clock_until(rig.clock, [&] { return !rig.driver->get_slewing(); }, std::chrono::milliseconds(20000)));
+    CHECK(skipped);
+    CHECK(code == 0);
+    CHECK_FALSE(rig.driver->get_tracking());
+    CHECK(rig.mount.start_count(1) == starts);
 }
 
 // #2889: a synchronous slew that fails before it lands stops both axes; a refused stop is logged, since the mount
