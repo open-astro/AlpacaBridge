@@ -177,7 +177,8 @@ public:
 
     void close_cover() override { start_cover("closecover", "CloseCover"); }
 
-    // Forwarded even while the link is faulted: the safety stop is refused only for a lost link (NotConnected).
+    // Forwarded even while the link is faulted: the safety stop is refused only for a lost link (NotConnected). One
+    // with no usable reply is sent again (put_stop(), decision 0030 rule 2), then raised with the move still reported.
     // CoverMoving reads false right after it; CoverState is the upstream's, read after the PUT (the cover stops where
     // it is, which only the upstream knows): a failed read leaves it to the next poll and does not fail the Halt.
     void halt_cover() override {
@@ -186,7 +187,7 @@ public:
         run([this](util::OperationContext& ctx) {
             seams_.command();
             RemoteAlpacaClient& client = proxy_.client();
-            client.put("haltcover");
+            proxy_.put_stop("haltcover");
             std::optional<Answer<int>> state;
             try {
                 state = state_answer(client, "coverstate");

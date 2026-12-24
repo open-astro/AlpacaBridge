@@ -398,6 +398,57 @@ TEST_CASE("Remote Alpaca CoverCalibrator Driver - HaltCover reads the upstream's
     CHECK(c.get_cover_state() == CoverState::Unknown);
 }
 
+// Decision 0030 rule 2 (#4013): a HaltCover with no reply is sent again a bounded number of times, then raised with the
+// move still reported. The getters answer from the frame meanwhile.
+TEST_CASE("Remote Alpaca CoverCalibrator Driver - a HaltCover with no reply is sent again, then raised",
+          "[remotealpaca][covercalibrator][unit]") {
+    Rig rig;
+    std::atomic<int> lost{0};          // the next haltcover PUTs that get no reply
+    std::atomic<int> read_moving{0};   // the tries during which CoverMoving read true
+    std::atomic<bool> refused{false};  // the haltcover PUTs are refused
+    rig.http.set_responder([&](const alpacacore::test::FakeHttpClient::Request& request) {
+        if (request.method == "PUT" && request.url.find("/haltcover") != std::string::npos) {
+            if (refused.load()) throw alpacacore::util::HttpConnectRefused("scripted refusal");
+            if (lost.load() > 0) {
+                --lost;
+                if (rig.driver->get_cover_moving()) ++read_moving;
+                throw alpacacore::AlpacaException("scripted timeout", AlpacaError::DriverException);
+            }
+        }
+        return rig.upstream.answer(request);
+    });
+    rig.connect();
+    auto& c = *rig.driver;
+    c.open_cover();
+    const std::size_t before = rig.puts().size();
+    const auto halts = [&] { return rig.puts().size() - before; };
+    SECTION("the first one is lost: the second one stops the cover") {
+        lost = 1;
+        c.halt_cover();
+        CHECK(halts() == 2);
+        CHECK(rig.upstream.calls("haltcover") == 1);
+        CHECK_FALSE(c.get_cover_moving());
+    }
+    SECTION("all are lost: DriverException, and the cover still reads as moving") {
+        lost = 1000;
+        require_alpaca_error([&] { c.halt_cover(); }, AlpacaError::DriverException);
+        CHECK(halts() == 3);
+        CHECK(read_moving.load() == 3);
+        CHECK(c.get_cover_moving());
+        CHECK(c.get_cover_state() == CoverState::Moving);
+        CHECK(rig.http.requests().back().timeout == std::chrono::seconds(2));
+        CHECK(c.get_connected());
+        rig.poll();  // the upstream says the same
+        CHECK(c.get_cover_moving());
+    }
+    SECTION("a refused one is a lost link: it is not sent again") {
+        refused = true;
+        require_alpaca_error([&] { c.halt_cover(); }, AlpacaError::NotConnected);
+        CHECK(halts() == 1);
+        CHECK_FALSE(c.get_connected());
+    }
+}
+
 // Commands reach the upstream in caller order (UpstreamProxy's command order mutex): a HaltCover sent while an
 // OpenCover's body is held before its PUT waits for it, so the cover never moves after the Halt.
 TEST_CASE("Remote Alpaca CoverCalibrator Driver - a HaltCover sent during an OpenCover reaches the upstream after it",
