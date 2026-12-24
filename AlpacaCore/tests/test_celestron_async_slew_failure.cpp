@@ -2220,7 +2220,8 @@ TEST_CASE("Celestron MoveAxis - a cap stop the mount ignores is sent 3 times and
             if (step != cel::FailureStopStep::AxisCapPublish) return;
             st->goto_never_ends = true;
             driver->slew_to_coordinates_async(no_flip_ra_hours(), 20.0);
-            claimed = true;
+            // The jog is the cap's until its stop is answered, which comes before the GOTO (#4014).
+            claimed = wait_until([&] { return st->goto_count.load() == 1; }, 5s);
         });
     }
     start_cap(clock, [&] { REQUIRE_NOTHROW(driver->move_axis(0, 1.0)); });  // RA: the fake handset drifts RA only
@@ -2231,7 +2232,7 @@ TEST_CASE("Celestron MoveAxis - a cap stop the mount ignores is sent 3 times and
     // The cap's stops, and the one a slew sends before its GOTO because the axis may still turn (#4014).
     const int stops = stops_before + (3 + (takeover ? 1 : 0)) * 2;
     if (takeover) {
-        REQUIRE(wait_until([&] { return claimed.load() && st->goto_count.load() == 1; }, 5s));
+        REQUIRE(wait_until([&] { return claimed.load(); }, 5s));
         CHECK(read_slewing(*driver) == SlewingRead::True);
         CHECK(driver->get_target_declination() == 20.0);
         cel::nexstar_seams_for_testing(*driver).failure_stop.set(nullptr);
