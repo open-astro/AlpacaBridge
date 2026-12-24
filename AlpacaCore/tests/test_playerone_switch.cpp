@@ -1013,8 +1013,7 @@ TEST_CASE("Player One Switch Driver - a sync Disconnect while a connect task is 
 }
 
 // Falsified by: playerone_switch_driver.cpp:205 consume_pending_disconnect() is passed true (a held connect of a
-// disconnected switch opens the camera before the recorded Disconnect runs); also passed false (a no-op connect of a
-// connected switch eats the recorded Disconnect and the switch stays connected).
+// disconnected switch opens the camera before the recorded Disconnect runs).
 TEST_CASE("Player One Switch Driver - a Disconnect recorded against a held connect wins",
           "[playerone][switch][unit][fakesdk]") {
     for (const bool connected_before : {false, true}) {
@@ -1391,7 +1390,7 @@ TEST_CASE("Player One Switch Driver - a value that is not finite is InvalidValue
 }
 
 // Issue #3922: the newer Disconnect wins, and of a lost link it still drops the reason (decision 0009 rule 5).
-// Falsified by: playerone_switch_driver.cpp set_connected() returning when consume_pending_disconnect() is true.
+// Falsified by: async_connectable.h consume_pending_disconnect() clearing pending_disconnect_ on every call.
 TEST_CASE("Player One Switch Driver - a Disconnect that overtakes a lost switch's Connect clears the loss (#3922)",
           "[playerone][switch][unit][link][issue3922]") {
     alpacacore::test::FakeTaskClock clock;  // first: it and the SDK outlive the driver

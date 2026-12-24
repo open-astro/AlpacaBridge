@@ -130,7 +130,7 @@ public:
     void set_connected(bool connected) override {
         std::lock_guard<std::mutex> transition(transition_mutex_);
         if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) return;
-        if (connected && consume_pending_disconnect(connected_.load())) return;
+        if (connected && consume_pending_disconnect(get_connected())) return;
         if (connected ? connected_.load() && session_.alive() : !connected_.load()) return;
 
         if (!connected) {
