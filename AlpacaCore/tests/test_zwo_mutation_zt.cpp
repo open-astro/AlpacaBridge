@@ -115,6 +115,12 @@ struct Rig {
         clock.advance(duration);
         REQUIRE(clock.wait_for_woken_settled(kReal));
     }
+    // Steps the clock until the driver has noted the lost link. Not tick(): the poll loop ends itself at the loss, so
+    // one that ends after a read of Connected leaves no waiter to wait for.
+    void await_link_lost() {
+        REQUIRE(alpacacore::test::step_until(clock, [this] { return !driver->get_connected(); },
+                                             {.step = 250ms, .limit = 5s, .rendezvous = kReal}));
+    }
     // The poll or a previous cap can satisfy tick(). Wait for this jog's own worker before advancing (#3703).
     void start_capped_jog(int axis) {
         const auto parked = clock.waiter_threads();
@@ -206,8 +212,7 @@ TEST_CASE("ZWO telescope - a client UTCDate write does not suppress host time on
     SECTION("disconnect") { rig.driver->set_connected(false); }
     SECTION("lost link") {
         REQUIRE(rig.mount.drop_link());
-        for (int i = 0; i < 20 && rig.driver->get_connected(); ++i) rig.tick();
-        REQUIRE_FALSE(rig.driver->get_connected());
+        rig.await_link_lost();
     }
     rig.connect();
     CHECK(rig.mount.count(":SMTI") == 3);
@@ -350,8 +355,7 @@ TEST_CASE("ZWO telescope - a Disconnect after a lost link forgets the loss for o
     Rig rig;
     rig.connect();
     REQUIRE(rig.mount.drop_link());
-    for (int i = 0; i < 20 && rig.driver->get_connected(); ++i) rig.tick();
-    REQUIRE_FALSE(rig.driver->get_connected());
+    rig.await_link_lost();
     rig.driver->set_connected(false);
     CHECK(error_code_of([&] { rig.driver->set_target_right_ascension(1.0); }) == 0);
 }
@@ -666,8 +670,7 @@ TEST_CASE("ZWO telescope - a reconnect after a lost faulted link starts healthy 
     REQUIRE(rig.driver->get_right_ascension() == 12.0);
     rig.latch_fault();
     REQUIRE(rig.mount.drop_link());
-    for (int i = 0; i < 20 && rig.driver->get_connected(); ++i) rig.tick();
-    REQUIRE_FALSE(rig.driver->get_connected());
+    rig.await_link_lost();
     rig.mount.override_reply(":GU", "", 0);
     rig.mount.override_reply(":GR", "e1");  // the connect's first status read works, its position read fails
     rig.driver->set_connected(true);
@@ -1209,8 +1212,7 @@ TEST_CASE("ZWO telescope - the poll releases the port of a lost link", "[zwo][te
     rig.driver->set_utc_date(utc(2026, 2, 15, 1, 2, 3));
     REQUIRE(zwo::utc_anchor_for_testing(*rig.driver).has_value());
     REQUIRE(rig.mount.drop_link());
-    for (int i = 0; i < 20 && rig.driver->get_connected(); ++i) rig.tick();
-    REQUIRE_FALSE(rig.driver->get_connected());
+    rig.await_link_lost();
     CHECK_FALSE(zwo::utc_anchor_for_testing(*rig.driver).has_value());
     rig.tick();  // the poll's next pass leaves its loop and releases the port
     alpacacore::test::FakeUsbSerialTree tree;
