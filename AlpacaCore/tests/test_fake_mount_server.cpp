@@ -465,14 +465,15 @@ TEST_CASE("FakeIoptronMount - the motion state and set_position() wait for a com
         }
     }
     SECTION("the position") {
+        mount.set_pulse_acks(false);  // send() can return on a reply, and by then the fake has the command
         for (int i = 1; i <= 200; ++i) {
             mount.set_position(10.0, 20.0);
             client.send(":ZS01000#");
             CAPTURE(i);
-            REQUIRE(mount.ra_hours() != 10.0);
+            REQUIRE(mount.ra_hours() == 0.0);  // the fake's GOTO target
             client.send(":ZS01000#");
             mount.set_position(11.0, 20.0);
-            REQUIRE(mount.ra_hours() == Catch::Approx(11.0));
+            REQUIRE(mount.ra_hours() == Catch::Approx(11.0).epsilon(0).margin(1e-6));
         }
     }
 }
