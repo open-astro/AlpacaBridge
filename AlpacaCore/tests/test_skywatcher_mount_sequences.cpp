@@ -17,6 +17,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <string>
@@ -118,6 +119,21 @@ protected:
         SteppedSequence::go_to(before);
     }
 
+    // The board has no parked state, so an Unpark sends it nothing but the stops of a Park under way.
+    std::function<bool()> hold_unpark_reply() override {
+        unpark();
+        go_to(state());
+        REQUIRE(until([this] { return reads_idle() && !slewing(state()); }, std::chrono::minutes(1)));
+        start_park();
+        const int stops = board_.frames_seen('L');
+        const auto unpark_sent = [this, stops] { return board_.frames_seen('L') > stops; };
+        auto held = std::make_shared<std::atomic<bool>>(false);
+        board_.set_reply_hook([unpark_sent, held] {
+            if (unpark_sent() && !held->exchange(true)) std::this_thread::sleep_for(kReplyTimeout / 2);
+        });
+        return unpark_sent;
+    }
+
     // UDP has no connection to drop: the board falls silent until the driver
     // calls the link lost.
     void lose_link() override {
@@ -173,7 +189,6 @@ TEST_CASE("Sky-Watcher - shared motion scenarios", "[skywatcher][telescope][unit
                  {Scenario::DisconnectKeepsGoTo, "the driver runs a GOTO itself, and its Disconnect stops both axes"},
                  {Scenario::SetParkAfterReconnect, "its Disconnect stops both axes, so no GOTO runs on"},
                  {Scenario::SilentMountDisconnect, "its verified stop of both axes takes longer on a silent board"},
-                 {Scenario::ParkDuringUnpark, "the board has no park command, so an Unpark sends none"},
              },
          .refuses_pulse_in_settle = true});
 }
