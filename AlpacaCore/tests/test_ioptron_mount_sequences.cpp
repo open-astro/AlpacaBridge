@@ -29,6 +29,8 @@ using alpacacore::test::WireSequence;
 namespace ioptron = alpacacore::vendor::ioptron;
 
 constexpr const char* kBlind = "the driver sends axis moves and stops blind, so it misses no reply";
+constexpr const char* kDropsOwedStop =
+    "its Disconnect drops a stop that is not verified, so the GOTO runs on: the Bisque defect of #4012, open here";
 
 WireMount make_mount(FakeTaskClock& clock) {
     auto fake = std::make_shared<alpacacore::test::FakeIoptronMount>(
@@ -71,6 +73,7 @@ TEST_CASE("iOptron - shared motion scenarios", "[ioptron][telescope][unit][mount
                                                    {Scenario::FailedStopKeepsCap, kBlind},
                                                    {Scenario::FailedAbortKeepsCap, kBlind},
                                                    {Scenario::LostCapStopRaises, kBlind},
+                                                   {Scenario::FailedAbortOutlivesDisconnect, kDropsOwedStop},
                                                    {Scenario::LostJogReply, kBlind},
                                                },
                                            .one_mount_per_bridge = true});

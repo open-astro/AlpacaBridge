@@ -32,6 +32,8 @@ namespace synscan = alpacacore::vendor::synscan;
 
 constexpr const char* kBlind = "the driver sends axis rates blind: not every handset answers them";
 constexpr const char* kNoUnpark = "the handset protocol has no park command, so an Unpark sends none";
+constexpr const char* kDropsOwedStop =
+    "its Disconnect drops a stop that is not verified, so the GOTO runs on: the Bisque defect of #4012, open here";
 
 // The handset has no pulse command: a pulse is a slow move of one axis that the
 // driver ends itself.
@@ -92,6 +94,7 @@ TEST_CASE("SynScan - shared motion scenarios", "[synscan][telescope][unit][mount
                                                {
                                                    {Scenario::FailedStopKeepsCap, kBlind},
                                                    {Scenario::LostCapStopRaises, kBlind},
+                                                   {Scenario::FailedAbortOutlivesDisconnect, kDropsOwedStop},
                                                    {Scenario::LostJogReply, kBlind},
                                                    {Scenario::JogOverHome, "the handset protocol has no FindHome"},
                                                    {Scenario::TrackingEndsHome, "the handset protocol has no FindHome"},
