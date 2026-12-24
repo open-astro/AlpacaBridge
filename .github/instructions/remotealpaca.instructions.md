@@ -290,10 +290,12 @@ bound. The mount rules apply on top (AGENTS.md: ConformU telescope runs on a bar
   outcome is kept for `Slewing` until the next motion command or Connect. It starts inside the move's command body
   and stops at its deadline only an axis this server still moves. A renewal supersedes it, a stop or `AbortSlew` the
   upstream took cancels it, Connect and Disconnect join it before the command slot. A cap that cannot start fails the
-  `MoveAxis` after a stop.
+  `MoveAxis` after a stop. When its stop is refused and a live `AtPark` reads true, the cap ends the jog with no outcome
+  (#4022): a parked mount runs no `MoveAxis`, so another client stopped it.
 - **An axis stays this server's jog until a stop of it is taken** (#3905, #4013). `axis_moving_` and the lease book
   entry end together, in `end_jog_locked()` only: after `MoveAxis(axis, 0)` or `AbortSlew` with no error answer, a
-  cap stop that verified, or a command that replaced the jog. A cap stop that did not verify keeps both and stores
+  cap stop that verified, a command that replaced the jog, or a relink or cap stop refused by a mount whose live
+  `AtPark` reads true. Any other cap stop that did not verify keeps both and stores
   only the error for `Slewing`; so does an emergency stop, a client's stop or the stop after a `MoveAxis` with no
   reply that gets an error answer or none. There is no cap after a failed cap stop or emergency stop: the next
   `MoveAxis`, stop, replacing command, Disconnect, removal or relink ends the jog. The end of a session clears
@@ -304,8 +306,10 @@ bound. The mount rules apply on top (AGENTS.md: ConformU telescope runs on a bar
   the first frame, whatever `Slewing` reads. An upstream error answer counts as sent; a call with no reply fails the
   Connect and keeps it owed. An axis that was this server's jog (`relink_axes_`) and whose `AbortSlew` and
   `MoveAxis(axis, 0)` were both refused stays its jog in the new session, with the normal cap, which the Connect starts
-  (#4022): a cap that cannot start fails the Connect, and a Connect that fails after the refused stops still owes them.
-  A stop the upstream took takes the axis out of `relink_axes_` at once, so no later relink takes it for a jog. A motion PUT makes the motion this server's before it goes out (a PUT with no reply may
+  (#4022), unless a live `AtPark` then reads true (an error or no reply is not parked): the axis is then no jog, and no
+  cap starts. A cap that cannot start fails the Connect, and a Connect that fails after the refused stops still owes them.
+  A stop the upstream took takes the axis out of `relink_axes_` at once, and a Disconnect's stop that was taken ends the
+  jog although another axis's stop owes the relink stop, so no later relink takes it for a jog. A motion PUT makes the motion this server's before it goes out (a PUT with no reply may
   have started the mount); only an upstream error answer gives it back. A `MoveAxis` PUT with no reply also gets a
   best-effort stop at once, and stays capped when that stop is refused or gets no reply either.
 - **Disconnect** stops each axis this server's `MoveAxis` still runs, before the forwarded Disconnect. The stops run

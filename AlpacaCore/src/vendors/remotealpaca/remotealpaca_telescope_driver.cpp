@@ -1109,14 +1109,28 @@ private:
     // when the upstream did not take the stop.
     void end_jog(int axis) {
         put_axis_stop(axis);
+        end_jog_and_cap(axis);
+    }
+
+    void end_jog_and_cap(int axis) {
         move_axis_cap_[static_cast<std::size_t>(axis)]->cancel();
         proxy_.with_state([this, axis](Proxy::State&) { end_jog_locked(axis); });
     }
 
+    // Whether a live AtPark reads true, with no lock held; any other answer, or none, is not parked. Asked after a
+    // refused stop: a parked mount runs no MoveAxis, so there is no axis left to stop (#4022).
+    bool reads_parked() {
+        try {
+            return proxy_.client().get_bool("atpark");
+        } catch (const AlpacaException&) {
+            return false;
+        }
+    }
+
     // The one end of this server's jog in a session, in the driver and in the lease book (#2856), under the state lock.
-    // Only after the upstream took a stop of the axis or a command that replaces the jog (#3905, #4013): until then a
-    // Disconnect, the destructor, a relink and a replacing command must still find an axis to stop. The relink stop
-    // ends a jog of the lost session here too.
+    // Only after the upstream took a stop of the axis or a command that replaces the jog (#3905, #4013), or refused the
+    // stop of a relink or a cap and reads AtPark true (#4022): until then a Disconnect, the destructor, a relink and a
+    // replacing command must still find an axis to stop. The relink stop ends a jog of the lost session here too.
     void end_jog_locked(int axis) {
         axis_moving_[static_cast<std::size_t>(axis)] = false;
         relink_axes_[static_cast<std::size_t>(axis)] = false;
@@ -1171,16 +1185,18 @@ private:
     }
 
     // The Disconnect's command body: MoveAxis(axis, 0) for each axis this server moves, read now, after every move
-    // queued before it. The first stop with no reply owes the relink stop, which covers every axis, so the rest are
-    // not waited for.
+    // queued before it. A stop that is taken ends the jog. The first stop with no reply owes the relink stop, which
+    // covers every axis, so the rest are not waited for.
     void send_disconnect_stops() {
         const auto moving = proxy_.with_state([this](Proxy::State&) { return axis_moving_; });
         for (int axis = 0; axis < kAxes; ++axis) {
             if (!moving[static_cast<std::size_t>(axis)]) continue;
-            if (send_axis_stop(axis, "at Disconnect") == StopAnswer::NoReply) {
-                proxy_.with_state([this](Proxy::State&) { relink_stop_.note_link_lost(true); });
-                break;
-            }
+            const StopAnswer answer = send_axis_stop(axis, "at Disconnect");
+            proxy_.with_state([this, axis, answer](Proxy::State&) {
+                if (answer == StopAnswer::Taken) end_jog_locked(axis);
+                if (answer == StopAnswer::NoReply) relink_stop_.note_link_lost(true);
+            });
+            if (answer == StopAnswer::NoReply) break;
         }
     }
 
@@ -1233,10 +1249,11 @@ private:
 
     // ── The MoveAxis cap (#2651) ─────────────────────────────────────────────────────────────────────────────────
     // A non-zero MoveAxis, or a Connect whose relink stops of an axis were all refused (#4022), starts a body in that
-    // axis's own slot: it waits through its context until the 60 s window
-    // has passed, then runs util::run_verified_stop() for that axis and keeps the outcome for Slewing. A renewal
-    // supersedes it, MoveAxis(axis, 0) and AbortSlew cancel it, a Connect or Disconnect joins it. Its stop runs as a
-    // command (caller order), so it never reaches the upstream after a later client command.
+    // axis's own slot: it waits through its context until the 60 s window has passed, then runs
+    // util::run_verified_stop() for that axis and keeps the outcome for Slewing. A renewal supersedes it,
+    // MoveAxis(axis, 0) and AbortSlew cancel it, a Connect or Disconnect joins it. Its stop runs as a command (caller
+    // order), so it never reaches the upstream after a later client command. A stop that a parked mount refuses ends
+    // the jog and the cap with no outcome: the mount was stopped and parked by someone else (#4022).
 
     void stop_move_axis_caps() {
         for (auto& cap : move_axis_cap_) cap->cancel_all_and_join();
@@ -1335,7 +1352,15 @@ private:
                     proxy_.run_command([this, axis, &cap](util::OperationContext&) {
                         // Ended by a renewal, a stop, AbortSlew or a disconnect: send nothing (decision 0006 rule 6).
                         if (cap.stop_reason() != util::StopReason::None || !axis_moving(axis)) return;
-                        put_axis_stop(axis);
+                        try {
+                            put_axis_stop(axis);
+                        } catch (const RemoteTransportError&) {
+                            throw;
+                        } catch (const AlpacaException&) {
+                            if (!reads_parked()) throw;
+                            ALPACA_LOG_INFO(detail::kComponent, "MoveAxis cap: the mount is parked, no axis to stop");
+                            end_jog_and_cap(axis);
+                        }
                     });
                 },
             .read_status = [this, axis]() -> std::optional<util::MotionStatusReading> {
@@ -1428,8 +1453,9 @@ private:
     // MoveAxis the upstream does not count as a slew). An upstream that answers them with an error has heard the stop;
     // a call with no reply fails the Connect, and the stop stays owed for the next one. Returns false when none was
     // owed. Else the stop went out, and the Connect's store marks it sent. An axis whose stops were all refused is
-    // still in relink_axes_: it may run, so it gets the MoveAxis cap here, before a client command can reach the
-    // driver, and the store makes it this server's jog in the new session. A cap that cannot start fails the Connect.
+    // still in relink_axes_. On a parked mount it is no jog any more. Else it may run, so it gets the MoveAxis cap
+    // here, before a client command can reach the driver, and the store makes it this server's jog in the new session.
+    // A cap that cannot start fails the Connect.
     bool send_relink_stop() {
         if (!proxy_.with_state([this](const Proxy::State&) { return relink_stop_.stop_owed(); })) return false;
         RemoteAlpacaClient& client = proxy_.client();
@@ -1460,8 +1486,15 @@ private:
             }
         }
         const auto running = proxy_.with_state([this](const Proxy::State&) { return relink_axes_; });
+        if (std::none_of(running.begin(), running.end(), [](bool r) { return r; })) return true;
+        const bool parked = reads_parked();
         for (int axis = 0; axis < kAxes; ++axis) {
-            if (running[static_cast<std::size_t>(axis)]) start_move_axis_cap(axis);
+            if (!running[static_cast<std::size_t>(axis)]) continue;
+            if (parked) {
+                proxy_.with_state([this, axis](Proxy::State&) { end_jog_locked(axis); });
+            } else {
+                start_move_axis_cap(axis);
+            }
         }
         return true;
     }
