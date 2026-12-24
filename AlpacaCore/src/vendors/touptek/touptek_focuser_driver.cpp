@@ -141,9 +141,8 @@ public:
         if (!connected && record_disconnect_if_connect_in_flight(link_.is_open())) {
             return;
         }
-        // The Disconnect wins and runs below: of a lost link it still drops the reason (issue #3922).
         if (connected && consume_pending_disconnect(link_.is_open())) {
-            connected = false;
+            return;
         }
         // A Disconnect of a lost link (Connected already reads false) still runs: it drops the kept loss reason
         // (decision 0009 rule 5).
