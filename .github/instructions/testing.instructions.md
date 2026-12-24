@@ -268,6 +268,7 @@ than one that drops a frame.
 - **When a mount ordering or timing bug is fixed, its regression case is added as a scenario**, citing the issue, in the same PR, so every mount runs it, not only the one that had the bug. The driver's own case stays in its vendor file.
 - A mount that cannot run a scenario lists it in the skip list of its case with the reason, and the case prints it as a warning; a scenario never passes on a mount by doing nothing. A scenario that fails on a mount names the open issue in its skip reason, and the fix removes the skip.
 - A driver whose poll waits on the task clock for its turn at the link calls `clock.set_track_notified_waits(true)` in its `make_mount()` (Rainbow Astro): the stepping loop then waits for a poll that a client command woke, and does not run its mount-time budget out first.
+- The fake's sky runs on the task clock from a fixed date, and a clock write of the driver does not turn it. `SteppedSequence` therefore holds a `HostClockTrustGuard{false}`: each mount keeps its own clock, and a seed gives the same result at every time of day (#4034).
 - A step a scenario needs and `MountSequence` lacks is added there as a virtual for every mount, never built in a second fake layer.
 
 ### Test CMake Integration
