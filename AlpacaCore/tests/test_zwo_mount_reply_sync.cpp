@@ -852,6 +852,9 @@ TEST_CASE("ZWO mount wrapper - connect refusals and a reconnect over a live link
     std::string message;
     CHECK(code_of([&] { wrapper.finish_identity_check(); }, &message) == AlpacaError::NotConnected);
     CHECK(message == "ZWO mount transport lost during identity check");
+    // A Disconnect that finds the link closed must see that its stops did not go out (the next Connect owes them).
+    CHECK(code_of([&] { wrapper.send_final_stops({":Q"}); }, &message) == AlpacaError::NotConnected);
+    CHECK(message == "ZWO mount transport lost");
 
     ScriptedMount first_mount;
     first_mount.set(":GVP", "AM5#");
