@@ -217,10 +217,25 @@ datagrams before each send so replies cannot get off-by-one.
 - **A background body never starts RA, or claims it, inside a `Tracking=false` stop-wait (#4034).** The setter claims
   RA, sends `:K` and waits with the lock released while `tracking_` still reads true. A new claim ends that wait with
   "superseded" and leaves Tracking on. So the duty worker (burst start, the stop of a burst that lost RA, its exit
-  stop), the pulse task, the MoveAxis stop body and the post-slew rate check read `tracking_effectively_on_locked()` or
-  `tracking_off_pending_`, never `tracking_` alone. In a test, make a duty-cycled RA with `RightAscensionRate` 0.99, not
+  stop) reads `tracking_write_waits_locked()`, which counts a `Tracking=true` that waits too (#4048), and the pulse task,
+  the MoveAxis stop body and the post-slew rate check read `tracking_effectively_on_locked()`, never `tracking_` alone.
+  In a test, make a duty-cycled RA with `RightAscensionRate` 0.99, not
   with the rate that cancels the drive: arm64 Release fuses the multiply and add and leaves about 1e-19 deg/s (duty
   bursts), where other builds get exactly zero (no bursts).
+- **The last command decides Tracking, also across a wait (#4048).** `set_tracking_locked()` is the one place that
+  starts or stops the drive. It writes `tracking_` in the lock hold in which its wait for RA ended with the claim still
+  held, and `dec_offset_running_` in the same way for Dec, never later. A `Tracking=false` is no no-op while a
+  `Tracking=true` or a restore waits for RA (`tracking_on_pending_`), nor a `Tracking=true` while a `Tracking=false` waits
+  (`tracking_off_pending_`): it takes RA, and the older wait ends as superseded. An older restore that lost Dec only
+  leaves Dec to the newer command. Consequences:
+  - During a GOTO, Park or FindHome that has RA, `Tracking=false` sends nothing. A Park and a FindHome end with Tracking
+    off, so the motion goes on to its end. On a faulted link the stop goes out and ends the motion (#2068).
+  - `Tracking=false` stops a DeclinationRate offset, but not a MoveAxis or a pulse that has Dec.
+  - A Tracking write that takes RA from a MoveAxis ends that MoveAxis (`end_overtaken_ra_jog_locked()`): Slewing reads
+    false, and the leg of an interrupted GOTO stops too. `Tracking=true` with Tracking already true leaves the jog alone.
+  - A MoveAxis has its axis from its claim on (`MotionOwner::jogging()`), not from its start. No offset, rate write or
+    duty burst takes the axis while the MoveAxis waits for it to stop. A duty worker that ends (each rate write replaces
+    it) sends no stop to an axis that a MoveAxis, a pulse or a slew has.
 - **A live `:I` on a running axis is not always applied** (EQM-35 Pro, MC firmware 3.39,
   2026-09-06): the board stores the preset (`:i` reads it back) but the motor keeps its old
   rate. Every live in-place `:I` is therefore followed by a `:J` re-latch (INDI does the
@@ -365,10 +380,13 @@ datagrams before each send so replies cannot get off-by-one.
   sends nothing) and send their stop frames best effort. A reply that comes clears the latch as for any exchange and the
   call succeeds; a stop whose reply fails ends the call with the fault `DriverException`, sent but unconfirmed.
   `AbortSlew` tries both axes' `:L`; before them it cancels both axes' motion claims and the rate verify, and when a stop
-  fails it leaves its commanded-state flags, the MoveAxis caps and the MoveAxis stop bodies untouched, owes
+  fails it leaves the MoveAxis flags, the MoveAxis caps and the MoveAxis stop bodies untouched, owes
   the next connect a stop (an answered AbortSlew, or the stop check once it verifies the stop, settles it) and keeps an interrupted goto's other axis with the jog
   (`leftover_`, #3921). A slew that no jog interrupted has nobody else to end it: Tracking goes off and AbortSlew's stop
-  check (`start_stop_check()`) sends the stop again to both axes and holds Slewing until they rest. Its tracking restore is
+  check (`start_stop_check()`) sends the stop again to both axes and holds Slewing until they rest. After a failed AbortSlew
+  of a jog, RA can stand still while the jog on Dec runs: Tracking then reads false from the first poll that sees RA at
+  rest (`ra_stop_`, #4048), and `Tracking=true`, the end of the jog or a second AbortSlew starts RA again. When the board
+  refused the stop of RA, RA tracks on and Tracking stays true. Its tracking restore is
   a start: skipped while faulted, and after an acked `:L` clears the latch the position read-back before the gate
   (`invalidate_position_cache_locked()`, eager) runs the board-restart check, so a restarted board is latched and sent
   no `:G`/`:I`/`:J`. A pulse whose dispatch failed or that ends runs the same check before each drive restore and before

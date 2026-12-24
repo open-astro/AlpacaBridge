@@ -1,0 +1,7 @@
+### Fixed
+
+- **Sky-Watcher (direct): the last Tracking command holds, and Tracking agrees with RA** (AlpacaCore, issue #4048): a `Tracking=false` that arrived while an AbortSlew turned tracking on again, or while a `Tracking=true` waited for an axis to stop, was lost, and RA tracked on. The last command now decides. `Tracking=false` during a Park or a FindHome no longer makes that motion fail: the motion goes on, and Tracking is off at its end, as before. `Tracking=false` with a `DeclinationRate` set no longer stops a Dec MoveAxis or guide pulse. A Dec MoveAxis with a `DeclinationRate` set no longer fails with "Motion superseded before dispatch" when an AbortSlew, a rate write or a slow-rate burst comes while it waits for the axis, and a rate write no longer stops a MoveAxis on an axis that runs a slow rate in bursts. After an AbortSlew that stopped RA but not Dec, Tracking reads false while RA is at rest, and `Tracking=true` starts RA again. A Tracking change that takes RA from a MoveAxis now ends that MoveAxis: `Slewing` no longer stays true, and the MoveAxis time limit no longer turns Tracking off later.
+
+### Added (tests)
+
+- **Sky-Watcher Tracking ownership cases** (tests, issue #4048): 13 cases on the fake clock and the fake mount for Tracking writes, MoveAxis and AbortSlew that meet in a stop wait, and for a MoveAxis time limit that cannot stop the axis during a FindHome.
