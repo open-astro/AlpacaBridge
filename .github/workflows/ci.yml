@@ -1739,11 +1739,11 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - name: Set up Java
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880  # v6.3.0
-        with:
-          distribution: temurin
-          java-version: '21'
+      - name: Show the Java runtime
+        # PMD runs on the `java` that the runner image ships (any version from 8).
+        # Do not add actions/setup-java: it asks api.adoptium.net for the release
+        # on every run, so an outage there fails this job.
+        run: java -version
 
       - name: Restore the PMD zip
         # As the zizmor tarball: the key holds the next step's ver and sha256,
