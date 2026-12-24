@@ -1081,6 +1081,13 @@ TEST_CASE("Celestron motion owner - a GOTO or FindHome that was stopped blocks n
     if (!hand_controller) driver.sync_to_coordinates(5.5, 20.0);
     rig.st->goto_never_ends = true;
     rig.st->hold_home = true;
+    std::atomic<int> code_before_check{-1};
+    const bool body_stops = end == End::SlewOverJog || end == End::ParkBeforeGoto;
+    if (body_stops) {  // a client can guide before the check of such a stop has its thread
+        seams.failure_stop.set([&](cel::FailureStopStep step) {
+            if (step == cel::FailureStopStep::BeforeCheck) code_before_check = pulse_code(first_axis);
+        });
+    }
     if (end == End::Failure) (home ? rig.st->reject_level_start : rig.st->reject_goto) = true;
     alpacacore::test::error_code_of([&] { (home ? kFindHome : kSlewAsync)(driver); });
     if (end != End::Failure) {
@@ -1158,6 +1165,8 @@ TEST_CASE("Celestron motion owner - a GOTO or FindHome that was stopped blocks n
         const int first = pulse_code(first_axis);
         return pulse_code(1 - first_axis) == 0 && first == 0;
     }));
+    seams.failure_stop.set(nullptr);
+    if (body_stops && home) CHECK(code_before_check == alpacacore::AlpacaError::InvalidOperation);
 }
 
 // An Unpark with no Park in flight sends no stop, so it must not check one: the check would stop the home search, or

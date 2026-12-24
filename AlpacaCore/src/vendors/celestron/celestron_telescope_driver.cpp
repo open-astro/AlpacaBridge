@@ -2007,7 +2007,7 @@ public:
             // #3306: refused on the axis a GOTO or FindHome still drives after a jog took the other one from it.
             // #4014: on both axes while the check of a stopped home search runs. The pulse's claim would end that
             // check, which alone ends the record of the search.
-            const bool home_stop_check = goto_axes_ != 0 && goto_is_home_ && abort_verify_.running();
+            const bool home_stop_check = goto_axes_ != 0 && goto_is_home_ && stop_check_ && !lost_locked(*stop_check_);
             if (home_stop_check ||
                 (goto_axes_ & util::MotionOwner::axes_of(util::MotionCommand::PulseGuide, axis)) != 0) {
                 throw AlpacaException(kPulseRefusedText, AlpacaError::InvalidOperation);
@@ -2868,8 +2868,10 @@ public:
         set_slewing_locked(true);
         if (!stop_answered && link_lost()) return;
         const util::MotionClaim watch = motion_owner_.observe(util::MotionOwner::kBothAxes);
+        stop_check_ = watch;
         try {
             without_lock(lock, [&] {
+                seams_.failure_stop(FailureStopStep::BeforeCheck);
                 abort_verify_.start([this, watch, stop_answered](util::OperationContext& ctx) {
                     verify_abort_stop(ctx, watch, stop_answered);
                 });
@@ -2879,6 +2881,7 @@ public:
                 std::string(who) + ": the stop check did not start, so the stop is not verified: " + e.what();
             ALPACA_LOG_ERROR("Celestron", failure);
             if (!lost_locked(watch)) {
+                stop_check_.reset();
                 if (!last_slew_error_.empty()) last_slew_error_ += "; ";
                 last_slew_error_ += failure;
                 if (!last_home_error_.empty()) last_home_error_ = last_slew_error_;
@@ -2939,11 +2942,13 @@ public:
             std::lock_guard<std::mutex> lock(mutex_);
             if (!owns()) return;
             if (!stop_answered) end_stopped_motion_locked();  // what the failed stop left set
+            stop_check_.reset();
             goto_axes_ = 0;
             set_slewing_locked(false);
         } catch (const AlpacaException& ex) {
             std::lock_guard<std::mutex> lock(mutex_);
             if (!owns()) return;
+            stop_check_.reset();
             if (last_slew_error_.empty() || (stop_answered && last_home_error_.empty())) {
                 last_home_error_.clear();
                 last_slew_error_ = ex.what();
@@ -4974,6 +4979,10 @@ private:
     // both axes while it runs. An Unpark with no Park in flight sends no stop and starts no check.
     mutable std::uint8_t goto_axes_ = 0;
     mutable bool goto_is_home_ = false;
+    // What the stop check watches, from the locked step of the stop's result until the check ends; mutex_. The slot
+    // runs later: the body of a failed slew or Park starts it with no initiator lock, so a PulseGuide can come in
+    // between.
+    std::optional<util::MotionClaim> stop_check_;
     std::optional<util::MotionClaim> settling_;  // the blocking slew that landed and waits out SlewSettleTime
     std::optional<util::MotionClaim> starting_;  // the slew, Park or FindHome inside send_over_jogs_locked()
     // The claim of a blocking SlewToCoordinates from its claim until it returns; mutex_. While it is the newest slew
