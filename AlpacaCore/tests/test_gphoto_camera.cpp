@@ -28,6 +28,7 @@
 #include <utility>
 #include <vector>
 
+#include "camera_disconnected_reads.h"
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_gphoto_sdk.h"
@@ -49,8 +50,6 @@ TEST_CASE("GPhoto Camera Driver - Defaults", "[gphoto][camera][unit]") {
     // autodetect always comes back empty and the driver serves this literal
     // fallback name (see get_name()/preload_camera_info_locked).
     CHECK(driver->get_name() == "GPhoto Camera");
-    CHECK(driver->get_sensor_name().empty());  // unknown: "" (ICameraV4), never a placeholder
-    CHECK(driver->get_has_shutter() == true);  // DSLRs have a real mechanical shutter
     CHECK(driver->get_can_abort_exposure() == true);
     CHECK(driver->get_can_stop_exposure() == true);
     CHECK(driver->get_can_asymmetric_bin() == false);
@@ -87,21 +86,9 @@ TEST_CASE("GPhoto Camera Driver - Disconnected state", "[gphoto][camera][unit]")
     require_alpaca_error([&]() { (void)driver->get_camera_state(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { driver->get_image_ready(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { (void)driver->get_is_pulse_guiding(); }, alpacacore::AlpacaError::NotConnected);
-    require_alpaca_error([&] { (void)driver->get_camera_x_size(); }, alpacacore::AlpacaError::NotConnected);
-    require_alpaca_error([&] { (void)driver->get_camera_y_size(); }, alpacacore::AlpacaError::NotConnected);
-    require_alpaca_error([&] { (void)driver->get_num_x(); }, alpacacore::AlpacaError::NotConnected);
-    require_alpaca_error([&] { (void)driver->get_num_y(); }, alpacacore::AlpacaError::NotConnected);
-    require_alpaca_error([&] { (void)driver->get_start_x(); }, alpacacore::AlpacaError::NotConnected);
-    require_alpaca_error([&] { (void)driver->get_start_y(); }, alpacacore::AlpacaError::NotConnected);
-    require_alpaca_error([&] { (void)driver->get_max_adu(); }, alpacacore::AlpacaError::NotConnected);
-    require_alpaca_error([&] { (void)driver->get_sensor_type(); }, alpacacore::AlpacaError::NotConnected);
-    CHECK(driver->get_bin_x() == 1);
-    CHECK(driver->get_bin_y() == 1);
-    CHECK(driver->get_max_bin_x() == 1);
-    CHECK(driver->get_max_bin_y() == 1);
+    alpacacore::test::check_camera_static_reads_not_connected(*driver);
     require_alpaca_error([&]() { driver->get_cooler_on(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { driver->get_cooler_power(); }, alpacacore::AlpacaError::NotConnected);
-    CHECK(driver->get_readout_modes() == std::vector<std::string>{"Normal"});
 }
 
 TEST_CASE("GPhoto Camera Driver - Unsupported actions", "[gphoto][camera][unit]") {
@@ -242,6 +229,13 @@ TEST_CASE("GPhoto Camera Driver - Connected capability members report the decode
     CHECK(driver->get_exposure_resolution() == 0.001);
     CHECK(driver->get_image_array_variant() == "Int32");
     CHECK(driver->get_readout_mode() == 0);
+    CHECK_NOTHROW(driver->set_readout_mode(0));
+    CHECK(driver->get_readout_modes() == std::vector<std::string>{"Normal"});
+    CHECK(driver->get_bin_x() == 1);
+    CHECK(driver->get_bin_y() == 1);
+    CHECK(driver->get_max_bin_x() == 1);
+    CHECK(driver->get_max_bin_y() == 1);
+    CHECK(driver->get_has_shutter());  // DSLRs have a real mechanical shutter
     // The fake's model is not in the pixel-size table (unique_test_model() suffixes it, and a listed model
     // would write a shared sensor-cache line), so both axes report ASCOM's "unknown".
     CHECK(driver->get_pixel_size_x() == 0.0);

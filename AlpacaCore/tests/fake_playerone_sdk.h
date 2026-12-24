@@ -507,6 +507,10 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         camera_.bit_depth = bit_depth;
     }
+    void set_sensor_model(std::string model) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        camera_.sensor_model = std::move(model);
+    }
     void set_has_st4_port(bool has_port) {
         std::lock_guard<std::mutex> lock(mutex_);
         camera_.has_st4_port = has_port;

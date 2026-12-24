@@ -656,9 +656,15 @@ public:
 
     int get_bayer_offset_y() const override { return geometry_value(&GPhotoCameraDriver::bayer_offset_y_); }
 
-    int get_bin_x() const override { return 1; }
+    int get_bin_x() const override {
+        ensure_connected();
+        return 1;
+    }
     void set_bin_x(int bin_x) override { set_bin(bin_x); }
-    int get_bin_y() const override { return 1; }
+    int get_bin_y() const override {
+        ensure_connected();
+        return 1;
+    }
     void set_bin_y(int bin_y) override { set_bin(bin_y); }
 
     CameraState get_camera_state() const override {
@@ -732,7 +738,10 @@ public:
         return min_native_shutter_seconds_;
     }
 
-    double get_exposure_resolution() const override { return 0.001; }
+    double get_exposure_resolution() const override {
+        ensure_connected();
+        return 0.001;
+    }
 
     bool get_fast_readout() const override {
         ensure_connected();
@@ -803,7 +812,10 @@ public:
         return iso_choices_;
     }
 
-    bool get_has_shutter() const override { return true; }  // DSLRs have a real mechanical shutter
+    bool get_has_shutter() const override {
+        ensure_connected();
+        return true;  // DSLRs have a real mechanical shutter
+    }
 
     double get_heat_sink_temperature() const override { return get_ccd_temperature(); }
 
@@ -812,7 +824,10 @@ public:
         return *session_.image();
     }
 
-    std::string get_image_array_variant() const override { return "Int32"; }
+    std::string get_image_array_variant() const override {
+        ensure_connected();
+        return "Int32";
+    }
 
     bool get_image_ready() const override {
         ensure_connected();
@@ -837,8 +852,14 @@ public:
 
     int get_max_adu() const override { return geometry_value(&GPhotoCameraDriver::max_adu_); }
 
-    int get_max_bin_x() const override { return 1; }
-    int get_max_bin_y() const override { return 1; }
+    int get_max_bin_x() const override {
+        ensure_connected();
+        return 1;
+    }
+    int get_max_bin_y() const override {
+        ensure_connected();
+        return 1;
+    }
 
     int get_num_x() const override { return roi_value(&GPhotoCameraDriver::num_x_); }
     void set_num_x(int num_x) override { set_roi_dimension_locked(&num_x_, num_x, util::check_frame_size); }
@@ -877,25 +898,39 @@ public:
     // pixel-pitch query and it can't be derived from a decoded RAW frame
     // either, unlike CameraXSize/YSize.
     double get_pixel_size_x() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return pixel_size_um_;
     }
     double get_pixel_size_y() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return pixel_size_um_;
     }
 
-    int get_readout_mode() const override { return 0; }
+    int get_readout_mode() const override {
+        ensure_connected();
+        return 0;
+    }
     void set_readout_mode(int mode) override {
         if (mode != 0) {
             throw AlpacaException("Invalid readout mode", AlpacaError::InvalidValue);
         }
+        ensure_connected();
     }
-    std::vector<std::string> get_readout_modes() const override { return {"Normal"}; }
+    std::vector<std::string> get_readout_modes() const override {
+        ensure_connected();
+        return {"Normal"};
+    }
 
     // libgphoto2 names the camera model, not the sensor part, and a model is not a sensor name (ICameraV4: "" if
     // unknown).
-    std::string get_sensor_name() const override { return {}; }
+    std::string get_sensor_name() const override {
+        ensure_connected();
+        return {};
+    }
 
     SensorType get_sensor_type() const override { return geometry_value(&GPhotoCameraDriver::sensor_type_); }
 

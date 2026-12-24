@@ -54,6 +54,7 @@
 #include <variant>
 #include <vector>
 
+#include "camera_disconnected_reads.h"
 #include "camera_percent_cooler_checks.h"
 #include "catch2_compat.h"
 #include "connect_hold_gate.h"
@@ -2082,6 +2083,43 @@ const std::map<std::string, StateType>* ascom_device_state_types(DeviceType type
     const std::string name = hosted.driver->get_name();
     CAPTURE(sensor, name);
     CHECK((sensor.empty() || name.find(sensor) == std::string::npos));
+}
+
+// #4019, camera rows only: the sensor, frame and readout mode reads are NotConnected before a Connect, while one runs
+// and after a Disconnect, and answer while connected. ReadoutMode is also NotConnected to write, a valid mode included.
+[[maybe_unused]] void case_t2_static_reads_need_a_connection(const Tier2Host& h) {
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
+    REQUIRE(h.type == DeviceType::Camera);
+    INFO(h.id << " over " << h.fake_header);
+    alpacacore::test::ConnectHoldGate gate;
+    Hosted hosted = h.connectable(h.can_hold_connect);
+    REQUIRE(hosted.driver != nullptr);
+    auto& c = dynamic_cast<alpacacore::CameraDriver&>(*hosted.driver);
+    const auto check_refused = [&c](const char* when) {
+        INFO(when);
+        alpacacore::test::check_camera_static_reads_not_connected(c);
+        CHECK(error_code_of([&c] { c.set_readout_mode(0); }) == err::NotConnected);
+    };
+    check_refused("before the first Connect");
+    c.connect();
+    if (h.can_hold_connect) {
+        REQUIRE(gate.wait_entered(kGateEntryBound));
+        const auto t0 = Clock::now();
+        check_refused("during a Connect");
+        // A read that waits for the connect waits for the gate's ConnectHoldGate::kCap.
+        CHECK(Clock::now() - t0 < alpacacore::test::ConnectHoldGate::kCap / 2);
+        CHECK(c.get_connecting());
+    }
+    gate.release();
+    REQUIRE(alpacacore::test::wait_until([&] { return !c.get_connecting(); }));
+    REQUIRE(c.get_connected());
+    for (const auto& r : alpacacore::test::camera_static_reads(c)) {
+        INFO(r.name << " while connected");
+        CHECK(error_code_of(r.read) == 0);
+    }
+    c.set_connected(false);
+    REQUIRE_FALSE(c.get_connected());
+    check_refused("after a Disconnect");
 }
 
 // #3922, camera rows only: IsPulseGuiding follows CanPulseGuide (ICameraV4). Where it is false the read is
@@ -6823,6 +6861,13 @@ TEST_CASE("Contract sweep - filter wheels - names and offsets while disconnected
 #define CS2_SENSORNAME_TEL(id)
 #define CS2_SENSORNAME_PRB(id)
 #define CS2_SENSORNAME_NPR(id)
+// The sensor and frame reads while disconnected (#4019): cameras only.
+#define CS2_STATICREADS(id, kind) CS2_STATICREADS_##kind(id)
+#define CS2_STATICREADS_CAM(id) \
+    CS2_CASE(id, "sensor and frame reads need a connection", case_t2_static_reads_need_a_connection)
+#define CS2_STATICREADS_TEL(id)
+#define CS2_STATICREADS_PRB(id)
+#define CS2_STATICREADS_NPR(id)
 #define CS2_PULSEGUIDING(id, kind) CS2_PULSEGUIDING_##kind(id)
 #define CS2_PULSEGUIDING_CAM(id) \
     CS2_CASE(id, "IsPulseGuiding follows CanPulseGuide", case_t2_is_pulse_guiding_follows_can)
@@ -6840,6 +6885,7 @@ CONTRACT_SWEEP_TIER2_HOSTS(CS2_EXPOSING)
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_LASTEXP)
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_KEEPIMAGE)
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_SENSORNAME)
+CONTRACT_SWEEP_TIER2_HOSTS(CS2_STATICREADS)
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_PULSEGUIDING)
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_HOOKS)
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_DISCONNECT)

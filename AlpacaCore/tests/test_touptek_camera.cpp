@@ -36,6 +36,7 @@
 #include <typeinfo>
 #include <vector>
 
+#include "camera_disconnected_reads.h"
 #include "camera_pulse_guide_checks.h"
 #include "catch2_compat.h"
 #include "driver_rig.h"
@@ -93,7 +94,6 @@ TEST_CASE("ToupTek Camera Driver - Disconnected state", "[touptek][camera][unit]
     CHECK(driver->get_can_abort_exposure() == true);
     CHECK(driver->get_can_stop_exposure() == true);
     CHECK(driver->get_can_asymmetric_bin() == false);
-    CHECK(driver->get_has_shutter() == false);
 }
 
 TEST_CASE("ToupTek Camera Driver - Unsupported actions", "[touptek][camera][unit]") {
@@ -157,16 +157,12 @@ TEST_CASE("ToupTek Camera Driver - Readout modes (conversion gain + High Full We
     auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0);
 
     // ReadoutModes fold the camera's conversion-gain (HCG/LCG/HDR) and High Full
-    // Well capabilities into one flat list. Disconnected, this driver is built
-    // on the real SDK, so the contents depend on the attached camera and only
-    // hardware-independent invariants are asserted: the LIST is readable (never
-    // empty, at least "Normal"), matching every other camera driver: imaging
-    // clients enumerate ReadoutModes before connecting. The current-index getter
-    // needs live registers, so it throws NotConnected; `set_readout_mode`
-    // validates the range BEFORE the connection check, so an out-of-range index
-    // is InvalidValue even disconnected. The connected half below runs over
-    // FakeToupTekSDK and asserts the exact list and the mode toggles.
-    REQUIRE_FALSE(driver->get_readout_modes().empty());
+    // Well capabilities into one flat list. Disconnected, the list and the
+    // current index throw NotConnected (#4019); `set_readout_mode` validates the
+    // range BEFORE the connection check, so an out-of-range index is InvalidValue
+    // even disconnected. The connected half below runs over FakeToupTekSDK and
+    // asserts the exact list and the mode toggles.
+    require_alpaca_error([&]() { (void)driver->get_readout_modes(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { driver->get_readout_mode(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { driver->set_readout_mode(-1); }, alpacacore::AlpacaError::InvalidValue);
     require_alpaca_error([&]() { driver->set_readout_mode(999999); }, alpacacore::AlpacaError::InvalidValue);
@@ -738,9 +734,12 @@ TEST_CASE(
 }
 
 TEST_CASE("ToupTek Camera Driver - an unknown SensorName is empty", "[touptek][camera][unit]") {
-    alpacacore::test::FakeToupTekSDK fake;  // no camera attached
+    alpacacore::test::FakeToupTekSDK fake;
+    fake.cameras.push_back(alpacacore::test::FakeToupTekSDK::default_camera("fake-cam-0", "FakeCam One"));
     auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    driver->set_connected(true);
     CHECK(driver->get_sensor_name().empty());
+    driver->set_connected(false);
 }
 
 // ── Connected members over the SDK fake ─────────────────────────────────────
@@ -779,6 +778,7 @@ TEST_CASE("ToupTek Camera Driver - Connected geometry and capability members rep
     CHECK(near(driver->get_pixel_size_y(), 4.5));
     CHECK(driver->get_image_array_variant() == "Int32");
     CHECK(driver->get_exposure_resolution() == 0.000001);
+    CHECK_FALSE(driver->get_has_shutter());
     CHECK(driver->get_sensor_type() == alpacacore::SensorType::Monochrome);
     CHECK_FALSE(driver->get_can_fast_readout());
     CHECK(driver->get_can_set_ccd_temperature());
@@ -1831,8 +1831,7 @@ TEST_CASE("ToupTek Camera Driver - a disconnected in-range ReadoutMode or Offset
           "[touptek][camera][unit][coverage]") {
     auto fake = make_fake_camera();
     auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
-    REQUIRE(driver->get_readout_modes() == std::vector<std::string>{"Normal"});
-    require_alpaca_error([&] { driver->set_readout_mode(1); }, AlpacaError::InvalidValue);
+    require_alpaca_error([&] { driver->set_readout_mode(1); }, AlpacaError::InvalidValue);  // "Normal" only
     require_alpaca_error([&] { driver->set_readout_mode(0); }, AlpacaError::NotConnected);
     require_alpaca_error([&] { driver->set_offset(0); }, AlpacaError::NotConnected);
 }
@@ -2129,8 +2128,10 @@ TEST_CASE("ToupTek Camera Driver - a camera that lists no bins has MaxBinX 1", "
     info.supported_bins = {};
     fake.cameras.push_back(info);
     auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    driver->set_connected(true);
     CHECK(driver->get_max_bin_x() == 1);
     CHECK(driver->get_max_bin_y() == 1);
+    driver->set_connected(false);
 }
 
 // Falsified by: touptek_camera_driver.cpp:805 `offset < 0` becomes `<=` (Offset 0 is InvalidValue) or `offset > max`
@@ -2486,7 +2487,7 @@ TEST_CASE("ToupTek Camera Driver - a cameraIndex past the last camera is refused
 TEST_CASE("ToupTek Camera Driver - SensorName is empty, not the camera's model name", "[touptek][camera][unit]") {
     auto fake = make_fake_camera();
     auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
-    CHECK(driver->get_sensor_name().empty());
+    require_alpaca_error([&] { (void)driver->get_sensor_name(); }, alpacacore::AlpacaError::NotConnected);
     driver->set_connected(true);
     REQUIRE(fake.cameras[0].model_name == "FakeCam Pro");
     CHECK(driver->get_sensor_name().empty());
@@ -2643,6 +2644,7 @@ TEST_CASE("ToupTek Camera Driver - an SDK disconnected event is a lost link; the
     const std::string reason = driver->get_link_fault();
     CHECK(reason.find("disconnected") != std::string::npos);
     CHECK(not_connected_text([&] { (void)driver->get_camera_state(); }) == reason);
+    alpacacore::test::check_camera_static_reads_not_connected(*driver);
 
     clock.advance(5s);
     fake.raise_event(alpacacore::vendor::touptek::kToupEventDisconnected);  // a second event is not a second loss
