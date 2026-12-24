@@ -4606,6 +4606,11 @@ private:
                                util::MountPosition{ra, dec}, max_sync_offset_degrees());
         target_ra_ = ra;
         target_dec_ = dec;
+        // #4018: a sync can move the Dec-axis zero the mount reports (:CG3#), so the held zero and the angle that goes
+        // with it are dropped before the send. Whatever fails from here on, the poll's slow tier reads both again
+        // (sample_locked()); pier_side_latch_ keeps the side until then: a sync moves no axis.
+        dec_axis_offset_.reset();
+        polled_.write([](PolledFrame& held) { held.axis_angles.reset(); });
         const Wire w = wire();
         const SendResult sent =
             w.call([ra, dec](RainbowAstroProtocolWrapper& protocol) { return protocol.sync(ra, dec); });
@@ -4625,10 +4630,7 @@ private:
                 std::string(who) + " was not confirmed: the mount now reads " + format_position(ra_read, dec_read),
                 AlpacaError::DriverException);
         }
-        // A sync can move the Dec-axis zero the mount reports (:CG3#). A failed read drops the pre-sync value rather
-        // than keep a zero the sync may have moved: the poll's slow tier asks again (sample_locked()), and
-        // pier_side_latch_ keeps the side until then: a sync moves no axis. Published with the :CY# angle below, in one
-        // locked step: the new zero does not go with the pre-sync angle (#3986).
+        // The new zero and the :CY# angle are published together below, in one locked step (#3986).
         const auto offset =
             w.call([](RainbowAstroProtocolWrapper& protocol) { return protocol.read_dec_axis_offset(); });
         if (is_loss(offset.status)) {
@@ -4638,14 +4640,12 @@ private:
         if (is_loss(angles.status)) {
             throw_reply_failure_locked(angles, std::string(who) + " (:CY#)");
         }
-        dec_axis_offset_ = offset.ok() ? std::optional(offset.value) : std::nullopt;
+        if (offset.ok()) dec_axis_offset_ = offset.value;
         polled_.write([&](PolledFrame& held) {
             held.ra_hours = ra_read;
             held.dec_degrees = dec_read;
             if (angles.ok()) {
                 held.axis_angles = angles.value;
-            } else {
-                held.axis_angles.reset();  // the pre-sync angle does not go with the re-read :CG3# zero
             }
         });
         ALPACA_LOG_INFO(kLogTag, std::string(who) + " to " + format_position(ra, dec));

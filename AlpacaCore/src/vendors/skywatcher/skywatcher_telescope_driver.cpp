@@ -1752,8 +1752,10 @@ public:
                         dispatch_goto_locked(lock, 0.0, 0.0);
                         wait_for_slew_complete(lock);
                         settle_after_slew_locked(lock);
-                        if (!owns_slew_state_locked(ctx)) {
-                            return;  // superseded: the newer operation owns the axes
+                        wait_for_jog_end_locked(lock);  // #4018: set_tracking_locked() would stop a jog
+                        if (ctx.stop_reason() != util::StopReason::None) {
+                            abandon_slew_body_locked(ctx, homing_);  // a stop or a newer command owns the axes
+                            return;
                         }
                         taken = claim_lost_locked(claim_scope.claim);  // before set_tracking_locked() claims RA again
                         set_tracking_locked(lock, false);
@@ -1762,7 +1764,8 @@ public:
                         refresh_position_cache_locked(true);
                         at_home_ = axes_at_home_locked();
                         if (!at_home_) {
-                            throw AlpacaException("FindHome count-frame slew did not reach home");
+                            throw AlpacaException(taken ? "another motion command took the mount"
+                                                        : "FindHome count-frame slew did not reach home");
                         }
                     }
                     if (owns_slew_state_locked(ctx)) {
@@ -1776,12 +1779,14 @@ public:
                     }
                 } catch (const SlewTimedOut& ex) {
                     // #2699: the count-frame GOTO past its 180 s deadline gets the verified stop too.
+                    wait_for_jog_end_locked(lock);
                     fail_phase_at_deadline_locked(lock, ctx, homing_, std::string("FindHome failed: ") + ex.what());
                 } catch (const HomeSearchTimedOut& ex) {
                     fail_phase_at_deadline_locked(lock, ctx, homing_,
                                                   std::string("FindHome failed: ") + ex.what() + " after " +
                                                       std::to_string(util::kMaxHomeSearchDuration.count()) + " s");
                 } catch (const std::exception& ex) {
+                    wait_for_jog_end_locked(lock);
                     if (ctx.stop_reason() != util::StopReason::None) {
                         abandon_slew_body_locked(ctx, homing_);
                     } else {
@@ -1876,8 +1881,9 @@ public:
                     dispatch_goto_locked(lock, target_ra_axis, target_dec_axis);
                     wait_for_slew_complete(lock, nullptr, util::park_time_budget());
                     settle_after_slew_locked(lock);
-                    if (!owns_slew_state_locked(ctx)) {
-                        return;  // superseded: the newer operation owns the axes
+                    if (ctx.stop_reason() != util::StopReason::None) {
+                        abandon_slew_body_locked(ctx, parking_);  // a stop or a newer command owns the axes
+                        return;
                     }
                     set_tracking_locked(lock, false);
                     // Two stopped axes are no proof of the park position: a stall or a stop from another controller
@@ -2852,7 +2858,12 @@ public:
                         return;
                     }
                     fail_async_slew_locked(ctx, slew_epoch, std::string("SlewToCoordinatesAsync failed: ") + ex.what());
-                    ALPACA_LOG_WARN("SkyWatcher", std::string("Async slew failed: ") + ex.what());
+                    if (ctx.stop_reason() != util::StopReason::None) {
+                        // A client's AbortSlew, newer slew or Disconnect ended it (decision 0007 rule 9).
+                        ALPACA_LOG_DEBUG("SkyWatcher", std::string("Async slew ended: ") + ex.what());
+                    } else {
+                        ALPACA_LOG_WARN("SkyWatcher", std::string("Async slew failed: ") + ex.what());
+                    }
                 } catch (...) {
                     fail_async_slew_locked(ctx, slew_epoch, "SlewToCoordinatesAsync failed with an unknown error");
                     ALPACA_LOG_WARN("SkyWatcher", "Async slew failed with unknown exception");
@@ -3001,35 +3012,23 @@ public:
     }
 
     void unpark() override {
-        // Cancel an in-flight park first (without mutex_ -- the park task
-        // takes it): Unpark during a park must win, not race the task's
-        // parked_ = true assignment.
-        bool was_parking = false;
-        {
-            StateLock lock(lock_gate_);
-            check_writable_locked();
-            was_parking = parking_;
-        }
-        if (was_parking) {
-            slew_.cancel_all_and_join();
-        }
+        // One hold of the operation lock from the cancel to the flags, as in abort_slew(): a motion that another
+        // client starts comes after this stop, and the stop cannot reach it (#4018). The cancelled body finds
+        // parking_ down and sends nothing more.
         StateLock lock(lock_gate_);
         check_writable_locked();
+        const bool was_parking = parking_;
         if (was_parking) {
-            // The park slew may still be moving the axes; stop them.
-            try {
-                const Wire protocol = wire();
-                protocol.stop_both(&Wire::stop_motion);
-            } catch (...) {
-                // Best effort; status polling still reports the true state, and the next connect owes the
-                // stop (open-astro#2407), as for every other failed stop of a driver motion.
-                driver_stop_unverified_ = true;
-            }
+            slew_.cancel();
+            motion_owner_.cancel(util::MotionOwner::kBothAxes);
+            stop_axes_and_drive_locked();
             set_slewing_cached_false_locked();
-            slew_hold_.clear();
         }
         parking_ = false;
         parked_ = false;
+        if (was_parking && driver_stop_unverified_) {
+            start_stop_check(lock);  // the cancelled body sends no stop, so the check sends a failed one again
+        }
     }
 
     bool get_can_move_axis(int axis) const override {
@@ -6265,18 +6264,18 @@ private:
             throw AlpacaException("AutoHome cancelled");
         }
         if (claim_lost_locked(*slew_claim_)) {
-            // open-astro#3903: a MoveAxis took an axis from the search, which must send no further phase. The jog is
-            // the client's to end; the failure then stops both axes, so it waits for that.
-            while (manual_axis_slewing_[0] || manual_axis_slewing_[1]) {
-                lock.unlock();
-                body_sleep(std::chrono::milliseconds(250));
-                lock.lock();
-                check_connected();
-                if (body_stopped()) {
-                    throw AlpacaException("AutoHome cancelled");
-                }
-            }
+            // open-astro#3903: a MoveAxis took an axis from the search, which must send no further phase.
             throw AlpacaException("AutoHome: another motion command took the mount");
+        }
+    }
+
+    // A jog that took an axis from a FindHome is the client's to end (#3903, #4018). The end of a FindHome stops the
+    // axes, so its body waits here first, until no jog runs, the body is stopped or the link is lost.
+    void wait_for_jog_end_locked(StateLock& lock) const {
+        while ((manual_axis_slewing_[0] || manual_axis_slewing_[1]) && !body_stopped() && protocol_->link_alive()) {
+            lock.unlock();
+            body_sleep(std::chrono::milliseconds(250));
+            lock.lock();
         }
     }
 
@@ -7353,7 +7352,7 @@ private:
             }
             rollback_locked();
             if (displaced) {
-                stop_axes_after_refused_start_locked();
+                stop_axes_and_drive_locked();
             }
             throw;
         }
@@ -7361,8 +7360,9 @@ private:
 
     // The claim before a refused start() already told the body in flight it is
     // Superseded, so it skips its own stop and nothing else will halt the axes
-    // it was driving. Best effort, like stop_axes_if_cancelled_locked().
-    void stop_axes_after_refused_start_locked() {
+    // it was driving. Unpark during a Park ends the park's motion with it too.
+    // Best effort, like stop_axes_if_cancelled_locked().
+    void stop_axes_and_drive_locked() {
         // The RA axis is taken here, so a pending rate-applied check ends first
         // (it would resend :I/:J and restart RA while Tracking reads false).
         cancel_rate_verify_locked();
@@ -7733,7 +7733,7 @@ private:
             slew_hold_.clear();
             if (!tracking_) {
                 // Tracking=false came in after the claim and left the stop of RA to the landing (#3903).
-                stop_axes_after_refused_start_locked();
+                stop_axes_and_drive_locked();
             }
         });
         return lock;

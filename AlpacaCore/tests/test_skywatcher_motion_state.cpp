@@ -25,6 +25,7 @@
 #include <chrono>
 #include <cmath>
 #include <functional>
+#include <future>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -226,6 +227,103 @@ TEST_CASE("SkyWatcher state - Tracking=true right after AbortSlew starts the dri
     rig.driver->set_connected(false);
 }
 
+// #4018: client A's Unpark or AbortSlew has cancelled the Park or FindHome, and its body has not ended yet, in the slew
+// or in the settle time after it. The motion client B starts then runs to its end: A's stop came before it, and the
+// late body sends nothing.
+TEST_CASE("SkyWatcher state - a motion started while a cancelled Park or FindHome winds down runs on (#4018)",
+          "[skywatcher][async][park][moveaxis][goto-safety]") {
+    struct Ending {
+        std::string motion;
+        std::string stop;
+        bool settling;
+    };
+    const auto ending = GENERATE(Ending{"Park", "Unpark", false}, Ending{"Park", "Unpark", true},
+                                 Ending{"Park", "AbortSlew", true}, Ending{"FindHome", "AbortSlew", true});
+    const std::string next = GENERATE("Park", "MoveAxis");
+    CAPTURE(ending.motion, ending.stop, ending.settling, next);
+    alpacacore::test::Latch body;  // before the driver, which joins the held body
+    Rig rig(FakeMountProfile::eqm35_pro());
+    const alpacacore::test::ReleaseLatchOnExit release{body};
+    rig.driver->set_slew_settle_time(30);
+    rig.mount.jump_axis_degrees(1, 10.0);
+    rig.call([&] { rig.driver->set_tracking(true); });
+    ending.motion == "Park" ? rig.driver->park() : rig.driver->find_home();
+    REQUIRE(rig.until([&] { return rig.mount.axis_in_goto(1); }));
+    if (ending.settling) {
+        REQUIRE(rig.until([&] { return !rig.mount.axis_running(1); }));
+        rig.run_for(5s);                       // past the landing check, in the settle time
+        rig.mount.jump_axis_degrees(1, 10.0);  // the next Park has a way to go
+        rig.run_for(2s);                       // and a poll has read it
+    }
+    sw::seams_for_testing(*rig.driver).stopped_body_wake.set([&body] { body.block(); });
+    auto stop = std::async(std::launch::async,
+                           [&] { ending.stop == "Unpark" ? rig.driver->unpark() : rig.driver->abort_slew(); });
+    REQUIRE(body.wait_entered());
+    if (next == "Park") {
+        rig.driver->park();
+    } else {
+        CHECK_NOTHROW(rig.call([&] { rig.driver->move_axis(0, 1.0); }));
+    }
+    body.release();
+    REQUIRE(rig.until([&] { return stop.wait_for(0s) == std::future_status::ready; }));
+    REQUIRE_NOTHROW(stop.get());
+    if (next == "Park") {
+        CHECK(rig.until([&] { return rig.driver->get_at_park(); }, 90s));
+        CHECK(rig.idle());
+    } else {
+        rig.run_for(5s);
+        CHECK(rig.ra_tracks());  // the jog, in speed mode
+        CHECK_FALSE(rig.idle());
+        CHECK_FALSE(rig.driver->get_at_park());
+        CHECK_FALSE(rig.driver->get_tracking());  // a Park and a FindHome end without it
+        rig.call([&] { rig.driver->move_axis(0, 0.0); });
+        CHECK(rig.until([&] { return rig.idle(); }, 5s));
+        CHECK_FALSE(rig.mount.axis_running(1));
+    }
+    rig.driver->set_connected(false);
+}
+
+// #4018: the board refuses the Unpark's stop of RA. Nobody else ends the park's leg, so the driver sends the stop
+// again, and Slewing reads true until the axis rests.
+TEST_CASE("SkyWatcher state - an Unpark whose stop was refused sends it again (#4018)",
+          "[skywatcher][async][park][goto-safety]") {
+    Rig rig;
+    rig.mount.jump_axis_degrees(1, 60.0);
+    rig.driver->park();
+    REQUIRE(rig.until([&] { return rig.mount.axis_in_goto(1); }));
+    rig.mount.reject_instant_stop(1, 1);
+    rig.call([&] { rig.driver->unpark(); });
+    REQUIRE(rig.mount.axis_in_goto(1));
+    CHECK_FALSE(rig.idle());
+    CHECK(rig.until([&] { return !rig.mount.axis_running(1); }, 3s));
+    CHECK(rig.until([&] { return rig.idle(); }, 3s));
+    CHECK_FALSE(rig.driver->get_at_park());
+    rig.driver->set_connected(false);
+}
+
+// #4018, decision 0007 rule 9: a client can send AbortSlew as often as it likes, so the end of its goto is no warning.
+TEST_CASE("SkyWatcher state - an aborted goto is not logged as a failure (#4018)", "[skywatcher][async][abort]") {
+    const alpacacore::test::CaseLog log;
+    using alpacacore::logging::LogLevel;
+    Rig rig;
+    SECTION("AbortSlew") {
+        rig.start_tracking_goto();
+        rig.call([&] { rig.driver->abort_slew(); });
+        REQUIRE(rig.until([&] { return log.count("Slew wait cancelled") > 0; }, 5s));
+        CHECK(log.count("Async slew ended", LogLevel::Debug) == 1);
+        CHECK(log.count("Async slew", LogLevel::Warn) == 0);
+    }
+    SECTION("a goto that fails by itself is") {
+        rig.mount.jump_axis_degrees(2, 20.0);
+        rig.call([&] { rig.driver->set_tracking(true); });
+        rig.mount.reject_start_motion(2, 10);
+        rig.driver->slew_to_coordinates_async(rig.driver->get_sidereal_time(), 40.0);
+        REQUIRE(rig.until([&] { return !rig.slewing_error().empty(); }, 10s));
+        CHECK(log.count("Async slew failed", LogLevel::Warn) == 1);
+    }
+    rig.driver->set_connected(false);
+}
+
 // The jog arrives after the goto's start and before its body runs: the body finds its axes taken and sends nothing.
 TEST_CASE("SkyWatcher state - a goto whose axis a jog took before its body ran is never sent (#3903)",
           "[skywatcher][async][moveaxis][goto-safety]") {
@@ -291,6 +389,74 @@ TEST_CASE("SkyWatcher state - a FindHome goto that a jog interrupted fails witho
     CHECK_FALSE(rig.driver->get_at_home());
     CHECK(log.count("FindHome failed", alpacacore::logging::LogLevel::Info) == 1);
     CHECK(log.count("FindHome failed", alpacacore::logging::LogLevel::Warn) == 0);
+    rig.driver->set_connected(false);
+}
+
+// #4018: without home sensors FindHome is a goto and its settle time. A jog that starts in the settle time is the
+// client's to end; FindHome then says that another command took the mount, at INFO.
+TEST_CASE("SkyWatcher state - a FindHome leaves a jog in its settle time to the client (#4018)",
+          "[skywatcher][async][moveaxis][homefailure][goto-safety]") {
+    const int axis = GENERATE(0, 1);
+    CAPTURE(axis);
+    const alpacacore::test::CaseLog log;
+    Rig rig(FakeMountProfile::eqm35_pro());
+    rig.driver->set_slew_settle_time(10);
+    rig.mount.jump_axis_degrees(1, 10.0);
+    rig.driver->find_home();
+    REQUIRE(rig.until([&] { return rig.mount.axis_in_goto(1); }));
+    REQUIRE(rig.until([&] { return !rig.mount.axis_running(1); }));
+    rig.run_for(5s);
+    REQUIRE_FALSE(rig.idle());
+    rig.call([&] { rig.driver->move_axis(axis, 1.0); });
+    rig.run_for(20s);  // past the settle time
+    CHECK(rig.mount.axis_running(axis + 1));
+    CHECK(rig.slewing_error().empty());
+    rig.call([&] { rig.driver->move_axis(axis, 0.0); });
+    REQUIRE(rig.until([&] { return !rig.slewing_error().empty(); }, 10s));
+    CHECK(rig.slewing_error() == "FindHome failed: another motion command took the mount");
+    CHECK_FALSE(rig.driver->get_at_home());
+    CHECK_FALSE(rig.mount.axis_running(axis + 1));
+    CHECK(log.count("FindHome failed", alpacacore::logging::LogLevel::Info) == 1);
+    CHECK(log.count("FindHome failed", alpacacore::logging::LogLevel::Warn) == 0);
+    rig.driver->set_connected(false);
+}
+
+// #4018: the same for a jog that took an axis during the goto, or while the goto waited for the axis to stop. Neither
+// the goto's 180 s limit nor its refused dispatch stops the jog.
+TEST_CASE("SkyWatcher state - a FindHome that ends under a jog leaves the jog to the client (#4018)",
+          "[skywatcher][async][moveaxis][homefailure][goto-safety]") {
+    Rig rig(FakeMountProfile::eqm35_pro());
+    rig.driver->set_move_axis_time_limit(300s);
+    rig.mount.jump_axis_degrees(1, 40.0);
+    std::chrono::seconds run{};
+    SECTION("the goto's time limit") {
+        rig.driver->find_home();
+        REQUIRE(rig.until([&] { return rig.mount.axis_in_goto(1); }));
+        rig.call([&] { rig.driver->move_axis(0, 1.0); });
+        run = 200s;
+    }
+    SECTION("the goto's dispatch") {
+        rig.call([&] { rig.driver->set_tracking(true); });
+        const int targets = rig.mount.frames_seen('S');
+        const int stops = rig.mount.stop_count(1);
+        rig.mount.hold_running(1, true);
+        rig.driver->find_home();
+        REQUIRE(rig.until([&] { return rig.mount.stop_count(1) > stops; }, 2s));
+        rig.driver->move_axis(1, 1.0);
+        rig.mount.hold_running(1, false);
+        rig.run_for(1s);
+        REQUIRE(rig.mount.frames_seen('S') == targets);  // the dispatch lost its axes
+        run = 5s;
+    }
+    const int channel = run == 200s ? 1 : 2;
+    rig.run_for(run);
+    CHECK(rig.mount.axis_running(channel));
+    CHECK(rig.slewing_error().empty());
+    rig.call([&] { rig.driver->move_axis(channel - 1, 0.0); });
+    REQUIRE(rig.until([&] { return !rig.slewing_error().empty(); }, 15s));
+    CHECK(rig.slewing_error().starts_with("FindHome failed"));
+    CHECK_FALSE(rig.mount.axis_running(channel));
+    CHECK_FALSE(rig.driver->get_at_home());
     rig.driver->set_connected(false);
 }
 

@@ -1581,8 +1581,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - an axis angle read before the pole i
 // re-read after the Sync fails, the pre-sync offset is dropped, not kept: kept, the new :CY# angle less the old offset
 // reads pierWest at hour angle +2. The side read before the Sync covers the gap and the slow tier reads :CG3# again.
 // Falsified by: rainbowastro_telescope_driver.cpp sync_to() keeping dec_axis_offset_ when its :CG3# read fails (the
-// `dec_axis_offset_.reset();` after "pier_side_latch_ keeps the side until then" removed): the side
-// reads 1 and North goes out as :Ms#.
+// `dec_axis_offset_.reset();` before the :Ck removed): the side reads 1 and North goes out as :Ms#.
 TEST_CASE("Rainbow Astro Telescope Driver - a Sync whose :CG3# re-read fails drops the stale offset",
           "[rainbowastro][telescope][unit]") {
     namespace util = alpacacore::util;
@@ -1615,7 +1614,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - a Sync whose :CG3# re-read fails dro
 // both wrong. A Sync shifts the :CG3# zero here, so the pre-sync :CY# angle does not go with the new zero either.
 // Falsified by: rainbowastro_telescope_driver.cpp past_pole_of_locked() not recording the reading (`pier_side_latch_ =
 // past;` removed: the connect's 0 comes back after the first Sync), or sync_to() keeping the held :CY# angle when its
-// re-read fails (`held.axis_angles.reset();` removed: 150 less the new zero 100 reads pierEast after the second Sync).
+// re-read fails (its reset before the :Ck removed: 150 less the new zero 100 reads pierEast after the second Sync).
 TEST_CASE("Rainbow Astro Telescope Driver - a lost axis reading keeps the pier side it gave",
           "[rainbowastro][telescope][unit]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));

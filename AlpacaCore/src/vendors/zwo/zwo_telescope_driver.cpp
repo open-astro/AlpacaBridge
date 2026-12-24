@@ -1253,7 +1253,8 @@ public:
         }
         util::check_destination_side_of_pier_state(kCommandLimits, GateChecks{*this, "DestinationSideOfPier"});
         if (!has_longitude) {
-            return get_side_of_pier();
+            throw AlpacaException("SiteLongitude is not available for DestinationSideOfPier",
+                                  AlpacaError::InvalidOperation);
         }
 
         const double lst_hours = util::local_sidereal_hours(sidereal_at, longitude);
