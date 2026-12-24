@@ -844,6 +844,24 @@ TEST_CASE("Remote Alpaca Telescope rate offsets - the frame is served as read wh
     CHECK(std::abs(t.get_declination() - measured - moved) < 1e-9);
 }
 
+// #4022: a mount that cannot pulse guide is never guiding, so the missing IsPulseGuiding does not hold the model back.
+TEST_CASE("Remote Alpaca Telescope rate offsets - the model runs for an upstream that cannot pulse guide",
+          "[remotealpaca][telescope][unit]") {
+    OffsetMount mount;
+    Rig rig(std::chrono::seconds(2));
+    rig.upstream.set("canpulseguide", "false");
+    rig.upstream.set_error("ispulseguiding", 0x400, "IsPulseGuiding is not implemented");
+    mount.install(rig);
+    rig.connect();
+    auto& t = *rig.driver;
+    mount.change(rig, 0.0, 36.0 / 3600.0);
+    t.set_declination_rate(36.0);
+    rig.poll(std::chrono::seconds(2));
+    const double measured = t.get_declination();
+    rig.clock.advance(std::chrono::seconds(1));
+    CHECK(std::abs(t.get_declination() - measured - 0.01) < 1e-9);
+}
+
 // #2923, decision 0010 rule 6: past max_age (two poll periods) the frame is stale and served as it is, never a position
 // extrapolated from a link that stopped answering.
 TEST_CASE("Remote Alpaca Telescope rate offsets - a stale frame is served as it is",
@@ -1311,6 +1329,49 @@ TEST_CASE("Remote Alpaca Telescope Driver - PulseGuide, syncs and DestinationSid
     const auto puts = rig.upstream.puts();
     CHECK(std::count(puts.begin(), puts.end(), "synctotarget") == 1);
     CHECK(std::count(puts.begin(), puts.end(), "setpark") == 1);
+}
+
+// #4022: ITelescopeV4 wants PropertyNotImplemented for IsPulseGuiding and MethodNotImplemented for PulseGuide where
+// CanPulseGuide is false, whatever the upstream answers. Neither is asked of it, and DeviceState leaves the member out.
+TEST_CASE(
+    "Remote Alpaca Telescope Driver - pulse guiding is not implemented where the upstream's CanPulseGuide is false",
+    "[remotealpaca][telescope][unit]") {
+    Rig rig;
+    rig.upstream.set("canpulseguide", "false");  // its IsPulseGuiding still answers false, and it takes a PulseGuide
+    auto& t = *rig.driver;
+    const auto guiding = [&t] { return error_code_of([&] { (void)t.get_is_pulse_guiding(); }); };
+    const auto pulse = [&t] { return error_code_of([&] { t.pulse_guide(0, 100); }); };
+    CHECK(guiding() == AlpacaError::NotConnected);
+    CHECK(pulse() == AlpacaError::NotConnected);
+    rig.connect();
+    for (int polls = 0; polls < 2; ++polls) {
+        CHECK(guiding() == AlpacaError::PropertyNotImplemented);
+        CHECK(pulse() == AlpacaError::MethodNotImplemented);
+        const auto state = t.get_device_state();
+        REQUIRE_FALSE(state.empty());
+        CHECK(std::none_of(state.begin(), state.end(), [](const auto& s) { return s.name == "IsPulseGuiding"; }));
+        rig.poll();
+    }
+    require_alpaca_error([&] { t.pulse_guide(4, 100); }, AlpacaError::InvalidValue);  // the argument first
+    rig.fault();
+    CHECK(pulse() == AlpacaError::MethodNotImplemented);
+    CHECK(rig.upstream.calls("ispulseguiding") == 0);
+    CHECK(rig.upstream.calls("pulseguide") == 0);
+    t.set_connected(false);
+    CHECK(guiding() == AlpacaError::NotConnected);
+    CHECK(pulse() == AlpacaError::NotConnected);
+}
+
+// #4022: a CanPulseGuide that did not read says nothing about the mount, so the upstream judges the call.
+TEST_CASE("Remote Alpaca Telescope Driver - PulseGuide is forwarded where the upstream's CanPulseGuide did not read",
+          "[remotealpaca][telescope][unit]") {
+    Rig rig;
+    rig.upstream.set_error("canpulseguide", 0x500, "busy");
+    rig.connect();
+    rig.driver->pulse_guide(0, 100);
+    CHECK(rig.upstream.calls("pulseguide") == 1);
+    rig.poll();
+    CHECK(rig.driver->get_is_pulse_guiding());  // the upstream's answer
 }
 
 // #1753 ConformU against the ASCOM Alpaca Simulators: SyncToTarget forwarded the sync but left the frame alone, so
@@ -2126,11 +2187,13 @@ TEST_CASE("Remote Alpaca Telescope MoveAxis - a command that replaces it stops i
 }
 
 // The upstream's answer to MoveAxis(axis, 0) and, with `aborts`, AbortSlew: taken, no usable reply, or an error answer.
-// The mount hears only a stop that is taken; every other call is the script's.
+// The mount hears only a stop that is taken. With `lose_frames` the frame's first GET gets no usable reply. Every other
+// call is the script's.
 struct StopFaults {
     enum class Mode : std::uint8_t { Taken, NoReply, Refused };
     std::atomic<Mode> mode{Mode::Taken};
     std::atomic<bool> aborts{false};
+    std::atomic<bool> lose_frames{false};
 
     void install(Rig& rig) {
         rig.http.set_responder([this, &rig](const alpacacore::test::FakeHttpClient::Request& request) {
@@ -2141,6 +2204,9 @@ struct StopFaults {
             if (stop && mode.load() == Mode::NoReply) return alpacacore::util::HttpResponse{500, "", {}};
             if (stop && mode.load() == Mode::Refused) {
                 return alpacacore::util::HttpResponse{200, R"({"ErrorNumber":1035,"ErrorMessage":"stop refused"})", {}};
+            }
+            if (lose_frames.load() && request.url.find("/rightascension?") != std::string::npos) {
+                return alpacacore::util::HttpResponse{500, "", {}};
             }
             return rig.upstream.answer(request);
         });
@@ -2377,6 +2443,93 @@ TEST_CASE("Remote Alpaca Telescope link loss - an axis whose relink stops are re
         CHECK(rig.puts_from(from).empty());
     }
     CHECK_FALSE(rig.upstream.axis_moving(1));
+}
+
+// #4022: the axis of the test above has the normal MoveAxis limit in the new session.
+TEST_CASE("Remote Alpaca Telescope link loss - an axis whose relink stops are refused is stopped at the MoveAxis limit",
+          "[remotealpaca][telescope][goto-safety][move-axis-lease]") {
+    StopFaults stops;
+    Rig rig;
+    stops.install(rig);
+    rig.upstream.hold_motion(true);
+    rig.connect();
+    auto& t = *rig.driver;
+    auto& book = t.move_axis_leases();
+    t.move_axis(1, 2.0);
+    book.note_move_axis("client-1", 1, 2.0, std::chrono::steady_clock::now(), book.generation());
+    rig.lose();
+    stops.mode = StopFaults::Mode::Refused;
+    stops.aborts = true;
+    using Puts = std::vector<std::string>;
+    const Puts relink{"connect", "abortslew", "moveaxis 0 0", "moveaxis 1 0"};
+
+    SECTION("the limit's stop goes out, for that axis only") {
+        rig.connect();
+        CHECK(t.get_slewing());
+        CHECK(book.move_axis_running());
+        stops.mode = StopFaults::Mode::Taken;
+        const std::size_t from = rig.upstream.puts().size();
+        run_to_cap(rig);
+        CHECK(stop_steps_until_raised(rig, 40) >= 0);
+        CHECK(rig.puts_from(from) == Puts{"moveaxis 1 0"});
+        CHECK_FALSE(book.move_axis_running());
+    }
+    SECTION("a limit that cannot start fails the Connect, and the next one sends the stops again") {
+        auto& spawn = remote::seams_for_testing(t).move_axis_cap_spawn;
+        spawn.set(
+            [](const std::function<void()>&) -> std::thread { throw std::runtime_error("cap worker unavailable"); });
+        require_alpaca_error([&] { t.set_connected(true); }, AlpacaError::DriverException);
+        CHECK_FALSE(t.get_connected());
+        spawn.set({});
+        stops.mode = StopFaults::Mode::Taken;
+        const std::size_t from = rig.upstream.puts().size();
+        rig.connect();
+        CHECK(rig.puts_from(from) == relink);
+        CHECK_FALSE(book.move_axis_running());
+    }
+    SECTION("a Connect that fails after the refused stops: the next one sends them again") {
+        stops.lose_frames = true;
+        require_alpaca_error([&] { t.set_connected(true); }, AlpacaError::DriverException);
+        CHECK_FALSE(t.get_connected());
+        stops.lose_frames = false;
+        stops.mode = StopFaults::Mode::Taken;
+        const std::size_t from = rig.upstream.puts().size();
+        rig.connect();
+        CHECK(rig.puts_from(from) == relink);
+        CHECK_FALSE(book.move_axis_running());
+    }
+    CHECK_FALSE(rig.upstream.axis_moving(1));
+}
+
+// #4022: a relink stop the upstream took ends the jog for good. A later Connect whose stops are all refused must not
+// take that axis for a jog that still runs.
+TEST_CASE("Remote Alpaca Telescope link loss - an axis a relink stop ended is no jog after the next refused stops",
+          "[remotealpaca][telescope][goto-safety]") {
+    StopFaults stops;
+    Rig rig;
+    stops.install(rig);
+    rig.upstream.hold_motion(true);
+    rig.connect();
+    auto& t = *rig.driver;
+    t.move_axis(0, 2.0);
+    rig.lose();
+    SECTION("the Connect that sent it succeeded, and a GoTo was lost later") {
+        rig.connect();
+        t.slew_to_coordinates_async(10.0, 10.0);
+        rig.lose();
+    }
+    SECTION("AbortSlew taken, then a stop with no reply failed that Connect") {
+        stops.mode = StopFaults::Mode::NoReply;
+        require_alpaca_error([&] { t.set_connected(true); }, AlpacaError::DriverException);
+    }
+    REQUIRE_FALSE(rig.upstream.axis_moving(0));
+    stops.mode = StopFaults::Mode::Refused;
+    stops.aborts = true;
+    rig.connect();
+    stops.mode = StopFaults::Mode::Taken;
+    const std::size_t from = rig.upstream.puts().size();
+    rig.driver.reset();
+    CHECK(rig.puts_from(from).empty());
 }
 
 // Falsified by: remotealpaca_telescope_driver.cpp:1177 stop_move_axis_caps' `cap->cancel_all_and_join()` removed (the

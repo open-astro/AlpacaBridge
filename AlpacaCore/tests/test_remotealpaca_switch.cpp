@@ -397,6 +397,27 @@ TEST_CASE("Remote Alpaca Switch Driver - a switch whose CanAsync did not read re
     CHECK(s.get_switch_value(1) == 80.0);
 }
 
+// Issue #4022: the StateChangeComplete of such a switch can answer an error too. The error is that member's answer, not
+// a failed poll: no fault latches, and the rest of the frame stays fresh.
+TEST_CASE("Remote Alpaca Switch Driver - a switch whose CanAsync and StateChangeComplete both fail serves the error",
+          "[remotealpaca][switch][unit]") {
+    Rig rig;
+    rig.upstream.set_error_for("canasync", "1", 0x500, "busy");
+    rig.upstream.set_error_for("statechangecomplete", "1", 0x400, "no StateChangeComplete");
+    rig.connect();
+    auto& s = *rig.driver;
+    for (int i = 0; i < 4; ++i) rig.poll();  // three failed polls in a row would latch the fault
+    CHECK(s.get_link_fault().empty());
+    CHECK(alpaca_error_message([&] { (void)s.get_state_change_complete(1); }, 0x400) ==
+          kPrefix + "no StateChangeComplete");
+    rig.upstream.set_for("getswitchvalue", "1", "30");
+    rig.upstream.set_for("getswitchvalue", "0", "1");
+    rig.poll();
+    CHECK(s.get_switch_value(1) == 30.0);
+    CHECK(s.get_switch(0));
+    CHECK(s.get_state_change_complete(0));
+}
+
 // Decision 0023: a member the upstream lacks is NotImplemented. An ISwitchV2 upstream has no Connect and no
 // asynchronous members: it gets Connected=true, CanAsync reads false without asking it, every change is complete, and
 // SetAsync and SetAsyncValue send nothing.

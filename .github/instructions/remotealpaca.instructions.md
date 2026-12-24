@@ -244,7 +244,8 @@ bound. The mount rules apply on top (AGENTS.md: ConformU telescope runs on a bar
   while disconnected (the last Connect's answer, false before any) under one state-lock hold.
 - **Snapshot.** The frame is the twelve ITelescopeV4 `DeviceState` members, twelve GETs per poll: `RightAscension`,
   `Declination`, `Altitude`, `Azimuth`, `SiderealTime`, `UTCDate`, `Slewing`, `Tracking`, `AtPark`, `AtHome`,
-  `SideOfPier`, `IsPulseGuiding`. `UTCDate` is a `util::UtcOffset` anchored where the poll read it, or where this
+  `SideOfPier`, `IsPulseGuiding`. With the upstream's `CanPulseGuide` false, `IsPulseGuiding` is never asked (eleven
+  GETs) and is `PropertyNotImplemented` here, whatever the upstream would say, as for the Camera (#4022). `UTCDate` is a `util::UtcOffset` anchored where the poll read it, or where this
   server wrote it (decision 0014). An upstream `UTCDate` outside the years 1678 to 2261 (the span of the int64
   nanosecond `system_clock`, #3215) is refused with `DriverException`, as any malformed date; `SiderealTime` is served advanced by the frame's age. A stale frame
   is served; a latched fault refuses it; `DeviceState` is the telescope base's, its `TimeStamp` the frame's age.
@@ -254,7 +255,8 @@ bound. The mount rules apply on top (AGENTS.md: ConformU telescope runs on a bar
   `DeviceState` with them) serve the shared rate-offset model (`util::RateOffsetModel`, `util/rate_offset_model.h`):
   the frame's position at its `RightAscension` GET (`Frame::position_at`) plus the offsets times the time since.
   `RightAscensionRate` is seconds of RA per sidereal second and `DeclinationRate` arcseconds per SI second. The model
-  runs only while the frame says `Tracking` true, `Slewing`, `IsPulseGuiding` and `AtPark` false, no GoTo, Park,
+  runs only while the frame says `Tracking` true, `Slewing`, `IsPulseGuiding` and `AtPark` false (an upstream whose
+  `CanPulseGuide` is false is never guiding), no GoTo, Park,
   FindHome, flip or `MoveAxis` of this server runs, `TrackingRate` is sidereal, and the frame is not stale (decision
   0010 rule 6: a stale frame is served as it is); otherwise the frame is served as read. Before a
   `RightAscensionRate`, `DeclinationRate` or `TrackingRate` write goes out, the model re-anchors at the position the
@@ -270,8 +272,9 @@ bound. The mount rules apply on top (AGENTS.md: ConformU telescope runs on a bar
 - **Commands** refuse in the gate's order (`util/telescope_command_gate.h`): the argument ranges every telescope
   shares (`InvalidValue`), connected, the link fault; the upstream judges parked, Tracking and its own ranges, and its
   error passes through. The async slews, `Park`, `FindHome`, a `SideOfPier` write and a non-zero `MoveAxis` write
-  `Slewing` true through; only a poll writes it false, never a fault or a loss. `PulseGuide` writes `IsPulseGuiding`
-  true, `Unpark` `AtPark` false, the syncs the synced position; a coordinate slew or sync reads the upstream's targets
+  `Slewing` true through; only a poll writes it false, never a fault or a loss. `PulseGuide` is `MethodNotImplemented`
+  after the connection check, with nothing sent, where the Connect read `CanPulseGuide` false (#4022; one that did not
+  read is forwarded); else it writes `IsPulseGuiding` true, `Unpark` `AtPark` false, the syncs the synced position; a coordinate slew or sync reads the upstream's targets
   back (a read with no reply leaves them). `DestinationSideOfPier` is a live upstream GET in the command slot, so it
   can queue behind a slow motion PUT (each call is bounded by the 5 s per-call timeout).
 - **Stops.** `AbortSlew` and `MoveAxis(axis, 0)` are forwarded even while the link is faulted (refused only for a lost
@@ -300,7 +303,9 @@ bound. The mount rules apply on top (AGENTS.md: ConformU telescope runs on a bar
   kept across a Disconnect): the next Connect sends `AbortSlew` and `MoveAxis(axis, 0)` on every movable axis before
   the first frame, whatever `Slewing` reads. An upstream error answer counts as sent; a call with no reply fails the
   Connect and keeps it owed. An axis that was this server's jog (`relink_axes_`) and whose `AbortSlew` and
-  `MoveAxis(axis, 0)` were both refused stays its jog in the new session, with no cap. A motion PUT makes the motion this server's before it goes out (a PUT with no reply may
+  `MoveAxis(axis, 0)` were both refused stays its jog in the new session, with the normal cap, which the Connect starts
+  (#4022): a cap that cannot start fails the Connect, and a Connect that fails after the refused stops still owes them.
+  A stop the upstream took takes the axis out of `relink_axes_` at once, so no later relink takes it for a jog. A motion PUT makes the motion this server's before it goes out (a PUT with no reply may
   have started the mount); only an upstream error answer gives it back. A `MoveAxis` PUT with no reply also gets a
   best-effort stop at once, and stays capped when that stop is refused or gets no reply either.
 - **Disconnect** stops each axis this server's `MoveAxis` still runs, before the forwarded Disconnect. The stops run
@@ -388,7 +393,9 @@ bound. The upstream runs the exposure: no exposure body runs here, so there is n
   `ElectronsPerADU` and `FullWellCapacity`; the image bounds follow the new sensor size. A `Gain` write reads the last two only. The first read-back with no reply ends
   it: the values not read stay as held, and the write does not fail. **PulseGuide** (direction 0 to 3, a duration of 0 to
   `kDefaultMaxPulseGuideMs`, #2292) writes `IsPulseGuiding` true through, as the Telescope's does; the next poll
-  serves the upstream's answer. An `IsPulseGuiding` that is not polled keeps its error.
+  serves the upstream's answer. An `IsPulseGuiding` that is not polled keeps its error. With the upstream's
+  `CanPulseGuide` false it is `MethodNotImplemented` after the connection check, with nothing sent (#4022); a
+  `CanPulseGuide` that did not read is forwarded.
 - **AbortExposure and StopExposure** are forwarded even while the link is faulted (refused only for a lost link) and
   read `CameraState` back. They reach the upstream after an earlier command (the caller order), and they end an image
   download that runs (next bullet), also when the upstream then refuses the command.

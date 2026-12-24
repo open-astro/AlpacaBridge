@@ -15,7 +15,8 @@
 // stays here:
 //
 // - The frame (decision 0010): RightAscension, Declination, Altitude, Azimuth, SiderealTime, UTCDate, Slewing,
-//   Tracking, AtPark, AtHome, SideOfPier and IsPulseGuiding, twelve GETs per poll. They are clocks: SiderealTime is
+//   Tracking, AtPark, AtHome, SideOfPier and IsPulseGuiding, twelve GETs per poll (eleven where the upstream's
+//   CanPulseGuide is false: IsPulseGuiding is then not implemented, and not asked). They are clocks: SiderealTime is
 //   served advanced by the frame's age, UTCDate through util::UtcOffset anchored where it was read (decision 0014).
 //   While this server's RightAscensionRate or DeclinationRate offset runs, RightAscension and Declination serve the
 //   rate-offset model (util/rate_offset_model.h, #2923): the frame's position plus the offsets times its age.
@@ -661,8 +662,11 @@ public:
         });
     }
 
+    // Not implemented where the upstream's CanPulseGuide is false (#4022), after the connection check.
     void pulse_guide(int direction, int duration) override {
         util::check_pulse_guide_arguments(kLimits, direction, duration);
+        proxy_.with_connected(
+            [this](const Proxy::State&) { detail::refuse_missing_pulse_guide(settings_.can_pulse_guide); });
         require_frame();
         run([this, direction, duration](util::OperationContext& ctx) {
             proxy_.checked_put("pulseguide",
@@ -909,13 +913,15 @@ private:
     }
 
     // Whether the model may run for `frame`: the frame says Tracking true, Slewing false, IsPulseGuiding false and
-    // AtPark false (each read, not an error); no GoTo, Park, FindHome, flip or MoveAxis of this server runs; and
-    // TrackingRate is sidereal (ITelescopeV4: the offsets apply to sidereal tracking, and the model has no other term).
+    // AtPark false (each read, not an error, but a mount that cannot pulse guide is not guiding, #4022); no GoTo, Park,
+    // FindHome, flip or MoveAxis of this server runs; and TrackingRate is sidereal (ITelescopeV4: the offsets apply to
+    // sidereal tracking, and the model has no other term).
     bool offset_model_allowed_locked(const Frame& frame) const {
         const auto reads = [](const Answer<bool>& answer, bool value) {
             return answer.value && *answer.value == value;
         };
-        return reads(frame.tracking, true) && reads(frame.slewing, false) && reads(frame.is_pulse_guiding, false) &&
+        return reads(frame.tracking, true) && reads(frame.slewing, false) &&
+               (detail::cannot_pulse_guide(settings_.can_pulse_guide) || reads(frame.is_pulse_guiding, false)) &&
                reads(frame.at_park, false) && !driver_motion_ &&
                std::none_of(axis_moving_.begin(), axis_moving_.end(), [](bool m) { return m; }) &&
                settings_.tracking_rate.value.value_or(-1) == 0;
@@ -1109,9 +1115,11 @@ private:
 
     // The one end of this server's jog in a session, in the driver and in the lease book (#2856), under the state lock.
     // Only after the upstream took a stop of the axis or a command that replaces the jog (#3905, #4013): until then a
-    // Disconnect, the destructor, a relink and a replacing command must still find an axis to stop.
+    // Disconnect, the destructor, a relink and a replacing command must still find an axis to stop. The relink stop
+    // ends a jog of the lost session here too.
     void end_jog_locked(int axis) {
         axis_moving_[static_cast<std::size_t>(axis)] = false;
+        relink_axes_[static_cast<std::size_t>(axis)] = false;
         move_axis_leases().note_axis_stopped(axis);
         offset_model_.drop(proxy_.clock().now());
     }
@@ -1204,12 +1212,12 @@ private:
     }
 
     // At the end of a session (a Connect or a Disconnect), with no lock held but transition_mutex_: a link lost while
-    // this server's motion ran owes the relink stop (decision 0009, alternative E: a Disconnect leaves it owed). While
-    // one is owed, relink_axes_ keeps which axes were this server's.
+    // this server's motion ran owes the relink stop (decision 0009, alternative E: a Disconnect leaves it owed). So
+    // does a Connect that failed after its relink stop was refused, which left an axis this server's (#4022). While one
+    // is owed, relink_axes_ keeps which axes were this server's.
     void end_motion_session() {
-        const bool lost = proxy_.lost();  // takes the state lock itself
-        proxy_.with_state([this, lost](Proxy::State&) {
-            if (lost) {
+        proxy_.with_state([this](Proxy::State&) {
+            if (!proxy_.connected()) {
                 relink_stop_.note_link_lost(
                     driver_motion_ || std::any_of(axis_moving_.begin(), axis_moving_.end(), [](bool m) { return m; }));
             }
@@ -1224,7 +1232,8 @@ private:
     }
 
     // ── The MoveAxis cap (#2651) ─────────────────────────────────────────────────────────────────────────────────
-    // A non-zero MoveAxis starts a body in its axis's own slot: it waits through its context until the 60 s window
+    // A non-zero MoveAxis, or a Connect whose relink stops of an axis were all refused (#4022), starts a body in that
+    // axis's own slot: it waits through its context until the 60 s window
     // has passed, then runs util::run_verified_stop() for that axis and keeps the outcome for Slewing. A renewal
     // supersedes it, MoveAxis(axis, 0) and AbortSlew cancel it, a Connect or Disconnect joins it. Its stop runs as a
     // command (caller order), so it never reaches the upstream after a later client command.
@@ -1233,11 +1242,12 @@ private:
         for (auto& cap : move_axis_cap_) cap->cancel_all_and_join();
     }
 
-    // In the MoveAxis command body after its PUT, with no lock held (decision 0006 rule 4): a body of the command slot
-    // may start another slot (async_operation.h forbids only its own). A start the slot refuses leaves the move with no
-    // cap, so the axis is stopped and the call fails (fail closed): InvalidOperation ("try again") when a Connect or
-    // Disconnect is joining the caps (issue #1713), DriverException otherwise. An axis whose stop fails too stays this
-    // server's, so a Disconnect, a removal or a command that replaces the jog stops it.
+    // In the MoveAxis command body after its PUT, or in a Connect after a refused relink stop, with no lock held
+    // (decision 0006 rule 4): a body of the command slot may start another slot (async_operation.h forbids only its
+    // own). A start the slot refuses leaves the move with no cap, so the axis is stopped and the call fails (fail
+    // closed): InvalidOperation ("try again") when a Connect or Disconnect is joining the caps (issue #1713),
+    // DriverException otherwise. An axis whose stop fails too stays this server's, so a Disconnect, a removal, a
+    // command that replaces the jog or the next Connect's relink stop stops it.
     void start_move_axis_cap(int axis) {
         util::HoldWindow window;
         window.arm(proxy_.clock().now(), util::kMaxMoveAxisDuration);
@@ -1403,18 +1413,12 @@ private:
         s.guide_rate_declination = real("guideratedeclination");
         s.target_right_ascension = real("targetrightascension");
         s.target_declination = real("targetdeclination");
-        const auto running = send_relink_stop();
-        return [this, running] {
+        const bool stop_sent = send_relink_stop();
+        return [this, stop_sent] {
             settings_ = read_settings_;
-            if (!running) return;
+            if (!stop_sent) return;
             relink_stop_.stop_sent();
-            for (int axis = 0; axis < kAxes; ++axis) {
-                if ((*running)[static_cast<std::size_t>(axis)]) {
-                    axis_moving_[static_cast<std::size_t>(axis)] = true;
-                } else {
-                    end_jog_locked(axis);
-                }
-            }
+            axis_moving_ = std::exchange(relink_axes_, {false, false, false});
         };
     }
 
@@ -1422,11 +1426,12 @@ private:
     // with nobody in control. AbortSlew and MoveAxis(axis, 0) on every movable axis go out before any client command,
     // whatever the upstream's Slewing says (a stop on a still mount is harmless; a Slewing that reads false may be a
     // MoveAxis the upstream does not count as a slew). An upstream that answers them with an error has heard the stop;
-    // a call with no reply fails the Connect, and the stop stays owed for the next one. Returns nullopt when none was
-    // owed. Else the stop went out, and the Connect's store marks it sent; the result is each axis that was this
-    // server's jog and whose stops were all refused: it may still run, so it is this server's in the new session too.
-    std::optional<std::array<bool, kAxes>> send_relink_stop() {
-        if (!proxy_.with_state([this](const Proxy::State&) { return relink_stop_.stop_owed(); })) return std::nullopt;
+    // a call with no reply fails the Connect, and the stop stays owed for the next one. Returns false when none was
+    // owed. Else the stop went out, and the Connect's store marks it sent. An axis whose stops were all refused is
+    // still in relink_axes_: it may run, so it gets the MoveAxis cap here, before a client command can reach the
+    // driver, and the store makes it this server's jog in the new session. A cap that cannot start fails the Connect.
+    bool send_relink_stop() {
+        if (!proxy_.with_state([this](const Proxy::State&) { return relink_stop_.stop_owed(); })) return false;
         RemoteAlpacaClient& client = proxy_.client();
         const auto taken = [](const std::function<void()>& call) {
             try {
@@ -1442,23 +1447,34 @@ private:
         ALPACA_LOG_WARN(detail::kComponent,
                         "Relink: the link was lost while this server's motion ran; sending AbortSlew and "
                         "MoveAxis(axis, 0)");
-        const bool aborted = taken([&] { client.put("abortslew"); });
-        auto running = proxy_.with_state([this](const Proxy::State&) { return relink_axes_; });
-        if (aborted) running.fill(false);
+        if (taken([&] { client.put("abortslew"); })) {
+            proxy_.with_state([this](Proxy::State&) {
+                for (int axis = 0; axis < kAxes; ++axis) end_jog_locked(axis);
+            });
+        }
         for (int axis = 0; axis < kAxes; ++axis) {
             const auto& can_move = read_settings_.can_move_axis[static_cast<std::size_t>(axis)];
             if (!can_move.value.value_or(false)) continue;
-            if (taken([&] { put_axis_stop(axis); })) running[static_cast<std::size_t>(axis)] = false;
+            if (taken([&] { put_axis_stop(axis); })) {
+                proxy_.with_state([this, axis](Proxy::State&) { end_jog_locked(axis); });
+            }
         }
-        return running;
+        const auto running = proxy_.with_state([this](const Proxy::State&) { return relink_axes_; });
+        for (int axis = 0; axis < kAxes; ++axis) {
+            if (running[static_cast<std::size_t>(axis)]) start_move_axis_cap(axis);
+        }
+        return true;
     }
 
-    // One measurement of the upstream, with no lock held (decision 0016 rule 1): twelve GETs. Throws
-    // RemoteTransportError when a call gets no usable reply; an upstream error is kept in the frame. A sample begun
-    // after this server's last motion command that reads Slewing false ends this server's ownership of the motion.
+    // One measurement of the upstream, with no lock held (decision 0016 rule 1): twelve GETs, or eleven where the
+    // upstream cannot pulse guide (#4022). Throws RemoteTransportError when a call gets no usable reply; an upstream
+    // error is kept in the frame. A sample begun after this server's last motion command that reads Slewing false ends
+    // this server's ownership of the motion.
     Frame sample() {
         RemoteAlpacaClient& c = proxy_.client();
         const std::uint64_t seq = proxy_.with_state([this](const Proxy::State&) { return motion_seq_; });
+        const bool no_pulse_guide = proxy_.with_state(
+            [this](const Proxy::State&) { return detail::cannot_pulse_guide(settings_.can_pulse_guide); });
         Frame frame;
         frame.right_ascension = answer_of([&] { return c.get_double("rightascension"); });
         frame.position_at = proxy_.clock().now();
@@ -1483,7 +1499,8 @@ private:
         frame.at_park = answer_of([&] { return c.get_bool("atpark"); });
         frame.at_home = answer_of([&] { return c.get_bool("athome"); });
         frame.side_of_pier = answer_of([&] { return c.get_int("sideofpier"); });
-        frame.is_pulse_guiding = answer_of([&] { return c.get_bool("ispulseguiding"); });
+        frame.is_pulse_guiding =
+            no_pulse_guide ? detail::no_is_pulse_guiding() : answer_of([&] { return c.get_bool("ispulseguiding"); });
         if (frame.slewing.value && !*frame.slewing.value) {
             proxy_.with_state([this, seq](Proxy::State&) {
                 if (motion_seq_ == seq) driver_motion_ = false;
@@ -1508,7 +1525,9 @@ private:
     // write, cleared at Connect and Disconnect.
     util::RateOffsetModel offset_model_;
     util::RelinkMotionStop relink_stop_;
-    std::array<bool, kAxes> relink_axes_{false, false, false};  // axis_moving_ of the session that owes relink_stop_
+    // axis_moving_ of the session that owes relink_stop_, until the upstream took a stop of the axis or the Connect's
+    // store made it axis_moving_ again.
+    std::array<bool, kAxes> relink_axes_{false, false, false};
     // The Connect's reads before the store, under transition_mutex_ (only the connect path touches it).
     Settings read_settings_;
 
