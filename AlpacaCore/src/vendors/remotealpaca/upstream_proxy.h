@@ -76,6 +76,11 @@ inline constexpr int kFailuresToLatch = 3;
 inline constexpr std::chrono::seconds kUpstreamConnectBound{30};
 inline constexpr std::chrono::milliseconds kUpstreamConnectingPoll{100};
 
+// put_stop(): how often a stop with no usable reply is sent, and how long each try waits. Shorter than
+// kRemoteCallTimeout, because the command slot (or a driver's destructor) stays busy for every try.
+inline constexpr int kStopTries = 3;
+inline constexpr std::chrono::milliseconds kStopTryTimeout{2000};
+
 // One upstream answer: its value, or the upstream's error, kept to be thrown unchanged (decision 0023 rule 5).
 template <class T>
 struct Answer {
@@ -378,11 +383,27 @@ public:
     // The PUT of every command that is not a stop, in its body: NotConnected, and nothing sent, once a Disconnect has
     // begun, or when the link went or a Connect began since the command's caller entered run_command(). So a command
     // queued behind another never reaches the upstream after the Disconnect that followed it. A stop (Halt, HaltCover,
-    // AbortSlew, AbortExposure, StopExposure, CancelAsync, MoveAxis(axis, 0)) goes out through client() instead: it is
-    // always safe.
+    // AbortSlew, AbortExposure, StopExposure, CancelAsync, MoveAxis(axis, 0)) goes out through client() or put_stop()
+    // instead: it is always safe.
     void checked_put(const std::string& member, const RemoteParams& params = {}) {
         require_sendable();
         client_.put(member, params);
+    }
+
+    // A stop that is sent again when it gets no usable reply, at most `tries` times in all; then the last try's error.
+    // An upstream error is an answer, and a refused connection is a lost link: neither is sent again. For the stops
+    // that nothing repeats later: HaltCover (decision 0030 rule 2) and the Telescope destructor's jog stops.
+    void put_stop(const std::string& member, const RemoteParams& params = {}, int tries = kStopTries) {
+        for (;; --tries) {
+            try {
+                client_.put(member, params, kStopTryTimeout);
+                return;
+            } catch (const RemoteConnectRefused&) {
+                throw;
+            } catch (const RemoteTransportError&) {
+                if (tries <= 1) throw;
+            }
+        }
     }
 
     // checked_put()'s check, for a body that must do something between the check and its call.
