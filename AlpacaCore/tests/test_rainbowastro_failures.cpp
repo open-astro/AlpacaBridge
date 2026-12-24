@@ -747,8 +747,8 @@ void land_and_settle(Rig& rig) {
 }  // namespace
 
 // Falsified by: rainbowastro_telescope_driver.cpp land_motion() waiting the settle time out before the landing work or
-// in the body, pulse_guide(), clear_kept_errors_locked() or move_axis_stop_locked() not calling settle_.clear(),
-// the zero-duration pulse calling it, or motion_active_locked() counting the settle time as motion (Sync refused).
+// in the body, clear_kept_errors_locked() or move_axis_stop_locked() not calling settle_.clear(), or
+// motion_active_locked() counting the settle time as motion (Sync refused).
 TEST_CASE("Rainbow Astro Telescope Driver - a motion command in the settle time is accepted and ends it (#3909)",
           "[rainbowastro][telescope][unit]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
@@ -760,15 +760,6 @@ TEST_CASE("Rainbow Astro Telescope Driver - a motion command in the settle time 
     CHECK(d.get_tracking());
     CHECK(std::abs(d.get_declination() + 55.0) < 0.01);
 
-    SECTION("PulseGuide") {
-        d.pulse_guide(2, 0);  // moves nothing
-        CHECK(d.get_slewing());
-        d.pulse_guide(2, 500);
-        CHECK(rig.sent(":Me#"));
-        CHECK(d.get_is_pulse_guiding());
-        CHECK_FALSE(d.get_slewing());
-        REQUIRE(step_parked(rig, [&] { return !d.get_is_pulse_guiding(); }));
-    }
     SECTION("MoveAxis") {
         d.move_axis(0, 37.0 * kSidereal);
         CHECK(rig.sent(":Me#"));
@@ -834,6 +825,36 @@ TEST_CASE("Rainbow Astro Telescope Driver - a motion command in the settle time 
     CHECK(rig.mount.protocol_violations().empty());
 }
 
+// Falsified by: rainbowastro_telescope_driver.cpp pulse_guide() not reading settle_.active() (the pulse goes out), or
+// calling settle_.clear() before it refuses.
+TEST_CASE("Rainbow Astro Telescope Driver - a PulseGuide in the settle time is refused and does not end it (#3909)",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    const auto start = rig.clock.now();
+    land_and_settle(rig);
+    const auto landed_before = rig.clock.now();
+    for (const int duration : {0, 500}) {
+        for (const int direction : {0, 1, 2, 3}) {
+            CAPTURE(duration, direction);
+            CHECK(alpaca_error_message([&] { d.pulse_guide(direction, duration); }, AlpacaError::InvalidOperation) ==
+                  "PulseGuide is not allowed until the settle time has ended");
+        }
+    }
+    CHECK_FALSE(d.get_is_pulse_guiding());
+    CHECK(rig.mount.count(":RG#") == 0);  // no pulse goes out without the guide speed
+    CHECK(d.get_slewing());
+    // The settle time runs in full: it ends 300 s after the landing.
+    REQUIRE(rig.step_until([&] { return !d.get_slewing(); }, 1s));
+    CHECK(rig.clock.now() - start >= 300s);
+    CHECK(rig.clock.now() - landed_before <= 300s);
+    d.pulse_guide(2, 500);
+    CHECK(rig.sent(":Me#"));
+    CHECK_FALSE(d.get_slewing());
+    REQUIRE(step_parked(rig, [&] { return !d.get_is_pulse_guiding(); }));
+}
+
 // Falsified by: rainbowastro_telescope_driver.cpp cancel_session_work_locked() not calling settle_.clear() (Slewing
 // after the Connect), or motion_owed_on_loss_locked() counting the settle time as motion (the :Q#).
 TEST_CASE("Rainbow Astro Telescope Driver - a link lost in the settle time ends it and owes no stop (#3909)",
@@ -850,7 +871,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - a link lost in the settle time ends 
 }
 
 // Falsified by: rainbowastro_telescope_driver.cpp wait_for_motion() returning at the landing (its settle_.active()
-// check removed), or pulse_guide() not calling settle_.clear() (the wait goes on after the pulse).
+// check removed), pulse_guide() ending the settle time, or move_axis_stop_locked() not ending it.
 TEST_CASE("Rainbow Astro Telescope Driver - a synchronous slew returns when its settle time ends (#3909)",
           "[rainbowastro][telescope][unit]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
@@ -869,7 +890,10 @@ TEST_CASE("Rainbow Astro Telescope Driver - a synchronous slew returns when its 
         rig.mount.land_goto_now();
         run_parked(rig, 20s);
         CHECK_FALSE(returned());
-        d.pulse_guide(2, 100);
+        CHECK(error_code_of([&] { d.pulse_guide(2, 100); }) == AlpacaError::InvalidOperation);
+        run_parked(rig, 5s);
+        CHECK_FALSE(returned());
+        d.move_axis(0, 0.0);
         CHECK(step_parked(rig, returned));
         CHECK(rig.clock.now() - start < 30s);
         CHECK_NOTHROW(slew.get());
