@@ -7952,7 +7952,7 @@ int last_command_index(const FakeIoptronMount& mount, const std::string& prefix)
 }  // namespace
 
 // Review of #2821: a client's Tracking write while the stop check runs wins over the pending restore.
-// Falsified by: ioptron_telescope_driver.cpp set_tracking() not clearing stop_verify_restore_tracking_.
+// Falsified by: ioptron_telescope_driver.cpp set_tracking() not writing tracking_after_motion_.
 TEST_CASE("iOptron motion bound - a Tracking write before the deadline stop verifies cancels the restore",
           "[ioptron][telescope][unit][fake][goto-safety]") {
     FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
@@ -7984,8 +7984,8 @@ TEST_CASE("iOptron motion bound - a Tracking write before the deadline stop veri
     driver->set_connected(false);
 }
 
-// Falsified by: ioptron_telescope_driver.cpp stop_bounded_motion_locked() not handing restore_tracking to
-// request_stop_verify_locked().
+// Falsified by: ioptron_telescope_driver.cpp stop_bounded_motion_locked() not calling
+// owe_tracking_after_stop_locked().
 TEST_CASE("iOptron motion bound - a slew-bound stop of an equatorial GOTO leaves Tracking on",
           "[ioptron][telescope][unit][fake][goto-safety]") {
     FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);

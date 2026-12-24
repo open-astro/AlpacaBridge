@@ -10,8 +10,8 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
-// Issues #4017 and #4032: what Tracking reads after a jog that began during a GOTO, after an AbortSlew that follows
-// one, and after a blocking slew that failed, and a PulseGuide while the check of a stop runs.
+// Issues #4017 and #4032: what Tracking reads after the stop of a GOTO or a jog, after a blocking slew that failed, and
+// a PulseGuide while the check of a stop runs.
 
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/vendor/ioptron/ioptron_protocol_wrapper.h>
@@ -77,10 +77,19 @@ struct Rig {
         REQUIRE(driver->get_slewing());
         untracks = mount.count(":ST0#");
     }
+    // The next async slews wait for the gate before their :MS1#.
+    void hold_slews(alpacacore::test::Latch& gate) {
+        io::seams_for_testing(*driver).slew_spawn.set([&gate](std::function<void()> body) {
+            return std::thread([&gate, body = std::move(body)] {
+                gate.block();
+                body();
+            });
+        });
+    }
     void jog() { driver->move_axis(0, driver->get_axis_rate_range(0).second); }
     // The scripted :ST1#/:ST0# set the status; on a real mount the GOTO moves on.
-    void stop_jog_in_goto(int axis = 0) {
-        driver->move_axis(axis, 0.0);
+    void stop_jog_in_goto() {
+        driver->move_axis(0, 0.0);
         mount.set_system_status(2);
         advance_polling(clock, 3s);
     }
@@ -316,60 +325,6 @@ TEST_CASE("iOptron PulseGuide - accepted after a stop check that ended with an e
     CHECK(rig.mount.count(":Z") == 1);
 }
 
-// Issue #4032: the GOTO runs on under a MoveAxis, so the stop ends that GOTO as it does with no MoveAxis.
-TEST_CASE("iOptron AbortSlew - a MoveAxis during the GOTO does not change the Tracking that the stop leaves",
-          "[ioptron][telescope][unit][fake][motion-end-tracking]") {
-    const bool alt_az = GENERATE(false, true);
-    const int axis = GENERATE(0, 1);
-    const std::string how = GENERATE("no MoveAxis", "MoveAxis 0", "a jog", "a jog and its MoveAxis 0");
-    CAPTURE(alt_az, axis, how);
-    Rig rig;
-    rig.start_goto(alt_az);
-    if (how.starts_with("a jog")) rig.driver->move_axis(axis, rig.driver->get_axis_rate_range(axis).second);
-    if (how.ends_with("MoveAxis 0")) rig.stop_jog_in_goto(axis);
-    rig.driver->abort_slew();
-    advance_polling(rig.clock, 5s);
-    CHECK(rig.driver->get_tracking() == !alt_az);
-    if (alt_az) {
-        CHECK_NOTHROW(rig.driver->slew_to_alt_az_async(70.0, 120.0));
-    } else {
-        CHECK_NOTHROW(rig.driver->slew_to_coordinates_async(6.5, -80.0));
-    }
-}
-
-TEST_CASE("iOptron AbortSlew - the client's Tracking write during the GOTO holds after a MoveAxis 0",
-          "[ioptron][telescope][unit][fake][motion-end-tracking]") {
-    const bool alt_az = GENERATE(false, true);
-    const bool write_first = GENERATE(false, true);
-    CAPTURE(alt_az, write_first);
-    Rig rig;
-    rig.start_goto(alt_az);
-    if (!write_first) rig.stop_jog_in_goto();
-    rig.driver->set_tracking(alt_az);  // the opposite of how the GOTO ends
-    rig.mount.set_system_status(2);
-    advance_polling(rig.clock, 3s);
-    if (write_first) rig.stop_jog_in_goto();
-    rig.driver->abort_slew();
-    advance_polling(rig.clock, 5s);
-    CHECK(rig.driver->get_tracking() == alt_az);
-}
-
-// Unpark on a mount that is not parked ends no GOTO, also not one under a MoveAxis.
-TEST_CASE("iOptron AbortSlew - an Unpark during the GOTO does not change the Tracking that the stop leaves",
-          "[ioptron][telescope][unit][fake][motion-end-tracking]") {
-    const bool alt_az = GENERATE(false, true);
-    const bool stop_axis = GENERATE(false, true);
-    CAPTURE(alt_az, stop_axis);
-    Rig rig;
-    rig.start_goto(alt_az);
-    if (stop_axis) rig.stop_jog_in_goto();
-    rig.driver->unpark();
-    advance_polling(rig.clock, 3s);
-    rig.driver->abort_slew();
-    advance_polling(rig.clock, 5s);
-    CHECK(rig.driver->get_tracking() == !alt_az);
-}
-
 // A Park or FindHome replaces the GOTO, and its stop leaves Tracking alone (#2000).
 TEST_CASE("iOptron AbortSlew - a Park or FindHome during the GOTO gets no Tracking command, also after a MoveAxis 0",
           "[ioptron][telescope][unit][fake][motion-end-tracking]") {
@@ -403,12 +358,7 @@ TEST_CASE("iOptron AbortSlew - an Alt/Az slew that a MoveAxis ended before its G
         advance_polling(rig.clock, 3s);
     }
     alpacacore::test::Latch gate;
-    io::seams_for_testing(*rig.driver).slew_spawn.set([&gate](std::function<void()> body) {
-        return std::thread([&gate, body = std::move(body)] {
-            gate.block();
-            body();
-        });
-    });
+    rig.hold_slews(gate);
     rig.driver->slew_to_alt_az_async(80.0, 120.0);
     REQUIRE(gate.wait_entered());
     if (other == "Unpark before") rig.driver->unpark();
@@ -423,31 +373,14 @@ TEST_CASE("iOptron AbortSlew - an Alt/Az slew that a MoveAxis ended before its G
     CHECK_FALSE(rig.driver->get_tracking());
 }
 
-// The mount refuses the second GOTO and runs the first one on, which the driver no longer follows.
-TEST_CASE("iOptron AbortSlew - a refused second slew does not change the Tracking that the stop leaves",
-          "[ioptron][telescope][unit][fake][motion-end-tracking]") {
-    const std::string then = GENERATE("AbortSlew", "MoveAxis 0", "a jog", "Unpark");
-    CAPTURE(then);
-    Rig rig;
-    rig.start_goto(/*alt_az=*/false);
-    rig.mount.set_reject_goto(true);
-    rig.driver->slew_to_coordinates_async(7.0, -80.0);
-    REQUIRE(step_until(rig.clock, [&] { return !rig.slewing_error().empty(); }, {.limit = 10s}));
-    if (then == "MoveAxis 0") rig.stop_jog_in_goto();
-    if (then == "a jog") rig.jog();
-    if (then == "Unpark") rig.driver->unpark();
-    rig.driver->abort_slew();
-    advance_polling(rig.clock, 5s);
-    CHECK(rig.driver->get_tracking());
-}
-
 // A GOTO that has ended is not the motion that a later AbortSlew stops.
 TEST_CASE("iOptron AbortSlew - a GOTO that ended gets no Tracking command from a later AbortSlew",
           "[ioptron][telescope][unit][fake][motion-end-tracking]") {
     const std::string end = GENERATE("landed", "landed under a MoveAxis 0", "landed after a refused slew", "stopped",
-                                     "stopped in a disconnect");
+                                     "stopped far from the target", "stopped in a disconnect");
     CAPTURE(end);
     Rig rig;
+    if (end == "stopped far from the target") rig.mount.set_landing_ra_error(9000.0);
     rig.start_goto(/*alt_az=*/false);
     if (end == "landed under a MoveAxis 0") rig.stop_jog_in_goto();
     if (end == "landed after a refused slew") {
@@ -459,8 +392,12 @@ TEST_CASE("iOptron AbortSlew - a GOTO that ended gets no Tracking command from a
     } else if (end.starts_with("landed")) {
         rig.land();
         REQUIRE(step_until(rig.clock, [&] { return !rig.driver->get_slewing(); }, {.limit = 20s}));
+    } else if (end == "stopped far from the target") {
+        rig.mount.set_system_status(0);
+        REQUIRE(step_until(rig.clock, [&] { return !rig.slewing_error().empty(); }, {.limit = 20s}));
     } else if (end == "stopped") {
         rig.driver->abort_slew();
+        advance_polling(rig.clock, 1s);  // a status shows the mount at rest
     } else {
         rig.driver->set_connected(false);
         rig.driver->set_connected(true);
@@ -485,4 +422,244 @@ TEST_CASE("iOptron Unpark - clears the stored Slewing error while a GOTO runs on
     CHECK(rig.slewing_error() == "");
     advance_polling(rig.clock, 5s);
     CHECK(rig.slewing_error() == "");
+}
+
+// Issue #4032: what Tracking is after each stop, whatever came between the GOTO and that stop. The firmware leaves the
+// mount untracked at a :Q# (#2000), or keeps its Tracking.
+TEST_CASE("iOptron Tracking after a stop - it is what the motion leaves, whatever came before the stop",
+          "[ioptron][telescope][unit][fake][motion-end-tracking]") {
+    const bool alt_az = GENERATE(false, true);
+    const std::string stop = GENERATE("AbortSlew", "MoveAxis 0");
+    const bool firmware_keeps_tracking = GENERATE(false, true);
+    const std::string before = GENERATE(
+        "nothing", "MoveAxis 0", "a jog", "a jog and its MoveAxis 0", "Unpark", "MoveAxis 0 and Unpark",
+        "the client's Tracking write", "MoveAxis 0 and the client's Tracking write", "a refused equatorial slew",
+        "a refused Alt/Az slew", "a refused equatorial slew and a jog", "the deadline", "the deadline and a jog",
+        "the deadline and an Unpark", "the deadline and the client's Tracking write", "a blocking timeout");
+    CAPTURE(alt_az, before, stop, firmware_keeps_tracking);
+    const auto contains = [&](const char* text) { return before.find(text) != std::string::npos; };
+    const bool stopped = contains("deadline") || contains("timeout") || stop == "AbortSlew";
+    if (firmware_keeps_tracking && !stopped) return;  // no :Q#
+    Rig rig;
+    const bool written = contains("Tracking write");
+    const bool tracking = alt_az == written;  // the client writes the opposite of how the GOTO ends
+    const auto send_stop = [&] { stop == "AbortSlew" ? rig.driver->abort_slew() : rig.driver->move_axis(0, 0.0); };
+    // On a real mount the GOTO moves on after a tracking command.
+    const auto goto_moves_on = [&] {
+        rig.mount.set_system_status(2);
+        advance_polling(rig.clock, 3s);
+    };
+    const auto keep_at_stop = [&](bool on) {
+        if (firmware_keeps_tracking) rig.mount.set_status_on_command(":Q#", on ? 1 : 0);
+    };
+    keep_at_stop(!alt_az);
+
+    if (before == "a blocking timeout") {
+        rig.set_tracking(!alt_az);
+        bool failed = false;
+        REQUIRE_FALSE(run_stepping_clock(rig.clock, [&] {
+            try {
+                alt_az ? rig.driver->slew_to_alt_az(80.0, 120.0) : rig.driver->slew_to_coordinates(6.0, -80.0);
+            } catch (const AlpacaException&) {
+                failed = true;
+                send_stop();
+            }
+        }));
+        REQUIRE(failed);
+    } else {
+        rig.start_goto(alt_az);
+        if (contains("deadline")) {
+            REQUIRE(step_until(rig.clock, [&] { return rig.mount.count(":Q#") == 1; }, {.limit = 310s}));
+        }
+        if (contains("refused")) {
+            rig.mount.set_reject_goto(true);
+            contains("Alt/Az") ? rig.driver->slew_to_alt_az_async(70.0, 120.0)
+                               : rig.driver->slew_to_coordinates_async(7.0, -80.0);
+            REQUIRE(step_until(rig.clock, [&] { return !rig.slewing_error().empty(); }, {.limit = 10s}));
+        }
+        if (contains("a jog")) rig.jog();
+        if (contains("MoveAxis 0")) rig.stop_jog_in_goto();
+        if (contains("Unpark")) rig.driver->unpark();
+        if (written) {
+            rig.driver->set_tracking(tracking);
+            keep_at_stop(tracking);
+            if (!contains("deadline")) goto_moves_on();
+        }
+        send_stop();
+    }
+    if (!stopped) {
+        goto_moves_on();
+        rig.land();
+    }
+    advance_polling(rig.clock, 5s);
+    CHECK(rig.driver->get_tracking() == tracking);
+}
+
+// Firmware that reads status 2 during a pulse (#843) hides Tracking. No :MS1# went out, so the client's Tracking stays.
+TEST_CASE("iOptron Tracking after a stop - a pulse that reads as a slew does not hide the client's Tracking",
+          "[ioptron][telescope][unit][fake][motion-end-tracking]") {
+    const std::string slew = GENERATE("none", "equatorial", "Alt/Az");
+    const bool jog = GENERATE(false, true);
+    const std::string stop = GENERATE("AbortSlew", "MoveAxis 0");
+    CAPTURE(slew, jog, stop);
+    Rig rig;
+    rig.set_tracking(true);
+    rig.driver->pulse_guide(0, 9000);
+    rig.mount.set_system_status(2);
+    advance_polling(rig.clock, 1s);
+    alpacacore::test::Latch gate;
+    rig.hold_slews(gate);
+    if (slew == "equatorial") rig.driver->slew_to_coordinates_async(6.0, -80.0);
+    if (slew == "Alt/Az") rig.driver->slew_to_alt_az_async(80.0, 120.0);
+    if (slew != "none") REQUIRE(gate.wait_entered());
+    jog ? rig.jog() : rig.driver->move_axis(0, 0.0);  // ends the slew before its :MS1#
+    gate.release();
+    const int untracks = rig.mount.count(":ST0#");
+    stop == "AbortSlew" ? rig.driver->abort_slew() : rig.driver->move_axis(0, 0.0);
+    CHECK(rig.mount.count(":MS1#") == 0);
+    CHECK(rig.mount.count(":ST0#") == untracks);
+    rig.mount.set_system_status(1);  // the pulse ended, and no :ST0# went out
+    advance_polling(rig.clock, 10s);
+    CHECK(rig.driver->get_tracking());
+}
+
+TEST_CASE("iOptron AbortSlew - a Tracking restore that could not be sent goes out once the stop is verified",
+          "[ioptron][telescope][unit][fake][motion-end-tracking]") {
+    Rig rig;
+    rig.start_goto(/*alt_az=*/false);
+    alpacacore::test::SendFaultGuard<io::iOptronProtocolWrapper> fault(
+        EHOSTUNREACH, [&](const std::string& command) { return command == ":ST1#" && fault.failed() == 0; });
+    fault.arm();
+    CHECK_THROWS_AS(rig.driver->abort_slew(), AlpacaException);
+    CHECK(rig.stop_check_ends());
+    advance_polling(rig.clock, 5s);
+    CHECK(fault.failed() == 1);
+    CHECK(rig.driver->get_tracking());
+}
+
+// Firmware that leaves the mount untracked at a :Q#: the one that the check sends again undoes the first :ST1#.
+TEST_CASE("iOptron AbortSlew - a stop that is sent again restores Tracking after it",
+          "[ioptron][telescope][unit][fake][motion-end-tracking]") {
+    Rig rig;
+    rig.mount.ignore_stops(1);
+    rig.start_goto(/*alt_az=*/false);
+    rig.driver->abort_slew();
+    rig.mount.set_on_command([&](const std::string& command) {
+        if (command == ":Q#") rig.mount.set_system_status(0);
+    });
+    CHECK(rig.stop_check_ends());
+    advance_polling(rig.clock, 5s);
+    CHECK(rig.mount.count(":Q#") == 2);
+    CHECK(rig.driver->get_tracking());
+}
+
+// The mount may have taken the Alt/Az GOTO, and that request needs Tracking off, whatever the first GOTO leaves.
+TEST_CASE("iOptron AbortSlew - an Alt/Az slew with no reply during an equatorial GOTO leaves Tracking off",
+          "[ioptron][telescope][unit][fake][motion-end-tracking]") {
+    Rig rig;
+    rig.mount.ignore_stops(1);  // the driver's own stop, so the mount still moves at the AbortSlew
+    rig.start_goto(/*alt_az=*/false);
+    rig.mount.set_goto_reply("", /*moves=*/false);
+    rig.driver->slew_to_alt_az_async(80.0, 120.0);
+    REQUIRE(wait_until([&] { return !rig.slewing_error().empty(); }));
+    const int restores = rig.mount.count(":ST1#");
+    rig.driver->abort_slew();
+    advance_polling(rig.clock, 5s);
+    CHECK(rig.mount.count(":ST1#") == restores);
+    CHECK_FALSE(rig.driver->get_tracking());
+}
+
+TEST_CASE("iOptron Unpark - one that ends the check of a deadline stop restores Tracking",
+          "[ioptron][telescope][unit][fake][motion-end-tracking]") {
+    Rig rig;
+    rig.start_goto(/*alt_az=*/false);
+    REQUIRE(step_until(rig.clock, [&] { return rig.mount.count(":Q#") == 1; }, {.limit = 310s}));
+    rig.driver->unpark();
+    advance_polling(rig.clock, 5s);
+    CHECK(rig.driver->get_tracking());
+}
+
+TEST_CASE("iOptron Tracking - a write while the check of a deadline stop runs is not sent again",
+          "[ioptron][telescope][unit][fake][motion-end-tracking]") {
+    Rig rig;
+    rig.start_goto(/*alt_az=*/false);
+    const int restores = rig.mount.count(":ST1#");
+    REQUIRE(step_until(rig.clock, [&] { return rig.mount.count(":Q#") == 1; }, {.limit = 310s}));
+    rig.driver->set_tracking(true);
+    for (int i = 0; i < 20; ++i) advance_polling(rig.clock, 250ms);  // the check reads and ends
+    CHECK(rig.mount.count(":ST1#") == restores + 1);
+    CHECK(rig.driver->get_tracking());
+}
+
+// The Alt/Az GOTO runs on under the jog, and the equatorial one never went out.
+TEST_CASE("iOptron MoveAxis - a jog that ends an equatorial slew before its GOTO keeps what the Alt/Az GOTO leaves",
+          "[ioptron][telescope][unit][fake][motion-end-tracking]") {
+    Rig rig;
+    rig.start_goto(/*alt_az=*/true);
+    alpacacore::test::Latch gate;
+    rig.hold_slews(gate);
+    rig.driver->slew_to_coordinates_async(6.0, -80.0);
+    REQUIRE(gate.wait_entered());
+    const int restores = rig.mount.count(":ST1#");
+    rig.jog();
+    gate.release();
+    rig.driver->abort_slew();
+    advance_polling(rig.clock, 5s);
+    CHECK(rig.mount.count(":ST1#") == restores);
+    CHECK_FALSE(rig.driver->get_tracking());
+}
+
+// A refused slew stopped the jog, or the hand controller parked the mount: that jog owes no Tracking any more.
+TEST_CASE("iOptron MoveAxis - a jog that something else ended sends no Tracking command later",
+          "[ioptron][telescope][unit][fake][motion-end-tracking]") {
+    const std::string end = GENERATE("a refused slew", "parked, MoveAxis 0", "parked, AbortSlew");
+    CAPTURE(end);
+    Rig rig;
+    rig.set_tracking(true);
+    rig.jog();
+    if (end == "a refused slew") {
+        rig.mount.set_reject_goto(true);
+        rig.driver->slew_to_coordinates_async(6.0, -80.0);
+        REQUIRE(step_until(rig.clock, [&] { return !rig.slewing_error().empty(); }, {.limit = 10s}));
+    } else {
+        rig.mount.set_system_status(6);
+        advance_polling(rig.clock, 1s);
+        require_alpaca_error(
+            [&] { end == "parked, AbortSlew" ? rig.driver->abort_slew() : rig.driver->move_axis(0, 0.0); },
+            alpacacore::AlpacaError::InvalidWhileParked);
+    }
+    rig.mount.set_system_status(0);  // the hand controller
+    advance_polling(rig.clock, 3s);
+    const int restores = rig.mount.count(":ST");
+    rig.driver->move_axis(0, 0.0);
+    CHECK(rig.mount.count(":ST") == restores);
+}
+
+// The first status after the Park can still be the old one, which reads tracking.
+TEST_CASE("iOptron MoveAxis - a jog during a Park does not turn Tracking on",
+          "[ioptron][telescope][unit][fake][motion-end-tracking]") {
+    Rig rig;
+    rig.set_tracking(true);
+    const int restores = rig.mount.count(":ST1#");
+    rig.driver->park();
+    advance_polling(rig.clock, 250ms);
+    rig.mount.set_system_status(2);
+    advance_polling(rig.clock, 1s);
+    rig.jog();
+    rig.driver->move_axis(0, 0.0);
+    CHECK(rig.mount.count(":ST1#") == restores);
+}
+
+TEST_CASE("iOptron AbortSlew - a status that read stopped too early does not change the Tracking that the stop leaves",
+          "[ioptron][telescope][unit][fake][motion-end-tracking]") {
+    Rig rig;
+    rig.mount.set_landing_ra_error(5000.0);
+    rig.mount.set_position_drift_per_read(400.0);
+    rig.start_goto(/*alt_az=*/false);
+    rig.mount.set_system_status(0);
+    advance_polling(rig.clock, 250ms);
+    REQUIRE(rig.driver->get_slewing());
+    rig.stop_jog_in_goto();
+    rig.driver->abort_slew();
+    CHECK(rig.driver->get_tracking());
 }
