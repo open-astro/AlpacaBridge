@@ -2261,7 +2261,6 @@ TEST_CASE("Remote Alpaca Camera Driver - a telemetry member the Connect read as 
 
 // #3922: an upstream whose CanPulseGuide is false may still answer IsPulseGuiding with a value. ICameraV4 wants
 // PropertyNotImplemented there, so this server gives it, asks the upstream nothing and leaves DeviceState without it.
-// An accepted PulseGuide changes no part of that.
 TEST_CASE("Remote Alpaca Camera Driver - IsPulseGuiding is not implemented where the upstream cannot pulse guide",
           "[remotealpaca][camera][unit]") {
     Rig rig;
@@ -2277,14 +2276,39 @@ TEST_CASE("Remote Alpaca Camera Driver - IsPulseGuiding is not implemented where
     rig.connect();
     CHECK(code() == AlpacaError::PropertyNotImplemented);
     CHECK_FALSE(in_device_state());
-    c.pulse_guide(0, 100);
-    CHECK(code() == AlpacaError::PropertyNotImplemented);
     rig.poll();
     CHECK(code() == AlpacaError::PropertyNotImplemented);
     CHECK_FALSE(in_device_state());
     CHECK(rig.upstream.calls("ispulseguiding") == 0);
     c.set_connected(false);
     CHECK(code() == AlpacaError::NotConnected);
+}
+
+// #4022: the upstream takes a PulseGuide against its own CanPulseGuide, so this server refuses it. A CanPulseGuide that
+// did not read says nothing about the camera, so the upstream judges the call.
+TEST_CASE("Remote Alpaca Camera Driver - PulseGuide is not implemented where the upstream's CanPulseGuide is false",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    auto& c = *rig.driver;
+    const auto pulse = [&c] { return error_code_of([&] { c.pulse_guide(0, 100); }); };
+    SECTION("false: refused after the connection check, nothing sent") {
+        rig.upstream.set("canpulseguide", "false");
+        CHECK(pulse() == AlpacaError::NotConnected);
+        rig.connect();
+        CHECK(pulse() == AlpacaError::MethodNotImplemented);
+        require_alpaca_error([&] { c.pulse_guide(4, 100); }, AlpacaError::InvalidValue);  // the argument first
+        rig.fault();
+        CHECK(pulse() == AlpacaError::MethodNotImplemented);
+        CHECK(rig.upstream.calls("pulseguide") == 0);
+        c.set_connected(false);
+        CHECK(pulse() == AlpacaError::NotConnected);
+    }
+    SECTION("not read: forwarded") {
+        rig.upstream.set_error("canpulseguide", 0x500, "busy");
+        rig.connect();
+        CHECK(pulse() == 0);
+        CHECK(rig.upstream.calls("pulseguide") == 1);
+    }
 }
 
 // #3922: an upstream that answers PropertyNotImplemented for IsPulseGuiding has answered. Its error passes through and

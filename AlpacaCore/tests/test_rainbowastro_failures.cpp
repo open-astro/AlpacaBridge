@@ -1937,6 +1937,50 @@ TEST_CASE("Rainbow Astro Telescope Driver - a Sync publishes the Dec-axis zero a
     CHECK(d.action("motionsafety", "").find("mechanical") != std::string::npos);
 }
 
+// #4018: the Sync near the pole reached the mount and moved the :CG3# zero (by 100 degrees here), and then the
+// read-back failed. The zero and the axis angles from before it are dropped, so no poll puts the new :CY# angle with
+// the old zero: SideOfPier and the Dec wire direction stay right, and the poll reads the zero again.
+TEST_CASE("Rainbow Astro Telescope Driver - a Sync whose read-back fails drops the Dec-axis zero (#4018)",
+          "[rainbowastro][telescope][unit][goto-safety]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.mount.set_sync_cg3_shift(100.0);
+    const auto& model = rig.mount.motion();
+    rig.mount.set_position(std::fmod(model.lst_hours() - 2.0 + 24.0, 24.0), 85.0);  // pierEast: :CY# 85, :CG3# 0
+    REQUIRE(connect_paused_error(rig).empty());
+    d.set_tracking(true);
+    REQUIRE(d.get_side_of_pier() == 0);
+    const double ra = d.get_right_ascension();
+    const double dec = d.get_declination();
+    const int zeros = rig.mount.count(":CG3#");
+    const auto sync = [&] { d.sync_to_coordinates(ra, dec); };
+    SECTION(":GR# is not answered") {
+        rig.mount.go_silent(":GR#", 1);
+        CHECK(contains(error_text(sync), "read back (:GR#)"));
+    }
+    SECTION(":GD# is not answered") {
+        rig.mount.go_silent(":GD#", 1);
+        CHECK(contains(error_text(sync), "read back (:GD#)"));
+    }
+    SECTION("the position is not confirmed") {
+        rig.mount.override_reply(":GD#", ":GD+80*00'00.0#", 1);
+        CHECK(contains(error_text(sync), "was not confirmed"));
+    }
+    REQUIRE(rig.mount.count(":Ck") == 1);
+    REQUIRE(rig.mount.count(":CG3#") == zeros);
+    CHECK(d.action("motionsafety", "").find("mechanical") == std::string::npos);
+    CHECK(d.get_side_of_pier() == 0);
+    rig.poll(5);  // through one slow tick, which reads :CG3# and :CY#
+    CHECK(rig.mount.count(":CG3#") == zeros + 1);
+    CHECK(d.get_side_of_pier() == 0);  // with the old zero: 185 less 0, pierWest
+    CHECK(d.action("motionsafety", "").find("mechanical") != std::string::npos);
+    const int north = rig.mount.count(":Mn#");
+    d.move_axis(1, 0.5);
+    CHECK(rig.mount.wait_for_count(":Mn#", north + 1, std::chrono::seconds(2)));  // north on pierEast
+    d.move_axis(1, 0.0);
+}
+
 // #3986: a UTCDate write straight after a Dec MoveAxis first reads the position. The time that read takes (1.5 s here)
 // is part of the time since the client's UTC, so UTCDate and the mount clock are not late by it.
 // Falsified by: rainbowastro_telescope_driver.cpp write_mount_clock_locked() taking `started` after

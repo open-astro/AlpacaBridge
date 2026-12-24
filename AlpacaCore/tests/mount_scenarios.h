@@ -61,6 +61,7 @@ enum class Scenario {
     FailedStopKeepsCap,
     FailedAbortKeepsCap,
     FailedAbortStopsGoTo,
+    FailedAbortOutlivesDisconnect,
     LostRenewalKeepsCap,
     LostCapStopRaises,
     JogOverHome,
@@ -530,6 +531,22 @@ private:
                  const double dec = m.state().dec_degrees;
                  INFO("The mount came to rest at Dec " << dec);
                  REQUIRE(std::abs(dec - target) > 1);  // short of the target: stopped, not landed
+             }},
+            {Scenario::FailedAbortOutlivesDisconnect,
+             "A GOTO whose AbortSlew was lost is stopped by the next Connect after a Disconnect (#4012)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 m.connect();
+                 m.go_to(m.state());
+                 const double target = m.driver().get_target_declination();
+                 m.lose_stops(true);
+                 (void)error_code_of([&] { m.call([&] { m.driver().abort_slew(); }); });
+                 (void)error_code_of([&] { m.call([&] { m.driver().set_connected(false); }); });
+                 m.lose_stops(false);
+                 REQUIRE(MountSequence::slewing(m.state()));
+                 m.connect();
+                 REQUIRE(m.until([&] { return stopped(m); }));
+                 INFO("The mount came to rest at Dec " << m.state().dec_degrees);
+                 REQUIRE(std::abs(m.state().dec_degrees - target) > 1);  // stopped on the way, not landed
              }},
             {Scenario::LostRenewalKeepsCap, "A second MoveAxis whose stop is lost leaves the axis bounded (#3921)",
              [](MountSequence& m, const ScenarioTable&) {

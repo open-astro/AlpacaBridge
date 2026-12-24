@@ -36,6 +36,7 @@ namespace {
 using alpacacore::test::error_code_of;
 using alpacacore::test::onstep_telescope::connect_paused;
 using alpacacore::test::onstep_telescope::connect_rates;
+using alpacacore::test::onstep_telescope::elapse;
 using alpacacore::test::onstep_telescope::index_of;
 using alpacacore::test::onstep_telescope::kEastStatus;
 using alpacacore::test::onstep_telescope::kGotoStatus;
@@ -401,6 +402,28 @@ TEST_CASE("OnStep pier side - SideOfPier to the west sends :MNw#", "[onstep][tel
     CHECK(rig.mount->count(":MNe#") == 0);
     CHECK(rig.mount->count(":SX96") == 0);
     CHECK(rig.mount->count(":MS#") == 0);
+}
+
+// #4018: the flip is a GOTO, so its landing starts the settle time. While it runs the site is refused, as during any
+// other GOTO.
+TEST_CASE("OnStep pier side - Slewing stays true for SlewSettleTime after a flip (#4018)",
+          "[onstep][telescope][pierside][settle]") {
+    Rig rig(false);
+    set_pier(rig, "B");
+    connect_paused(rig);
+    place(rig, kThirdOfAnHour, kWestStatus);
+    rig.driver->set_slew_settle_time(10);
+    REQUIRE_NOTHROW(rig.driver->set_side_of_pier(0));
+    show(rig, kGotoStatus);
+    REQUIRE(rig.driver->get_slewing());
+    CHECK(error_code_of([&] { rig.driver->set_site_latitude(10.0); }) == alpacacore::AlpacaError::InvalidOperation);
+    show(rig, kEastStatus);  // the flip has landed
+    CHECK(rig.driver->get_side_of_pier() == 0);
+    CHECK(rig.driver->get_slewing());
+    elapse(rig, std::chrono::seconds(9));
+    CHECK(rig.driver->get_slewing());
+    elapse(rig, std::chrono::seconds(1));
+    CHECK_FALSE(rig.driver->get_slewing());
 }
 
 // Falsified by: a refused flip reporting success, leaving Slewing true, or sending a follow-up command.
