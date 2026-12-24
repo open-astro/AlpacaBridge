@@ -1802,9 +1802,10 @@ public:
         claim_slew_slot_locked();
         parking_ = false;  // a park body in flight no longer clears it: the claim ended it
         const util::MotionClaim claim = claim_motion_locked();
-        do_slew_to_coordinates_locked(ra, dec, lock, [&] { return !claim_lost_locked(claim) && connected_; }, true);
-        // Slewing stays true from the first GOTO to the end of the last refinement pass (open-astro#880).
+        // Slewing stays true from the claim to the end of the last refinement pass (open-astro#880), also while the
+        // GOTO waits for its turn: the cap of a MoveAxis that it replaces reads that (#4014).
         const RefineScope refine_scope(*this, claim, false);  // V3 too: its landing gate (#2412)
+        do_slew_to_coordinates_locked(ra, dec, lock, [&] { return !claim_lost_locked(claim) && connected_; }, true);
         ilock.unlock();
         if (!wait_for_slew_complete(lock, claim)) {
             throw AlpacaException("Slew superseded by a concurrent motion command", AlpacaError::InvalidOperation);
@@ -4897,6 +4898,9 @@ private:
         return without_lock(lock, [this] { return wrapper_.get_location(); });
     }
 
+    // The move id of each axis that jogs when a slew or Park gets its wire turn.
+    using ReplacedJogs = std::array<std::optional<std::uint64_t>, 2>;
+
     // A GOTO sent in its turn after the caller armed slew_hold_ (decision 0022 rule 2: armed before the command goes
     // out). A send that throws while the caller still owns the slew is a failed dispatch: the window is cleared before
     // the error goes on, and with `ends_slewing` Slewing is published false too, so a client is not told the mount
@@ -4907,18 +4911,20 @@ private:
     // #3905, #4014: a refused or lost GOTO ends no jog, so the jogs it replaces are stopped first, in the same turn.
     template <typename Owns, typename Fn>
     bool send_goto_in_turn_locked(std::unique_lock<std::mutex>& lock, Owns&& owns, Fn&& fn, bool ends_slewing) {
-        bool stop_jogs = false;
+        ReplacedJogs jogs;
         int restore_mode = 0;
         try {
             return send_in_turn(
                 lock,
                 [&] {
-                    stop_jogs = manual_axis_slewing_[0] || manual_axis_slewing_[1];
+                    for (const int axis : {0, 1}) {
+                        if (manual_axis_slewing_[axis]) jogs[axis] = manual_axis_move_id_[axis];
+                    }
                     restore_mode = tracking_mode_cached_;  // read at the turn, as AbortSlew's restore
                     return owns();
                 },
                 [&] {
-                    if (!stop_jogs || end_replaced_jogs(owns, restore_mode)) fn();
+                    if ((!jogs[0] && !jogs[1]) || end_replaced_jogs(jogs, owns, restore_mode)) fn();
                 });
         } catch (...) {
             if (owns()) {
@@ -4932,9 +4938,9 @@ private:
     }
 
     // The jogs a slew or Park replaces, stopped in its own wire turn with mutex_ released. Throws when a stop was not
-    // answered. False when the sender lost the slew meanwhile: the newer command owns the flags, and the GOTO must not
-    // go out, because a Disconnect then stops the jogs again and would cut it short.
-    bool end_replaced_jogs(const std::function<bool()>& owns, int restore_mode) {
+    // answered. False when the sender lost the slew meanwhile: the GOTO must not go out, because it would run over the
+    // newer command. A newer MoveAxis has a move id of its own, so only the jogs that the stops ended lose their flag.
+    bool end_replaced_jogs(const ReplacedJogs& jogs, const std::function<bool()>& owns, int restore_mode) {
         std::string stop_error;
         std::string restore_error;
         stop_and_restore_tracking_wire(restore_mode, stop_error, restore_error);
@@ -4943,10 +4949,13 @@ private:
                                   AlpacaError::DriverException);
         }
         const std::lock_guard<std::mutex> state(mutex_);
-        if (!owns()) return false;
         note_tracking_restore_locked(stop_error, restore_error, restore_mode, "MoveAxis");
-        clear_jogs_locked();
-        return true;
+        for (const int axis : {0, 1}) {
+            if (jogs[axis] != manual_axis_move_id_[axis]) continue;
+            set_manual_axis_locked(axis, false);
+            move_axis_cap_.cancel(axis);
+        }
+        return owns();
     }
 
     // The GOTO is sent in its wire turn with mutex_ released (`lock` is held on entry and on return). `owns` says the

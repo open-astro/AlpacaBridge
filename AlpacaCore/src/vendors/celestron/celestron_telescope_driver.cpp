@@ -1767,8 +1767,9 @@ public:
         if (!move_axis_cap_owns_locked(axis, claim, ctx)) {
             return;  // a newer command, a stop, AbortSlew or a disconnect owns the axis
         }
-        // #4014: a slew, Park or FindHome that waits to stop this jog owns both axes and the error text by now.
-        const bool replaced = motion_owner_.stop_reason(claim) == util::StopReason::Superseded;
+        // #4014: a slew, Park or FindHome that waits to stop this jog owns both axes and the error text. One that was
+        // refused, stopped or superseded since reports nothing, so the cap does.
+        const bool replaced = motion_owner_.slew_owns_axes();
         if (!replaced) {
             last_home_error_.clear();
             last_slew_error_ = text;
@@ -3485,6 +3486,10 @@ private:
             rollback_locked();
             if (displaced && connected_) {
                 stop_after_refused_start(lock);
+            } else if (manual_axis_slewing_[0] || manual_axis_slewing_[1]) {
+                // #4014: the claim would hold on where Slewing stays true (an AbortSlew that failed), and its owner is
+                // gone. The jog runs on, and only its cap can report its end.
+                motion_owner_.cancel_keep_jogs(util::MotionOwner::kBothAxes);
             }
             throw;
         }

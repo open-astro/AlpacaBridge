@@ -689,9 +689,41 @@ TEST_CASE(
     const int dec_stops = zero_rate_stops(*rig.st, 1);
     CHECK(alpacacore::test::step_until(rig.clock, [&] { return zero_rate_stops(*rig.st, 1) > dec_stops; },
                                        {.on_thread = cap}));
+    // The slew is gone, so nothing but Slewing tells the client why Dec stopped.
+    CHECK(alpacacore::test::step_until(
+        rig.clock,
+        [&] {
+            return slewing_error(*rig.driver).find("the longest allowed; the driver stopped it") != std::string::npos;
+        },
+        {.on_thread = cap}));
     step_virtual(rig.clock, 2s);
     CHECK(zero_rate_stops(*rig.st, 0) == ra_stops);
     CHECK(rig.st->goto_requests.load() == 0);
+}
+
+// A start that the slot refuses leaves no slew or Park that could report anything, so the cap reports as before.
+TEST_CASE("Celestron motion owner - the cap of a jog reports its stop after a refused slew or Park (#4014)",
+          "[celestron][telescope][motion-owner][goto-safety][motion-limits]") {
+    const bool park = GENERATE(false, true);
+    const bool stop_ignored = GENERATE(false, true);
+    const bool abort_failed = GENERATE(false, true);  // it leaves Slewing true, and the refused start puts that back
+    CAPTURE(park, stop_ignored, abort_failed);
+    NexstarRig rig(300, kKnownModel);
+    const auto cap = jog_capped(rig, 0);  // the handset moves RA only through a stop
+    if (abort_failed) {
+        rig.lose_cancels = 1;
+        require_alpaca_error([&] { rig.driver->abort_slew(); }, alpacacore::AlpacaError::DriverException);
+    }
+    cel::nexstar_seams_for_testing(*rig.driver).slew_spawn.set([](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    require_alpaca_error([&] { (park ? kPark : kSlewAsync)(*rig.driver); }, alpacacore::AlpacaError::DriverException);
+    CHECK(rig.driver->get_slewing());  // the jog runs on, and no error is stored
+    rig.st->unsettled = stop_ignored;
+    const std::string text = stop_ignored ? "the longest allowed; the stop failed" : "the driver stopped it";
+    CHECK(alpacacore::test::step_until(
+        rig.clock, [&] { return slewing_error(*rig.driver).find(text) != std::string::npos; }, {.on_thread = cap}));
+    rig.st->unsettled = false;
 }
 
 // The stop in front of the GOTO is on the wire when the client starts a new jog on the same axis.
