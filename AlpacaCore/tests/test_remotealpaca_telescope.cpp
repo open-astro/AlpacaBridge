@@ -1926,8 +1926,8 @@ TEST_CASE("Remote Alpaca Telescope MoveAxis - a MoveAxis stop cancels the cap so
     CHECK(error_code_of([&] { (void)t.get_slewing(); }) == 0);
 }
 
-// Falsified by: remotealpaca_telescope_driver.cpp:631 `axis_moving_[index] = false` or :648 `axis_moving_[index] =
-// !stopped` replaced with true (the Disconnect sends a second stop).
+// Falsified by: remotealpaca_telescope_driver.cpp end_jog()'s `end_jog_locked(axis)` or move_axis()'s
+// `if (stopped) end_jog_locked(axis)` removed (the Disconnect sends a second stop).
 TEST_CASE("Remote Alpaca Telescope Disconnect - an axis already stopped gets no stop at Disconnect",
           "[remotealpaca][telescope][goto-safety]") {
     Rig rig;
@@ -1951,8 +1951,8 @@ TEST_CASE("Remote Alpaca Telescope Disconnect - an axis already stopped gets no 
         lose_reply.store(false);
         REQUIRE(rig.upstream.puts().back() == "moveaxis 0 0");
     }
-    // Falsified by: remotealpaca_telescope_driver.cpp:1225 the cap's `axis_moving_[axis] = false` assigned true (the
-    // Disconnect stops the axis the cap already stopped again).
+    // Falsified by: remotealpaca_telescope_driver.cpp keep_cap_outcome()'s `if (verified) end_jog_locked(axis)` removed
+    // (the Disconnect stops the axis the cap already stopped again).
     SECTION("a cap that kept its outcome") {
         t.move_axis(0, 2.0);
         run_to_cap(rig);
@@ -2123,6 +2123,260 @@ TEST_CASE("Remote Alpaca Telescope MoveAxis - a command that replaces it stops i
         t.set_connected(false);
         CHECK(rig.puts_from(from) == std::vector<std::string>{"moveaxis 1 0", member, "disconnect"});
     }
+}
+
+// The upstream's answer to MoveAxis(axis, 0) and, with `aborts`, AbortSlew: taken, no usable reply, or an error answer.
+// The mount hears only a stop that is taken; every other call is the script's.
+struct StopFaults {
+    enum class Mode : std::uint8_t { Taken, NoReply, Refused };
+    std::atomic<Mode> mode{Mode::Taken};
+    std::atomic<bool> aborts{false};
+
+    void install(Rig& rig) {
+        rig.http.set_responder([this, &rig](const alpacacore::test::FakeHttpClient::Request& request) {
+            const bool stop =
+                request.method == "PUT" && ((request.url.find("/moveaxis") != std::string::npos &&
+                                             request.form_body.find("Rate=0&") != std::string::npos) ||
+                                            (aborts.load() && request.url.find("/abortslew") != std::string::npos));
+            if (stop && mode.load() == Mode::NoReply) return alpacacore::util::HttpResponse{500, "", {}};
+            if (stop && mode.load() == Mode::Refused) {
+                return alpacacore::util::HttpResponse{200, R"({"ErrorNumber":1035,"ErrorMessage":"stop refused"})", {}};
+            }
+            return rig.upstream.answer(request);
+        });
+    }
+};
+
+// #4013, #3905: a cap whose stop was not confirmed keeps the axis this server's, in the driver and in the lease book,
+// and stores only the error. So everything that ends the jog later still sends its stop.
+TEST_CASE("Remote Alpaca Telescope MoveAxis - an axis whose cap stop failed stays this server's until a stop is taken",
+          "[remotealpaca][telescope][goto-safety][move-axis-lease]") {
+    StopFaults stops;
+    Rig rig;
+    stops.install(rig);
+    rig.upstream.hold_motion(true);
+    rig.connect();
+    auto& t = *rig.driver;
+    auto& book = t.move_axis_leases();
+    t.move_axis(0, 2.0);
+    book.note_move_axis("client-1", 0, 2.0, std::chrono::steady_clock::now(), book.generation());
+    stops.mode = StopFaults::Mode::NoReply;
+    run_to_cap(rig);
+    REQUIRE(stop_steps_until_raised(rig, 40) >= 0);
+    REQUIRE(alpaca_error_message([&] { (void)t.get_slewing(); }, AlpacaError::DriverException) ==
+            alpacacore::util::kStopNotVerifiedText);
+    CHECK(book.move_axis_running());
+    REQUIRE(rig.upstream.axis_moving(0));
+    stops.mode = StopFaults::Mode::Taken;
+    const std::size_t from = rig.upstream.puts().size();
+    using Puts = std::vector<std::string>;
+
+    SECTION("removal") {
+        rig.driver.reset();
+        CHECK(rig.puts_from(from) == Puts{"moveaxis 0 0"});
+        CHECK_FALSE(rig.upstream.axis_moving(0));
+    }
+    SECTION("Disconnect") {
+        t.set_connected(false);
+        CHECK(rig.puts_from(from) == Puts{"moveaxis 0 0", "disconnect"});
+        CHECK_FALSE(rig.upstream.axis_moving(0));
+    }
+    SECTION("a GoTo") {
+        t.slew_to_coordinates_async(10.0, 10.0);
+        CHECK(rig.puts_from(from) == Puts{"moveaxis 0 0", "slewtocoordinatesasync"});
+        CHECK_FALSE(rig.upstream.axis_moving(0));
+        CHECK(t.get_slewing());
+        CHECK_FALSE(book.move_axis_running());
+        rig.driver.reset();  // the GoTo runs on
+        CHECK(rig.puts_from(from).size() == 2);
+    }
+    SECTION("MoveAxis(0, 0)") {
+        t.move_axis(0, 0.0);
+        rig.poll();
+        CHECK_FALSE(t.get_slewing());
+        CHECK_FALSE(book.move_axis_running());
+        t.set_connected(false);
+        CHECK(rig.puts_from(from) == Puts{"moveaxis 0 0", "disconnect"});
+    }
+    SECTION("AbortSlew") {
+        t.abort_slew();
+        rig.poll();
+        CHECK_FALSE(t.get_slewing());
+        CHECK_FALSE(book.move_axis_running());
+        t.set_connected(false);
+        CHECK(rig.puts_from(from) == Puts{"abortslew", "disconnect"});
+    }
+    SECTION("a new MoveAxis is capped again") {
+        t.move_axis(0, 1.0);
+        CHECK(t.get_slewing());
+        run_to_cap(rig);
+        CHECK(stop_steps_until_raised(rig, 40) >= 0);
+        CHECK(rig.puts_from(from) == Puts{"moveaxis 0 1", "moveaxis 0 0"});
+        CHECK_FALSE(rig.upstream.axis_moving(0));
+        CHECK_FALSE(book.move_axis_running());
+    }
+    SECTION("a link lost after a poll read Slewing false: the reconnect stops the axis") {
+        rig.upstream.set("slewing", "false");  // the upstream does not count the jog as a slew
+        rig.poll();
+        rig.lose();
+        rig.connect();
+        CHECK(rig.puts_from(from) == Puts{"connect", "abortslew", "moveaxis 0 0", "moveaxis 1 0"});
+        CHECK_FALSE(rig.upstream.axis_moving(0));
+        CHECK_FALSE(book.move_axis_running());
+    }
+    SECTION("a stop that fails again changes nothing") {
+        stops.aborts = true;
+        for (const auto mode : {StopFaults::Mode::NoReply, StopFaults::Mode::Refused}) {
+            stops.mode = mode;
+            CHECK(error_code_of([&] { t.move_axis(0, 0.0); }) != 0);
+            CHECK(error_code_of([&] { t.abort_slew(); }) != 0);
+            CHECK(error_code_of([&] { t.slew_to_coordinates_async(10.0, 10.0); }) != 0);
+        }
+        CHECK(rig.puts_from(from).empty());
+        CHECK(book.move_axis_running());
+        require_alpaca_error([&] { (void)t.get_slewing(); }, AlpacaError::DriverException);
+        stops.mode = StopFaults::Mode::Taken;
+        rig.driver.reset();
+        CHECK(rig.puts_from(from) == Puts{"moveaxis 0 0"});
+    }
+}
+
+// An upstream may refuse the stop of an axis that no longer moves. The command that replaces the jog then goes out when
+// the mount reports no motion, so it does not fail for ever; the jog ends only when the upstream takes that command.
+TEST_CASE("Remote Alpaca Telescope MoveAxis - a refused stop fails the command that replaces it only while it moves",
+          "[remotealpaca][telescope][goto-safety]") {
+    StopFaults stops;
+    Rig rig;
+    stops.install(rig);
+    rig.upstream.hold_motion(true);
+    rig.connect();
+    auto& t = *rig.driver;
+    t.move_axis(0, 1.0);
+    REQUIRE(rig.clock.wait_for_waiters(2, kRendezvous));  // the poll and the cap
+    stops.mode = StopFaults::Mode::Refused;
+    const std::size_t from = rig.upstream.puts().size();
+    using Puts = std::vector<std::string>;
+    const auto go = [&] { t.slew_to_coordinates_async(10.0, 10.0); };
+    CHECK(alpaca_error_message(go, 1035) == kPrefix + "stop refused");
+    rig.upstream.set_error("slewing", 0x500, "Slewing unavailable");  // unknown is not at rest
+    CHECK(alpaca_error_message(go, 1035) == kPrefix + "stop refused");
+    CHECK(rig.puts_from(from).empty());
+    rig.upstream.set("slewing", "false");
+    SECTION("the upstream takes the command: the jog and its cap end") {
+        go();
+        CHECK(rig.puts_from(from) == Puts{"slewtocoordinatesasync"});
+        stops.mode = StopFaults::Mode::Taken;
+        run_to_cap(rig);
+        rig.driver.reset();
+        CHECK(rig.puts_from(from) == Puts{"slewtocoordinatesasync"});
+    }
+    SECTION("the upstream refuses the command: the axis stays this server's") {
+        rig.upstream.set_put_error("slewtocoordinatesasync", 0x40B, "slew refused");
+        CHECK(alpaca_error_message(go, AlpacaError::InvalidOperation) == kPrefix + "slew refused");
+        stops.mode = StopFaults::Mode::Taken;
+        rig.driver.reset();
+        CHECK(rig.puts_from(from) == Puts{"slewtocoordinatesasync", "moveaxis 0 0"});
+    }
+}
+
+// A MoveAxis with no reply may have started the axis. Its immediate stop ends the jog only when the upstream takes it.
+TEST_CASE("Remote Alpaca Telescope motion - a MoveAxis with no reply whose stop is refused is still capped",
+          "[remotealpaca][telescope][goto-safety][move-axis-lease]") {
+    std::atomic<bool> lose_move{false};
+    std::atomic<bool> refuse_stop{false};
+    Rig rig;
+    rig.http.set_responder([&](const alpacacore::test::FakeHttpClient::Request& request) {
+        const bool axis = request.method == "PUT" && request.url.find("/moveaxis") != std::string::npos;
+        const bool stop = axis && request.form_body.find("Rate=0&") != std::string::npos;
+        if (stop && refuse_stop.load()) {
+            return alpacacore::util::HttpResponse{200, R"({"ErrorNumber":1035,"ErrorMessage":"stop refused"})", {}};
+        }
+        auto reply = rig.upstream.answer(request);  // the upstream acts on the move, and its reply is lost
+        if (axis && !stop && lose_move.load()) return alpacacore::util::HttpResponse{500, "", {}};
+        return reply;
+    });
+    rig.connect();
+    auto& t = *rig.driver;
+    auto& book = t.move_axis_leases();
+    t.move_axis(0, 1.0);
+    book.note_move_axis("client-1", 0, 1.0, std::chrono::steady_clock::now(), book.generation());
+    lose_move = true;
+    SECTION("refused: the axis stays this server's, and the cap stops it") {
+        refuse_stop = true;
+        require_alpaca_error([&] { t.move_axis(0, 1.5); }, AlpacaError::DriverException);
+        refuse_stop = false;
+        CHECK(book.move_axis_running());
+        REQUIRE(rig.upstream.axis_moving(0));
+        run_to_cap(rig);
+        CHECK(stop_steps_until_raised(rig, 40) >= 0);
+    }
+    SECTION("taken: the axis is stopped, and its lease entry ends") {
+        require_alpaca_error([&] { t.move_axis(0, 1.5); }, AlpacaError::DriverException);
+    }
+    CHECK_FALSE(rig.upstream.axis_moving(0));
+    CHECK_FALSE(book.move_axis_running());
+}
+
+TEST_CASE("Remote Alpaca Telescope MoveAxis - the emergency stop of a cap that cannot start ends the jog only if taken",
+          "[remotealpaca][telescope][goto-safety][move-axis-lease]") {
+    StopFaults stops;
+    Rig rig;
+    stops.install(rig);
+    rig.connect();
+    auto& t = *rig.driver;
+    auto& book = t.move_axis_leases();
+    t.move_axis(0, 1.0);
+    book.note_move_axis("client-1", 0, 1.0, std::chrono::steady_clock::now(), book.generation());
+    remote::seams_for_testing(t).move_axis_cap_spawn.set(
+        [](const std::function<void()>&) -> std::thread { throw std::runtime_error("cap worker unavailable"); });
+    SECTION("taken") {
+        require_alpaca_error([&] { t.move_axis(0, 2.0); }, AlpacaError::DriverException);
+        CHECK_FALSE(book.move_axis_running());
+        const std::size_t from = rig.upstream.puts().size();
+        rig.driver.reset();
+        CHECK(rig.puts_from(from).empty());
+    }
+    SECTION("no reply or refused") {
+        stops.mode = GENERATE(StopFaults::Mode::NoReply, StopFaults::Mode::Refused);
+        require_alpaca_error([&] { t.move_axis(0, 2.0); }, AlpacaError::DriverException);
+        CHECK(book.move_axis_running());
+        REQUIRE(rig.upstream.axis_moving(0));
+        stops.mode = StopFaults::Mode::Taken;
+        const std::size_t from = rig.upstream.puts().size();
+        rig.driver.reset();
+        CHECK(rig.puts_from(from) == std::vector<std::string>{"moveaxis 0 0"});
+        CHECK_FALSE(rig.upstream.axis_moving(0));
+    }
+}
+
+// The relink stop counts as sent when the upstream answers it, an error answer included. An axis whose stops were all
+// refused may still run, so it is this server's in the new session too.
+TEST_CASE("Remote Alpaca Telescope link loss - an axis whose relink stops are refused stays this server's",
+          "[remotealpaca][telescope][goto-safety]") {
+    StopFaults stops;
+    Rig rig;
+    stops.install(rig);
+    rig.connect();
+    rig.driver->move_axis(1, 2.0);
+    rig.lose();
+    stops.mode = StopFaults::Mode::Refused;
+    SECTION("AbortSlew and MoveAxis(axis, 0) refused: the removal stops that axis") {
+        stops.aborts = true;
+        rig.connect();
+        REQUIRE(rig.upstream.axis_moving(1));
+        stops.mode = StopFaults::Mode::Taken;
+        const std::size_t from = rig.upstream.puts().size();
+        rig.driver.reset();
+        CHECK(rig.puts_from(from) == std::vector<std::string>{"moveaxis 1 0"});
+    }
+    SECTION("AbortSlew taken: it stopped every axis") {
+        rig.connect();
+        stops.mode = StopFaults::Mode::Taken;
+        const std::size_t from = rig.upstream.puts().size();
+        rig.driver.reset();
+        CHECK(rig.puts_from(from).empty());
+    }
+    CHECK_FALSE(rig.upstream.axis_moving(1));
 }
 
 // Falsified by: remotealpaca_telescope_driver.cpp:1177 stop_move_axis_caps' `cap->cancel_all_and_join()` removed (the

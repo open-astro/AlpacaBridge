@@ -280,25 +280,33 @@ bound. The mount rules apply on top (AGENTS.md: ConformU telescope runs on a bar
   `NotImplemented` after their argument and connection checks, and `CanSlew` and `CanSlewAltAz` read false
   (ITelescopeV4 deprecates them, and an Alpaca mount should not implement them). The optics setters (config
   injection) are `NotImplemented`: the optics are the upstream's.
-- **MoveAxis cap.** A non-zero `MoveAxis` starts a per-axis slot body (`util::run_motion_deadline()`,
+- **MoveAxis cap.** A non-zero `MoveAxis` starts a per-axis slot body (`util::run_verified_stop()`,
   `util::kMaxMoveAxisDuration`), because the upstream may cap nothing. Its verified stop sends `MoveAxis(axis, 0)` as
   a command (caller order) and reads `Slewing`, `RightAscension` and `Declination` live from its own thread; while
   the other axis runs this server's `MoveAxis`, `Slewing` reads stopped for it and the other coordinate is pinned. The
   outcome is kept for `Slewing` until the next motion command or Connect. It starts inside the move's command body
   and stops at its deadline only an axis this server still moves. A renewal supersedes it, a stop or `AbortSlew` the
   upstream took cancels it, Connect and Disconnect join it before the command slot. A cap that cannot start fails the
-  `MoveAxis` after a stop; the axis stays this server's only when the upstream did not take that stop.
+  `MoveAxis` after a stop.
+- **An axis stays this server's jog until a stop of it is taken** (#3905, #4013). `axis_moving_` and the lease book
+  entry end together, in `end_jog_locked()` only: after `MoveAxis(axis, 0)` or `AbortSlew` with no error answer, a
+  cap stop that verified, or a command that replaced the jog. A cap stop that did not verify keeps both and stores
+  only the error for `Slewing`; so does an emergency stop, a client's stop or the stop after a `MoveAxis` with no
+  reply that gets an error answer or none. There is no cap after a failed cap stop or emergency stop: the next
+  `MoveAxis`, stop, replacing command, Disconnect, removal or relink ends the jog. The end of a session clears
+  `axis_moving_` too, after the Disconnect's stops or with the relink stop owed.
 - **Relink stop.** A link lost while this server's GoTo, Park, FindHome, flip or `MoveAxis` ran (and no poll since
   read `Slewing` false), or while any axis ran this server's `MoveAxis`, owes the stop (`util::RelinkMotionStop`,
   kept across a Disconnect): the next Connect sends `AbortSlew` and `MoveAxis(axis, 0)` on every movable axis before
   the first frame, whatever `Slewing` reads. An upstream error answer counts as sent; a call with no reply fails the
-  Connect and keeps it owed. A motion PUT makes the motion this server's before it goes out (a PUT with no reply may
+  Connect and keeps it owed. An axis that was this server's jog (`relink_axes_`) and whose `AbortSlew` and
+  `MoveAxis(axis, 0)` were both refused stays its jog in the new session, with no cap. A motion PUT makes the motion this server's before it goes out (a PUT with no reply may
   have started the mount); only an upstream error answer gives it back. A `MoveAxis` PUT with no reply also gets a
-  best-effort stop at once, and stays capped when that stop gets no reply either.
+  best-effort stop at once, and stays capped when that stop is refused or gets no reply either.
 - **Disconnect** stops each axis this server's `MoveAxis` still runs, before the forwarded Disconnect. The stops run
   as a command, so they queue behind a move already sent; from the Disconnect's start every other body refuses its
   PUT (`checked_put()`, `require_sendable()` in `owned_motion()`), and the caps are joined after the stops. The first stop with no reply owes the relink stop. `AbortSlew` and
-  `MoveAxis(axis, 0)` cancel a cap only once the upstream answered the stop.
+  `MoveAxis(axis, 0)` cancel a cap only once the upstream took the stop.
 - **Removal and service shutdown** reach the driver only through its destructor (#4013). After it joined the
   connection task, the caps, the poll and the command slot, it stops each axis this server's `MoveAxis` still runs, on
   its own thread and only while connected (a latched fault does not hold the stop back). No Connect follows that could
@@ -307,8 +315,10 @@ bound. The mount rules apply on top (AGENTS.md: ConformU telescope runs on a bar
   other proxied devices do not.
 - **A command that replaces a jog stops it first** (#3905): a GoTo, `Park`, `FindHome` or `SideOfPier` write sends
   `MoveAxis(axis, 0)` for each axis this server moves and ends its cap, then its own PUT (`replacing_motion()`). So no
-  cap, Disconnect or removal sends a jog's stop during the new motion. A stop the upstream did not take fails the
-  command, and the jog stays capped.
+  cap, Disconnect or removal sends a jog's stop during the new motion. A stop with no reply fails the
+  command, and the jog stays as it was. So does a stop the upstream refuses, unless a live `Slewing` then reads false:
+  some upstreams may refuse to stop an axis that no longer moves, and that must not refuse every later command. The
+  jog then ends only when the upstream takes the command.
 
 #### The Focuser proxied device (issue #1753 slice 5, #2707)
 
