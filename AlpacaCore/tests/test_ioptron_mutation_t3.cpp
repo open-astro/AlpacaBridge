@@ -912,7 +912,7 @@ TEST_CASE("iOptron telescope - an aborted MoveAxis does not refuse the next Puls
         require_alpaca_error([&] { driver->pulse_guide(direction, 50); }, AlpacaError::InvalidOperation);
 
         driver->abort_slew();
-        poll_ticks(clock, 4);
+        REQUIRE(alpacacore::test::slewing_ends_verified(*driver, clock));  // a pulse is refused until then (#4017)
         CHECK_NOTHROW(driver->pulse_guide(direction, 50));
         driver->set_connected(false);
     }
