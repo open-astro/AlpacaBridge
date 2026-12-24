@@ -1598,11 +1598,19 @@ int main() {
         std::thread client(
             [&] { static_cast<void>(route(rig.router, "PUT", "/api/v1/telescope/9750/connected", "Connected=true")); });
         connecting.get_future().wait();
+        const std::weak_ptr<ProbeTelescope> old = EditRig::telescope(9750);
+        const long owners = old.use_count();
         EditRig::Other edit(rig, "configuredevice",
                             EditRig::with(EditRig::config("telescope", 9751, 9750), {{"siteLatitude", 20.0}}));
-        EXPECT(!edit.answered(EditRig::kMeanwhile));
+        // The edit holds the old driver when it waits for the Connect; its reservation is earlier.
+        const auto deadline = std::chrono::steady_clock::now() + EditRig::kLong;
+        while (old.use_count() == owners && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        EXPECT(old.use_count() > owners);
         EditRig::Other write([&] { return rig.put_latitude(9750, 11.0); });
         EXPECT(write.answered(EditRig::kLong));
+        EXPECT(!edit.answered(std::chrono::milliseconds(0)));
         release.set_value();
         client.join();
         EXPECT(write.answer() == 0 && edit.answer() == 0);
@@ -1642,6 +1650,7 @@ int main() {
         for (const Written when : {Written::AfterRemoval, Written::WhileAdded, Written::AfterAdd}) {
             EditRig rig("site_during_removal");
             EXPECT(rig.post("configuredevice", EditRig::config("telescope", 9750)) == 0);
+            const std::string id = EditRig::agreed_id("telescope", 9750);
             std::promise<void> writing;
             std::promise<void> release;
             EditRig::telescope(9750)->on_site = [&] {
@@ -1657,9 +1666,11 @@ int main() {
             };
             if (when == Written::AfterRemoval) finish();
             EXPECT(EditRig::agreed_id("telescope", 9750).empty());
-            // Another telescope gets the number, while the old driver can still answer its client.
+            // Another telescope gets the number and the ID, while the old driver can still answer its client.
             if (when == Written::WhileAdded) rig.sink.on_line("Registered Uuu telescope", finish);
-            EXPECT(rig.post("configuredevice", EditRig::config("telescope", 9750)) == 0);
+            EXPECT(rig.post("configuredevice", EditRig::with(EditRig::config("telescope", 9750), {{"uniqueId", id}})) ==
+                   0);
+            EXPECT(EditRig::agreed_id("telescope", 9750) == id);
             if (when == Written::AfterAdd) finish();
             EXPECT(write.answer() == 0);
             EXPECT(!EditRig::stored("telescope", 9750).contains("siteLatitude"));
@@ -1764,12 +1775,65 @@ int main() {
         EXPECT(write.answer() == 0);
         EXPECT(EditRig::agreed_id("telescope", 9751) == first_id);
         EXPECT(EditRig::stored("telescope", 9751).value("siteLatitude", 0.0) == 14.0);
-        // A new device that takes an ID of the past is that device alone.
-        EXPECT(rig.post("removedevice", EditRig::device("telescope", 9751)) == 0);
-        EXPECT(rig.post("configuredevice",
-                        EditRig::with(EditRig::config("telescope", 9752), {{"uniqueId", second_id}})) == 0);
-        EXPECT(rig.put_latitude(9752, 15.0) == 0);
-        EXPECT(EditRig::stored("telescope", 9752).value("siteLatitude", 0.0) == 15.0);
+    }
+
+    {
+        // case: a new device with an ID that an edit replaced writes to its own entry during its add (#4033)
+        EditRig rig("new_device_with_old_id");
+        EXPECT(rig.post("configuredevice", EditRig::config("telescope", 9750)) == 0);
+        const std::string old_id = EditRig::agreed_id("telescope", 9750);
+        EXPECT(rig.post("configuredevice", EditRig::config("telescope", 9750, 9750)) == 0);
+        const nlohmann::json other = EditRig::stored("telescope", 9750);
+        EXPECT(other.value("uniqueId", "") != old_id);
+        rig.sink.on_line("Registered Uuu telescope", [&] {
+            EXPECT(rig.put_latitude(9752, 77.0) == 0);
+            rig.hooks->learned_at_connect(EditRig::learned_port("learned"));
+        });
+        EXPECT(rig.post("configuredevice", EditRig::with(EditRig::config("telescope", 9752),
+                                                         {{"uniqueId", old_id}, {"siteLatitude", 2.0}})) == 0);
+        EXPECT(EditRig::agreed_id("telescope", 9752) == old_id);
+        EXPECT(EditRig::stored("telescope", 9752).value("siteLatitude", 0.0) == 77.0);
+        EXPECT(EditRig::stored("telescope", 9752).value("portPath", "") == "learned");
+        EXPECT(EditRig::stored("telescope", 9750) == other);
+        // After the add too, each telescope has its own entry.
+        EXPECT(rig.put_latitude(9750, 5.0) == 0);
+        EXPECT(EditRig::stored("telescope", 9750).value("siteLatitude", 0.0) == 5.0);
+        EXPECT(EditRig::stored("telescope", 9752).value("siteLatitude", 0.0) == 77.0);
+    }
+
+    {
+        // case: a late write of a replaced driver does not go to a new device that has its ID (#4033)
+        for (const bool during_add : {true, false}) {
+            EditRig rig("late_write_with_taken_id");
+            EXPECT(rig.post("configuredevice", EditRig::config("telescope", 9750)) == 0);
+            const std::string old_id = EditRig::agreed_id("telescope", 9750);
+            const auto old_learned = rig.hooks->learned_at_connect;
+            std::promise<void> writing;
+            std::promise<void> release;
+            EditRig::telescope(9750)->on_site = [&] {
+                writing.set_value();
+                release.get_future().wait();
+                old_learned(EditRig::learned_port("old"));
+            };
+            EditRig::Other write([&] { return rig.put_latitude(9750, 11.0); });
+            writing.get_future().wait();
+            EXPECT(rig.post("configuredevice", EditRig::config("telescope", 9750, 9750)) == 0);
+            const auto finish = [&] {
+                release.set_value();
+                EXPECT(write.answered(EditRig::kLong));
+            };
+            if (during_add) rig.sink.on_line("Registered Uuu telescope", finish);
+            EXPECT(rig.post("configuredevice", EditRig::with(EditRig::config("telescope", 9752),
+                                                             {{"uniqueId", old_id}, {"siteLatitude", 2.0}})) == 0);
+            if (!during_add) finish();
+            EXPECT(write.answer() == 0);
+            EXPECT(EditRig::agreed_id("telescope", 9752) == old_id);
+            EXPECT(EditRig::stored("telescope", 9752).value("siteLatitude", 0.0) == 2.0);
+            EXPECT(!EditRig::stored("telescope", 9752).contains("portPath"));
+            // Both are stored for the device that replaced the telescope of the old driver.
+            EXPECT(EditRig::stored("telescope", 9750).value("siteLatitude", 0.0) == 11.0);
+            EXPECT(EditRig::stored("telescope", 9750).value("portPath", "") == "old");
+        }
     }
 
     {

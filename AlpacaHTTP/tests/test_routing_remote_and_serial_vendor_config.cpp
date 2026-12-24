@@ -12,6 +12,20 @@
 
 #include "test_routing_support.h"
 
+namespace {
+// A Router catalog that makes a stub telescope for the vendor "stubvendor".
+void add_stub_telescope(alpacacore::catalog::DeviceCatalog& catalog) {
+    alpacacore::catalog::Schema schema;
+    schema.key = {"stubvendor", alpacacore::DeviceType::Telescope};
+    schema.display_name = "Stub";
+    schema.build_option = "ALPACACORE_ENABLE_STUB";
+    catalog.add(schema);
+    catalog.add(alpacacore::catalog::Factory{schema.key, [](const alpacacore::catalog::DeviceConfig&, int number) {
+                                                 return std::make_unique<TelescopeClockStubDriver>(number);
+                                             }});
+}
+}  // namespace
+
 void run_remote_and_serial_vendor_config(alpacahttp::Router& router) {
 #ifdef ALPACACORE_ENABLE_REMOTEALPACA
     {
@@ -525,13 +539,13 @@ void run_remote_and_serial_vendor_config(alpacahttp::Router& router) {
         // 128 failed loads per Router: keep them out of the test log.
         auto previous_sink = alpacacore::logging::get_log_sink();
         alpacacore::logging::set_log_sink([](alpacacore::logging::LogLevel, std::string_view, std::string_view) {});
-        const auto fresh_router = [&]() {
+        const auto fresh_router = [&](const alpacahttp::Router::CatalogExtension& extend_catalog = {}) {
             std::filesystem::create_directories(file.parent_path());
             {
                 std::ofstream out(file, std::ios::trunc);
                 out << saved.dump();
             }
-            return std::make_unique<alpacahttp::Router>();
+            return std::make_unique<alpacahttp::Router>(extend_catalog);
         };
         const auto error_number = [](const alpacahttp::Response& r) {
             const auto json = nlohmann::json::parse(r.body(), nullptr, false);
@@ -569,10 +583,7 @@ void run_remote_and_serial_vendor_config(alpacahttp::Router& router) {
         }
         {
             // updatedevice: the optics reach the saved entry.
-            auto router = fresh_router();
-            const auto stub = std::make_shared<TelescopeClockStubDriver>(9670);
-            stub->assign_unique_id(file_entry("telescope", 9670).value("uniqueId", ""));  // as a registration does
-            EXPECT(registry.register_device(stub));
+            auto router = fresh_router(add_stub_telescope);
             const nlohmann::json body = {{"deviceType", "telescope"}, {"deviceNumber", 9670}, {"focalLength", 0.7}};
             EXPECT(error_number(route_request(*router, "POST", "/management/v1/updatedevice", body.dump())) == 0);
             EXPECT(std::fabs(file_entry("telescope", 9670).value("focalLength", 0.0) - 0.7) < 1e-9);
@@ -585,8 +596,7 @@ void run_remote_and_serial_vendor_config(alpacahttp::Router& router) {
         // case: updatedevice sets telescope optics in place (#2057)
         // same driver instance, same uniqueId, persisted entry updated, every refusal HTTP 200 + ErrorNumber.
         const std::filesystem::path file = std::filesystem::path("config") / "registered_devices.json";
-        // Vendor-free: a persisted entry (second Router over a one-entry file, as the #274 block does)
-        // plus a stub registered under the same number.
+        // Vendor-free: a second Router over a one-entry file (as the #274 block does), whose catalog makes a stub.
         std::string original;
         if (std::filesystem::exists(file)) {
             std::ifstream in(file);
@@ -603,11 +613,10 @@ void run_remote_and_serial_vendor_config(alpacahttp::Router& router) {
                                            {"learnSiteFromClient", false}}})
                        .dump();
         }
-        alpacahttp::Router router;
-        auto stub = std::make_shared<TelescopeClockStubDriver>(9650);
-        EXPECT(alpacacore::management::DeviceRegistry::instance().register_device(stub));
+        alpacahttp::Router router(add_stub_telescope);
         const auto driver_before =
             alpacacore::management::DeviceRegistry::instance().get_device(alpacacore::DeviceType::Telescope, 9650);
+        EXPECT(driver_before != nullptr);
         const auto post = [&](const nlohmann::json& body, const std::string& method = "POST") {
             return route_request(router, method, "/management/v1/updatedevice", body.dump());
         };
@@ -635,8 +644,7 @@ void run_remote_and_serial_vendor_config(alpacahttp::Router& router) {
             return nlohmann::json();
         };
         const std::string stored_uid_before = file_entry().value("uniqueId", "");
-        stub->assign_unique_id(stored_uid_before);  // as a registration does
-        const std::string uid_before = stub->get_unique_id();
+        const std::string uid_before = driver_before->get_unique_id();
         const nlohmann::json id = {{"deviceType", "telescope"}, {"deviceNumber", 9650}};
 
         auto ok = id;
@@ -649,7 +657,7 @@ void run_remote_and_serial_vendor_config(alpacahttp::Router& router) {
         EXPECT(std::fabs(file_entry().value("focalLength", 0.0) - 0.5) < 1e-9);
         EXPECT(alpacacore::management::DeviceRegistry::instance().get_device(alpacacore::DeviceType::Telescope, 9650) ==
                driver_before);
-        EXPECT(!uid_before.empty() && stub->get_unique_id() == uid_before &&
+        EXPECT(!uid_before.empty() && driver_before->get_unique_id() == uid_before &&
                file_entry().value("uniqueId", "") == stored_uid_before);
         // learnSiteFromClient=false does not stop the optics being stored.
         // PUT works too, and one key alone is enough.

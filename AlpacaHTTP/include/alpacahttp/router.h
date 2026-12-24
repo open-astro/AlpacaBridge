@@ -562,7 +562,8 @@ private:
     // the value. `key` is the persisted camelCase field name. A persisted
     // entry whose `learnSiteFromClient` is false is left alone; an unchanged
     // value is not re-saved; a device with no persisted entry is a no-op.
-    void persist_client_site(const alpacacore::AlpacaDriver& device, const char* key, double value);
+    void persist_client_site(const std::shared_ptr<const alpacacore::AlpacaDriver>& device, const char* key,
+                             double value);
 
     // True while `device` is still the DeviceRegistry's driver for its
     // type/number. Straggler requests that fetched the shared_ptr before a
@@ -596,9 +597,10 @@ private:
         Router* router = nullptr;
     };
     std::shared_ptr<LearnedConfigSink> learned_sink_ = std::make_shared<LearnedConfigSink>();
-    // Merges @p learned into the stored entry of the device that @p entry is the config of, then saves. Not when that
-    // entry now names another unit than @p entry and @p learned do.
-    void store_learned_config(const nlohmann::json& entry, const nlohmann::json& learned);
+    // Merges @p learned into the stored entry of @p driver, which was made from the config @p entry, then saves. Not
+    // when the stored entry now names another unit than @p entry and @p learned do.
+    void store_learned_config(const std::weak_ptr<const alpacacore::AlpacaDriver>& driver, const nlohmann::json& entry,
+                              const nlohmann::json& learned);
 
     // #1969: what the bind hook said about a device that did register (a ZWO
     // camera that learned no identity), keyed by type and number, shown as

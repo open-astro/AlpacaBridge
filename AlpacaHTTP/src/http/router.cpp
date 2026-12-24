@@ -1217,7 +1217,8 @@ void merge_learned(nlohmann::json& config, const nlohmann::json& learned) {
 }
 }  // namespace
 
-void Router::store_learned_config(const nlohmann::json& entry, const nlohmann::json& learned) {
+void Router::store_learned_config(const std::weak_ptr<const alpacacore::AlpacaDriver>& driver,
+                                  const nlohmann::json& entry, const nlohmann::json& learned) {
     const std::string vendor = catalog_json::get_string(entry, "vendor");
     const std::string device_type = catalog_json::get_string(entry, "deviceType");
     const auto view = catalog_.describe({vendor, string_to_device_type(device_type)});
@@ -1247,7 +1248,7 @@ void Router::store_learned_config(const nlohmann::json& entry, const nlohmann::j
         merge_learned(saved, learned);
         return true;
     };
-    persisted_store_->edit_by_unique_id(device_type, stored_unique_id(entry), merge);
+    persisted_store_->edit_entry_of(driver, device_type, merge);
 }
 
 void Router::run_motion_watchdogs(std::chrono::steady_clock::time_point now) {
@@ -3846,7 +3847,7 @@ Response Router::handle_update_device(const Request& request, std::uint32_t serv
         for (const auto& [key, value] : updates) {
             fields[key] = value;
         }
-        const auto edit = persisted_store_->update_fields("telescope", device->get_unique_id(), fields);
+        const auto edit = persisted_store_->update_fields(device, "telescope", fields);
         if (edit.changed && !edit.saved) {
             util::log_warning("Telescope " + std::to_string(device_number) +
                               " optics are in use for this session but " + persisted_store_->not_saved_text());
@@ -4647,18 +4648,25 @@ bool Router::register_device_from_config(const nlohmann::json& raw_config, std::
             std::string unique_id = stored_unique_id(config);
             const bool new_unique_id = unique_id.empty();
             if (new_unique_id) unique_id = alpacacore::util::generate_unique_id();
-            // The config of the driver: its entry, with all that is learned.
-            const auto driver_config = std::make_shared<nlohmann::json>(prepared);
+            // The driver, and its config: its entry, with all that is learned.
+            struct Registered {
+                std::weak_ptr<const alpacacore::AlpacaDriver> driver;
+                nlohmann::json config;
+            };
+            const auto registered = std::make_shared<Registered>();
+            registered->config = prepared;
             auto bound = catalog_.bind(
                 key, result.config, device_number,
                 {source == ConfigSource::Api ? alpacacore::catalog::Source::Api
                                              : alpacacore::catalog::Source::Persisted,
                  peers,
-                 [sink = learned_sink_, driver_config](const alpacacore::catalog::DeviceConfig& learned_at_connect) {
+                 [sink = learned_sink_, registered](const alpacacore::catalog::DeviceConfig& learned_at_connect) {
                      const nlohmann::json learned = catalog_json::json_from_config(learned_at_connect);
                      std::lock_guard<std::mutex> lock(sink->mutex);
-                     if (sink->router != nullptr) sink->router->store_learned_config(*driver_config, learned);
-                     merge_learned(*driver_config, learned);
+                     if (sink->router != nullptr) {
+                         sink->router->store_learned_config(registered->driver, registered->config, learned);
+                     }
+                     merge_learned(registered->config, learned);
                  },
                  // Decision 0023 rule 4: the listener binds the wildcard of both families, so every local and
                  // loopback address on this port is this server.
@@ -4681,10 +4689,13 @@ bool Router::register_device_from_config(const nlohmann::json& raw_config, std::
                 }
             }
             if (new_unique_id && learned_config != nullptr) (*learned_config)["uniqueId"] = unique_id;
-            // Before the driver is registered, so before a connect reads it.
-            if (learned_config != nullptr) merge_learned(*driver_config, *learned_config);
-            bound.driver->assign_unique_id(unique_id);
-            if (registry.register_device(std::shared_ptr<alpacacore::AlpacaDriver>(std::move(bound.driver)))) {
+            // Before the driver is registered, so before a connect or a client uses it.
+            if (learned_config != nullptr) merge_learned(registered->config, *learned_config);
+            std::shared_ptr<alpacacore::AlpacaDriver> driver = std::move(bound.driver);
+            driver->assign_unique_id(unique_id);
+            registered->driver = driver;
+            persisted_store_->set_driver(driver, unique_id);
+            if (registry.register_device(std::move(driver))) {
                 util::log_info("Registered " + vendor_label(*view) + " " + device_type_str);
                 std::string joined;
                 for (const auto& text : bound.warnings) joined += (joined.empty() ? "" : " ") + text;
@@ -4864,7 +4875,8 @@ bool Router::store_secrets(const nlohmann::json& config) {
                               number->get<int>(), secrets);
 }
 
-void Router::persist_client_site(const alpacacore::AlpacaDriver& device, const char* key, double value) {
+void Router::persist_client_site(const std::shared_ptr<const alpacacore::AlpacaDriver>& device, const char* key,
+                                 double value) {
     // A NaN passes every driver's range check (both comparisons are false)
     // and parses, so the setter takes it for the session; nlohmann dumps a
     // non-finite double as null, which the next start reads as "absent" and
@@ -4874,7 +4886,7 @@ void Router::persist_client_site(const alpacacore::AlpacaDriver& device, const c
         return;
     }
     // Only the telescope routes call this, with the telescope they dispatched to.
-    const int device_number = device.get_device_number();
+    const int device_number = device->get_device_number();
     // Typed reads (persisted_key), never value(): a malformed neighbour in
     // the list is simply not a match. The store saves a change, outside its
     // list lock; the file I/O is on a PUT setter, not on a getter or
@@ -4897,11 +4909,10 @@ void Router::persist_client_site(const alpacacore::AlpacaDriver& device, const c
         return flag != entry.end() && flag->is_boolean() && !flag->get<bool>();
     };
     // An unchanged value is not re-saved: most clients re-send their site on every connect.
-    // By the ID: an edit can give this telescope another number, or a removal its number to another telescope, since
-    // the setter ran.
-    const auto edit =
-        persisted_store_->update_fields("telescope", device.get_unique_id(), fields,
-                                        [declined](const nlohmann::json& entry) { return !declined(entry); });
+    // By the driver: since the setter ran, an edit can give this telescope another number and ID, and another
+    // telescope can take the old ones.
+    const auto edit = persisted_store_->update_fields(
+        device, "telescope", fields, [declined](const nlohmann::json& entry) { return !declined(entry); });
     if (edit.entry && declined(*edit.entry)) {
         util::log_debug("Telescope " + std::to_string(device_number) + ": client " + key +
                         " not persisted (learnSiteFromClient is false)");
@@ -4972,7 +4983,10 @@ void Router::load_persisted_devices() {
             } else if (!learned_config.empty()) {
                 // What the registration returned for the entry (a new UniqueID, a
                 // cleared duplicate ZWO serial) goes back into the stored entry.
-                store_learned_config(entry, learned_config);
+                const auto key = persisted_key(entry);  // a registered entry has one
+                store_learned_config(alpacacore::management::DeviceRegistry::instance().get_device(
+                                         string_to_device_type(key->device_type), key->device_number),
+                                     entry, learned_config);
             }
         } catch (const std::exception& e) {
             util::log_error("Failed to load persisted device: " + log_what(e));

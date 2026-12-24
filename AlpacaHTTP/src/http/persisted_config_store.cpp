@@ -250,11 +250,9 @@ void PersistedConfigStore::add_or_replace(const nlohmann::json& config) {
     apply_kept_edits_locked(stored);
     const std::string unique_id = stored_unique_id(config);
     if (const auto reserved = reserved_.find(unique_id); reserved != reserved_.end()) {
-        const std::set<std::string>& ids = reserved->second.ids;
-        for (auto& item : current_ids_) {
-            if (ids.count(item.second) != 0) item.second = unique_id;
+        for (auto& item : driver_ids_) {
+            if (reserved->second.ids.count(item.second) != 0) item.second = unique_id;
         }
-        for (const std::string& id : ids) current_ids_[id] = unique_id;
     }
     const std::string device_type = to_lower_copy(catalog_json::get_string(config, "deviceType"));
     const int device_number = catalog_json::get_int(config, "deviceNumber", -1);
@@ -274,23 +272,33 @@ bool PersistedConfigStore::remove(const std::string& device_type, int device_num
     }
 
     std::lock_guard<std::mutex> lock(mutex_);
-    const std::size_t before = entries_.size();
-    entries_.erase(
-        std::remove_if(entries_.begin(), entries_.end(),
-                       [&](const nlohmann::json& entry) { return matches(entry, device_type, device_number); }),
-        entries_.end());
-    return entries_.size() < before;
+    const auto removed = std::find_if(entries_.begin(), entries_.end(), [&](const nlohmann::json& entry) {
+        return matches(entry, device_type, device_number);
+    });
+    if (removed == entries_.end()) return false;
+    const std::string id = stored_unique_id(*removed);
+    entries_.erase(removed);
+    const bool replaced = std::any_of(reserved_.begin(), reserved_.end(),
+                                      [&](const auto& item) { return item.second.ids.count(id) != 0; });
+    if (!replaced) std::erase_if(driver_ids_, [&](const auto& item) { return item.second == id; });
+    return true;
 }
 
-PersistedConfigStore::EditResult PersistedConfigStore::edit_by_unique_id(const std::string& device_type,
-                                                                         const std::string& unique_id,
-                                                                         const Edit& edit) {
+void PersistedConfigStore::set_driver(const Driver& driver, const std::string& unique_id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::erase_if(driver_ids_, [](const auto& item) { return item.first.expired(); });
+    driver_ids_[driver] = unique_id;
+}
+
+PersistedConfigStore::EditResult PersistedConfigStore::edit_entry_of(const Driver& driver,
+                                                                     const std::string& device_type, const Edit& edit) {
     const std::string type = to_lower_copy(device_type);
     EditResult result;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        const auto current = current_ids_.find(unique_id);
-        const std::string& id = current == current_ids_.end() ? unique_id : current->second;
+        const auto known = driver_ids_.find(driver);
+        if (known == driver_ids_.end()) return result;
+        const std::string& id = known->second;
         for (auto& item : reserved_) {
             Reserved& reserved = item.second;
             if (reserved.device_type == type && reserved.ids.count(id) != 0) {
@@ -312,8 +320,8 @@ PersistedConfigStore::EditResult PersistedConfigStore::edit_by_unique_id(const s
     return result;
 }
 
-PersistedConfigStore::EditResult PersistedConfigStore::update_fields(const std::string& device_type,
-                                                                     const std::string& unique_id,
+PersistedConfigStore::EditResult PersistedConfigStore::update_fields(const Driver& driver,
+                                                                     const std::string& device_type,
                                                                      const nlohmann::json& fields,
                                                                      const Accept& accept) {
     const Edit set_fields = [fields, accept](nlohmann::json& entry) {
@@ -328,7 +336,7 @@ PersistedConfigStore::EditResult PersistedConfigStore::update_fields(const std::
         }
         return changed;
     };
-    return edit_by_unique_id(device_type, unique_id, set_fields);
+    return edit_entry_of(driver, device_type, set_fields);
 }
 
 std::string PersistedConfigStore::not_saved_text() const {
@@ -355,7 +363,7 @@ std::optional<PersistedConfigStore::Reservation> PersistedConfigStore::reserve_u
     std::lock_guard<std::mutex> lock(mutex_);
     bool adds_entry = true;
     std::set<std::string> taken;
-    for (const auto& item : reserved_) taken.insert(item.first);
+    for (const auto& item : reserved_) taken.insert(item.second.ids.begin(), item.second.ids.end());
     std::set<std::string> ids;
     const auto replaced = persisted_key(config);
     for (const auto& entry : entries_) {
