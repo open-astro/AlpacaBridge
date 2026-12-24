@@ -2860,7 +2860,9 @@ public:
     // failure whatever it finds; it ends the motion state only once a stop was answered and the mount is still. On a
     // lost link nothing can be sent: Slewing stays true, so the next Connect owes the stop (relink_stop_). An answered
     // stop is checked only when `verify_answered`, or when a home search may still drive an axis (#4014): the end of a
-    // home search that was stopped can be read by this check only (goto_axes_).
+    // home search that was stopped can be read by this check only (goto_axes_). A body or the poll calls it with no
+    // initiator lock, so a client's stop can start its own check first: stop_check_start_mutex_ keeps this older start
+    // from taking its place.
     void start_stop_check(std::unique_lock<std::mutex>& lock, const char* who, const std::string& stop_error,
                           bool verify_answered = false) {
         const bool stop_answered = stop_error.empty();
@@ -2872,6 +2874,8 @@ public:
         try {
             without_lock(lock, [&] {
                 seams_.failure_stop(FailureStopStep::BeforeCheck);
+                const std::lock_guard<std::mutex> start_lock(stop_check_start_mutex_);
+                if (!holds(watch)) return;  // a newer stop or command owns the mount, and starts any check it needs
                 abort_verify_.start([this, watch, stop_answered](util::OperationContext& ctx) {
                     verify_abort_stop(ctx, watch, stop_answered);
                 });
@@ -3390,6 +3394,12 @@ private:
     // True once a newer command took one of the claim's axes or a stop reached one (util::MotionOwner).
     bool lost_locked(const util::MotionClaim& claim) const {
         return motion_owner_.stop_reason(claim) != util::StopReason::None;
+    }
+
+    // Call without mutex_ held.
+    bool holds(const util::MotionClaim& claim) const {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return !lost_locked(claim);
     }
 
     static bool same_claim(const util::MotionClaim& a, const util::MotionClaim& b) {
@@ -4983,6 +4993,10 @@ private:
     // runs later: the body of a failed slew or Park starts it with no initiator lock, so a PulseGuide can come in
     // between.
     std::optional<util::MotionClaim> stop_check_;
+    // start_stop_check() holds it from the check that its watch is the newest across abort_verify_.start(), so an older
+    // start never supersedes a newer check. Lock order: initiator_mutex_, this, mutex_. No abort_verify_ body, getter
+    // or other holder of mutex_ takes it.
+    std::mutex stop_check_start_mutex_;
     std::optional<util::MotionClaim> settling_;  // the blocking slew that landed and waits out SlewSettleTime
     std::optional<util::MotionClaim> starting_;  // the slew, Park or FindHome inside send_over_jogs_locked()
     // The claim of a blocking SlewToCoordinates from its claim until it returns; mutex_. While it is the newest slew

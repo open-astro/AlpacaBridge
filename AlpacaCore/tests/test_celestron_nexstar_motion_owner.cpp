@@ -1169,6 +1169,67 @@ TEST_CASE("Celestron motion owner - a GOTO or FindHome that was stopped blocks n
     if (body_stops && home) CHECK(code_before_check == alpacacore::AlpacaError::InvalidOperation);
 }
 
+// The body of a failed slew or Park starts its check with no initiator lock, so a client's whole stop, with the start
+// of its own check, can run first. The older check must not take the place of the newer one, which alone ends the
+// record.
+TEST_CASE(
+    "Celestron motion owner - a client's stop before the check of a failed slew or Park keeps its own check (#4014)",
+    "[celestron][telescope][pulseguide][motion-owner][goto-safety]") {
+    const bool home = GENERATE(true, false);
+    const bool park = GENERATE(true, false);
+    const bool move_axis = GENERATE(false, true);  // the client's stop: AbortSlew or MoveAxis(axis, 0)
+    const int axis = GENERATE(0, 1);
+    const bool hand_controller = GENERATE(true, false);
+    CAPTURE(home, park, move_axis, axis, hand_controller);
+    alpacacore::test::Latch body;
+    NexstarRig rig(300, kKnownModel, hand_controller);
+    const alpacacore::test::ReleaseLatchOnExit release_body{body};
+    auto& driver = *rig.driver;
+    auto& seams = cel::nexstar_seams_for_testing(driver);
+    if (!hand_controller) driver.sync_to_coordinates(5.5, 20.0);
+    rig.st->goto_never_ends = true;
+    rig.st->hold_home = true;
+    (home ? kFindHome : kSlewAsync)(driver);
+    REQUIRE(wait_until([&] { return rig.moving(NexstarRig::Moves::Goto); }, 5s));
+
+    std::atomic<bool> stopped{false};
+    std::atomic<int> stop_code{-1};
+    seams.failure_stop.set([&](cel::FailureStopStep step) {
+        if (step != cel::FailureStopStep::BeforeCheck || stopped.exchange(true)) return;  // the client's own check
+        stop_code =
+            alpacacore::test::worker_code_of([&] { move_axis ? driver.move_axis(axis, 0.0) : driver.abort_slew(); });
+    });
+    seams.slew_spawn.set(alpacacore::test::spawn_held_by(body));
+    const bool lose_jog_stop = !home || !park || !hand_controller;  // else the Park fails on the alignment
+    if (lose_jog_stop) driver.move_axis(axis, 0.5);
+    (park ? kPark : kSlewAsync)(driver);
+    REQUIRE(body.wait_entered());
+    if (lose_jog_stop) {
+        rig.lose_cancels = home ? 1 : 2;  // after a GOTO, only a failure stop that is lost too gets a check
+    } else {
+        rig.st->aligned = false;
+    }
+    body.release();
+    REQUIRE(wait_until([&] { return stop_code != -1; }, 10s));
+    CHECK(stop_code == 0);
+
+    const auto pulse_code = [&](int guided) {
+        return alpacacore::test::error_code_of([&] { driver.pulse_guide(guided == 0 ? 2 : 0, 100); });
+    };
+    CHECK(alpacacore::test::step_until(rig.clock, [&] {
+        cel::poll_status_now_for_testing(driver);
+        const int first = pulse_code(axis);
+        return pulse_code(1 - axis) == 0 && first == 0;
+    }));
+    CHECK_FALSE(rig.moving(NexstarRig::Moves::Goto));
+    CHECK_FALSE(rig.moving(NexstarRig::Moves::Rate));
+    CHECK(alpacacore::test::step_until(rig.clock, [&] {
+        cel::poll_status_now_for_testing(driver);
+        return !driver.get_slewing();
+    }));
+    seams.failure_stop.set(nullptr);
+}
+
 // An Unpark with no Park in flight sends no stop, so it must not check one: the check would stop the home search, or
 // take axes that have not started to move for a mount that stands still.
 TEST_CASE("Celestron motion owner - an Unpark during a FindHome leaves the home search alone (#4014)",
