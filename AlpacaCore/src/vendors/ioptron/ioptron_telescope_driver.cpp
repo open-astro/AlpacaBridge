@@ -1588,7 +1588,7 @@ public:
             jog_floor_[axis].direction = rate > 0.0 ? 1 : -1;
             (axis == 0 ? axis_move_active_primary_ : axis_move_active_secondary_) = true;
             if (!was_any_axis_active && !tracking_state_before_move_.has_value()) {
-                tracking_state_before_move_ = known_status_locked().value_or(MountStatus{}).is_tracking;
+                tracking_state_before_move_ = tracking_without_jog_locked();
             }
             cap = move_axis_cap_.arm(axis, move_axis_time_limit());
         }
@@ -1606,6 +1606,16 @@ public:
         // stays, so the firmware's old status does not end that motion.
         driver_motion_ = motion;
         return cap;
+    }
+
+    // What Tracking is when the first jog that starts now has ended. A GOTO under the jog runs on (#843) and decides
+    // it: while the mount shows it moving, its status hides Tracking, so the answer is what the landing leaves, off
+    // when the GOTO owes its :ST0# (untrack_after_slew_) and on otherwise (#4017). Read before the jog supersedes the
+    // slew.
+    bool tracking_without_jog_locked() const {
+        const MountStatus status = known_status_locked().value_or(MountStatus{});
+        const bool own_goto = slew_in_progress_ || driver_motion_ == DriverMotion::Goto;
+        return own_goto && reports_motion(status) ? !untrack_after_slew_ : status.is_tracking;
     }
 
     // Both axes idle: the tracking state from before the first MoveAxis comes back (a MoveAxis stop and a cap stop
@@ -2277,6 +2287,12 @@ public:
         // mount that includes the GOTO's settle wait (#3449), where the trim would undo the pulse.
         if (own_motion_running()) {
             throw AlpacaException("PulseGuide is not allowed while a slew, park or home is running",
+                                  AlpacaError::InvalidOperation);
+        }
+        // Issue #4017: on firmware that reads status 2 during a pulse (#843) the check of a stop would take the pulse
+        // for motion and stop it. A check that ended with an error (stop_check_failed_) refuses nothing.
+        if (stop_unverified_locked() && !stop_check_failed_) {
+            throw AlpacaException("PulseGuide is not allowed until the stop check has verified the stop",
                                   AlpacaError::InvalidOperation);
         }
         const bool is_dec = (direction == 0 || direction == 1);
@@ -3542,14 +3558,24 @@ private:
     // mount still moving is stopped. A stop that cannot be sent is logged and named in the error. @p claim is this
     // GOTO's both-axes claim: when a newer motion (another client's GOTO, a MoveAxis, Park, AbortSlew or a reconnect)
     // has taken or stopped an axis, the mount is that motion's, and neither the stop nor the state clear runs.
-    [[noreturn]] void fail_synchronous_slew(std::string failure, const util::MotionClaim& claim) {
+    // Issue #4017: the stop is checked as every other one, and once it is verified Tracking comes back as after an
+    // async GOTO's deadline stop (#2762): on after an equatorial slew, off after an Alt/Az one, or as the client wrote
+    // it during the slew. The poll can have ended the GOTO already (a status that read stopped too early), so this does
+    // not ask slew_in_progress_. @p at_rest: the mount came to rest far from the target, maybe at a limit, and its
+    // Tracking is left alone, as after an async far miss.
+    [[noreturn]] void fail_synchronous_slew(std::string failure, const util::MotionClaim& claim, bool at_rest = false) {
+        const StopVerifyStarter start_stop_verify_after{*this};
         StateLock lock(lock_gate_);
         require_own_slew_locked(claim);
+        std::optional<bool> restore_tracking;
+        if (!at_rest && tracking_write_in_slew_.value_or(equatorial_slew_)) restore_tracking = true;
         settle_.clear();
         slew_in_progress_ = false;
         clear_slew_hold_locked();
+        bool stop_sent = false;
         try {
             wire().stop_slewing();
+            stop_sent = true;
             failure += "; the mount was sent a stop";
             // The stop took: the frame sampled before it must not keep saying slewing (as after AbortSlew).
             polled_.write([](PolledFrame& frame) { frame.status.is_slewing = false; });
@@ -3557,6 +3583,7 @@ private:
             ALPACA_LOG_WARN("iOptron", "Stop after a failed synchronous slew failed: " + std::string(e.what()));
             failure += "; the stop could not be sent, so the mount may still be moving";
         }
+        request_stop_verify_locked(restore_tracking, stop_sent);
         throw AlpacaException(failure);
     }
 
@@ -3660,7 +3687,7 @@ private:
                                                   " arcsec (RA) and " +
                                                   std::to_string(static_cast<long>(std::lround(dec_arcsec))) +
                                                   " arcsec (Dec) from the target",
-                                              claim);
+                                              claim, /*at_rest=*/true);
                     }
                     ALPACA_LOG_INFO("iOptron", std::string(label) +
                                     ": position stabilized but target not reached");
@@ -4029,6 +4056,7 @@ private:
         stop_verify_claim_ = motion_owner_.observe(util::MotionOwner::kBothAxes);
         unverified_stop_ = stop_verify_claim_;
         stop_verify_restore_tracking_ = restore_tracking;
+        stop_check_failed_ = false;
         stop_verify_pending_.store(true);
     }
 
@@ -4042,6 +4070,7 @@ private:
         StateLock lock(lock_gate_, StateLock::Mode::State);
         if (connected_ && !link_lost() && motion_owner_.stop_reason(claim) == util::StopReason::None) {
             if (!last_slew_error_.empty()) last_slew_error_ += "; ";
+            stop_check_failed_ = true;
             last_slew_error_ += "The stop could not be verified: ";
             last_slew_error_ += reason;
             ALPACA_LOG_WARN("iOptron", last_slew_error_);
@@ -4158,6 +4187,7 @@ private:
             StateLock lock(lock_gate_, StateLock::Mode::State);
             if (connected_ && motion_owner_.stop_reason(claim) == util::StopReason::None &&
                 ctx.stop_reason() == util::StopReason::None) {
+                stop_check_failed_ = true;
                 last_slew_error_ = e.what();
                 ALPACA_LOG_WARN("iOptron", last_slew_error_);
             }
@@ -5365,6 +5395,7 @@ private:
     mutable bool stop_verify_went_out_ = true;  // under mutex_; false: the stop to check could not be sent (#3905)
     // The watch of a stop not yet verified; a link lost meanwhile owes the mount a stop (#3348). Under mutex_.
     mutable std::optional<util::MotionClaim> unverified_stop_{};
+    mutable bool stop_check_failed_ = false;  // under mutex_; the check of unverified_stop_ ended with an error (#4017)
     mutable std::chrono::steady_clock::time_point park_override_until_{};
     // HAE29C wedged-park finalizer state — see park()/finalize_wedged_park_locked().
     mutable bool park_finalize_pending_ = false;

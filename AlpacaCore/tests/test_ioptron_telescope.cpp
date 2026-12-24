@@ -3194,6 +3194,7 @@ TEST_CASE("iOptron PulseGuide and Tracking renew the unpark window while firmwar
     REQUIRE_FALSE(driver->get_at_park());
     REQUIRE_NOTHROW(driver->abort_slew());  // The delayed parked flag must not mask a real safety stop.
     REQUIRE(mount.count(":Q#") >= 1);
+    REQUIRE(alpacacore::test::slewing_ends_verified(*driver, clock));  // a pulse is refused until then (#4017)
     if (GENERATE(false, true)) {
         REQUIRE_NOTHROW(driver->set_tracking(true));
     } else {
