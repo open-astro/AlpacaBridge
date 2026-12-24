@@ -284,6 +284,8 @@ struct PolledFrame {
     bool ra_speed_mode = false;
     bool dec_running = false;
     bool dec_speed_mode = false;
+    // Both axes report the ":F" initialization the connect made (open-astro#4009).
+    bool board_initialised = true;
 
     // The controller reports a GOTO in progress while either axis runs in
     // GOTO mode; a tracking axis (speed mode) is not slewing.
@@ -1129,8 +1131,17 @@ public:
             } else {
                 check_stop_allowed_locked();  // open-astro#2068: the stop is sent on a faulted link
             }
-            // Tracking=false with tracking already off sends nothing, faulted or not (a no-op stop).
+            // Tracking=false with tracking already off sends nothing, faulted or not (a no-op stop), unless the last
+            // poll read RA turning with no command that owns it: then it is the client's only stop short of
+            // AbortSlew (open-astro#4009).
             if (tracking == tracking_) {
+                if (!tracking && ra_running_unowned_locked()) {
+                    ALPACA_LOG_WARN("SkyWatcher", "Tracking=false: RA is turning with tracking off; stopping it");
+                    static_cast<void>(claim_axis_locked(kAxisRa));
+                    cancel_rate_verify_locked();
+                    faulted_stop_locked([&] { wire().stop_motion(kAxisRa); });
+                    invalidate_position_cache_locked();
+                }
                 // Keep-alive reassertion (many clients poll-set Tracking):
                 // the requested state already holds — do not stop/restart
                 // the axes or churn the duty worker. MoveAxis restore needs
@@ -3674,6 +3685,8 @@ private:
         // are not mistaken for a recovery that needs validating.
         set_board_reset_fault_locked({});
         seen_recovery_epoch_ = protocol_->link_recovery_epoch();
+        board_seen_initialised_ = false;
+        board_restart_suspected_ = false;
         pointing_branch_ = 1;  // open-astro#459: the a2 >= 0 branch, the pre-#459 answer at home
         // open-astro#458: a board that will not answer ":e" is an unmeasured
         // one; never carry the previous connection's sense into this one.
@@ -4150,6 +4163,15 @@ private:
                pulse_axis_active_[channel - 1];
     }
 
+    // The last poll read RA turning at a speed while the driver commands none and nothing owns the axis.
+    bool ra_running_unowned_locked() const {
+        if (tracking_ || restoring_tracking_ || axis_busy_locked(kAxisRa) || cmd_axis_rate_deg_s_[0] != 0.0) {
+            return false;
+        }
+        const auto reading = snapshot_.read();
+        return reading && reading->value.status_current && reading->value.ra_running && reading->value.ra_speed_mode;
+    }
+
     // True while a goto/park/home/pulse/manual motion owns EITHER axis: rate
     // setters must not issue motion then (they would hijack the axis and
     // make get_hardware_slewing_locked read "not slewing" mid-goto); the
@@ -4185,17 +4207,16 @@ private:
         }
     }
 
-    // Run after a good reply cleared a latched fault. A board that merely went
-    // quiet comes back with its session intact; one that power-cycled answers
-    // just as well while reporting init_done false with its position registers
-    // reset to the home count, and the driver only ever sends ":F" at connect.
-    // Serving coordinates from those reset registers is silent mispointing, so
-    // latch it and make the client reconnect (which re-initialises the board).
-    // Confirmed on an EQM-35 Pro 2026-09-17: ":f1" read "=100" after a mains
-    // power cycle mid-session, ":j2" read the bare home count.
+    // Run after a good reply cleared a latched fault, or after a poll read the initialization cleared. A board that
+    // merely went quiet comes back with its session intact; one that power-cycled answers just as well while reporting
+    // init_done false with its position registers reset to the home count, and the driver only ever sends ":F" at
+    // connect. Serving coordinates from those reset registers is silent mispointing, so latch it and make the client
+    // reconnect (which re-initialises the board). Confirmed on an EQM-35 Pro 2026-09-17: ":f1" read "=100" after a
+    // mains power cycle mid-session, ":j2" read the bare home count.
     void check_board_survived_recovery_locked() const {
         const std::uint64_t epoch = protocol_->link_recovery_epoch();
-        if (epoch == seen_recovery_epoch_) {
+        const bool recovered = epoch != seen_recovery_epoch_;
+        if (!recovered && !board_restart_suspected_) {
             return;
         }
         // The epoch is consumed only once BOTH probes have answered, below.
@@ -4211,15 +4232,18 @@ private:
             const AxisStatus ra = wire().inquire_status(kAxisRa);
             const AxisStatus dec = wire().inquire_status(kAxisDec);
             seen_recovery_epoch_ = epoch;  // both probes answered: this recovery is now checked
+            board_restart_suspected_ = false;
             if (ra.init_done && dec.init_done) {
-                ALPACA_LOG_INFO("SkyWatcher", "Link recovered with the board's session intact");
+                if (recovered) {
+                    ALPACA_LOG_INFO("SkyWatcher", "Link recovered with the board's session intact");
+                }
                 return;
             }
             set_board_reset_fault_locked(
-                "the motor controller restarted while the link was down (initialization cleared), so its "
+                "the motor controller restarted during the session (initialization cleared), so its "
                 "position registers no longer describe where the mount is pointing; reconnect to re-initialise");
             position_cache_valid_ = false;
-            ALPACA_LOG_ERROR("SkyWatcher", "Link recovered but the board had restarted: RA init_done=" +
+            ALPACA_LOG_ERROR("SkyWatcher", "The board restarted during the session: RA init_done=" +
                                                std::string(ra.init_done ? "true" : "false") +
                                                ", Dec init_done=" + std::string(dec.init_done ? "true" : "false"));
         } catch (const std::exception& e) {
@@ -4345,6 +4369,7 @@ private:
         frame.ra_speed_mode = ra_status.speed_mode;
         frame.dec_running = dec_status.running;
         frame.dec_speed_mode = dec_status.speed_mode;
+        frame.board_initialised = ra_status.init_done && dec_status.init_done;
         return frame;
     }
 
@@ -4357,6 +4382,14 @@ private:
     // Also finds out whether a link that just recovered still reaches the board
     // we set up. Caller holds mutex_.
     void adopt_frame_locked(const PolledFrame& frame, std::chrono::steady_clock::time_point sampled_at, bool force) {
+        // open-astro#4009: a power cut shorter than the fault latch leaves no recovery to check, so the frame's own
+        // initialization bits ask for the check. Only once this session has read them set: a board that never
+        // reports them must not fault on every connect.
+        if (frame.board_initialised) {
+            board_seen_initialised_ = true;
+        } else if (board_seen_initialised_ && board_reset_fault_.empty()) {
+            board_restart_suspected_ = true;
+        }
         // These reads just cleared a latched fault if anything did.
         check_board_survived_recovery_locked();
         if (!board_reset_fault_.empty()) {
@@ -4961,6 +4994,19 @@ private:
         throw AlpacaException("Timed out waiting for axis " + std::to_string(channel) + " to stop");
     }
 
+    // A ":J" that failed may still have started the axis: a board that had restarted answered "!4" (not initialized)
+    // and ran RA at the tracking rate (EQM-35 Pro, open-astro#4009), and a lost reply says nothing. The caller
+    // reports the start's own error, so a stop that fails too is only logged.
+    void stop_after_failed_start_locked(int channel) {
+        try {
+            wire().stop_motion(channel);
+        } catch (const std::exception& e) {
+            ALPACA_LOG_ERROR("SkyWatcher",
+                             "Axis " + std::to_string(channel) +
+                                 " did not take a stop after a failed start; it may be moving: " + e.what());
+        }
+    }
+
     // Start speed-mode motion at a signed rate on one axis (assumes the caller
     // wants the axis re-commanded from stopped). `anchor_model` (MoveAxis,
     // which reads no position back) anchors the model before the stop drops
@@ -4992,7 +5038,12 @@ private:
         const double rate = signed_rate_deg_per_sec;
         protocol.set_motion_mode(channel, fast ? '3' : '1', direction_char(rate));
         protocol.set_step_period(channel, step_period_for_locked(channel, rate, fast));
-        protocol.start_motion(channel);
+        try {
+            protocol.start_motion(channel);
+        } catch (...) {
+            stop_after_failed_start_locked(channel);
+            throw;
+        }
         if (anchor_model) {
             advance_model_anchor_locked();
         }
@@ -7712,6 +7763,10 @@ private:
     std::uint64_t session_generation_ = 0;
     // Last protocol-side recovery epoch this driver has validated.
     mutable std::uint64_t seen_recovery_epoch_ = 0;
+    // open-astro#4009: this session read both axes initialised, and a later poll read one cleared. The suspicion
+    // stands until both probes of check_board_survived_recovery_locked() have answered.
+    mutable bool board_seen_initialised_ = false;
+    mutable bool board_restart_suspected_ = false;
     mutable std::chrono::steady_clock::time_point last_position_update_{};
 
     // mutable: get_tracking() drops it once a poll confirms a stop whose wait threw.

@@ -456,6 +456,13 @@ public:
         ax(axis).reject_starts = n;
     }
 
+    /// open-astro#4009: answer the next @p n ":J" on @p axis with "!4" (not initialized) and run the axis anyway, as
+    /// an EQM-35 Pro did after a mains cut.
+    void reject_but_start(int axis, int n) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ax(axis).reject_but_start = n;
+    }
+
     /// Refuse the next @p n instant-stop command on an axis. Used to verify
     /// that async-operation cleanup preserves stop failures.
     void reject_instant_stop(int axis, int n) {
@@ -609,6 +616,7 @@ protected:
         int stall_live_rate_writes = 0;     // ":I" writes on a running axis to store but not apply (test knob)
         int ignore_start_relatches = 0;     // ":J" kicks on a running axis that must NOT re-latch T1 (test knob)
         int reject_starts = 0;              // ":J" to refuse with "!2" (test knob)
+        int reject_but_start = 0;           // ":J" to answer "!4" and still run (test knob)
         int reject_instant_stops = 0;       // ":L" to refuse with "!2" (test knob)
         int ignore_instant_stops = 0;       // ":L" to ack and not act on (test knob, open-astro#2407)
         int ignore_ramped_stops = 0;        // ":K" to ack and not act on (test knob)
@@ -918,6 +926,13 @@ public:
                 if (a.reject_starts > 0) {
                     --a.reject_starts;
                     return "!2";  // refused: nothing applied
+                }
+                if (a.reject_but_start > 0) {
+                    --a.reject_but_start;
+                    a.exact = static_cast<double>(a.counts);
+                    a.running = true;
+                    a.stopping = false;
+                    return "!4";  // refused as not initialized, and turning all the same
                 }
                 ++a.start_count;
                 a.failed_status_replies += a.failed_status_replies_on_start;
