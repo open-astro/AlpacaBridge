@@ -1364,12 +1364,16 @@ TEST_CASE("iOptron telescope - a deadline stop the mount ignores ends the GOTO a
     auto driver = connected_driver(mount, clock);
     alpacacore::test::MotionWorker bound;
     io::seams_for_testing(*driver).motion_bound_watchdog_spawn.set(bound.spawn());
+    alpacacore::test::MotionWorker check;
+    io::seams_for_testing(*driver).stop_verify_spawn.set(check.spawn());
 
     driver->slew_to_coordinates_async(5.5, 10.0);  // a 73 s deadline
     REQUIRE(wait_for_goto_dispatch(mount));
     REQUIRE(bound.parked(clock));
     advance_polling(clock, 72s);
     REQUIRE(advance_verify_until(clock, [&] { return mount.count(":Q#") >= 1; }, 10s));  // the deadline's stop
+    REQUIRE(check.parked(clock));
+    REQUIRE(advance_verify_until(clock, [&] { return check.state->exited.load(); }, 8s));  // it ends with an error
     CHECK_NOTHROW(driver->pulse_guide(2, 100));
     CHECK_NOTHROW(driver->pulse_guide(0, 100));
     driver->set_connected(false);

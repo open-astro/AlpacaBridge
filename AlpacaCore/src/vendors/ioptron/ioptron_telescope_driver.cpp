@@ -1588,7 +1588,7 @@ public:
             jog_floor_[axis].direction = rate > 0.0 ? 1 : -1;
             (axis == 0 ? axis_move_active_primary_ : axis_move_active_secondary_) = true;
             if (!was_any_axis_active && !tracking_state_before_move_.has_value()) {
-                tracking_state_before_move_ = known_status_locked().value_or(MountStatus{}).is_tracking;
+                tracking_state_before_move_ = tracking_without_jog_locked();
             }
             cap = move_axis_cap_.arm(axis, move_axis_time_limit());
         }
@@ -1606,6 +1606,16 @@ public:
         // stays, so the firmware's old status does not end that motion.
         driver_motion_ = motion;
         return cap;
+    }
+
+    // What Tracking is when the first jog that starts now has ended. A GOTO under the jog runs on (#843) and decides
+    // it: while the mount shows it moving, its status hides Tracking, so the answer is what the landing leaves, off
+    // when the GOTO owes its :ST0# (untrack_after_slew_) and on otherwise (#4017). Read before the jog supersedes the
+    // slew.
+    bool tracking_without_jog_locked() const {
+        const MountStatus status = known_status_locked().value_or(MountStatus{});
+        const bool own_goto = slew_in_progress_ || driver_motion_ == DriverMotion::Goto;
+        return own_goto && reports_motion(status) ? !untrack_after_slew_ : status.is_tracking;
     }
 
     // Both axes idle: the tracking state from before the first MoveAxis comes back (a MoveAxis stop and a cap stop
@@ -1721,10 +1731,12 @@ public:
                 return;
             }
             settled = true;
-            if (slew_refine_count_ < kMaxSlewRefines && send_settle_trim_locked(frame)) return;
+            // Not for an Alt/Az slew: its RA target grows old while a trim runs, so the trim would move it off (#4016).
+            if (equatorial_slew_ && slew_refine_count_ < kMaxSlewRefines && send_settle_trim_locked(frame)) return;
         }
         // Issue #2396 (AB-7): an async GOTO ends only on a confirmed landing, never on the status alone.
         if (async_gate && equatorial_slew_ && !async_goto_landed_locked(frame, sampled_at, settled)) return;
+        if (slew_in_progress_ && correct_alt_az_landing_locked(frame, sampled_at, async_gate, settled)) return;
         if (slew_in_progress_) stop_tracking_after_slew_locked(frame);
         if (slew_in_progress_ && last_slew_error_.empty()) settle_.landed(clock_.now());
         slew_in_progress_ = false;
@@ -1753,6 +1765,71 @@ public:
         frame.status.system_status = 0;
         tracking_written_ = false;
         tracking_override_until_ = clock_.now() + std::chrono::seconds(2);
+    }
+
+    // Issue #4016: the GOTO of an Alt/Az slew aims at the RA/Dec its Alt/Az had when the slew started, and the sky
+    // moves on by 15 arcsec per second of the slew. So a landing more than kAltAzCorrectionSkipArcsec off (each axis,
+    // on the sky) gets one correcting GOTO: the request is converted again for now. It keeps the slew's claim and its
+    // deadline, so AbortSlew, a newer motion and the bound end it as they end the slew. The miss is measured in the
+    // mount's own RA/Dec, less the Sync offset as in the GOTO, never against :GAC#, which has no Sync offset. Like the
+    // landing gate it waits for two position samples that agree, since a status can read stopped while the mount moves;
+    // an untracked mount at rest gains the sidereal rate between them. A mount that came to rest far from the GOTO's
+    // own target was stopped by something else (a limit, the hand controller) and is not sent on. A correction that
+    // fails is the slew's error, for Slewing to raise. True while the slew goes on, or once it has failed.
+    bool correct_alt_az_landing_locked(PolledFrame& frame, std::chrono::steady_clock::time_point sampled_at,
+                                       bool async_gate, bool settled) const {
+        if (!alt_az_correction_) return false;
+        const AltAzCorrection request = *alt_az_correction_;
+        const auto [ra, dec] = alt_az_to_ra_dec(request.altitude, request.azimuth, site_latitude_cached_,
+                                                site_longitude_cached_, current_utc_time_locked());
+        const double phys_ra = util::wrap_hours(ra - sync_offset_ra_hours_);
+        const auto [ra_miss, dec_miss] = sky_miss_arcsec(frame, phys_ra, dec - sync_offset_dec_degrees_);
+        const bool on_target = ra_miss <= kAltAzCorrectionSkipArcsec && dec_miss <= kAltAzCorrectionSkipArcsec;
+        const bool overdue = sampled_at >= request.deadline;
+        // As the landing gate: an async slew still off its target at the deadline failed (a synchronous one's waiter
+        // fails it).
+        if (!on_target && overdue && async_gate) stop_unsettled_goto_locked();
+        if (!on_target && !overdue && !settled) {
+            const double drift_arcsec = kSiderealRateDegPerSec * 3600.0 *
+                                        std::chrono::duration<double>(sampled_at - landing_prev_time_).count();
+            if (!landing_sample_pair_agrees_locked(frame, sampled_at, kLandingStableArcsec + drift_arcsec,
+                                                   /*ra_on_sky=*/true)) {
+                return true;
+            }
+        }
+        alt_az_correction_.reset();
+        const auto [own_ra_miss, own_dec_miss] =
+            sky_miss_arcsec(frame, slew_target_ra_hours_, slew_target_dec_degrees_);
+        if (on_target || overdue || own_ra_miss > util::kLandingFarMissArcsec ||
+            own_dec_miss > util::kLandingFarMissArcsec) {
+            return false;
+        }
+        stop_tracking_after_slew_locked(frame);
+        if (!last_slew_error_.empty()) return false;  // the mount tracks on: the slew failed already
+        const std::string miss = std::to_string(std::lround(std::hypot(ra_miss, dec_miss))) + " arcsec";
+        try {
+            const double phys_dec = physical_goto_dec_locked(dec, request.label);
+            slew_target_ra_hours_ = phys_ra;
+            slew_target_dec_degrees_ = phys_dec;
+            dispatch_slew_command_locked(phys_ra, phys_dec, nullptr, request.label, /*correction=*/true);
+        } catch (const std::exception& e) {
+            slew_in_progress_ = false;
+            throw_if_link_lost();
+            last_slew_error_ = std::string(request.label) + " failed: the mount landed " + miss +
+                               " from the requested Alt/Az, and the correcting GOTO failed: " + e.what();
+            ALPACA_LOG_INFO("iOptron", last_slew_error_);  // a client-visible failure (decision 0007 rule 9)
+            return true;
+        }
+        ALPACA_LOG_INFO("iOptron", std::string(request.label) + ": the sky moved " + miss +
+                                       " during the slew; one correcting GOTO sent");
+        return true;
+    }
+
+    // How far the frame's position is from an RA/Dec of the mount, in arcsec: RA on the sky (times cos Dec), and Dec.
+    static std::pair<double, double> sky_miss_arcsec(const PolledFrame& frame, double ra_hours, double dec_degrees) {
+        return {std::abs(util::shortest_ra_delta_hours(frame.ra_hours, ra_hours)) * 15.0 * 3600.0 *
+                    std::cos(dec_degrees * std::numbers::pi / 180.0),
+                std::abs(frame.dec_degrees - dec_degrees) * 3600.0};
     }
 
     // HAE29C/HAE16 firmware quirk (hardware-verified 2026-07-14 / 2026-08-25): GOTO stops compensating sidereal motion
@@ -1860,15 +1937,11 @@ public:
     // sleeps.
     bool async_goto_landed_locked(const PolledFrame& frame, std::chrono::steady_clock::time_point now,
                                   bool settled) const {
-        const auto target_miss_arcsec = [&](double ra_hours, double dec_degrees) {
-            const double ra_sky = std::abs(util::shortest_ra_delta_hours(ra_hours, slew_target_ra_hours_)) * 15.0 *
-                                  3600.0 * std::cos(slew_target_dec_degrees_ * std::numbers::pi / 180.0);
-            return std::pair<double, double>{ra_sky, std::abs(dec_degrees - slew_target_dec_degrees_) * 3600.0};
-        };
+        const auto [ra_sky_arcsec, dec_arcsec] =
+            sky_miss_arcsec(frame, slew_target_ra_hours_, slew_target_dec_degrees_);
         // On the target: landed at once, so a GOTO that arrived reads as before (the gate only holds a mount that
         // reads stopped away from its target).
-        if (const auto [ra_miss, dec_miss] = target_miss_arcsec(frame.ra_hours, frame.dec_degrees);
-            ra_miss <= kLandingOnTargetArcsec && dec_miss <= kLandingOnTargetArcsec) {
+        if (ra_sky_arcsec <= kLandingOnTargetArcsec && dec_arcsec <= kLandingOnTargetArcsec) {
             landing_gate_claim_.reset();
             return true;
         }
@@ -1880,7 +1953,6 @@ public:
             }
         }
         landing_gate_claim_.reset();
-        const auto [ra_sky_arcsec, dec_arcsec] = target_miss_arcsec(frame.ra_hours, frame.dec_degrees);
         if (ra_sky_arcsec > util::kLandingFarMissArcsec || dec_arcsec > util::kLandingFarMissArcsec) {
             slew_in_progress_ = false;
             last_slew_error_ = "Async GoTo failed: the mount stopped " +
@@ -2217,6 +2289,12 @@ public:
             throw AlpacaException("PulseGuide is not allowed while a slew, park or home is running",
                                   AlpacaError::InvalidOperation);
         }
+        // Issue #4017: on firmware that reads status 2 during a pulse (#843) the check of a stop would take the pulse
+        // for motion and stop it. A check that ended with an error (stop_check_failed_) refuses nothing.
+        if (stop_unverified_locked() && !stop_check_failed_) {
+            throw AlpacaException("PulseGuide is not allowed until the stop check has verified the stop",
+                                  AlpacaError::InvalidOperation);
+        }
         const bool is_dec = (direction == 0 || direction == 1);
         const bool is_ra = (direction == 2 || direction == 3);
         motion_owner_.check_pulse_axis(is_dec ? 1 : 0);
@@ -2489,12 +2567,15 @@ public:
         }
 
         start_slew_body(claim, previous_slew_error, "Failed to start async Alt/Az slew",
-                        [this, ra_hours, dec_degrees, phys_ra, phys_dec, claim](util::OperationContext& ctx) {
+                        [this, altitude, azimuth, ra_hours, dec_degrees, phys_ra, phys_dec,
+                         claim](util::OperationContext& ctx) {
                             run_slew_body(ctx, claim, "SlewToAltAzAsync", [&] {
                                 // The initiator already claimed both axes and published the state.
                                 prepare_slew_state_locked(ra_hours, dec_degrees, phys_ra, phys_dec, "SlewToAltAzAsync",
                                                           false);
                                 dispatch_slew_command_locked(phys_ra, phys_dec, &ctx, "SlewToAltAzAsync");
+                                alt_az_correction_ =
+                                    AltAzCorrection{altitude, azimuth, "SlewToAltAzAsync", slew_bound_deadline_};
                             });
                         });
         start_motion_bound_watchdog();
@@ -2519,6 +2600,7 @@ public:
             const double phys_dec = physical_goto_dec_locked(dec_degrees, "SlewToAltAz");
             prepare_slew_state_locked(ra_hours, dec_degrees, phys_ra, phys_dec, "SlewToAltAz");
             dispatch_slew_command_locked(phys_ra, phys_dec, nullptr, "SlewToAltAz");
+            alt_az_correction_ = AltAzCorrection{altitude, azimuth, "SlewToAltAz", clock_.now() + slew_budget_};
             claim = slew_claim_;
             budget = slew_budget_;
         }
@@ -3253,6 +3335,7 @@ private:
         end_fast_cache_grace_locked();
         slew_in_progress_ = false;
         equatorial_slew_ = false;
+        alt_az_correction_.reset();
         tracking_write_in_slew_.reset();
         reset_landing_sample_locked();
         note_unlanded_zero_search_locked();
@@ -3311,14 +3394,16 @@ private:
     // Issue #2395: a :MS1# the mount refuses is an error, never re-sent as the counterweight-up :MS2#: the firmware
     // is the only layer that knows the mount's limits. Issue #2396: a :MS1# with no reply or an unknown one is
     // accepted only when a status read right after it shows the mount slewing, and the read before it did not;
-    // otherwise the mount is sent a stop (a GOTO that did arrive is stopped) and the slew fails.
-    void dispatch_slew_command_locked(double ra, double dec, util::OperationContext* async_ctx, const char* label) {
+    // otherwise the mount is sent a stop (a GOTO that did arrive is stopped) and the slew fails. `correction`: the
+    // second GOTO of an Alt/Az slew (#4016), which keeps the slew's deadline.
+    void dispatch_slew_command_locked(double ra, double dec, util::OperationContext* async_ctx, const char* label,
+                                      bool correction = false) const {
         const Wire protocol = wire();
         GotoReply reply = GotoReply::Refused;
         bool moving_before = true;
         bool goto_attempted = false;
         try {
-            refresh_goto_deadline_locked(ra, dec, async_ctx != nullptr);
+            if (!correction) refresh_goto_deadline_locked(ra, dec, async_ctx != nullptr);
             moving_before = mount_moving_before_goto_locked();
             protocol.set_target_ra(ra);
             protocol.set_target_dec(dec);
@@ -3402,7 +3487,7 @@ private:
     // gives this GOTO the 300 s cap and keeps the last speed, so the next GOTO reads again. A mount whose :GSR# was not
     // read at connect is not asked (it has the cap, and each GOTO would pay the reply timeout). A lost link throws
     // NotConnected.
-    void refresh_goto_deadline_locked(double phys_ra, double phys_dec, bool async) {
+    void refresh_goto_deadline_locked(double phys_ra, double phys_dec, bool async) const {
         if (!max_slew_deg_per_sec_) return;
         const std::optional<double> speed = read_max_slew_speed_locked(/*on_connect=*/false);
         throw_if_link_lost();
@@ -3441,7 +3526,7 @@ private:
     // before the :MS1# (@p moving_before), when the 2 or 4 may be that older motion. Anything else, a failed read
     // included, is not acceptance, and the mount is sent :Q#, so a GOTO that arrives or starts late is stopped,
     // and so is the older motion. A lost link throws NotConnected.
-    bool unanswered_goto_confirmed_locked(bool moving_before, bool& stop_sent) {
+    bool unanswered_goto_confirmed_locked(bool moving_before, bool& stop_sent) const {
         const Wire protocol = wire();
         try {
             const MountStatus status = protocol.get_status();
@@ -3473,14 +3558,24 @@ private:
     // mount still moving is stopped. A stop that cannot be sent is logged and named in the error. @p claim is this
     // GOTO's both-axes claim: when a newer motion (another client's GOTO, a MoveAxis, Park, AbortSlew or a reconnect)
     // has taken or stopped an axis, the mount is that motion's, and neither the stop nor the state clear runs.
-    [[noreturn]] void fail_synchronous_slew(std::string failure, const util::MotionClaim& claim) {
+    // Issue #4017: the stop is checked as every other one, and once it is verified Tracking comes back as after an
+    // async GOTO's deadline stop (#2762): on after an equatorial slew, off after an Alt/Az one, or as the client wrote
+    // it during the slew. The poll can have ended the GOTO already (a status that read stopped too early), so this does
+    // not ask slew_in_progress_. @p at_rest: the mount came to rest far from the target, maybe at a limit, and its
+    // Tracking is left alone, as after an async far miss.
+    [[noreturn]] void fail_synchronous_slew(std::string failure, const util::MotionClaim& claim, bool at_rest = false) {
+        const StopVerifyStarter start_stop_verify_after{*this};  // NOLINT(clang-analyzer-deadcode.DeadStores): a guard
         StateLock lock(lock_gate_);
         require_own_slew_locked(claim);
+        std::optional<bool> restore_tracking;
+        if (!at_rest && tracking_write_in_slew_.value_or(equatorial_slew_)) restore_tracking = true;
         settle_.clear();
         slew_in_progress_ = false;
         clear_slew_hold_locked();
+        bool stop_sent = false;
         try {
             wire().stop_slewing();
+            stop_sent = true;
             failure += "; the mount was sent a stop";
             // The stop took: the frame sampled before it must not keep saying slewing (as after AbortSlew).
             polled_.write([](PolledFrame& frame) { frame.status.is_slewing = false; });
@@ -3488,6 +3583,7 @@ private:
             ALPACA_LOG_WARN("iOptron", "Stop after a failed synchronous slew failed: " + std::string(e.what()));
             failure += "; the stop could not be sent, so the mount may still be moving";
         }
+        request_stop_verify_locked(restore_tracking, stop_sent);
         throw AlpacaException(failure);
     }
 
@@ -3591,7 +3687,7 @@ private:
                                                   " arcsec (RA) and " +
                                                   std::to_string(static_cast<long>(std::lround(dec_arcsec))) +
                                                   " arcsec (Dec) from the target",
-                                              claim);
+                                              claim, /*at_rest=*/true);
                     }
                     ALPACA_LOG_INFO("iOptron", std::string(label) +
                                     ": position stabilized but target not reached");
@@ -3960,6 +4056,7 @@ private:
         stop_verify_claim_ = motion_owner_.observe(util::MotionOwner::kBothAxes);
         unverified_stop_ = stop_verify_claim_;
         stop_verify_restore_tracking_ = restore_tracking;
+        stop_check_failed_ = false;
         stop_verify_pending_.store(true);
     }
 
@@ -3973,6 +4070,7 @@ private:
         StateLock lock(lock_gate_, StateLock::Mode::State);
         if (connected_ && !link_lost() && motion_owner_.stop_reason(claim) == util::StopReason::None) {
             if (!last_slew_error_.empty()) last_slew_error_ += "; ";
+            stop_check_failed_ = true;
             last_slew_error_ += "The stop could not be verified: ";
             last_slew_error_ += reason;
             ALPACA_LOG_WARN("iOptron", last_slew_error_);
@@ -4089,6 +4187,7 @@ private:
             StateLock lock(lock_gate_, StateLock::Mode::State);
             if (connected_ && motion_owner_.stop_reason(claim) == util::StopReason::None &&
                 ctx.stop_reason() == util::StopReason::None) {
+                stop_check_failed_ = true;
                 last_slew_error_ = e.what();
                 ALPACA_LOG_WARN("iOptron", last_slew_error_);
             }
@@ -5296,6 +5395,7 @@ private:
     mutable bool stop_verify_went_out_ = true;  // under mutex_; false: the stop to check could not be sent (#3905)
     // The watch of a stop not yet verified; a link lost meanwhile owes the mount a stop (#3348). Under mutex_.
     mutable std::optional<util::MotionClaim> unverified_stop_{};
+    mutable bool stop_check_failed_ = false;  // under mutex_; the check of unverified_stop_ ended with an error (#4017)
     mutable std::chrono::steady_clock::time_point park_override_until_{};
     // HAE29C wedged-park finalizer state — see park()/finalize_wedged_park_locked().
     mutable bool park_finalize_pending_ = false;
@@ -5306,7 +5406,7 @@ private:
     mutable bool slew_in_progress_ = false;
     // Issue #2396 (AB-9): a GOTO or MoveAxis was running when the link was lost and no :Q# has reached the mount
     // since; the next Connect that opens the port sends it first. Under mutex_.
-    util::RelinkMotionStop relink_stop_;
+    mutable util::RelinkMotionStop relink_stop_;
     // Under mutex_: a fresh status showed the mount stopped while slew_in_progress_ was still set (nobody read
     // Slewing). Reset by every GOTO initiator, by dispatch_slew_command_locked() and by a settle trim dispatch.
     mutable bool goto_seen_stopped_ = false;
@@ -5323,6 +5423,15 @@ private:
     // them), so AbortSlew turns Tracking back on (issue #2000). False for an Alt/Az slew, cleared by a superseding
     // initiator and by AbortSlew.
     mutable bool equatorial_slew_ = false;
+    // Issue #4016: the request of an Alt/Az slew the mount took, until its landing is judged and the one correcting
+    // GOTO went out (correct_alt_az_landing_locked()). Under mutex_; any other motion command ends it.
+    struct AltAzCorrection {
+        double altitude = 0.0;
+        double azimuth = 0.0;
+        const char* label = "";                            // the member that started the slew
+        std::chrono::steady_clock::time_point deadline{};  // the slew's own
+    };
+    mutable std::optional<AltAzCorrection> alt_az_correction_;
     // Under mutex_: the GOTO that the mount runs owes a :ST0#: tracking the firmware turns on when it lands is turned
     // off again (stop_tracking_after_slew_locked()). Set when the mount takes (or may have taken) an Alt/Az GOTO, or by
     // a client's Tracking=false while a GOTO moves, never by a slew the mount refused. It outlives slew_in_progress_,
@@ -5343,16 +5452,16 @@ private:
     // Issue #2396 (AB-8): the motion bound watchdog's deadline, task clock, under mutex_. An async GOTO whose claim
     // slew_bound_claim_ still owns its axes and still moves at slew_bound_deadline_ is stopped. (The MoveAxis cap's
     // window is the body's own: move_axis_cap_.)
-    std::chrono::steady_clock::time_point slew_bound_deadline_{};
+    mutable std::chrono::steady_clock::time_point slew_bound_deadline_{};
     mutable std::optional<util::MotionClaim> slew_bound_claim_;
     // Issue #2769: the deadline of the latest GOTO (goto_time_budget_locked()), under mutex_.
-    std::chrono::nanoseconds slew_budget_{util::kMaxSlewDuration};
+    mutable std::chrono::nanoseconds slew_budget_{util::kMaxSlewDuration};
     // Issue #2769: slew_budget_ as arm_slew_bound_locked() armed it for slew_bound_claim_ (and as
     // refresh_goto_deadline_locked() lengthened it), under mutex_.
-    std::chrono::nanoseconds slew_bound_budget_{util::kMaxSlewDuration};
+    mutable std::chrono::nanoseconds slew_bound_budget_{util::kMaxSlewDuration};
     // Issue #2769: the maximum slewing speed :GSR# last reported, in degree/s: read at connect and again for every GOTO
     // (refresh_goto_deadline_locked()). Empty when the connect could not read it.
-    std::optional<double> max_slew_deg_per_sec_;
+    mutable std::optional<double> max_slew_deg_per_sec_;
     // Issue #2396 (AB-7): the async landing gate (async_goto_landed_locked()), under mutex_. The gate runs for the
     // GOTO of landing_gate_claim_ (empty: none) while that claim owns its axes. landing_prev_* is the one position
     // sample the landing gate and the settle gate (#3449) keep (landing_sample_pair_agrees_locked()).
@@ -5385,6 +5494,9 @@ private:
     // A first read this close to the target (on the sky, each axis) lands the GOTO at once: the HAE29C settles 11 to
     // 16 arcsec off and the trim works up to 120 arcsec.
     static constexpr double kLandingOnTargetArcsec = 120.0;
+    // Issue #4016: an Alt/Az slew that ends this close to its request (on the sky, each axis) gets no correcting GOTO.
+    // OnStep's limit: 4 s of sky motion, and over the 11 to 16 arcsec a HAE29C settles off.
+    static constexpr double kAltAzCorrectionSkipArcsec = 60.0;
     // open-astro#575: an async slew that fails AFTER the initiator returned
     // (mount rejects the GOTO, soft-failed and logged as a no-op) used to
     // leave Slewing read FALSE -- indistinguishable from a landed goto. Set
