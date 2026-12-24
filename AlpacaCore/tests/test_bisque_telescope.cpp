@@ -177,6 +177,9 @@ struct ClockedBisque {
 
     explicit ClockedBisque(bool connect = true) {
         REQUIRE(server.ok());
+        // Each settle also waits for the bodies the driver has just started and for those that end without a wait, so
+        // a clock step cannot pass a stop check that a cap or another body starts between two steps.
+        clock.set_track_task_starts(true);
         driver = alpacacore::vendor::bisque::create_bisque_telescope(0, loopback(server.port()), clock);
         if (connect) this->connect();
     }
@@ -1452,7 +1455,6 @@ TEST_CASE("Bisque FindHome - an AbortSlew that lands on its reply ends it before
     alpacacore::test::ClockReadHold hold;
     ClockedBisque rig;
     const alpacacore::test::ReleaseLatchOnExit release{hold.latch};
-    rig.clock.set_track_task_starts(true);  // so the settle below also waits for the released body to return
     rig.mount.find_home_ms = 1000000;       // TheSkyX homes until the Abort
     hold.arm(rig.clock, 1);                 // the body's first read, right after the FindHome reply
     REQUIRE_NOTHROW(rig.driver->find_home());
@@ -1479,7 +1481,6 @@ TEST_CASE("Bisque FindHome - an AbortSlew that lands on the last IsSlewComplete 
     std::atomic<bool> aborted{false};
     std::atomic<int> code{-1};
     ClockedBisque rig;
-    rig.clock.set_track_task_starts(true);  // so the settle below also waits for the body to return
     rig.mount.find_home_ms = 1000000;
     rig.set_edit([&](const std::string& command, const std::string& reply) {
         if (command.find("IsSlewComplete") != std::string::npos && arm.exchange(false)) {
@@ -5422,7 +5423,6 @@ TEST_CASE("Bisque Park - an AbortSlew before the park poll runs leaves it no IsP
           "[bisque][telescope][park][motion-owner]") {
     ClockedBisque rig;
     rig.mount.abort_ends_park = true;
-    rig.clock.set_track_task_starts(true);  // so the settle below also waits for the body to return
     int polls = -1;
     const auto is_parked_queries = [&] {
         const auto ledger = rig.mount.ledger();
@@ -8509,6 +8509,42 @@ TEST_CASE("Bisque owed stop - a cap leaves the owed Abort() to a MoveAxis the cl
     CHECK_FALSE(rig.mount.slewing.load());
 }
 
+// The poll may see the link go down at any time: here between the cap's failed stop and the Abort() that follows it.
+TEST_CASE(
+    "Bisque owed stop - a link lost as a MoveAxis cap's stop fails leaves the Abort() to the next connect (#4012)",
+    "[bisque][telescope][goto-safety][moveaxis][taskclock][link-lost]") {
+    ClockedBisque rig;
+    rig.mount.slew_polls_needed = 100000;
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
+    rig.mount.ignore_aborts = 1;
+    rig.abort();
+    rig.move(0, kJogRate);
+    std::atomic<bool> lost{false};
+    std::atomic<std::size_t> starts{0};
+    const auto previous = alpacacore::logging::get_log_sink();
+    alpacacore::logging::set_log_sink(
+        [&](alpacacore::logging::LogLevel, std::string_view component, std::string_view message) {
+            if (component != "Bisque" || message.find("the stop failed") == std::string_view::npos || lost) return;
+            rig.server.drop_connections();
+            starts = rig.clock.task_start_count();
+            try {
+                static_cast<void>(alpacacore::vendor::bisque::BisqueProtocolWrapper::instance().is_slew_complete());
+            } catch (const std::exception&) {
+                lost = true;
+            }
+        });
+    rig.clock.advance(std::chrono::seconds(61));
+    const bool dropped = advance_until(rig.clock, [&] { return lost.load(); });
+    alpacacore::logging::set_log_sink(previous);
+    REQUIRE(dropped);
+    REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    CHECK(rig.clock.task_start_count() == starts.load());  // no stop check on a link that is gone
+    REQUIRE_FALSE(rig.driver->get_connected());
+    REQUIRE(rig.mount.abort_commands.load() == 1);
+    check_connect_sends_first(rig, {"Abort", "MoveStop"});
+    CHECK_FALSE(rig.mount.slewing.load());
+}
+
 TEST_CASE("Bisque owed stop - no Abort() goes out for an earlier motion while a MoveAxis TheSkyX takes runs (#4012)",
           "[bisque][telescope][goto-safety][moveaxis][taskclock]") {
     const auto jog_goes_on = [](ClockedBisque& rig, int aborts) {
@@ -8631,6 +8667,9 @@ TEST_CASE("Bisque owed stop - a start with no reply keeps the stop the driver ow
         rig.mount.drop_slew_reply = true;
         CHECK_THROWS(rig.driver->slew_to_coordinates_async(5.5, 20.0));
         REQUIRE(fails_with(rig, "the driver stopped the mount"));
+        // The jog's stop has a check of its own, which may be a step behind the slew's.
+        CHECK(advance_until(rig.clock, [&] { return rig.mount.move_stops.load() == 2; }));
+        rig.advance_caps(std::chrono::seconds(0));
         CHECK(rig.mount.move_stops.load() == 2);
         CHECK(rig.mount.abort_commands.load() == 1);
     }

@@ -1462,7 +1462,6 @@ public:
             lock.lock();
             // A disconnect or connect since: the state is the new session's (decision 0016 rule 6).
             if (session == session_ && moving.any()) {
-                abort_verify_owed_.reset();  // on a lost link the flags below leave the stop to the next connect
                 // An owed slew stop (the FindHome was not sent yet) stays: the restore below hands it back.
                 if (park_or_home && !slew_stop_owed_) {
                     arm_slew_stop_locked(util::park_time_budget(), "The motion ran on after a failed AbortSlew");
@@ -2552,11 +2551,12 @@ private:
         owe_stop_check_locked(owed);
     }
 
-    // #3921: the check of a stop that failed sends it again. On a lost link nothing can be sent: the motion flags, put
-    // back by the caller, leave the stop to the next connect. Under mutex_.
+    // #3921: the check of a stop that failed sends it again. On a lost link nothing can be sent and no check starts:
+    // the stop stays owed, to the next connect (#4012). Under mutex_.
     void owe_failed_stop_check_locked(AbortVerifyRequest request) {
         request.unanswered = true;
-        if (!link_lost()) owe_stop_check_locked(request);
+        owe_stop_check_locked(request);
+        if (link_lost()) abort_verify_pending_.reset();
     }
 
     // The check ends with the stop unverified: the flags the command cleared come back and Slewing raises `text`, after
