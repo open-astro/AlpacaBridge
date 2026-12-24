@@ -1779,7 +1779,6 @@ public:
                     }
                 } catch (const SlewTimedOut& ex) {
                     // #2699: the count-frame GOTO past its 180 s deadline gets the verified stop too.
-                    wait_for_jog_end_locked(lock);
                     fail_phase_at_deadline_locked(lock, ctx, homing_, std::string("FindHome failed: ") + ex.what());
                 } catch (const HomeSearchTimedOut& ex) {
                     fail_phase_at_deadline_locked(lock, ctx, homing_,
@@ -1794,6 +1793,7 @@ public:
                                                 taken || claim_lost_locked(claim_scope.claim));
                     }
                 } catch (...) {
+                    wait_for_jog_end_locked(lock);
                     if (ctx.stop_reason() != util::StopReason::None) {
                         abandon_slew_body_locked(ctx, homing_);
                     } else {
@@ -3026,8 +3026,10 @@ public:
         }
         parking_ = false;
         parked_ = false;
-        if (was_parking && driver_stop_unverified_) {
-            start_stop_check(lock);  // the cancelled body sends no stop, so the check sends a failed one again
+        if (was_parking) {
+            // The cancelled body sends no stop, and an answered ":L" is not an axis at rest (open-astro#2407): the stop
+            // check holds Slewing until both axes rest, and sends the stop again to one that does not.
+            start_stop_check(lock);
         }
     }
 
@@ -6271,8 +6273,11 @@ private:
 
     // A jog that took an axis from a FindHome is the client's to end (#3903, #4018). The end of a FindHome stops the
     // axes, so its body waits here first, until no jog runs, the body is stopped or the link is lost.
+    bool must_wait_for_jog_locked() const {
+        return (manual_axis_slewing_[0] || manual_axis_slewing_[1]) && !body_stopped() && protocol_->link_alive();
+    }
     void wait_for_jog_end_locked(StateLock& lock) const {
-        while ((manual_axis_slewing_[0] || manual_axis_slewing_[1]) && !body_stopped() && protocol_->link_alive()) {
+        while (must_wait_for_jog_locked()) {
             lock.unlock();
             body_sleep(std::chrono::milliseconds(250));
             lock.lock();
@@ -7495,19 +7500,16 @@ private:
     // get the shared verified stop (util::run_verified_stop(), the locks released), then the phase (`phase_flag`:
     // parking_ or homing_) fails as fail_async_phase_locked() fails it, with `timed_out`. A stop that does not verify
     // keeps its error for Slewing and owes the next connect a stop. A cancelled or superseded body leaves the axes to
-    // the newer owner.
+    // the newer owner. A FindHome accepts a MoveAxis at any time, also while the locks are released here: no stop goes
+    // out under a jog, and the verified stop runs again once the client has ended it (#4018).
     void fail_phase_at_deadline_locked(StateLock& lock, util::OperationContext& ctx, bool& phase_flag,
                                        const std::string& timed_out) {
-        if (ctx.stop_reason() != util::StopReason::None) {
-            abandon_slew_body_locked(ctx, phase_flag);
-            return;
-        }
         const auto owns_locked = [&] {
             return connected_ && phase_flag && ctx.stop_reason() == util::StopReason::None;
         };
         const auto send_stop = [&] {
             StateLock stop_lock(lock_gate_);
-            if (!owns_locked()) return;
+            if (!owns_locked() || must_wait_for_jog_locked()) return;
             wire().stop_both(&Wire::instant_stop);
         };
         const auto read_status = [this]() -> std::optional<util::MotionStatusReading> {
@@ -7531,18 +7533,24 @@ private:
         // The runner uses these callbacks synchronously. References keep the captures on this body's stack.
         const util::StopVerifyHooks hooks{std::cref(send_stop), std::cref(read_status), std::cref(read_position)};
         std::string stop_failure;
-        bool owned = true;
-        lock.unlock();
-        try {
-            owned = util::run_verified_stop(ctx, clock_, hooks);
-        } catch (const AlpacaException& e) {
-            stop_failure = e.what();
-        }
-        lock.lock();
-        if (!owned || ctx.stop_reason() != util::StopReason::None) {
-            abandon_slew_body_locked(ctx, phase_flag);
-            return;
-        }
+        std::uint64_t jogs[2] = {};
+        do {
+            wait_for_jog_end_locked(lock);
+            jogs[0] = jog_serial_[0];
+            jogs[1] = jog_serial_[1];
+            stop_failure.clear();
+            lock.unlock();
+            try {
+                static_cast<void>(util::run_verified_stop(ctx, clock_, hooks));  // false: stopped, checked below
+            } catch (const AlpacaException& e) {
+                stop_failure = e.what();
+            }
+            lock.lock();
+            if (ctx.stop_reason() != util::StopReason::None) {
+                abandon_slew_body_locked(ctx, phase_flag);
+                return;
+            }
+        } while (must_wait_for_jog_locked() || jog_serial_[0] != jogs[0] || jog_serial_[1] != jogs[1]);
         if (stop_failure.empty()) {
             fail_async_phase_locked(ctx, phase_flag, timed_out + "; the driver stopped the mount");
             return;

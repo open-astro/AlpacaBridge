@@ -175,7 +175,9 @@ datagrams before each send so replies cannot get off-by-one.
     (`take_over_axis_locked()`) names the MoveAxis command that has the axis; the cap and the stop body check it.
     An AutoHome checks its claim in `autohome_sleep()`: after a jog it sends no further phase and fails with
     "FindHome failed". The end of a FindHome stops both axes, so each of its exits (the end of the settle time, the
-    goto's 180 s limit, a failure) first waits until the client ended the jog (`wait_for_jog_end_locked()`, #4018).
+    180 s or 300 s limit, a failure) first waits until the client ended the jog (`wait_for_jog_end_locked()`, #4018).
+    The verified stop at a limit releases the locks, so a jog can start there too: the check then sends no stop, and it
+    runs again after the jog (`fail_phase_at_deadline_locked()`).
     A FindHome body still dispatches its first move after a jog that came
     before it ran.
   - *Tracking and TrackingRate written during a goto* send nothing while the goto owns RA
@@ -464,10 +466,11 @@ datagrams before each send so replies cannot get off-by-one.
   reads false and SiteLongitude is accepted as soon as it returns. The woken body takes the lock back after
   that, finds its flag down (`abandon_slew_body_locked()`) and sends nothing more; a landing settle wait reads
   nothing after a cancel. An AbortSlew whose stop throws leaves the flag up, and the body still stops the axes.
-  Unpark during a Park does the same in one hold of the operation lock (#4018): it cancels the body, sends `:L` to
-  both axes and drops `parking_`, and it never joins the body. A motion that a client starts after it is accepted and
-  runs to its end; `Tracking` then reads false. When its stop fails, the stop check sends the stop again. A body
-  cancelled in its settle time ends there too, and does not go on to its own stop of RA.
+  Unpark during a Park cancels the body, sends `:L` to both axes and drops `parking_` in one hold of the operation lock
+  (#4018), and it never joins the body. A motion that a client starts after it is accepted and runs to its end;
+  `Tracking` then reads false. Each such Unpark starts the stop check (`start_stop_check()`), because the board can
+  refuse a `:L`, or acknowledge it and drive on: `Slewing` reads true until both axes rest, and the check sends the stop
+  again. A body cancelled in its settle time ends there too, and does not go on to its own stop of RA.
   An AbortSlew or Unpark that lands before the slot has started the body finds none to cancel: a slew, Park or
   FindHome body reads the cancelled claim (`cancel_body_of_stopped_claim_locked()`) or the dropped flag at its entry and
   sends no motion, and stops the axes when AbortSlew's own stop failed (#3921).
