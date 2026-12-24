@@ -1362,9 +1362,9 @@ public:
         at_home_ = false;
         home_started_at_ = clock_.now();  // #2823: the home-search bound runs from the command
         set_slewing_locked(true);
-        // homing_ reports Slewing from here on, so the hold of a GOTO this call took over ends here: a home that lands
-        // inside that hold reads false at once (decision 0022 rule 2). Not at the claim: the hold keeps Slewing true
-        // for the GOTO while MC_LEVEL_START is on the wire with mutex_ free and homing_ not yet set.
+        // homing_ reports Slewing from here on (starting_ did while MC_LEVEL_START was on the wire), so the hold of a
+        // GOTO this call took over ends here: a home that lands inside that hold reads false at once (decision 0022
+        // rule 2). Not at the claim: the hold covers the wait for the send gate and the stops.
         slew_hold_.clear();
         // open-astro#575: a fresh initiator is a clean start -- a client
         // that calls FindHome after a failed GOTO must not be told the OLD
@@ -1525,16 +1525,9 @@ public:
 
     // The stop exchanges: cancel the GOTO, then both axes to rate 0. Each stop is tried on its own so one failure
     // does not skip the others. Returns the first failure's message, or an empty string when every stop was
-    // answered (#742). The wrapper's per-link lock serialises them, so the caller has mutex_ free (decision 0016), and
-    // the send gate, or a Connect not complete yet, keeps a GOTO from going out between the replies and the record.
-    std::string stop_park_slew_wire() const {
-        std::string error = util::stop_goto_and_axes(wrapper_);
-        if (error.empty()) {
-            const std::lock_guard<std::mutex> lock(mutex_);
-            goto_axes_ = 0;
-        }
-        return error;
-    }
+    // answered (#742). The wrapper's per-link lock serialises them, so the caller has mutex_ free (decision 0016). An
+    // answered stop does not end goto_axes_: only a read of the mount says that it obeyed.
+    std::string stop_park_slew_wire() const { return util::stop_goto_and_axes(wrapper_); }
 
     void clear_motion_errors_locked() {
         last_slew_error_.clear();
@@ -1665,6 +1658,7 @@ public:
         const bool sent = send_motion_locked(
             lock, [this, &claim] { return connected_ && !lost_locked(claim); }, [&] { send_cap_stop(axis, axes); });
         if (sent) {
+            goto_is_home_ = false;  // nothing checks this stop (goto_axes_)
             manual_axis_slewing_[axis] = false;
             motion_owner_.cancel(axes);
         }
@@ -1701,7 +1695,8 @@ public:
     // The stop is the axis's rate 0 through the send gate, which checks ownership in the step that takes the gate. The
     // verification reads that axis alone: the hand controller's GOTO flag is the whole mount's and reads false during a
     // jog (and is not read at all while the other axis jogs), and the position is the axis's own coordinate (azimuth
-    // and altitude on an alt-az mount, RA and Dec otherwise) with the other field pinned.
+    // and altitude on an alt-az mount, RA and Dec otherwise) with the other field pinned. While a GOTO or FindHome
+    // still drives the other axis, the stop is for both, and so is the verification (#4014).
     util::StopVerifyHooks move_axis_cap_hooks(int axis, const util::MotionClaim& claim,
                                               const util::OperationContext& ctx) {
         const auto send_stop = [this, axis, claim, &ctx] {
@@ -1713,6 +1708,7 @@ public:
         };
         const auto read_status = [this, axis]() -> std::optional<util::MotionStatusReading> {
             bool hc = false;
+            bool both = false;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (!connected_) return std::nullopt;
@@ -1720,21 +1716,26 @@ public:
                     return util::MotionStatusReading{false, clock_.now()};  // the other axis's jog is not this axis's
                 }
                 hc = hc_available_;
+                both = goto_axes_ != 0;
             }
             auto& protocol = wrapper_;
-            // As AbortSlew's verification reads it: the hand controller's GOTO flag, else this axis's slew-done.
-            const bool moving = hc ? protocol.is_goto_in_progress() : !protocol.is_slew_done(axis);
+            // As AbortSlew's verification reads it: the hand controller's GOTO flag, else the slew-done of each axis
+            // that the stop is for.
+            const bool moving = hc ? protocol.is_goto_in_progress()
+                                   : !protocol.is_slew_done(axis) || (both && !protocol.is_slew_done(1 - axis));
             return util::MotionStatusReading{moving, clock_.now()};
         };
         const auto read_position = [this, axis]() -> std::optional<util::PositionReading> {
             bool hc = false;
             bool precise = false;
             bool alt_az = false;
+            bool both = false;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (!connected_) return std::nullopt;
                 hc = hc_available_;
                 precise = use_precise_commands_;
+                both = goto_axes_ != 0;
                 try {
                     alt_az = alignment_mode_locked() == AlignmentMode::AltAz;
                 } catch (const AlpacaException&) {  // NOLINT(bugprone-empty-catch): an unknown model reads RA/Dec
@@ -1759,7 +1760,7 @@ public:
                 first = decode_ra_hours(raw.first, bits);
                 second = decode_angle(raw.second, bits);
             }
-            const util::MountPosition position{axis == 0 ? first : 0.0, axis == 0 ? 0.0 : second};
+            const util::MountPosition position{axis == 0 || both ? first : 0.0, axis == 1 || both ? second : 0.0};
             return util::PositionReading{position, clock_.now()};
         };
         return {send_stop, read_status, read_position};
@@ -1789,6 +1790,7 @@ public:
         }
         move_axis_leases().note_axis_stopped(axis);  // #2856: the book's MoveAxis ends with the driver's jog
         if (!replaced) motion_owner_.cancel(cap_stop_axes_locked(axis));
+        goto_axes_ = 0;  // the stop was for its axes too, and they were read as still
         end_jog_locked(axis);
         ALPACA_LOG_INFO("Celestron", text);
     }
@@ -1972,6 +1974,7 @@ public:
             return;
         }
         if (stop_error.empty()) {
+            goto_is_home_ = false;  // most of these stops are not checked (goto_axes_)
             set_slewing_locked(false);
         } else {
             last_slew_error_ =
@@ -2929,6 +2932,7 @@ public:
             std::lock_guard<std::mutex> lock(mutex_);
             if (!owns()) return;
             if (!stop_answered) end_stopped_motion_locked();  // what the failed stop left set
+            goto_axes_ = 0;
             set_slewing_locked(false);
         } catch (const AlpacaException& ex) {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -3020,7 +3024,7 @@ private:
         clear_pulse_guiding_locked();
         set_slewing_locked(false);
         slew_hold_.clear();
-        goto_axes_ = 0;
+        if (!relink_stop_.stop_owed()) goto_axes_ = 0;  // else the check of the reconnect's stop ends it
         end_jog_locked(0);
         end_jog_locked(1);
         sync_completed_this_session_ = false;
@@ -3423,6 +3427,16 @@ private:
     // answered. Returns whether `fn` ran: not for a sender that lost the mount before the command or during the stops.
     template <typename Owns, typename Fn>
     bool send_over_jogs_locked(std::unique_lock<std::mutex>& lock, bool home, Owns&& owns, Fn&& fn) {
+        if (!owns()) return false;
+        // The jogs end before the command is answered, and FindHome publishes nothing until then.
+        struct Starting {
+            CelestronTelescopeDriver& driver;
+            util::MotionClaim mine;
+            ~Starting() {  // mutex_ is held again; a newer command can wait here with its own claim
+                if (driver.starting_ && same_claim(*driver.starting_, mine)) driver.starting_.reset();
+            }
+        } starting{*this, slew_claim_};
+        starting_ = slew_claim_;
         std::array<std::optional<util::MotionClaim>, 2> jogs;
         bool sent = false;
         send_motion_locked(
@@ -4127,7 +4141,7 @@ private:
             return true;
         }
         // An AbortSlew, a motion command, a connect or a disconnect takes the claim and so ends the settle time.
-        if (settling_ && !lost_locked(*settling_)) {
+        if ((settling_ && !lost_locked(*settling_)) || (starting_ && !lost_locked(*starting_))) {
             return true;
         }
         // The async body owns its completion polling; a getter serves its
@@ -4948,13 +4962,17 @@ private:
     util::MotionClaim slew_claim_;
     // What can move an axis (#3306, #4014): manual_axis_slewing_ says that a MoveAxis may drive it, goto_axes_ (axis
     // bits) that a GOTO or home search which went out may drive it, and a slew claim says only who sends next, never
-    // what moves. A bit of goto_axes_ ends once a stop of both axes was answered, the motion was read as done, a
-    // MoveAxis took the axis (its jog flag stands for the axis from then on) or the session is over; not when a newer
-    // slew claims the axes or a stop is sent. A PulseGuide on such an axis is refused, and any MoveAxis stop then stops
-    // both axes, as during the GOTO (#2458). mutex_; `goto_is_home_` says how to ask the motor whether it is done.
+    // what moves. A bit of goto_axes_ ends once the check of a stop read the mount as still, the motion was read as
+    // done, a MoveAxis took the axis (its jog flag stands for the axis from then on) or the session is over with no
+    // stop owed; not when a newer slew claims the axes, nor when a stop is sent or answered: the mount can answer a
+    // stop and move on. A PulseGuide on such an axis is refused, and any MoveAxis stop then stops both axes, as during
+    // the GOTO (#2458). mutex_; `goto_is_home_` says how to ask the motor whether it is done. It is false after an
+    // answered stop of a home search that nothing checks: the poll then asks for the end of a slew, because a home
+    // search that was stopped may never report its own end (TODO: not measured on a mount).
     mutable std::uint8_t goto_axes_ = 0;
-    bool goto_is_home_ = false;
+    mutable bool goto_is_home_ = false;
     std::optional<util::MotionClaim> settling_;  // the blocking slew that landed and waits out SlewSettleTime
+    std::optional<util::MotionClaim> starting_;  // the slew, Park or FindHome inside send_over_jogs_locked()
     // The claim of a blocking SlewToCoordinates from its claim until it returns; mutex_. While it is the newest slew
     // claim, a published Slewing false does not end it for the owner (set_slewing_flag_locked()).
     std::optional<util::MotionClaim> blocking_slew_;

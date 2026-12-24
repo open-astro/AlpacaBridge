@@ -55,20 +55,29 @@ struct NexstarRig {
     std::shared_ptr<FakeCelestronHandset> st;
     std::atomic<alpacacore::test::Latch*> hold_next_guide{nullptr};   // keeps the next pulse chunk on the wire
     std::atomic<alpacacore::test::Latch*> hold_next_cancel{nullptr};  // keeps the next GOTO cancel on the wire
+    std::atomic<alpacacore::test::Latch*> hold_dec_home{nullptr};     // keeps the next home start of Dec on the wire
     std::atomic<int> lose_cancels{0};                                 // this many cancels never reach the mount
+    std::atomic<int> done_axis{-1};                                   // this motor says that its GOTO is done
     enum class Moves : std::uint8_t { Nothing, Rate, Goto };          // Goto: a GOTO or a home search
     std::array<std::atomic<Moves>, 2> axis{};                         // what each motor does, from the answered frames
     std::unique_ptr<alpacacore::test::FakeMountServer> server;
     std::unique_ptr<alpacacore::TelescopeDriver> driver;
 
-    explicit NexstarRig(int response_timeout_ms = 6000, char model = '0') {
+    explicit NexstarRig(int response_timeout_ms = 6000, char model = '0', bool hand_controller = true) {
         st = std::make_shared<FakeCelestronHandset>(clock, CelestronTracking::EqNorth, "12AB0500,20000500#");
+        if (!hand_controller) st->firmware_major = st->firmware_minor = 0;
         st->model_id.store(model);
         st->pier_side.store('0');
         server = std::make_unique<alpacacore::test::FakeMountServer>(
             [this, answer = st->responder()](const std::string& command) {
                 if (command.size() >= 4 && command[0] == 'P' && command[3] == 0x26) {
                     if (auto* latch = hold_next_guide.exchange(nullptr)) latch->block();
+                }
+                if (command.size() >= 4 && command[0] == 'P' && command[2] == 0x11 && command[3] == 0x0B) {
+                    if (auto* latch = hold_dec_home.exchange(nullptr)) latch->block();
+                }
+                if (command.size() >= 4 && command[0] == 'P' && command[3] == 0x13 && command[2] - 0x10 == done_axis) {
+                    return std::string("\xFF#");
                 }
                 if (!command.empty() && command[0] == 'M') {
                     if (auto* latch = hold_next_cancel.exchange(nullptr)) latch->block();
@@ -925,4 +934,156 @@ TEST_CASE("Celestron motion owner - a MoveAxis after a landing or a reconnect le
     const int cancels = rig.st->cancel_goto_count;
     rig.driver->move_axis(0, 0.0);
     CHECK(rig.st->cancel_goto_count == cancels);  // the stop of its own axis only
+}
+
+// The mount answers a stop, but the GOTO runs on (#4014). Until a check has read the mount as still, or the motors as
+// done, the GOTO keeps the axis that no MoveAxis took: the cap's stops are sent for both axes each time.
+TEST_CASE("Celestron motion owner - the cap of a jog stops the GOTO again when the mount ignored its stop (#4014)",
+          "[celestron][telescope][pulseguide][motion-owner][goto-safety][motion-limits]") {
+    const int jogged = GENERATE(0, 1);
+    const int ignored = GENERATE(1, 3);
+    const bool hand_controller = GENERATE(true, false);
+    CAPTURE(jogged, ignored, hand_controller);
+    NexstarRig rig(6000, kKnownModel, hand_controller);
+    if (!hand_controller) rig.driver->sync_to_coordinates(5.5, 20.0);
+    rig.st->goto_never_ends = true;
+    rig.driver->slew_to_coordinates_async(5.5, 20.0);
+    REQUIRE(wait_until([&] { return rig.st->goto_count == (hand_controller ? 1 : 2); }, 5s));
+    const auto cap = jog_capped(rig, jogged);
+    rig.done_axis = jogged;  // without a hand controller, only the other motor can tell that the GOTO runs
+    rig.st->ignore_cancels = ignored;
+    std::string text;
+    REQUIRE(alpacacore::test::step_until(rig.clock, [&] { return !(text = slewing_error(*rig.driver)).empty(); },
+                                         {.on_thread = cap}));
+    if (ignored == 1) {
+        CHECK(rig.st->cancel_goto_count == 2);
+        CHECK(text.find("the driver stopped it") != std::string::npos);
+        CHECK_NOTHROW(rig.driver->pulse_guide(jogged == 0 ? 0 : 2, 100));  // read as still, so the GOTO is over
+    } else {
+        CHECK(rig.st->cancel_goto_count == 3);
+        CHECK(text.find("the stop failed") != std::string::npos);
+        CHECK(rig.st->goto_in_progress());
+        rig.driver->move_axis(jogged, 0.0);
+    }
+    CHECK_FALSE(rig.st->goto_in_progress());
+}
+
+// The hand controller's GOTO flag says nothing about a home search, so the position of the homing axis has to.
+TEST_CASE("Celestron motion owner - the cap of a jog over a FindHome sees that the homing axis moves on (#4014)",
+          "[celestron][telescope][motion-owner][goto-safety][motion-limits]") {
+    NexstarRig rig(6000, kKnownModel);
+    rig.st->hold_home = true;
+    rig.driver->find_home();
+    const auto cap = jog_capped(rig, 1);
+    rig.st->unsettled = true;  // RA only
+    std::string text;
+    REQUIRE(alpacacore::test::step_until(rig.clock, [&] { return !(text = slewing_error(*rig.driver)).empty(); },
+                                         {.on_thread = cap}));
+    CHECK(text.find("the stop failed") != std::string::npos);
+    CHECK(rig.st->cancel_goto_count == 3);
+    rig.st->unsettled = false;
+}
+
+TEST_CASE("Celestron motion owner - a MoveAxis after a stop that the mount ignored still knows of the GOTO (#4014)",
+          "[celestron][telescope][pulseguide][motion-owner][goto-safety]") {
+    enum class Stop : std::uint8_t { Abort, MoveAxisZero, Unpark, FailedSlew, FailedPark };
+    const auto stop = GENERATE(Stop::Abort, Stop::MoveAxisZero, Stop::Unpark, Stop::FailedSlew, Stop::FailedPark);
+    const int jogged = GENERATE(0, 1);
+    CAPTURE(stop, jogged);
+    NexstarRig rig(6000, kKnownModel);
+    auto& driver = *rig.driver;
+    rig.st->goto_never_ends = true;
+    (stop == Stop::Unpark || stop == Stop::FailedPark ? kPark : kSlewAsync)(driver);
+    REQUIRE(wait_until([&] { return rig.st->goto_count == 1; }, 5s));
+    rig.st->ignore_cancels = 1;
+    switch (stop) {
+        case Stop::Abort:
+            driver.abort_slew();
+            break;
+        case Stop::MoveAxisZero:
+            driver.move_axis(0, 0.0);
+            break;
+        case Stop::Unpark:
+            driver.unpark();
+            break;
+        case Stop::FailedSlew:
+        case Stop::FailedPark:
+            rig.st->malformed_slew_status = 1;  // three bad answers end the slew or Park with a stop
+            REQUIRE(advance_until(rig.clock, [&] { return rig.st->cancel_goto_count == 1; }));
+            REQUIRE(wait_until([&] { return !slewing_error(driver).empty(); }, 5s));
+            rig.st->malformed_slew_status = 0;
+            break;
+    }
+    REQUIRE(rig.st->goto_in_progress());
+    driver.move_axis(jogged, 0.5);
+    cel::poll_status_now_for_testing(driver);  // the motor says that it still slews
+    CHECK(alpacacore::test::error_code_of([&] { driver.pulse_guide(jogged == 0 ? 0 : 2, 100); }) ==
+          alpacacore::AlpacaError::InvalidOperation);
+    driver.move_axis(jogged, 0.0);
+    CHECK_FALSE(rig.st->goto_in_progress());
+}
+
+// The other half: what the driver keeps ends with the check of the stop, or with the next poll where none runs. The
+// home search never reads as done here, as nothing says what a stopped one reports.
+TEST_CASE("Celestron motion owner - a GOTO or FindHome that was stopped blocks no later pulse (#4014)",
+          "[celestron][telescope][pulseguide][motion-owner][goto-safety]") {
+    const bool home = GENERATE(false, true);
+    enum class End : std::uint8_t { Abort, AbortResent, Failure, RefusedCap };
+    const auto end = GENERATE(End::Abort, End::AbortResent, End::Failure, End::RefusedCap);
+    CAPTURE(home, end);
+    NexstarRig rig(300, kKnownModel);
+    auto& driver = *rig.driver;
+    rig.st->goto_never_ends = true;
+    rig.st->hold_home = true;
+    if (end == End::Failure) {
+        (home ? rig.st->reject_level_start : rig.st->reject_goto) = true;
+        alpacacore::test::error_code_of([&] { (home ? kFindHome : kSlewAsync)(driver); });
+        REQUIRE(wait_until([&] { return zero_rate_stops(*rig.st, 1) == 2 && !slewing_error(driver).empty(); }, 10s));
+        // The slew body can still be between its last stop and its end, and a poll before that asks nothing.
+        CHECK(wait_until(
+            [&] {
+                cel::poll_status_now_for_testing(driver);
+                return alpacacore::test::error_code_of([&] { driver.pulse_guide(0, 100); }) == 0;
+            },
+            5s));
+    } else {
+        (home ? kFindHome : kSlewAsync)(driver);
+        REQUIRE(wait_until([&] { return rig.st->goto_count + rig.st->level_start_count > 0; }, 5s));
+        if (end == End::RefusedCap) {
+            cel::nexstar_seams_for_testing(driver).move_axis_cap_spawn.set([](std::function<void()>) -> std::thread {
+                throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+            });
+            require_alpaca_error([&] { driver.move_axis(0, 0.5); }, alpacacore::AlpacaError::DriverException);
+            REQUIRE(cel::poll_status_now_for_testing(driver));
+        } else {
+            rig.lose_cancels = end == End::AbortResent ? 1 : 0;
+            alpacacore::test::error_code_of([&] { driver.abort_slew(); });
+            CHECK(alpacacore::test::error_code_of([&] { driver.pulse_guide(0, 100); }) ==
+                  alpacacore::AlpacaError::InvalidOperation);
+            CHECK(advance_until(
+                rig.clock, [&] { return alpacacore::test::error_code_of([&] { driver.pulse_guide(0, 100); }) == 0; }));
+        }
+    }
+    CHECK_NOTHROW(driver.pulse_guide(0, 100));
+    CHECK_NOTHROW(driver.pulse_guide(2, 100));
+}
+
+// The jog ends with its own stop, and FindHome is only on the wire: the RA motor homes and Dec waits for its command.
+TEST_CASE("Celestron motion owner - Slewing is true while the commands of a FindHome are on the wire (#4014)",
+          "[celestron][telescope][motion-owner][goto-safety]") {
+    const int jogged = GENERATE(-1, 0, 1);  // -1: from rest
+    CAPTURE(jogged);
+    alpacacore::test::Latch dec;
+    NexstarRig rig(6000, kKnownModel);
+    const alpacacore::test::ReleaseLatchOnExit release_dec{dec};
+    if (jogged >= 0) rig.driver->move_axis(jogged, 0.5);
+    rig.hold_dec_home = &dec;
+    auto home = std::async(std::launch::async, [&] { rig.driver->find_home(); });
+    REQUIRE(dec.wait_entered());
+    CHECK(rig.driver->get_slewing());
+    dec.release();
+    REQUIRE_NOTHROW(home.get());
+    CHECK(rig.driver->get_slewing());
+    REQUIRE(cel::poll_status_now_for_testing(*rig.driver));
+    CHECK_FALSE(rig.driver->get_slewing());
 }

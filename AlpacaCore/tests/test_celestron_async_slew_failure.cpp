@@ -282,7 +282,8 @@ TEST_CASE("Celestron MoveAxis - successful dispatch clears a stored slew error",
     REQUIRE_NOTHROW(driver->move_axis(0, 0.5));
     CHECK(driver->get_slewing());
     REQUIRE_NOTHROW(driver->move_axis(0, 0.0));
-    CHECK_FALSE(driver->get_slewing());
+    // The GOTO can have reached the mount, so this stop is for both axes and Slewing waits for its check (#4014).
+    CHECK(wait_until([&] { return !driver->get_slewing(); }, 10s));
     driver->set_connected(false);
 }
 
@@ -604,12 +605,15 @@ TEST_CASE("Celestron sync slew - three status-poll failures abort the wait",
         CHECK(ex.error_code() == alpacacore::AlpacaError::DriverException);
         CHECK(std::string(ex.what()).find("invalid response") != std::string::npos);
     }
+    CHECK(st->slew_status_polls.load() - polls_before == 3);
     std::string stored;
     if (takeover) {
         CHECK(read_slewing(*driver, &stored) == SlewingRead::True);
-        if (stop_answered) {
+        if (stop_answered) {  // answered is not stopped, so this stop is for both axes and is checked (#4014)
+            st->malformed_slew_status.store(0);
             driver->move_axis(0, 0.0);
-            CHECK(read_slewing(*driver) == SlewingRead::False);
+            CHECK(advance_until(
+                clock, [&] { return read_slewing(*driver) == SlewingRead::False; }, std::chrono::milliseconds(250)));
         } else {  // no stop reached the GOTO, so it still drives Dec (#4014)
             require_alpaca_error([&] { driver->move_axis(0, 0.0); }, alpacacore::AlpacaError::DriverException);
             CHECK(read_slewing(*driver) == SlewingRead::Threw);
@@ -621,7 +625,6 @@ TEST_CASE("Celestron sync slew - three status-poll failures abort the wait",
     }
     CHECK(st->command_count('M') > 0);
     CHECK((st->cancel_goto_count.load() > 0) == stop_answered);
-    CHECK(st->slew_status_polls.load() - polls_before == 3);
     driver->set_connected(false);
 }
 
