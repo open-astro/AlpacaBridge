@@ -59,6 +59,9 @@ struct BisqueTelescopeSeams {
     /// stop, sent or failed, with only the initiator lock held (so it must not start or abort a motion), and on the
     /// body of a Park, FindHome or slew deadline once its stop has verified or failed, with no driver lock held.
     util::TestHook<void()> stop_sent;
+    /// On the caller of a slew or a Park, once TheSkyX has answered the command (accepted or refused) and before the
+    /// driver applies that answer, with only the initiator lock held (#4012).
+    util::TestHook<void()> motion_answered;
     /// On the thread of a non-zero MoveAxis, with the driver locks released and the axis's cap body not yet started
     /// (#2651), so a case can land a second MoveAxis on the axis. Release anything the hook blocks on before clearing
     /// it.
