@@ -4922,7 +4922,10 @@ private:
             return owns();
         };
         const auto send = [&] {
-            if ((!jogs[0] && !jogs[1]) || end_replaced_jogs(jogs, owns, restore_mode)) fn();
+            const bool over_jog = jogs[0] || jogs[1];
+            if (over_jog && !end_replaced_jogs(jogs, owns, restore_mode)) return;
+            fn();
+            if (over_jog) clear_replaced_jogs(jogs);  // an accepted GOTO drives both axes, answered stops or not
         };
         try {
             return send_in_turn(lock, owns_at_turn, send);
@@ -4937,9 +4940,11 @@ private:
         }
     }
 
-    // The jogs a slew or Park replaces, stopped in its own wire turn with mutex_ released. Throws when a stop was not
-    // answered. False when the sender lost the slew meanwhile: the GOTO must not go out, because it would run over the
-    // newer command. A newer MoveAxis has a move id of its own, so only the jogs that the stops ended lose their flag.
+    // The jogs a slew or Park replaces, stopped in its own wire turn with mutex_ released. Throws when a stop could not
+    // be sent. False when the sender lost the slew meanwhile: the GOTO must not go out, because it would run over the
+    // newer command. The stops go out blind, so only an answer after them says that the handset took them: the tracking
+    // restore's, or the GOTO's (always so for a Park with tracking off). Until then the jogs keep their flag and their
+    // cap, and a Disconnect, which ends the wait for that answer, stops the axis or owes the stop (#3904).
     bool end_replaced_jogs(const ReplacedJogs& jogs, const std::function<bool()>& owns, int restore_mode) {
         std::string stop_error;
         std::string restore_error;
@@ -4948,14 +4953,20 @@ private:
             throw AlpacaException("the running MoveAxis could not be stopped: " + stop_error,
                                   AlpacaError::DriverException);
         }
+        if (restore_mode > 0 && restore_error.empty()) clear_replaced_jogs(jogs);
         const std::lock_guard<std::mutex> state(mutex_);
         note_tracking_restore_locked(stop_error, restore_error, restore_mode, "MoveAxis");
+        return owns();
+    }
+
+    // Ends the jogs of `jogs`, with mutex_ free. A newer MoveAxis has a move id of its own and keeps its flag.
+    void clear_replaced_jogs(const ReplacedJogs& jogs) {
+        const std::lock_guard<std::mutex> state(mutex_);
         for (const int axis : {0, 1}) {
             if (jogs[axis] != manual_axis_move_id_[axis]) continue;
             set_manual_axis_locked(axis, false);
             move_axis_cap_.cancel(axis);
         }
-        return owns();
     }
 
     // The GOTO is sent in its wire turn with mutex_ released (`lock` is held on entry and on return). `owns` says the

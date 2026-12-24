@@ -716,3 +716,70 @@ TEST_CASE("SynScan slot - a MoveAxis over a slew leaves no jog on the axis that 
         rig.st->before_reply = {};
     }
 }
+
+namespace {
+
+// `command` over a Dec jog of a handset that answers nothing, up to the first exchange after the stops that waits for
+// an answer: the tracking restore, or the GOTO with tracking off. The returned call ends with the session.
+std::future<int> replace_jog_of_silent_handset(Rig& rig, const Command& command, bool tracking = true) {
+    alpacacore::test::call_stepping(rig.clock, [&] { rig.driver->set_tracking(tracking); });
+    jog_dec_capped(rig);
+    auto& asked = rig.st->received(tracking ? 'T' : 'r');
+    const int before = asked.load();
+    rig.st->silent.store(true);
+    auto call = std::async(std::launch::async,
+                           [&rig, &command] { return alpacacore::test::error_code_of([&] { command(*rig.driver); }); });
+    CHECK(wait_until([&] { return asked.load() > before; }, 5s));  // no REQUIRE: only a Disconnect ends a blocking slew
+    return call;
+}
+
+}  // namespace
+
+// The stops go out blind. Only an answer after them says that the handset took them, so until then the jog keeps its
+// flag, and the Disconnect sends the stop again or owes it.
+TEST_CASE("SynScan slot - a Disconnect during unanswered stops in front of a GOTO stops the axis (#4014)",
+          "[synscan][telescope][async][slot][goto-safety]") {
+    const auto& [name, command, tracking] = GENERATE(table<const char*, Command, bool>(
+        {{"Park", kPark, true}, {"Park", kPark, false}, {"async", kSlewAsync, true}, {"sync", kSlew, true}}));
+    const bool answers_the_disconnect = GENERATE(true, false);
+    CAPTURE(name, tracking, answers_the_disconnect);
+    Rig rig;
+    auto call = replace_jog_of_silent_handset(rig, command, tracking);
+    CHECK(dec_stops(rig) == 0);  // the handset took none of them
+    if (answers_the_disconnect) rig.st->silent.store(false);
+    rig.driver->set_connected(false);
+    REQUIRE(call.wait_for(10s) == std::future_status::ready);
+    CHECK((dec_stops(rig) > 0) == answers_the_disconnect);
+    rig.st->silent.store(false);
+    const int cancels = rig.st->command_count('M');
+    alpacacore::test::call_stepping(rig.clock, [&] { rig.driver->set_connected(true); });
+    CHECK((rig.st->command_count('M') > cancels) != answers_the_disconnect);  // the stop that the Disconnect owes
+    CHECK_FALSE(rig.driver->get_slewing());
+    CHECK(rig.st->goto_count.load() == 0);
+}
+
+TEST_CASE("SynScan slot - a GOTO lost after unanswered stops leaves the MoveAxis its cap (#4014)",
+          "[synscan][telescope][async][slot][goto-safety]") {
+    Rig rig;
+    CHECK(replace_jog_of_silent_handset(rig, kSlewAsync).get() == 0);
+    const auto failed = [&] { return alpacacore::test::error_code_of([&] { (void)rig.driver->get_slewing(); }) != 0; };
+    REQUIRE(wait_until(failed, 10s));
+    rig.st->silent.store(false);
+    CHECK(alpacacore::test::step_until(rig.clock, [&] { return dec_stops(rig) > 0; }));
+    CHECK(rig.st->goto_count.load() == 0);
+}
+
+TEST_CASE("SynScan slot - an accepted GOTO ends the MoveAxis whose stops were not answered (#4014)",
+          "[synscan][telescope][async][slot][goto-safety]") {
+    Rig rig;
+    rig.st->land_on_goto.store(true);
+    jog_dec_capped(rig);
+    rig.st->reject_tracking.store(true);
+    kSlewAsync(*rig.driver);
+    REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
+    const int stops = dec_stops(rig);
+    REQUIRE(alpacacore::test::step_until(rig.clock, [&] { return !rig.driver->get_slewing(); }));
+    step_virtual(rig.clock, 4s);
+    CHECK(dec_stops(rig) == stops);  // the jog's cap ended with it
+    CHECK_FALSE(rig.driver->get_slewing());
+}
