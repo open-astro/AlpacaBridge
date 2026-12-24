@@ -966,6 +966,96 @@ TEST_CASE("ZWO telescope clock - a Sync after a GOTO is not a failed landing", "
     CHECK_FALSE(slewing);
 }
 
+// A command that ends a GOTO is on the wire, and the driver has not noted its result yet. A poll that reads the mount
+// at rest there must not compare the position with the target of that GOTO.
+TEST_CASE("ZWO telescope clock - a poll right after a command that ends a GOTO is not a failed landing",
+          "[zwo][telescope][unit][clock]") {
+    const std::string window =
+        GENERATE("Sync stopped", "Sync sent", "MoveAxis stopped", "MoveAxis sent", "FindHome sent", "Park sent");
+    CAPTURE(window);
+    Rig rig;
+    rig.connect();
+    rig.mount.set_slew_duration(60s);
+    rig.mount.set_sync_applies(true);
+    rig.driver->slew_to_coordinates_async(6.0, 30.0);
+    REQUIRE(rig.mount.wait_for_count(":MS", 1, kReal));
+    rig.await_poll_resumed();
+    if (window == "Sync stopped") rig.mount.override_reply(":SMMC", "e4", 1);
+    alpacacore::test::Latch gap;
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).initiator.set([&](std::string_view where) {
+        if (where == window) gap.block();
+    });
+    const double ra = rig.mount.ra_hours();
+    const double dec = rig.mount.dec_degrees();
+    std::promise<std::thread::id> caller;
+    auto& command = rig.call([&] {
+        caller.set_value(std::this_thread::get_id());
+        if (window == "MoveAxis stopped") {
+            rig.driver->move_axis(0, 0.0);
+        } else if (window == "MoveAxis sent") {
+            rig.driver->move_axis(0, 1.0);
+        } else if (window == "FindHome sent") {
+            rig.driver->find_home();
+        } else if (window == "Park sent") {
+            rig.driver->park();
+        } else {
+            rig.driver->sync_to_coordinates(ra, dec + 2.0);
+        }
+    });
+    REQUIRE(gap.wait_entered());
+    rig.mount.override_reply(":GU", "NG");                 // at rest and tracking
+    for (int i = 0; i < 2; ++i) rig.await_poll_resumed();  // the second status read ends the first poll
+    CHECK_NOTHROW(rig.driver->get_slewing());
+    gap.release();
+    const auto returned = [&] { return ready(command, 0ms); };
+    REQUIRE(alpacacore::test::wait_for_caller(rig.clock, caller.get_future().get(), returned));
+    rig.advance_until(returned, 50ms, 10s);
+    REQUIRE(ready(command, kReal));
+    REQUIRE_NOTHROW(command.get());
+    CHECK_NOTHROW(rig.driver->get_slewing());
+    if (window == "MoveAxis sent" || window == "FindHome sent" || window == "Park sent") return;
+    for (int i = 0; i < 24; ++i) rig.advance(250ms);
+    bool slewing = true;
+    CHECK_NOTHROW(slewing = rig.driver->get_slewing());
+    CHECK_FALSE(slewing);
+}
+
+// The same for a retarget whose claim another command took while its ":MS" was on the wire: the poll runs again, and
+// the target it knows is still the one of the GOTO before.
+TEST_CASE("ZWO telescope clock - a poll right after a retarget's :MS does not judge the GOTO it replaced",
+          "[zwo][telescope][unit][clock]") {
+    Rig rig;
+    rig.connect();
+    rig.mount.set_slew_duration(60s);
+    rig.driver->slew_to_coordinates_async(6.0, 30.0);
+    REQUIRE(rig.mount.wait_for_count(":MS", 1, kReal));
+    rig.await_poll_resumed();
+    alpacacore::test::Latch accepted;
+    alpacacore::test::Latch fenced;  // open from the start: it only tells that the Unpark waits for the ":MS"
+    fenced.release();
+    auto& seams = alpacacore::vendor::zwo::seams_for_testing(*rig.driver);
+    seams.goto_send.set([&](std::string_view where) {
+        if (where == ":MS accepted") accepted.block();
+    });
+    seams.initiator.set([&](std::string_view where) {
+        if (where == "fence waits") fenced.block();
+    });
+    rig.driver->slew_to_coordinates_async(7.0, 35.0);
+    REQUIRE(accepted.wait_entered());
+    auto& unpark = rig.call([&] { rig.driver->unpark(); });
+    REQUIRE(fenced.wait_entered());
+    rig.mount.override_reply(":GU", "NG");
+    for (int i = 0; i < 2; ++i) rig.await_poll_resumed();
+    CHECK_NOTHROW(rig.driver->get_slewing());
+    rig.mount.override_reply(":GU", "", 0);
+    accepted.release();
+    REQUIRE(ready(unpark, kReal));
+    REQUIRE_NOTHROW(unpark.get());
+    bool slewing = false;
+    CHECK_NOTHROW(slewing = rig.driver->get_slewing());
+    CHECK(slewing);
+}
+
 TEST_CASE("ZWO telescope clock - a sync refused while the mount settles retries after 200 ms",
           "[zwo][telescope][unit][clock]") {
     Rig rig;
