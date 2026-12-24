@@ -102,8 +102,8 @@ stale means per getter:
 - `SideOfPier`: mechanical, from the Dec axis angle `:CY#` minus the `:CG3#` offset (over 90 is `pierWest`).
   `:CY#` is re-read at every landing and verified stop check; when that re-read fails the stale angle is dropped, not
   served, until the next slow tick reads it. A `:CG3#` the connect missed is asked again in the slow poll tier (every
-  fifth poll, every 60th after three misses) until it answers, and a Sync drops whichever of the two it could not
-  re-read (`:CG3#` moves with a Sync). While either is missing the side is the one last read (`pier_side_latch_`,
+  fifth poll, every 60th after three misses) until it answers. A Sync drops both before it sends `:Ck` (`:CG3#`
+  moves with a Sync), so a Sync that fails at any later step keeps neither (#4018). While either is missing the side is the one last read (`pier_side_latch_`,
   under `mutex_`, no I/O). When none was read this session it is predicted from the hour angle (`past_pole_locked()`:
   the DestinationSideOfPier rule on the served RA, the mount clock and the site), once, when the fallback first
   applies, with one WARN per connection (a reconnect logs it again); `pierUnknown` only when the site or the mount
@@ -198,8 +198,8 @@ stale means per getter:
 - FindHome (RST series): `:Ch#`, ended by `CHO` (found) or `CH0`/`CH<` (RA or Dec search failed, kept as the error),
   bounded by `util::kMaxHomeSearchDuration`, never retried. `TODO(rainbowastro-hw):` `:AH#`/`:GH#` behaviour and
   `:Ch#` on the MC models (protocol section 9 item 12).
-- Sync (`:Ck`) has no reply: it is confirmed by reading the position back, and `:CG3#` is re-read after it (a
-  failed re-read drops the offset, see SideOfPier) and published together with the `:CY#` read behind it; a Sync never changes a remembered or predicted pier side.
+- Sync (`:Ck`) has no reply: it is confirmed by reading the position back, and `:CG3#` is re-read after it (the
+  old offset is dropped before the `:Ck`, see SideOfPier) and published together with the `:CY#` read behind it; a Sync never changes a remembered or predicted pier side.
   `CanSetPierSide` is false. `DestinationSideOfPier` validates its arguments, then predicts with the hour-angle rule
   (`util::pier_side_for_hour_angle`): a target east of the meridian lands `pierWest`, one on or west of it `pierEast`,
   from the local sidereal time of the mount clock (`utc_offset_`) and the mount's site. Without the site or the mount

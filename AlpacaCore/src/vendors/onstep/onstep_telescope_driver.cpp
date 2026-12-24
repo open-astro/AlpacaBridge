@@ -4421,6 +4421,7 @@ private:
         }
         goto_bound_taken_ = goto_bound_;
         goto_deadline_ = clock_.now() + goto_bound_taken_;
+        goto_running_ = true;  // a flip too (#4018): its end starts the settle time
         clear_manual_motion_locked();
         // The correction follows a :ST0# the mount took: tracking is off and nothing is owed (the frame is older).
         tracking_before_slew_ = correction ? false : frame_status_locked().is_tracking;
@@ -4452,7 +4453,6 @@ private:
             },
             [](const Wire& protocol) { return protocol.slew_to_target(); });
         goto_target_ = util::MountPosition{ra, dec};  // #2406: its landing is judged against this
-        goto_running_ = true;
         goto_seen_slewing_ = false;
         if (watched_motion_) {
             // #3756: a GOTO sent with tracking off (an Alt/Az slew) holds its target's hour angle, so its landing is
@@ -4641,7 +4641,6 @@ private:
             return false;
         }
         goto_target_ = util::MountPosition{ra, dec};  // its landing is judged against the corrected RA/Dec
-        goto_running_ = true;
         goto_seen_slewing_ = false;
         if (watched_motion_) {
             goto_commanded_at_ = watched_motion_->commanded_at;

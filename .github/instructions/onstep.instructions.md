@@ -451,7 +451,8 @@ command channel. Nothing scans the network; the host is typed in.
   dispatch as the coordinate slews (`dispatch_goto_locked()`: re-checks, arms the slew hold, raises the digit as
   the `:MS#` refusals do, and writes `Slewing` through). It sends no `:Sr`/`:Sd`/`:MS#`, leaves
   `TargetRightAscension`/`TargetDeclination` alone, does not touch the preferred-side setting, and writes nothing
-  to the mount's non-volatile memory. The call returns once the GOTO is accepted. Notes: with the meridian-flip
+  to the mount's non-volatile memory. The call returns once the GOTO is accepted. The end of the flip starts
+  `SlewSettleTime` (`send_goto_locked()` sets `goto_running_` for each GOTO the mount takes, #4018). Notes: with the meridian-flip
   pause-at-home setting the flip waits at home for the user; the GOTO is refused by the mount's own limits like any
   other (`:MS#` reply 6). Fork, alt-az and alt-alt mounts (`K`, `A`, `L`) and OnStep 4.x keep `CanSetPierSide` false.
 - **`:GU#` status-character table**, confirmed against real hardware traces (`nNpHrsEo180` etc.

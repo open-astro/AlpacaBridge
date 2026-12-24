@@ -541,8 +541,9 @@ public:
     void stop_exposure() override { stop_or_abort("stopexposure"); }
 
     // Direction 0 to 3 and a duration of 0 to kDefaultMaxPulseGuideMs (#2292: the upstream may set no bound), before
-    // the connection check; then forwarded, and IsPulseGuiding written true through, as the Telescope's PulseGuide:
-    // the next poll serves the upstream's own answer (a short pulse may already have ended).
+    // the connection check; not implemented where the upstream's CanPulseGuide is false (#4022); then forwarded, and
+    // IsPulseGuiding written true through, as the Telescope's PulseGuide: the next poll serves the upstream's own
+    // answer (a short pulse may already have ended).
     void pulse_guide(int direction, int duration) override {
         if (direction < 0 || direction > 3) {
             throw AlpacaException("Guide direction must be 0 to 3", AlpacaError::InvalidValue);
@@ -551,7 +552,8 @@ public:
             throw AlpacaException("Guide duration must be 0 to " + std::to_string(kDefaultMaxPulseGuideMs) + " ms",
                                   AlpacaError::InvalidValue);
         }
-        proxy_.require_connected();
+        proxy_.with_connected(
+            [this](const Proxy::State&) { detail::refuse_missing_pulse_guide(held_.sensor.can_pulse_guide); });
         require_frame();
         run([this, direction, duration](util::OperationContext& ctx) {
             seams_.command();
@@ -977,13 +979,8 @@ private:
         m.ccd_temperature = d("ccdtemperature");
         m.cooler_power = d("coolerpower");
         m.heat_sink_temperature = d("heatsinktemperature");
-        // ICameraV4: IsPulseGuiding is not implemented where CanPulseGuide is false, whatever the upstream would
-        // answer.
         m.is_pulse_guiding =
-            s.can_pulse_guide.value == false
-                ? Answer<bool>{std::nullopt, AlpacaError::PropertyNotImplemented,
-                               "IsPulseGuiding is not implemented: the upstream's CanPulseGuide is false"}
-                : b("ispulseguiding");
+            detail::cannot_pulse_guide(s.can_pulse_guide) ? detail::no_is_pulse_guiding() : b("ispulseguiding");
         held.polled.ccd_temperature = !answered_not_implemented(m.ccd_temperature);
         held.polled.cooler_power = !answered_not_implemented(m.cooler_power);
         held.polled.heat_sink_temperature = !answered_not_implemented(m.heat_sink_temperature);
