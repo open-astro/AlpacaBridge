@@ -72,6 +72,7 @@ set(TEST_SOURCES
     test_rate_offset_model.cpp
     test_pointing_math.cpp
     test_fake_mount_motion_model.cpp
+    test_fake_mount_server.cpp
     test_fake_timed_completion.cpp
     test_telescope_command_gate.cpp
     test_camera_frame_request.cpp

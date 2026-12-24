@@ -467,8 +467,8 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         rate_code_ = code;
     }
-    void set_tracking(bool on) { model_.set_tracking(on); }
-    void set_position(double ra_hours, double dec_degrees) { model_.set_position(ra_hours, dec_degrees); }
+    void set_tracking(bool on) { motion().set_tracking(on); }
+    void set_position(double ra_hours, double dec_degrees) { motion().set_position(ra_hours, dec_degrees); }
 
     // ---- Unsolicited frames and scripted completion ----------------------------------------------------------
 
@@ -526,79 +526,88 @@ public:
 
     // ---- State ------------------------------------------------------------------------------------------------
 
-    FakeMountMotionModel& motion() { return model_; }
+    // Over TCP, these readers, motion(), commands() and count() first wait until the fake has every command the driver
+    // sent: the driver does not wait for a blind command (":Q#", ":CtM#"), so on a busy host it goes on before the
+    // fake reads it.
+    FakeMountMotionModel& motion() {
+        wait_received();
+        return model_;
+    }
     int firmware() const {
-        std::lock_guard<std::mutex> lock(mutex_);
+        const auto lock = state_lock();
         return firmware_;
     }
     /// The sky position :GR#/:GD# report: motion()'s own, but for a Dec jog that went through a pole.
     std::pair<double, double> sky_position() const {
-        std::lock_guard<std::mutex> lock(mutex_);
+        const auto lock = state_lock();
         const Sky sky = sky_locked();
         return {sky.ra_hours, sky.dec_degrees};
     }
-    bool tracking() const { return model_.tracking(); }
+    bool tracking() const {
+        wait_received();
+        return model_.tracking();
+    }
     int tracking_rate_code() const {
-        std::lock_guard<std::mutex> lock(mutex_);
+        const auto lock = state_lock();
         return rate_code_;
     }
     /// The slot the last :R<x># selected (Max until one arrives).
     int selected_rate_slot() const {
-        std::lock_guard<std::mutex> lock(mutex_);
+        const auto lock = state_lock();
         return selected_slot_;
     }
     double preset(int slot) const {
-        std::lock_guard<std::mutex> lock(mutex_);
+        const auto lock = state_lock();
         return slot >= 0 && slot < 4 ? preset_[slot] : 0.0;
     }
     std::vector<PresetWrite> preset_writes() const {
-        std::lock_guard<std::mutex> lock(mutex_);
+        const auto lock = state_lock();
         return preset_writes_;
     }
     /// +1, -1 or 0: the jog running on @p axis (:Me/:Ms +, :Mw/:Mn -).
     int jog_direction(Axis axis) const {
-        std::lock_guard<std::mutex> lock(mutex_);
+        const auto lock = state_lock();
         return jog_dir_[index(axis)];
     }
     /// The wire-signed rate the jog on @p axis runs at now, degrees per second (0 when none): + for :Me#/:Ms#. On Dec
     /// the sky sense depends on the pier side; motion().dec_degrees() is the sky result.
     double jog_rate_deg_per_s(Axis axis) const {
-        std::lock_guard<std::mutex> lock(mutex_);
+        const auto lock = state_lock();
         return jog_dir_[index(axis)] * selected_rate_deg_per_s_locked();
     }
     /// A :MS#/:MA# GoTo is in flight (what :CL# reports).
     bool goto_active() {
-        std::lock_guard<std::mutex> lock(mutex_);
+        const auto lock = state_lock();
         update_motion_locked();
         return goto_active_;
     }
     bool homing() {
-        std::lock_guard<std::mutex> lock(mutex_);
+        const auto lock = state_lock();
         update_motion_locked();
         return home_active_;
     }
     /// The last :Sr/:Sd target (hours, degrees).
     std::pair<double, double> target_equatorial() const {
-        std::lock_guard<std::mutex> lock(mutex_);
+        const auto lock = state_lock();
         return {target_ra_, target_dec_};
     }
     /// The last :Sa/:Sz target (altitude, azimuth degrees).
     std::pair<double, double> target_horizontal() const {
-        std::lock_guard<std::mutex> lock(mutex_);
+        const auto lock = state_lock();
         return {target_alt_, target_az_};
     }
     int utc_offset_east_hours() const {
-        std::lock_guard<std::mutex> lock(mutex_);
+        const auto lock = state_lock();
         return utc_offset_east_;
     }
 
     /// Every complete command received, '#' included, in order (also while dark, silent or dropped).
     std::vector<std::string> commands() const {
-        std::lock_guard<std::mutex> lock(mutex_);
+        const auto lock = state_lock();
         return log_;
     }
     int count(const std::string& prefix) const {
-        std::lock_guard<std::mutex> lock(mutex_);
+        const auto lock = state_lock();
         return static_cast<int>(
             std::count_if(log_.begin(), log_.end(), [&](const std::string& c) { return c.rfind(prefix, 0) == 0; }));
     }
@@ -623,17 +632,25 @@ public:
     }
     /// Bytes received outside any command (before a ':', or a partial command past kMaxCommandLen).
     std::string junk() const {
-        std::lock_guard<std::mutex> lock(mutex_);
+        const auto lock = state_lock();
         return junk_;
     }
     /// The driver-side protocol errors this fake saw (see the file comment). Every link and motion case asserts it
     /// is empty.
     std::vector<std::string> protocol_violations() const {
-        std::lock_guard<std::mutex> lock(mutex_);
+        const auto lock = state_lock();
         return violations_;
     }
 
 private:
+    void wait_received() const {
+        if (server_) static_cast<void>(server_->wait_received());
+    }
+    std::unique_lock<std::mutex> state_lock() const {
+        wait_received();
+        return std::unique_lock<std::mutex>(mutex_);
+    }
+
     struct Rule {
         enum Kind { Silent, Override, Delay, Hold };
         std::string prefix;
