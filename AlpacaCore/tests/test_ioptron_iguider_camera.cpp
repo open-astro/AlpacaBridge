@@ -45,6 +45,7 @@
 #include <utility>
 #include <vector>
 
+#include "camera_disconnected_reads.h"
 #include "camera_percent_cooler_checks.h"
 #include "camera_pulse_guide_checks.h"
 #include "catch2_compat.h"
@@ -132,7 +133,6 @@ TEST_CASE("iOptron iGuider Camera Driver - Defaults", "[ioptron][iguider][camera
     CHECK(driver->get_can_get_cooler_power() == false);
     CHECK(driver->get_can_fast_readout() == false);
     CHECK(driver->get_can_asymmetric_bin() == false);
-    CHECK(driver->get_has_shutter() == false);
 }
 
 TEST_CASE("iOptron iGuider Camera Driver - Device metadata", "[ioptron][iguider][camera][unit]") {
@@ -971,7 +971,7 @@ TEST_CASE("iOptron iGuider Camera Driver - An unplugged camera is a lost link", 
     CHECK(wait_until([&] { return rig.fake.open_handles() == 0; }));  // the transport is closed
     CHECK(c.get_device_state().empty());
     require_alpaca_error([&] { (void)c.get_camera_state(); }, AlpacaError::NotConnected);
-    require_alpaca_error([&] { (void)c.get_camera_x_size(); }, AlpacaError::NotConnected);
+    alpacacore::test::check_camera_static_reads_not_connected(c);
     require_alpaca_error([&] { c.start_exposure(0.01, true); }, AlpacaError::NotConnected);
 
     SECTION("a Connect after the replug relinks") {
@@ -1266,6 +1266,7 @@ TEST_CASE("iOptron iGuider Camera Driver - connected sensor readout and subframe
     // One fixed number is wrong at every other gain (#3911).
     require_alpaca_error([&] { (void)c.get_electrons_per_adu(); }, AlpacaError::PropertyNotImplemented);
     require_alpaca_error([&] { (void)c.get_full_well_capacity(); }, AlpacaError::PropertyNotImplemented);
+    CHECK_FALSE(c.get_has_shutter());
     CHECK(c.get_sensor_name().empty());  // unknown part: ASCOM asks for an empty string
     require_alpaca_error([&] { (void)c.get_bayer_offset_y(); }, AlpacaError::NotImplemented);
     CHECK(c.get_bin_x() == 1);

@@ -33,6 +33,7 @@
 #include <typeinfo>
 #include <vector>
 
+#include "camera_disconnected_reads.h"
 #include "camera_percent_cooler_checks.h"
 #include "catch2_compat.h"
 #include "driver_rig.h"
@@ -336,7 +337,7 @@ TEST_CASE("ZWO Camera Driver - ElectronsPerADU and FullWellCapacity are not impl
     alpacacore::test::FakeZWOSDK sdk;
     auto driver = alpacacore::vendor::zwo::create_zwo_camera(0, sdk.camera.camera_id, sdk);
 
-    CHECK(driver->get_sensor_name().empty());
+    require_alpaca_error([&] { (void)driver->get_sensor_name(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&] { (void)driver->get_electrons_per_adu(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&] { (void)driver->get_full_well_capacity(); }, alpacacore::AlpacaError::NotConnected);
 
@@ -387,7 +388,7 @@ TEST_CASE("ZWO Camera Driver - Name and identity getters answer while a connect 
 
     CHECK(timed([&] { (void)camera->get_name(); }) < kGetterBudget);
     CHECK(timed([&] { (void)camera->get_unique_id(); }) < kGetterBudget);
-    CHECK(timed([&] { (void)camera->get_sensor_name(); }) < kGetterBudget);
+    CHECK(timed([&] { alpacacore::test::check_camera_static_reads_not_connected(*camera); }) < kGetterBudget);
     CHECK(timed([&] { CHECK_FALSE(camera->get_connected()); }) < kGetterBudget);
     CHECK_FALSE(info_read_during_open.load());  // the name getter does not reach the SDK behind the open
     CHECK_FALSE(release_open.load());           // the open is still held, so the timings above are not vacuous
@@ -649,6 +650,7 @@ TEST_CASE("ZWO Camera Driver - a removal error on a temperature read loses the l
     CHECK_FALSE(camera->get_connected());
     require_alpaca_error([&] { camera->set_bin_x(1); }, NotConnected);
     CHECK(camera->get_link_fault().find("was removed from USB") != std::string::npos);
+    alpacacore::test::check_camera_static_reads_not_connected(*camera);
     camera->set_connected(false);  // decision 0009 rule 5: a Disconnect clears the loss text
     CHECK(camera->get_link_fault().empty());
     sdk.replug({{23, kSerial}});
@@ -930,13 +932,20 @@ TEST_CASE("ZWO ASI camera - absent sensor metadata keeps the index binding and r
     auto camera = alpacacore::vendor::zwo::create_zwo_camera_by_index(7, 5, sdk);
     CHECK(camera->get_device_number() == 7);
     CHECK_FALSE(camera->get_connected());
+    require_alpaca_error([&] { camera->set_connected(true); }, alpacacore::AlpacaError::InvalidValue);
+    CHECK(sdk.call_count("open_camera") == 0);
+
+    // A connected camera whose SDK properties list no bit depth and no bins.
+    sdk.camera.bit_depth = 0;
+    sdk.camera.supported_bins = {};
+    camera = alpacacore::vendor::zwo::create_zwo_camera_by_index(7, 0, sdk);
+    camera->set_connected(true);
     CHECK(camera->get_max_adu() == 0);
     CHECK(camera->get_max_bin_x() == 1);
     CHECK(camera->get_max_bin_y() == 1);
     CHECK(camera->get_exposure_resolution() == 0.000001);
     CHECK(camera->get_image_array_variant() == "Int32");
-    require_alpaca_error([&] { camera->set_connected(true); }, alpacacore::AlpacaError::InvalidValue);
-    CHECK(sdk.call_count("open_camera") == 0);
+    camera->set_connected(false);
 }
 
 TEST_CASE("ZWO ASI camera - reads of an absent control and writes to a read-only control keep their errors",

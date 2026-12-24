@@ -76,7 +76,9 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
   it wrapped to 0..360. **The ARCO's frame is never moved**: `SYNC_POS` is not sent (Sync is a decision 0008 offset
   in `config/rotator_sync_offsets.json`, so the travel limit the frame defines stays where PrimaLuceLab's calibration
   put it), and neither is `REVERSE` (INDI: the native reverse "has some bugs"); Reverse mirrors the angle in the
-  driver and is kept across a reconnect, not a restart. A move is sent as the frame angle inside -180..+180, so it
+  driver, `MechanicalPosition` included
+  ([ascom-contract](ascom-contract.instructions.md#rotator-reverse-and-mechanicalposition-all-rotator-drivers)),
+  and is kept across a reconnect, not a restart. A move is sent as the frame angle inside -180..+180, so it
   never turns through the stop. `StepSize` is 1 arcsec (the product page).
 - **ARCO moves**: the ARCO answers `MOVE_ABS {"DEG":d}` with `{"MOT2":{"DEG":"done"}}`, one level short of the
   request; the transport's late-reply filter takes a reply that leaves out a level as this request's (#3598). IsMoving is held for 2 s after `MOVE_ABS` until a frame shows the motor running or at the target
