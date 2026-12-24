@@ -616,6 +616,30 @@ neither camera. The rules:
 - **DeviceState includes operational fields only** (e.g. `Position`); omit `Connected`
   for ConformU compatibility.
 
+### Rotator Reverse and MechanicalPosition (all rotator drivers)
+
+With Reverse on, the native drivers report `MechanicalPosition` in one of two ways. The owner decided on
+2026-12-24 to keep both (issue #3922). Do not change a driver from one to the other. Without Reverse and without
+a Sync, `Position` equals `MechanicalPosition` on each of them.
+
+| Driver | `MechanicalPosition` with Reverse on | `Position` with Reverse on and no Sync | Reverse is applied by |
+| --- | --- | --- | --- |
+| ZWO CAA | the physical angle; Reverse does not change it | 360 - `MechanicalPosition` | the SDK |
+| iOptron iFR | the physical angle; Reverse does not change it | 360 - `MechanicalPosition` | the firmware |
+| WandererAstro | the mirrored angle | equal to `MechanicalPosition` | the driver |
+| PrimaLuceLab ARCO | the mirrored angle | equal to `MechanicalPosition` | the driver |
+| OnStep | the mirrored angle | equal to `MechanicalPosition` | the driver |
+| remotealpaca | the value of the upstream server | the value of the upstream server | the upstream server |
+
+- The mirrored angle is 360 - the angle without Reverse, wrapped into 0-360.
+- `MoveMechanical` uses the same frame as `MechanicalPosition`. With Reverse on, the same `MoveMechanical` angle
+  thus turns a ZWO CAA or an iFR to a different physical angle than a rotator that mirrors.
+- ASCOM says that `Position` equals `MechanicalPosition` until the first Sync. With Reverse on, ZWO CAA and iFR
+  do not agree with that text. This is the accepted difference, not a defect to correct.
+- WandererAstro mirrors relative to the unit's own reverse flag. A unit whose flag is on reads `Reverse` true
+  and its angle is not mirrored; there, Reverse off gives the mirrored angle.
+- A new rotator driver adds its row to this table.
+
 ### GPIO power-switch / soft-PWM drivers (general rules)
 
 All GPIO 12V power-port Switch drivers (ZWO ASIAIR Pro / Plus CM4 / Plus RK3568,

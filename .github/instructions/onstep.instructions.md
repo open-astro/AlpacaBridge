@@ -194,7 +194,8 @@ poll and loss rules, `onstep_rotator_driver.cpp`), and is OnStepX only. Commands
 - **`Reverse`** is the driver's own: IRotatorV4 says `CanReverse` "must always return True" and `Reverse` must be
   implemented, and OnStepX has no reverse for a goto (`:rR#` reverses only the derotator). While it is set the driver
   mirrors the firmware angle (`MechanicalPosition` is the negated angle wrapped into 0-360) and each move's target, so
-  `Position` still equals `MechanicalPosition` without a Sync. It changes nothing on the wire and lasts for the driver
+  `Position` still equals `MechanicalPosition` without a Sync
+  ([ascom-contract](ascom-contract.instructions.md#rotator-reverse-and-mechanicalposition-all-rotator-drivers)). It changes nothing on the wire and lasts for the driver
   object (a reconnect keeps it, a service restart or a device edit clears it). The issue asked for `CanReverse` false;
   the interface does not allow it.
 - **`Sync`** reads `:rG#` live, sets the offset (Position - MechanicalPosition) and saves it through
