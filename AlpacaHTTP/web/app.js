@@ -2693,11 +2693,18 @@ async function updateInstallClicked() {
         updateMessage('No update is available. Check for updates first.', true);
         return;
     }
+    // The server refuses it too, and asks again when Install is confirmed.
+    if (status.RigBusy) {
+        updateRender(status);
+        updateMessage(status.RigBusy, true);
+        return;
+    }
     const latest = status.LatestVersion;
     const installed = status.InstalledVersion;
     if (!(await confirmDialog({ title: 'Install AlpacaBridge ' + latest + ' (currently ' + installed + ')?',
                                  body: 'The server restarts when the upgrade finishes and every connected client is ' +
-                                     'disconnected for a few seconds. Do not start this during an exposure or a slew.',
+                                     'disconnected for a few seconds. Do not start an exposure or move the mount ' +
+                                     'until it has finished.',
                                  confirmLabel: 'Install' }))) {
         return;
     }
