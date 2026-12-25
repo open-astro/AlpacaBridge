@@ -186,6 +186,8 @@ datagrams before each send so replies cannot get off-by-one.
   `tracking_off_pending_`, never `tracking_` alone. In a test, make a duty-cycled RA with `RightAscensionRate` 0.99, not
   with the rate that cancels the drive: arm64 Release fuses the multiply and add and leaves about 1e-19 deg/s (duty
   bursts), where other builds get exactly zero (no bursts).
+  A duty worker that ends inside that wait leaves its RA burst in `ra_burst_left_`; the next worker takes it over and
+  stops RA if the setter's stop did not land, also while a Dec jog blocks new bursts (#4070).
 - **A live `:I` on a running axis is not always applied** (EQM-35 Pro, MC firmware 3.39,
   2026-09-06): the board stores the preset (`:i` reads it back) but the motor keeps its old
   rate. Every live in-place `:I` is therefore followed by a `:J` re-latch (INDI does the
