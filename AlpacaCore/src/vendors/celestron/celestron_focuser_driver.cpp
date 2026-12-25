@@ -269,8 +269,7 @@ public:
         }
         if (same_action(action_name, kActionAbortCalibration)) {
             ensure_connected();
-            std::lock_guard<std::mutex> command(calibration_command_mutex_);
-            abort_calibration_if_running_locked();
+            abort_calibration_if_running(std::lock_guard<std::mutex>(calibration_command_mutex_));
             return "";
         }
         if (same_action(action_name, kActionCalibrationStatus)) {
@@ -349,7 +348,7 @@ public:
         // During a calibration the stop is its abort (INDI); 0x24 is not.
         // Held over the send and the write, as in move(): the state then shows the command that went out last (#3922).
         std::lock_guard<std::mutex> command(calibration_command_mutex_);
-        if (!abort_calibration_if_running_locked()) {
+        if (!abort_calibration_if_running(command)) {
             command_exchange(kMovePositive, {0x00});
         }
         seams_.halt_sent();
@@ -553,10 +552,10 @@ private:
 
     // Sends 0x2A 00 only while a calibration runs: on an idle motor it would
     // wipe the calibration. Returns whether it sent the abort.
-    // Caller holds calibration_command_mutex_ across the check and the send:
-    // the poll's 0x2B can otherwise see the calibration finish in between, and
-    // the abort then wipes it.
-    bool abort_calibration_if_running_locked() {
+    // The parameter is the caller's hold of calibration_command_mutex_, across
+    // the check and the send: the poll's 0x2B can otherwise see the calibration
+    // finish in between, and the abort then wipes it.
+    bool abort_calibration_if_running(const std::lock_guard<std::mutex>&) {
         {
             std::lock_guard<std::mutex> lock(calibration_mutex_);
             if (!calibration_.running) return false;

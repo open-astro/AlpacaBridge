@@ -30,6 +30,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -964,6 +965,31 @@ void disconnect_overtakes_connect(Driver& driver, const std::function<void()>& s
     CHECK(stood_down.load());
     CHECK_FALSE(driver.get_connected());
 }
+
+// While it lives, a serial write that contains `text` fails with EINVAL, which is not the loss of the port: the command
+// never goes out and the link stays up. One at a time.
+class RefusedWrite {
+public:
+    explicit RefusedWrite(std::string text) {
+        text_ = std::move(text);
+        previous_ = util::tty_write_syscall_for_testing().exchange(&write);
+    }
+    ~RefusedWrite() { util::tty_write_syscall_for_testing().store(previous_); }
+    RefusedWrite(const RefusedWrite&) = delete;
+    RefusedWrite& operator=(const RefusedWrite&) = delete;
+
+private:
+    static ssize_t write(int fd, const void* data, std::size_t size) {
+        if (std::string_view(static_cast<const char*>(data), size).find(text_) != std::string_view::npos) {
+            errno = EINVAL;
+            return -1;
+        }
+        return ::write(fd, data, size);
+    }
+
+    static inline std::string text_;
+    util::TtyWriteFn previous_ = nullptr;
+};
 
 // Halts `driver` and starts a Move to `target` between the stop on the wire and the Halt's write of the driver state
 // (`halt_sent`, the driver's seam). The Move must wait for the Halt: one that went out there would have its IsMoving

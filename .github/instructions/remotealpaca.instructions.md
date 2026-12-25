@@ -144,9 +144,10 @@ bound.
   through). Refused while the link is faulted. The body forwards the move and writes `IsMoving` true through:
   `MoveAbsolute` and `MoveMechanical` always (the frame's angle can be a poll period old, so it cannot say the rotator
   is already there), a relative `Move` unless its offset is 0 (that one leaves the polled value: an earlier move may
-  still run). A move whose reply is lost (`RemoteReplyLost`) writes the same and throws (#3922); one that was not sent
-  (`util::HttpNotSent`), or that the upstream answered with an error, writes nothing. Then it reads the upstream's `TargetPosition` and writes it through. A read with no usable reply leaves `TargetPosition` to the next
-  poll and does not fail the move. `Position` stays the measured one until the next poll.
+  still run). Then it reads the upstream's `TargetPosition` and writes it through. A read with no usable reply leaves `TargetPosition` to the next
+  poll and does not fail the move. A move whose own reply is lost (`RemoteReplyLost`) throws and also writes `IsMoving`
+  through (#3922); one that was not sent (`util::HttpNotSent`), or that the upstream answered with an error, writes
+  nothing. `Position` stays the measured one until the next poll.
 - **Sync** is forwarded (the upstream keeps the offset; this driver stores none, so decision 0018 rule 4 has nothing to
   move) and writes `Position` through. The **Reverse** write is forwarded and written through. Both are refused while
   faulted. The upstream decides what Reverse does to `MechanicalPosition`

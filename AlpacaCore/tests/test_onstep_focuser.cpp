@@ -291,7 +291,7 @@ TEST_CASE("OnStep Focuser Driver - a Move whose replies are lost reads moving un
     onstep::set_onstep_focuser_poll_paused_for_testing(*driver, true);
     {
         std::lock_guard<std::mutex> lock(controller.state->mutex);
-        controller.state->goto_reply.clear();
+        controller.state->goto_reply = GENERATE("", "?");  // none, or one that is neither 1 nor 0
         controller.state->ge_code.clear();
     }
     const auto [error, message] = alpacacore::test::thrown_by([&] { driver->move(11000); });

@@ -894,12 +894,26 @@ TEST_CASE("Remote Alpaca Rotator Driver - a move whose reply is lost reads movin
     }
 }
 
-TEST_CASE("Remote Alpaca Rotator Driver - a relative Move of 0 whose reply is lost does not read moving",
+TEST_CASE("Remote Alpaca Rotator Driver - a move that the upstream did not take does not read moving",
           "[remotealpaca][rotator][unit]") {
     Rig rig;
     rig.connect();
-    rig.http.fail_next(1);
-    require_alpaca_error([&] { rig.driver->move(0.0); }, AlpacaError::DriverException);
+    double offset = 10.0;
+    SECTION("an HTTP error status") {
+        rig.http.set_responder([](const alpacacore::test::FakeHttpClient::Request&) {
+            return alpacacore::util::HttpResponse{500, "", {}};
+        });
+    }
+    SECTION("a server that was not found") {
+        rig.http.set_responder([](const alpacacore::test::FakeHttpClient::Request&) -> alpacacore::util::HttpResponse {
+            throw alpacacore::util::HttpNotSent("no route");
+        });
+    }
+    SECTION("a relative Move of 0 whose reply is lost") {
+        offset = 0.0;
+        rig.http.fail_next(1);
+    }
+    require_alpaca_error([&] { rig.driver->move(offset); }, AlpacaError::DriverException);
     CHECK_FALSE(rig.driver->get_is_moving());
 }
 

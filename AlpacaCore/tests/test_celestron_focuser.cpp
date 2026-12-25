@@ -893,6 +893,19 @@ TEST_CASE("Celestron Focuser Driver - a Move whose reply is lost reads moving un
     CHECK_FALSE(rig.driver().get_is_moving());
 }
 
+TEST_CASE("Celestron Focuser Driver - a Move that was never written does not read moving",
+          "[celestron][focuser][unit][fake]") {
+    CelestronRig rig;
+    REQUIRE(rig.fake().ok());
+    const auto before = alpacacore::test::fds_open_on(rig.fake().slave_path());
+    REQUIRE(rig.connect());
+    const int fd = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(rig.fake().slave_path()));
+    REQUIRE(alpacacore::test::replace_fd_with_eventfd(fd));  // a short write is EINVAL, not a loss errno
+    require_alpaca_error([&] { rig.driver().move(5000); }, alpacacore::AlpacaError::DriverException);
+    CHECK(rig.fake().count(0x02) == 0);
+    CHECK_FALSE(rig.driver().get_is_moving());
+}
+
 TEST_CASE("Celestron Focuser Driver - a Move that comes during a Halt reads moving",
           "[celestron][focuser][unit][fake][test-seams]") {
     CelestronRig rig;

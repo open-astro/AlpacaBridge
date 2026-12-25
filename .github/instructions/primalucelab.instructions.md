@@ -38,6 +38,8 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
 - **Answers to `set`/`cmd`**: a `done` anywhere under `res.<verb>.<node>` is accepted, an `ERROR` there or an
   `Error:` reply refused, anything else `Silent`. A Silent `GOTO` or `MOVE_ABS` is not an error: the move is watched
   through the status frame (where the `done` of a nested command sits is unconfirmed on the rig).
+  A write that the port did not take is not `Silent`: the command throws `NotWritten` (a `DriverException`), and a move
+  puts back the motion it was to replace, as for a refusal (#3922).
 - **Connect checks, the vendor driver's**: `MODNAME` names the family (`ESATTO*`, `*SENSO3`; anything else, a SESTO
   SENSO 2 or a GIOTTO included, is refused); `SWVERS.SWAPP` below 3.05.21 (ESATTO) or 1.00.00 (SESTO SENSO 3) is
   refused, packed `a*10000+b*100+c`, with 10901..10998 accepted as prototypes; `LEDBLINKSTATUS` containing

@@ -182,7 +182,7 @@ private:
         ensure_curl_global_init();
         CURL* curl = take_alloc_fault(CurlAllocFault::Handle) ? nullptr : curl_easy_init();
         if (!curl) {
-            throw AlpacaException("Unable to initialize HTTP client", AlpacaError::DriverException);
+            throw HttpNotSent("Unable to initialize HTTP client");
         }
 
         HttpResponse response;
@@ -252,6 +252,8 @@ private:
             // the connect's own ECONNREFUSED says nothing listens there (decision 0009 point 2(a)).
             long os_errno = 0;
             curl_easy_getinfo(curl, CURLINFO_OS_ERRNO, &os_errno);
+            long sent_bytes = 0;
+            curl_easy_getinfo(curl, CURLINFO_REQUEST_SIZE, &sent_bytes);
             curl_easy_cleanup(curl);
             curl_slist_free_all(headers);
             if (result == CURLE_ABORTED_BY_CALLBACK) {
@@ -260,9 +262,7 @@ private:
             if (result == CURLE_COULDNT_CONNECT && os_errno == ECONNREFUSED) {
                 throw HttpConnectRefused(message + " (connection refused)");
             }
-            if (result == CURLE_COULDNT_CONNECT || result == CURLE_COULDNT_RESOLVE_HOST) {
-                throw HttpNotSent(message);
-            }
+            if (sent_bytes == 0) throw HttpNotSent(message);
             throw AlpacaException(message, AlpacaError::DriverException);
         }
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response.status);

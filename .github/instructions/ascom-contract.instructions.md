@@ -262,12 +262,12 @@ for parked ([ZWO](zwo.instructions.md), `kInfersParked` in `test_zwo_mount_seque
 
 ### A Move whose reply is lost (focuser and rotator drivers)
 
-When a Move went out and no usable reply came, the motor can be running (#3922). The Move throws `DriverException`, and
-`IsMoving` reads true from that moment. The next poll measures the device and ends the state. A driver with no motion
-flag (QHY) ends it on arrival or after its motion grace. A Move that the device refused, or that was never sent, does
-not read moving. A vendor wrapper throws `UnconfirmedCommand` (`error_handling.h`) for a lost reply, so the driver can
-tell the three cases apart. A driver on a `TtlStatusCache` drops the cached frame after each Move and Halt, also when
-the call throws (`invalidate_after()`).
+When a Move went out and no usable reply came, the motor can be running (#3922). `IsMoving` reads true from that
+moment, and the next poll measures the device and ends the state. A driver with no motion flag (QHY) ends it on arrival
+or after its motion grace. A Move that the device refused, or that was never sent, throws and does not read moving. The
+wrapper must tell the driver which case it is (QHY and Celestron throw `UnconfirmedCommand`, `error_handling.h`, only
+for a lost reply), and a failed write is never reported as a missing reply. A driver on a `TtlStatusCache` drops the cached frame after each
+Move and Halt, also when the call throws (`invalidate_on_exit()`).
 
 Halt and Move hold one lock from the send to the write of the driver state. Without it, a Halt can write "not moving"
 after a later Move has started the motor.

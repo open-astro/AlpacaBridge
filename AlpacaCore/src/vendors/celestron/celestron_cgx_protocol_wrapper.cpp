@@ -536,9 +536,6 @@ AuxFrame CelestronCgxProtocol::exchange_locked(const AuxFrame& request, std::chr
         throw_link_error(tcp_.load(), std::string("invalid AUX request: ") + error.what());
     }
     bool request_started = false;
-    // Set once the request is out and only its reply is missing. Not for a confirmable command: its axis status says
-    // whether it took effect.
-    bool awaiting_reply = false;
     try {
         request_started = true;
         if (tcp) drain_input_locked(deadline);
@@ -551,8 +548,11 @@ AuxFrame CelestronCgxProtocol::exchange_locked(const AuxFrame& request, std::chr
         const auto sent = std::chrono::steady_clock::now();
         write_frame_locked(request_bytes, deadline);
         if (!confirm) {
-            awaiting_reply = true;
-            return await_reply_locked(wire, request_bytes, started, deadline);
+            try {
+                return await_reply_locked(wire, request_bytes, started, deadline);
+            } catch (const AuxTimeout& error) {
+                throw UnconfirmedCommand(error.what());  // the request is out, only its reply is missing
+            }
         }
         try {
             return await_reply_locked(wire, request_bytes, sent, std::min(sent + kTcpRetryAfter, deadline));
@@ -584,9 +584,6 @@ AuxFrame CelestronCgxProtocol::exchange_locked(const AuxFrame& request, std::chr
             desynchronized_ = true;
             ++session_generation_;
             healthy_.store(false);
-        }
-        if (awaiting_reply && dynamic_cast<const AuxTimeout*>(&error) != nullptr) {
-            throw UnconfirmedCommand(error.what());
         }
         throw;
     }

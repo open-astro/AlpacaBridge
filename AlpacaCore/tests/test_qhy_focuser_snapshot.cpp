@@ -78,20 +78,14 @@ public:
         return write_except(fd, data, size, R"({"cmd_id":4})");
     }
 
-    // An error that is not the loss of the port: the write fails and the link stays up.
-    static ssize_t refuse_move(int fd, const void* data, std::size_t size) {
-        return write_except(fd, data, size, R"({"cmd_id":6,)", EINVAL);
-    }
-
     static ssize_t fail_position(int fd, const void* data, std::size_t size) {
         return write_except(fd, data, size, R"({"cmd_id":5})");
     }
 
 private:
-    static ssize_t write_except(int fd, const void* data, std::size_t size, std::string_view request,
-                                int error = EBADF) {
+    static ssize_t write_except(int fd, const void* data, std::size_t size, std::string_view request) {
         if (std::string_view(static_cast<const char*>(data), size).starts_with(request)) {
-            errno = error;
+            errno = EBADF;
             return -1;
         }
         return ::write(fd, data, size);
@@ -225,7 +219,7 @@ TEST_CASE("QHY Q-Focuser Snapshot - a Move that was never written does not read 
           "[qhy][focuser][snapshot][unit][fake]") {
     QhyRig rig;
     (void)rig.connect();
-    const QhyWriteLoss write(QhyWriteLoss::refuse_move);
+    const alpacacore::test::RefusedWrite refused("\"cmd_id\":6,");
     require_alpaca_error([&] { rig.driver().move(4000); }, alpacacore::AlpacaError::DriverException);
     CHECK(rig.fake().count("\"cmd_id\":6") == 0);
     CHECK(rig.driver().get_connected());

@@ -322,6 +322,8 @@ public:
         std::optional<std::string> reply;
         try {
             reply = exchange_locked(req, kReplyTimeoutMs);
+        } catch (const NotWritten&) {
+            throw;  // not Silent: the unit never got the command
         } catch (const AlpacaException& e) {
             if (e.error_code() == AlpacaError::NotConnected) throw;
             ALPACA_LOG_DEBUG(kLog, std::string("No answer to ") + req + ": " + e.what());
@@ -426,8 +428,7 @@ private:
         if (!link_.write_all(line)) {  // the util::SerialLink verdict judges the errno (#2262)
             const int err = errno;
             if (link_.lost()) fail_link_locked("PrimaLuceLab serial link lost (errno " + std::to_string(err) + ")");
-            throw AlpacaException("PrimaLuceLab write failed: " + util::errno_string(err),
-                                  AlpacaError::DriverException);
+            throw NotWritten("PrimaLuceLab write failed: " + util::errno_string(err), AlpacaError::DriverException);
         }
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
         for (;;) {

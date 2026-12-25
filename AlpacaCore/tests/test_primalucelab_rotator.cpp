@@ -709,6 +709,19 @@ TEST_CASE("PrimaLuceLab ARCO Rotator Driver - a refused superseding move leaves 
     }
 }
 
+// Issue #3922: a failed write read as an unanswered command, so the move returned and IsMoving read true.
+TEST_CASE("PrimaLuceLab ARCO Rotator Driver - a move that was never written throws and does not read moving",
+          "[primalucelab][rotator][unit]") {
+    TempSyncOffsetDir dir;
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    auto driver = connected_rotator(fake, clock);
+    const alpacacore::test::RefusedWrite refused("\"MOVE_ABS\"");
+    require_alpaca_error([&] { driver->move_absolute(90.0); }, AlpacaError::DriverException);
+    CHECK(driver->get_connected());
+    CHECK_FALSE(driver->get_is_moving());
+}
+
 // Falsified by: primalucelab_rotator_driver.cpp seams_for_testing() casting without a check.
 TEST_CASE("PrimaLuceLab ARCO Rotator Driver - the test seams refuse another vendor's rotator",
           "[primalucelab][rotator][unit]") {

@@ -95,8 +95,8 @@ struct HttpGetOptions {
 // The longest If-None-Match or If-Modified-Since value a call sends.
 inline constexpr std::size_t kHttpMaxValidatorBytes = 1024;
 
-// The connection to the server was not made (no address, no route, a refused connect), so the request was not sent. A
-// connect that runs into the call's timeout is not this type: curl reports it as the timeout of any other call.
+// The call ended before any byte of the request went out: no address, no route, a refused connect, or a timeout in the
+// name lookup or the connect. The server cannot have acted on it.
 class HttpNotSent : public AlpacaException {
 public:
     explicit HttpNotSent(const std::string& message) : AlpacaException(message, AlpacaError::DriverException) {}

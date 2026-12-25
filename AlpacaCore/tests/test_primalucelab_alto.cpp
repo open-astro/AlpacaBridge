@@ -397,6 +397,17 @@ TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A refused move or stop thr
     CHECK(rig.driver->get_cover_state() == CoverState::Closed);
 }
 
+// Issue #3922: a failed write read as an unanswered command, so OpenCover returned and CoverState read Moving.
+TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A move that was never written throws and is not reported",
+          "[primalucelab][covercalibrator][fake]") {
+    Rig rig;
+    REQUIRE(rig.connect());
+    const alpacacore::test::RefusedWrite refused("\"POSITION\":100");
+    require_alpaca_error([&]() { rig.driver->open_cover(); }, AlpacaError::DriverException);
+    CHECK(rig.driver->get_connected());
+    CHECK_FALSE(rig.driver->get_cover_moving());
+}
+
 // Falsified by: primalucelab_alto_driver.cpp cover_state_locked() reporting a move started outside the driver as
 // anything but Moving, or its end as anything but that end.
 TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A move started outside the driver reads Moving",
