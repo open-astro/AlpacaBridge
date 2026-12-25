@@ -1546,7 +1546,8 @@ private:
     // write, cleared at Connect and Disconnect.
     util::RateOffsetModel offset_model_;
     util::RelinkMotionStop relink_stop_;
-    std::array<bool, kAxes> relink_axes_{false, false, false};  // axis_moving_ of the session that owes relink_stop_
+    // axis_moving_ of the session that owes relink_stop_, less each axis whose relink stop was taken.
+    std::array<bool, kAxes> relink_axes_{false, false, false};
     // The Connect's reads before the store, under transition_mutex_ (only the connect path touches it).
     Settings read_settings_;
 
