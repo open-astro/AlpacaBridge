@@ -119,9 +119,7 @@ struct Rig {
     }
     // Steps the clock until the driver has noted the lost link. Not tick(): the poll loop ends itself at the loss, so
     // one that ends after a read of Connected leaves no waiter to wait for.
-    void await_link_lost() {
-        REQUIRE(alpacacore::test::step_until_disconnected(clock, *driver));
-    }
+    void await_link_lost() { REQUIRE(alpacacore::test::step_until_disconnected(clock, *driver)); }
     // The poll or a previous cap can satisfy tick(). Wait for this jog's own worker before advancing (#3703).
     void start_capped_jog(int axis) {
         const auto parked = clock.waiter_threads();
