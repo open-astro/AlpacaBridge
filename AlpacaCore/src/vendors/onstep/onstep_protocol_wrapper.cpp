@@ -1300,25 +1300,10 @@ public:
     }
 
     void set_time(const TimeInfo& info) {
-        // See set_latitude() — :S-prefixed "set" commands ack with a bare
-        // "1" and no '#' terminator on real hardware.
-        char time_buf[24];
-        std::snprintf(time_buf, sizeof(time_buf), ":SL%02d:%02d:%02d#", info.hour, info.minute, info.second);
-        std::string time_response = send_command(time_buf, false, kSetAckTimeoutMs);
-        if (time_response != "1") {
-            throw AlpacaException("Mount rejected local time");
-        }
-
-        char date_buf[24];
-        std::snprintf(date_buf, sizeof(date_buf), ":SC%02d/%02d/%02d#", info.month, info.day, info.year % 100);
-        // :SC# on real LX200/OnStep firmware answers with two "1"-prefixed
-        // strings (update-in-progress messages) rather than a single "1" —
-        // tolerate any non-empty response rather than an exact match.
-        std::string date_response = send_command(date_buf, false, kSetAckTimeoutMs);
-        if (date_response.empty()) {
-            throw AlpacaException("Mount rejected local date");
-        }
-
+        // :SG goes first. OnStepX reads :SL and :SC as local time and converts them to UT1 with the timezone it
+        // already holds (Site.command.cpp :SC ~146 and :SL ~197: UT1ToLocal(now), set the field, localToUT1()); :SG
+        // (~166) only stores location.timezone and leaves UT1 alone. Sent after them, a non-zero stored offset put
+        // UT that many hours off until the next connect.
         // :SG# expects "sHH#" or "sHH:MM#" with MM restricted to :00/:30/:45
         // (parsed via a strict integer-hours-then-optional-fixed-minutes
         // scanner, not a decimal float) — confirmed against real firmware
@@ -1340,6 +1325,25 @@ public:
         std::string offset_response = send_command(offset_buf, false, kSetAckTimeoutMs);
         if (offset_response != "1") {
             throw AlpacaException("Mount rejected UTC offset");
+        }
+
+        // See set_latitude() — :S-prefixed "set" commands ack with a bare
+        // "1" and no '#' terminator on real hardware.
+        char time_buf[24];
+        std::snprintf(time_buf, sizeof(time_buf), ":SL%02d:%02d:%02d#", info.hour, info.minute, info.second);
+        std::string time_response = send_command(time_buf, false, kSetAckTimeoutMs);
+        if (time_response != "1") {
+            throw AlpacaException("Mount rejected local time");
+        }
+
+        char date_buf[24];
+        std::snprintf(date_buf, sizeof(date_buf), ":SC%02d/%02d/%02d#", info.month, info.day, info.year % 100);
+        // :SC# on real LX200/OnStep firmware answers with two "1"-prefixed
+        // strings (update-in-progress messages) rather than a single "1" —
+        // tolerate any non-empty response rather than an exact match.
+        std::string date_response = send_command(date_buf, false, kSetAckTimeoutMs);
+        if (date_response.empty()) {
+            throw AlpacaException("Mount rejected local date");
         }
     }
 

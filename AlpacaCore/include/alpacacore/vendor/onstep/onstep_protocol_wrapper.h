@@ -166,7 +166,7 @@ struct SiteInfo {
 
 /**
  * @brief Local date/time as reported by/sent to the mount over LX200 commands
- *        (:GL#/:GC#/:GG# and :SL#/:SC#/:SG#). The driver converts to/from UTC.
+ *        (:GL#/:GC#/:GG# and :SG#/:SL#/:SC#). The driver converts to/from UTC.
  */
 struct TimeInfo {
     int hour = 0;
@@ -683,7 +683,7 @@ public:
     /**
      * @brief Set local date/time and UTC offset on the mount.
      *
-     * Sends :SL#, :SC#, :SG#.
+     * Sends :SG#, :SL#, :SC#.
      */
     void set_time(const TimeInfo& info);
 

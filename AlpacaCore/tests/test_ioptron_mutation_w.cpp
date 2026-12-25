@@ -30,6 +30,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <sys/ioctl.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
@@ -59,6 +60,7 @@
 #include "fake_pty_write.h"
 #include "fake_usb_serial_tree.h"
 #include "send_fault_guard.h"
+#include "signal_storm.h"
 
 namespace {
 
@@ -131,6 +133,7 @@ public:
         ok_ = filler_fd_ >= 0 && ::connect(filler_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0;
     }
     ~StalledListener() {
+        server_ = {};  // stops and joins before the descriptors close
         if (filler_fd_ >= 0) ::close(filler_fd_);
         if (listen_fd_ >= 0) ::close(listen_fd_);
     }
@@ -139,9 +142,31 @@ public:
     bool ok() const { return ok_; }
     int port() const { return port_; }
 
+    // After @p delay accepts the queued connection and each later one, and answers :MountInfo# with @p code. A connect
+    // that waited meanwhile completes when the kernel sends its SYN again, about 1 s after the first one.
+    void serve_after(std::chrono::milliseconds delay, std::string code) {
+        server_ = std::jthread([fd = listen_fd_, delay, code = std::move(code)](const std::stop_token& stop) {
+            std::this_thread::sleep_for(delay);
+            while (!stop.stop_requested()) {
+                pollfd waiting{fd, POLLIN, 0};
+                if (::poll(&waiting, 1, 20) != 1) continue;
+                const int client = ::accept(fd, nullptr, nullptr);
+                if (client < 0) continue;
+                // The queued connection stays silent and a reachability connect closes at once: neither gets an answer.
+                pollfd request{client, POLLIN, 0};
+                char buffer[64];
+                if (::poll(&request, 1, 200) == 1 && ::recv(client, buffer, sizeof(buffer), 0) > 0) {
+                    ::send(client, code.data(), code.size(), MSG_NOSIGNAL);
+                }
+                ::close(client);
+            }
+        });
+    }
+
 private:
     int listen_fd_ = -1;
     int filler_fd_ = -1;
+    std::jthread server_;
     int port_ = 0;
     bool ok_ = false;
 };
@@ -350,6 +375,35 @@ TEST_CASE("iOptron network sweep - the known-address phase alone finds each answ
     CHECK(hosts[2].model_code == "0061");
     // The reachability connect, then the probe's own connection.
     CHECK(wait_until([&] { return a.accepted_connections() == 2; }, 5s));
+}
+
+// #4069: a signal does not end the wait of either phase for a connect that is still pending.
+TEST_CASE("iOptron network sweep - signals do not end the wait for a pending connect (#4069)",
+          "[ioptron][telescope][unit]") {
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    StalledListener mount;
+    REQUIRE(mount.ok());
+    auto hooks = loopback_hooks();
+    hooks.connect_wait = 20s;  // room for the SYN that the kernel sends again
+    SECTION("known addresses") {
+        hooks.known_addresses = std::vector<std::pair<std::string, int>>{{"127.0.0.1", mount.port()}};
+    }
+    SECTION("local subnet") {
+        hooks.probe_ports = std::vector<int>{mount.port()};
+        hooks.local_subnets = [] {
+            return std::vector<ioptron::iOptronScanSubnet>{
+                {ipv4("127.0.0.0"), ipv4("255.255.255.252"), ipv4("127.0.0.2"), "fake0"}};  // .1 only
+        };
+    }
+    ScanHooks env(std::move(hooks));
+    mount.serve_after(300ms, "0036");
+    const alpacacore::test::SignalStorm signals;
+
+    const auto hosts = ioptron::enumerate_ioptron_network_hosts();
+
+    REQUIRE(hosts.size() == 1);
+    CHECK(hosts[0].tcp_port == mount.port());
+    CHECK(hosts[0].model_code == "0036");
 }
 
 // Falsified by: ioptron_protocol_wrapper.cpp:521 and :663 the poll lists sized 42 (the 43rd entry written past the

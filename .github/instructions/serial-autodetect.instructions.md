@@ -136,6 +136,10 @@ be hand-rolled in a wrapper. Use `alpacacore/util/serial_io.h`:
   socket analogue of `write_all`; **always pass `MSG_NOSIGNAL`** so a peer drop
   mid-send returns an error instead of delivering `SIGPIPE` (which would kill the
   server). A short send that isn't completed corrupts the next command's framing.
+- **`util::poll_until(fds, count, deadline)`** (`util/serial_read.h`) for a `poll()` outside
+  `read_until()` and `read_until_socket()`. A signal, or a stop and continue of the process, can
+  end a wait with `EINTR`. That is not a timeout or a lost link: wait again until the same
+  deadline (#4069). A `recv()` loop with `SO_RCVTIMEO` does the same.
 - **`util::clear_nonblocking(fd)`** / **`util::set_nonblocking(fd)`** instead of a
   raw `fcntl(F_GETFL)`+`F_SETFL`. A failed `F_GETFL` returns `-1`; feeding that into
   `F_SETFL` can leave the fd in the wrong mode (a stuck-non-blocking fd spins a
