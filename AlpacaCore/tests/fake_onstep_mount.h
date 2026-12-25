@@ -311,10 +311,12 @@ private:
             return buf;
         }
         if (command == ":GG#") {
-            // [s]HH:MM# of the stored timezone, as OnStepX does (Site.command.cpp :GG, ~46; Convert::doubleToHms, PM_LOWEST).
+            // [s]HH:MM# of the stored timezone, as OnStepX does (Site.command.cpp :GG, ~46;
+            // Convert::doubleToHms, PM_LOWEST).
             const int minutes = static_cast<int>(std::labs(static_cast<long>(timezone_seconds_)) / 60 % 1440);
             char buf[32];
-            std::snprintf(buf, sizeof(buf), "%c%02d:%02d#", timezone_seconds_ < 0 ? '-' : '+', minutes / 60, minutes % 60);
+            std::snprintf(buf, sizeof(buf), "%c%02d:%02d#", timezone_seconds_ < 0 ? '-' : '+', minutes / 60,
+                          minutes % 60);
             return buf;
         }
         if (command == ":GT#") {
