@@ -260,6 +260,13 @@ protected:
 
     void lose_go_tos(bool on) override { mount_.go_silent(":MS", on ? -1 : 0); }
 
+    void hold_wire() override {
+        const int reads = mount_.count(":GR");
+        mount_.delay_next(":GR", 200ms);  // real time, inside the reply timeout
+        clock_.advance(250ms);
+        REQUIRE(wait_until([&] { return mount_.count(":GR") > reads; }, kBound));
+    }
+
     // Every status and position read, not the blind stops.
     void lose_status_reads(bool on) override { mount_.go_silent(":G", on ? -1 : 0); }
 

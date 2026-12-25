@@ -1185,7 +1185,6 @@ public:
         bool prev_slewing = false;
         bool prev_at_home = false;
         bool prev_guide_valid = false;
-        std::array<bool, 2> prev_manual{};
         auto prev_override = util::TaskClock::clock::time_point::min();
         {
             std::unique_lock<std::mutex> lock(mutex_);
@@ -1222,7 +1221,6 @@ public:
             prev_slewing = slewing_cached_;
             prev_at_home = at_home_;
             prev_guide_valid = guide_position_valid_;
-            prev_manual = manual_axis_slewing_;
             prev_override = position_override_until_;
             // Publish the slewing state before the task starts so a poller
             // never sees Slewing false between Park returning and dispatch.
@@ -1231,8 +1229,7 @@ public:
             slew_hold_.arm(clock_.now(), std::chrono::seconds(8));
             position_override_until_ = util::TaskClock::clock::time_point::min();
             guide_position_valid_ = false;
-            set_manual_motion_locked({});
-            move_axis_cap_.cancel_all();  // the jogs this Park ends have no cap to run
+            // #4014: a jog keeps its flag and its cap until the body has stopped it, right before the GOTO.
             ra_stop_unconfirmed_ = false;
             at_home_ = false;
             parking_ = true;
@@ -1375,10 +1372,6 @@ public:
                 parking_ = false;
                 set_slewing_locked(prev_slewing);
                 at_home_ = prev_at_home;
-                // TODO: a jog flag with no running cap (cap restart where a restored jog flag is set): the cap bodies
-                // were cancelled when the flags were taken over, so a restored jog has no 60 s limit until it is
-                // renewed.
-                set_manual_motion_locked(prev_manual);
                 position_override_until_ = prev_override;
                 slew_hold_.clear();
                 guide_position_valid_ = prev_guide_valid;
@@ -1427,6 +1420,7 @@ public:
         last_slew_error_ = message;
         if (stop_error.empty()) {
             set_slewing_locked(false);
+            clear_jogs_locked();
         } else {
             last_slew_error_ += "; stopping after failure failed: " + stop_error + "; the mount may still be moving";
             ALPACA_LOG_ERROR("SynScan",
@@ -1808,9 +1802,10 @@ public:
         claim_slew_slot_locked();
         parking_ = false;  // a park body in flight no longer clears it: the claim ended it
         const util::MotionClaim claim = claim_motion_locked();
-        do_slew_to_coordinates_locked(ra, dec, lock, [&] { return !claim_lost_locked(claim) && connected_; }, true);
-        // Slewing stays true from the first GOTO to the end of the last refinement pass (open-astro#880).
+        // Slewing stays true from the claim to the end of the last refinement pass (open-astro#880), also while the
+        // GOTO waits for its turn: the cap of a MoveAxis that it replaces reads that (#4014).
         const RefineScope refine_scope(*this, claim, false);  // V3 too: its landing gate (#2412)
+        do_slew_to_coordinates_locked(ra, dec, lock, [&] { return !claim_lost_locked(claim) && connected_; }, true);
         ilock.unlock();
         if (!wait_for_slew_complete(lock, claim)) {
             throw AlpacaException("Slew superseded by a concurrent motion command", AlpacaError::InvalidOperation);
@@ -1892,34 +1887,9 @@ public:
                 try {
                     // Sent in its turn with mutex_ released: a newer initiator must not wait for this body, and the
                     // GOTO never goes out behind the commands of the initiator that replaced the body.
-                    // #3905: a refused or lost GOTO ends no jog, so the jogs are stopped first, in the same turn.
-                    bool stop_jogs = false;
-                    int restore_mode = 0;
-                    const auto end_jogs = [&] {
-                        std::string stop_error;
-                        std::string restore_error;
-                        stop_and_restore_tracking_wire(restore_mode, stop_error, restore_error);
-                        if (!stop_error.empty()) {
-                            throw AlpacaException("the running MoveAxis could not be stopped: " + stop_error,
-                                                  AlpacaError::DriverException);
-                        }
-                        const std::lock_guard<std::mutex> state(mutex_);
-                        if (slot_stopped(&ctx)) return;  // the newer command owns the flags
-                        note_tracking_restore_locked(stop_error, restore_error, restore_mode, "MoveAxis");
-                        set_manual_motion_locked({});
-                        move_axis_cap_.cancel_all();
-                    };
-                    if (!send_in_turn(
-                            lock,
-                            [&] {
-                                stop_jogs = manual_axis_slewing_[0] || manual_axis_slewing_[1];
-                                restore_mode = tracking_mode_cached_;  // read at the turn, as AbortSlew's restore
-                                return !slot_stopped(&ctx);
-                            },
-                            [&] {
-                                if (stop_jogs) end_jogs();
-                                wrapper_.goto_ra_dec_raw(ra_raw, dec_raw, precise);
-                            }) ||
+                    if (!send_goto_in_turn_locked(
+                            lock, [&ctx] { return !slot_stopped(&ctx); },
+                            [&] { wrapper_.goto_ra_dec_raw(ra_raw, dec_raw, precise); }, /*ends_slewing=*/true) ||
                         slot_stopped(&ctx)) {
                         return;  // superseded (or cancelled) before or during the exchange: the newer operation owns
                                  // the state
@@ -2090,6 +2060,7 @@ public:
                 }
                 if (stop_error.empty()) {
                     set_slewing_locked(false);
+                    clear_jogs_locked();  // of a Park that had not sent its GOTO yet (#4014)
                 }
                 slew_hold_.clear();
                 position_override_until_ = util::TaskClock::clock::time_point::min();
@@ -2419,7 +2390,6 @@ public:
     // clear. The stops go out blind, so only here do the jogs' caps end (#3921). mutex_ held.
     void publish_abort_stopped_locked() {
         cancel_motion_locked(util::MotionOwner::kBothAxes);
-        move_axis_cap_.cancel_all();
         set_slewing_locked(false);
         clear_pulse_guiding_locked();
         // open-astro#575: AbortSlew is a valid clearing command for a stored
@@ -2428,7 +2398,7 @@ public:
         last_slew_error_.clear();
         slew_hold_.clear();
         position_override_until_ = util::TaskClock::clock::time_point::min();
-        set_manual_motion_locked({});
+        clear_jogs_locked();
     }
 
     // The slew-slot body of an AbortSlew that stopped a motion (#3202): verifies the stop as abort_slew() did inline
@@ -2779,8 +2749,7 @@ private:
         position_override_until_ = util::TaskClock::clock::time_point::min();
         invalidate_readback_tick_locked();
         guide_position_valid_ = false;
-        set_manual_motion_locked({});
-        move_axis_cap_.cancel_all();  // a cap a synchronous landing move armed and has not started yet
+        clear_jogs_locked();  // with a cap a synchronous landing move armed and has not started yet
         ra_stop_unconfirmed_ = false;
         motion_stop_unverified_ = false;
         utc_offset_.clear();  // decision 0014: cleared on disconnect as well as connect
@@ -3195,7 +3164,9 @@ private:
         const bool stopped = outcome == util::MoveAxisCap::Outcome::Stopped;
         // A failure Slewing already raises (a landing move's stop, #3921) is why this axis ran on: it stays. During an
         // AbortSlew's stop check that check reports.
-        if (!abort_verifying_locked() && (!stopped || last_slew_error_.empty())) {
+        // #4014: a slew or Park that waits to replace this jog owns Slewing by now.
+        const bool replaced = parking_ || refining_locked();
+        if (!replaced && !abort_verifying_locked() && (!stopped || last_slew_error_.empty())) {
             last_slew_error_ = text;
         }
         if (!stopped) {
@@ -3204,7 +3175,7 @@ private:
         }
         move_axis_leases().note_axis_stopped(axis);  // #2856: the book's MoveAxis ends with the driver's jog
         end_stopped_jog_locked(axis, restore.mode, restore.restored);
-        if (!manual_axis_slewing_[0] && !manual_axis_slewing_[1]) {
+        if (!replaced && !manual_axis_slewing_[0] && !manual_axis_slewing_[1]) {
             set_slewing_locked(false);
         }
         ALPACA_LOG_INFO("SynScan", text);
@@ -3705,8 +3676,7 @@ private:
         slew_hold_.clear();
         position_override_until_ = util::TaskClock::clock::time_point::min();
         if (stop_error.empty()) {  // else a jog may still run: it keeps its flag and its cap (#3921)
-            set_manual_motion_locked({});
-            move_axis_cap_.cancel_all();
+            clear_jogs_locked();
         }
     }
 
@@ -4044,16 +4014,19 @@ private:
     }
 
     // Keep the owner's pulse refusal in step with Slewing when a failed stop leaves a motor possibly running,
-    // a refused slew restores the prior jogs, or the controller takes over both axes.
+    // or a stop ends the jog.
     void set_manual_axis_locked(int axis, bool moving) {
         manual_axis_slewing_[axis] = moving;
         motion_owner_.set_jogging(axis, moving);
     }
 
-    void set_manual_motion_locked(std::array<bool, 2> moving) {
+    // The jogs of both axes ended, and their caps with them: only once a stop is confirmed or the session is over
+    // (#3905). Caller holds mutex_.
+    void clear_jogs_locked() {
         for (int axis = 0; axis < 2; ++axis) {
-            set_manual_axis_locked(axis, moving[axis]);
+            set_manual_axis_locked(axis, false);
         }
+        move_axis_cap_.cancel_all();
     }
 
     // #2263: the motion owner (util::MotionOwner) decides cancelled versus superseded per axis. A slew or a Park
@@ -4925,6 +4898,9 @@ private:
         return without_lock(lock, [this] { return wrapper_.get_location(); });
     }
 
+    // The move id of each axis that jogs when a slew or Park gets its wire turn.
+    using ReplacedJogs = std::array<std::optional<std::uint64_t>, 2>;
+
     // A GOTO sent in its turn after the caller armed slew_hold_ (decision 0022 rule 2: armed before the command goes
     // out). A send that throws while the caller still owns the slew is a failed dispatch: the window is cleared before
     // the error goes on, and with `ends_slewing` Slewing is published false too, so a client is not told the mount
@@ -4932,10 +4908,27 @@ private:
     // any earlier motion's ownership, and the poll's next `L` reports a mount still moving. A caller overtaken during
     // the exchange leaves both to the operation that replaced it. Park passes ends_slewing false: its failure path
     // (fail_park_locked) stops the axes and decides Slewing from that stop.
+    // #3905, #4014: a refused or lost GOTO ends no jog, so the jogs it replaces are stopped first, in the same turn.
     template <typename Owns, typename Fn>
     bool send_goto_in_turn_locked(std::unique_lock<std::mutex>& lock, Owns&& owns, Fn&& fn, bool ends_slewing) {
+        ReplacedJogs jogs;
+        int restore_mode = 0;
+        // Named, not inline: GCC's gcov reports an argument lambda's opening line as never run.
+        const auto owns_at_turn = [&] {
+            for (const int axis : {0, 1}) {
+                if (manual_axis_slewing_[axis]) jogs[axis] = manual_axis_move_id_[axis];
+            }
+            restore_mode = tracking_mode_cached_;  // read at the turn, as AbortSlew's restore
+            return owns();
+        };
+        const auto send = [&] {
+            const bool over_jog = jogs[0] || jogs[1];
+            if (over_jog && !end_replaced_jogs(jogs, owns, restore_mode)) return;
+            fn();
+            if (over_jog) clear_replaced_jogs(jogs);  // an accepted GOTO drives both axes, answered stops or not
+        };
         try {
-            return send_in_turn(lock, owns, std::forward<Fn>(fn));
+            return send_in_turn(lock, owns_at_turn, send);
         } catch (...) {
             if (owns()) {
                 slew_hold_.clear();
@@ -4944,6 +4937,35 @@ private:
                 }
             }
             throw;
+        }
+    }
+
+    // The jogs a slew or Park replaces, stopped in its own wire turn with mutex_ released. Throws when a stop could not
+    // be sent. False when the sender lost the slew meanwhile: the GOTO must not go out, because it would run over the
+    // newer command. The stops go out blind, so only an answer after them says that the handset took them: the tracking
+    // restore's, or the GOTO's (always so for a Park with tracking off). Until then the jogs keep their flag and their
+    // cap, and a Disconnect, which ends the wait for that answer, stops the axis or owes the stop (#3904).
+    bool end_replaced_jogs(const ReplacedJogs& jogs, const std::function<bool()>& owns, int restore_mode) {
+        std::string stop_error;
+        std::string restore_error;
+        stop_and_restore_tracking_wire(restore_mode, stop_error, restore_error);
+        if (!stop_error.empty()) {
+            throw AlpacaException("the running MoveAxis could not be stopped: " + stop_error,
+                                  AlpacaError::DriverException);
+        }
+        if (restore_mode > 0 && restore_error.empty()) clear_replaced_jogs(jogs);
+        const std::lock_guard<std::mutex> state(mutex_);
+        note_tracking_restore_locked(stop_error, restore_error, restore_mode, "MoveAxis");
+        return owns();
+    }
+
+    // Ends the jogs of `jogs`, with mutex_ free. A newer MoveAxis has a move id of its own and keeps its flag.
+    void clear_replaced_jogs(const ReplacedJogs& jogs) {
+        const std::lock_guard<std::mutex> state(mutex_);
+        for (const int axis : {0, 1}) {
+            if (jogs[axis] != manual_axis_move_id_[axis]) continue;
+            set_manual_axis_locked(axis, false);
+            move_axis_cap_.cancel(axis);
         }
     }
 
@@ -4981,8 +5003,6 @@ private:
         target_dec_degrees_ = dec;
         target_ra_set_ = true;
         target_dec_set_ = true;
-        set_manual_motion_locked({});
-        move_axis_cap_.cancel_all();
         parked_ = false;
         at_home_ = false;
     }
