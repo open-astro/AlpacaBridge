@@ -7469,7 +7469,7 @@ TEST_CASE("iOptron landing gate - a sample taken while the GOTO body waited neve
 // pulse runs, and the landing gate takes no samples then, so the async GOTO has not landed when the pulse ends and
 // Slewing reads true again until the gate lands it.
 // Falsified by: ioptron_telescope_driver.cpp:2954 run_poll_effects_locked() running the gates during a pulse
-// (`pulse_window_open()` read as false: the GOTO lands while the pulse runs).
+// (`pulse_masks_slewing_locked()` read as false: the GOTO lands while the pulse runs).
 TEST_CASE("iOptron landing gate - an async GOTO does not land while a client pulse runs",
           "[ioptron][telescope][unit][fake][pulseguide][goto-safety]") {
     FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
