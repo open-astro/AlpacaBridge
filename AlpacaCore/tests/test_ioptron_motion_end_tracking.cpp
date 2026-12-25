@@ -725,7 +725,7 @@ TEST_CASE("iOptron Tracking after a stop - a check that ended without its restor
     // The mount tracks after the stop, so the driver accepts the equatorial slew.
     if (check == "ended by a refused slew") rig.mount.set_status_on_command(":Q#", 1);
     if (check == "no thread") {
-        io::seams_for_testing(*rig.driver).stop_verify_spawn.set([](std::function<void()>) -> std::thread {
+        io::seams_for_testing(*rig.driver).stop_verify_spawn.set([](const std::function<void()>&) -> std::thread {
             throw std::runtime_error("no thread");
         });
     }
