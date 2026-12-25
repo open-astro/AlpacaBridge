@@ -496,15 +496,17 @@ TEST_CASE("OnStep home watch - Slewing follows 'h' through a switch home",
 }
 
 // Bug b: a switch home stopped by a limit switch ended with ":GU# nNpvET1:3" and no 'h' or 'H'; it stayed unfailed
-// until the bound. OnStepX writes the limit codes as they stand (Limits.cpp poll()), so that code is a limit holding
-// now and the home fails at once. OnStep 4.x latches its codes: left to the bound. A switch home ending 'H' with a code
-// standing fails on OnStepX (OnStepX before 76a6e0a8, 10.30f, re-zeroes a limit-stopped home, so it shows 'H'); a GOTO
-// home or 4.x with 'H' and a code stays reached. Falsified by: note_motion_end_locked() dropping the "onstepx_ &&
-// reason != nullptr" arm for a watched switch home (the OnStepX section reads no failure), or dropping its "onstepx_
-// &&" (the 4.x section fails at once); dropping the "!(onstepx_ && watched.saw_switch_home && reason != nullptr)" guard
-// on is_at_home (the 'H' with a limit code section reads home); dropping its "watched.saw_switch_home" (the GOTO home
-// 'H' section fails); dropping its "onstepx_" (the 4.x 'H' section fails); dropping its "reason != nullptr" (the 'H'
-// with no code section fails).
+// until the bound. OnStepX writes the limit codes as they stand (Limits.cpp poll()), so code 3 (ERR_LIMIT_SENSE) is a
+// switch holding now and the home fails at once. OnStep 4.x latches its codes: left to the bound. A switch home ending
+// 'H' with code 3 standing fails on OnStepX (OnStepX before 76a6e0a8, 10.30f, re-zeroes a limit-stopped home, so it
+// shows 'H'); a GOTO home or 4.x with 'H' and a code stays reached. Only code 3 is a switch: software limits are
+// suspended only while a home guides (Limits.cpp ~l.355), so 'H' with the horizon code 2 is a good home, and a switch
+// home with no 'H' and code 2 waits for the bound. Falsified by: note_motion_end_locked() dropping the "switch_limit"
+// arm for a watched switch home (the OnStepX section reads no failure), or dropping its "onstepx_" (the 4.x section
+// fails at once); dropping "!switch_limit" on is_at_home (the 'H' with a limit code section reads home); dropping its
+// "watched.saw_switch_home" (the GOTO home 'H' section fails); dropping its "onstepx_" (the 4.x 'H' section fails);
+// dropping its code test (the 'H' with no code section fails); testing "reason != nullptr" in place of code 3 in
+// "switch_limit" (the two code 2 sections fail).
 TEST_CASE(
     "OnStep home watch - an OnStepX switch home that ends at a limit switch fails at once, 4.x waits for the bound",
     "[onstep][telescope][snapshot][limit-stop]") {
@@ -543,6 +545,23 @@ TEST_CASE(
         CHECK(contains(message,
                        "FindHome failed: the mount ended the home on a limit stop "
                        "(:GU# general error 3, at a limit switch)"));
+    }
+    SECTION("OnStepX, 'H' with a software limit code (horizon, 2) after a switch home is home") {
+        connect_rates(rig);
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        show(rig, "nNphgEW180#");
+        show(rig, "nNpHEo182#");
+        CHECK(rig.driver->get_at_home());
+    }
+    SECTION("OnStepX, a switch home with no 'H' and a software limit code (2) is left to the bound") {
+        connect_rates(rig);
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        show(rig, "nNphgEW180#");
+        show(rig, "nNpEW182#");
+        CHECK_NOTHROW(rig.driver->get_at_home());
+        CHECK_FALSE(rig.driver->get_slewing());
     }
     SECTION("OnStepX, 'H' with no code after a switch home is home") {
         connect_rates(rig);
@@ -607,6 +626,60 @@ TEST_CASE("OnStep home watch - findhomeissensorsearch is true once this connecti
     rig.driver->set_connected(true);
     CHECK(rig.driver->action("findhomeissensorsearch", "") ==
           "{\"sensor_search\":false,\"method\":\"goto_stored_home\",\"model\":\"\"}");
+}
+
+// A tangent-arm or sector-gear FindHome shows 'h' with 'N' while it centres (OnStepX 10.30h Home.cpp request() sets
+// HS_HOMING for the axis autoGoto, poll() ~l.334 "without a goto state") and searches no switch, so the action stays
+// false. So does a mount whose flags did not read (nullopt), watched or not. The mount does move, so Slewing is true.
+// Falsified by: dropping "switches_home" from the unwatched 'h' line of note_motion_end_locked() (the tangent-arm
+// sections read true), or from the watched home line (the unknown-flags 'g' section reads true), or testing
+// "!home_moves_one_axis_.value_or(false)" in place of "== false" (the unknown-flags sections read true).
+TEST_CASE("OnStep home watch - findhomeissensorsearch ignores a tangent-arm or sector-gear centring",
+          "[onstep][telescope][snapshot][findhome-sensor]") {
+    Rig rig(false);
+    const std::string no = "{\"sensor_search\":false,\"method\":\"goto_stored_home\",\"model\":\"\"}";
+    SECTION("a tangent arm: 'h' with no GOTO") {
+        {
+            std::lock_guard<std::mutex> lock(rig.mount->mutex);
+            rig.mount->gxef = "1";
+        }
+        connect_rates(rig);
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        rig.clock.advance(seconds(3));  // the request window is over
+        show(rig, "nNphEW180#");
+        CHECK(rig.driver->get_slewing());
+        CHECK(rig.driver->action("findhomeissensorsearch", "") == no);
+    }
+    SECTION("a sector gear: 'h' with no GOTO from a hand controller") {
+        {
+            std::lock_guard<std::mutex> lock(rig.mount->mutex);
+            rig.mount->gxeg = "1";
+        }
+        connect_rates(rig);
+        show(rig, "nNphEW180#");
+        CHECK(rig.driver->action("findhomeissensorsearch", "") == no);
+    }
+    SECTION("flags that did not read: 'h' with no GOTO") {
+        {
+            std::lock_guard<std::mutex> lock(rig.mount->mutex);
+            rig.mount->gxef = "x";
+        }
+        connect_rates(rig);
+        show(rig, "nNphEW180#");
+        CHECK(rig.driver->action("findhomeissensorsearch", "") == no);
+    }
+    SECTION("flags that did not read: a watched FindHome showing 'g'") {
+        {
+            std::lock_guard<std::mutex> lock(rig.mount->mutex);
+            rig.mount->gxef = "x";
+        }
+        connect_rates(rig);
+        show(rig, "NpEW180#");
+        rig.driver->find_home();  // reads the flags again: still unknown, so watched
+        show(rig, "nNpgEW180#");
+        CHECK(rig.driver->action("findhomeissensorsearch", "") == no);
+    }
 }
 
 // findhomeissensorsearch also turns true for a home from a hand controller or another program (an 'h' frame with no
