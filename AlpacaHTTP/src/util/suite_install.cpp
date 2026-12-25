@@ -195,7 +195,7 @@ SuiteInstallManager::SuiteInstallManager(SuiteInstallSettings settings,
       ara_server_(std::move(ara_server)) {}
 
 std::optional<SuiteBlock> SuiteInstallManager::ask_ara_server() {
-    const SuiteBlock unclear{"busy", "Ara Server does not say whether the rig is working. Try again later."};
+    SuiteBlock unclear{"busy", "Ara Server does not say whether the rig is working. Try again later."};
     try {
         const auto reply = ara_server_->get(kAraServerBusyUrl, kAraServerTimeout);
         if (reply.status != 200) return unclear;
