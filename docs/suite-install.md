@@ -122,7 +122,7 @@ directory, with owners, modes, ACLs and times. Only root can read them.
 
 An archive gets its name when it is whole and on the disk, so one that a power
 cut left half written is never used. The archives of the last update stay until
-the next one replaces them, so there is one set at most. The packages are
+the next one replaces them, so they do not pile up. The packages are
 deleted at the end of every run.
 
 When `OPENASTROARA_PROFILE_DIR` in `/etc/openastroara/server.env` names another
