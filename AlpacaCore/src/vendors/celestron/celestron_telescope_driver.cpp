@@ -1472,11 +1472,9 @@ public:
                 const auto stop_tracking = [&] {
                     const auto owns = [&] {
                         if (!still_mine(ctx)) return false;
-                        // Kept in the step that commits the stop: an AbortSlew can come before the reply (#4068).
-                        if (motion_sends_in_flight_ == 0) {
-                            const auto held = polled_.read();
-                            park_stopped_mode_ = held ? held->value.tracking_mode : 0;
-                        }
+                        // Kept before the stop goes out: an AbortSlew can come before the reply (#4068).
+                        const auto held = polled_.read();
+                        park_stopped_mode_ = held ? held->value.tracking_mode : 0;
                         return true;
                     };
                     if (send_motion_locked(lock, owns, [this] { wrapper_.set_tracking_mode(0); })) {
@@ -1692,7 +1690,7 @@ public:
     // over a GOTO, which the hand controller may still run, unless that would cut a pulse on the other axis: the check
     // that follows stops what still moves after the pulse. Under mutex_.
     std::uint8_t cap_stop_axes_locked(int axis) const {
-        return goto_axes_ != 0 || (tracking_restore_due_ && !jogs_or_pulses_locked(1 - axis))
+        return tracking_restore_due_ && !jogs_or_pulses_locked(1 - axis)
                    ? util::MotionOwner::kBothAxes
                    : util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis);
     }
@@ -2946,13 +2944,14 @@ public:
     }
 
     // Keeps the reason of a failed stop check behind the failure that is stored (a FindHome failure is AtHome's too),
-    // and says so when the mount is left without the tracking that the client wants (#4068).
+    // and says so when the mount may be left without the tracking that the client wants (#4068). It can also track: its
+    // GOTO kept tracking on, or only the reply to the tracking command was lost.
     void add_stop_check_error_locked(const std::string& text) {
         if (!last_slew_error_.empty()) last_slew_error_ += "; ";
         last_slew_error_ += text;
         const auto frame = polled_.read();
         const bool tracking_off = frame && frame->value.tracking_mode == 0 && aborted_park_mode_ == 0;
-        if (tracking_restore_due_ && !tracking_off) last_slew_error_ += "; tracking was not started again";
+        if (tracking_restore_due_ && !tracking_off) last_slew_error_ += "; tracking may be off";
         if (!last_home_error_.empty()) last_home_error_ = last_slew_error_;
     }
 
@@ -3606,7 +3605,7 @@ private:
                 // #4014: the claim would hold on where Slewing stays true (an AbortSlew that failed), and its owner is
                 // gone. The jog runs on, and only its cap can report its end.
                 motion_owner_.cancel_keep_jogs(util::MotionOwner::kBothAxes);
-            } else if ((goto_axes_ != 0 || tracking_restore_due_) && !homing_) {
+            } else if (tracking_restore_due_ && !homing_) {
                 // #4014: the claim ended the check of an earlier stop, or a blocking slew, so nothing else would find
                 // the end of that motion, or start tracking again (#4068).
                 start_stop_check(lock, "Refused start", {}, /*verify_answered=*/true);
@@ -5076,7 +5075,7 @@ private:
     // #4068: a GOTO or home search went out, and the driver has not finished it: a GOTO can leave the mount with
     // tracking stopped, whatever tracking mode the hand controller reports. Its own landing restarts tracking and
     // ends this after the settle time, a Park or FindHome ends it on arrival. For one that was stopped, that failed or
-    // that a MoveAxis took over, the check of the last stop does both. mutex_.
+    // that a MoveAxis took over, the check of the last stop does both. True whenever goto_axes_ is not 0. mutex_.
     mutable bool tracking_restore_due_ = false;
     // What the stop check watches, from the locked step of the stop's result until the check ends; mutex_. The slot
     // runs later: the body of a failed slew or Park starts it with no initiator lock, so a PulseGuide can come in

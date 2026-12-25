@@ -3207,7 +3207,7 @@ TEST_CASE("Celestron AbortSlew - a stop the mount ignores is sent three times an
     std::string message;
     REQUIRE(advance_until(clock, [&] { return read_slewing(*driver, &message) != SlewingRead::True; }));
     CHECK(read_slewing(*driver, &message) == SlewingRead::Threw);
-    CHECK(message == std::string(alpacacore::util::kStopNotVerifiedText) + "; tracking was not started again");
+    CHECK(message == std::string(alpacacore::util::kStopNotVerifiedText) + "; tracking may be off");
     CHECK(st->command_count('M') == 3);
     CHECK(st->cancel_goto_count.load() == (retries_answered ? 3 : 1));
     CHECK(failed_retries.load() == (retries_answered ? 0 : 2));
@@ -3277,7 +3277,7 @@ TEST_CASE("Celestron AbortSlew - a stop whose status reads stopped while the pos
     std::string message;
     REQUIRE(advance_until(clock, [&] { return read_slewing(*driver, &message) != SlewingRead::True; }));
     CHECK(read_slewing(*driver, &message) == SlewingRead::Threw);
-    CHECK(message == std::string(alpacacore::util::kStopNotVerifiedText) + "; tracking was not started again");
+    CHECK(message == std::string(alpacacore::util::kStopNotVerifiedText) + "; tracking may be off");
     CHECK(st->cancel_goto_count.load() == 3);
     driver->set_connected(false);
 }
@@ -3423,7 +3423,7 @@ TEST_CASE("Celestron MoveAxis - a stop during a GOTO the mount ignores is sent t
     stop_sibling_after_held_goto(clock, *st, *driver, false, 1000);
     std::string message;
     CHECK(read_slewing(*driver, &message) == SlewingRead::Threw);
-    CHECK(message == std::string(alpacacore::util::kStopNotVerifiedText) + "; tracking was not started again");
+    CHECK(message == std::string(alpacacore::util::kStopNotVerifiedText) + "; tracking may be off");
     CHECK(st->cancel_goto_count.load() == 3);
     driver->set_connected(false);
 }
@@ -3453,7 +3453,7 @@ TEST_CASE("Celestron Unpark - a stop of a Park the mount ignores is sent three t
     stop_sibling_after_held_goto(clock, *st, *driver, true, 1000);
     std::string message;
     CHECK(read_slewing(*driver, &message) == SlewingRead::Threw);
-    CHECK(message == std::string(alpacacore::util::kStopNotVerifiedText) + "; tracking was not started again");
+    CHECK(message == std::string(alpacacore::util::kStopNotVerifiedText) + "; tracking may be off");
     CHECK(st->cancel_goto_count.load() == 3);
     CHECK_FALSE(driver->get_at_park());
     driver->set_connected(false);
