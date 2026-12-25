@@ -291,16 +291,24 @@ private:
         run([this, member, position, moves](util::OperationContext& ctx) {
             seams_.command();
             RemoteAlpacaClient& client = proxy_.client();
-            proxy_.checked_put(member, {{"Position", number_text(position)}});
             std::optional<Answer<double>> target;
+            const auto note_move = [&] {
+                write_through(ctx, [moves, &target](Frame& frame) {
+                    if (moves) frame.is_moving = {true, 0, {}};
+                    if (target) frame.target_position = *target;
+                });
+            };
+            try {
+                proxy_.checked_put(member, {{"Position", number_text(position)}});
+            } catch (const RemoteReplyLost&) {
+                note_move();  // the upstream may run it; the next poll says (#3922)
+                throw;
+            }
             try {
                 target = answer_of([&] { return client.get_double("targetposition"); });
             } catch (const RemoteTransportError&) {  // NOLINT(bugprone-empty-catch): the next poll reads it
             }
-            write_through(ctx, [moves, &target](Frame& frame) {
-                if (moves) frame.is_moving = {true, 0, {}};
-                if (target) frame.target_position = *target;
-            });
+            note_move();
         });
     }
 

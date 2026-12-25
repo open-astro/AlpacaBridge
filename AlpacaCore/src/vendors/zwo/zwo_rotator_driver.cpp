@@ -328,8 +328,7 @@ public:
             ++motion_generation_;  // a move that waits, behind a Sync or for the I/O lock, is not sent after this stop
         }
         // Waits for a status refill in flight (the I/O lock is not preemptible); the stop follows at once.
-        with_io([&](int id) { sdk_.stop(id); });
-        status_cache_.invalidate();
+        status_cache_.invalidate_after([&] { with_io([&](int id) { sdk_.stop(id); }); });
     }
 
     void move(double position) override {
@@ -356,12 +355,13 @@ public:
             refuse_if_faulted();
             double mechanical_target = normalize_angle(position);
             seams_.move_before_send();
-            with_io([&](int id) {
-                refuse_cancelled_move(generation);
-                refuse_past_limit(mechanical_target);
-                sdk_.move_mechanical(id, mechanical_target);
+            status_cache_.invalidate_after([&] {
+                with_io([&](int id) {
+                    refuse_cancelled_move(generation);
+                    refuse_past_limit(mechanical_target);
+                    sdk_.move_mechanical(id, mechanical_target);
+                });
             });
-            status_cache_.invalidate();
             // CAAGetDegree() returns the logical (reverse-applied) angle. When Reverse is
             // enabled, the logical angle for a given mechanical angle is 360 - mechanical.
             std::lock_guard<std::mutex> lock(mutex_);
@@ -780,24 +780,26 @@ private:
     // Moves to Position @p target (0 to below 360). Caller holds initiator_mutex_ and no other driver lock.
     void send_move_absolute(double target, std::uint64_t generation) {
         seams_.move_before_send();
-        with_io([&](int id) {
-            refuse_cancelled_move(generation);
-            double sdk_angle = 0.0;
-            bool reversed = false;
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                sdk_angle = normalize_angle(target - sync_offset_);
-                reversed = reverse_;
-            }
-            // While reversed the SDK's angle is 360 - mechanical. Both must be inside the limit.
-            // TODO(zwo): the header does not say which of the two CAAMoveTo limits while reversed; confirm on a rig.
-            refuse_past_limit(sdk_angle);
-            if (reversed) {
-                refuse_past_limit(normalize_angle(360.0 - sdk_angle));
-            }
-            sdk_.move_absolute(id, sdk_angle);
+        status_cache_.invalidate_after([&] {
+            with_io([&](int id) {
+                refuse_cancelled_move(generation);
+                double sdk_angle = 0.0;
+                bool reversed = false;
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    sdk_angle = normalize_angle(target - sync_offset_);
+                    reversed = reverse_;
+                }
+                // While reversed the SDK's angle is 360 - mechanical. Both must be inside the limit.
+                // TODO(zwo): the header does not say which of the two CAAMoveTo limits while reversed; confirm on a
+                // rig.
+                refuse_past_limit(sdk_angle);
+                if (reversed) {
+                    refuse_past_limit(normalize_angle(360.0 - sdk_angle));
+                }
+                sdk_.move_absolute(id, sdk_angle);
+            });
         });
-        status_cache_.invalidate();
         std::lock_guard<std::mutex> lock(mutex_);
         target_position_ = target;
         has_target_position_ = true;

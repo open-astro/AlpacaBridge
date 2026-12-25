@@ -17,11 +17,13 @@
 // scripts/check_docs_drift.py check 32 fails a test file that defines its own, under any of its old names.
 
 #include <alpacacore/alpacadriver.h>
+#include <alpacacore/focuser_driver.h>
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/host_clock_trust.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/serial_link.h>
+#include <alpacacore/util/test_seams.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -961,6 +963,21 @@ void disconnect_overtakes_connect(Driver& driver, const std::function<void()>& s
     }
     CHECK(stood_down.load());
     CHECK_FALSE(driver.get_connected());
+}
+
+// Halts `driver` and starts a Move to `target` between the stop on the wire and the Halt's write of the driver state
+// (`halt_sent`, the driver's seam). The Move must wait for the Halt: one that went out there would have its IsMoving
+// true overwritten by the Halt's false while the motor runs (#3922). Returns when both have ended.
+inline void move_during_halt(alpacacore::FocuserDriver& driver, util::TestHook<void()>& halt_sent, int target) {
+    std::future<void> move;
+    halt_sent.set([&] {
+        move = std::async(std::launch::async, [&] { driver.move(target); });
+        CHECK(move.wait_for(std::chrono::milliseconds(200)) == std::future_status::timeout);
+    });
+    driver.halt();
+    halt_sent.set({});
+    REQUIRE(move.valid());
+    move.get();
 }
 
 }  // namespace alpacacore::test

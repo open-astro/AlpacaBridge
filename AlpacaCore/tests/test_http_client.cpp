@@ -123,6 +123,22 @@ TEST_CASE("HttpClient - a refused connection is HttpConnectRefused, a stall is n
     CHECK(failure_of([&] { (void)client()->get(dropped.url(), kTimeout); }) == Failure::Other);
 }
 
+// #3922: a caller must know whether its command can have arrived. The broadcast address has no TCP route.
+TEST_CASE("HttpClient - a request to an address with no route is HttpNotSent, one that got no reply is not",
+          "[util][http-client]") {
+    const std::string no_route = "http://255.255.255.255/";
+    CHECK_THROWS_AS(client()->put_form(no_route, "A=1", kTimeout), alpacacore::util::HttpNotSent);
+    CHECK(failure_of([&] { (void)client()->put_form(no_route, "A=1", kTimeout); }) == Failure::Other);
+    LoopbackHttpServer dropped;
+    dropped.set_mode(LoopbackHttpServer::Mode::DropAfterAccept);
+    try {
+        (void)client()->put_form(dropped.url(), "A=1", kTimeout);
+        FAIL("the dropped connection gave a reply");
+    } catch (const AlpacaException& e) {
+        CHECK(dynamic_cast<const alpacacore::util::HttpNotSent*>(&e) == nullptr);
+    }
+}
+
 TEST_CASE("HttpClient - GET returns the status and the body", "[util][http-client]") {
     LoopbackHttpServer server;
     server.set_body("{\"ok\":true}");

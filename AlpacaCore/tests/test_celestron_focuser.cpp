@@ -875,6 +875,34 @@ TEST_CASE("Celestron Focuser Driver - Halt and Move resynchronize a timed-out li
     CHECK(rig.fake().count(0x02) == 1);
 }
 
+// #3922: the GOTO went out and no usable reply came, so the motor may run. The next poll's 0x13 ends the state.
+TEST_CASE("Celestron Focuser Driver - a Move whose reply is lost reads moving until the poll sees the end",
+          "[celestron][focuser][unit][fake]") {
+    CelestronRig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    SECTION("no reply") { rig.fake().drop_next_reply(0x02); }
+    SECTION("a reply with a wrong checksum") { rig.fake().corrupt_next_reply(0x02); }
+    require_alpaca_error([&] { rig.driver().move(5000); }, alpacacore::AlpacaError::DriverException);
+    CHECK(rig.fake().count(0x02) == 1);
+    CHECK(rig.driver().get_is_moving());  // before any poll ran
+    rig.tick();
+    CHECK(rig.driver().get_is_moving());
+    rig.fake().complete_move();
+    rig.tick();
+    CHECK_FALSE(rig.driver().get_is_moving());
+}
+
+TEST_CASE("Celestron Focuser Driver - a Move that comes during a Halt reads moving",
+          "[celestron][focuser][unit][fake][test-seams]") {
+    CelestronRig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    alpacacore::test::move_during_halt(rig.driver(),
+                                       alpacacore::vendor::celestron::seams_for_testing(rig.driver()).halt_sent, 5000);
+    CHECK(rig.driver().get_is_moving());
+}
+
 // A poll exchange that times out while a command waits for the link leaves the stream desynchronized under it: the
 // command resynchronizes in the same hold of the link and goes out (#3922).
 TEST_CASE("Celestron Focuser Driver - a stop or a Move behind a poll that times out still reaches the motor",

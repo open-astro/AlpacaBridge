@@ -39,6 +39,7 @@ using GetAddrInfo = int (*)(const char*, const char*, const addrinfo*, addrinfo*
 
 constexpr std::string_view kSilentName = "silent.test";   // no answer until the case lets the lookup go
 constexpr std::string_view kTwoAddressName = "two.test";  // ::1, where nothing listens, then 127.0.0.1
+constexpr std::string_view kUnknownName = "unknown.test";  // no such host
 
 // The lookups of kSilentName.
 class SilentResolver {
@@ -114,6 +115,7 @@ std::chrono::steady_clock::duration since(std::chrono::steady_clock::time_point 
 // Replaces libc's for the whole executable, libcurl included.
 extern "C" int getaddrinfo(const char* node, const char* service, const addrinfo* hints, addrinfo** result) {
     if (node != nullptr && node == kSilentName) return silent_resolver().hold();
+    if (node != nullptr && node == kUnknownName) return EAI_NONAME;
     if (node != nullptr && node == kTwoAddressName) return two_addresses(service, hints, result);
     return real_getaddrinfo(node, service, hints, result);
 }
@@ -162,4 +164,10 @@ TEST_CASE("HttpClient - a name with an IPv6 and an IPv4 address reaches the one 
     std::string url = server.url("/");
     url.replace(url.find("127.0.0.1"), std::strlen("127.0.0.1"), kTwoAddressName);
     CHECK(client()->get(url, std::chrono::seconds(5)).body == "here");
+}
+
+// #3922: with no address there is no server the command can have reached.
+TEST_CASE("HttpClient - a name with no address is HttpNotSent", "[util][http-client]") {
+    CHECK_THROWS_AS(client()->put_form("http://" + std::string(kUnknownName) + "/", "A=1", std::chrono::seconds(5)),
+                    alpacacore::util::HttpNotSent);
 }

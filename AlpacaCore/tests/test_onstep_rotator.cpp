@@ -343,6 +343,63 @@ TEST_CASE("OnStep Rotator Driver - a move back to the last polled angle reads mo
     CHECK_FALSE(driver->get_is_moving());
 }
 
+// #3922: neither the goto nor its :GE# was answered, so nothing says the controller refused it. The next poll reads the
+// firmware's motion flag, which ends the state.
+TEST_CASE("OnStep Rotator Driver - a move whose replies are lost reads moving until the next poll",
+          "[onstep][rotator][unit]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    Controller controller;
+    set_rotator(controller, 0.0);
+    auto driver = controller.rotator();
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    onstep::set_onstep_rotator_poll_paused_for_testing(*driver, true);
+    {
+        std::lock_guard<std::mutex> lock(controller.state->mutex);
+        controller.state->rotator_goto_reply.clear();
+        controller.state->ge_code.clear();
+    }
+    const auto [error, message] = alpacacore::test::thrown_by([&] { driver->move_mechanical(30.0); });
+    CHECK(error == AlpacaError::DriverException);
+    CHECK(message == "The OnStepX rotator did not answer the move; it may be moving");
+    CHECK(controller.state->count(":rS+030*00:00#") == 1);
+    CHECK(driver->get_is_moving());
+    CHECK(driver->get_target_position() == Catch::Approx(30.0));
+    SECTION("the controller had taken it") {
+        std::unique_lock<std::mutex> lock(controller.state->mutex);
+        controller.state->rotator_target = 30.0;
+        controller.state->rotator_moving = true;
+        lock.unlock();
+        onstep::poll_onstep_rotator_now_for_testing(*driver);
+        CHECK(driver->get_is_moving());
+        onstep::poll_onstep_rotator_now_for_testing(*driver);
+        CHECK(driver->get_mechanical_position() == Catch::Approx(30.0));
+    }
+    SECTION("the controller had not taken it") { onstep::poll_onstep_rotator_now_for_testing(*driver); }
+    CHECK_FALSE(driver->get_is_moving());
+    driver->set_connected(false);
+}
+
+// A '0' is a refusal, also when the :GE# that names its reason is lost (#3922).
+TEST_CASE("OnStep Rotator Driver - a refused move whose reason is lost does not read moving",
+          "[onstep][rotator][unit]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    Controller controller;
+    set_rotator(controller, 0.0);
+    auto driver = controller.rotator();
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    onstep::set_onstep_rotator_poll_paused_for_testing(*driver, true);
+    {
+        std::lock_guard<std::mutex> lock(controller.state->mutex);
+        controller.state->rotator_goto_reply = "0";
+        controller.state->ge_code.clear();
+    }
+    require_alpaca_error([&] { driver->move_mechanical(30.0); }, AlpacaError::InvalidOperation);
+    CHECK_FALSE(driver->get_is_moving());
+    driver->set_connected(false);
+}
+
 // A move while the firmware's derotator runs (:rT# 'D') is InvalidOperation, read on the wire right before the move,
 // and no :rS goes out. Falsified by: onstep_rotator_driver.cpp move_mechanical_to() without its derotating check.
 TEST_CASE("OnStep Rotator Driver - a move while derotating is InvalidOperation", "[onstep][rotator][unit]") {

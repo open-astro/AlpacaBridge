@@ -260,6 +260,18 @@ the part that was not sent. A Park or FindHome whose mount stops without reporti
 exception: that mount may never report parked, so the driver takes a mount that moved after the Park and then stopped
 for parked ([ZWO](zwo.instructions.md), `kInfersParked` in `test_zwo_mount_sequences.cpp`).
 
+### A Move whose reply is lost (focuser and rotator drivers)
+
+When a Move went out and no usable reply came, the motor can be running (#3922). The Move throws `DriverException`, and
+`IsMoving` reads true from that moment. The next poll measures the device and ends the state. A driver with no motion
+flag (QHY) ends it on arrival or after its motion grace. A Move that the device refused, or that was never sent, does
+not read moving. A vendor wrapper throws `UnconfirmedCommand` (`error_handling.h`) for a lost reply, so the driver can
+tell the three cases apart. A driver on a `TtlStatusCache` drops the cached frame after each Move and Halt, also when
+the call throws (`invalidate_after()`).
+
+Halt and Move hold one lock from the send to the write of the driver state. Without it, a Halt can write "not moving"
+after a later Move has started the motor.
+
 ### A cover is reported as it is (CoverCalibrator drivers)
 
 `HaltCover` on a cover with no stop command checks the connection, then throws `MethodNotImplemented` and changes

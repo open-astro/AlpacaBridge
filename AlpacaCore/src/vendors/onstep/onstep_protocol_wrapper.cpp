@@ -1384,9 +1384,16 @@ public:
         return std::nullopt;
     }
 
-    bool focuser_numeric(int focuser, const std::string& body) {
-        const std::string reply = send_command(focuser_command(focuser, body), false, kSetAckTimeoutMs);
-        return !reply.empty() && reply[0] == '1';
+    // The bare '1' (accepted) or '0' (refused) that answers a command; std::nullopt when neither came.
+    static std::optional<bool> numeric_answer(const std::string& reply) {
+        if (reply.empty() || (reply[0] != '1' && reply[0] != '0')) {
+            return std::nullopt;
+        }
+        return reply[0] == '1';
+    }
+
+    std::optional<bool> focuser_numeric(int focuser, const std::string& body) {
+        return numeric_answer(send_command(focuser_command(focuser, body), false, kSetAckTimeoutMs));
     }
 
     void focuser_halt(int focuser) { send_command_blind(focuser_command(focuser, "Q")); }
@@ -1451,12 +1458,10 @@ public:
         return value;
     }
 
-    bool rotator_goto(double degrees) {
+    std::optional<bool> rotator_goto(double degrees) {
         // :rS takes an optional sign, then "DDD*MM:SS" (Convert::dmsToDouble without a sign, 0-360 degrees); the
         // reply is the numeric '1' or '0'.
-        const std::string reply =
-            send_command(":rS" + util::format_dms(degrees, 3, '*') + "#", false, kSetAckTimeoutMs);
-        return !reply.empty() && reply[0] == '1';
+        return numeric_answer(send_command(":rS" + util::format_dms(degrees, 3, '*') + "#", false, kSetAckTimeoutMs));
     }
 
     void rotator_halt() { send_command_blind(":rQ#"); }
@@ -1993,10 +1998,10 @@ std::optional<double> OnStepProtocolWrapper::focuser_temperature(int focuser) {
 std::optional<bool> OnStepProtocolWrapper::focuser_temp_comp(int focuser) { return pimpl_->focuser_temp_comp(focuser); }
 
 bool OnStepProtocolWrapper::set_focuser_temp_comp(int focuser, bool enabled) {
-    return pimpl_->focuser_numeric(focuser, enabled ? "c1" : "c0");
+    return pimpl_->focuser_numeric(focuser, enabled ? "c1" : "c0").value_or(false);
 }
 
-bool OnStepProtocolWrapper::focuser_goto(int focuser, long steps) {
+std::optional<bool> OnStepProtocolWrapper::focuser_goto(int focuser, long steps) {
     return pimpl_->focuser_numeric(focuser, "s" + std::to_string(steps));
 }
 
@@ -2014,7 +2019,7 @@ std::optional<long> OnStepProtocolWrapper::rotator_max_angle() { return pimpl_->
 
 std::optional<double> OnStepProtocolWrapper::rotator_degrees_per_step() { return pimpl_->rotator_degrees_per_step(); }
 
-bool OnStepProtocolWrapper::rotator_goto(double degrees) { return pimpl_->rotator_goto(degrees); }
+std::optional<bool> OnStepProtocolWrapper::rotator_goto(double degrees) { return pimpl_->rotator_goto(degrees); }
 
 void OnStepProtocolWrapper::rotator_halt() { pimpl_->rotator_halt(); }
 

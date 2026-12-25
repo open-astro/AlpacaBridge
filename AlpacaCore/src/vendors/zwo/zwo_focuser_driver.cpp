@@ -310,12 +310,11 @@ public:
 
     void halt() override {
         ensure_connected();
-        {
+        status_cache_.invalidate_after([&] {
             // Waits for a status refill in flight (the I/O lock is not preemptible); the stop follows at once.
             std::lock_guard<std::mutex> io(io_mutex_);
             call_locked([&] { sdk_.stop(open_id_); });
-        }
-        status_cache_.invalidate();
+        });
     }
 
     void move(int position) override {
@@ -333,11 +332,10 @@ public:
         if (const std::string fault = status_cache_.fault(); !fault.empty()) {
             throw AlpacaException("ZWO EAF communications compromised: " + fault, AlpacaError::DriverException);
         }
-        {
+        status_cache_.invalidate_after([&] {
             std::lock_guard<std::mutex> io(io_mutex_);
             call_locked([&] { sdk_.move(open_id_, position); });
-        }
-        status_cache_.invalidate();
+        });
     }
 
 private:

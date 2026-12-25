@@ -214,11 +214,19 @@ public:
         const bool moves = seen.absolute || target != 0;
         proxy_.run_command([this, target, moves](util::OperationContext& ctx) {
             seams_.command();
-            proxy_.checked_put("move", {{"Position", std::to_string(target)}});
             // IsMoving reads true right after a Move; Position stays the measured one until the next poll, which also
             // drops any sample taken before the command (decision 0010 rule 4). A relative step of 0 writes nothing: an
             // earlier move may still run, so the polled IsMoving stands.
-            if (moves) write_through(ctx, [](Frame& frame) { frame.is_moving = {true, 0, {}}; });
+            const auto note_move = [&] {
+                if (moves) write_through(ctx, [](Frame& frame) { frame.is_moving = {true, 0, {}}; });
+            };
+            try {
+                proxy_.checked_put("move", {{"Position", std::to_string(target)}});
+            } catch (const RemoteReplyLost&) {
+                note_move();  // the upstream may run it; the next poll says (#3922)
+                throw;
+            }
+            note_move();
         });
     }
 

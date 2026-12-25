@@ -95,13 +95,20 @@ struct HttpGetOptions {
 // The longest If-None-Match or If-Modified-Since value a call sends.
 inline constexpr std::size_t kHttpMaxValidatorBytes = 1024;
 
+// The connection to the server was not made (no address, no route, a refused connect), so the request was not sent. A
+// connect that runs into the call's timeout is not this type: curl reports it as the timeout of any other call.
+class HttpNotSent : public AlpacaException {
+public:
+    explicit HttpNotSent(const std::string& message) : AlpacaException(message, AlpacaError::DriverException) {}
+};
+
 // Nothing listens at the host and port: the connect was refused (ECONNREFUSED). A DriverException like any other
 // call with no response, so a caller that does not care catches AlpacaException; a caller that treats a refused
 // connection as positive evidence the server is gone (decision 0009 point 2(a), issue #1753) catches this type. An
 // unreachable host or network, a timeout and a dropped connection are not this type.
-class HttpConnectRefused : public AlpacaException {
+class HttpConnectRefused : public HttpNotSent {
 public:
-    explicit HttpConnectRefused(const std::string& message) : AlpacaException(message, AlpacaError::DriverException) {}
+    explicit HttpConnectRefused(const std::string& message) : HttpNotSent(message) {}
 };
 
 // The call was ended through its HttpAbort. A DriverException like any other call with no response; a caller that

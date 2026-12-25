@@ -78,14 +78,20 @@ public:
         return write_except(fd, data, size, R"({"cmd_id":4})");
     }
 
+    // An error that is not the loss of the port: the write fails and the link stays up.
+    static ssize_t refuse_move(int fd, const void* data, std::size_t size) {
+        return write_except(fd, data, size, R"({"cmd_id":6,)", EINVAL);
+    }
+
     static ssize_t fail_position(int fd, const void* data, std::size_t size) {
         return write_except(fd, data, size, R"({"cmd_id":5})");
     }
 
 private:
-    static ssize_t write_except(int fd, const void* data, std::size_t size, std::string_view request) {
+    static ssize_t write_except(int fd, const void* data, std::size_t size, std::string_view request,
+                                int error = EBADF) {
         if (std::string_view(static_cast<const char*>(data), size).starts_with(request)) {
-            errno = EBADF;
+            errno = error;
             return -1;
         }
         return ::write(fd, data, size);
@@ -181,6 +187,50 @@ TEST_CASE("QHY Q-Focuser Snapshot - a Move back to the last polled position read
     rig.tick();
     CHECK_FALSE(rig.driver().get_is_moving());
     rig.driver().move(1000);  // measured at rest there since the last command
+    CHECK_FALSE(rig.driver().get_is_moving());
+}
+
+// #3922: the command went out and no reply came, so the motor may run. The poll ends the state: on the arrival, or
+// after the motion grace when the position does not change.
+TEST_CASE("QHY Q-Focuser Snapshot - a Move whose reply is lost reads moving until the poll sees the end",
+          "[qhy][focuser][snapshot][unit][fake]") {
+    QhyRig rig;
+    rig.fake().set_reply(6, "");
+    SECTION("the motor runs to the target") {
+        rig.fake().set_steps_per_poll(500);
+        (void)rig.connect();
+        require_alpaca_error([&] { rig.driver().move(2000); }, alpacacore::AlpacaError::DriverException);
+        CHECK(rig.fake().count("\"cmd_id\":6,\"tar\":2000}") == 1);
+        CHECK(rig.driver().get_is_moving());  // before any poll ran
+        CHECK(rig.driver().get_position() == 1000);
+        rig.tick();
+        CHECK(rig.driver().get_position() == 1500);
+        CHECK(rig.driver().get_is_moving());
+        rig.tick();
+        CHECK(rig.driver().get_position() == 2000);
+        CHECK_FALSE(rig.driver().get_is_moving());
+    }
+    SECTION("the motor never started") {
+        rig.fake().set_steps_per_poll(0);
+        (void)rig.connect();
+        require_alpaca_error([&] { rig.driver().move(2000); }, alpacacore::AlpacaError::DriverException);
+        CHECK(rig.driver().get_is_moving());
+        for (int i = 0; i < 5; ++i) rig.tick();  // 1.5 s, the motion grace
+        CHECK_FALSE(rig.driver().get_is_moving());
+    }
+}
+
+// Falsified by the write-through on every error of the Move, not only on a lost reply.
+TEST_CASE("QHY Q-Focuser Snapshot - a Move that was never written does not read moving",
+          "[qhy][focuser][snapshot][unit][fake]") {
+    QhyRig rig;
+    (void)rig.connect();
+    const QhyWriteLoss write(QhyWriteLoss::refuse_move);
+    require_alpaca_error([&] { rig.driver().move(4000); }, alpacacore::AlpacaError::DriverException);
+    CHECK(rig.fake().count("\"cmd_id\":6") == 0);
+    CHECK(rig.driver().get_connected());
+    CHECK_FALSE(rig.driver().get_is_moving());
+    rig.tick();
     CHECK_FALSE(rig.driver().get_is_moving());
 }
 

@@ -260,6 +260,9 @@ private:
             if (result == CURLE_COULDNT_CONNECT && os_errno == ECONNREFUSED) {
                 throw HttpConnectRefused(message + " (connection refused)");
             }
+            if (result == CURLE_COULDNT_CONNECT || result == CURLE_COULDNT_RESOLVE_HOST) {
+                throw HttpNotSent(message);
+            }
             throw AlpacaException(message, AlpacaError::DriverException);
         }
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response.status);

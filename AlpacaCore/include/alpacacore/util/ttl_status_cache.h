@@ -151,6 +151,19 @@ public:
         status_.reset();
     }
 
+    /// Runs `command` (a move or a stop) and then invalidates, also when it throws: a command whose reply was lost may
+    /// have started or stopped the device (issue #3922). Same locking as invalidate().
+    template <typename Command>
+    void invalidate_after(Command&& command) {
+        try {
+            command();
+        } catch (...) {
+            invalidate();
+            throw;
+        }
+        invalidate();
+    }
+
     /// At connect and disconnect: drop the frame and the link-health record.
     void reset() {
         std::lock_guard<std::mutex> lock(mutex_);

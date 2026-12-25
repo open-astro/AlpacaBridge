@@ -1432,3 +1432,28 @@ TEST_CASE("ZWO EAF Focuser Driver - a Disconnect racing a staleness loss is not 
     CHECK(reason_cleared);
     CHECK(default_refusal);
 }
+
+// #3922: the frame is younger than its lifetime and from before the command, so it must not answer after one whose
+// reply was lost.
+TEST_CASE("ZWO EAF Focuser Driver - a Move or a Halt whose reply is lost drops the cached frame",
+          "[zwo][focuser][unit][fake-sdk]") {
+    Eaf eaf;
+    eaf.sdk.motion_clock = &eaf.clock;
+    eaf.driver->set_connected(true);
+    SECTION("Move") {
+        REQUIRE_FALSE(eaf.driver->get_is_moving());
+        eaf.sdk.lose_command_reply = true;
+        require_alpaca_error([&] { eaf.driver->move(1500); }, alpacacore::AlpacaError::DriverException);
+        CHECK(eaf.driver->get_is_moving());
+        eaf.clock.advance(std::chrono::seconds(3));
+        CHECK_FALSE(eaf.driver->get_is_moving());
+        CHECK(eaf.driver->get_position() == 1500);
+    }
+    SECTION("Halt") {
+        eaf.sdk.moving = true;
+        REQUIRE(eaf.driver->get_is_moving());
+        eaf.sdk.lose_command_reply = true;
+        require_alpaca_error([&] { eaf.driver->halt(); }, alpacacore::AlpacaError::DriverException);
+        CHECK_FALSE(eaf.driver->get_is_moving());
+    }
+}

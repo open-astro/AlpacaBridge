@@ -536,6 +536,9 @@ AuxFrame CelestronCgxProtocol::exchange_locked(const AuxFrame& request, std::chr
         throw_link_error(tcp_.load(), std::string("invalid AUX request: ") + error.what());
     }
     bool request_started = false;
+    // Set once the request is out and only its reply is missing. Not for a confirmable command: its axis status says
+    // whether it took effect.
+    bool awaiting_reply = false;
     try {
         request_started = true;
         if (tcp) drain_input_locked(deadline);
@@ -547,7 +550,10 @@ AuxFrame CelestronCgxProtocol::exchange_locked(const AuxFrame& request, std::chr
             before = decode_position(true, query_locked(status_query(wire, 0x01), deadline));
         const auto sent = std::chrono::steady_clock::now();
         write_frame_locked(request_bytes, deadline);
-        if (!confirm) return await_reply_locked(wire, request_bytes, started, deadline);
+        if (!confirm) {
+            awaiting_reply = true;
+            return await_reply_locked(wire, request_bytes, started, deadline);
+        }
         try {
             return await_reply_locked(wire, request_bytes, sent, std::min(sent + kTcpRetryAfter, deadline));
         } catch (const AuxTimeout&) {
@@ -570,13 +576,17 @@ AuxFrame CelestronCgxProtocol::exchange_locked(const AuxFrame& request, std::chr
             ++session_generation_;
             healthy_.store(false);
         }
-        throw_link_error(tcp_.load(), std::string("invalid AUX response: ") + error.what());
+        // Only the decode of a reply throws this, so the request is out.
+        throw UnconfirmedCommand(std::string(link_prefix(tcp)) + "invalid AUX response: " + error.what());
     } catch (const std::exception& error) {  // everything an exchange throws is a std::exception
         if (request_started) {
             log_failure(error.what());
             desynchronized_ = true;
             ++session_generation_;
             healthy_.store(false);
+        }
+        if (awaiting_reply && dynamic_cast<const AuxTimeout*>(&error) != nullptr) {
+            throw UnconfirmedCommand(error.what());
         }
         throw;
     }
