@@ -1013,6 +1013,69 @@ TEST_CASE("SkyWatcher state - a DeclinationRate write that failed over a running
     rig.driver->set_connected(false);
 }
 
+// #4048: a DeclinationRate write leaves Dec running, and the next command that takes Dec cannot stop it either. The
+// stop is still owed, so each command that ends the offset stops Dec.
+TEST_CASE("SkyWatcher state - a stop of Dec that two commands could not do is still owed (#4048)",
+          "[skywatcher][async][goto-safety]") {
+    const std::string fault = GENERATE("refused", "ignored");
+    const std::string second = GENERATE("PulseGuide", "Sync");
+    const std::string last = GENERATE("Tracking=false", "TrackingRate", "DeclinationRate 0");
+    CAPTURE(fault, second, last);
+    Rig rig(FakeMountProfile::eqm35_pro());
+    rig.mount.jump_axis_degrees(2, 40.0);
+    rig.driver->set_declination_rate(10.0);
+    rig.call([&] { rig.driver->set_tracking(true); });
+    if (fault == "refused") {
+        rig.mount.reject_ramped_stops(2, 2);
+    } else {
+        rig.mount.ignore_ramped_stops(2, 2);
+    }
+    CHECK(error_code_of([&] { rig.call([&] { rig.driver->set_declination_rate(20.0); }); }) != 0);
+    if (second == "Sync") {
+        CHECK(error_code_of([&] {
+                  rig.call([&] { rig.driver->sync_to_coordinates(rig.driver->get_right_ascension(), 40.0); });
+              }) != 0);
+    } else {
+        rig.call([&] { rig.driver->pulse_guide(0, 500); });
+        REQUIRE(rig.until(
+            [&] { return error_code_of([&] { static_cast<void>(rig.driver->get_is_pulse_guiding()); }) != 0; }, 10s));
+    }
+    REQUIRE(rig.mount.axis_running(2));
+    rig.call([&] {
+        if (last == "Tracking=false") rig.driver->set_tracking(false);
+        if (last == "TrackingRate") rig.driver->set_tracking_rate(0);
+        if (last == "DeclinationRate 0") rig.driver->set_declination_rate(0.0);
+    });
+    rig.run_for(2s);
+    CHECK_FALSE(rig.mount.axis_running(2));
+    rig.driver->set_connected(false);
+}
+
+// #4048: a command that stops Dec settles that stop. The next Tracking=false then sends nothing.
+TEST_CASE("SkyWatcher state - a command that stops Dec settles the stop that was owed (#4048)",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    const std::string command = GENERATE("Sync", "MoveAxis", "FindHome");
+    CAPTURE(command);
+    Rig rig(FakeMountProfile::eqm35_pro());
+    rig.mount.jump_axis_degrees(2, 40.0);
+    rig.driver->set_declination_rate(10.0);
+    rig.call([&] { rig.driver->set_tracking(true); });
+    rig.mount.ignore_ramped_stops(2, 1);
+    CHECK(error_code_of([&] { rig.call([&] { rig.driver->set_tracking(false); }); }) != 0);
+    REQUIRE(rig.mount.axis_running(2));
+    rig.call([&] {
+        if (command == "Sync") rig.driver->sync_to_coordinates(rig.driver->get_right_ascension(), 40.0);
+        if (command == "MoveAxis") rig.driver->move_axis(1, 1.0);
+        if (command == "FindHome") rig.driver->find_home();
+    });
+    if (command == "MoveAxis") rig.call([&] { rig.driver->move_axis(1, 0.0); });
+    REQUIRE(rig.until([&] { return rig.idle() && !rig.mount.axis_running(2); }, 120s));
+    const int stops = rig.mount.stop_count(2);
+    rig.call([&] { rig.driver->set_tracking(false); });
+    CHECK(rig.mount.stop_count(2) == stops);
+    rig.driver->set_connected(false);
+}
+
 // #4048: a keep-alive Tracking=true, or the same DeclinationRate again, while a start of the offset waits for Dec. That
 // start is under way, so the repeated value sends nothing and does not end it.
 TEST_CASE("SkyWatcher state - a repeated write leaves a DeclinationRate offset that waits for Dec alone (#4048)",
@@ -1200,6 +1263,37 @@ TEST_CASE("SkyWatcher state - Tracking=true during a FindHome does not leave Dec
     CHECK(rig.driver->get_tracking());
     CHECK(rig.ra_tracks());
     CHECK_FALSE(rig.driver->get_at_home());
+    rig.driver->set_connected(false);
+}
+
+// #4048: a Sync that fails takes the axes from a FindHome and can leave the home leg on Dec running. A Tracking=true
+// before the FindHome wakes ends that leg too, so no axis moves with nobody to stop it.
+TEST_CASE("SkyWatcher state - Tracking=true after a Sync that failed in a FindHome stops Dec (#4048)",
+          "[skywatcher][async][homefailure][goto-safety]") {
+    const bool refused = GENERATE(false, true);
+    const bool lands = GENERATE(false, true);  // the board obeys the stop that ends the leg, or drives on
+    CAPTURE(refused, lands);
+    Rig rig(FakeMountProfile::rig_mc347());
+    rig.mount.jump_axis_degrees(1, 40.0);
+    rig.mount.jump_axis_degrees(2, 60.0);
+    rig.driver->find_home();
+    REQUIRE(rig.until([&] { return rig.mount.axis_in_goto(1) && rig.mount.axis_in_goto(2); }));
+    // The Sync stops RA first, and never comes to Dec.
+    if (refused) {
+        rig.mount.reject_ramped_stops(1, 1);
+    } else {
+        rig.mount.ignore_ramped_stops(1, 1);
+    }
+    CHECK(error_code_of([&] {
+              rig.call([&] { rig.driver->sync_to_coordinates(rig.driver->get_right_ascension(), 40.0); });
+          }) != 0);
+    if (!lands) rig.mount.ignore_instant_stops(2, 1);
+    rig.call([&] { rig.driver->set_tracking(true); });
+    CHECK(rig.until([&] { return !rig.mount.axis_running(2); }, 6s));
+    rig.run_for(2s);
+    CHECK(rig.driver->get_tracking());
+    CHECK(rig.ra_tracks());
+    CHECK(rig.slewing_error() == "FindHome failed: another motion command took the mount");
     rig.driver->set_connected(false);
 }
 

@@ -236,14 +236,17 @@ datagrams before each send so replies cannot get off-by-one.
   - `Tracking=true` while Tracking reads false is a new command. A Park refuses it (`InvalidWhileParked`). It takes the
     mount from a FindHome: `end_find_home_locked()` stops the axes that the FindHome drives and ends it before its body
     wakes, as AbortSlew does. A body that fails later would stop RA and write `tracking_` under the newer command. RA
-    then tracks, and Slewing raises "FindHome failed".
+    then tracks, and Slewing raises "FindHome failed". A Sync that failed took both axes from the FindHome and may have
+    stopped neither, so the function stops each axis that no MoveAxis has.
   - The end of a MoveAxis over a FindHome restores neither RA nor the DeclinationRate offset: Tracking reads false.
   - `Tracking=false` stops a DeclinationRate offset, but not a MoveAxis or a pulse that has Dec. The time limit of an RA
     MoveAxis turns Tracking off and leaves the offset running, so `Tracking=false` is no no-op then either
     (`dec_offset_moves_locked()`): it stops Dec and sends RA nothing.
   - When RA has stopped and the stop of Dec fails, the call throws and `tracking_` stays false: only the stop of Dec is
     owed (`dec_stop_`), and no command but `Tracking=true` starts RA. `Tracking=false`, `DeclinationRate=0` and a
-    TrackingRate write send that stop again, also after an AbortSlew that failed. A command that takes Dec settles it.
+    TrackingRate write send that stop again, also after an AbortSlew that failed. A command that stops Dec settles it. A
+    command that takes Dec and cannot stop it (a PulseGuide, a Sync) does not: `dec_stop_` stays set, whatever its claim
+    reads.
     The limit guard runs while the offset runs, whatever Tracking reads (`drive_moves_locked()`).
   - When RA tracks and the start of the DeclinationRate offset fails, the call throws, `tracking_` stays true and
     `dec_offset_running_` goes false. `Tracking=true` or the same `DeclinationRate` again is then no repeated value
