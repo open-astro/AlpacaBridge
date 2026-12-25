@@ -221,7 +221,7 @@ TEST_CASE("iOptron AbortSlew - an aborted equatorial GOTO finishes with Tracking
 }
 
 // Issue #2000: an aborted MoveAxis returns Tracking to its state before the motion, as stopping it with rate 0 does.
-// Falsified by: ioptron_telescope_driver.cpp abort_slew() not restoring tracking_state_before_move_.
+// Falsified by: ioptron_telescope_driver.cpp abort_slew() not sending the Tracking owed to a jog (tracking_restore_).
 TEST_CASE("iOptron AbortSlew - an aborted MoveAxis returns Tracking to its state before",
           "[ioptron][telescope][abort][unit]") {
     alpacacore::test::FakeIoptronMount mount("0036", 0.0);
