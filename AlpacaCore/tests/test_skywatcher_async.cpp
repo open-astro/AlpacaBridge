@@ -10250,7 +10250,7 @@ TEST_CASE("SkyWatcher async - PulseGuide on the axis a MoveAxis is driving is re
     driver->set_connected(false);
 }
 
-TEST_CASE("SkyWatcher async - a pulse stays refused after tracking restarts a jogged RA axis (#3305)",
+TEST_CASE("SkyWatcher async - a pulse is accepted after Tracking=true took RA from a jog (#3305, #4048)",
           "[skywatcher][async][pulseguide][motion-owner][rate-proof]") {
     FakeTaskClock clock;
     FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
@@ -10260,8 +10260,10 @@ TEST_CASE("SkyWatcher async - a pulse stays refused after tracking restarts a jo
     driver->move_axis(0, 1.0);
     driver->set_tracking(true);
     REQUIRE(mount.axis_running(1));
-    REQUIRE(driver->get_slewing());
-    require_alpaca_error([&] { driver->pulse_guide(2, 500); }, alpacacore::AlpacaError::InvalidOperation);
+    CHECK_FALSE(driver->get_slewing());  // the jog has ended, and RA tracks
+    REQUIRE_NOTHROW(driver->pulse_guide(2, 500));
+    REQUIRE(run_clock_until(clock, [&] { return !driver->get_is_pulse_guiding(); }, std::chrono::milliseconds(10000)));
+    CHECK(mount.axis_running(1));
     driver->set_connected(false);
 }
 
