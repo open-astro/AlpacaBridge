@@ -191,6 +191,9 @@ common script-fails && guider script-fails && server script-fails && new_bridge 
 # The new AlpacaBridge cannot live with the old Ara Server, so the parts cannot be updated one after the other.
 common together && guider together && server together && new_server together "$SERVER" &&
     package together alpacabridge 7.2.0 "$BRIDGE" "Breaks: openastroara-server (<< 0.9.1)"
+# The new Ara Guider brings Ara Server along, which this host does not have.
+common brings-server && guider brings-server && server brings-server && new_bridge brings-server "$BRIDGE" &&
+    package brings-server openastro-guider 3.1.1 "$GUIDER" "Depends: openastroara-server"
 package cut-off other-package 1.0 'import time
 time.sleep(100000)'
 

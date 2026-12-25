@@ -42,7 +42,8 @@ def main():
     secure = http.server.ThreadingHTTPServer(("127.0.0.1", 443), Handler)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain("/t/tls/server.pem", "/t/tls/server.key")
-    secure.socket = context.wrap_socket(secure.socket, server_side=True)
+    # The handshake is left to the thread of the connection, so a slow one holds up nobody else.
+    secure.socket = context.wrap_socket(secure.socket, server_side=True, do_handshake_on_connect=False)
     threading.Thread(target=plain.serve_forever, daemon=True).start()
     secure.serve_forever()
 

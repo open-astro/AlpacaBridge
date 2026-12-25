@@ -6,7 +6,7 @@
 # Pinned by digest (multi-arch index); Dependabot moves it (.github/dependabot.yml).
 FROM debian:trixie@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c AS new
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    systemd systemd-sysv dbus polkitd python3 dpkg-dev apt-utils gnupg openssl ca-certificates shellcheck \
+    systemd systemd-sysv dbus polkitd procps python3 dpkg-dev apt-utils gnupg openssl ca-certificates shellcheck \
     && rm -rf /var/lib/apt/lists/* /etc/apt/sources.list.d/* /etc/apt/sources.list /etc/apt/apt.conf.d/docker-clean
 COPY serve.py make_repos.sh make_settings.sh /t/
 RUN bash /t/make_repos.sh

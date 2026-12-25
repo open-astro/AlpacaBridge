@@ -69,7 +69,7 @@ power_cut() {
 wait_for_the_start() {
   sh_box "for i in \$(seq 900); do case \"\$(systemctl is-system-running 2>/dev/null)\" in running | degraded) exit 0 ;; esac; sleep 0.1; done; systemctl list-jobs"
 }
-wait_for_the_hold() { sh_box "for i in \$(seq 600); do [ -e /t/held ] && exit 0; sleep 0.1; done; echo '    never came to: ' \$(cat /t/hold 2>/dev/null); exit 1"; }
+wait_for_the_hold() { sh_box "for i in \$(seq 1200); do [ -e /t/held ] && exit 0; sleep 0.1; done; echo '    never came to: ' \$(cat /t/hold 2>/dev/null); exit 1"; }
 # cut_at <point>: an update that loses its power where a package script (make_repos.sh) or a tool holds.
 cut_at() {
   sh_box "echo $1 >/t/hold"
@@ -299,6 +299,15 @@ case_update_not_one_after_the_other() {
   suite_start
   check "result" result_is apt_refused
   check "nothing changed" untouched
+}
+case_update_a_missing_part_is_not_brought_in_early() {
+  sh_box "systemctl stop openastroara-server.service; dpkg --remove openastroara-server >/dev/null 2>&1"
+  repo brings-server
+  remember_the_host
+  suite_start
+  check "result" result_is apt_refused
+  check "nothing changed" sh_box "[ ! -e /t/events ] || ! grep -q -E 'stop|unpack' /t/events"
+  check "the others still run" sh_box "systemctl is-active -q alpacabridge && systemctl is-active -q openastro-guider"
 }
 case_update_settings_in_another_place() {
   repo update

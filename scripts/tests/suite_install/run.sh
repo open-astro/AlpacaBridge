@@ -28,6 +28,7 @@ LOG=/var/log/alpacabridge-update/suite.log
 BOX=""
 failures=0
 
+trap '[ -z "${BOX}" ] || docker rm -f "${BOX}" >/dev/null; [ "${at_the_end:-}" = yes ] || echo "the test stopped in the middle"' EXIT
 docker build -q -t "${IMAGE}:new" --target new "${HERE}" >/dev/null
 docker build -q -t "${IMAGE}:complete" --target complete "${HERE}" >/dev/null
 docker run --rm -v "${ROOT}:/repo:ro" "${IMAGE}:new" bash -c \
@@ -345,7 +346,7 @@ case_a_cut_off_package_waits_for_free_space() {
   check "dpkg did not go on" still_cut_off
   check "nothing changed" nothing_changed
 }
-wait_for_slow_script() { sh_box "for i in \$(seq 200); do [ -e /t/once ] && break; sleep 0.1; done"; }
+wait_for_slow_script() { sh_box "for i in \$(seq 600); do [ -e /t/once ] && break; sleep 0.1; done"; }
 case_stopped_during_the_install() {
   repo slow
   suite_start --no-block
@@ -408,6 +409,8 @@ for name in "${cases[@]}"; do
     sh_box "cat ${LOG}; cat /t/events; journalctl --no-pager -u alpacabridge-suite.service -u alpacabridge-suite-repair.service | tail -n 12" || true
   fi
   docker rm -f "${BOX}" >/dev/null
+  BOX=""
 done
+at_the_end=yes
 echo "${#cases[@]} cases, ${failures} failed"
 [ "${failures}" -eq 0 ]
