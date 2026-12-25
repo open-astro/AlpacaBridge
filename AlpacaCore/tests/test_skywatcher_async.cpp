@@ -5208,6 +5208,35 @@ TEST_CASE("SkyWatcher async - a duty worker's exit stop leaves RA to a Tracking=
     CHECK(call_on_clock(clock, [&] { driver->set_connected(false); }, std::chrono::milliseconds(20000)));
 }
 
+TEST_CASE(
+    "SkyWatcher async - RA stops beside a Dec jog when a Tracking=false fails after the duty worker ended (#4070)",
+    "[skywatcher][async][duty]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
+    driver->set_right_ascension_rate(0.99);
+    require_ra_burst(clock, mount);  // the worker's first tick started a burst
+    driver->move_axis(1, 1.0);       // no new burst starts while Dec is busy
+    REQUIRE(mount.axis_running(1));
+    mount.ignore_ramped_stops(1, 1);  // the board accepts the stop of Tracking=false, and RA runs on
+    int off_code = -2;
+    int rate_code = -2;
+    auto off = async_on_clock(
+        clock, [&] { off_code = alpacacore::test::worker_code_of([&] { driver->set_tracking(false); }); });
+    // Ends the burst's worker while that call waits, and starts the next one.
+    auto rate = async_on_clock(
+        clock, [&] { rate_code = alpacacore::test::worker_code_of([&] { driver->set_declination_rate(10.0); }); });
+    const auto ready = [](const auto& call) { return call.wait_for(0s) == std::future_status::ready; };
+    REQUIRE(run_clock_until(clock, [&] { return ready(off) && ready(rate); }, std::chrono::milliseconds(20000)));
+    CHECK(off_code == static_cast<int>(alpacacore::AlpacaError::DriverException));  // RA did not stop in time
+    CHECK(rate_code == 0);
+    CHECK(run_clock_until(clock, [&] { return !mount.axis_running(1); }, std::chrono::milliseconds(2000)));
+    CHECK(mount.axis_running(2));  // the jog goes on
+    CHECK(call_on_clock(clock, [&] { driver->set_connected(false); }, std::chrono::milliseconds(20000)));
+}
+
 TEST_CASE("SkyWatcher async - Tracking=false as a Dec pulse with a rate offset ends stops RA",
           "[skywatcher][async][pulseguide]") {
     // The Dec pulse end re-applies the DeclinationRate offset, which bumps the

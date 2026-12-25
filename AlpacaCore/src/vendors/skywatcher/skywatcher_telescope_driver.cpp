@@ -3635,6 +3635,7 @@ private:
         // while an older operation was sleeping outside mutex_. It also ends
         // any slew claim, so PulseGuide is accepted on the new connection.
         claim_both_axes_locked();
+        ra_burst_left_.reset();
         target_ra_set_ = false;
         target_dec_set_ = false;
         sync_reference_set_ = false;  // open-astro#2407: each session's first Sync is exempt from the bound
@@ -5201,6 +5202,17 @@ private:
             std::chrono::steady_clock::time_point next_start = std::chrono::steady_clock::time_point::min();
         };
         AxisDuty ax[2];
+        {
+            // The RA burst an earlier body left to a Tracking=false (#4070): it is over, and the first tick below
+            // stops RA if that call did not.
+            StateLock lock(lock_gate_, StateLock::Mode::State);
+            if (const auto left = std::exchange(ra_burst_left_, std::nullopt)) {
+                ax[0].bursting = true;
+                ax[0].claim = *left;
+                ax[0].rate = ra_duty_rate_deg_s_;
+                ax[0].burst_end = std::chrono::steady_clock::time_point::min();
+            }
+        }
         while (ctx.stop_reason() == util::StopReason::None) {
             bool any_rate = false;
             try {
@@ -5308,6 +5320,9 @@ private:
             for (int channel = 1; channel <= 2; ++channel) {
                 // Not RA while a Tracking=false waits for the stop it sent there: a claim would end that wait (#4034).
                 const bool stop_owned = channel == kAxisRa && tracking_off_pending_ > 0;
+                if (stop_owned && ax[0].bursting) {
+                    ra_burst_left_ = ax[0].claim;  // the next body stops RA if that call does not (#4070)
+                }
                 if (duty_rate_locked(channel) != 0.0 && connected_ && !stop_owned) {
                     const util::MotionClaim claim = claim_axis_locked(channel);
                     static_cast<void>(stop_axis_and_wait_locked(lock, channel, claim));
@@ -7792,6 +7807,9 @@ private:
     // tracking_effectively_on_locked(), so it does not restart RA (which would
     // supersede the setter or leave its wait to time out).
     int tracking_off_pending_ = 0;
+    // The claim of an RA burst whose duty worker ended while a Tracking=false waited for its RA stop (#4070). The next
+    // worker takes the burst over; a disconnect sends its own stop.
+    std::optional<util::MotionClaim> ra_burst_left_;
     // Caller holds mutex_.
     bool tracking_effectively_on_locked() const { return tracking_ && tracking_off_pending_ == 0; }
     mutable bool restore_tracking_after_slew_ = false;  // mutable: get_tracking() settle clears it

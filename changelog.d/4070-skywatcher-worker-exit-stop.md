@@ -1,0 +1,2 @@
+### Fixed
+- **Sky-Watcher telescope (direct motor controller): RA gets another stop when `Tracking` = false fails during a Dec MoveAxis** (AlpacaCore), issue #4070. A `RightAscensionRate` that nearly cancels the drive runs RA in short bursts. When a `DeclinationRate` write replaced the burst worker while `Tracking` = false waited for RA, and the mount did not obey that stop, RA ran on at its slowest rate until the Dec MoveAxis ended. The new worker now takes over the burst and stops RA.
