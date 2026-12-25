@@ -712,7 +712,7 @@ TEST_CASE("OnStep limit switch open - a GOTO that ends short names the stop code
     rig.mount->hash_acks = true;
     SECTION("a code seen while it ran, none in the end frame, far from the target") {
         goto_started(rig);
-        show(rig, "npEW183#");  // still running, the stop code showing
+        show(rig, "npEW183#");   // still running, the stop code showing
         show(rig, "nNpEW180#");  // the end frame: the code is gone; the fake's position is far from 2 h +20
         const auto [code, message] = thrown_by([&] { (void)rig.driver->get_slewing(); });
         CHECK(code == alpacacore::AlpacaError::DriverException);

@@ -1511,10 +1511,12 @@ public:
         ensure_status_read_locked("Tracking", /*refuse=*/tracking);
         if (tracking) {
             check_not_parked_locked("Tracking");
-            // Tracking=false and every other write stay allowed; OnStepX would switch tracking on and turn it off again.
+            // Tracking=false and every other write stay allowed; OnStepX would switch tracking on and turn it off
+            // again.
             if (limit_switch_open_locked()) {
-                throw AlpacaException("Tracking cannot be turned on while a limit switch is open (:GU# general error 3)",
-                                      AlpacaError::InvalidOperation);
+                throw AlpacaException(
+                    "Tracking cannot be turned on while a limit switch is open (:GU# general error 3)",
+                    AlpacaError::InvalidOperation);
             }
         }
         // The reply is read, not drained: OnStep 4.x refuses :ST while slewing
