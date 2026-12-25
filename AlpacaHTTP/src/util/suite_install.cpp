@@ -102,14 +102,14 @@ SuiteBlock no_result_reason(const SuiteInstallSettings& settings, bool unit_fail
 
 SuiteTranscript parse_suite_transcript(std::istream& log) {
     SuiteTranscript out;
-    std::array<char, kSuiteLineBytes> line{};
+    std::string line(kSuiteLineBytes, '\0');
     while (log.getline(line.data(), line.size()), log.gcount() > 0) {
         if (log.fail() && !log.eof()) {
             log.clear();
             log.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
         }
         out.empty = false;
-        std::string_view text = line.data();
+        std::string_view text = line.data();  // up to the end of this line
         if (starts_with(text, kStepTag)) {
             text.remove_prefix(kStepTag.size());
             const auto* step = std::find(kSuiteSteps.begin(), kSuiteSteps.end(), take_word(text));
