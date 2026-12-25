@@ -1237,17 +1237,27 @@ public:
         // calls run one at a time under initiator_mutex_, so no other call's flag is cleared.
         const JogPendingGuard pending{*this, axis};
         std::uint64_t session = 0;
+        util::MotionClaim since;
+        bool was_homing = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             util::check_move_axis_state(kCommandLimits, stop, GateChecks{*this, "MoveAxis"});
             session = wrapper_session_.load();
             begin_motion_command_locked();
+            since = motion_owner_.observe(util::MotionOwner::kBothAxes);
+            was_homing = homing_locked();
             jog_pending_[axis] = !stop;
         }
         // #2263: once TheSkyX has taken the command, a move claims its own axis, so a FindHome in flight loses it, and
         // a stop cancels its own axis; a refused one leaves the FindHome alone (#4049). A Park refuses both above, and
         // a slew's Slewing stays the slew's own (slew_claim_) until TheSkyX reports it complete. MoveAxis runs no
-        // body, so the claim is not kept.
+        // body, so the claim is not kept. A FindHome that ended while the command waited for the link may have kept an
+        // error: this command is the newer one and clears it. Returns whether no newer command claimed the axes since.
+        const auto take_over_locked = [&] {
+            if (motion_owner_.stop_reason(since) != util::StopReason::None) return false;
+            if (was_homing && !homing_) motion_error_.clear();
+            return true;
+        };
 
         auto& protocol = BisqueProtocolWrapper::instance();
 
@@ -1255,7 +1265,10 @@ public:
             // Stop motion.
             send_during_home([&] { protocol.stop_open_loop_motion(); });
             std::lock_guard<std::mutex> lock(mutex_);
-            motion_owner_.cancel(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
+            // A FindHome called while the stop waited goes out after it, and keeps its claim.
+            if (take_over_locked()) {
+                motion_owner_.cancel(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
+            }
             manual_axis_slewing_[axis] = false;
             // DoCommand(10) stopped both axes, but only this axis's stop is the client's; the cap of the other axis
             // finds its own flag still set and stops (and verifies) as before.
@@ -1289,6 +1302,7 @@ public:
             throw;
         }
         std::lock_guard<std::mutex> lock(mutex_);
+        static_cast<void>(take_over_locked());
         static_cast<void>(motion_owner_.claim(util::MotionCommand::MoveAxis, axis));
         manual_axis_slewing_[axis] = true;
         // Each nonzero MoveAxis renews the cap: the old body sends no stop from here on (decision 0006 rules 3 and
@@ -2615,28 +2629,27 @@ private:
         ~PutBackBodyStarter() { driver.start_put_back_body(); }
     };
 
-    // Sends a command that may end a running FindHome in TheSkyX (kHomeStopGrace): from before the send until
-    // kHomeStopGrace after it, a "complete" read does not prove the mount is at home (run_home_poll()). A refused
-    // command ended nothing. Call without mutex_ held.
+    // Sends a command that may end a FindHome in TheSkyX (kHomeStopGrace). While it is counted, a "complete" read
+    // decides nothing (run_home_poll()); until kHomeStopGrace after its reply, one does not prove the mount is at home.
+    // A refused command ended nothing. It counts with no FindHome running too: one may go out while it waits for the
+    // link. Call without mutex_ held.
     void send_during_home(const std::function<void()>& send) {
-        constexpr auto kOnTheWire = util::MotionTime::max();
-        util::MotionTime before;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            before = home_doubt_until_;
-            if (homing_locked()) home_doubt_until_ = kOnTheWire;
+            ++home_commands_in_flight_;
         }
-        const auto settle = [&](util::MotionTime until) {
+        const auto settle = [&](bool refused) {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (home_doubt_until_ == kOnTheWire) home_doubt_until_ = until;
+            --home_commands_in_flight_;
+            if (!refused) home_doubt_until_ = clock_.now() + kHomeStopGrace;
         };
         try {
             send();
         } catch (...) {
-            settle(refused_by_theskyx(std::current_exception()) ? before : clock_.now() + kHomeStopGrace);
+            settle(refused_by_theskyx(std::current_exception()));
             throw;
         }
-        settle(clock_.now() + kHomeStopGrace);
+        settle(false);
     }
 
     // Clears parking_ unless a newer Park, an AbortSlew, an Unpark or a disconnect retired `claim` (they own it now).
@@ -2739,23 +2752,26 @@ private:
         util::MotionTime start;  // the bound runs from the send's reply
         try {
             if (send) {
-                // Under the initiator lock, as Park's send: an AbortSlew, Unpark or motion command that retired the
+                // Under the initiator lock, as Park's send: an AbortSlew or motion command that retired the
                 // claim before the body ran keeps the FindHome off the wire, and one that comes after it follows it.
                 std::lock_guard<std::mutex> ilock(initiator_mutex_);
                 std::uint64_t session = 0;
+                util::MotionTime doubt_before;
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
                     if (!owns()) return;
                     session = wrapper_session_.load();
+                    // Before the send: a command that gets the link right after it leaves its own doubt.
+                    doubt_before = std::exchange(home_doubt_until_, util::MotionTime::min());
                 }
                 try {
                     protocol.find_home(session);
                     std::lock_guard<std::mutex> lock(mutex_);
                     motion_sent_at_ = clock_.now();
-                    home_doubt_until_ = util::MotionTime::min();
                 } catch (const std::exception& e) {
                     std::lock_guard<std::mutex> lock(mutex_);
                     if (!motion_sent_at_) throw;
+                    home_doubt_until_ = std::max(home_doubt_until_, doubt_before);
                     ALPACA_LOG_WARN("Bisque",
                                     std::string("FindHome failed, and an earlier one still runs: ") + e.what());
                 }
@@ -2778,8 +2794,13 @@ private:
                     return;
                 }
                 try {
-                    if (protocol.is_slew_complete()) break;
-                    last_moving = clock_.now();
+                    if (protocol.is_slew_complete()) {
+                        // A command whose answer is not in yet may have ended the home, or may be refused: read again.
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        if (home_commands_in_flight_ == 0) break;
+                    } else {
+                        last_moving = clock_.now();
+                    }
                 } catch (const std::exception& e) {
                     last_error = e.what();
                 } catch (...) {
@@ -3079,9 +3100,11 @@ private:
     mutable bool homing_ = false;   // under mutex_; a FindHome body runs and owns its outcome (homing_locked())
     util::MotionClaim home_claim_;  // under mutex_; the claim of the FindHome homing_ is for
     // #4049, under mutex_: when TheSkyX took the Park or FindHome in flight (empty: the FindHome has not gone out), the
-    // claim of a body to start again, and until when a "complete" read does not prove the mount is at home.
+    // claim of a body to start again, the commands send_during_home() has on the wire, and until when a "complete" read
+    // does not prove the mount is at home.
     std::optional<util::MotionTime> motion_sent_at_;
     std::optional<util::MotionClaim> put_back_claim_;
+    int home_commands_in_flight_ = 0;
     util::MotionTime home_doubt_until_ = util::MotionTime::min();
     // Orders the claim check and the start of the Park and FindHome bodies. Taken with no driver lock held; it nests
     // the slot's lock only, and mutex_ when a start is refused.

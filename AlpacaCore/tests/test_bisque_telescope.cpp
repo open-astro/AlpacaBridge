@@ -7051,3 +7051,113 @@ TEST_CASE("Bisque Telescope Driver - a PulseGuide or FindHome body does not send
     REQUIRE(wrapper.is_connected());
     CHECK(other.transactions.load() == 0);
 }
+
+// The commands below wait for the link in the wrapper's hook, so the case decides what the home does meanwhile.
+TEST_CASE("Bisque FindHome - a command that overlaps the FindHome exchange or another command keeps its doubt (#4049)",
+          "[bisque][telescope][findhome][taskclock]") {
+    ClockedBisque rig;
+    const bool unpark = GENERATE(false, true);
+    CAPTURE(unpark);
+    const auto command = [&] { REQUIRE_NOTHROW(unpark ? rig.driver->unpark() : rig.driver->set_tracking(true)); };
+    // The mount stops with the command.
+    rig.set_edit([&](const std::string& sent, const std::string& reply) {
+        if (contains(sent, unpark ? "sky6RASCOMTele.Unpark()" : "SetTracking")) rig.mount.find_home_ms = 0;
+        return reply;
+    });
+
+    SECTION("sent while the FindHome reply is on the wire") {
+        alpacacore::test::Latch home_reply;
+        rig.mount.find_home_ms = 100000000;
+        rig.set_edit([&](const std::string& sent, const std::string& reply) {
+            if (contains(sent, "FindHome()")) home_reply.block();
+            if (contains(sent, unpark ? "sky6RASCOMTele.Unpark()" : "SetTracking")) rig.mount.find_home_ms = 0;
+            return reply;
+        });
+        REQUIRE_NOTHROW(rig.driver->find_home());
+        REQUIRE(home_reply.wait_entered());
+        const WhileCommandWaits release([&] { home_reply.release(); });  // the FindHome body holds the link
+        command();
+    }
+    SECTION("called before the FindHome, and sent after it") {
+        const WhileCommandWaits home([&] { start_long_home(rig); });
+        command();
+    }
+    SECTION("sent more than 5 s after a command that came later") {
+        start_long_home(rig);
+        const WhileCommandWaits other([&] {
+            REQUIRE_NOTHROW(rig.driver->set_tracking(false));
+            rig.mount.find_home_ms = 100000000;
+            run_to(rig, 10);
+        });
+        command();
+    }
+    SECTION("followed by a FindHome that TheSkyX refuses") {
+        start_long_home(rig);
+        command();
+        rig.mount.fail_find_home = 1;
+        REQUIRE_NOTHROW(rig.driver->find_home());
+    }
+    REQUIRE(advance_until(rig.clock, [&] { return motion_failed(*rig.driver) || !rig.driver->get_slewing(); }, 10));
+    require_alpaca_error([&] { (void)rig.driver->get_at_home(); }, alpacacore::AlpacaError::DriverException);
+    CHECK(contains(slewing_failure(*rig.driver), kHomeStoppedShort));
+}
+
+TEST_CASE("Bisque FindHome - a home that ends while a MoveAxis waits leaves no error to the MoveAxis (#4049)",
+          "[bisque][telescope][findhome][moveaxis][taskclock]") {
+    ClockedBisque rig;
+    const double rate = GENERATE(0.5, 0.0);
+    CAPTURE(rate);
+    start_long_home(rig);
+
+    SECTION("the home reads complete, and TheSkyX takes the MoveAxis") {
+        const WhileCommandWaits home_ends([&] {
+            const int before = rig.mount.slew_complete_queries.load();
+            rig.mount.find_home_ms = 0;
+            static_cast<void>(advance_until(rig.clock, [] { return false; }, 3));
+            CHECK(rig.mount.slew_complete_queries.load() > before);
+        });
+        REQUIRE_NOTHROW(rig.driver->move_axis(1, rate));
+        CHECK(rig.driver->get_slewing() == (rate != 0.0));
+        CHECK_FALSE(rig.driver->get_at_home());
+    }
+    SECTION("the home reads complete, and TheSkyX refuses the MoveAxis") {
+        rig.mount.fail_move_stop = true;
+        rig.set_edit([](const std::string& sent, const std::string& reply) {
+            return contains(sent, "DoCommand(9,") ? std::string("|No error. Error = 1.move refused#") : reply;
+        });
+        const WhileCommandWaits home_ends([&] {
+            rig.mount.find_home_ms = 0;
+            static_cast<void>(advance_until(rig.clock, [] { return false; }, 3));
+        });
+        require_alpaca_error([&] { rig.driver->move_axis(1, rate); }, alpacacore::AlpacaError::DriverException);
+        REQUIRE(advance_until(rig.clock, [&] { return !rig.driver->get_slewing(); }, 10));
+        CHECK(rig.driver->get_at_home());
+    }
+    SECTION("the home reaches its 300 s limit") {
+        REQUIRE(advance_until(rig.clock, [&] { return rig.mount.abort_commands.load() > 0; }));
+        const WhileCommandWaits home_ends([&] {
+            CHECK(advance_until(
+                rig.clock, [&] { return motion_failed(*rig.driver); }, 40, 1, std::chrono::milliseconds(250)));
+        });
+        REQUIRE_NOTHROW(rig.driver->move_axis(1, rate));
+        CHECK(rig.driver->get_slewing() == (rate != 0.0));
+        CHECK_FALSE(rig.driver->get_at_home());
+    }
+}
+
+TEST_CASE("Bisque FindHome - a FindHome called while a MoveAxis stop waits goes out after the stop (#4049)",
+          "[bisque][telescope][findhome][moveaxis][taskclock]") {
+    ClockedBisque rig;
+    rig.mount.find_home_ms = 100000000;
+    const auto before = rig.clock.wait_count();
+    {
+        const WhileCommandWaits home([&] { REQUIRE_NOTHROW(rig.driver->find_home()); });
+        REQUIRE_NOTHROW(rig.driver->move_axis(0, 0.0));
+    }
+    CHECK(rig.clock.wait_for_wait_count(before + 1, std::chrono::seconds(5)));
+    CHECK(rig.mount.find_home_commands.load() == 1);
+    CHECK(rig.driver->get_slewing());
+    rig.mount.find_home_ms = 0;
+    REQUIRE(advance_until(rig.clock, [&] { return !rig.driver->get_slewing(); }, 10));
+    CHECK(rig.driver->get_at_home());
+}
