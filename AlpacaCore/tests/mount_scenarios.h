@@ -691,9 +691,15 @@ private:
             {Scenario::RepeatedMotionEndsOwedStop,
              "A Park or FindHome asked for again after a lost AbortSlew gets no stop from the next Connect (#4029)",
              [make](MountSequence&, const ScenarioTable&) {
+                 struct Case {
+                     bool home;
+                     bool answered;  // the mount ignores the stop, or does not get it
+                     bool landed;    // the mount is there already when the client asks again
+                 };
                  for (bool home : {false, true}) {
-                     for (bool answered : {false, true}) {
-                         CAPTURE(home, answered);
+                     for (const Case c : {Case{home, false, false}, Case{home, true, false}, Case{home, false, true},
+                                          Case{home, true, true}}) {
+                         CAPTURE(c.home, c.answered, c.landed);
                          const auto m = make();
                          m->connect();
                          if (home && !m->driver().get_can_find_home()) continue;
@@ -705,13 +711,24 @@ private:
                              REQUIRE(home);  // a fake whose home search does not move it
                              continue;
                          }
-                         answered ? m->miss_stops(true) : m->lose_stops(true);
+                         c.answered ? m->miss_stops(true) : m->lose_stops(true);
                          (void)error_code_of([&] { m->call([&] { m->driver().abort_slew(); }); });
-                         m->miss_stops(false);
-                         REQUIRE(m->state().slewing);
+                         if (c.landed) {
+                             REQUIRE(m->until([&] { return !m->state().slewing; }, std::chrono::minutes(4)));
+                             if (!c.answered) m->poll();  // the driver has read it: AtPark or AtHome is true
+                         }
+                         c.answered ? m->miss_stops(false) : m->lose_stops(false);
+                         REQUIRE(m->state().slewing != c.landed);
                          send();
-                         REQUIRE(m->until([&] { return m->state().slewing; }));
+                         if (c.landed) {  // at once where that sent nothing, so no more polls show the mount at rest
+                             REQUIRE(
+                                 m->until([&] { return home ? m->driver().get_at_home() : m->driver().get_at_park(); },
+                                          std::chrono::minutes(1)));
+                         } else {
+                             REQUIRE(m->until([&] { return m->state().slewing; }));
+                         }
                          m->call([&] { m->driver().set_connected(false); });
+                         if (c.landed) m->other_client_slews();
                          require_connect_leaves_slew(*m);
                      }
                  }

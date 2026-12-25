@@ -1068,6 +1068,51 @@ TEST_CASE("Rainbow Astro Telescope Driver - a :Q# that could not be sent is sent
     CHECK(rig.mount.count(":Q#") == 1);
 }
 
+// A Park during a Park sends nothing. The client asked for that motion again, so an older stop is not for it.
+TEST_CASE("Rainbow Astro Telescope Driver - a Park asked for again ends the stop owed for it (#4029)",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    const bool landed = GENERATE(false, true);
+    CAPTURE(landed);
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.mount.set_tracking(true);
+    REQUIRE(connect_paused_error(rig).empty());
+    start_motion(rig, Motion::Park);
+    REQUIRE(step_parked(rig, [&] { return rig.mount.count(":MA#") == 1; }, 250ms));
+    {
+        FailingSends failing(":Q#", 1);
+        CHECK(throws([&] { d.abort_slew(); }));
+    }
+    if (landed) {
+        rig.mount.land_goto_now();
+        REQUIRE(step_parked(rig, [&] { return d.get_at_park(); }, 250ms));
+    }
+    d.park();
+    d.set_connected(false);
+    rig.call_stepping([&] { d.set_connected(true); });
+    CHECK(rig.mount.count(":Q#") == 0);
+}
+
+// The clock stands, so the stop of the GOTO is not verified and the park slew has not gone out.
+TEST_CASE("Rainbow Astro Telescope Driver - a Park asked for again keeps the unverified stop of the GOTO (#4029)",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.mount.set_tracking(true);
+    rig.mount.set_position(std::fmod(rig.mount.motion().lst_hours() + 23.0, 24.0), -50.0);
+    REQUIRE(connect_paused_error(rig).empty());
+    start_motion(rig, Motion::Goto);
+    d.park();
+    REQUIRE(rig.sent(":Q#", 1));
+    d.park();
+    d.set_connected(false);
+    REQUIRE(rig.mount.count(":MA#") == 0);
+    rig.call_stepping([&] { d.set_connected(true); });
+    CHECK(rig.mount.count(":Q#") == 2);
+}
+
 // Falsified by: rainbowastro_telescope_driver.cpp park() not stopping a running GOTO before the park slew
 // (run_pre_stop()), or run_pre_stop() going on to the park slew after its stop failed.
 TEST_CASE("Rainbow Astro Telescope Driver - Park over a running GOTO stops it first",

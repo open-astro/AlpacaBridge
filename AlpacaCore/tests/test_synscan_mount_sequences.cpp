@@ -12,6 +12,7 @@
 
 #include <alpacacore/vendor/synscan/synscan_telescope_driver.h>
 
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <string>
@@ -100,4 +101,36 @@ TEST_CASE("SynScan - shared motion scenarios", "[synscan][telescope][unit][mount
                                            .relink_stop_fails_connect = true,
                                            .one_mount_per_bridge = true,
                                            .refuses_pulse_in_settle = true});
+}
+
+// #4029: the RA stop ends sidereal tracking, so the owed stop is followed by the tracking mode that the client had.
+TEST_CASE("SynScan - the stop owed after an AbortSlew brings back Tracking (#4029)", "[synscan][telescope][unit]") {
+    struct OpenSequence : WireSequence {
+        using WireSequence::call;
+        using WireSequence::connect;
+        using WireSequence::driver;
+        using WireSequence::go_to;
+        using WireSequence::lose_stops;
+        using WireSequence::miss_stops;
+        using WireSequence::state;
+        using WireSequence::take_commands;
+        using WireSequence::WireSequence;
+    } m(make_mount);
+    m.connect();
+    m.go_to(m.state());
+    const bool answered = GENERATE(false, true);
+    CAPTURE(answered);
+    answered ? m.miss_stops(true) : m.lose_stops(true);
+    (void)alpacacore::test::error_code_of([&] { m.call([&] { m.driver().abort_slew(); }); });
+    m.call([&] { m.driver().set_connected(false); });
+    m.miss_stops(false);
+    REQUIRE(m.state().slewing);
+    (void)m.take_commands();
+    m.call([&] { m.driver().set_connected(true); });
+    const auto sent = m.take_commands();
+    const auto stop = std::find(sent.begin(), sent.end(), "M");
+    REQUIRE(stop != sent.end());
+    CHECK(std::find(stop, sent.end(), "T\x02") != sent.end());
+    CHECK(m.state().tracking);
+    CHECK(m.driver().get_tracking());
 }

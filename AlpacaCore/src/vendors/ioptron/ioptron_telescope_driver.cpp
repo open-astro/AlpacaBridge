@@ -2102,6 +2102,7 @@ public:
             // so status 7 proves nothing there and the search always runs (about 20 s from a true zero too).
             if (!zero_search && status && status->is_at_home) {
                 invalidate_slew_error_locked();
+                relink_stop_.stop_sent();  // #4029: at home, as the client asked; an earlier stop is not for that
                 return;
             }
 
@@ -2156,6 +2157,7 @@ public:
         // A direct read: the already-parked check must not take a frame the last poll sampled before the mount parked.
         if (read_status_direct_locked().is_parked) {
             invalidate_slew_error_locked();
+            relink_stop_.stop_sent();  // #4029, as in find_home()
             return false;
         }
 

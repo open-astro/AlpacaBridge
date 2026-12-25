@@ -2490,6 +2490,9 @@ public:
         check_connected();
         refuse_while_faulted_locked("Park");
         if (at_park_ || parking_) {
+            // #4029: an earlier stop is not for this Park. The one of the GOTO that it replaces stays owed until the
+            // park slew has gone out.
+            if (at_park_ || (goto_watch_ && goto_watch_->dispatch_seq != 0)) relink_stop_.stop_sent();
             return;
         }
         const bool pre_stop = goto_or_mount_slewing_locked() || motion_slot_.live();

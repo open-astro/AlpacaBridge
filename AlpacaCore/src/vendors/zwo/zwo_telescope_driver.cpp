@@ -2050,6 +2050,7 @@ public:
         if (get_at_park()) {
             std::lock_guard<std::mutex> lock(mutex_);
             clear_last_slew_error_locked();
+            end_owed_stop_locked();
             return;
         }
         auto& protocol = protocol_;
@@ -4066,8 +4067,8 @@ private:
         relink_stop_.owe(clock_.now());  // #4029: until it is verified
     }
 
-    // #4029: the mount accepted a GOTO, Park or FindHome, which a stop from before it is not for. A link that was lost
-    // during the command owes one for the new motion too.
+    // #4029: the mount accepted a GOTO, Park or FindHome, or is parked already, and a stop from before that is not for
+    // it. A link that was lost during the command owes one for the new motion too.
     void end_owed_stop_locked() {
         if (connected_.load()) relink_stop_.stop_sent();
     }
