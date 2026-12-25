@@ -1489,6 +1489,82 @@ std::unique_ptr<alpacacore::TelescopeDriver> mk(int port, alpacacore::util::Task
 }
 }  // namespace
 
+// Steps a Park from its start into its settle time: the GOTO ends after 1.5 s.
+static void step_into_settle(alpacacore::test::FakeTaskClock& clock, const ParkBodyThread& park_body) {
+    for (int step = 0; step < 20; ++step) {
+        REQUIRE(park_body.parked(clock));
+        clock.advance(250ms);
+        REQUIRE(clock.wait_for_woken_settled(2s));
+    }
+    REQUIRE(park_body.parked(clock));
+}
+
+// #4015: the park position is fixed to the ground, and the handset tracks after a GOTO. With tracking on through the
+// settle time, the mount leaves the position that was checked, by 1.2 degrees in 300 s.
+TEST_CASE("SynScan Park - the mount stays at the park position through the settle time (#4015)",
+          "[synscan][telescope][park]") {
+    const int model = GENERATE(128, 50);  // AZ GOTO, EQM-35 Pro
+    CAPTURE(model);
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    st->model_id.store(static_cast<unsigned char>(model));
+    st->set_position("40000000,20000000#");
+    st->sky_drift_arcsec_per_s.store(15.0);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    ParkBodyThread park_body;
+    auto driver = mk(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
+    driver->set_tracking(false);
+    driver->set_park();
+    const double park_azimuth = driver->get_azimuth();
+    st->set_position("50000000,20000000#");
+    driver->set_tracking(true);
+    driver->set_slew_settle_time(300);
+    park_body.install(*driver);
+    const auto start = clock.now();
+    driver->park();
+    step_into_settle(clock, park_body);
+    CHECK(driver->get_slewing());  // the settle time runs
+    CHECK(st->tracking_mode.load() == 0);
+    REQUIRE(park_body.finish(clock));
+    CHECK(clock.now() - start >= 300s);
+    REQUIRE(driver->get_at_park());
+    if (model == 128) CHECK(std::abs(driver->get_azimuth() - park_azimuth) * 3600.0 < 60.0);
+    driver->set_connected(false);
+}
+
+// #4015: Park stops tracking before its settle time, and an AbortSlew in that time turns on what the client had on.
+TEST_CASE("SynScan Park - AbortSlew in the settle time leaves Tracking as the client set it (#4015)",
+          "[synscan][telescope][park]") {
+    enum class Client { On, Off, OffInSettle };
+    const auto client = GENERATE(Client::On, Client::Off, Client::OffInSettle);
+    CAPTURE(static_cast<int>(client));
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    ParkBodyThread park_body;
+    auto driver = mk(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    driver->set_park();
+    driver->set_tracking(client != Client::Off);
+    driver->set_slew_settle_time(300);
+    park_body.install(*driver);
+    driver->park();
+    step_into_settle(clock, park_body);
+    REQUIRE(driver->get_slewing());
+    CHECK_FALSE(driver->get_tracking());
+    if (client == Client::OffInSettle) driver->set_tracking(false);
+    park_body.freeze();
+    alpacacore::test::abort_slew_stepping(clock, *driver);
+    CHECK(driver->get_tracking() == (client == Client::On));
+    CHECK((st->tracking_mode.load() != 0) == (client == Client::On));
+    CHECK_FALSE(driver->get_at_park());
+    driver->set_connected(false);
+}
+
 // Case A: saved park Dec 0; mount reads Dec +30 deg; GOTO acked, mount never moves.
 TEST_CASE("SynScan case A - refused park GOTO must not report AtPark", "[park][synscan]") {
     alpacacore::test::FakeTaskClock clock;
@@ -1732,7 +1808,7 @@ TEST_CASE("SynScan - a failed Park status read after AbortSlew leaves no Park wa
 
 TEST_CASE("SynScan Park - AbortSlew during the tracking stop or landing samples leaves the mount unparked",
           "[park][synscan][telescope]") {
-    const int held_sample = GENERATE(0, 1, 2);  // tracking stop, target verification before it, AtPark publication
+    const int held_sample = GENERATE(0, 1, 2);  // tracking stop, target verification, AtPark publication
     alpacacore::test::FakeTaskClock clock;
     auto handset = make_handset(clock);
     alpacacore::test::FakeMountServer server(handset->responder());
@@ -1740,14 +1816,14 @@ TEST_CASE("SynScan Park - AbortSlew during the tracking stop or landing samples 
     ParkBodyThread park_body;
     alpacacore::test::Latch landing;
     std::atomic<int> samples{0};
-    std::atomic<bool> status_read{false};
+    std::atomic<bool> tracking_stopped{false};
     std::atomic<bool> abort_claimed{false};
     std::atomic<bool> sample_returned_after_claim{false};
     SynScanSendFault observe(EHOSTUNREACH, [&](const std::string& command) {
         if (park_body.on_body_thread()) {
             const bool stop = command == std::string("T\0", 2);
-            if (command == "L") status_read = true;
-            if ((stop && held_sample == 0) || (status_read && command == "e" && ++samples == held_sample)) {
+            if (stop) tracking_stopped = true;
+            if ((stop && held_sample == 0) || (tracking_stopped && command == "e" && ++samples == held_sample)) {
                 landing.block();
                 sample_returned_after_claim = abort_claimed.load();
             }
@@ -1764,8 +1840,8 @@ TEST_CASE("SynScan Park - AbortSlew during the tracking stop or landing samples 
     REQUIRE(park_body.parked(clock));
     clock.advance(8s);
     REQUIRE(landing.wait_entered());
-    // Tracking stops after the verification read (#4015), and the stop is written through to the frame at once.
-    if (held_sample != 0) CHECK(driver->get_tracking() == (held_sample == 1));
+    // The tracking stop is written through to the frame at once: the body is held at its verification read.
+    if (held_sample == 1) CHECK_FALSE(driver->get_tracking());
 
     alpacacore::vendor::synscan::seams_for_testing(*driver).wire_turn_wait.set([&] {
         abort_claimed = true;
@@ -1776,7 +1852,7 @@ TEST_CASE("SynScan Park - AbortSlew during the tracking stop or landing samples 
     alpacacore::vendor::synscan::seams_for_testing(*driver).wire_turn_wait.set({});
     REQUIRE(sample_returned_after_claim.load());
     // A T0 that went out before the abort took over does not leave the cache off: AbortSlew restores tracking.
-    if (held_sample != 2) CHECK(driver->get_tracking());
+    if (held_sample == 0) CHECK(driver->get_tracking());
     CHECK_FALSE(driver->get_at_park());
     CHECK_FALSE(driver->get_slewing());
     driver->set_connected(false);
@@ -1796,12 +1872,12 @@ TEST_CASE("SynScan Park - AbortSlew during the target verification leaves no Par
     REQUIRE(server.ok());
     ParkBodyThread park_body;
     alpacacore::test::Latch verification;
-    std::atomic<bool> status_read{false};
+    std::atomic<bool> tracking_stopped{false};
     std::atomic<bool> held{false};
     SynScanSendFault observe(EHOSTUNREACH, [&](const std::string& command) {
         if (!park_body.on_body_thread()) return false;
-        if (command == "L") status_read = true;
-        if (status_read && command == "e" && !held.exchange(true)) verification.block();
+        if (command == std::string("T\0", 2)) tracking_stopped = true;
+        if (tracking_stopped && command == "e" && !held.exchange(true)) verification.block();
         return false;
     });
     auto driver = mk(server.port(), clock);
@@ -2416,12 +2492,12 @@ TEST_CASE("SynScan - Park completes with both positions unknown when its final r
     REQUIRE(server.ok());
     ParkBodyThread park_body;
     int position_reads = 0;
-    bool status_read = false;
+    bool tracking_stopped = false;
     SynScanSendFault final_read(EHOSTUNREACH, [&](const std::string& command) {
-        // After its GOTO the Park body reads twice: first to verify arrival, then to publish the final frame.
+        // After stopping tracking the Park body reads twice: first to verify arrival, then to publish the final frame.
         if (!park_body.on_body_thread()) return false;
-        if (command == "L") status_read = true;
-        return status_read && (command == "e" || command == "E") && ++position_reads == 2;
+        if (command.size() == 2 && command.front() == 'T' && command.back() == 0) tracking_stopped = true;
+        return tracking_stopped && (command == "e" || command == "E") && ++position_reads == 2;
     });
     auto driver = mk(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));

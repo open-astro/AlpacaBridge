@@ -798,6 +798,7 @@ public:
         set_tracking_mode_cached_locked(mode);
         tracking_mode_valid_ = true;
         ra_stop_unconfirmed_ = false;  // the write landed, so the mode is known again
+        park_stopped_mode_ = 0;        // the client's newer request
         invalidate_readback_tick_locked();
     }
 
@@ -1233,6 +1234,7 @@ public:
             ra_stop_unconfirmed_ = false;
             at_home_ = false;
             parking_ = true;
+            park_stopped_mode_ = 0;
             claim_motion_locked();
             clear_pulse_guiding_locked();
             // open-astro#575: a fresh initiator is a clean start -- a client
@@ -1285,6 +1287,7 @@ public:
                         superseded()) {
                         return;
                     }
+                    if (tracking_mode_cached_ > 0) park_stopped_mode_ = tracking_mode_cached_;
                     set_tracking_mode_cached_locked(0);
                     tracking_mode_valid_ = true;
                     invalidate_readback_tick_locked();
@@ -1344,7 +1347,7 @@ public:
                     return message;
                 };
                 const auto complete = [&] {
-                    // run_park_slew checked supersession after stop_tracking with mutex_ still held. A new
+                    // run_park_slew checked that the park is still wanted with mutex_ still held. A new
                     // initiator claims the slot under that mutex before it starts another body. Recheck after
                     // the measurement releases the lock, before publishing AtPark and Slewing together.
                     publish_measurement_released(lock, superseded);
@@ -1362,6 +1365,7 @@ public:
                 hooks.dispatch = std::ref(dispatch);
                 hooks.poll_slewing = std::ref(poll_slewing);
                 hooks.stop_tracking = std::ref(stop_tracking);
+                hooks.stop_tracking_on_arrival = true;
                 hooks.repeat_allowed = std::ref(repeat_allowed);
                 hooks.verify_at_target = std::ref(verify_at_target);
                 hooks.complete = std::ref(complete);
@@ -2269,6 +2273,11 @@ public:
             check_not_fully_parked_locked("AbortSlew");  // AbortSlew may cancel a park in flight
             // Only a stop of motion is verified (#2412): an AbortSlew with nothing moving stays a plain no-op send.
             was_moving = motion_under_way_locked() || slewing_cached_;
+            // A Park in its settle time has stopped tracking (#4015): that mode is owed, so the restore below sends it.
+            if (parking_ && park_stopped_mode_ > 0) {
+                set_tracking_mode_cached_locked(park_stopped_mode_);
+                ra_stop_unconfirmed_ = true;
+            }
             claim_slew_slot_locked();                    // supersedes the slew or park body; it is not joined
             // A stop claims nothing (#2263). The cancel also ends a synchronous slew's landing nudge at once, so the
             // stops below wait for its stop only.
@@ -5721,6 +5730,7 @@ private:
 
     bool park_position_set_ = false;
     mutable bool parking_ = false;  // park task in flight (Slewing true, AtPark false)
+    int park_stopped_mode_ = 0;     // the tracking mode the park in flight stopped; 0 when none or a client wrote one
     AlignmentMode park_alignment_mode_ = AlignmentMode::GermanPolar;
     bool park_ra_uses_hour_angle_ = false;
     double park_hour_angle_hours_ = 0.0;
