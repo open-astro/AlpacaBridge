@@ -3638,6 +3638,22 @@ TEST_CASE("Celestron async - a Disconnect during the stop of a deadline leaves t
     driver->set_connected(false);
 }
 
+// #4029: the mount may have taken a GOTO whose reply was lost, so the stop from before it is not for that GOTO. The
+// Disconnect takes the mount from the body, which then sends no stop of its own.
+TEST_CASE("Celestron async - a GOTO whose reply was lost gets no older stop from the next Connect (#4029)",
+          "[celestron][telescope][async][goto-safety]") {
+    LostStopRig rig;
+    rig.start_goto();
+    REQUIRE_NOTHROW(rig.driver->abort_slew());  // no check verifies it: the clock stands
+    rig.lose_goto_reply = true;
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(no_flip_ra_hours(), 30.0));
+    REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 2; }, 5s));
+    rig.driver->set_connected(false);
+    if (rig.st->cancel_goto_count.load() != 1) return;  // a slow host: the body gave up first and sent its own stop
+    REQUIRE(alpacacore::test::settle_connected(*rig.driver, true, 10s));
+    CHECK(rig.st->cancel_goto_count.load() == 1);
+}
+
 TEST_CASE("Celestron sync slew - a 120 s deadline stop the mount ignores raises the not-verified text",
           "[celestron][telescope][async][goto-safety]") {
     alpacacore::test::FakeTaskClock clock;

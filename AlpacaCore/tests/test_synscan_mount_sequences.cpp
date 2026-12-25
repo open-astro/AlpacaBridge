@@ -91,6 +91,7 @@ TEST_CASE("SynScan - shared motion scenarios", "[synscan][telescope][unit][mount
     alpacacore::test::MountScenarios::run([] { return std::make_unique<WireSequence>(make_mount); },
                                           {.skips =
                                                {
+                                                   {Scenario::UnseenGoToStopIsOwed, alpacacore::test::kNoCheckAtRest},
                                                    {Scenario::FailedStopKeepsCap, kBlind},
                                                    {Scenario::LostCapStopRaises, kBlind},
                                                    {Scenario::LostJogReply, kBlind},

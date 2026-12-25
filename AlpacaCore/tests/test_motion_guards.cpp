@@ -16,6 +16,7 @@
 
 #include <alpacacore/alpaca_errors.h>
 #include <alpacacore/util/async_operation.h>
+#include <alpacacore/util/command_unanswered.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/hold_window.h>
 #include <alpacacore/util/motion_guards.h>
@@ -995,6 +996,25 @@ TEST_CASE("RelinkMotionStop - polls after the stop that show the mount at rest e
     CHECK_FALSE(relink.stop_owed());
     relink.note_poll(false, there, sent + 4s);
     CHECK_FALSE(relink.stop_owed());
+}
+
+TEST_CASE("send_new_motion - only a motion that was refused or never went out keeps the older stop (#4029)",
+          "[motion-guards]") {
+    const alpacacore::AlpacaException refused("refused", alpacacore::AlpacaError::InvalidOperation);
+    int ended = 0;
+    const auto end_owed_stop = [&] { ++ended; };
+    alpacacore::util::send_new_motion([] {}, end_owed_stop);
+    CHECK(ended == 1);
+    CHECK_THROWS_AS(alpacacore::util::send_new_motion([&] { throw refused; }, end_owed_stop),
+                    alpacacore::AlpacaException);
+    CHECK(ended == 1);
+    alpacacore::test::require_alpaca_error(
+        [&] {
+            alpacacore::util::send_new_motion([&] { throw alpacacore::util::CommandUnanswered(refused); },
+                                              end_owed_stop);
+        },
+        alpacacore::AlpacaError::InvalidOperation);
+    CHECK(ended == 2);
 }
 
 TEST_CASE("RelinkMotionStop - no poll ends a stop that did not go out", "[motion-guards]") {

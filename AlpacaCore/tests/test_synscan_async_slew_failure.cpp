@@ -5613,6 +5613,52 @@ TEST_CASE("SynScan async - a Disconnect during the check of a refused start's st
     driver->set_connected(false);
 }
 
+// #4029: the next Connect would stop a GOTO that another client started since.
+TEST_CASE("SynScan AbortSlew - a stop that fails with the mount at rest is not sent by the next Connect (#4029)",
+          "[synscan][telescope][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = connect_with_hanging_goto(*st, server, clock);
+    {
+        alpacacore::test::SendFaultGuard<alpacacore::vendor::synscan::SynScanProtocolWrapper> fault(
+            EHOSTUNREACH, [](const std::string& command) { return command.rfind('M', 0) == 0; });
+        fault.arm();
+        REQUIRE(alpacacore::test::error_code_of([&] { driver->abort_slew(); }) != 0);
+        driver->set_connected(false);
+    }
+    alpacacore::test::call_stepping(clock, [&] { driver->set_connected(true); });
+    CHECK(st->command_count('M') == 0);
+    driver->set_connected(false);
+}
+
+// #4029: a GOTO that never went out does not replace the motion that the AbortSlew before it was to stop.
+TEST_CASE("SynScan async - a GOTO that never goes out leaves the stop before it to the next Connect (#4029)",
+          "[synscan][telescope][async][slewfailure][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = connect_with_hanging_goto(*st, server, clock);
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
+    REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
+    REQUIRE_NOTHROW(driver->abort_slew());  // no check verifies it: the clock stands
+    {
+        alpacacore::test::SendFaultGuard<alpacacore::vendor::synscan::SynScanProtocolWrapper> fault(
+            EHOSTUNREACH, [](const std::string& command) { return command.rfind('r', 0) == 0; });
+        fault.arm();
+        REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.6, 21.0));
+        REQUIRE(wait_until([&] { return fault.failed() > 0; }, 5s));
+        driver->set_connected(false);
+    }
+    const int stops = st->command_count('M');
+    alpacacore::test::call_stepping(clock, [&] { driver->set_connected(true); });  // it checks the stop itself
+    CHECK(st->command_count('M') == stops + 1);
+    driver->set_connected(false);
+}
+
 TEST_CASE("SynScan async - a tracking restore that fails after an unstarted or timed-out GOTO stays owed and is logged",
           "[synscan][telescope][async][slewfailure][goto-safety]") {
     const bool timed_out = GENERATE(false, true);

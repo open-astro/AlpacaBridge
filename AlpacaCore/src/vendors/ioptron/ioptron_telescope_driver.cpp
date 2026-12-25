@@ -15,6 +15,7 @@
 #include <alpacacore/util/async_operation.h>
 #include <alpacacore/util/auto_detect.h>
 #include <alpacacore/util/client_utc_warning.h>
+#include <alpacacore/util/command_unanswered.h>
 #include <alpacacore/util/connection_resolver.h>
 #include <alpacacore/util/device_location_store.h>
 #include <alpacacore/util/error_handling.h>
@@ -2118,14 +2119,10 @@ public:
             // ASCOM FindHome locates home with sensors: :MSH# on the verified zero-search models, otherwise :MH#
             // (go to zero by the position model).
             send_with_slew_hold_locked(kSlewStartGrace, [&] {
-                if (zero_search) {
-                    protocol.find_home();
-                } else {
-                    protocol.go_to_home();
-                }
+                util::send_new_motion([&] { zero_search ? protocol.find_home() : protocol.go_to_home(); },
+                                      [this] { end_owed_stop_locked(); });
             });
             claim_slew_locked();
-            relink_stop_.stop_sent();  // #4029, as after an accepted GOTO
             driver_motion_ = zero_search ? DriverMotion::HomeSearch : DriverMotion::Home;
             forget_motion_tracking_locked();
             arrival_deadline_.reset();
@@ -2171,14 +2168,16 @@ public:
         stop_jogs_before_motion_locked();
         const Wire protocol = wire();
         try {
-            send_with_slew_hold_locked(kSlewStartGrace, [&] { protocol.park(hae29c_quirks_active()); });
+            send_with_slew_hold_locked(kSlewStartGrace, [&] {
+                util::send_new_motion([&] { protocol.park(hae29c_quirks_active()); },
+                                      [this] { end_owed_stop_locked(); });
+            });
         } catch (const std::exception& e) {
             throw_if_link_lost();
             throw AlpacaException(std::string("Failed to park mount: ") + e.what(),
                                   AlpacaError::DriverException);
         }
         claim_slew_locked();
-        relink_stop_.stop_sent();  // #4029, as after an accepted GOTO
         driver_motion_ = DriverMotion::Park;
         forget_motion_tracking_locked();
         arrival_deadline_.reset();
@@ -4135,6 +4134,11 @@ private:
         stop_verify_pending_.store(true);
     }
 
+    // #4029: the mount took a Park or FindHome, or may have taken it: a stop from before that is not for it.
+    void end_owed_stop_locked() {
+        relink_stop_.stop_sent();
+        unverified_stop_.reset();
+    }
     bool stop_unverified_locked() const {
         return unverified_stop_ && motion_owner_.stop_reason(*unverified_stop_) == util::StopReason::None;
     }
@@ -4235,7 +4239,7 @@ private:
             StateLock lock(lock_gate_);
             if (!owns_locked()) return;
             const Wire protocol = wire();
-            protocol.stop_slewing();
+            protocol.stop_slewing(relink_stop_.stop_owed() || seen_moving);  // #4029: a mount at rest is owed none
             protocol.send_command_blind(":qR#");
             protocol.send_command_blind(":qD#");
             // The GOTO ran on after AbortSlew's tracking command, and this :Q# can leave the mount untracked: owed

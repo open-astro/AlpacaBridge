@@ -10,6 +10,7 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
+#include <alpacacore/util/command_unanswered.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
@@ -832,9 +833,13 @@ public:
         if (timeout_ms <= 0) {
             timeout_ms = kDefaultResponseTimeoutMs;
         }
-        std::string response = read_response(require_hash_terminator, timeout_ms);
-        ALPACA_LOG_TRACE("OnStep", "CMD " + full_command + " RESP " + response);
-        return response;
+        try {
+            std::string response = read_response(require_hash_terminator, timeout_ms);
+            ALPACA_LOG_TRACE("OnStep", "CMD " + full_command + " RESP " + response);
+            return response;
+        } catch (const AlpacaException& e) {
+            throw util::CommandUnanswered(e);
+        }
     }
 
     void send_command_blind(const std::string& command, bool drain_ack = true) {

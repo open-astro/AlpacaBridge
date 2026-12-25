@@ -15,6 +15,7 @@
 #include <alpacacore/util/async_operation.h>
 #include <alpacacore/util/auto_detect.h>
 #include <alpacacore/util/client_utc_warning.h>
+#include <alpacacore/util/command_unanswered.h>
 #include <alpacacore/util/connection_resolver.h>
 #include <alpacacore/util/device_name.h>
 #include <alpacacore/util/error_handling.h>
@@ -3520,10 +3521,12 @@ private:
                     goto_axes_ = util::MotionOwner::kBothAxes;  // before the reply, which can be lost
                     goto_is_home_ = home;
                 }
-                fn();
+                util::send_new_motion(fn, [this] {
+                    const std::lock_guard<std::mutex> state(mutex_);
+                    if (!link_lost()) relink_stop_.stop_sent();  // a lost link owes a stop for this motion too
+                });
                 sent = true;
             });
-        if (sent) relink_stop_.stop_sent();  // #4029: the motion the client asked for now is not to be stopped
         return sent;
     }
 

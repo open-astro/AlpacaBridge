@@ -15,6 +15,7 @@
 #include <alpacacore/util/async_operation.h>
 #include <alpacacore/util/auto_detect.h>
 #include <alpacacore/util/client_utc_warning.h>
+#include <alpacacore/util/command_unanswered.h>
 #include <alpacacore/util/connection_resolver.h>
 #include <alpacacore/util/device_name.h>
 #include <alpacacore/util/error_handling.h>
@@ -2618,7 +2619,10 @@ public:
             }
         } drop_watch{this};
         const bool started = manual_axis_slewing_[0] || manual_axis_slewing_[1] || slew_hold_.active(clock_.now());
-        const bool owed = started || shows_motion(frame_status_locked());  // #4029: nothing for a mount at rest
+        const MountStatus status = frame_status_locked();
+        const bool owed = started || shows_motion(status);  // #4029: nothing for a mount at rest
+        const bool parking = status.is_parking || (slew_claim_ && slew_claim_->kind == MotionKind::Park);
+        owed_stop_is_for_park_ = parking || (owed_stop_is_for_park_ && relink_stop_.stop_owed());
         cancel_motion_locked(util::MotionOwner::kBothAxes);  // also ends a Park or FindHome still finishing (#1430)
         watched_motion_ = watched_slew;
         begin_motion_command_locked();
@@ -3233,14 +3237,19 @@ private:
         const Wire protocol = wire();
         // :hP# or :hC#, then :GE#, with no sibling device's exchange between them: it would replace the code (#2223).
         const auto sequence = protocol.hold_sequence();
-        if (home) {
-            protocol.find_home();
-            code = last_command_error_locked(who).value_or(kCeNone);
-        } else {
-            if (protocol.park()) {
-                return ParkHomeTry::Taken;
+        try {
+            if (home) {
+                protocol.find_home();
+                code = last_command_error_locked(who).value_or(kCeNone);
+            } else {
+                if (protocol.park()) {
+                    return ParkHomeTry::Taken;
+                }
+                code = last_command_error_locked(who).value_or(-1);
             }
-            code = last_command_error_locked(who).value_or(-1);
+        } catch (const util::CommandUnanswered&) {
+            relink_stop_.stop_sent();  // #4029: the mount may have taken it, and a stop from before is not for it
+            throw;
         }
         if (code == kCeNone || code == kCeTrue) {
             return ParkHomeTry::Taken;  // for a park: the reply was lost or garbled, but the mount took it
@@ -3298,8 +3307,9 @@ private:
                 alpaca != nullptr && alpaca->error_code() == AlpacaError::NotConnected) {
                 throw;  // the link is gone: NotConnected, as for any other call
             }
-            throw AlpacaException(std::string(who) + ": the mount did not answer after the command (" + ex.what() + ")",
-                                  AlpacaError::DriverException);
+            throw util::CommandUnanswered(
+                AlpacaException(std::string(who) + ": the mount did not answer after the command (" + ex.what() + ")",
+                                AlpacaError::DriverException));
         }
         return std::nullopt;
     }
@@ -3938,33 +3948,35 @@ private:
         // The loss stamps of the link this driver last let go of (release_link()), read and cleared: no I/O.
         const auto lost_at = std::exchange(carried_lost_at_, std::nullopt);
         const auto alive_at = std::exchange(carried_alive_at_, std::nullopt);
-        if (relink_stop_.stop_owed()) {
-            // A park too: the client stopped it.
-            ALPACA_LOG_WARN("OnStep",
-                            "The last session ended with a stop that was not verified; sending the stops again");
-        } else if (!lost_at) {
+        const bool stop_owed = relink_stop_.stop_owed();
+        if (!lost_at && !stop_owed) {
             return std::nullopt;
-        } else {
+        }
+        std::string why = "The last session ended with a stop that was not verified";
+        if (lost_at) {
             // The wrapper stamped both times on clock_ (set at connect).
             const auto outage = clock_.now() - (alive_at ? *alive_at : *lost_at);
             char seconds[32];
             std::snprintf(seconds, sizeof(seconds), "%.1f", std::chrono::duration<double>(outage).count());
-            // A park still running is left to finish (#1289 item 5): :Q# would
-            // abort it and leave the mount unparked where it stopped (OnStepX
-            // Park::requestAborted()). A status that cannot be read stops anyway.
+            why = std::string("The link to the mount was last seen alive ") + seconds + " s ago";
+        }
+        // A park still running is left to finish (#1289 item 5): :Q# would
+        // abort it and leave the mount unparked where it stopped (OnStepX
+        // Park::requestAborted()). A status that cannot be read stops anyway.
+        // Not the park that the client stopped (#4029): that stop is repeated.
+        if (!stop_owed || !owed_stop_is_for_park_) {
             try {
                 if (wire().get_status().is_parking) {
-                    ALPACA_LOG_INFO("OnStep", std::string("The link to the mount was last seen alive ") + seconds +
-                                                  " s ago; the mount is parking, so the park is left to finish");
+                    ALPACA_LOG_INFO("OnStep", why + "; the mount is parking, so the park is left to finish");
+                    relink_stop_.stop_sent();
                     return std::nullopt;
                 }
             } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): an unread status stops anyway
                 // unknown state: stop, as before
             }
-            ALPACA_LOG_WARN("OnStep",
-                            std::string("The link to the mount was last seen alive ") + seconds +
-                                " s ago; stopping any slew or MoveAxis that ran unattended (open-astro#521, #2406)");
         }
+        ALPACA_LOG_WARN("OnStep",
+                        why + "; stopping any slew or MoveAxis that runs unattended (open-astro#521, #2406, #4029)");
         // Each stop on its own, as AbortSlew does (#781): a failed :Q# must
         // not skip the per-axis stops that end a MoveAxis.
         return send_stops_locked(true, {0, 1, 2, 3}, [](const char* what, const std::string& error) {
@@ -5483,6 +5495,7 @@ private:
                    abort_verify_epoch_ == epoch;
         };
         bool first_call = true;
+        bool seen_moving = false;
         const auto log_resend_failure = [](const char* what, const std::string& error) {
             ALPACA_LOG_ERROR("OnStep", std::string("AbortSlew re-send failed (") + what + "): " + error);
         };
@@ -5499,7 +5512,8 @@ private:
                                 ALPACA_LOG_WARN("OnStep",
                                                 "AbortSlew: the stop is not verified; sending the stops again");
                                 const std::string stop_error =
-                                    send_stops_locked(true, {0, 1, 2, 3}, log_resend_failure);
+                                    send_stops_locked(true, {0, 1, 2, 3}, log_resend_failure,
+                                                      relink_stop_.stop_owed() || seen_moving);  // #4029
                                 if (!stop_error.empty()) {
                                     throw AlpacaException(stop_error, AlpacaError::DriverException);
                                 }
@@ -5509,6 +5523,7 @@ private:
                             StateLock lock(lock_gate_);
                             if (!owns_locked()) return std::nullopt;
                             const bool moving = shows_motion(wire().get_status());
+                            seen_moving = seen_moving || moving;
                             return util::MotionStatusReading{moving, clock_.now()};
                         },
                         .read_position = [&]() -> std::optional<util::PositionReading> {
@@ -6035,6 +6050,8 @@ private:
     // rely on. Polls of a mount at rest or an accepted GOTO, Park or FindHome end it, a Disconnect does not: the next
     // Connect sends the stops first (#4029). Under mutex_.
     mutable util::RelinkMotionStop relink_stop_;
+    // #4029: relink_stop_ stands for the AbortSlew of a Park, so the next Connect stops a mount that reads as parking.
+    bool owed_stop_is_for_park_ = false;
 
     bool does_refraction_ = false;
     // From :GXEE# at connect on OnStepX; empty when unknown or disconnected.

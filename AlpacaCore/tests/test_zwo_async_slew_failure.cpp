@@ -3399,6 +3399,83 @@ TEST_CASE("ZWO goto-safety - an AbortSlew of a Park that cannot be sent is sent 
     CHECK(count_exact(rig.mount, ":Q") == 1);
 }
 
+// #4029: the same for the ":Q" that the driver sends itself, at a time limit or after a ":MS" with no answer.
+TEST_CASE("ZWO goto-safety - a :Q of the driver's own that cannot be sent is sent by the next Connect (#4029)",
+          "[zwo][telescope][async][goto-safety]") {
+    enum class Motion : std::uint8_t { Goto, UnansweredGoto, Park, Home };
+    const auto motion = GENERATE(Motion::Goto, Motion::UnansweredGoto, Motion::Park, Motion::Home);
+    CAPTURE(motion);
+    Rig rig;
+    rig.connect();
+    alpacacore::test::SendFaultGuard<alpacacore::vendor::zwo::ZWOMountProtocolWrapper> fault(
+        EHOSTUNREACH, [](const std::string& command) { return command.rfind(":Q#", 0) == 0; });
+    fault.arm();
+    rig.mount.hold_running(true);
+    if (motion == Motion::UnansweredGoto) {
+        rig.mount.override_reply(":MS", "N/A", 1);
+        REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(6.0, 22.0));
+        REQUIRE(wait_until([&] { return fault.failed() > 0; }, 5s));
+        REQUIRE(rig.goto_setup_ended());
+    } else {
+        if (motion == Motion::Goto) start_held_goto(rig);
+        if (motion == Motion::Park) REQUIRE_NOTHROW(rig.driver->park());
+        if (motion == Motion::Home) REQUIRE_NOTHROW(rig.driver->find_home());
+        for (int step = 0; step < 300 && fault.failed() == 0; ++step) run_polls(rig, 4s);
+        REQUIRE(fault.failed() > 0);
+    }
+    REQUIRE_NOTHROW(rig.driver->set_connected(false));
+    REQUIRE(count_exact(rig.mount, ":Q") == 0);
+    fault.disarm();
+    rig.connect();
+    CHECK(count_exact(rig.mount, ":Q") == 1);
+}
+
+// #4029: a GOTO that never went out does not replace the motion that the AbortSlew before it was to stop.
+TEST_CASE("ZWO goto-safety - a GOTO that never goes out leaves the stop before it to the next Connect (#4029)",
+          "[zwo][telescope][async][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    start_held_goto(rig);
+    REQUIRE_NOTHROW(rig.driver->abort_slew());  // no check verifies it: the clock stands
+    {
+        alpacacore::test::SendFaultGuard<alpacacore::vendor::zwo::ZWOMountProtocolWrapper> fault(
+            EHOSTUNREACH, [](const std::string& command) { return command.rfind(":MS", 0) == 0; });
+        fault.arm();
+        REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(6.0, 23.0));
+        REQUIRE(wait_until([&] { return fault.failed() > 0; }, 5s));
+        REQUIRE_NOTHROW(rig.driver->set_connected(false));
+    }
+    REQUIRE(count_exact(rig.mount, ":Q") == 1);
+    rig.connect();
+    CHECK(count_exact(rig.mount, ":Q") == 2);
+}
+
+// #4029: the client disconnects after ":hP" or ":hC" went out and before the call that sent it returns.
+TEST_CASE("ZWO goto-safety - a Park or FindHome that a Disconnect overtakes gets no older stop (#4029)",
+          "[zwo][telescope][async][goto-safety]") {
+    const bool park = GENERATE(true, false);
+    CAPTURE(park);
+    Rig rig;
+    rig.connect();
+    start_held_goto(rig);
+    REQUIRE_NOTHROW(rig.driver->abort_slew());  // no check verifies it: the clock stands
+    std::future<void> disconnect;
+    bool overtaken = false;
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).initiator.set([&](std::string_view name) {
+        if (name != (park ? "Park sent" : "FindHome sent")) return;
+        disconnect = std::async(std::launch::async, [&] { rig.driver->set_connected(false); });
+        overtaken = wait_until([&] { return !rig.driver->get_connected(); }, 5s);
+    });
+    (void)alpacacore::test::error_code_of([&] { park ? rig.driver->park() : rig.driver->find_home(); });
+    REQUIRE(disconnect.valid());
+    disconnect.get();
+    REQUIRE(overtaken);
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).initiator.set({});
+    const int stops = count_exact(rig.mount, ":Q");
+    rig.connect();
+    CHECK(count_exact(rig.mount, ":Q") == stops);
+}
+
 // #3921: the same for the driver's own stop of a GOTO that ran past its time limit.
 TEST_CASE("ZWO goto-safety - a GOTO past its time limit is stopped although the first stop cannot be sent",
           "[zwo][telescope][async][goto-safety]") {

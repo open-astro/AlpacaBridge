@@ -5866,6 +5866,97 @@ TEST_CASE(
     CHECK(rig.mount->count(":Q#") == 1);
 }
 
+// #1289 item 5, #4029: the next Connect repeats a stop that no check verified, but only the stop of a Park ends a Park.
+TEST_CASE("OnStep Telescope Driver - a stop owed for another motion leaves a Park running (#4029)",
+          "[onstep][telescope][unit][goto-safety]") {
+    enum class Stopped : std::uint8_t {
+        Jog,             // by the Disconnect
+        Goto,            // by an AbortSlew
+        GotoBeforePark,  // by the client's own Park, whose reply is lost with the link
+        VerifiedPark,    // the check verified the stop, and the link is lost after that
+        Park,
+        ParkTwice,  // two AbortSlews, and nothing has read the mount between them
+        ForeignPark
+    };
+    const auto stopped = GENERATE(Stopped::Jog, Stopped::Goto, Stopped::GotoBeforePark, Stopped::VerifiedPark,
+                                  Stopped::Park, Stopped::ParkTwice, Stopped::ForeignPark);
+    CAPTURE(stopped);
+    const bool repeats = stopped == Stopped::Park || stopped == Stopped::ParkTwice || stopped == Stopped::ForeignPark;
+    BoundedOnStep rig;
+    auto& driver = *rig.driver;
+    if (stopped == Stopped::Jog) {
+        OnStepStopFault fault;
+        REQUIRE_NOTHROW(driver.move_axis(0, 1.0));
+        fault.on = true;
+        driver.set_connected(false);
+    } else {
+        if (stopped == Stopped::Goto || stopped == Stopped::GotoBeforePark || stopped == Stopped::ForeignPark) {
+            rig.mount->set_status(stopped == Stopped::ForeignPark ? "nIEW180#" : "pEW180#");
+            rig.poll_after(std::chrono::seconds(1));
+        } else {
+            REQUIRE_NOTHROW(driver.park());
+        }
+        if (stopped == Stopped::GotoBeforePark) {
+            rig.server.hang_up_on(":hP");
+            (void)alpacacore::test::error_code_of([&] { driver.park(); });
+        } else if (stopped == Stopped::VerifiedPark) {
+            REQUIRE(rig.start_and_wait_parked([&] { driver.abort_slew(); }));
+            rig.run_stop_check();
+            REQUIRE_FALSE(driver.get_slewing());
+            REQUIRE(rig.server.drop_connections());
+            REQUIRE(alpacacore::test::wait_until([&] { return !driver.get_connected(); }));
+        } else {
+            REQUIRE_NOTHROW(driver.abort_slew());
+            if (stopped == Stopped::ParkTwice) REQUIRE_NOTHROW(driver.abort_slew());
+        }
+        driver.set_connected(false);
+    }
+    rig.mount->set_status("nIEW180#");  // parking: the client's own Park, or another client's
+    const auto stops = rig.mount->count(":Q#");
+    driver.set_connected(true);
+    CHECK(rig.mount->count(":Q#") == stops + (repeats ? 1 : 0));
+    if (repeats) return;
+    driver.set_connected(false);
+    rig.mount->set_status("nEW180#");  // a GOTO of another client
+    driver.set_connected(true);
+    CHECK(rig.mount->count(":Q#") == stops);  // the stop is not owed any more
+}
+
+// #4029: the mount took the Park or FindHome and gave no answer to it. The stop of the Park before is not for that one.
+TEST_CASE(
+    "OnStep Telescope Driver - a Park or FindHome with no answer gets no older stop from the next Connect (#4029)",
+    "[onstep][telescope][unit][goto-safety]") {
+    const bool home = GENERATE(false, true);
+    enum class After : std::uint8_t { Silent, LinkLost, Refused };
+    const auto after = GENERATE(After::Silent, After::LinkLost, After::Refused);
+    if (home && after == After::LinkLost) return;  // a lost link stops a FindHome in any case
+    CAPTURE(home, after);
+    BoundedOnStep rig;
+    auto& driver = *rig.driver;
+    REQUIRE_NOTHROW(driver.park());
+    REQUIRE_NOTHROW(driver.abort_slew());
+    REQUIRE(rig.mount->count(":Q#") == 1);
+    const std::string command = home ? ":hC" : ":hP";
+    if (after == After::Silent) {
+        rig.mount->set_on_command([&rig, command](const std::string& received) {
+            if (received.rfind(command, 0) == 0) rig.mount->mute = true;
+        });
+    } else if (after == After::LinkLost) {
+        rig.server.hang_up_on(command);
+    } else {
+        const std::lock_guard<std::mutex> lock(rig.mount->mutex);
+        rig.mount->scripted[command] = {home ? "" : "0", "11#"};
+    }
+    REQUIRE(alpacacore::test::error_code_of([&] { home ? driver.find_home() : driver.park(); }) != 0);
+    driver.set_connected(false);
+    rig.mount->mute = false;
+    rig.mount->set_on_command({});
+    rig.mount->set_status(home ? "NhEW180#" : "nIEW180#");
+    const auto stops = rig.mount->count(":Q#");
+    driver.set_connected(true);
+    CHECK(rig.mount->count(":Q#") == stops + (after == After::Refused ? 1 : 0));
+}
+
 TEST_CASE("OnStep Telescope Driver - a synchronous GOTO that ends far from its target fails",
           "[onstep][telescope][unit][goto-safety]") {
     std::atomic<int> goto_reads_left{0};  // before the rig: its hook runs until the rig's teardown ends

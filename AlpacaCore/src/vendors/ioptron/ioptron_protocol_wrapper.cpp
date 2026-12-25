@@ -10,6 +10,7 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
+#include <alpacacore/util/command_unanswered.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/serial_io.h>
@@ -916,10 +917,14 @@ public:
         // (the reason these are sent blind) costs the whole wait, so a
         // command known never to ack passes a shorter one (pulse_guide(),
         // kPulseGuideAckWait, issue #2421).
-        if (connection_type_ == ConnectionType::Network) {
-            drain_network_stale(static_cast<int>(network_ack_wait.count()));
-        } else {
-            drain_serial_stale(static_cast<int>(serial_ack_wait.count()));
+        try {
+            if (connection_type_ == ConnectionType::Network) {
+                drain_network_stale(static_cast<int>(network_ack_wait.count()));
+            } else {
+                drain_serial_stale(static_cast<int>(serial_ack_wait.count()));
+            }
+        } catch (const AlpacaException& e) {
+            throw util::CommandUnanswered(e);
         }
     }
 

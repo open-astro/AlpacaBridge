@@ -118,7 +118,8 @@ TEST_CASE(
 
 TEST_CASE("Celestron NexStar - shared motion scenarios", "[celestron][telescope][unit][mount-scenarios]") {
     alpacacore::test::MountScenarios::run([] { return make_sequence(false); },
-                                          {.skips = {{Scenario::ParkDuringUnpark, kNoUnpark}},
+                                          {.skips = {{Scenario::UnseenGoToStopIsOwed, alpacacore::test::kNoCheckAtRest},
+                                                     {Scenario::ParkDuringUnpark, kNoUnpark}},
                                            .one_mount_per_bridge = true,
                                            .refuses_pulse_in_settle = true});
 }

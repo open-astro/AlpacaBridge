@@ -10,6 +10,7 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
+#include <alpacacore/util/command_unanswered.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/nexstar_frame.h>
@@ -311,9 +312,13 @@ public:
         }
 
         const bool still_overdue = std::exchange(reply_overdue_, true);  // stays so when the read throws
-        std::string response = read_response(require_hash_terminator, timeout_ms, binary_bytes);
-        reply_overdue_ = still_overdue;  // a stop's answer does not settle an earlier command's
-        return response;
+        try {
+            std::string response = read_response(require_hash_terminator, timeout_ms, binary_bytes);
+            reply_overdue_ = still_overdue;  // a stop's answer does not settle an earlier command's
+            return response;
+        } catch (const AlpacaException& e) {
+            throw util::CommandUnanswered(e);
+        }
     }
 
     // A byte that is already here answers no command still to come: a reply sent twice, or one that came after its

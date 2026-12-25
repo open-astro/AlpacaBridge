@@ -256,6 +256,11 @@ protected:
         no_such_step("hold_unpark_reply");
         return {};
     }
+    /// The same for the next GOTO, which the mount obeys at once.
+    virtual std::function<bool()> hold_go_to_reply() {
+        no_such_step("hold_go_to_reply");
+        return {};
+    }
     /// The commands the mount's end of the link got since the last call. Empty from a mount that keeps no record.
     virtual std::vector<std::string> take_commands() { return {}; }
     /// Runs a driver call that may wait on the mount's clock.
@@ -702,9 +707,9 @@ protected:
     void other_client_slews() override { mount_.model->goto_radec(lst_hours(), state().dec_degrees < -60 ? -50 : -75); }
     std::function<bool()> hold_unpark_reply() override {
         REQUIRE_FALSE(mount_.unpark.empty());
-        wire_.arm(Fault::Late, mount_.unpark, std::chrono::milliseconds(200));  // real time, inside the reply timeout
-        return [this] { return wire_.hit(); };
+        return hold_reply_to(mount_.unpark);
     }
+    std::function<bool()> hold_go_to_reply() override { return hold_reply_to(mount_.go_to); }
     void lose_status_reads(bool on) override { wire_.pass_only(on ? mount_.stops : std::vector<std::string>{}); }
 
     std::vector<std::string> take_commands() override { return wire_.take_commands(); }
@@ -723,6 +728,11 @@ protected:
     }
 
 private:
+    std::function<bool()> hold_reply_to(const std::string& command) {
+        wire_.arm(Fault::Late, command, std::chrono::milliseconds(200));  // real time, inside the reply timeout
+        return [this] { return wire_.hit(); };
+    }
+
     WireMount mount_;
     FaultyWire wire_;
     std::size_t faults_ = 0;

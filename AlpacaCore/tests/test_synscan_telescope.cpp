@@ -3015,6 +3015,23 @@ TEST_CASE("SynScan Link - polls that read the mount still do not clear a stop th
     check_stop_owed_after_loss(rig, !sent_later);
 }
 
+// #4029: the next AbortSlew finds nothing moving, but the failed stop before it was for a motion, and no check ran.
+TEST_CASE("SynScan Link - an AbortSlew at rest keeps the stop of a motion owed over a Disconnect (#4029)",
+          "[synscan][telescope][unit][goto-safety]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.set_tracking(true);
+    fail_stop_by_send_fault(rig, "an unstarted GOTO");
+    REQUIRE_THROWS(d.get_slewing());  // the driver has dropped the motion and keeps its error
+    REQUIRE(rig.handset.command_count('M') == 0);
+    alpacacore::test::call_stepping(rig.clock, [&] { d.abort_slew(); });
+    d.set_connected(false);
+    const int stops = rig.handset.command_count('M');
+    REQUIRE(stops == 1);
+    alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); });
+    CHECK(rig.handset.command_count('M') == stops + 1);
+}
+
 // #3739: what ends the stop owed after a motion fault. The fault is an AbortSlew of an idle mount whose stop failed to
 // send; the poll stays paused, so no answered poll clears the record first. A verified AbortSlew and a new session
 // clear it; an AbortSlew with nothing moving sends its stops unverified and leaves it owed.

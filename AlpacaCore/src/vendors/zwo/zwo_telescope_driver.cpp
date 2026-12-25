@@ -14,6 +14,7 @@
 #include <alpacacore/async_connectable.h>
 #include <alpacacore/util/async_operation.h>
 #include <alpacacore/util/client_utc_warning.h>
+#include <alpacacore/util/command_unanswered.h>
 #include <alpacacore/util/device_name.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/findhome_sensor_search.h>
@@ -2381,6 +2382,7 @@ public:
                     if (is_ms_unconfirmed_error(ex)) {
                         ALPACA_LOG_WARN("ZWO", std::string(ex.what()) + "; stopping the mount");
                         const auto stop = [&] {
+                            owe_stop();
                             protocol.abort_motion();
                             std::lock_guard<std::mutex> lock(mutex_);
                             relink_stop_.owe(clock_.now());  // #4029: until the polls see the mount at rest
@@ -4017,6 +4019,7 @@ private:
                     slew_hold_.clear();
                     write_frame_locked();
                     if (!bound_stop_failed_) ALPACA_LOG_WARN("ZWO", last_slew_error_);
+                    relink_stop_.owe();
                     lock.unlock();
                     protocol_.abort_motion();
                     lock.lock();
@@ -4026,6 +4029,7 @@ private:
                     return;
                 }
                 case BoundAction::ParkOverdue: {
+                    owe_stop();
                     protocol_.abort_motion();
                     std::lock_guard<std::mutex> lock(mutex_);
                     park_command_active_ = false;  // this Park's bound is spent
@@ -4043,6 +4047,7 @@ private:
                     return;
                 }
                 case BoundAction::HomeOverdue: {
+                    owe_stop();
                     protocol_.abort_motion();
                     std::lock_guard<std::mutex> lock(mutex_);
                     home_command_active_ = false;       // this FindHome's bound is spent
@@ -4077,10 +4082,16 @@ private:
         if (owed) relink_stop_.owe(clock_.now());  // #4029: until it is verified
     }
 
-    // #4029: the mount accepted a GOTO, Park or FindHome, or is parked already, and a stop from before that is not for
-    // it. A link that was lost during the command owes one for the new motion too.
+    // #4029: before a ":Q" of the driver's own, which can fail: with nothing sent, no poll ends the record.
+    void owe_stop() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        relink_stop_.owe();
+    }
+
+    // #4029: the mount took a GOTO, Park or FindHome, or may have taken it, or is parked already, and a stop from
+    // before that is not for it. A link that was lost during the command owes one for the new motion too.
     void end_owed_stop_locked() {
-        if (connected_.load()) relink_stop_.stop_sent();
+        if (!link_lost_at_.noted()) relink_stop_.stop_sent();
     }
 
     // The epoch a body owns moves on, so a body started late owns nothing. cancel() never blocks, so mutex_ may be
@@ -4139,6 +4150,7 @@ private:
             return connected_.load() && ctx.stop_reason() == util::StopReason::None && stop_verify_epoch_ == epoch;
         };
         bool first_call = true;
+        bool seen_moving = false;
         bool stop_went_out = true;  // false: AbortSlew's ":Q" could not be sent, so no read verifies before a resend
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -4148,7 +4160,7 @@ private:
             std::lock_guard<std::mutex> lock(mutex_);
             if (stop_verify_epoch_ != epoch) return;
             stop_unsent_ = false;
-            relink_stop_.owe(clock_.now());
+            if (relink_stop_.stop_owed() || seen_moving) relink_stop_.owe(clock_.now());  // #4029: none at rest
             if (verified) relink_stop_.stop_sent();
         };
         const auto send_stop = [&] {
@@ -4177,6 +4189,7 @@ private:
                 if (!owns_locked()) return std::nullopt;
             }
             const StatusInfo status = protocol_.get_status();
+            seen_moving = seen_moving || !status.stop_or_tracking;
             return util::MotionStatusReading{!status.stop_or_tracking, clock_.now()};
         };
         const auto read_position = [&]() -> std::optional<util::PositionReading> {
@@ -4236,6 +4249,7 @@ private:
     // failing (`fault`; the commands are blind), is owed by the next Connect.
     void stop_motion_before_close(std::string fault) {
         std::vector<std::string> stops;
+        bool jogs = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             const auto jogging = [this](int axis) { return manual_axis_slewing_[axis] || motion_owner_.jogging(axis); };
@@ -4245,7 +4259,8 @@ private:
             if ((jogging(0) && move_axis_cap_.stop_begun(0)) || (jogging(1) && move_axis_cap_.stop_begun(1))) {
                 relink_stop_.owe();
             }
-            if (stops.empty() && !stop_unsent_) return;
+            jogs = !stops.empty();
+            if (!jogs && !stop_unsent_) return;
             if (stop_unsent_ || (!own_goto_in_flight_locked() && !park_command_active_ && !home_command_active_)) {
                 stops.emplace_back(":Q");
                 if (manual_axis_tracking_restore_[0].value_or(false) ||
@@ -4261,7 +4276,7 @@ private:
         if (fault.empty()) return;
         ALPACA_LOG_WARN("ZWO", "Disconnect: stopping the mount failed: " + fault);
         std::lock_guard<std::mutex> lock(mutex_);
-        relink_stop_.note_link_lost(true);
+        relink_stop_.note_link_lost(jogs);  // a ":Q" that never went out is owed already, but not to a mount at rest
     }
 
     // open-astro#720 fence, for MoveAxis, FindHome, Park, AbortSlew, Sync and Unpark, and before the GOTO slot's
@@ -4344,11 +4359,9 @@ private:
     bool send_goto_start(std::uint64_t claim, double target_ra, double target_dec) {
         try {
             if (!protocol_.goto_target()) return false;
-        } catch (const AlpacaException& ex) {
-            if (is_ms_unconfirmed_error(ex) || ex.error_code() == AlpacaError::NotConnected) {
-                std::lock_guard<std::mutex> lock(mutex_);
-                watch_goto_locked(claim, std::nullopt);
-            }
+        } catch (const util::CommandUnanswered&) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            watch_goto_locked(claim, std::nullopt);
             throw;
         }
         seams_.goto_send(":MS accepted");  // test seam

@@ -10,6 +10,7 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
+#include <alpacacore/util/command_unanswered.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/nexstar_frame.h>
@@ -353,7 +354,7 @@ public:
             if (alpacacore::logging::get_log_level() == alpacacore::logging::LogLevel::Trace) {
                 ALPACA_LOG_TRACE("SynScan", "HC " + printable(command) + " -> " + e.what());
             }
-            throw;
+            throw util::CommandUnanswered(e);
         }
     }
 

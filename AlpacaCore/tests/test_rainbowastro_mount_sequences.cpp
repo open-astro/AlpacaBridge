@@ -117,6 +117,7 @@ TEST_CASE("Rainbow Astro - shared motion scenarios", "[rainbowastro][telescope][
     alpacacore::test::MountScenarios::run([] { return std::make_unique<RainbowSequence>(); },
                                           {.skips =
                                                {
+                                                   {Scenario::UnseenGoToStopIsOwed, alpacacore::test::kNoCheckAtRest},
                                                    {Scenario::JogEndsGoTo, kNoJogInGoTo},
                                                    {Scenario::CappedJogEndsGoTo, kNoJogInGoTo},
                                                    {Scenario::JogOverHome, kNoJogInGoTo},

@@ -15,6 +15,7 @@
 #include <alpacacore/util/async_operation.h>
 #include <alpacacore/util/auto_detect.h>
 #include <alpacacore/util/client_utc_warning.h>
+#include <alpacacore/util/command_unanswered.h>
 #include <alpacacore/util/connection_resolver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/findhome_sensor_search.h>
@@ -2351,12 +2352,13 @@ public:
             parking_ = false;
             if (!stop_error.empty()) {
                 last_slew_error_ = "AbortSlew stop failed: " + stop_error;
-                note_stop_unverified_locked(/*stop_went_out=*/false);
+                note_stop_unverified_locked(/*stop_went_out=*/false, was_moving);
                 // The mount may still be moving: leave Slewing and the rest of the slew state as they were.
                 throw AlpacaException("AbortSlew stop failed: " + stop_error, AlpacaError::DriverException);
             }
             if (was_moving || motion_stop_unverified_) {
-                note_stop_unverified_locked(/*stop_went_out=*/true);  // a stop is out now: polls from here may clear it
+                // A stop is out now: polls from here may clear it.
+                note_stop_unverified_locked(/*stop_went_out=*/true, was_moving);
             }
             hold_tracking_reads_locked();  // the stops went out: the handset reads a moving mode while the axes settle
             if (was_moving) {
@@ -2790,7 +2792,7 @@ private:
             dec = manual_axis_slewing_[1];
             mode = held_tracking_mode_locked();
             // #4029: a stop that no check has verified, the one of a MoveAxis time limit included.
-            if (motion_stop_unverified_ || (ra && move_axis_cap_.stop_begun(0)) ||
+            if ((motion_stop_unverified_ && unverified_stop_was_of_motion_) || (ra && move_axis_cap_.stop_begun(0)) ||
                 (dec && move_axis_cap_.stop_begun(1))) {
                 owe_relink_stop_locked();
             }
@@ -2938,7 +2940,9 @@ private:
     // A stop after a motion fault that was not verified: the driver drops the motion state, but the mount may still
     // be moving (#3739). It counts for the link-loss record until the polls show the mount stopped, or, when no stop
     // went out, until one does: a motion slower than the still tolerance reads as stopped (#3905). mutex_ held.
-    void note_stop_unverified_locked(bool stop_went_out) {
+    // `of_motion` false: the AbortSlew of a mount at rest, which a Disconnect does not owe to the next Connect (#4029).
+    void note_stop_unverified_locked(bool stop_went_out, bool of_motion = true) {
+        unverified_stop_was_of_motion_ = of_motion || (motion_stop_unverified_ && unverified_stop_was_of_motion_);
         motion_stop_unverified_ = true;
         motion_stop_went_out_ = stop_went_out;
         ++motion_stop_unverified_epoch_;
@@ -4972,11 +4976,12 @@ private:
         const auto send = [&] {
             const bool over_jog = jogs[0] || jogs[1];
             if (over_jog && !end_replaced_jogs(jogs, owns, restore_mode)) return;
-            fn();
+            util::send_new_motion(fn, [this] {
+                const std::lock_guard<std::mutex> state(mutex_);
+                motion_stop_unverified_ = false;
+            });
             sent = true;
             if (over_jog) clear_replaced_jogs(jogs);  // an accepted GOTO drives both axes, answered stops or not
-            const std::lock_guard<std::mutex> state(mutex_);
-            motion_stop_unverified_ = false;  // #4029: nor does an earlier stop count for it
         };
         try {
             (void)send_in_turn(lock, owns_at_turn, send);
@@ -5691,6 +5696,7 @@ private:
     // test (#3769), a verified stop, an accepted GOTO or the session reset clear it; the epoch keeps a poll whose
     // exchange came before a failure from counting. Under mutex_.
     bool motion_stop_unverified_ = false;
+    bool unverified_stop_was_of_motion_ = false;
     bool motion_stop_went_out_ = false;  // false: every send of that stop failed, so no poll clears the record (#3905)
     std::uint64_t motion_stop_unverified_epoch_ = 0;
     util::StopVerifier motion_stop_check_{util::MotionTime{}};  // what the polls since the failure have shown

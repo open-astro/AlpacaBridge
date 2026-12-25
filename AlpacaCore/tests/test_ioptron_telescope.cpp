@@ -4574,6 +4574,32 @@ TEST_CASE("iOptron AbortSlew - the stop of a parked mount is not sent again by t
     driver->set_connected(false);
 }
 
+// #4029: the mount took the Park or FindHome before the link was lost, and the stop from before is not for that one.
+TEST_CASE("iOptron Link - a Park or FindHome whose link is lost after the command gets no older stop (#4029)",
+          "[ioptron][telescope][unit][fake][link-lost]") {
+    const bool park = GENERATE(true, false);
+    const bool taken = GENERATE(true, false);  // or the link is lost before the command, and the stop is still owed
+    CAPTURE(park, taken);
+    FakeTaskClock clock;
+    MovablePort port;
+    PtyIoptronMount mount("0012");
+    port.point_at(mount.slave_path());
+    auto driver = link_driver(serial_endpoint(port.path()), clock);
+    mount.model().set_system_status(2);  // it slews at the Connect
+    driver->set_connected(true);
+    REQUIRE(driver->get_slewing());
+    REQUIRE_NOTHROW(driver->abort_slew());  // no check verifies it: the clock stands
+    REQUIRE(mount.model().count(":Q#") == 1);
+    mount.unplug_on(on_command(!taken ? ":GLS#" : park ? ":MP1#" : ":MH#"));
+    require_alpaca_error([&] { park ? driver->park() : driver->find_home(); }, AlpacaError::NotConnected);
+    REQUIRE(mount.unplugged());
+    PtyIoptronMount replacement("0012");
+    port.point_at(replacement.slave_path());
+    driver->set_connected(true);
+    CHECK(replacement.model().count(":Q#") == (taken ? 0 : 1));
+    driver->set_connected(false);
+}
+
 // #4029: the poll sends nothing here, so only the stop check can end the record of the stop.
 TEST_CASE("iOptron AbortSlew - a stop that its check verified is not sent again by the next Connect (#4029)",
           "[ioptron][telescope][unit][fake]") {
