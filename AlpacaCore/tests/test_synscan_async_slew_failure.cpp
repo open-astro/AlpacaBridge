@@ -5591,9 +5591,10 @@ TEST_CASE("SynScan async - a Disconnect during the check of a refused start's st
     alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
     REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
-    alpacacore::vendor::synscan::seams_for_testing(*driver).slew_spawn.set([](std::function<void()>) -> std::thread {
-        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
-    });
+    alpacacore::vendor::synscan::seams_for_testing(*driver).slew_spawn.set(
+        [](const std::function<void()>&) -> std::thread {
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        });
     auto refused = std::async(std::launch::async, [&] {
         return alpacacore::test::error_code_of([&] { driver->slew_to_coordinates_async(5.6, 21.0); });
     });

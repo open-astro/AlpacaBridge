@@ -4571,6 +4571,26 @@ TEST_CASE("iOptron AbortSlew - the stop of a parked mount is not sent again by t
     driver->set_connected(false);
 }
 
+// #4029: the poll sends nothing here, so only the stop check can end the record of the stop.
+TEST_CASE("iOptron AbortSlew - a stop that its check verified is not sent again by the next Connect (#4029)",
+          "[ioptron][telescope][unit][fake]") {
+    FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    alpacacore::test::MotionWorker check;
+    io::seams_for_testing(*driver).stop_verify_spawn.set(check.spawn());
+    io::set_state_poll_paused_for_testing(*driver, true);
+    driver->abort_slew();
+    REQUIRE(check.parked(clock));
+    advance_verify_for(clock, std::chrono::seconds(4));
+    REQUIRE(mount.count(":Q#") == 1);
+    driver->set_connected(false);
+    driver->set_connected(true);
+    CHECK(mount.count(":Q#") == 1);
+    driver->set_connected(false);
+}
+
 // #1298: the LST helper cut UTC to whole seconds.
 TEST_CASE("iOptron Telescope Driver - SiderealTime follows the clock to under a second",
           "[ioptron][telescope][unit][fake]") {

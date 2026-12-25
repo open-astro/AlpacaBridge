@@ -14,6 +14,7 @@
 
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/motion_guards.h>
 #include <alpacacore/vendor/celestron/celestron_protocol_wrapper.h>
 #include <alpacacore/vendor/celestron/celestron_telescope_driver.h>
 
@@ -1314,12 +1315,8 @@ TEST_CASE("Celestron motion owner - a home search's stop that lost its check is 
     });
     auto client =
         std::async(std::launch::async, [&] { disconnect ? driver.set_connected(false) : driver.move_axis(0, 0.5); });
-    if (disconnect) {
-        CHECK(wait_until([&] { return disconnecting.load(); }, 5s));
-        std::this_thread::sleep_for(100ms);  // for the Disconnect to cancel the sender; its check owes the stop too
-    } else {
-        CHECK(wait_until([&] { return queued == 1; }, 5s));
-    }
+    // The Disconnect ends the sender before or after it starts the check of its stop: the stop is owed both ways.
+    CHECK(wait_until([&] { return disconnect ? disconnecting.load() : queued == 1; }, 5s));
     wire.release();
     CHECK_NOTHROW(client.get());
     seams.send_queued.set({});
@@ -1353,4 +1350,28 @@ TEST_CASE("Celestron motion owner - a verified stop of a home search is not sent
     driver.set_connected(false);
     REQUIRE(alpacacore::test::settle_connected(driver, true, std::chrono::seconds(10)));
     CHECK(rig.st->cancel_goto_count == stops);
+}
+
+// #4029: the mount reads as at rest here, which proves nothing while no stop was answered: a slow
+// motion reads the same.
+TEST_CASE("Celestron motion owner - stops that the mount never answered are sent by the next Connect (#4029)",
+          "[celestron][telescope][motion-owner][goto-safety]") {
+    NexstarRig rig(300, kKnownModel);
+    auto& driver = *rig.driver;
+    driver.slew_to_coordinates_async(5.5, 20.0);
+    REQUIRE(wait_until([&] { return rig.st->goto_count.load() > 0; }, 5s));
+    rig.lose_cancels = 1000;
+    require_alpaca_error([&] { driver.abort_slew(); }, alpacacore::AlpacaError::DriverException);
+    REQUIRE(advance_until(rig.clock, [&] {
+        return slewing_error(driver).find(alpacacore::util::kStopNotVerifiedText) != std::string::npos;
+    }));
+    for (int n = 0; n < 12; ++n) {  // past the 8 s hold of Slewing, in which the poll does not read it
+        step_virtual(rig.clock, 1s);
+        REQUIRE(cel::poll_status_now_for_testing(driver));
+    }
+    driver.set_connected(false);
+    rig.lose_cancels = 0;
+    REQUIRE(rig.st->cancel_goto_count == 0);
+    REQUIRE(alpacacore::test::settle_connected(driver, true, std::chrono::seconds(10)));
+    CHECK(rig.st->cancel_goto_count == 1);
 }

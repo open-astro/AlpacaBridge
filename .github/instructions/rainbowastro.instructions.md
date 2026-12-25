@@ -159,8 +159,8 @@ stale means per getter:
   still answers, and Tracking goes back to what it was. Then the written presets are restored: a write to the selected
   preset retimes an axis that still moves. A stop that did not go out, an unanswered `:AT#`, or a poll that was
   already failing owes the stop to the next Connect (`relink_stop_`), and the presets wait for that Connect too. So does
-  a stop of a time limit that is not verified. Every `:Q#` for a motion is owed from its send until a check verifies it
-  or the mount accepts a GOTO, Park or FindHome (`stop_motion_wire_locked()`, #4029). The
+  a stop of a time limit that is not verified. Every `:Q#` for a motion is owed from its send until a check verifies it,
+  status polls show the mount at rest or the mount accepts a GOTO, Park or FindHome (`stop_motion_wire_locked()`, #4029). The
   Disconnect waits behind one exchange, not the rest of a poll tick, and a silent mount costs it one `:AT#` timeout.
   `TODO(rainbowastro-hw):` checked on the fake only.
 - Guide rate: one value for both axes (`:Cu0=`, 0.1x to 1.0x sidereal); a write to either axis sets both, and a write

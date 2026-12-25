@@ -258,6 +258,7 @@ private:
         void stop_slewing() const {
             driver_.relink_stop_.owe();
             call([](auto& p) { p.stop_slewing(); });
+            driver_.relink_stop_.owe(driver_.clock_.now());
         }
         void set_tracking(bool tracking) const {
             call([tracking](auto& p) {
@@ -3135,6 +3136,9 @@ private:
         if (!frame.status_known) {
             return;  // the seed's status read failed: nothing to settle
         }
+        if (frame.position_known) {
+            relink_stop_.note_poll(reports_motion(frame.status), {frame.ra_hours, frame.dec_degrees}, sampled_at);
+        }
         ingest_status_locked(frame.status, sampled_at);
         check_zero_search_started_locked(frame.status, sampled_at);
         // A GOTO the driver no longer follows (it landed, a MoveAxis took over, the next slew was refused, a stop was
@@ -5479,9 +5483,9 @@ private:
     mutable util::UtcOffset utc_offset_;
     mutable bool slew_in_progress_ = false;
     // Issue #2396 (AB-9): the next Connect that opens the port sends :Q# first. A GOTO or MoveAxis was running when the
-    // link was lost, or a stop that the driver sent is not verified (#4029). A verified stop check or an accepted GOTO,
-    // Park or FindHome ends it. It brings no Tracking command: the restore of a stop ends with its session
-    // (forget_motion_tracking_locked(), #4032). Under mutex_.
+    // link was lost, or a stop that the driver sent is not verified (#4029). A verified stop check, polls of a mount at
+    // rest or an accepted GOTO, Park or FindHome end it. It brings no Tracking command: the restore of a stop ends with
+    // its session (forget_motion_tracking_locked(), #4032). Under mutex_.
     mutable util::RelinkMotionStop relink_stop_;
     // Under mutex_: a fresh status showed the mount stopped while slew_in_progress_ was still set (nobody read
     // Slewing). Reset by every GOTO initiator, by dispatch_slew_command_locked() and by a settle trim dispatch.

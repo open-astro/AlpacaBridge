@@ -2111,12 +2111,12 @@ public:
             // FindHome, which keep their own limit when it fails: a later ":Q" would stop a Park that then reads as
             // parked, and a jog whose flag stays.
             std::lock_guard<std::mutex> lock(mutex_);
-            relink_stop_.owe();  // #4029: until a stop is verified, these too
             if (!jog_park_or_home_locked()) {
                 if (goto_watch_) goto_watch_->target.reset();  // where this GOTO stops is no missed target
                 stop_unsent_ = true;
                 request_stop_verify_locked();
             }
+            relink_stop_.owe();  // #4029: these are owed too, and no poll ends a stop that did not go out
         }
         seams_.initiator("AbortSlew");
         protocol_.abort_motion();
@@ -2372,7 +2372,12 @@ public:
                     // stays until a poll sees the mount at rest (#3921).
                     if (is_ms_unconfirmed_error(ex)) {
                         ALPACA_LOG_WARN("ZWO", std::string(ex.what()) + "; stopping the mount");
-                        if (!send(":Q", [&] { protocol.abort_motion(); })) {
+                        const auto stop = [&] {
+                            protocol.abort_motion();
+                            std::lock_guard<std::mutex> lock(mutex_);
+                            relink_stop_.owe(clock_.now());  // #4029: until the polls see the mount at rest
+                        };
+                        if (!send(":Q", stop)) {
                             abandon();
                             return;
                         }
@@ -3384,6 +3389,7 @@ private:
         if (!connected_.load() || poll_stop_.load()) return;
         auto& protocol = protocol_;
         const auto token = snapshot_.begin_poll();
+        const auto began = clock_.now();
         PolledFrame frame;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -3468,6 +3474,7 @@ private:
                 frame.status->at_home = false;
             }
             if (!snapshot_.publish(token, frame)) return;
+            relink_stop_.note_poll(!status->stop_or_tracking, {eq->ra_hours, eq->dec_degrees}, began);
             cached_status_ = status;  // Control paths keep raw telemetry, not the guarded client frame.
             cached_equatorial_ = eq;
             tracking_state_cached_ = *frame.tracking;
@@ -4056,7 +4063,7 @@ private:
 
     void request_stop_verify_locked() {
         stop_verify_pending_ = true;
-        relink_stop_.owe();  // #4029: until the check verifies the stop
+        relink_stop_.owe(clock_.now());  // #4029: until it is verified
     }
 
     // #4029: the mount accepted a GOTO, Park or FindHome, which a stop from before it is not for. A link that was lost
@@ -4128,7 +4135,9 @@ private:
         }
         const auto stop_reached_mount = [&] {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (stop_verify_epoch_ == epoch) stop_unsent_ = false;
+            if (stop_verify_epoch_ != epoch) return;
+            stop_unsent_ = false;
+            relink_stop_.owe(clock_.now());
         };
         const auto send_stop = [&] {
             if (util::caller_sent_first_stop(first_call, stop_went_out)) return;
@@ -4170,9 +4179,11 @@ private:
         try {
             if (util::run_verified_stop(ctx, clock_, hooks)) {
                 stop_reached_mount();
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    if (owns_locked()) relink_stop_.stop_sent();
+                }
                 ALPACA_LOG_DEBUG("ZWO", "The stop is verified");
-                std::lock_guard<std::mutex> lock(mutex_);
-                if (owns_locked()) relink_stop_.stop_sent();
             }
         } catch (const AlpacaException& ex) {
             std::lock_guard<std::mutex> lock(mutex_);

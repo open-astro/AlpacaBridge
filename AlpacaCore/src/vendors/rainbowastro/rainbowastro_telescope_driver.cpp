@@ -1459,11 +1459,13 @@ private:
         if (!connected_.load() || stopped()) return;
         const auto previous = polled_.read();
         const auto token = polled_.begin_poll();
+        const auto began = clock_.now();
         std::optional<PolledFrame> frame =
             sample_locked(lock, tick, previous ? previous->value : PolledFrame{}, yield, stopped);
         if (!frame) {
             return;
         }
+        relink_stop_.note_poll(frame->mount_slewing, {frame->ra_hours, frame->dec_degrees}, began);
         publish_frame_locked(token, *frame);
     }
 
@@ -2408,8 +2410,10 @@ public:
         if (goto_running) {
             ++expected_mme_;  // the MME this :Q# makes a running GoTo send is the driver's own (B.4)
         }
-        if (motion_active_locked()) relink_stop_.owe();
-        const SendResult sent = wire().call([](RainbowAstroProtocolWrapper& protocol) { return protocol.stop_all(); });
+        const SendResult sent =
+            motion_active_locked() || relink_stop_.stop_owed()
+                ? stop_motion_wire_locked()
+                : wire().call([](RainbowAstroProtocolWrapper& protocol) { return protocol.stop_all(); });
         if (!sent.ok()) {
             if (goto_running && expected_mme_ > 0) {
                 --expected_mme_;
@@ -3089,8 +3093,9 @@ private:
 
     // :Q# for a motion. The stop is owed until a check verifies it, sent or not (relink_stop_, #4029).
     SendResult stop_motion_wire_locked() {
-        relink_stop_.owe();
-        return wire().call([](RainbowAstroProtocolWrapper& protocol) { return protocol.stop_all(); });
+        SendResult sent = wire().call([](RainbowAstroProtocolWrapper& protocol) { return protocol.stop_all(); });
+        relink_stop_.owe(sent.ok() ? std::optional(clock_.now()) : std::nullopt);
+        return sent;
     }
 
     // A verified stop the driver's own :Q# made: an MME read within kExpectedMmeWindow from now is still its own. A
@@ -3945,7 +3950,7 @@ private:
         ClientIo io(*this);
         if (!owns_stop_check_locked(check, ctx)) return;
         ALPACA_LOG_WARN(kLogTag, check.who + ": the mount still reports motion; sending :Q# again");
-        const SendResult sent = stop_motion_wire_locked();
+        const SendResult sent = wire().call([](RainbowAstroProtocolWrapper& protocol) { return protocol.stop_all(); });
         if (!sent.ok()) {
             throw_reply_failure_locked(sent, check.who + " stop");
         }
@@ -4870,8 +4875,8 @@ private:
     RateRegister rates_;
     util::MotionOwner motion_owner_;
     // The next Connect stops the mount first: a motion ran when the link was lost, or a :Q# for a motion is not
-    // verified (#4029). A verified stop or an accepted GOTO, Park or FindHome ends it, a Disconnect does not. Under
-    // mutex_.
+    // verified (#4029). A verified stop, polls of a mount at rest or an accepted GOTO, Park or FindHome end it, a
+    // Disconnect does not. Under mutex_.
     util::RelinkMotionStop relink_stop_;
     std::optional<GotoWatch> goto_watch_;
     std::optional<KeptMotionError> motion_error_;

@@ -5804,6 +5804,56 @@ TEST_CASE("OnStep Telescope Driver - a relink stop that could not be sent is sen
     CHECK_FALSE(rig.driver->get_slewing());
 }
 
+// #4029: neither do the polls that read the mount as still end the record of stops that never went out.
+TEST_CASE("OnStep Telescope Driver - stops that could not be sent are sent by the next Connect (#4029)",
+          "[onstep][telescope][unit][goto-safety]") {
+    BoundedOnStep rig;
+    OnStepStopFault fault;
+    fault.on = true;
+    require_alpaca_error([&] { rig.driver->abort_slew(); }, alpacacore::AlpacaError::DriverException);
+    for (int n = 0; n < 4; ++n) rig.poll_after(std::chrono::seconds(1));
+    rig.driver->set_connected(false);
+    fault.on = false;
+    REQUIRE(rig.mount->count(":Q#") == 0);
+    rig.driver->set_connected(true);
+    CHECK(rig.mount->count(":Q#") == 1);
+}
+
+// #4029: a motion command ends the check of the stop before it. When its send fails, the stop is still owed.
+TEST_CASE(
+    "OnStep Telescope Driver - a GOTO that fails after a lost AbortSlew leaves the stop to the next Connect (#4029)",
+    "[onstep][telescope][unit][goto-safety]") {
+    BoundedOnStep rig;
+    {
+        OnStepStopFault fault;
+        fault.on = true;
+        require_alpaca_error([&] { rig.driver->abort_slew(); }, alpacacore::AlpacaError::DriverException);
+    }
+    rig.mount->overlong_goto = true;
+    REQUIRE_THROWS_AS(rig.driver->slew_to_coordinates_async(12.0, 45.0), alpacacore::AlpacaException);
+    REQUIRE(rig.mount->count(":MS#") == 1);
+    rig.driver->set_connected(false);
+    REQUIRE(rig.mount->count(":Q#") == 0);
+    rig.driver->set_connected(true);
+    CHECK(rig.mount->count(":Q#") == 1);
+}
+
+// #3904, #4029: the Disconnect stops a MoveAxis with the axis stops, and a :Q# is owed for those that do not go out.
+TEST_CASE(
+    "OnStep Telescope Driver - a MoveAxis whose stops the Disconnect could not send is stopped by the next Connect",
+    "[onstep][telescope][unit][goto-safety]") {
+    BoundedOnStep rig;
+    OnStepStopFault fault;
+    REQUIRE_NOTHROW(rig.driver->move_axis(0, 1.0));
+    fault.on = true;
+    rig.driver->set_connected(false);
+    fault.on = false;
+    REQUIRE(fault.failed.load() > 0);
+    REQUIRE(rig.mount->count(":Q#") == 0);
+    rig.driver->set_connected(true);
+    CHECK(rig.mount->count(":Q#") == 1);
+}
+
 TEST_CASE("OnStep Telescope Driver - a synchronous GOTO that ends far from its target fails",
           "[onstep][telescope][unit][goto-safety]") {
     std::atomic<int> goto_reads_left{0};  // before the rig: its hook runs until the rig's teardown ends

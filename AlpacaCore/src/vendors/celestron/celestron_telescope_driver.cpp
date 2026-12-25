@@ -1528,13 +1528,22 @@ public:
     // answered (#742). The wrapper's per-link lock serialises them, so the caller has mutex_ free (decision 0016). An
     // answered stop does not end goto_axes_: only a read of the mount says that it obeyed. The stop of a home search is
     // therefore owed from here until a check verifies it (#4029): a Disconnect or a newer command can keep the sender
-    // from starting that check. Call it in the send gate (or a Connect), so no newer motion went out before this lock.
+    // from starting that check. A stop that is owed already gets the time of this one once the mount answers it, so the
+    // polls count. Call it in the send gate (or a Connect), so no newer motion went out before this lock.
     std::string stop_park_slew_wire() const {
         std::string stop_error = util::stop_goto_and_axes(wrapper_);
         const std::lock_guard<std::mutex> state(mutex_);
-        if (goto_axes_ != 0 && goto_is_home_) relink_stop_.owe();
+        if (home_search_left_locked() || (stop_error.empty() && relink_stop_.stop_owed())) owe_stop_locked(stop_error);
         return stop_error;
     }
+
+    // relink_stop_, for a stop that went out unless `stop_error` says why it did not (#4029).
+    void owe_stop_locked(const std::string& stop_error) const {
+        relink_stop_.owe(stop_error.empty() ? std::optional(clock_.now()) : std::nullopt);
+    }
+
+    // #4014: a home search may still drive an axis, and only a stop check tells whether it ended.
+    bool home_search_left_locked() const { return goto_axes_ != 0 && goto_is_home_; }
 
     void clear_motion_errors_locked() {
         last_slew_error_.clear();
@@ -1844,7 +1853,7 @@ public:
         const std::string stop_error = stop_park_slew(lock, owns);
         if (!owns()) {
             // #4029: a Disconnect ended this body before the check of its stop could start.
-            if (verify_stop || !stop_error.empty()) relink_stop_.owe();
+            if (verify_stop || !stop_error.empty()) owe_stop_locked(stop_error);
             return;
         }
         parking_ = false;
@@ -1871,7 +1880,7 @@ public:
         const std::string stop_error = stop_park_slew(lock, owns);
         if (!owns()) {
             // #4029: a Disconnect ended this body before the check of its stop could start.
-            if (verify_stop || !stop_error.empty()) relink_stop_.owe();
+            if (verify_stop || !stop_error.empty()) owe_stop_locked(stop_error);
             return;
         }
         if (stop_error.empty()) {
@@ -2879,9 +2888,9 @@ public:
     void start_stop_check(std::unique_lock<std::mutex>& lock, const char* who, const std::string& stop_error,
                           bool verify_answered = false) {
         const bool stop_answered = stop_error.empty();
-        if (stop_answered && !verify_answered && (goto_axes_ == 0 || !goto_is_home_)) return;
+        if (stop_answered && !verify_answered && !home_search_left_locked()) return;
         set_slewing_locked(true);
-        relink_stop_.owe();
+        owe_stop_locked(stop_error);
         if (!stop_answered && link_lost()) return;
         const util::MotionClaim watch = motion_owner_.observe(util::MotionOwner::kBothAxes);
         stop_check_ = watch;
@@ -4102,11 +4111,16 @@ private:
                 site_info_valid_ = true;
             }
         }
+        const auto began = clock_.now();
         const Sample sample = sample_raw(plan);
         seams_.status_poll_after_sample();
         std::lock_guard<std::mutex> lock(mutex_);
         if (session_gone_locked()) {  // a hangup a slow field swallowed in the sample is still a lost link
             return std::nullopt;
+        }
+        // Slewing is read only while the driver runs no motion.
+        if (const auto& slewing = sample.slewing) {
+            relink_stop_.note_poll(*slewing, {sample.ra_hours, sample.dec_degrees}, began);
         }
         const auto previous = polled_.read();
         return decode_sample(sample, previous ? previous->value : PolledFrame{});
@@ -4924,8 +4938,9 @@ private:
     // connect_session() that opens the port sends the stops before anything else. #4029: a stop of this session is owed
     // too, from its start_stop_check() (a home search's from its send) until the check verifies it. Kept across a
     // failed open and a Disconnect, since the mount may still be moving then too, and kept when the stop fails, whether
-    // the Connect then completes or not; only a verified stop or an accepted GOTO, Park or FindHome ends it. Under
-    // mutex_, but for connect_session(), which reads it with every other user kept out.
+    // the Connect then completes or not; only a verified stop, polls of a mount at rest (note_poll()) or an accepted
+    // GOTO, Park or FindHome end it. Under mutex_, but for connect_session(), which reads it with every other user kept
+    // out.
     mutable util::RelinkMotionStop relink_stop_;
     // #2409: the claim of each axis's running MoveAxis, so the cap's stop (move_axis_cap_hooks()) acts only
     // while that MoveAxis still owns the axis. Under mutex_.

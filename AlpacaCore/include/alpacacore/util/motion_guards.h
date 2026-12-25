@@ -430,21 +430,39 @@ inline void check_sync_bound(std::string_view label, const MountPosition& curren
  * The stop a relink owes (#2405, #2396 AB-9): a link lost while a GoTo or a MoveAxis was running leaves the mount
  * moving with nobody in control, so the next Connect sends the stop before any other command. The driver notes each
  * loss with whether it owned such a motion then, asks stop_owed() at Connect and calls stop_sent() once the stop went
- * out, or, where a check follows it, once the check has verified it. Only that clears it: a Disconnect leaves it owed
- * (decision 0009, alternative E), and a failed stop is tried again at the next Connect. A driver that checks its stops
- * also calls owe() for each stop of a running session, so that a session which ends before the check has verified the
- * stop leaves it to the next Connect, and stop_sent() when the mount accepts a new GOTO, Park or FindHome, which that
- * stop is not for (#4029). Not thread-safe: the driver guards it with its state lock.
+ * out, or, where a check follows it, once the check has verified it. A Disconnect leaves it owed (decision 0009,
+ * alternative E), and a failed stop is tried again at the next Connect. A driver that checks its stops also calls
+ * owe() for each stop of a running session, so that a session which ends before the check has verified the stop leaves
+ * it to the next Connect, and stop_sent() when the mount accepts a new GOTO, Park or FindHome, which that stop is not
+ * for (#4029). Another command can end the check with no verdict, so the driver also gives each status poll to
+ * note_poll(). Not thread-safe: the driver guards it with its state lock.
  */
 class RelinkMotionStop {
 public:
-    void note_link_lost(bool goto_or_move_axis_active) { owed_ = owed_ || goto_or_move_axis_active; }
-    void owe() { owed_ = true; }
+    void note_link_lost(bool goto_or_move_axis_active) {
+        if (goto_or_move_axis_active) owe();
+    }
+    /// `sent_at`: when the stop went out; absent while none is known to have, and then no poll ends the record: a
+    /// motion slower than the still tolerance reads as stopped (#3905).
+    void owe(std::optional<MotionTime> sent_at = std::nullopt) {
+        owed_ = true;
+        went_out_ = sent_at.has_value();
+        still_.restart(sent_at.value_or(MotionTime{}));
+    }
     bool stop_owed() const { return owed_; }
     void stop_sent() { owed_ = false; }
 
+    /// One status poll, whose reads began at `began`. The record ends when the polls after the stop show the mount at
+    /// rest, by the test of the stop check: no motion, and two still positions. `moving`: the mount's own flag.
+    void note_poll(bool moving, const MountPosition& position, MotionTime began) {
+        if (!owed_ || !went_out_) return;
+        if (still_.feed(PositionReading{position, began}) && !moving) owed_ = false;
+    }
+
 private:
     bool owed_ = false;
+    bool went_out_ = false;
+    StillnessCheck still_{MotionTime{}};
 };
 
 }  // namespace alpacacore::util

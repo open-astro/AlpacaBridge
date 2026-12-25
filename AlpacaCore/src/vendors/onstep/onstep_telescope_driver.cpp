@@ -2106,8 +2106,9 @@ public:
         begin_motion_command_locked();
         refresh_status_locked();  // a control-path read, written through (decision 0010)
         if (const MountStatus status = frame_status_locked(); status.is_at_home || status.is_homing) {
-            motion_error_.reset();  // a new command: an earlier failure is not this call's
-            return;                 // there, or on its way
+            motion_error_.reset();     // a new command: an earlier failure is not this call's
+            relink_stop_.stop_sent();  // nor an earlier stop (#4029)
+            return;                    // there, or on its way
         }
         read_home_geometry_locked();
         start_park_or_home_locked(lock, "FindHome", true);
@@ -2120,8 +2121,9 @@ public:
         begin_motion_command_locked();
         refresh_status_locked();  // a control-path read, written through (decision 0010)
         if (const MountStatus status = frame_status_locked(); status.is_parked || status.is_parking) {
-            motion_error_.reset();  // a new command: an earlier failure is not this call's
-            return;                 // ASCOM: Park() on an already-parked mount is a no-op; one already parking too.
+            motion_error_.reset();     // a new command: an earlier failure is not this call's
+            relink_stop_.stop_sent();  // nor an earlier stop (#4029)
+            return;                    // ASCOM: Park() on an already-parked mount is a no-op; one already parking too.
         }
         start_park_or_home_locked(lock, "Park", false);
     }
@@ -2468,13 +2470,13 @@ public:
         for (int axis = 0; axis < 2 && error.empty(); ++axis) {
             if (!manual_axis_slewing_[axis]) continue;
             jogging = true;
-            if (move_axis_cap_.stop_begun(axis)) stop_unverified_ = true;
+            if (move_axis_cap_.stop_begun(axis)) relink_stop_.owe();
             error = stop_axis_locked(axis);
         }
         if (jogging && error.empty()) error = polled_.fault();
         if (error.empty()) return;
         ALPACA_LOG_WARN("OnStep", "Disconnect: stopping MoveAxis failed: " + error);
-        stop_unverified_ = true;
+        relink_stop_.owe();
     }
 
     // The stops this driver sends, from AbortSlew, MoveAxis(axis, 0) (stop_axis_locked()), the stops before
@@ -2483,11 +2485,10 @@ public:
     // so one lost command cannot skip the others (#781). They go through Wire: the operation lock keeps
     // them together, and mutex_ is free while they are on the wire (decision 0016, #1449). Returns the
     // first error, empty when every stop went out; `on_failure`, when set, also sees each failure with the
-    // command it was. A :Q# is owed until its check verifies it, sent or not (stop_unverified_, #4029).
+    // command it was. A :Q# is owed until its check verifies it, sent or not (relink_stop_, #4029).
     std::string send_stops_locked(bool abort_goto, std::initializer_list<int> directions,
                                   const std::function<void(const char*, const std::string&)>& on_failure = nullptr,
                                   std::string stop_error = {}) const {
-        if (abort_goto) stop_unverified_ = true;
         const Wire protocol = wire();
         const auto try_stop = [&](const char* what, const std::function<void()>& stop) {
             std::string error;
@@ -2516,6 +2517,7 @@ public:
             const bool last = --left == 0;
             try_stop("axis stop", [&protocol, dir, last]() { protocol.move_axis_stop(dir, last); });
         }
+        if (abort_goto) relink_stop_.owe(stop_error.empty() ? std::optional(clock_.now()) : std::nullopt);
         return stop_error;
     }
 
@@ -3361,7 +3363,7 @@ private:
 
     // The mount took the park or home: it now moves to it with tracking off.
     void finish_park_or_home_locked(bool home) {
-        stop_unverified_ = false;       // #4029: a stop from before it is not for this motion
+        relink_stop_.stop_sent();       // #4029: a stop from before it is not for this motion
         tracking_before_slew_ = false;  // never restart tracking afterwards (#1218)
         untrack_after_slew_ = false;    // the park or home ends with tracking off itself
         alt_az_correction_.reset();
@@ -3925,7 +3927,7 @@ private:
     // mid-slew stopped only when this sent the stops, #1241), and a MoveAxis for up to about 10 s before the
     // firmware ends it by itself (#1098). Nobody was in control of that motion, however short the outage, so the
     // connect that follows a loss stops it with the same commands AbortSlew sends, before anything else. So does the
-    // connect after a session that left a stop unverified (stop_unverified_, #4029). No recorded loss and no such stop
+    // connect after a session that left a stop unverified (relink_stop_, #4029). No recorded loss and no such stop
     // (e.g. a fresh start) stops nothing: no stamp is not evidence that anything ran unattended. The outage,
     // from the last time the link was seen alive (an auto-detect re-scan counts), is only logged. Tracking is kept.
     // The first stop error, empty when every stop went out; nullopt when it left the motion running (no loss, a park).
@@ -3933,7 +3935,7 @@ private:
         // The loss stamps of the link this driver last let go of (release_link()), read and cleared: no I/O.
         const auto lost_at = std::exchange(carried_lost_at_, std::nullopt);
         const auto alive_at = std::exchange(carried_alive_at_, std::nullopt);
-        if (stop_unverified_) {
+        if (relink_stop_.stop_owed()) {
             // A park too: the client stopped it.
             ALPACA_LOG_WARN("OnStep",
                             "The last session ended with a stop that was not verified; sending the stops again");
@@ -4431,7 +4433,7 @@ private:
         // The correction follows a :ST0# the mount took: tracking is off and nothing is owed (the frame is older).
         tracking_before_slew_ = correction ? false : frame_status_locked().is_tracking;
         untrack_after_slew_ = correction ? false : !tracking_before_slew_;
-        stop_unverified_ = false;                        // #4029: a stop from before it is not for this GOTO
+        relink_stop_.stop_sent();                        // #4029: a stop from before it is not for this GOTO
         watch_motion_locked(MotionKind::Slew, context);  // #2296: before the write-through, from the status read
         if (correction && watched_motion_) {
             watched_motion_->fixed_hour_angle = true;
@@ -4493,7 +4495,7 @@ private:
         const MountStatus status = served_status_locked();
         // A MoveAxis is a guide move, which is_slewing does not show. One that a reconnect's or AbortSlew's stops have
         // not verifiably ended still counts, and so does one no :GU# since the stops has answered for (#3348, #3907).
-        return status.is_slewing || (stop_unverified_ && (!status_read_since_move_ || shows_motion(status)));
+        return status.is_slewing || (relink_stop_.stop_owed() && (!status_read_since_move_ || shows_motion(status)));
     }
 
     static bool shows_motion(const MountStatus& status) {
@@ -5225,6 +5227,10 @@ private:
             if (stopped()) {
                 return;
             }
+            if (frame.equatorial_known) {
+                relink_stop_.note_poll(shows_motion(frame.status), {frame.ra_hours, frame.dec_degrees},
+                                       frame.sampled_at);
+            }
             try {
                 finish_slew_if_ended_locked(frame);
                 check_motion_bounds_locked(frame.status);
@@ -5421,7 +5427,7 @@ private:
 
     // Every motion command (and a connect) ends the check of an older stop (begin_motion_command_locked()): the epoch
     // a body owns moves on, so a body started late, or one cancelled while it waited for the lock, owns nothing.
-    // cancel() never blocks, so mutex_ may be held (rule 10). The stop stays unverified (stop_unverified_).
+    // cancel() never blocks, so mutex_ may be held (rule 10). The stop stays unverified (relink_stop_).
     void end_abort_verify_locked() const {
         abort_verify_pending_.store(false);
         ++abort_verify_epoch_;
@@ -5510,7 +5516,7 @@ private:
                         }})) {
                 ALPACA_LOG_DEBUG("OnStep", "AbortSlew: the stop is verified");
                 StateLock lock(lock_gate_, StateLock::Mode::State);
-                if (owns_locked()) stop_unverified_ = false;
+                if (owns_locked()) relink_stop_.stop_sent();
             }
         } catch (const AlpacaException& ex) {
             StateLock lock(lock_gate_, StateLock::Mode::State);
@@ -6023,9 +6029,9 @@ private:
     // #2698: the motion epoch a stop check owns; every motion command and a connect move it on. Under mutex_.
     mutable std::uint64_t abort_verify_epoch_ = 0;
     // A stop is owed: a :Q# that no check has verified (#3348, #3907), or a MoveAxis stop that the Disconnect could not
-    // rely on. An accepted GOTO, Park or FindHome ends it, a Disconnect does not: the next Connect sends the stops
-    // first (#4029). Under mutex_.
-    mutable bool stop_unverified_ = false;
+    // rely on. Polls of a mount at rest or an accepted GOTO, Park or FindHome end it, a Disconnect does not: the next
+    // Connect sends the stops first (#4029). Under mutex_.
+    mutable util::RelinkMotionStop relink_stop_;
 
     bool does_refraction_ = false;
     // From :GXEE# at connect on OnStepX; empty when unknown or disconnected.

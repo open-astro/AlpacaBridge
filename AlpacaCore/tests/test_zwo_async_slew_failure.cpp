@@ -2759,11 +2759,14 @@ TEST_CASE("ZWO goto-safety - a slew bound's :Q that is not verified is sent by t
     rig.connect();
     start_held_goto(rig);
     const bool ignored = GENERATE(true, false);
-    CAPTURE(ignored);
+    const bool resent = GENERATE(true, false);  // the check sent it again before the Disconnect
+    CAPTURE(ignored, resent);
     rig.mount.ignore_stops(ignored ? 10 : 0);
-    run_polls(rig, std::chrono::minutes(15) + std::chrono::seconds(4));
-    REQUIRE(wait_until([&] { return count_exact(rig.mount, ":Q") >= 1; }, 5s));
-    run_polls(rig, std::chrono::seconds(4), std::chrono::milliseconds(250));
+    run_polls(rig, std::chrono::minutes(15) - 8s);
+    for (int step = 0; step < 64 && count_exact(rig.mount, ":Q") == 0; ++step) run_polls(rig, 250ms);
+    if (resent || !ignored) run_polls(rig, 4s, 250ms);
+    REQUIRE(count_exact(rig.mount, ":Q") >= 1);
+    REQUIRE((count_exact(rig.mount, ":Q") > 1) == (ignored && resent));
     REQUIRE(rig.mount.slewing() == ignored);
     REQUIRE_NOTHROW(rig.driver->set_connected(false));
     rig.mount.ignore_stops(0);
@@ -3318,6 +3321,25 @@ TEST_CASE("ZWO goto-safety - telemetry loss after an unconfirmed GOTO transfers 
 
 // #3921: AbortSlew ends the GOTO for the driver before its ":Q" goes out. When that ":Q" cannot be sent, the mount
 // still gets a stop: from the stop check on a live link, from the next connect after a lost one.
+// The Disconnect comes with the check's last read, before two polls can show the mount at rest.
+TEST_CASE("ZWO goto-safety - a stop that its check verified is not sent again by the next Connect (#4029)",
+          "[zwo][telescope][async][goto-safety]") {
+    std::atomic<bool> verified{false};
+    alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Debug, [&](auto, std::string_view message) {
+        if (message.find("The stop is verified") != std::string_view::npos) verified = true;
+    });
+    Rig rig;
+    rig.connect();
+    start_held_goto(rig);
+    REQUIRE_NOTHROW(rig.driver->abort_slew());
+    for (int step = 0; step < 40 && !verified; ++step) run_stop_check(rig, 250ms);
+    REQUIRE(verified);
+    REQUIRE_NOTHROW(rig.driver->set_connected(false));
+    REQUIRE(count_exact(rig.mount, ":Q") == 1);
+    rig.connect();
+    CHECK(count_exact(rig.mount, ":Q") == 1);
+}
+
 TEST_CASE("ZWO goto-safety - a stop that cannot be sent is still owed to a GOTO",
           "[zwo][telescope][async][goto-safety]") {
     const int err = GENERATE(EHOSTUNREACH, EPIPE);  // the link stays up, the link is lost
@@ -3340,6 +3362,28 @@ TEST_CASE("ZWO goto-safety - a stop that cannot be sent is still owed to a GOTO"
     CHECK(count_exact(rig.mount, ":Q") >= 1);
     CHECK_FALSE(rig.mount.slewing());
     CHECK(read_slewing(*rig.driver) == SlewingRead::False);
+}
+
+// #4029: a poll that reads the mount as at rest proves nothing while the ":Q" has not gone out: a slow motion reads so.
+TEST_CASE("ZWO goto-safety - an AbortSlew of a Park that cannot be sent is sent by the next Connect (#4029)",
+          "[zwo][telescope][async][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    REQUIRE_NOTHROW(rig.driver->park());
+    {
+        alpacacore::test::SendFaultGuard<alpacacore::vendor::zwo::ZWOMountProtocolWrapper> fault(
+            EHOSTUNREACH, [](const std::string& command) { return command.rfind(":Q#", 0) == 0; });
+        fault.arm();
+        alpacacore::test::require_alpaca_error([&] { rig.driver->abort_slew(); },
+                                               alpacacore::AlpacaError::DriverException);
+    }
+    rig.mount.override_reply(":GU", "NG");
+    run_polls(rig, std::chrono::seconds(6));
+    REQUIRE_NOTHROW(rig.driver->set_connected(false));
+    rig.mount.override_reply(":GU", "", 0);
+    REQUIRE(count_exact(rig.mount, ":Q") == 0);
+    rig.connect();
+    CHECK(count_exact(rig.mount, ":Q") == 1);
 }
 
 // #3921: the same for the driver's own stop of a GOTO that ran past its time limit.
@@ -3580,8 +3624,12 @@ TEST_CASE("ZWO goto-safety - a GOTO not confirmed whose :Q the mount missed stay
     REQUIRE(rig.mount.slewing());
     CHECK(alpacacore::test::error_code_of([&] { rig.driver->set_site_latitude(12.0); }) ==
           alpacacore::AlpacaError::InvalidOperation);
-    REQUIRE(rig.mount.drop_link());
-    rig.await_link_lost();
+    if (GENERATE(true, false)) {
+        REQUIRE(rig.mount.drop_link());
+        rig.await_link_lost();
+    } else {
+        rig.driver->set_connected(false);  // #4029
+    }
     rig.connect();
     CHECK(count_exact(rig.mount, ":Q") == 2);
     CHECK_FALSE(rig.mount.slewing());

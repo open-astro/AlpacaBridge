@@ -995,9 +995,19 @@ TEST_CASE("Rainbow Astro Telescope Driver - a second AbortSlew checks the stop t
     rig.mount.set_cl_override(true);  // the mount reads as moving for good
     d.abort_slew();
     REQUIRE(rig.step_until([&] { return throws([&] { return d.get_slewing(); }); }, 250ms));
-    rig.mount.set_cl_override(std::nullopt);
-    const int polls = rig.mount.count(":CL#");
-    REQUIRE(rig.step_until([&] { return rig.mount.count(":CL#") >= polls + 3; }, 250ms));  // the driver sees it at rest
+    // The mount goes on moving with no GOTO, so the polls do not end the record of the stop. It moves before the
+    // override ends: a poll that is under way then has not read it at rest.
+    double dec = -60.0;
+    for (const bool goto_shown : {true, false}) {
+        if (!goto_shown) rig.mount.set_cl_override(std::nullopt);
+        const int polls = rig.mount.count(":CL#");
+        REQUIRE(rig.step_until(
+            [&] {
+                rig.mount.set_position(rig.mount.motion().ra_hours(), dec += 1.0);
+                return rig.mount.count(":CL#") >= polls + 3;
+            },
+            250ms));
+    }
     d.abort_slew();
     CHECK(d.get_slewing());
     REQUIRE(rig.step_until([&] { return !d.get_slewing(); }, 250ms));
@@ -1005,6 +1015,57 @@ TEST_CASE("Rainbow Astro Telescope Driver - a second AbortSlew checks the stop t
     const int stops = rig.mount.count(":Q#");
     rig.call_stepping([&] { d.set_connected(true); });
     CHECK(rig.mount.count(":Q#") == stops);
+}
+
+// The poll is paused and the clock stands, so nothing verifies the stop before the Disconnect.
+TEST_CASE("Rainbow Astro Telescope Driver - each :Q# that ends a motion is owed until it is verified (#4029)",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.mount.set_tracking(true);
+    rig.mount.set_position(std::fmod(rig.mount.motion().lst_hours() + 23.0, 24.0), -50.0);
+    REQUIRE(connect_paused_error(rig).empty());
+    SECTION("Unpark during a Park") {
+        start_motion(rig, Motion::Park);
+        d.unpark();
+    }
+    SECTION("MoveAxis at rate 0 during a GOTO") {
+        start_motion(rig, Motion::Goto);
+        d.move_axis(0, 0.0);
+    }
+    SECTION("a GOTO whose body does not start") {
+        rainbow::seams_for_testing(d).motion_spawn.set([](const std::function<void()>&) -> std::thread {
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        });
+        CHECK(throws([&] { start_motion(rig, Motion::Goto); }));
+    }
+    REQUIRE(rig.mount.count(":Q#") == 1);
+    d.set_connected(false);
+    rig.call_stepping([&] { d.set_connected(true); });
+    CHECK(rig.mount.count(":Q#") == 2);
+}
+
+// The mount goes on with a jog that is slower than the still tolerance, so the polls read it as at rest.
+TEST_CASE("Rainbow Astro Telescope Driver - a :Q# that could not be sent is sent by the next Connect (#4029)",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.connect();
+    d.move_axis(0, kSidereal);
+    REQUIRE(rig.sent(":Me#"));
+    {
+        FailingSends failing(":Q#", 1);
+        CHECK(throws([&] { d.abort_slew(); }));
+    }
+    REQUIRE(rig.mount.count(":Q#") == 0);
+    const int polls = rig.mount.count(":CL#");
+    REQUIRE(rig.step_until([&] { return rig.mount.count(":CL#") >= polls + 4; }, 250ms));
+    rig.call_stepping([&] { d.set_connected(false); });
+    REQUIRE(rig.mount.count(":Q#") == 0);
+    rig.call_stepping([&] { d.set_connected(true); });
+    CHECK(rig.mount.count(":Q#") == 1);
 }
 
 // Falsified by: rainbowastro_telescope_driver.cpp park() not stopping a running GOTO before the park slew
