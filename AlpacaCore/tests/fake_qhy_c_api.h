@@ -24,8 +24,10 @@
 // point appends to the call ledger.
 //
 // Single-threaded: the cases call the wrapper from the test thread, so the state takes no lock, and no fake function
-// blocks (decision 0015 rule 5). The unplug cases (#3878) are the exception: a `during` hook runs unplug() on another
-// thread while a fake call is in progress, and waits on progress() before the call goes on, which orders the two. The
+// blocks (decision 0015 rule 5). There are two exceptions. In the unplug cases (#3878) a `during` hook runs unplug() on
+// another thread while a fake call is in progress, and waits on progress() before the call goes on, which orders the
+// two. In the two-camera cases (#3922) the hook calls the wrapper from another thread and waits for that call for a
+// limited time: the call returns in that time, or the wrapper's own lock holds it until the first call is done. The
 // wrapper is a process-wide singleton whose handle table outlives a case, so a case closes every camera it opens;
 // reset() fails when one is still open. The SDK resource is process-wide too: the wrapper brings it up once per
 // process, so reset() leaves the resource state and its ledger alone.

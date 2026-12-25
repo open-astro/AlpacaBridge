@@ -1875,6 +1875,110 @@ TEST_CASE("QHY Filter Wheel Driver - a wheel still moving at connect reads Posit
     driver->set_connected(false);
 }
 
+// The wrapper answers -1 for a failed status read too, so with no move pending a wheel whose reads kept failing read
+// as moving for ever (#3922).
+// Falsified by: qhy_filterwheel_driver.cpp get_position() raising move_failure_ only for a pending move, or
+// connect_locked() keeping the last connection's position_deadline_.
+TEST_CASE("QHY Filter Wheel Driver - Status reads that fail from the Connect on end in an error (#3922)",
+          "[qhy][filterwheel][unit][issue3922]") {
+    auto fake = make_fake();
+    fake.cfw_position_script = {-1};
+    LockedQHYSDK sdk(fake);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk, clock);
+    driver->set_connected(true);
+    CHECK(driver->get_position() == -1);
+    clock.advance(std::chrono::seconds(14));
+    CHECK(driver->get_position() == -1);
+    CHECK(fake.call_count("is_camera_listed") == 0);
+    clock.advance(std::chrono::seconds(1));
+    std::string message;
+    const auto read = [&] { static_cast<void>(driver->get_position()); };
+    CHECK(alpacacore::test::error_code_of(read, &message) == alpacacore::AlpacaError::DriverException);
+    CHECK(message == "The filter wheel does not report a position (check its USB cable)");
+    CHECK(fake.call_count("is_camera_listed") == 1);
+    // Kept with no further SDK call, and Connected stays true: the camera is still listed (decision 0009).
+    const int reads = fake.call_count("get_cfw_position");
+    require_alpaca_error(read, alpacacore::AlpacaError::DriverException);
+    CHECK(fake.call_count("get_cfw_position") == reads);
+    CHECK(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+
+    SECTION("a move clears it") {
+        driver->set_position(2);
+        clock.advance(kStatusReadDue);
+        CHECK(driver->get_position() == 2);
+    }
+    SECTION("a reconnect clears it and starts the time limit again") {
+        driver->set_connected(false);
+        fake.cfw_position_script = {-1, -1, 4};
+        driver->set_connected(true);
+        CHECK(driver->get_position() == -1);
+        clock.advance(kStatusReadDue);
+        CHECK(driver->get_position() == 4);
+    }
+    driver->set_connected(false);
+}
+
+// Falsified by: qhy_filterwheel_driver.cpp set_position()'s catch keeping the last move's deadline, so the first -1
+// after the refused move is already an error.
+TEST_CASE("QHY Filter Wheel Driver - Status reads that fail after a refused move end in an error (#3922)",
+          "[qhy][filterwheel][unit][issue3922]") {
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk, clock);
+    driver->set_connected(true);
+    driver->set_position(3);
+    clock.advance(std::chrono::hours(1));
+    CHECK(driver->get_position() == 3);
+
+    fake.throw_from.insert("move_cfw");
+    require_alpaca_error([&] { driver->set_position(1); }, alpacacore::AlpacaError::DriverException);
+    fake.throw_from.clear();
+    fake.cfw_position_script = {-1};
+    CHECK(driver->get_position() == -1);
+    clock.advance(std::chrono::seconds(15));
+    require_alpaca_error([&] { static_cast<void>(driver->get_position()); }, alpacacore::AlpacaError::DriverException);
+    CHECK(driver->get_connected());
+    driver->set_connected(false);
+}
+
+// Falsified by: qhy_filterwheel_driver.cpp get_position() asking the camera list only for a pending move.
+TEST_CASE("QHY Filter Wheel Driver - Failed status reads with no move and the camera gone are a lost link (#3922)",
+          "[qhy][filterwheel][unit][issue3922]") {
+    auto fake = make_fake();
+    fake.cfw_position_script = {-1};
+    LockedQHYSDK sdk(fake);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk, clock);
+    driver->set_connected(true);
+    CHECK(driver->get_position() == -1);
+    fake.cameras.clear();  // the camera leaves the list; the status read still answers -1
+    clock.advance(std::chrono::seconds(15));
+    require_alpaca_error([&] { static_cast<void>(driver->get_position()); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault().find("no longer listed") != std::string::npos);
+    driver->set_connected(false);
+}
+
+// One failed read long after the Connect is not a wheel that never answers: the limit starts at the first -1.
+// Falsified by: qhy_filterwheel_driver.cpp starting the time limit at the Connect.
+TEST_CASE("QHY Filter Wheel Driver - The time limit with no move starts at the first -1 a client reads (#3922)",
+          "[qhy][filterwheel][unit][issue3922]") {
+    auto fake = make_fake();
+    fake.cfw_position_script = {-1, -1, 4};
+    LockedQHYSDK sdk(fake);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk, clock);
+    driver->set_connected(true);
+    clock.advance(std::chrono::hours(1));
+    CHECK(driver->get_position() == -1);
+    clock.advance(kStatusReadDue);
+    CHECK(driver->get_position() == 4);
+    driver->set_connected(false);
+}
+
 TEST_CASE("QHY Filter Wheel Driver - a close that fails after a loss still drops Connected",
           "[qhy][filterwheel][unit]") {
     auto fake = make_fake();
