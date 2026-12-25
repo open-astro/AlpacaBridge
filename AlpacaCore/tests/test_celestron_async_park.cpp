@@ -1466,12 +1466,12 @@ TEST_CASE("Celestron Park - Unpark during the final position reads keeps the mou
     if (in_check) {
         // The poll that finds the GOTO ended reads the position too. The body's next read is the check.
         cel::nexstar_seams_for_testing(*rig.driver)
-            .slewing_read.set([st = rig.st, reads = rig.st->position_reads.load(), armed = false](
-                                  cel::SlewingReadStep) mutable {
-                if (armed || st->goto_requests.load() == 0 || st->position_reads.load() == reads) return;
-                armed = true;
-                st->e_hold_ms = 1500;
-            });
+            .slewing_read.set(
+                [st = rig.st, reads = rig.st->position_reads.load(), armed = false](cel::SlewingReadStep) mutable {
+                    if (armed || st->goto_requests.load() == 0 || st->position_reads.load() == reads) return;
+                    armed = true;
+                    st->e_hold_ms = 1500;
+                });
     } else {
         rig.st->e_hold_skip = GENERATE(0, 1);
         rig.st->e_hold_after_tracking_ms = 1500;
