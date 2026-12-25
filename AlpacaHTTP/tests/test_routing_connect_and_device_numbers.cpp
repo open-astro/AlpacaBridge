@@ -702,6 +702,52 @@ void run_connect_and_device_numbers() {
             EXPECT(json["Value"]["ChannelSwitch"]["State"] == "succeeded");
         }
 
+        {
+            // case: update install is refused while a registered mount is tracking
+            class TrackingMount final : public route_table_stubs::TelescopeStub {
+            public:
+                TrackingMount() : TelescopeStub(9706) {}
+                bool tracking = true;
+                std::string get_name() const override { return "Tracking Mount"; }
+                bool get_tracking() const override { return tracking; }
+            };
+            auto& registry = alpacacore::management::DeviceRegistry::instance();
+            auto mount = std::make_shared<TrackingMount>();
+            mount->set_connected(true);
+            EXPECT(registry.register_device(mount));
+            const std::string reason = "Tracking Mount is tracking. Stop tracking, then try again.";
+
+            alpacahttp::Router router;
+            auto busy_backend = std::make_unique<ScriptedBackend>();
+            auto* scripted = busy_backend.get();
+            router.set_software_update_manager(std::make_unique<alpacahttp::util::SoftwareUpdateManager>(
+                alpacahttp::util::SoftwareUpdateSettings{alpacahttp::kVersion, "https://apt.example/Packages",
+                                                         "alpacabridge", "", ""},
+                std::move(busy_backend)));
+            const auto update = [&](const std::string& method, const std::string& sub) {
+                const auto response = route_request(router, method, "/management/v1/update/" + sub, "{}");
+                EXPECT(response.status_code() == 200);
+                return nlohmann::json::parse(response.body(), nullptr, false);
+            };
+            // The check itself works, and says what would refuse the install.
+            json = update("POST", "check");
+            EXPECT(json["Value"]["UpdateAvailable"] == true);
+            EXPECT(json["Value"]["RigBusy"] == reason);
+            json = update("POST", "install");
+            EXPECT(json.value("ErrorNumber", 0) == alpacahttp::util::ErrorCode::INVALID_OPERATION);
+            EXPECT(json.value("ErrorMessage", "") == reason);
+            EXPECT(scripted->starts == 0);
+            EXPECT(mount->tracking);
+
+            mount->tracking = false;
+            json = update("GET", "status");
+            EXPECT(json["Value"].contains("RigBusy") && json["Value"]["RigBusy"].is_null());
+            json = update("POST", "install");
+            EXPECT(json.value("ErrorNumber", -1) == 0);
+            EXPECT(scripted->starts == 1);
+            registry.unregister_device(alpacacore::DeviceType::Telescope, 9706);
+        }
+
         // A path outside the sub-endpoint grammar is not a management route.
         EXPECT(route_request(router, "GET", "/management/v1/update/status/extra").status_code() == 404);
     }

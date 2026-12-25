@@ -200,7 +200,8 @@ over the same sd-bus connection to start the root-owned oneshot unit
 helper script, and a second polkit rule
 (`50-alpacabridge-update.rules`) lets the service user start exactly that unit
 and the two update-channel instances (`alpacabridge-channel@stable.service`, `@beta.service`, which add or remove the beta apt source) and nothing else. The version check needs no privilege at all: it fetches the
-repository's `Packages` index with libcurl in-process. Routes live under
+repository's `Packages` index with libcurl in-process. The unit is not started while a connected
+camera exposes or a connected mount slews, pulse-guides or tracks (`src/http/rig_busy.h`). Routes live under
 `/management/v1/update/`.
 
 Every state-changing management request carries a CSRF guard (browser

@@ -232,3 +232,65 @@ test('the update card loads its status when the page opens', () => {
     assert.ok(onLoad, 'no DOMContentLoaded handler in app.js');
     assert.match(onLoad[1], /^\s*updateRefresh\(\);$/m);
 });
+
+// --- Install Update while the rig works: the card's real code from app.js and format.js, on a stub page.
+
+// `replies` maps "GET status" or "POST install" to the Value the server answers, or to an Error with its message.
+function updateCard(replies) {
+    const fs = require('node:fs');
+    const vm = require('node:vm');
+    const web = (name) => fs.readFileSync(path.join(__dirname, '..', '..', 'web', name), 'utf8');
+    const app = web('app.js');
+    const start = app.indexOf('const UPDATE_BASE');
+    const end = app.indexOf("// Sync the SBC's system clock", start);
+    assert.ok(start > 0 && end > start, 'the update card was not found in app.js');
+    const els = {};
+    const sent = [];
+    const dialogs = [];
+    const ctx = {
+        API_BASE: '',
+        document: {
+            getElementById: (id) => els[id] || (els[id] = {
+                textContent: '', dataset: {}, style: {}, options: [],
+                classList: { add() {}, remove() {}, toggle(name, on) { this[name] = on; } },
+            }),
+        },
+        confirmDialog: async (options) => { dialogs.push(options); return true; },
+        fetch: async (url, options) => {
+            const call = options.method + ' ' + url.split('/').pop();
+            sent.push(call);
+            const reply = replies[call];
+            return { json: async () => (reply instanceof Error
+                ? { ErrorNumber: 0x40B, ErrorMessage: reply.message } : { ErrorNumber: 0, Value: reply }) };
+        },
+        setInterval: () => 1,
+        clearInterval() {},
+        setTimeout: () => 1,
+    };
+    vm.createContext(ctx);
+    vm.runInContext(web('format.js') + '\n' + app.slice(start, end), ctx);
+    return { ctx, sent, dialogs, message: () => els['update-message'] };
+}
+
+const UPDATE_READY = { InstalledVersion: '4.1.0', LatestVersion: '4.2.0', UpdateAvailable: true, RigBusy: null,
+                       Installer: { State: 'idle' } };
+
+test('Install Update on a busy rig shows the reason and asks for nothing', async () => {
+    const reason = 'Test Mount is tracking. Stop tracking, then try again.';
+    const card = updateCard({ 'GET status': { ...UPDATE_READY, RigBusy: reason } });
+    await card.ctx.updateInstallClicked();
+    assert.strictEqual(card.message().textContent, reason);
+    assert.strictEqual(card.message().classList.error, true);
+    assert.strictEqual(card.dialogs.length, 0);
+    assert.deepStrictEqual(card.sent, ['GET status']);
+});
+
+test('a rig that became busy behind the dialog: the refusal is shown on the card', async () => {
+    const reason = 'Test Camera is taking an exposure. Try again when it has finished.';
+    const card = updateCard({ 'GET status': UPDATE_READY, 'POST install': new Error(reason) });
+    await card.ctx.updateInstallClicked();
+    assert.strictEqual(card.dialogs.length, 1);
+    assert.deepStrictEqual(card.sent, ['GET status', 'POST install']);
+    assert.strictEqual(card.message().textContent, reason);
+    assert.strictEqual(card.message().classList.error, true);
+});
