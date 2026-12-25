@@ -1701,3 +1701,32 @@ TEST_CASE("Astroasis Focuser Driver - a loss latched by a failed Move is stamped
     CHECK(closes(rig) == 1);
     CHECK(consume_link_lost_at_for_testing(rig.driver()) == lost_at);
 }
+
+// #3922: the device took the Move and its reply was lost.
+TEST_CASE("Astroasis Focuser Driver - a Move whose reply is lost reads moving until the next poll",
+          "[astroasis][focuser][snapshot][unit]") {
+    AstroasisRig rig;
+    const auto& state = rig.fake().state;
+    REQUIRE(rig.connect());
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->fail_move = true;
+    }
+    CHECK_THROWS_AS(rig.driver().move(20000), alpacacore::AlpacaException);
+    CHECK(rig.driver().get_is_moving());  // before any poll ran
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->moving = false;
+    }
+    rig.tick();
+    CHECK_FALSE(rig.driver().get_is_moving());
+}
+
+TEST_CASE("Astroasis Focuser Driver - a Move that comes during a Halt reads moving",
+          "[astroasis][focuser][unit][test-seams]") {
+    AstroasisRig rig;
+    REQUIRE(rig.connect());
+    alpacacore::test::move_during_halt(rig.driver(),
+                                       alpacacore::vendor::astroasis::seams_for_testing(rig.driver()).halt_sent, 20000);
+    CHECK(rig.driver().get_is_moving());
+}

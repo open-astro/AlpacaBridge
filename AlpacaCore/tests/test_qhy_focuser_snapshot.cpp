@@ -184,6 +184,50 @@ TEST_CASE("QHY Q-Focuser Snapshot - a Move back to the last polled position read
     CHECK_FALSE(rig.driver().get_is_moving());
 }
 
+// #3922: the command went out and no reply came, so the motor may run. The poll ends the state: on the arrival, or
+// after the motion grace when the position does not change.
+TEST_CASE("QHY Q-Focuser Snapshot - a Move whose reply is lost reads moving until the poll sees the end",
+          "[qhy][focuser][snapshot][unit][fake]") {
+    QhyRig rig;
+    rig.fake().set_reply(6, "");
+    SECTION("the motor runs to the target") {
+        rig.fake().set_steps_per_poll(500);
+        (void)rig.connect();
+        require_alpaca_error([&] { rig.driver().move(2000); }, alpacacore::AlpacaError::DriverException);
+        CHECK(rig.fake().count("\"cmd_id\":6,\"tar\":2000}") == 1);
+        CHECK(rig.driver().get_is_moving());  // before any poll ran
+        CHECK(rig.driver().get_position() == 1000);
+        rig.tick();
+        CHECK(rig.driver().get_position() == 1500);
+        CHECK(rig.driver().get_is_moving());
+        rig.tick();
+        CHECK(rig.driver().get_position() == 2000);
+        CHECK_FALSE(rig.driver().get_is_moving());
+    }
+    SECTION("the motor never started") {
+        rig.fake().set_steps_per_poll(0);
+        (void)rig.connect();
+        require_alpaca_error([&] { rig.driver().move(2000); }, alpacacore::AlpacaError::DriverException);
+        CHECK(rig.driver().get_is_moving());
+        for (int i = 0; i < 5; ++i) rig.tick();  // 1.5 s, the motion grace
+        CHECK_FALSE(rig.driver().get_is_moving());
+    }
+}
+
+// Falsified by the write-through on every error of the Move, not only on a lost reply.
+TEST_CASE("QHY Q-Focuser Snapshot - a Move that was never written does not read moving",
+          "[qhy][focuser][snapshot][unit][fake]") {
+    QhyRig rig;
+    (void)rig.connect();
+    const alpacacore::test::RefusedWrite refused("\"cmd_id\":6,");
+    require_alpaca_error([&] { rig.driver().move(4000); }, alpacacore::AlpacaError::DriverException);
+    CHECK(rig.fake().count("\"cmd_id\":6") == 0);
+    CHECK(rig.driver().get_connected());
+    CHECK_FALSE(rig.driver().get_is_moving());
+    rig.tick();
+    CHECK_FALSE(rig.driver().get_is_moving());
+}
+
 TEST_CASE("QHY Q-Focuser Snapshot - a stale frame is served until the link-loss bound, then Connected drops",
           "[qhy][focuser][snapshot][unit][fake]") {
     QhyRig rig;

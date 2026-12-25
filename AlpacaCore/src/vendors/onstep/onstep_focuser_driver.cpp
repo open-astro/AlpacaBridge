@@ -302,17 +302,20 @@ public:
         // focuser to stop there, not an InvalidValue (ascom-contract.instructions.md, #2028).
         position = std::clamp(position, 0, max_step);
         const auto link = live_link();
-        bool accepted = false;
-        int code = -1;
+        std::optional<bool> accepted;
+        std::optional<int> code;
         {
             const auto sequence = link->hold_sequence();  // the reply and its :GE# together (#2223)
             accepted = link->focuser_goto(focuser_number_, min_position + position);
-            if (!accepted) {
-                code = link->get_last_command_error().value_or(-1);
+            if (!accepted.value_or(false)) {
+                code = link->get_last_command_error();
             }
         }
-        if (!accepted && code != 0 && code != 25) {
-            throw AlpacaException("Move refused by the controller (" + describe_focuser_error(code) + ")",
+        // Neither the goto nor its :GE# was answered: the controller may have taken the goto (#3922). The state is
+        // written as for an accepted one, and the next poll reads the firmware's own motion flag.
+        const bool unanswered = !accepted.has_value() && !code.has_value();
+        if (!accepted.value_or(false) && !unanswered && code != 0 && code != 25) {
+            throw AlpacaException("Move refused by the controller (" + describe_focuser_error(code.value_or(-1)) + ")",
                                   AlpacaError::InvalidOperation);
         }
         // Write-through (decision 0010): IsMoving reads true right after a Move that has somewhere to go; Position
@@ -322,6 +325,10 @@ public:
             frame.moving = frame.moving || frame.commanded || frame.position != position;
             frame.commanded = true;
         });
+        if (unanswered) {
+            throw AlpacaException("The OnStepX focuser did not answer the move; it may be moving",
+                                  AlpacaError::DriverException);
+        }
     }
 
     // Test seams.

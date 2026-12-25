@@ -215,6 +215,7 @@ public:
     // After an AAF SETPOSITION, this many ISMOVING reads answer 1 and GETPOSITION answers the start position; the next
     // ISMOVING read lands the focuser on the target. A HALT ends the move at the start position. 0 lands at once.
     int aaf_moving_reads = 0;
+    bool aaf_lose_set_reply = false;  // the AAF takes the next aaf_set() and the call then fails: the reply was lost
     // Per-(range_action, target_action) results for aaf_range; unlisted pairs
     // return 100000 so range validation is testable per action.
     std::map<std::pair<int, int>, int> aaf_range_script;
@@ -731,9 +732,12 @@ public:
         if (action == vendor::touptek::ToupAAF::SetPosition && aaf_moving_reads > 0) {
             aaf_target_ = value;
             aaf_moving_left_ = aaf_moving_reads;
-            return;
+        } else {
+            aaf_values_[canonical_aaf_key(action)] = value;
         }
-        aaf_values_[canonical_aaf_key(action)] = value;
+        if (std::exchange(aaf_lose_set_reply, false)) {
+            throw AlpacaException("Toupcam_AAF: E_FAIL", AlpacaError::DriverException);
+        }
     }
     int aaf_get(HToupcam h, int action, const char*) override {
         hit("aaf_get");

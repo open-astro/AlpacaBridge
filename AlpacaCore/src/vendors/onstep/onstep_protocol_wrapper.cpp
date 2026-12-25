@@ -87,6 +87,12 @@ constexpr int kSocketTimeoutMs = 200;
 // rest of such a flood is discarded before the next command (kMaxDrainLen at most per command).
 constexpr std::size_t kMaxReplyLen = 1024;
 
+// A reply that reached kMaxReplyLen: the command went out, but its answer is not known (#3922).
+class OverlongReply : public AlpacaException {
+public:
+    using AlpacaException::AlpacaException;
+};
+
 // The most a drain or the pre-command discard takes in one go. The bytes are thrown away, so this only caps the
 // buffer that holds them; the drain's time cap (kDrainCap) bounds a line that never goes quiet.
 constexpr std::size_t kMaxDrainLen = 65536;
@@ -1388,9 +1394,29 @@ public:
         return std::nullopt;
     }
 
-    bool focuser_numeric(int focuser, const std::string& body) {
-        const std::string reply = send_command(focuser_command(focuser, body), false, kSetAckTimeoutMs);
+    bool set_focuser_temp_comp(int focuser, bool enabled) {
+        const std::string reply =
+            send_command(focuser_command(focuser, enabled ? "c1" : "c0"), false, kSetAckTimeoutMs);
         return !reply.empty() && reply[0] == '1';
+    }
+
+    // A focuser or rotator goto, answered by a bare '1' (accepted) or '0' (refused). std::nullopt when neither came:
+    // no reply, another one, or one that is too long. The goto went out, so the motor can be running (#3922).
+    std::optional<bool> send_goto(const std::string& command) {
+        std::string reply;
+        try {
+            reply = send_command(command, false, kSetAckTimeoutMs);
+        } catch (const OverlongReply&) {
+            return std::nullopt;
+        }
+        if (reply.empty() || (reply[0] != '1' && reply[0] != '0')) {
+            return std::nullopt;
+        }
+        return reply[0] == '1';
+    }
+
+    std::optional<bool> focuser_goto(int focuser, long steps) {
+        return send_goto(focuser_command(focuser, "s" + std::to_string(steps)));
     }
 
     void focuser_halt(int focuser) { send_command_blind(focuser_command(focuser, "Q")); }
@@ -1455,12 +1481,10 @@ public:
         return value;
     }
 
-    bool rotator_goto(double degrees) {
+    std::optional<bool> rotator_goto(double degrees) {
         // :rS takes an optional sign, then "DDD*MM:SS" (Convert::dmsToDouble without a sign, 0-360 degrees); the
         // reply is the numeric '1' or '0'.
-        const std::string reply =
-            send_command(":rS" + util::format_dms(degrees, 3, '*') + "#", false, kSetAckTimeoutMs);
-        return !reply.empty() && reply[0] == '1';
+        return send_goto(":rS" + util::format_dms(degrees, 3, '*') + "#");
     }
 
     void rotator_halt() { send_command_blind(":rQ#"); }
@@ -1736,7 +1760,7 @@ private:
         const auto r = checked_read(spec, std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms));
         switch (r.outcome) {
             case util::ReadOutcome::Overflow:
-                throw AlpacaException(
+                throw OverlongReply(
                     "OnStep response too long: " + std::to_string(kMaxReplyLen) + " bytes without its terminator",
                     AlpacaError::DriverException);
             case util::ReadOutcome::Timeout:
@@ -1997,11 +2021,11 @@ std::optional<double> OnStepProtocolWrapper::focuser_temperature(int focuser) {
 std::optional<bool> OnStepProtocolWrapper::focuser_temp_comp(int focuser) { return pimpl_->focuser_temp_comp(focuser); }
 
 bool OnStepProtocolWrapper::set_focuser_temp_comp(int focuser, bool enabled) {
-    return pimpl_->focuser_numeric(focuser, enabled ? "c1" : "c0");
+    return pimpl_->set_focuser_temp_comp(focuser, enabled);
 }
 
-bool OnStepProtocolWrapper::focuser_goto(int focuser, long steps) {
-    return pimpl_->focuser_numeric(focuser, "s" + std::to_string(steps));
+std::optional<bool> OnStepProtocolWrapper::focuser_goto(int focuser, long steps) {
+    return pimpl_->focuser_goto(focuser, steps);
 }
 
 void OnStepProtocolWrapper::focuser_halt(int focuser) { pimpl_->focuser_halt(focuser); }
@@ -2018,7 +2042,7 @@ std::optional<long> OnStepProtocolWrapper::rotator_max_angle() { return pimpl_->
 
 std::optional<double> OnStepProtocolWrapper::rotator_degrees_per_step() { return pimpl_->rotator_degrees_per_step(); }
 
-bool OnStepProtocolWrapper::rotator_goto(double degrees) { return pimpl_->rotator_goto(degrees); }
+std::optional<bool> OnStepProtocolWrapper::rotator_goto(double degrees) { return pimpl_->rotator_goto(degrees); }
 
 void OnStepProtocolWrapper::rotator_halt() { pimpl_->rotator_halt(); }
 

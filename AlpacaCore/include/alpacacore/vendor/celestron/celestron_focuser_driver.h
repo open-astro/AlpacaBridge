@@ -50,6 +50,8 @@ struct CelestronFocuserSeams {
     /// In the Calibrate action, at each step above. BeforeCommandLock runs with no driver lock held; BeforePublication
     /// runs with calibration_command_mutex_ held, after the wire exchange has released its lock.
     util::TestHook<void(FocuserCalibrationStartStep)> calibration_start;
+    /// In halt(), after the stop went out and before the driver state is written; calibration_command_mutex_ held.
+    util::TestHook<void()> halt_sent;
 };
 
 /// The seams of a driver from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
