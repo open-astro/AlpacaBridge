@@ -97,4 +97,8 @@ bool slew_hold_cleared_for_testing(TelescopeDriver& driver);
 /// operation slot; no driver lock is held. An empty hook removes it.
 void set_motion_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
 
+/// Test seam (issue #4049): `hook` runs where a motion command or Unpark is about to wait for its turn behind another
+/// motion command. Pass an empty function to clear it.
+void set_before_initiator_lock_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
+
 } // namespace alpacacore::vendor::bisque

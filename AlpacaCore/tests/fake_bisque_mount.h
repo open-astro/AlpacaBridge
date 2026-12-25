@@ -80,7 +80,7 @@ namespace alpacacore::test {
  * Motion safety (#2410): Abort() ends a slew in flight unless `ignore_aborts` > 0 (each Abort then drops the count
  * by one and the slew goes on); `fail_abort` answers Abort() with a TheSkyX error. `drop_slew_reply` takes a
  * SlewToRaDec and starts the slew but sends no reply; `reject_slew` answers it with a TheSkyX error and starts
- * nothing. DoCommand(9) (MoveAxis start) and DoCommand(10)
+ * nothing, and `reject_park` a Park. DoCommand(9) (MoveAxis start) and DoCommand(10)
  * (its stop) are counted; `fail_move_stop` answers the stop with a TheSkyX error. `ledger()` lists the motion and
  * park commands in the order they came, as "Abort", "SlewToRaDec", "MoveStart", "MoveStop" and "IsParked".
  *
@@ -196,6 +196,7 @@ public:
     std::atomic<bool> fail_abort{false};
     std::atomic<bool> drop_slew_reply{false};
     std::atomic<bool> reject_slew{false};
+    std::atomic<bool> reject_park{false};
     std::atomic<int> move_starts{0};
     std::atomic<int> move_stops{0};
     std::atomic<bool> fail_move_stop{false};
@@ -302,6 +303,7 @@ private:
         }
         if (has(command, "ParkAndDoNotDisconnect")) {
             ++park_commands;
+            if (reject_park) return "|No error. Error = 1.Park refused#";
             park_polls = 0;
             parking_ = true;
             return "|No error. Error = 0.OK#";
