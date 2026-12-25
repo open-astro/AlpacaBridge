@@ -1422,17 +1422,16 @@ public:
             // Every check that can refuse Park has run: claim the slot, then snapshot what the block below
             // overwrites (for a refused start) and publish.
             superseded = live_slew_claim_locked();
+            prev_homing = homing_;  // the claim ends it
             displaced = claim_slew_locked();
             park_claim = slew_claim_;
             // Snapshot what the block below overwrites, for a refused start.
             prev_slewing = slewing_cached_;
-            prev_homing = homing_;
             prev_at_home = at_home_;
             // Publish the slewing state before the task starts so a poller
             // never sees Slewing false between Park returning and dispatch.
             set_slewing_locked(true);
             slew_hold_.arm(clock_.now(), std::chrono::seconds(8));
-            homing_ = false;
             at_home_ = false;
             // open-astro#575: a fresh initiator is a clean start -- a client
             // that calls Park after a failed GOTO must not be told the OLD
@@ -1923,9 +1922,9 @@ public:
     // The blocking SlewToCoordinates' GOTO send threw: an HC R/r, or either MC_GOTO_FAST of a pass-through pair (the
     // first answered or not). The command may have reached the mount with its reply lost, so the mount is stopped as
     // fail_slew() stops it for the async body, with mutex_ free for the stops, before the error goes to the client.
-    // An answered stop ends Slewing and the hold (decision 0022 rule 2), and with them the MoveAxis or FindHome this
-    // slew took over: homing_ ends only once the GOTO is out, and a jog once its own stop is answered, so they are
-    // cleared here as AbortSlew clears them after its answered stops. A stop that fails keeps Slewing true and
+    // An answered stop ends Slewing and the hold (decision 0022 rule 2), and with them the MoveAxis this slew took
+    // over: a jog ends only once its own stop is answered, so it is cleared here as AbortSlew clears it after its
+    // answered stops. A stop that fails keeps Slewing true and
     // stores the failure, because the mount may still be moving. The blocking caller retains
     // initiator_mutex_ across both the dispatch and the cleanup, so another initiator cannot take the axes here.
     void stop_after_failed_goto_locked(std::unique_lock<std::mutex>& lock, const std::string& message) {
@@ -2300,6 +2299,7 @@ public:
         // published; none is joined (decision 0006 rule 3).
         bool displaced = false;
         bool prev_slewing = false;
+        bool prev_homing = false;
         bool prev_at_home = false;
         util::MotionClaim superseded;
         bool verify_pier = false;
@@ -2332,6 +2332,7 @@ public:
             }
 
             superseded = live_slew_claim_locked();
+            prev_homing = homing_;  // the claim ends it
             displaced = claim_slew_locked();
             drop_poll_in_flight_locked();
             prev_slewing = slewing_cached_;
@@ -2509,6 +2510,7 @@ public:
             displaced,
             [&] {
                 set_slewing_locked(prev_slewing);
+                homing_ = prev_homing;
                 at_home_ = prev_at_home;
                 slew_hold_.clear();
                 keep_pending_stop_locked(superseded);  // the goto never went out
@@ -3466,10 +3468,11 @@ private:
     // The pulse windows close in this same locked step, not before the initiator's own checks: a command those checks
     // refuse changes nothing, as a refused start() does (decision 0006 rule 2), so its pulse keeps running and
     // IsPulseGuiding stays true. A check after the claim (the Park body's alignment and pier reads) still ends the
-    // pulse when it throws, as it did before #2263.
+    // pulse when it throws, as it did before #2263. A FindHome in flight ends here too; a refused start() puts it back.
     bool claim_slew_locked() {
         const bool displaced = claim_slew_slot_locked();
         slew_claim_ = motion_owner_.claim_slew_keep_jogs();  // a jog runs on until send_over_jogs_locked() stops it
+        homing_ = false;  // #4068: else the status poll completes the replaced FindHome under this claim
         pulse_ops_[0].cancel();
         pulse_ops_[1].cancel();
         clear_pulse_guiding_locked();
@@ -4097,7 +4100,7 @@ private:
                 return std::nullopt;
             }
             check_home = homing_;
-            home_claim = slew_claim_;  // the FindHome's own while homing_
+            home_claim = slew_claim_;  // while homing_, the FindHome's own or that of a start which was refused
             home_plan = sample_plan_locked(true);
         }
         retry_pending_stop();
@@ -4276,7 +4279,7 @@ private:
     // the read (lost_locked()), which stays lost for good after any later claim or cancel: never call this from the
     // status poll with a stale claim, or slewing_cached_ freezes.
     bool poll_hardware_slewing(std::unique_lock<std::mutex>& lock, const util::MotionClaim& claim) {
-        // A successful GOTO dispatch cleared the manual-axis and home flags. Only a newer claim can set them
+        // The claim and the GOTO dispatch cleared the home and manual-axis flags. Only a newer claim can set them
         // again. Check that claim before touching the wire; the caller drops any superseded result.
         if (lost_locked(claim)) return slewing_cached_;
         bool was_slewing = slewing_cached_;
@@ -4809,7 +4812,6 @@ private:
         target_dec_set_ = true;
         parked_ = false;
         at_home_ = false;
-        homing_ = false;
     }
 
     // #2409, the shared landing gate (util::LandingGate): after the mount reports a GOTO done, its position is read

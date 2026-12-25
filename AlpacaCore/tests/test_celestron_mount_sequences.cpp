@@ -1015,3 +1015,79 @@ TEST_CASE("Celestron NexStar - a finished motion owes no tracking to a later sto
     const auto commands = m.take_commands();
     CHECK(std::none_of(commands.begin(), commands.end(), [](const auto& command) { return command[0] == 'T'; }));
 }
+
+// The status poll reads the home search as done while the GOTO runs, or after the slew or Park has claimed the mount
+// and before its GOTO goes out. Neither reading ends the GOTO.
+TEST_CASE("Celestron NexStar - a GOTO that replaces a FindHome is not taken for the home (#4068)",
+          "[celestron][telescope][unit][park]") {
+    enum class By : std::uint8_t { Async, Blocking, Park };
+    const auto by = GENERATE(By::Async, By::Blocking, By::Park);
+    const bool before_goto = GENERATE(false, true);
+    CAPTURE(static_cast<int>(by), before_goto);
+    std::atomic<bool> claimed{false};
+    std::future<int> blocking;
+    StoppedTrackingMount m;
+    m.handset().hold_home.store(true);
+    m.call([&] { m.driver().find_home(); });
+    REQUIRE(m.driver().get_slewing());
+    const auto on_claim = [&] {
+        if (before_goto) {
+            m.handset().hold_home.store(false);
+            (void)celestron::poll_status_now_for_testing(m.driver());
+        }
+        claimed.store(true);
+    };
+    auto& seams = celestron::nexstar_seams_for_testing(m.driver());
+    if (by == By::Blocking) {
+        seams.slew_dispatch.set([&]() -> std::function<void()> { return on_claim; });
+        blocking = m.call_async([&] {
+            return alpacacore::test::error_code_of(
+                [&] { m.driver().slew_to_coordinates(m.lst_hours(), SettleMount::kDec); });
+        });
+        REQUIRE(m.until([&] { return m.state().slewing; }));
+    } else {
+        seams.slew_spawn.set([&](std::function<void()> body) {
+            return std::thread([&on_claim, body = std::move(body)] {
+                on_claim();
+                body();
+            });
+        });
+        by == By::Park ? m.start_park() : m.start_goto();
+    }
+    REQUIRE(claimed.load());
+    m.handset().hold_home.store(false);
+    m.poll();
+    m.poll();
+    REQUIRE(m.state().slewing);
+    CHECK(m.driver().get_slewing());
+    CHECK_FALSE(m.driver().get_at_home());
+    m.call([&] { m.driver().abort_slew(); });
+    m.require_tracks_again();
+    m.require_idle();
+    CHECK_FALSE(m.driver().get_at_home());
+    if (blocking.valid()) CHECK(blocking.get() == alpacacore::AlpacaError::InvalidOperation);
+}
+
+TEST_CASE("Celestron NexStar - a refused slew or Park start leaves a FindHome running (#4068)",
+          "[celestron][telescope][unit][park]") {
+    const bool park = GENERATE(false, true);
+    CAPTURE(park);
+    StoppedTrackingMount m;
+    m.handset().hold_home.store(true);
+    m.call([&] { m.driver().find_home(); });
+    celestron::nexstar_seams_for_testing(m.driver()).slew_spawn.set([](const std::function<void()>&) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    (void)m.take_commands();
+    CHECK_THROWS_AS(m.call([&] {
+        park ? m.driver().park() : m.driver().slew_to_coordinates_async(m.lst_hours(), SettleMount::kDec);
+    }),
+                    alpacacore::AlpacaException);
+    CHECK_FALSE(m.until([&] { return !m.driver().get_slewing(); }, 5s));
+    const auto commands = m.take_commands();  // neither a stop nor a tracking command
+    CHECK(std::none_of(commands.begin(), commands.end(),
+                       [](const auto& command) { return command[0] == 'M' || command[0] == 'T'; }));
+    m.handset().hold_home.store(false);
+    CHECK(m.until([&] { return m.driver().get_at_home(); }, 5s));
+    CHECK_FALSE(m.driver().get_slewing());
+}
