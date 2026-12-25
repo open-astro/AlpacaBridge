@@ -13,9 +13,11 @@
 #include "alpacahttp/suite_install.h"
 
 #include <algorithm>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <sstream>
+#include <system_error>
 #include <utility>
 
 #include "alpacahttp/util/error_mapping.h"
@@ -80,6 +82,17 @@ SuiteBlock check_block(FetchFailure failure) {
             break;
     }
     return {"server_unreachable", "The download server does not answer. Try again later."};
+}
+
+// Why a run ended without a result line. `unit_failed`: systemd saw it end, so it was no power cut.
+SuiteBlock no_result_reason(const SuiteInstallSettings& settings, bool unit_failed, bool log_empty) {
+    std::error_code unknown;  // then `available` is the largest number
+    const auto disk = std::filesystem::space(std::filesystem::path(settings.transcript_path).parent_path(), unknown);
+    if (unit_failed && disk.available < settings.spare_bytes) {
+        return {"not_enough_space", "The disk of this computer is full."};
+    }
+    if (log_empty) return {"internal", "The installation failed and left no log."};
+    return {"interrupted", "The installation was cut off before it finished."};
 }
 
 }  // namespace
@@ -160,12 +173,13 @@ SuiteInstallManager::Reading SuiteInstallManager::read(const SuiteRigCheck& rig_
         }
         now.transcript.step = now.transcript.step.value_or(0);
         now.detail = kStepTexts[*now.transcript.step];
-    } else if (now.log.empty()) {
+    } else if (now.log.empty() && unit.state != "failed") {
         now.state = "idle";
     } else {
         if (!now.transcript.finished) {
-            now.transcript.failure_code = "interrupted";
-            now.transcript.text = "The installation was cut off before it finished.";
+            const SuiteBlock reason = no_result_reason(settings_, unit.state == "failed", now.log.empty());
+            now.transcript.failure_code = reason.code;
+            now.transcript.text = reason.text;
         }
         now.state = now.transcript.failure_code.empty() ? "succeeded" : "failed";
         now.detail = now.transcript.text;

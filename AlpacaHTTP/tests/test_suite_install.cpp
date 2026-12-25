@@ -21,12 +21,14 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <nlohmann/json.hpp>
@@ -108,7 +110,8 @@ struct Host {
     std::optional<SuiteBlock> rig;
     std::unique_ptr<SuiteInstallManager> manager;
 
-    explicit Host(const std::string& packages_url = kDefaultPackagesUrl) {
+    // spare_bytes: 0 is a disk with room, the largest number a full one.
+    explicit Host(const std::string& packages_url = kDefaultPackagesUrl, std::uintmax_t spare_bytes = 0) {
         std::string tmpl = (std::filesystem::temp_directory_path() / "suite-install-XXXXXX").string();
         EXPECT(::mkdtemp(tmpl.data()) != nullptr);
         dir = tmpl;
@@ -118,7 +121,7 @@ struct Host {
         updater = update_units.get();
         manager = std::make_unique<SuiteInstallManager>(
             alpacahttp::util::SuiteInstallSettings{packages_url, (dir / "status").string(),
-                                                   (dir / "suite.log").string()},
+                                                   (dir / "suite.log").string(), spare_bytes},
             std::move(suite_unit), std::move(update_units));
         installed({"alpacabridge"});
     }
@@ -485,6 +488,34 @@ int main() {
     }
 
     {
+        // case: a suite install that fails without a result is told by the disk and by what it left
+        Host roomy;
+        Host full(kDefaultPackagesUrl, std::numeric_limits<std::uintmax_t>::max());
+        const auto failure = [](Host& host) {
+            const auto status = host.status();
+            EXPECT(status["Installer"]["State"] == "failed" && status["CanInstall"] == true);
+            EXPECT(!status["Installer"]["Detail"].get<std::string>().empty());
+            return status["Installer"]["FailureCode"].get<std::string>();
+        };
+        // Not even the first line was written, but systemd knows that the run failed.
+        roomy.installer->state.state = full.installer->state.state = "failed";
+        EXPECT(failure(roomy) == "internal");
+        EXPECT(failure(full) == "not_enough_space");
+        roomy.transcript(kCutOff);
+        full.transcript(kCutOff);
+        EXPECT(failure(roomy) == "interrupted");
+        EXPECT(failure(full) == "not_enough_space");
+        // A result that was written counts, and after a power cut systemd knows of no failure.
+        full.transcript(kStartFailed);
+        EXPECT(failure(full) == "start_failed");
+        full.installer->state.state = "idle";
+        full.transcript(kCutOff);
+        EXPECT(failure(full) == "interrupted");
+        full.transcript("");
+        EXPECT(full.status()["Installer"]["State"] == "idle");
+    }
+
+    {
         // case: a long suite transcript is sent as its tail and still gives the step
         Host host;
         host.installer->state.state = "running";
@@ -573,6 +604,9 @@ int main() {
         EXPECT(log.parent_path().parent_path() == "/var/log");
         EXPECT(unit.find("\nLogsDirectory=" + log.parent_path().filename().string() + "\n") != std::string::npos);
         EXPECT(unit.find("\nUser=") == std::string::npos);
+        // Both sides call the same disk full.
+        EXPECT(helper.find("\nSPARE_KB=" + std::to_string(alpacahttp::util::kSuiteSpareBytes / 1024) + "\n") !=
+               std::string::npos);
         // Nothing is passed in, no step limit ends a dpkg run, and nothing starts it at boot.
         EXPECT(unit.find("\nExecStart=/usr/libexec/alpacabridge/suite-install\n") != std::string::npos);
         EXPECT(unit.find("\nTimeoutStartSec=infinity\n") != std::string::npos);

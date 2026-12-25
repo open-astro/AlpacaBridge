@@ -29,6 +29,7 @@
 #include <array>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <istream>
 #include <memory>
@@ -48,6 +49,8 @@ inline constexpr const char* kSuiteInstallerUnit = "alpacabridge-suite.service";
 // kUpdateLogPath is there.
 inline constexpr const char* kSuiteLogPath = "/var/log/alpacabridge-update/suite.log";
 inline constexpr const char* kDpkgStatusPath = "/var/lib/dpkg/status";
+// The helper's SPARE_KB: with less room it installs nothing.
+inline constexpr std::uintmax_t kSuiteSpareBytes = 204800ULL * 1024;
 
 struct SuitePackage {
     const char* name;
@@ -92,6 +95,8 @@ struct SuiteInstallSettings {
     std::string packages_url;
     std::string dpkg_status_path = kDpkgStatusPath;
     std::string transcript_path = kSuiteLogPath;
+    // Less free room than this explains a failed run that left no result: the transcript did not fit.
+    std::uintmax_t spare_bytes = kSuiteSpareBytes;
 };
 
 // Policy over two backends. Thread-safe, and as in SoftwareUpdateManager no
