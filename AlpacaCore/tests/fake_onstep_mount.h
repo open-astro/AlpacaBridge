@@ -310,7 +310,13 @@ private:
             std::snprintf(buf, sizeof(buf), "%02d/%02d/%02d#", tm.tm_mon + 1, tm.tm_mday, tm.tm_year % 100);
             return buf;
         }
-        if (command == ":GG#") return "+00:00#";  // the driver writes UTC as local time
+        if (command == ":GG#") {
+            // [s]HH:MM# of the stored timezone, as OnStepX does (Site.command.cpp :GG, ~46; Convert::doubleToHms, PM_LOWEST).
+            const int minutes = static_cast<int>(std::labs(static_cast<long>(timezone_seconds_)) / 60 % 1440);
+            char buf[32];
+            std::snprintf(buf, sizeof(buf), "%c%02d:%02d#", timezone_seconds_ < 0 ? '-' : '+', minutes / 60, minutes % 60);
+            return buf;
+        }
         if (command == ":GT#") {
             static const char* const kHz[] = {"60.16427", "57.90000", "60.00000", "60.13600"};
             return (model_.tracking() ? std::string(kHz[tracking_rate_]) : std::string("0")) + "#";

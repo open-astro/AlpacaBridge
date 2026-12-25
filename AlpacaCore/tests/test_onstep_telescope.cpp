@@ -327,7 +327,7 @@ TEST_CASE("OnStep Telescope Driver - a far-off client UTCDate is logged once per
             }
         });
 
-    // :SL, :SC and :SG are the three writes set_time() makes; the wrapper
+    // :SG, :SL and :SC are the three writes set_time() makes; the wrapper
     // wants a bare "1" for the time and the offset and anything non-empty
     // for the date. The canned "0#" default would make the mount reject the
     // time and the driver throw before it ever cached the instant.
@@ -636,7 +636,7 @@ TEST_CASE("OnStep Telescope Driver - DestinationSideOfPier and PulseGuide check 
 TEST_CASE("OnStep Telescope Driver - a slow mount ack does not turn an accurate client clock into a warning",
           "[onstep][telescope][unit]") {
     // The offset is sampled BEFORE the mount write (review round 2 on #471):
-    // set_time() is three serial round trips (:SL, :SC, :SG) against a 2 s
+    // set_time() is three serial round trips (:SG, :SL, :SC) against a 2 s
     // threshold, so a mount slow to ack them would otherwise make a
     // perfectly set client clock read as seconds out. With the offset
     // sampled after the write, this case logs a line; sampled before, nothing.
@@ -647,7 +647,7 @@ TEST_CASE("OnStep Telescope Driver - a slow mount ack does not turn an accurate 
     // under the wrapper's internal per-ack timeout (OnStepProtocolWrapper's
     // kSetAckTimeoutMs, 1000 ms -- private to the .cpp, so not reachable
     // from here, and NOT retried on expiry: it throws straight away). set_time()
-    // always sends exactly three commands (:SL, :SC, :SG), and the driver
+    // always sends exactly three commands (:SG, :SL, :SC), and the driver
     // sends nothing else during set_utc_date(), so there is no fourth leg to
     // spread the load across -- a first attempt at this (950 ms/ack) widened
     // the threshold margin from 250 ms to 850 ms but crushed the per-ack

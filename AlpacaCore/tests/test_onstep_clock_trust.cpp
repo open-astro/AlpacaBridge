@@ -577,6 +577,7 @@ TEST_CASE("OnStep host clock - the time sync sends :SG# before :SL# and :SC#", "
     alpacacore::test::HostClockTrustGuard untrusted(false);
     ModelRig rig(0.0);
     rig.driver->set_connected(true);
+    REQUIRE(rig.driver->get_connected());
     rig.driver->set_utc_date(sys_days{year{2026} / December / day{25}} + hours{7});
     CHECK(rig.index_of(":SG") < rig.index_of(":SL"));
     CHECK(rig.index_of(":SL") < rig.index_of(":SC"));

@@ -593,7 +593,7 @@ command channel. Nothing scans the network; the host is typed in.
   time at matching instants): longitude=0 gave a near-exact match; the correct (site) longitude
   with the ASCOM sign gave a large, systematic LST error; negating it gave an exact match to the
   second. `format_longitude()` negates on write, `get_site_info()` negates on read.
-- **Local time is sent as UTC directly, with offset=0.0**: `:SL#`/`:SC#`/`:SG#` accept a "local
+- **Local time is sent as UTC directly, with offset=0.0**: `:SG#`/`:SL#`/`:SC#` accept a "local
   time + UTC offset" pair, but combining a nonzero offset with local time produced a further,
   not-cleanly-explained ~85-minute LST error on real hardware (not a clean multiple of the
   offset). Fixed pragmatically — an established pattern for LX200-family mounts — by always
@@ -605,7 +605,7 @@ command channel. Nothing scans the network; the host is typed in.
   form like `"+01.0"` is rejected outright. `set_time()` builds whole-hour + nearest-of-{00,30,45}
   minutes rather than a naive `%+05.1f` format.
 - **Bare-ack, no-`#`-terminator quirk on "set" commands**: `:Sr#`/`:Sd#`/`:MS#`/`:St#`/`:Sg#`/
-  `:SL#`/`:SC#`/`:SG#` all reply with a bare `"0"`/`"1"` digit and **no trailing `#`** (firmware's
+  `:SG#`/`:SL#`/`:SC#` all reply with a bare `"0"`/`"1"` digit and **no trailing `#`** (firmware's
   `supress_frame=true`/`boolReply=false`), unlike the vast majority of LX200 commands. Every one
   of these call sites must use `send_command(cmd, /*require_hash_terminator=*/false,
   kSetAckTimeoutMs)` — using `require_hash_terminator=true` here (the initial, wrong
@@ -1217,7 +1217,7 @@ command channel. Nothing scans the network; the host is typed in.
   computations still fall back to the host clock, without storing it. The `syncTimeOnConnect`
   write (off by default) goes out only while `util::HostClockTrust::trusted()`; otherwise one WARN,
   and the site writes and the seed are unchanged. `on_host_clock_changed()` re-syncs on the
-  `clock_resync_` slot: the body sends only `:SL#`/`:SC#`/`:SG#`, never the site, and checks motion
+  `clock_resync_` slot: the body sends only `:SG#`/`:SL#`/`:SC#`, never the site, and checks motion
   inside the write's own exchange under `io_mutex_` (ascom-contract host clock rule). Tests:
   `test_onstep_clock_trust.cpp`. `SiteElevation` throws
   `InvalidOperation` until the device config or a client sets it: the protocol has no elevation

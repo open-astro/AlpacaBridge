@@ -683,7 +683,7 @@ public:
     /**
      * @brief Set local date/time and UTC offset on the mount.
      *
-     * Sends :SL#, :SC#, :SG#.
+     * Sends :SG#, :SL#, :SC#.
      */
     void set_time(const TimeInfo& info);
 
