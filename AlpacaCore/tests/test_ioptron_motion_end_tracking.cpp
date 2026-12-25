@@ -764,6 +764,26 @@ TEST_CASE("iOptron Tracking after a stop - a check that ended without its restor
     if (!next.starts_with("a jog")) CHECK(rig.mount.count(":ST") == sent);
 }
 
+TEST_CASE("iOptron Tracking after a stop - a slew that comes as the check verifies the stop gets no Tracking command",
+          "[ioptron][telescope][unit][fake][motion-end-tracking]") {
+    alpacacore::test::Latch gate;
+    std::atomic<bool> slewed{false};
+    Rig rig;  // after what its hook uses
+    rig.start_goto(/*alt_az=*/false);
+    io::seams_for_testing(*rig.driver).stop_verified.set([&] {
+        rig.hold_slews(gate);  // the claim is taken, the :MS1# not sent
+        rig.driver->slew_to_alt_az_async(70.0, 120.0);
+        slewed = true;
+    });
+    const int restores = rig.mount.count(":ST1#");
+    REQUIRE(step_until(rig.clock, [&] { return slewed.load(); }, {.limit = 320s}));  // the 300 s limit stops the GOTO
+    advance_polling(rig.clock, 2s);
+    CHECK(rig.mount.count(":ST1#") == restores);  // the new slew needs Tracking off
+    gate.release();
+    CHECK(step_until(rig.clock, [&] { return rig.mount.count(":MS1#") == 2; }, {.limit = 10s}));
+    io::seams_for_testing(*rig.driver).stop_verified.set(nullptr);
+}
+
 // The next MoveAxis tries again (test_ioptron_mutation_t1.cpp). AbortSlew does so only while a GOTO still moves.
 TEST_CASE("iOptron Tracking after a stop - a MoveAxis 0 that could not restore it leaves it to the next MoveAxis",
           "[ioptron][telescope][unit][fake][motion-end-tracking]") {

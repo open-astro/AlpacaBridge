@@ -4239,6 +4239,7 @@ private:
         try {
             if (util::run_verified_stop(ctx, clock_, hooks)) {
                 ALPACA_LOG_DEBUG("iOptron", "The stop is verified");
+                seams_.stop_verified();  // test seam: no driver lock held
                 restore_tracking_after_stop(ctx, claim);
             }
         } catch (const AlpacaException& e) {
