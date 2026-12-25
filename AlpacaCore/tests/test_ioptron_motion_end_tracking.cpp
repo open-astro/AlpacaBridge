@@ -709,3 +709,88 @@ TEST_CASE("iOptron MoveAxis - a jog on a GOTO that read stopped too early and mo
     advance_polling(rig.clock, 5s);
     CHECK(rig.driver->get_tracking());
 }
+
+// A stop check that ends without its restore owes nothing once the mount is at rest: the mount can have stopped at a
+// limit, or the hand controller can have set Tracking, a long time before the next command.
+TEST_CASE("iOptron Tracking after a stop - a check that ended without its restore sends nothing later",
+          "[ioptron][telescope][unit][fake][motion-end-tracking]") {
+    const std::string check = GENERATE("ended by a refused slew", "ended by a refused Alt/Az slew", "never verified",
+                                       "no thread", "its Tracking command failed");
+    const std::string next =
+        GENERATE("MoveAxis 0", "AbortSlew", "Unpark", "a jog and MoveAxis 0", "a jog and AbortSlew");
+    CAPTURE(check, next);
+    Rig rig;
+    const bool alt_az = check == "ended by a refused Alt/Az slew";
+    if (check == "never verified") rig.mount.set_position_drift_per_read(400.0);  // never at rest
+    // The mount tracks after the stop, so the driver accepts the equatorial slew.
+    if (check == "ended by a refused slew") rig.mount.set_status_on_command(":Q#", 1);
+    if (check == "no thread") {
+        io::seams_for_testing(*rig.driver).stop_verify_spawn.set([](std::function<void()>) -> std::thread {
+            throw std::runtime_error("no thread");
+        });
+    }
+    rig.start_goto(alt_az);
+    alpacacore::test::SendFaultGuard<io::iOptronProtocolWrapper> fault(
+        EHOSTUNREACH, [&](const std::string& command) { return command == ":ST1#" && fault.failed() == 0; });
+    if (check == "its Tracking command failed") fault.arm();
+    REQUIRE(step_until(rig.clock, [&] { return rig.mount.count(":Q#") == 1; }, {.limit = 310s}));
+    if (check.starts_with("ended by")) {
+        rig.mount.set_reject_goto(true);
+        alt_az ? rig.driver->slew_to_alt_az_async(70.0, 120.0) : rig.driver->slew_to_coordinates_async(7.0, -80.0);
+        REQUIRE(step_until(rig.clock, [&] { return rig.slewing_error().find("rejected") != std::string::npos; },
+                           {.limit = 10s}));
+    } else if (check == "never verified") {
+        REQUIRE(step_until(rig.clock,
+                           [&] { return rig.slewing_error().find("still reports motion") != std::string::npos; },
+                           {.limit = 10s}));
+    } else if (check == "its Tracking command failed") {
+        REQUIRE(step_until(rig.clock, [&] { return fault.failed() == 1; }, {.limit = 10s}));
+    }
+    advance_polling(rig.clock, 10s);
+    rig.mount.set_position_drift_per_read(0.0);
+    rig.mount.set_status_on_command(":Q#", alt_az ? 1 : 0);
+    rig.mount.set_system_status(alt_az ? 1 : 0);  // the hand controller, or a limit
+    advance_polling(rig.clock, 10s);
+    REQUIRE(rig.driver->get_tracking() == alt_az);
+    const int sent = rig.mount.count(":ST");
+    if (next.starts_with("a jog")) rig.jog();
+    if (next == "Unpark") {
+        rig.driver->unpark();
+    } else {
+        next.ends_with("AbortSlew") ? rig.driver->abort_slew() : rig.driver->move_axis(0, 0.0);
+    }
+    advance_polling(rig.clock, 5s);
+    CHECK(rig.driver->get_tracking() == alt_az);
+    if (!next.starts_with("a jog")) CHECK(rig.mount.count(":ST") == sent);
+}
+
+// The next MoveAxis tries again (test_ioptron_mutation_t1.cpp). AbortSlew does so only while a GOTO still moves.
+TEST_CASE("iOptron Tracking after a stop - a MoveAxis 0 that could not restore it leaves it to the next MoveAxis",
+          "[ioptron][telescope][unit][fake][motion-end-tracking]") {
+    const std::string next = GENERATE("MoveAxis 0", "AbortSlew", "Unpark", "AbortSlew in a GOTO");
+    CAPTURE(next);
+    Rig rig;
+    const bool in_goto = next == "AbortSlew in a GOTO";
+    in_goto ? rig.start_goto(/*alt_az=*/false) : rig.set_tracking(true);
+    rig.jog();
+    alpacacore::test::SendFaultGuard<io::iOptronProtocolWrapper> fault(
+        EHOSTUNREACH, [&](const std::string& command) { return command == ":ST1#" && fault.failed() == 0; });
+    fault.arm();
+    CHECK_THROWS_AS(rig.driver->move_axis(0, 0.0), AlpacaException);
+    if (!in_goto) rig.mount.set_system_status(0);  // the hand controller, or a limit
+    advance_polling(rig.clock, 10s);
+    const int sent = rig.mount.count(":ST");
+    if (next == "Unpark") {
+        rig.driver->unpark();
+    } else {
+        next == "MoveAxis 0" ? rig.driver->move_axis(0, 0.0) : rig.driver->abort_slew();
+    }
+    const bool restored = next == "MoveAxis 0" || in_goto;
+    CHECK(rig.mount.count(":ST") == sent + (restored ? 1 : 0));
+    advance_polling(rig.clock, 5s);
+    CHECK(rig.driver->get_tracking() == restored);
+    if (next == "AbortSlew") {
+        rig.driver->move_axis(0, 0.0);  // the AbortSlew ended that restore
+        CHECK(rig.mount.count(":ST") == sent);
+    }
+}

@@ -1590,7 +1590,7 @@ public:
             } else if (tracking_restore_ == TrackingRestore::None) {
                 tracking_after_motion_ = tracking_to_restore_after_stop_locked().value_or(tracking_after_motion_);
             }
-            tracking_restore_ = TrackingRestore::EveryStop;
+            tracking_restore_ = TrackingRestore::Jog;
             cap = move_axis_cap_.arm(axis, move_axis_time_limit());
         }
         // open-astro#575: a fresh initiator is a clean start -- a client
@@ -1614,7 +1614,7 @@ public:
     // throws, and the restore then stays owed.
     void restore_tracking_when_axes_idle_locked() const {
         if (axis_move_active_primary_ || axis_move_active_secondary_ ||
-            tracking_restore_ != TrackingRestore::EveryStop) {
+            (tracking_restore_ != TrackingRestore::Jog && tracking_restore_ != TrackingRestore::StopCheck)) {
             return;
         }
         wire().set_tracking(tracking_after_motion_);
@@ -1625,8 +1625,7 @@ public:
     // The mount got the Tracking that the motion leaves, so only a jog still owes it. An AbortSlew sends it again until
     // a status shows the mount at rest: the GOTO can run on, and its stop can leave the mount untracked.
     void note_tracking_sent_locked() const {
-        if (tracking_restore_ == TrackingRestore::EveryStop && !axis_move_active_primary_ &&
-            !axis_move_active_secondary_) {
+        if (tracking_restore_ != TrackingRestore::None && !axis_move_active_primary_ && !axis_move_active_secondary_) {
             tracking_restore_ = TrackingRestore::AbortOnly;
         }
     }
@@ -2308,7 +2307,7 @@ public:
         }
         // Issue #4017: on firmware that reads status 2 during a pulse (#843) the check of a stop would take the pulse
         // for motion and stop it. A check that ended with an error (stop_check_failed_) refuses nothing.
-        if (stop_unverified_locked() && !stop_check_failed_) {
+        if (stop_check_runs_locked()) {
             throw AlpacaException("PulseGuide is not allowed until the stop check has verified the stop",
                                   AlpacaError::InvalidOperation);
         }
@@ -2659,7 +2658,7 @@ public:
         park_override_until_ = clock_.now() + kUnparkGrace;
         park_finalize_pending_ = false;
         // Last, for it can throw: the stop check that ended above can still owe its restore (#4032).
-        restore_tracking_when_axes_idle_locked();
+        if (tracking_restore_ == TrackingRestore::StopCheck) restore_tracking_when_axes_idle_locked();
     }
 
 private:
@@ -3789,8 +3788,12 @@ private:
         // it.
         if (stopped) {
             goto_seen_stopped_ = true;
-            // While the driver follows the GOTO a stopped status can be too early: advance_motion_locked() ends it.
-            if (!slew_in_progress_ && tracking_restore_ == TrackingRestore::AbortOnly) {
+            // While the driver follows the GOTO a stopped status can be too early: advance_motion_locked() ends it. The
+            // restore of a stop check that ended without it ends here: the mount can stay at rest for hours, at a limit
+            // too, and no later command may change its Tracking then.
+            if (!slew_in_progress_ &&
+                (tracking_restore_ == TrackingRestore::AbortOnly ||
+                 (tracking_restore_ == TrackingRestore::StopCheck && !stop_check_runs_locked()))) {
                 tracking_restore_ = TrackingRestore::None;
             }
         }
@@ -4075,18 +4078,23 @@ private:
     // Issue #2000, #2762, #4032: the Tracking that a stop restores, read before the motion flags are cleared: on after
     // a slew that the client or its kind turns Tracking on for, also before its :MS1#, else what the motion that the
     // mount runs leaves. Nothing with no such motion (Park, FindHome, idle). It never asks the status, which reads
-    // untracked for a whole GOTO. The :ST0# a slew owes (untrack_after_slew_) is AbortSlew's own.
+    // untracked for a whole GOTO. Nothing for a jog that ended without its restore, once the mount is at rest: only the
+    // next MoveAxis sends that. The :ST0# a slew owes (untrack_after_slew_) is AbortSlew's own.
     std::optional<bool> tracking_to_restore_after_stop_locked() const {
         if (slew_in_progress_ && tracking_write_in_slew_.value_or(equatorial_slew_)) return true;
-        if (tracking_restore_ == TrackingRestore::None) return std::nullopt;
+        const bool jogs = axis_move_active_primary_ || axis_move_active_secondary_;
+        if (tracking_restore_ == TrackingRestore::None ||
+            (tracking_restore_ == TrackingRestore::Jog && !jogs && !reports_motion(held_frame_locked().status))) {
+            return std::nullopt;
+        }
         return tracking_after_motion_;
     }
 
-    // A stop went out: its Tracking is owed until a tracking command took it, whichever stop sends that.
+    // A stop went out: its Tracking is owed until a tracking command took it, whichever stop sends that. With nothing
+    // to restore, an older restore ends too.
     void owe_tracking_after_stop_locked(std::optional<bool> tracking) const {
-        if (!tracking) return;
-        tracking_after_motion_ = *tracking;
-        tracking_restore_ = TrackingRestore::EveryStop;
+        tracking_after_motion_ = tracking.value_or(tracking_after_motion_);
+        tracking_restore_ = tracking ? TrackingRestore::StopCheck : TrackingRestore::None;
     }
 
     // Issue #2760: a stop that went out (AbortSlew's, the 300 s bound's) is not a stopped mount, so the stop check
@@ -4107,6 +4115,9 @@ private:
     bool stop_unverified_locked() const {
         return unverified_stop_ && motion_owner_.stop_reason(*unverified_stop_) == util::StopReason::None;
     }
+
+    // The check of that stop runs or is about to start: it has not ended with an error, and nothing superseded it.
+    bool stop_check_runs_locked() const { return stop_unverified_locked() && !stop_check_failed_; }
 
     // A sent stop still needs verification. Keep a start failure for Slewing while the original motion claim owns
     // the axes, including a deadline's existing error if the verifier was checking a deadline stop.
@@ -4207,7 +4218,7 @@ private:
             // The GOTO ran on after AbortSlew's tracking command, and this :Q# can leave the mount untracked: owed
             // again.
             if (seen_moving && tracking_restore_ == TrackingRestore::AbortOnly) {
-                tracking_restore_ = TrackingRestore::EveryStop;
+                tracking_restore_ = TrackingRestore::StopCheck;
             }
         };
         const auto read_status = [&]() -> std::optional<util::MotionStatusReading> {
@@ -4228,10 +4239,6 @@ private:
         try {
             if (util::run_verified_stop(ctx, clock_, hooks)) {
                 ALPACA_LOG_DEBUG("iOptron", "The stop is verified");
-                {
-                    StateLock lock(lock_gate_, StateLock::Mode::State);
-                    if (motion_owner_.stop_reason(claim) == util::StopReason::None) unverified_stop_.reset();
-                }
                 restore_tracking_after_stop(ctx, claim);
             }
         } catch (const AlpacaException& e) {
@@ -4250,10 +4257,13 @@ private:
     // Slewing raises; a lost link is the relink's to report.
     void restore_tracking_after_stop(util::OperationContext& ctx, const util::MotionClaim& claim) const {
         StateLock lock(lock_gate_);
-        if (tracking_restore_ != TrackingRestore::EveryStop || !connected_ || link_lost() ||
-            ctx.stop_reason() != util::StopReason::None || motion_owner_.stop_reason(claim) != util::StopReason::None) {
+        if (!connected_ || link_lost() || ctx.stop_reason() != util::StopReason::None ||
+            motion_owner_.stop_reason(claim) != util::StopReason::None) {
             return;
         }
+        // The check ends in the lock hold that sends its restore, so no poll finds a restore that nothing owns.
+        unverified_stop_.reset();
+        if (tracking_restore_ != TrackingRestore::StopCheck) return;
         try {
             restore_tracking_when_axes_idle_locked();
         } catch (const std::exception& e) {
@@ -5438,9 +5448,10 @@ private:
     // jog keeps the value it finds, and the client's write wins over both.
     mutable bool tracking_after_motion_ = false;
     // Under mutex_: which stop sends tracking_after_motion_. AbortOnly: a GOTO runs, whether or not the driver follows
-    // it, until a status shows the mount at rest. EveryStop: a jog runs, or a stop went out and its restore did not, so
-    // whatever ends the jog or the stop check sends it.
-    enum class TrackingRestore : std::uint8_t { None, AbortOnly, EveryStop };
+    // it, until a status shows the mount at rest. Jog: a jog runs, and whatever ends it sends the value; a MoveAxis(0)
+    // that could not send it leaves it to the next MoveAxis. StopCheck: a stop went out and its restore did not; the
+    // stop check sends the value, or the command that ends the check, and a status at rest with no check ends it.
+    enum class TrackingRestore : std::uint8_t { None, AbortOnly, Jog, StopCheck };
     mutable TrackingRestore tracking_restore_ = TrackingRestore::None;
     // Issue #2760: a stop that went out asked for a check (request_stop_verify_locked()); the flag is read without a
     // lock, the observed claim under mutex_.
