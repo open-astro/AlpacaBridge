@@ -117,6 +117,8 @@ struct ScenarioTable {
     /// A PulseGuide in the settle time after a slew is refused, where other mounts take it. The settle time goes on in
     /// both cases (decision 0022 rule 6).
     bool refuses_pulse_in_settle = false;
+    /// When not empty, the only scenarios that run: for a second model of a mount that already runs them all.
+    std::vector<Scenario> only{};
 };
 
 class MountScenarios {
@@ -127,6 +129,7 @@ public:
     static void run(const Make& make, const ScenarioTable& table) {
         const auto& skips = table.skips;
         for (const auto& [scenario, name, body] : all(make)) {
+            if (!table.only.empty() && std::count(table.only.begin(), table.only.end(), scenario) == 0) continue;
             DYNAMIC_SECTION(name) {
                 const auto skip = std::find_if(skips.begin(), skips.end(),
                                                [&](const ScenarioSkip& s) { return s.scenario == scenario; });

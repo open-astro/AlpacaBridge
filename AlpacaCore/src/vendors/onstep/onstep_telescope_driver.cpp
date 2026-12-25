@@ -1182,7 +1182,7 @@ public:
             if (pending_site_elevation_.has_value()) {
                 site_elevation_m_ = pending_site_elevation_.value();
             }
-            // A failed time sync (the mount refused :SL#/:SC#/:SG#, or did not
+            // A failed time sync (the mount refused :SG#/:SL#/:SC#, or did not
             // answer) leaves the mount on its own clock, which the read below
             // then seeds UTCDate from. The connect still succeeds, as for the
             // site writes above (#1754).
@@ -5725,7 +5725,7 @@ private:
         alpacacore::util::ClientUtcWarning::warn_once("OnStep", client_minus_host, client_disagreement_warned_);
     }
 
-    // The :SL#/:SC#/:SG# write of `utc`, with the operation lock held. Publishes nothing.
+    // The :SG#/:SL#/:SC# write of `utc`, with the operation lock held. Publishes nothing.
     void send_mount_time_locked(std::chrono::system_clock::time_point utc) const {
         std::time_t utc_time_t = std::chrono::system_clock::to_time_t(utc);
 

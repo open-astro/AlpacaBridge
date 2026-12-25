@@ -13,7 +13,7 @@ the matching shared file, not in a vendor file.
 ConformU 4.5 times `Park` (and every ITelescopeV4 initiator) against the 1 s STANDARD
 target and completes it by polling `AtPark`/`Slewing`. Never block through a park slew.
 The proven shape (SkyWatcher, then SynScan / Celestron in issue #208, the Celestron and SynScan flow now one `util::run_park_slew()`; Bisque Park returns at once on its own `motion_op_` body since #2809, not `run_park_slew()`): snapshot the park target under the mutex, publish `slewing_cached_ = true` and a
-`parking_` flag, then run the slew + completion poll + tracking stop + landing check (a mount more than 600" off the park target fails the park; SynScan repeats the GOTO once first when the landing looks like the handset's #1105 miss, see [SynScan](synscan.instructions.md)) as a body in the driver's
+`parking_` flag, then run the slew + completion poll + landing check + settle time + tracking stop (Sky-Watcher and SynScan stop tracking first, because their park position is fixed to the ground; a mount more than 600" off the park target fails the park; SynScan repeats the GOTO once first when the landing looks like the handset's #1105 miss, see [SynScan](synscan.instructions.md)) as a body in the driver's
 operation slot (`util::AsyncOperation`, see Threads & shutdown in [driver-lifecycle](driver-lifecycle.instructions.md): the slot owns the thread, the reaping and the cancellable `ctx.wait_for()` between polls). `AtPark` and
 `Slewing` flip in the same locked step (the public `Slewing` getter returns true while
 `parking_`; the body polls the hardware through a separate `poll_hardware_slewing_locked`).
@@ -121,6 +121,12 @@ false, so a longer time looks like a slew that never ends; 300 s is also the lon
 (`util::kMaxSlewDuration`). The remotealpaca proxy passes the value on, because
 the upstream mount owns the limit. A flip that a `SideOfPier` write starts is a slew too, so its end starts the settle
 time (#4018). A Park, a FindHome and a MoveAxis have no settle time in this rule.
+The settle time is the last step. A driver that checks the landing or restarts tracking itself does both first: a mount
+that does not track drifts 15 arcsec each second, and the settle time is no part of the time limit of the slew (#4015).
+`util::run_park_slew()` also checks the arrival before the settle time. It stops tracking after it. With
+`stop_tracking_on_arrival` it also stops tracking before the check: a park position in azimuth and altitude, or in hour
+angle, needs that, because a mount that tracks leaves it. The stop after the settle time stays: a mount that went silent
+in it does not answer, and the Park fails.
 
 A PulseGuide never ends the settle time: it runs in full (owner decision, 2026-12-24). ITelescopeV4 lets a driver refuse
 a PulseGuide with `InvalidOperation` while `Slewing` is true, and says that `Slewing` must not be true during one, so a new

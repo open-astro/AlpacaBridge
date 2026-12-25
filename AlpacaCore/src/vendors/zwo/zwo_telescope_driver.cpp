@@ -1526,6 +1526,7 @@ public:
                 if (!other_axis_jogging) {
                     slew_hold_.clear();
                     end_goto_watch_locked();
+                    home_stopped_ = true;
                 }
                 write_frame_locked();
             }
@@ -2029,6 +2030,7 @@ public:
         home_command_active_ = true;           // #2408: until the poll sees it end, for refuse_while_moving()
         home_command_started_ = clock_.now();  // #2823: the home-search bound runs from here
         home_deadline_.reset();
+        home_stopped_ = false;
     }
 
     void park() override {
@@ -2526,7 +2528,7 @@ public:
             }
         };
 
-        // The ":Q" of this Sync. Where it stops a GOTO is no missed target.
+        // The ":Q" of this Sync. Where it stops a GOTO is no missed target, and a FindHome it stops has not failed.
         auto stop_motion = [&]() {
             std::lock_guard<std::mutex> target_lock(target_write_mutex_);
             require_ownership();
@@ -2535,6 +2537,7 @@ public:
             seams_.initiator("Sync stopped");  // test seam
             std::lock_guard<std::mutex> lock(mutex_);
             if (goto_watch_) goto_watch_->target.reset();
+            home_stopped_ = true;
         };
 
         // :SMMC can fail with e4 (equipment moving) if the mount is still settling
@@ -2885,8 +2888,9 @@ private:
             goto_tracking_off_ = false;
             // open-astro#575: a fresh initiator is a clean start -- a client
             // that retries a rejected goto must not be told the OLD goto
-            // failed.
-            clear_last_slew_error_locked();
+            // failed. A FindHome keeps its record until the mount accepts the GOTO (#4051).
+            end_stop_verify_locked();
+            clear_failure_locked();
             parked_cached_ = false;
             park_command_active_ = false;
             park_motion_seen_ = false;
@@ -3123,7 +3127,8 @@ private:
     bool slew_motion_running_locked(util::HoldWindow::mono now) const {
         if (slew_commands_pending_ != 0) return true;  // a call between its claim and its own state
         if (own_goto_in_flight_locked() || park_command_active_ || slew_hold_.active(now)) return true;
-        if (!home_claimed_) return false;
+        // home_command_active_: a GOTO or Park that did not start took the claim from a FindHome that goes on (#4051).
+        if (!home_claimed_ && !home_command_active_) return false;
         const auto reading = snapshot_.read();
         return reading && reading->value.status && !reading->value.status->stop_or_tracking;
     }
@@ -3459,7 +3464,7 @@ private:
             // ":hC" cannot get here: both write the snapshot, which drops it. On an AM5 the first ":GU#" after ":MS#"
             // and ":hC#" already reports motion (#3448); the other AM models are unchecked.
             // A FindHome that stops with no Home flag waits for it first, and then fails (#3907).
-            const bool home_owed = home_command_active_ && !status->at_home;
+            const bool home_owed = home_command_active_ && !home_stopped_ && !status->at_home;
             if (!status->stop_or_tracking) {
                 home_deadline_.reset();
             } else if (home_owed && !home_deadline_) {
@@ -3971,7 +3976,7 @@ private:
             return BoundAction::ParkOverdue;
         }
         // #2823: a FindHome still running at util::kMaxHomeSearchDuration after ":hC" is stopped the same way.
-        if (home_command_active_ && now - home_command_started_ >= util::kMaxHomeSearchDuration) {
+        if (home_command_active_ && goto_claim_ == 0 && now - home_command_started_ >= util::kMaxHomeSearchDuration) {
             return BoundAction::HomeOverdue;
         }
         return BoundAction::None;
@@ -4292,6 +4297,7 @@ private:
         end_owed_stop_locked();
         goto_landed_claim_ = 0;
         settle_.clear();
+        home_command_active_ = false;  // the GOTO took over from a FindHome
         // A stopped sample taken before MS acceptance cannot finish this GOTO.
         snapshot_.write([](PolledFrame&) {});
     }
@@ -4620,6 +4626,9 @@ private:
     std::chrono::steady_clock::time_point home_command_started_{};  // #2823: when ":hC" went out; under mutex_
     // Under mutex_: until when a FindHome that stopped may still report home (#3907). Empty while the mount moves.
     mutable std::optional<std::chrono::steady_clock::time_point> home_deadline_;
+    // Under mutex_: MoveAxis(axis, 0) or a Sync sent a ":Q" for this FindHome (#4051). It ends where the mount stops,
+    // with no error; until a poll sees that, it may go on, so its record and its time limit stay.
+    bool home_stopped_ = false;
     // open-astro#575: an async slew that fails AFTER the initiator returned
     // (mount rejects the GOTO, logged and forgotten by the setup body) used
     // to leave Slewing read FALSE once slew_hold_ expired --

@@ -307,6 +307,24 @@ TEST_CASE("ZWO camera catalog - a camera with no serial still stores its model n
     result.driver->set_connected(false);
 }
 
+// #4033: the server compares what a connect learned with the entry, which an edit can point to another camera.
+// Falsified by: zwo_catalog.cpp bind_camera() giving the learned name without the configured serial.
+TEST_CASE("ZWO camera catalog - a learned model name comes with the serial of its entry (#4033)",
+          "[catalog][zwo][camera][unit]") {
+    Rig rig;
+    std::optional<DeviceConfig> stored;
+    const auto store = [&](const DeviceConfig& config) { stored = config; };
+    DeviceConfig by_serial = camera_config(0);
+    by_serial.set("serialNumber", std::string(kFakeSerial));
+    const BindResult result = rig.catalog.bind(kCameraKey, by_serial, 3, BindContext{Source::Api, {}, store});
+    REQUIRE(result.driver != nullptr);
+    result.driver->set_connected(true);
+    REQUIRE(stored.has_value());
+    CHECK(std::get<std::string>(*stored->find_value("serialNumber")) == std::string(kFakeSerial));
+    CHECK(std::get<std::string>(*stored->find_value("cameraName")) == std::string(kFakeName));
+    result.driver->set_connected(false);
+}
+
 // #2074: a removed entry must not keep its learned serial away from the entries bound after it.
 // Falsified by: zwo_catalog.cpp bind_camera() not calling claims->retain().
 TEST_CASE("ZWO camera catalog - a removed entry stops claiming the serial it learned (#2074)",

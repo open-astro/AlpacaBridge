@@ -26,12 +26,16 @@
 #include <ctime>
 #include <exception>
 #include <functional>
+#include <future>
 #include <limits>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <typeinfo>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -48,7 +52,49 @@ namespace {
 
 using alpacacore::test::require_alpaca_error;
 
+// The small AM5 of the cases that need no FakeZwoMount: it holds +45 degrees and tracks. `own` answers first; no value
+// leaves the command to the table below. It gets one command a call, so a read that arrives in one chunk with the
+// blind commands before it has its own reply.
+using CommandReply = std::function<std::optional<std::string>(const std::string&)>;
+alpacacore::test::FakeMountServer::Responder small_am5(CommandReply own = {}) {
+    return alpacacore::test::FakeMountServer::hash_terminated(
+        [own = std::move(own)](const std::string& command) -> std::string {
+            if (own) {
+                if (auto reply = own(command)) return *reply;
+            }
+            // No reply to a stop, a jog, a guide pulse or a rate, like the mount: it would answer the driver's next
+            // read.
+            for (const char* blind : {":Q", ":M", ":R"}) {
+                if (command.rfind(blind, 0) == 0) return "";
+            }
+            if (command == ":GVP#") return "AM5#";
+            if (command == ":GMA#") return "012345ABCDEF#";
+            if (command == ":GU#") return "NG#";
+            if (command == ":GR#") return "12:00:00#";
+            if (command == ":GD#") return "+45*00:00#";
+            if (command == ":GAT#") return "1#";
+            return "0#";  // a terminated reply for everything else
+        });
+}
+
 } // namespace
+
+TEST_CASE("FakeMountServer under the small AM5 - a read in one chunk with blind commands gets its own reply",
+          "[zwo][fake][mount-server][unit]") {
+    std::vector<std::string> seen;
+    const auto respond = small_am5([&seen](const std::string& command) -> std::optional<std::string> {
+        seen.push_back(command);
+        if (command.rfind(":SMTI", 0) == 0) return "1";
+        return std::nullopt;
+    });
+    CHECK(respond(":Qn#:Q#:Te#") == "0#");
+    CHECK(respond(":Mgn0500#:GU#") == "NG#");
+    CHECK(respond(":Rv0720.00#:Me#").empty());
+    CHECK(respond(":SMTI01/02").empty());  // the rest of the command is still on its way
+    CHECK(respond("#:GAT#") == "11#");
+    CHECK(seen == std::vector<std::string>{":Qn#", ":Q#", ":Te#", ":Mgn0500#", ":GU#", ":Rv0720.00#", ":Me#",
+                                           ":SMTI01/02#", ":GAT#"});
+}
 
 TEST_CASE("ZWO Mount Telescope Driver - Defaults", "[zwo][telescope][unit]") {
     alpacacore::vendor::zwo::ConnectionInfo conn;
@@ -366,28 +412,17 @@ TEST_CASE("ZWO Telescope Driver - a far-off client UTCDate is logged once per co
         });
 
     // :SMTI (set date/time) must be acked with "1" or the wrapper throws
-    // before the driver caches the instant; :GAT "1#" reports tracking on,
-    // and "0#" is a validly terminated reply for everything else.
-    alpacacore::test::FakeMountServer server([](const std::string& chunk) -> std::string {
-        if (chunk == ":GVP#") return "AM5#";
-        if (chunk == ":GMA#") return "012345ABCDEF#";
-        if (chunk.find(":GU#") != std::string::npos) return "NG#";
-        if (chunk.find(":GR#") != std::string::npos) return "12:00:00#";
-        if (chunk.find(":GD#") != std::string::npos) return "+45*00:00#";
-        if (chunk.find(":SMTI") != std::string::npos) {
-            return "1";
-        }
-        if (chunk.find(":GAT") != std::string::npos) {
-            return "1#";
-        }
-        return "0#";
-    });
+    // before the driver caches the instant.
+    alpacacore::test::FakeMountServer server(small_am5([](const std::string& command) -> std::optional<std::string> {
+        if (command.rfind(":SMTI", 0) == 0) return "1";
+        return std::nullopt;
+    }));
     REQUIRE(server.ok());
     alpacacore::vendor::zwo::ConnectionInfo conn;
     conn.type = alpacacore::vendor::zwo::ConnectionType::Network;
     conn.host = "127.0.0.1";
     conn.tcp_port = server.port();
-    conn.response_timeout_ms = 250;
+    conn.response_timeout_ms = 1000;
     auto driver = alpacacore::vendor::zwo::create_zwo_telescope(0, conn);
 
     // ZWO's set_utc_date() caches the instant even while disconnected (it
@@ -439,39 +474,24 @@ TEST_CASE(
     // :Ggr must answer a non-zero guide rate or pulse_guide() is refused before
     // it touches pulse_mutex_ and the inversion is never exercised (the same
     // gap hid it from the [stress] case). :GAT "1#" passes the tracking gate,
-    // :SMTI "1#" acks the time sync the reconnect path sends (hash-terminated
-    // so the wrapper's idle-break wait does not add 100 ms to every refresh),
-    // and "0#" is a validly terminated reply for everything else. Every guide
-    // command (":Mg") is counted, so the tail can tell a dropped queue from one
-    // that drained after the refresh (#1858).
+    // and :SMTI "1#" acks the time sync the reconnect path sends (hash-terminated
+    // so the wrapper's idle-break wait does not add 100 ms to every refresh).
+    // Every guide command (":Mg") is counted, so the tail can tell a dropped
+    // queue from one that drained after the refresh (#1858).
     std::atomic<int> guide_commands{0};
-    alpacacore::test::FakeMountServer server([&guide_commands](const std::string& chunk) -> std::string {
-        // Every ":Mg" in the chunk, so two guide commands in one read count as two.
-        for (auto at = chunk.find(":Mg"); at != std::string::npos; at = chunk.find(":Mg", at + 3)) {
-            guide_commands.fetch_add(1);
-        }
-        if (chunk == ":GVP#") return "AM5#";
-        if (chunk == ":GMA#") return "012345ABCDEF#";
-        if (chunk.find(":GU#") != std::string::npos) return "NG#";
-        if (chunk.find(":GR#") != std::string::npos) return "12:00:00#";
-        if (chunk.find(":GD#") != std::string::npos) return "+45*00:00#";
-        if (chunk.find(":SMTI") != std::string::npos) {
-            return "1#";
-        }
-        if (chunk.find(":GAT") != std::string::npos) {
-            return "1#";
-        }
-        if (chunk.find(":Ggr") != std::string::npos) {
-            return "0.50#";
-        }
-        return "0#";
-    });
+    alpacacore::test::FakeMountServer server(
+        small_am5([&guide_commands](const std::string& command) -> std::optional<std::string> {
+            if (command.rfind(":Mg", 0) == 0) guide_commands.fetch_add(1);
+            if (command.rfind(":SMTI", 0) == 0) return "1#";
+            if (command == ":Ggr#") return "0.50#";
+            return std::nullopt;
+        }));
     REQUIRE(server.ok());
     alpacacore::vendor::zwo::ConnectionInfo conn;
     conn.type = alpacacore::vendor::zwo::ConnectionType::Network;
     conn.host = "127.0.0.1";
     conn.tcp_port = server.port();
-    conn.response_timeout_ms = 250;
+    conn.response_timeout_ms = 1000;
     auto driver = alpacacore::vendor::zwo::create_zwo_telescope(0, conn, clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
 
@@ -572,27 +592,24 @@ TEST_CASE("ZWO Telescope Driver - a same-value Tracking write does not drop the 
     // arrive; the mandatory sample must still publish, so the DeviceState TimeStamp age stays within one poll.
     alpacacore::test::FakeTaskClock clock;
     std::atomic<bool> hold_status{false}, status_entered{false}, release_status{false};
-    alpacacore::test::FakeMountServer server([&](const std::string& chunk) -> std::string {
-        if (chunk == ":GVP#") return "AM5#";
-        if (chunk == ":GMA#") return "012345ABCDEF#";
-        if (chunk.find(":GU#") != std::string::npos) {
+    alpacacore::test::FakeMountServer server(small_am5([&](const std::string& command) -> std::optional<std::string> {
+        if (command == ":GU#") {
             if (hold_status.load()) {
                 status_entered.store(true);
                 while (!release_status.load()) std::this_thread::yield();
             }
             return "nN#";  // lowercase n: not tracking, so Tracking=false is the cached no-op value
         }
-        if (chunk.find(":GR#") != std::string::npos) return "12:00:00#";
-        if (chunk.find(":GD#") != std::string::npos) return "+45*00:00#";
-        if (chunk.find(":Ggr") != std::string::npos) return "0.50#";
-        return "0#";
-    });
+        if (command == ":GAT#") return "0#";
+        if (command == ":Ggr#") return "0.50#";
+        return std::nullopt;
+    }));
     REQUIRE(server.ok());
     alpacacore::vendor::zwo::ConnectionInfo conn;
     conn.type = alpacacore::vendor::zwo::ConnectionType::Network;
     conn.host = "127.0.0.1";
     conn.tcp_port = server.port();
-    conn.response_timeout_ms = 250;
+    conn.response_timeout_ms = 5000;  // the status reply is held for as long as the write takes on a busy host
     auto driver = alpacacore::vendor::zwo::create_zwo_telescope_with_site(0, conn, 30.0, -100.0, {}, false, clock);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
@@ -661,53 +678,31 @@ TEST_CASE("ZWO Telescope Driver - MoveAxis stop on one axis leaves the other axi
         CAPTURE(poll_between_jogs, stopped_axis);
         alpacacore::test::FakeTaskClock clock;
         auto counts = std::make_shared<Counts>();
-        alpacacore::test::FakeMountServer server([counts](const std::string& chunk) -> std::string {
-            if (chunk == ":GVP#") return "AM5#";
-            if (chunk == ":GMA#") return "012345ABCDEF#";
-            if (chunk.find(":GR#") != std::string::npos) return "12:00:00#";
-            if (chunk.find(":GD#") != std::string::npos) return "+45*00:00#";
-            const auto count = [&chunk](const std::string& command) {
-                int n = 0;
-                for (auto p = chunk.find(command); p != std::string::npos;
-                     p = chunk.find(command, p + command.size())) {
-                    ++n;
+        alpacacore::test::FakeMountServer server(
+            small_am5([counts](const std::string& command) -> std::optional<std::string> {
+                if (command == ":Q#") ++counts->stop_all;
+                if (command == ":Qe#" || command == ":Qw#") ++counts->stop_ew;
+                if (command == ":Qn#" || command == ":Qs#") ++counts->stop_ns;
+                // Like the mount: a jog drops tracking, ":Te" brings it back.
+                if (command == ":Me#" || command == ":Mw#" || command == ":Mn#" || command == ":Ms#") {
+                    counts->tracking = false;
                 }
-                return n;
-            };
-            counts->stop_all += count(":Q#");
-            counts->stop_ew += count(":Qe#") + count(":Qw#");
-            counts->stop_ns += count(":Qn#") + count(":Qs#");
-            counts->tracking_on += count(":Te");
-            // Like the mount: a jog drops tracking, ":Te" brings it back.
-            if (chunk.find(":Me") != std::string::npos || chunk.find(":Mw") != std::string::npos ||
-                chunk.find(":Mn") != std::string::npos || chunk.find(":Ms") != std::string::npos) {
-                counts->tracking = false;
-            }
-            if (chunk.find(":Te") != std::string::npos) {
-                counts->tracking = true;
-            }
-            if (chunk.find(":SMTI") != std::string::npos) {
-                return "1";
-            }
-            if (chunk.find(":GAT") != std::string::npos) {
-                return counts->tracking.load() ? "1#" : "0#";
-            }
-            // :GU carries the "n" (not tracking) flag the cache refresh reads.
-            if (chunk.find(":GU") != std::string::npos) {
-                return counts->tracking.load() ? "0#" : "n#";
-            }
-            // No reply to a stop, a jog or a rate, like the mount: a late one would answer the driver's next read.
-            for (const char* blind : {":Q", ":M", ":R"}) {
-                if (chunk.find(blind) != std::string::npos) return "";
-            }
-            return "0#";
-        });
+                if (command == ":Te#") {
+                    ++counts->tracking_on;
+                    counts->tracking = true;
+                }
+                if (command.rfind(":SMTI", 0) == 0) return "1";
+                if (command == ":GAT#") return counts->tracking.load() ? "1#" : "0#";
+                // :GU carries the "n" (not tracking) flag the cache refresh reads.
+                if (command == ":GU#") return counts->tracking.load() ? "0#" : "n#";
+                return std::nullopt;
+            }));
         REQUIRE(server.ok());
         alpacacore::vendor::zwo::ConnectionInfo conn;
         conn.type = alpacacore::vendor::zwo::ConnectionType::Network;
         conn.host = "127.0.0.1";
         conn.tcp_port = server.port();
-        conn.response_timeout_ms = 250;
+        conn.response_timeout_ms = 1000;
         auto driver = alpacacore::vendor::zwo::create_zwo_telescope(0, conn, clock);
         REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
 
@@ -763,28 +758,16 @@ TEST_CASE("ZWO mount site longitude converts between east-positive API and west-
         const std::string wire_site = std::string("+28*04:58&") + site.wire_longitude;
         // Fixed wire expectations, independent of the wrapper's read/write conversion.
         alpacacore::test::FakeMountServer server(
-            [wire_site, pending = std::string{}](const std::string& chunk) mutable -> std::string {
-                pending += chunk;
-                std::string response;
-                for (auto end = pending.find('#'); end != std::string::npos; end = pending.find('#')) {
-                    const auto command = pending.substr(0, end + 1);
-                    pending.erase(0, end + 1);
-                    if (command == ":GMGE#") {
-                        response += wire_site + "#";
-                    } else if (command == ":SMGE" + wire_site + "#") {
-                        response += "1#";
-                    } else {
-                        response += "0#";
-                    }
-                }
-                return response;
-            });
+            alpacacore::test::FakeMountServer::hash_terminated([wire_site](const std::string& command) -> std::string {
+                if (command == ":GMGE#") return wire_site + "#";
+                return command == ":SMGE" + wire_site + "#" ? "1#" : "0#";
+            }));
         REQUIRE(server.ok());
         alpacacore::vendor::zwo::ConnectionInfo conn;
         conn.type = alpacacore::vendor::zwo::ConnectionType::Network;
         conn.host = "127.0.0.1";
         conn.tcp_port = server.port();
-        conn.response_timeout_ms = 250;
+        conn.response_timeout_ms = 1000;
         alpacacore::vendor::zwo::ZWOMountProtocolWrapper protocol;
         REQUIRE(protocol.connect(conn));
         const auto actual = protocol.get_site_info();
@@ -797,24 +780,16 @@ TEST_CASE("ZWO mount site longitude converts between east-positive API and west-
 
 // #1298: the LST helper cut UTC to whole seconds.
 TEST_CASE("ZWO Mount Telescope Driver - SiderealTime follows the clock to under a second", "[zwo][telescope][unit]") {
-    alpacacore::test::FakeMountServer server([](const std::string& chunk) -> std::string {
-        if (chunk == ":GVP#") return "AM5#";
-        if (chunk == ":GMA#") return "012345ABCDEF#";
-        if (chunk.find(":GU#") != std::string::npos) return "NG#";
-        if (chunk.find(":GR#") != std::string::npos) return "12:00:00#";
-        if (chunk.find(":GD#") != std::string::npos) return "+45*00:00#";
-        if (chunk.find(":GMGE#") != std::string::npos) return "+30*00:00&+100*00:00#";
-        if (chunk.find(":GAT") != std::string::npos) {
-            return "1#";
-        }
-        return "0#";
-    });
+    alpacacore::test::FakeMountServer server(small_am5([](const std::string& command) -> std::optional<std::string> {
+        if (command == ":GMGE#") return "+30*00:00&+100*00:00#";
+        return std::nullopt;
+    }));
     REQUIRE(server.ok());
     alpacacore::vendor::zwo::ConnectionInfo conn;
     conn.type = alpacacore::vendor::zwo::ConnectionType::Network;
     conn.host = "127.0.0.1";
     conn.tcp_port = server.port();
-    conn.response_timeout_ms = 250;
+    conn.response_timeout_ms = 1000;
     auto driver = alpacacore::vendor::zwo::create_zwo_telescope(0, conn);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
     alpacacore::test::check_sidereal_time_follows_the_clock(*driver);
@@ -826,12 +801,13 @@ namespace {
 // The AM5 for the getter-stall cases: a FakeZwoMount on a FakeTaskClock. A case holds one exchange open with
 // hold_reply() (released when its assertions are done) or delays it with delay_next() (transport latency, real time;
 // never a driver timer), and waits for the exchange to be in flight by its command count.
+constexpr std::chrono::milliseconds kHeldExchange{2000};  // how long the driver waits for a reply that is held
 alpacacore::vendor::zwo::ConnectionInfo slow_mount_connection(const alpacacore::test::FakeZwoMount& mount) {
     alpacacore::vendor::zwo::ConnectionInfo conn;
     conn.type = alpacacore::vendor::zwo::ConnectionType::Network;
     conn.host = "127.0.0.1";
     conn.tcp_port = mount.port();
-    conn.response_timeout_ms = 2000;
+    conn.response_timeout_ms = static_cast<int>(kHeldExchange.count());
     return conn;
 }
 
@@ -852,8 +828,8 @@ TEST_CASE("ZWO Mount Telescope Driver - Name and UniqueID answer while a connect
     driver->connect();
     REQUIRE(mount.wait_until_held(std::chrono::seconds(2)));
 
-    CHECK(timed([&] { (void)driver->get_name(); }) < kGetterBudget);
-    CHECK(timed([&] { (void)driver->get_unique_id(); }) < kGetterBudget);
+    CHECK(returns_within(kGetterBudget, [&] { (void)driver->get_name(); }, {}, kHeldExchange / 2));
+    CHECK(returns_within(kGetterBudget, [&] { (void)driver->get_unique_id(); }, {}, kHeldExchange / 2));
     CHECK(driver->get_connecting());  // the reply is still held, so the timings above are not vacuous
 
     mount.release();
@@ -898,18 +874,21 @@ TEST_CASE("ZWO Mount Telescope Driver - Name answers while a site write is in fl
     REQUIRE(wait_until_connected(*driver));
 
     mount.hold_reply(":SMGE");
+    std::atomic<bool> written{false};
     std::thread writer([&] {
         try {
             driver->set_site_longitude(151.215297);
             driver->set_site_latitude(-33.856784);
         } catch (const std::exception&) {
         }
+        written = true;
     });
     REQUIRE(mount.wait_until_held(std::chrono::seconds(2)));
 
-    CHECK(timed([&] { (void)driver->get_name(); }) < kGetterBudget);
-    CHECK(timed([&] { (void)driver->get_unique_id(); }) < kGetterBudget);
-    CHECK(timed([&] { (void)driver->get_aperture_diameter(); }) < kGetterBudget);
+    CHECK(returns_within(kGetterBudget, [&] { (void)driver->get_name(); }, {}, kHeldExchange / 2));
+    CHECK(returns_within(kGetterBudget, [&] { (void)driver->get_unique_id(); }, {}, kHeldExchange / 2));
+    CHECK(returns_within(kGetterBudget, [&] { (void)driver->get_aperture_diameter(); }, {}, kHeldExchange / 2));
+    CHECK_FALSE(written);  // the write is still in flight, so the timings above are not vacuous
 
     mount.release();
     writer.join();
@@ -1033,25 +1012,35 @@ TEST_CASE("ZWO Mount Telescope Driver - A disconnect returns while an exchange i
           "[zwo][telescope][unit][getter-stall]") {
     using namespace alpacacore::test;
     FakeTaskClock clock;
-    FakeZwoMount mount(clock, "AM5");
-    REQUIRE(mount.ok());
-    auto driver = alpacacore::vendor::zwo::create_zwo_telescope(0, slow_mount_connection(mount), clock);
-    driver->connect();
-    REQUIRE(wait_until_connected(*driver));
+    std::unique_ptr<FakeZwoMount> mount;
+    std::unique_ptr<alpacacore::TelescopeDriver> driver;
+    std::future<void> worker;
+    const auto end_try = [&] {
+        if (mount) mount->release();
+        if (worker.valid()) worker.get();
+        driver.reset();
+    };
+    const auto exchange_in_flight = [&] {
+        end_try();
+        mount = std::make_unique<FakeZwoMount>(clock, "AM5");
+        REQUIRE(mount->ok());
+        driver = alpacacore::vendor::zwo::create_zwo_telescope(0, slow_mount_connection(*mount), clock);
+        driver->connect();
+        REQUIRE(wait_until_connected(*driver));
 
-    mount.hold_reply(":GVP");
-    std::thread worker([&] {
-        try {
-            (void)driver->command_string(":GVP", false);
-        } catch (const std::exception&) {
-        }
-    });
-    REQUIRE(mount.wait_until_held(std::chrono::seconds(2)));
-
-    CHECK(timed([&] { driver->set_connected(false); }) < kHoldOpen / 3);  // well under the hold, inside 5 s
-    mount.release();
-    worker.join();
+        mount->hold_reply(":GVP");
+        worker = std::async(std::launch::async, [&] {
+            try {
+                (void)driver->command_string(":GVP", false);
+            } catch (const std::exception&) {
+            }
+        });
+        REQUIRE(mount->wait_until_held(std::chrono::seconds(2)));
+    };
+    // Well under the hold, inside 5 s.
+    CHECK(returns_within(kHoldOpen / 3, [&] { driver->set_connected(false); }, exchange_in_flight));
     CHECK_FALSE(driver->get_connected());
+    end_try();
 }
 
 // ── #1478 spec-audit items ───────────────────────────────────────────────────

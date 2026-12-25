@@ -67,7 +67,8 @@ std::string probe_ioptron_network_host(const std::string& host, int tcp_port);
 /// The rest set the environment the real network sweep reads, so a case runs it over loopback:
 /// @p known_addresses replaces the iOptron default addresses of its first phase, @p probe_ports the two
 /// TCP ports it probes (8899, 4030), @p local_subnets the host's IPv4 interfaces (getifaddrs) and
-/// @p route_table the routing table it reads each interface's gateway from (/proc/net/route).
+/// @p route_table the routing table it reads each interface's gateway from (/proc/net/route), and @p connect_wait how
+/// long each of its two phases waits for the pending connects (2.5 s, then 1.2 s).
 struct iOptronScanSubnet {
     std::uint32_t base = 0;  // host byte order
     std::uint32_t mask = 0;
@@ -82,6 +83,7 @@ struct iOptronScanHooks {
     std::optional<std::vector<int>> probe_ports;
     std::function<std::vector<iOptronScanSubnet>()> local_subnets;
     std::string route_table;
+    std::optional<std::chrono::milliseconds> connect_wait;
 };
 void set_ioptron_scan_hooks_for_testing(iOptronScanHooks hooks);
 

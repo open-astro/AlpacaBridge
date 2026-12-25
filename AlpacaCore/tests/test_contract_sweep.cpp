@@ -2808,8 +2808,10 @@ struct OnStepFocuserFake {
 
 alpacacore::test::FakeMountServer::Responder onstep_focuser_responder(const OnStepFocuserFake& fake, bool hold) {
     auto first = std::make_shared<std::atomic<bool>>(hold);
-    return [first, silent = fake.silent, garbled = fake.garbled, moving = fake.moving,
-            endless = fake.endless](const std::string& c) {
+    // Framed: the blind stop and the status read after it can arrive in one chunk on a busy host.
+    return alpacacore::test::FakeMountServer::hash_terminated([first, silent = fake.silent, garbled = fake.garbled,
+                                                               moving = fake.moving,
+                                                               endless = fake.endless](const std::string& c) {
         if (silent->load()) return std::string();
         if (garbled->load()) return std::string(kOnStepGarbledReply);
         if (first->exchange(false)) alpacacore::test::connect_hold(kHold);
@@ -2836,7 +2838,7 @@ alpacacore::test::FakeMountServer::Responder onstep_focuser_responder(const OnSt
         }
         if (c.rfind(":GE", 0) == 0) return std::string("00#");
         return std::string("0");
-    };
+    });
 }
 
 std::unique_ptr<AlpacaDriver> onstep_focuser_over(int port, bool hold, alpacacore::util::TaskClock& clock) {
@@ -2897,8 +2899,10 @@ struct OnStepRotatorFake {
 
 alpacacore::test::FakeMountServer::Responder onstep_rotator_responder(const OnStepRotatorFake& fake, bool hold) {
     auto first = std::make_shared<std::atomic<bool>>(hold);
-    return [first, silent = fake.silent, garbled = fake.garbled, moving = fake.moving,
-            endless = fake.endless](const std::string& c) {
+    // Framed: the blind stop and the status read after it can arrive in one chunk on a busy host.
+    return alpacacore::test::FakeMountServer::hash_terminated([first, silent = fake.silent, garbled = fake.garbled,
+                                                               moving = fake.moving,
+                                                               endless = fake.endless](const std::string& c) {
         if (silent->load()) return std::string();
         if (garbled->load()) return std::string(kOnStepGarbledReply);
         if (first->exchange(false)) alpacacore::test::connect_hold(kHold);
@@ -2924,7 +2928,7 @@ alpacacore::test::FakeMountServer::Responder onstep_rotator_responder(const OnSt
         }
         if (c.rfind(":GE", 0) == 0) return std::string("00#");
         return std::string("0");
-    };
+    });
 }
 
 std::unique_ptr<AlpacaDriver> onstep_rotator_over(int port, bool hold, alpacacore::util::TaskClock& clock) {

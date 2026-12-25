@@ -132,6 +132,9 @@ struct iOptronTelescopeSeams {
     /// Before each attempt of the clock sync's UTC write (:SUT), before that write's exchange takes the operation lock,
     /// with no driver lock held; it may start a GOTO (#2419).
     util::TestHook<void()> clock_sync_before_utc_exchange;
+    /// On the stop check's body once it has verified the stop, before it restores Tracking, with no driver lock held;
+    /// it may start a motion (#4032).
+    util::TestHook<void()> stop_verified;
     /// The last step of every set_connected(), with transition_mutex_ still held and no other driver lock; it may block
     /// (#2419). Runs in a destructor, so what it throws is dropped.
     util::TestHook<void()> connected_exit;

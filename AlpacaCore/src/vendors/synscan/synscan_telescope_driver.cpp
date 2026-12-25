@@ -798,6 +798,7 @@ public:
         set_tracking_mode_cached_locked(mode);
         tracking_mode_valid_ = true;
         ra_stop_unconfirmed_ = false;  // the write landed, so the mode is known again
+        park_stopped_mode_ = 0;        // the client's newer request
         invalidate_readback_tick_locked();
     }
 
@@ -1217,6 +1218,8 @@ public:
             const bool pulse_stopped = supersede_pulses_for_slew_locked(lock);
             check_connected();
             displaced = claim_slew_slot_locked() || pulse_stopped;
+            // Unlike a slew, a Park does not read the handset's mode: every stop from here on restores the held one.
+            (void)held_tracking_mode_locked();
             // Snapshot what the block below overwrites, for a refused start.
             prev_slewing = slewing_cached_;
             prev_at_home = at_home_;
@@ -1233,6 +1236,7 @@ public:
             ra_stop_unconfirmed_ = false;
             at_home_ = false;
             parking_ = true;
+            park_stopped_mode_ = 0;
             claim_motion_locked();
             clear_pulse_guiding_locked();
             // open-astro#575: a fresh initiator is a clean start -- a client
@@ -1285,6 +1289,7 @@ public:
                         superseded()) {
                         return;
                     }
+                    if (const int mode = held_tracking_mode_locked(); mode > 0) park_stopped_mode_ = mode;
                     set_tracking_mode_cached_locked(0);
                     tracking_mode_valid_ = true;
                     invalidate_readback_tick_locked();
@@ -1344,7 +1349,7 @@ public:
                     return message;
                 };
                 const auto complete = [&] {
-                    // run_park_slew checked supersession after verify_at_target with mutex_ still held. A new
+                    // run_park_slew checked that the park is still wanted with mutex_ still held. A new
                     // initiator claims the slot under that mutex before it starts another body. Recheck after
                     // the measurement releases the lock, before publishing AtPark and Slewing together.
                     publish_measurement_released(lock, superseded);
@@ -1362,6 +1367,7 @@ public:
                 hooks.dispatch = std::ref(dispatch);
                 hooks.poll_slewing = std::ref(poll_slewing);
                 hooks.stop_tracking = std::ref(stop_tracking);
+                hooks.stop_tracking_on_arrival = true;
                 hooks.repeat_allowed = std::ref(repeat_allowed);
                 hooks.verify_at_target = std::ref(verify_at_target);
                 hooks.complete = std::ref(complete);
@@ -1426,6 +1432,7 @@ public:
             last_slew_error_ += "; stopping after failure failed: " + stop_error + "; the mount may still be moving";
             ALPACA_LOG_ERROR("SynScan",
                              "stop after park failure failed: " + stop_error + "; the mount may still be moving");
+            owe_park_stopped_mode_locked();  // for the relink stop, as Unpark
             note_stop_unverified_locked(stop_went_out);
         }
         slew_hold_.clear();
@@ -2070,6 +2077,7 @@ public:
                 last_slew_error_.clear();
             } else {
                 last_slew_error_ = "Unpark could not stop the park slew: " + stop_error;
+                owe_park_stopped_mode_locked();  // for the relink stop, should this link be lost
                 note_stop_unverified_locked(stop_went_out);
             }
         }
@@ -2272,6 +2280,8 @@ public:
             // polled frame knows a GOTO that this session did not start (#4029); read(), as a latched fault throws.
             const auto frame = polled_.read();
             was_moving = motion_under_way_locked() || slewing_cached_ || (frame && frame->value.slewing);
+            // A Park in its settle time has stopped tracking (#4015): that mode is owed, so the restore below sends it.
+            if (parking_) owe_park_stopped_mode_locked();
             claim_slew_slot_locked();                    // supersedes the slew or park body; it is not joined
             // A stop claims nothing (#2263). The cancel also ends a synchronous slew's landing nudge at once, so the
             // stops below wait for its stop only.
@@ -2778,7 +2788,7 @@ private:
             }
             ra = manual_axis_slewing_[0];
             dec = manual_axis_slewing_[1];
-            mode = tracking_mode_valid_ ? tracking_mode_cached_ : 0;
+            mode = held_tracking_mode_locked();
             // #4029: a stop that no check has verified, the one of a MoveAxis time limit included.
             if (motion_stop_unverified_ || (ra && move_axis_cap_.stop_begun(0)) ||
                 (dec && move_axis_cap_.stop_begun(1))) {
@@ -2953,7 +2963,17 @@ private:
     // The next Connect stops the mount, and then sends the tracking mode the client has now. mutex_ held.
     void owe_relink_stop_locked() const {
         relink_stop_.owe();
-        relink_tracking_mode_ = tracking_mode_valid_ ? tracking_mode_cached_ : 0;
+        if (parking_) owe_park_stopped_mode_locked();
+        relink_tracking_mode_ = held_tracking_mode_locked();
+    }
+
+    // The Park to stop has turned tracking off on arrival (#4015): the stop owes the mode it had, as after an RA stop
+    // whose restore did not go out. mutex_ held.
+    void owe_park_stopped_mode_locked() const {
+        if (park_stopped_mode_ > 0) {
+            set_tracking_mode_cached_locked(park_stopped_mode_);
+            ra_stop_unconfirmed_ = true;
+        }
     }
 
     // A command that ends or replaces a motion drops that motion's state before it sends. When its exchange meets the
@@ -4678,8 +4698,8 @@ private:
         // A body that owns the slew slot is an RA motion in progress: its answer comes from the driver (before the
         // first read, the polled mode), never from a handset exchange queued behind the body's own (an initiator must
         // not wait for the old body).
-        if (!tracking_mode_valid_ && slew_.running()) {
-            seed_tracking_mode_from_frame_locked();
+        if (slew_.running()) {
+            (void)held_tracking_mode_locked();
         }
         // After a restore that did not land, the cache is the mode still owed to the handset and the handset's own
         // answer is the driver's unfinished stop: the RA rate command replaced tracking and the `T` never arrived, so
@@ -4731,6 +4751,13 @@ private:
             tracking_mode_cached_ = reading->value.tracking_mode;
             tracking_mode_valid_ = true;
         }
+    }
+
+    // The mode a stop restores where nothing read the handset for it: before the first read or write of a connection
+    // only the polled frame has it, and the cache can hold the last connection's (#4015). 0 when it is off or unknown.
+    int held_tracking_mode_locked() const {
+        if (!tracking_mode_valid_) seed_tracking_mode_from_frame_locked();
+        return tracking_mode_valid_ ? tracking_mode_cached_ : 0;
     }
 
     // After refresh_tracking_mode_locked(), which leaves the cache valid or throws.
@@ -4928,6 +4955,7 @@ private:
     // the exchange leaves both to the operation that replaced it. Park passes ends_slewing false: its failure path
     // (fail_park_locked) stops the axes and decides Slewing from that stop.
     // #3905, #4014: a refused or lost GOTO ends no jog, so the jogs it replaces are stopped first, in the same turn.
+    // Returns whether the GOTO was sent: not for a caller that lost the slew before its turn or during those stops.
     template <typename Owns, typename Fn>
     bool send_goto_in_turn_locked(std::unique_lock<std::mutex>& lock, Owns&& owns, Fn&& fn, bool ends_slewing) {
         ReplacedJogs jogs;
@@ -4940,16 +4968,19 @@ private:
             restore_mode = tracking_mode_cached_;  // read at the turn, as AbortSlew's restore
             return owns();
         };
+        bool sent = false;
         const auto send = [&] {
             const bool over_jog = jogs[0] || jogs[1];
             if (over_jog && !end_replaced_jogs(jogs, owns, restore_mode)) return;
             fn();
+            sent = true;
             if (over_jog) clear_replaced_jogs(jogs);  // an accepted GOTO drives both axes, answered stops or not
             const std::lock_guard<std::mutex> state(mutex_);
             motion_stop_unverified_ = false;  // #4029: nor does an earlier stop count for it
         };
         try {
-            return send_in_turn(lock, owns_at_turn, send);
+            (void)send_in_turn(lock, owns_at_turn, send);
+            return sent;
         } catch (...) {
             if (owns()) {
                 slew_hold_.clear();
@@ -5744,6 +5775,7 @@ private:
 
     bool park_position_set_ = false;
     mutable bool parking_ = false;  // park task in flight (Slewing true, AtPark false)
+    int park_stopped_mode_ = 0;     // the tracking mode the latest Park stopped; 0 when none or a client wrote one
     AlignmentMode park_alignment_mode_ = AlignmentMode::GermanPolar;
     bool park_ra_uses_hour_angle_ = false;
     double park_hour_angle_hours_ = 0.0;

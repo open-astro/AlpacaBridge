@@ -359,11 +359,6 @@ jobs:
         with:
           # Subscription auth: `claude setup-token`, stored as CLAUDE_CODE_OAUTH_TOKEN.
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          # TEMPORARY (2026-10-11): every run since 14:28 UTC ends 2 s after init
-          # with is_error:true, cost 0, no model usage, and the action hides the
-          # API error body by default. Print it once, then revert this line: it
-          # also prints the whole review session into the public job log.
-          show_full_output: true
           # The cached CLI above; its version must match the action's pinned
           # `claudeCodeVersion` (src/entrypoints/run.ts) whenever the action SHA is bumped.
           path_to_claude_code_executable: /home/runner/.local/bin/claude
