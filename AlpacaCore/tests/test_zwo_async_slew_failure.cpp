@@ -122,6 +122,11 @@ struct Rig {
         clock.advance(duration);
         REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(5)));
     }
+    // Steps the clock until the driver has noted the lost link. Not tick(): the poll loop ends itself at the loss, so
+    // one that ends after a read of Connected leaves no waiter to wait for.
+    void await_link_lost(std::chrono::nanoseconds step = std::chrono::milliseconds(250)) {
+        REQUIRE(alpacacore::test::step_until_disconnected(clock, *driver, step));
+    }
     // A GOTO's setup pauses the poll loop until the mount has answered ":MS" or the GOTO is cancelled; the paused
     // loop re-checks every 50 ms of clock time. Step it until it has read status again. The setup ends first, or the
     // clock would run ahead of the mount's answer by as many steps as a slow host takes to give it.
@@ -2677,7 +2682,7 @@ TEST_CASE("ZWO goto-safety - a reconnect after a link lost during a GOTO or a Mo
         if (motion != "goto") REQUIRE_NOTHROW(rig.driver->set_tracking(false));
     }
     REQUIRE(rig.mount.drop_link());
-    REQUIRE(alpacacore::test::step_until_disconnected(rig.clock, *rig.driver));
+    rig.await_link_lost();
     const auto before = rig.mount.commands().size();
     rig.connect();
     const auto all = rig.mount.commands();
@@ -2699,7 +2704,7 @@ TEST_CASE("ZWO goto-safety - a reconnect's :Q is checked and sent again while th
     const int ignored = GENERATE(1, 10);
     CAPTURE(ignored);
     REQUIRE(rig.mount.drop_link());
-    REQUIRE(alpacacore::test::step_until_disconnected(rig.clock, *rig.driver));
+    rig.await_link_lost();
     rig.mount.ignore_stops(ignored);
     const int q_before = count_exact(rig.mount, ":Q");
     rig.connect();
@@ -2723,7 +2728,7 @@ TEST_CASE("ZWO goto-safety - a link lost again before the reconnect's :Q is veri
     start_held_goto(rig);
     const auto lose_and_reconnect = [&] {
         REQUIRE(rig.mount.drop_link());
-        REQUIRE(alpacacore::test::step_until_disconnected(rig.clock, *rig.driver, std::chrono::milliseconds(50)));
+        rig.await_link_lost(std::chrono::milliseconds(50));
         rig.connect();
     };
     rig.mount.ignore_stops(1);
@@ -2775,7 +2780,7 @@ TEST_CASE("ZWO goto-safety - a reconnect after a link lost during a Park or a Fi
     }
     REQUIRE(rig.mount.slewing());
     REQUIRE(rig.mount.drop_link());
-    REQUIRE(alpacacore::test::step_until_disconnected(rig.clock, *rig.driver));
+    rig.await_link_lost();
     const auto before = rig.mount.commands().size();
     rig.connect();
     const auto all = rig.mount.commands();
@@ -2895,7 +2900,7 @@ TEST_CASE("ZWO goto-safety - a redundant Connected=true keeps a running jog or P
         return;
     }
     REQUIRE(rig.mount.drop_link());
-    REQUIRE(alpacacore::test::step_until_disconnected(rig.clock, *rig.driver));
+    rig.await_link_lost();
     const auto before = rig.mount.commands().size();
     rig.connect();
     const auto all = rig.mount.commands();
@@ -3321,7 +3326,7 @@ TEST_CASE("ZWO goto-safety - a stop that cannot be sent is still owed to a GOTO"
     REQUIRE(fault.failed() == 1);
     REQUIRE(count_exact(rig.mount, ":Q") == 0);
     if (err == EPIPE) {
-        REQUIRE(alpacacore::test::step_until_disconnected(rig.clock, *rig.driver));
+        rig.await_link_lost();
         rig.connect();
     }
     run_stop_check(rig, std::chrono::seconds(6));
@@ -3488,7 +3493,7 @@ TEST_CASE("ZWO goto-safety - a command that leaves a GOTO running leaves it watc
     }
     SECTION("the lost link") {
         REQUIRE(rig.mount.drop_link());
-        REQUIRE(alpacacore::test::step_until_disconnected(rig.clock, *rig.driver));
+        rig.await_link_lost();
         rig.connect();
         CHECK(count_exact(rig.mount, ":Q") == 1);
         CHECK_FALSE(rig.mount.slewing());
@@ -3545,7 +3550,7 @@ TEST_CASE("ZWO goto-safety - a link lost under a :MS that a fence waits for owes
         rig.mount.release();
     }
     held.unpark.wait();
-    REQUIRE(alpacacore::test::step_until_disconnected(rig.clock, *rig.driver));
+    rig.await_link_lost();
     REQUIRE(count_exact(rig.mount, ":Q") == 0);
     rig.connect();
     CHECK(count_exact(rig.mount, ":Q") == 1);
@@ -3569,7 +3574,7 @@ TEST_CASE("ZWO goto-safety - a GOTO not confirmed whose :Q the mount missed stay
     CHECK(alpacacore::test::error_code_of([&] { rig.driver->set_site_latitude(12.0); }) ==
           alpacacore::AlpacaError::InvalidOperation);
     REQUIRE(rig.mount.drop_link());
-    REQUIRE(alpacacore::test::step_until_disconnected(rig.clock, *rig.driver));
+    rig.await_link_lost();
     rig.connect();
     CHECK(count_exact(rig.mount, ":Q") == 2);
     CHECK_FALSE(rig.mount.slewing());
@@ -3651,7 +3656,7 @@ TEST_CASE("ZWO goto-safety - a GOTO accepted while Unpark waits for its :MS is w
     REQUIRE_NOTHROW(held.unpark.get());
     CHECK(read_slewing(*rig.driver) == SlewingRead::True);
     REQUIRE(rig.mount.drop_link());
-    REQUIRE(alpacacore::test::step_until_disconnected(rig.clock, *rig.driver));
+    rig.await_link_lost();
     rig.connect();
     CHECK(count_exact(rig.mount, ":Q") == 1);
 }
