@@ -56,6 +56,7 @@ struct NexstarRig {
     std::atomic<alpacacore::test::Latch*> hold_next_guide{nullptr};   // keeps the next pulse chunk on the wire
     std::atomic<alpacacore::test::Latch*> hold_next_cancel{nullptr};  // keeps the next GOTO cancel on the wire
     std::atomic<alpacacore::test::Latch*> hold_dec_home{nullptr};     // keeps the next home start of Dec on the wire
+    std::atomic<alpacacore::test::Latch*> hold_after_loss{nullptr};   // keeps the cancel after a lost one on the wire
     std::atomic<int> lose_cancels{0};                                 // this many cancels never reach the mount
     std::atomic<int> done_axis{-1};                                   // this motor says that its GOTO is done
     enum class Moves : std::uint8_t { Nothing, Rate, Goto };          // Goto: a GOTO or a home search
@@ -83,6 +84,7 @@ struct NexstarRig {
                     if (auto* latch = hold_next_cancel.exchange(nullptr)) latch->block();
                     if (lose_cancels > 0) {
                         --lose_cancels;
+                        hold_next_cancel = hold_after_loss.exchange(nullptr);
                         return std::string();
                     }
                 }
@@ -1273,4 +1275,82 @@ TEST_CASE("Celestron motion owner - Slewing is true while the commands of a Find
     CHECK(rig.driver->get_slewing());
     REQUIRE(cel::poll_status_now_for_testing(*rig.driver));
     CHECK_FALSE(rig.driver->get_slewing());
+}
+
+// #4029: the mount answers the stop of a home search and moves on, and a client takes the mount from the sender of that
+// stop, so no check of the stop starts. The stop is owed.
+TEST_CASE("Celestron motion owner - a home search's stop that lost its check is sent by the next Connect (#4029)",
+          "[celestron][telescope][motion-owner][goto-safety]") {
+    enum class Stop : std::uint8_t { ReplacedJog, FailedSlew, FailedPark, Cap };
+    const auto stop = GENERATE(Stop::ReplacedJog, Stop::FailedSlew, Stop::FailedPark, Stop::Cap);
+    const bool disconnect = GENERATE(true, false);        // else a newer MoveAxis takes the mount
+    if (stop == Stop::FailedPark && !disconnect) return;  // a Park refuses the MoveAxis
+    CAPTURE(stop, disconnect);
+    alpacacore::test::Latch wire;
+    std::atomic<bool> disconnecting{false};
+    std::atomic<int> queued{0};
+    NexstarRig rig(1000, kKnownModel);
+    const alpacacore::test::ReleaseLatchOnExit release_wire{wire};
+    auto& driver = *rig.driver;
+    auto& seams = cel::nexstar_seams_for_testing(driver);
+    rig.st->hold_home = true;
+    driver.find_home();
+    const auto cap = jog_capped(rig, 0);  // Dec homes on
+    if (stop == Stop::FailedSlew || stop == Stop::FailedPark) {
+        rig.hold_after_loss = &wire;  // the stop of the jog is lost, which fails the body before its GOTO
+        rig.lose_cancels = 1;
+    } else {
+        rig.hold_next_cancel = &wire;
+    }
+    if (stop == Stop::Cap) {
+        REQUIRE(alpacacore::test::step_until(rig.clock, [&] { return wire.wait_entered(0ms); }, {.on_thread = cap}));
+    } else {
+        (stop == Stop::FailedPark ? kPark : kSlewAsync)(driver);
+        REQUIRE(wire.wait_entered());
+    }
+    seams.send_queued.set([&queued] { ++queued; });
+    seams.clock_resync.set([&](cel::ClockResyncStep step) {
+        if (step == cel::ClockResyncStep::Gated) disconnecting = true;
+    });
+    auto client =
+        std::async(std::launch::async, [&] { disconnect ? driver.set_connected(false) : driver.move_axis(0, 0.5); });
+    if (disconnect) {
+        CHECK(wait_until([&] { return disconnecting.load(); }, 5s));
+        std::this_thread::sleep_for(100ms);  // for the Disconnect to cancel the sender; its check owes the stop too
+    } else {
+        CHECK(wait_until([&] { return queued == 1; }, 5s));
+    }
+    wire.release();
+    CHECK_NOTHROW(client.get());
+    seams.send_queued.set({});
+    driver.set_connected(false);
+    seams.clock_resync.set({});
+    const int stops = rig.st->cancel_goto_count;
+    REQUIRE(stops == 1);
+    REQUIRE(alpacacore::test::settle_connected(driver, true, std::chrono::seconds(10)));
+    CHECK(rig.st->cancel_goto_count == stops + 1);
+}
+
+TEST_CASE("Celestron motion owner - a verified stop of a home search is not sent by the next Connect (#4029)",
+          "[celestron][telescope][motion-owner][goto-safety]") {
+    const bool cap_stop = GENERATE(false, true);
+    CAPTURE(cap_stop);
+    NexstarRig rig(6000, kKnownModel);
+    auto& driver = *rig.driver;
+    rig.st->hold_home = true;
+    driver.find_home();
+    if (cap_stop) {
+        const auto cap = jog_capped(rig, 0);
+        REQUIRE(alpacacore::test::step_until(
+            rig.clock, [&] { return slewing_error(driver).find("the driver stopped it") != std::string::npos; },
+            {.on_thread = cap}));
+    } else {
+        driver.abort_slew();
+        REQUIRE(advance_until(rig.clock, [&] { return !driver.get_slewing(); }));
+    }
+    const int stops = rig.st->cancel_goto_count;
+    REQUIRE(stops == 1);
+    driver.set_connected(false);
+    REQUIRE(alpacacore::test::settle_connected(driver, true, std::chrono::seconds(10)));
+    CHECK(rig.st->cancel_goto_count == stops);
 }

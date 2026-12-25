@@ -1526,8 +1526,15 @@ public:
     // The stop exchanges: cancel the GOTO, then both axes to rate 0. Each stop is tried on its own so one failure
     // does not skip the others. Returns the first failure's message, or an empty string when every stop was
     // answered (#742). The wrapper's per-link lock serialises them, so the caller has mutex_ free (decision 0016). An
-    // answered stop does not end goto_axes_: only a read of the mount says that it obeyed.
-    std::string stop_park_slew_wire() const { return util::stop_goto_and_axes(wrapper_); }
+    // answered stop does not end goto_axes_: only a read of the mount says that it obeyed. The stop of a home search is
+    // therefore owed from here until a check verifies it (#4029): a Disconnect or a newer command can keep the sender
+    // from starting that check. Call it in the send gate (or a Connect), so no newer motion went out before this lock.
+    std::string stop_park_slew_wire() const {
+        std::string stop_error = util::stop_goto_and_axes(wrapper_);
+        const std::lock_guard<std::mutex> state(mutex_);
+        if (goto_axes_ != 0 && goto_is_home_) relink_stop_.owe();
+        return stop_error;
+    }
 
     void clear_motion_errors_locked() {
         last_slew_error_.clear();
@@ -1790,6 +1797,7 @@ public:
         }
         move_axis_leases().note_axis_stopped(axis);  // #2856: the book's MoveAxis ends with the driver's jog
         if (!replaced) motion_owner_.cancel(cap_stop_axes_locked(axis));
+        if (goto_axes_ != 0) relink_stop_.stop_sent();
         goto_axes_ = 0;  // the stop was for its axes too, and they were read as still
         end_jog_locked(axis);
         ALPACA_LOG_INFO("Celestron", text);
@@ -4914,10 +4922,10 @@ private:
     mutable bool manual_axis_slewing_[2] = {false, false};
     // #2409: a Connect or a Disconnect over a lost link (#3738) found driver motion under way; the next
     // connect_session() that opens the port sends the stops before anything else. #4029: a stop of this session is owed
-    // too, from its start_stop_check() until the check verifies it. Kept across a failed open and a Disconnect, since
-    // the mount may still be moving then too, and kept when the stop fails, whether the Connect then completes or not;
-    // only a verified stop or an accepted GOTO, Park or FindHome ends it. Under mutex_, but for connect_session(),
-    // which reads it with every other user kept out.
+    // too, from its start_stop_check() (a home search's from its send) until the check verifies it. Kept across a
+    // failed open and a Disconnect, since the mount may still be moving then too, and kept when the stop fails, whether
+    // the Connect then completes or not; only a verified stop or an accepted GOTO, Park or FindHome ends it. Under
+    // mutex_, but for connect_session(), which reads it with every other user kept out.
     mutable util::RelinkMotionStop relink_stop_;
     // #2409: the claim of each axis's running MoveAxis, so the cap's stop (move_axis_cap_hooks()) acts only
     // while that MoveAxis still owns the axis. Under mutex_.
