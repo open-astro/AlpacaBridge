@@ -380,6 +380,47 @@ TEST_CASE("Remote Alpaca Rotator Driver - Halt is forwarded while the link is fa
     CHECK_FALSE(r.get_is_moving());
 }
 
+// A Halt with no usable reply is sent again, a bounded number of times (put_stop()); an error answer and a refused
+// connection are not sent again.
+TEST_CASE("Remote Alpaca Rotator Driver - a Halt with no reply is sent again, then raised",
+          "[remotealpaca][rotator][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& r = *rig.driver;
+    const auto halt_puts = [&] {
+        int count = 0;
+        for (const auto& request : rig.http.requests()) {
+            if (request.method == "PUT" && request.url.find("/halt") != std::string::npos) ++count;
+        }
+        return count;
+    };
+    SECTION("the first one is lost: the second one stops the rotator") {
+        r.move_absolute(200.0);
+        REQUIRE(r.get_is_moving());
+        rig.http.fail_next(1);
+        r.halt();
+        CHECK(halt_puts() == 2);
+        CHECK(rig.upstream.calls("halt") == 1);
+        CHECK_FALSE(r.get_is_moving());
+    }
+    SECTION("all are lost: DriverException after three tries") {
+        r.move_absolute(200.0);
+        REQUIRE(r.get_is_moving());
+        rig.http.fail_next(1000);
+        require_alpaca_error([&] { r.halt(); }, AlpacaError::DriverException);
+        CHECK(halt_puts() == 3);
+        CHECK(rig.http.requests().back().timeout == std::chrono::seconds(2));
+        CHECK(r.get_connected());
+        CHECK(r.get_is_moving());
+    }
+    SECTION("an error answer is a reply: it is not sent again") {
+        rig.upstream.set_put_error("halt", 0x401, "stop refused");
+        require_alpaca_error([&] { r.halt(); }, AlpacaError::InvalidValue);
+        CHECK(halt_puts() == 1);
+        CHECK(r.get_connected());
+    }
+}
+
 // Commands reach the upstream in caller order (UpstreamProxy's command order mutex): a Halt sent while a move's body
 // is held before its PUT waits for that move, so the rotator never moves after the Halt, and IsMoving reads false.
 TEST_CASE("Remote Alpaca Rotator Driver - a Halt sent during a move reaches the upstream after the move",
@@ -864,7 +905,8 @@ TEST_CASE("Remote Alpaca Rotator Driver - a command with no reply is a DriverExc
             return std::make_tuple(d.get_is_moving(), d.get_position(), d.get_target_position(), d.get_reverse());
         };
         const auto before = state();
-        rig.http.fail_next(1);
+        // Halt is sent again when it gets no reply (put_stop()): lose all three tries so it still fails.
+        rig.http.fail_next(std::string(command.name) == "Halt" ? 3 : 1);
         require_alpaca_error([&] { command.run(*rig.driver); }, AlpacaError::DriverException);
         CHECK(rig.driver->get_connected());
         CHECK(rig.driver->get_link_fault().empty());
