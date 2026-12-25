@@ -89,6 +89,9 @@ std::optional<int> whole_json_int(const nlohmann::json& value);
 // key holds a non-null value.
 bool has_value(const nlohmann::json& config, const char* key);
 
+// The value at the key of `field`, or the default of `field` when that value is absent or null.
+nlohmann::json value_or_default(const nlohmann::json& config, const alpacacore::catalog::FieldRef& field);
+
 // The string at `key`, or "" when absent or null. Any other JSON kind throws
 // AlpacaException(InvalidValue), "Device config field '<key>' has the wrong
 // type (got <type>)".
