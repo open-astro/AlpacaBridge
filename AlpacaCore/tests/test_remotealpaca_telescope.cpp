@@ -2304,6 +2304,37 @@ TEST_CASE("Remote Alpaca Telescope link loss - an axis whose relink stops are re
     CHECK_FALSE(rig.upstream.axis_moving(1));
 }
 
+// #4073: a relink stop the upstream took ends the jog for good. A later Connect whose stops are all refused must not
+// take that axis for a jog that still runs.
+TEST_CASE("Remote Alpaca Telescope link loss - an axis a relink stop ended is no jog after the next refused stops",
+          "[remotealpaca][telescope][goto-safety]") {
+    StopFaults stops;
+    Rig rig;
+    stops.install(rig);
+    rig.upstream.hold_motion(true);
+    rig.connect();
+    auto& t = *rig.driver;
+    t.move_axis(0, 2.0);
+    rig.lose();
+    SECTION("the Connect that sent it succeeded, and a GoTo was lost later") {
+        rig.connect();
+        t.slew_to_coordinates_async(10.0, 10.0);
+        rig.lose();
+    }
+    SECTION("AbortSlew taken, then a stop with no reply failed that Connect") {
+        stops.mode = StopFaults::Mode::NoReply;
+        require_alpaca_error([&] { rig.driver->set_connected(true); }, AlpacaError::DriverException);
+    }
+    REQUIRE_FALSE(rig.upstream.axis_moving(0));
+    stops.mode = StopFaults::Mode::Refused;
+    stops.aborts = true;
+    rig.connect();
+    stops.mode = StopFaults::Mode::Taken;
+    const std::size_t from = rig.upstream.puts().size();
+    rig.driver.reset();
+    CHECK(rig.puts_from(from).empty());
+}
+
 // Falsified by: remotealpaca_telescope_driver.cpp:1177 stop_move_axis_caps' `cap->cancel_all_and_join()` removed (the
 // cap of a move still running stays parked on the clock after the Disconnect).
 TEST_CASE("Remote Alpaca Telescope Disconnect - the cap of a move still running is joined",

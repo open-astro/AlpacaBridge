@@ -1431,10 +1431,12 @@ private:
             settings_ = read_settings_;
             if (!running) return;
             relink_stop_.stop_sent();
+            // Consume the owed-axis list: an axis a taken stop ended is no jog any more, so a later link loss
+            // must not keep it. Only an axis whose stops were all refused (still set in `running`, the list just
+            // swapped into axis_moving_) stays this server's jog in the new session.
+            axis_moving_ = std::exchange(relink_axes_, {false, false, false});
             for (int axis = 0; axis < kAxes; ++axis) {
-                if ((*running)[static_cast<std::size_t>(axis)]) {
-                    axis_moving_[static_cast<std::size_t>(axis)] = true;
-                } else {
+                if (!(*running)[static_cast<std::size_t>(axis)]) {
                     end_jog_locked(axis);
                 }
             }
@@ -1466,12 +1468,21 @@ private:
                         "Relink: the link was lost while this server's motion ran; sending AbortSlew and "
                         "MoveAxis(axis, 0)");
         const bool aborted = taken([&] { client.put("abortslew"); });
+        if (aborted) {
+            proxy_.with_state([this](Proxy::State&) {
+                for (int axis = 0; axis < kAxes; ++axis) relink_axes_[static_cast<std::size_t>(axis)] = false;
+            });
+        }
         auto running = proxy_.with_state([this](const Proxy::State&) { return relink_axes_; });
-        if (aborted) running.fill(false);
         for (int axis = 0; axis < kAxes; ++axis) {
             const auto& can_move = read_settings_.can_move_axis[static_cast<std::size_t>(axis)];
             if (!can_move.value.value_or(false)) continue;
-            if (taken([&] { put_axis_stop(axis); })) running[static_cast<std::size_t>(axis)] = false;
+            if (taken([&] { put_axis_stop(axis); })) {
+                proxy_.with_state([this, axis](Proxy::State&) {
+                    relink_axes_[static_cast<std::size_t>(axis)] = false;
+                });
+                running[static_cast<std::size_t>(axis)] = false;
+            }
         }
         return running;
     }
