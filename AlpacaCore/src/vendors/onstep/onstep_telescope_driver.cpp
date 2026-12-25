@@ -1294,11 +1294,15 @@ public:
     std::string action(std::string_view action_name, std::string_view action_parameters) override {
         (void)action_parameters;
         if (util::is_findhome_sensor_search_action(action_name)) {
-            // FindHome sends :hC#, a slew to the home position the controller stores. OnStepX can be built with
-            // home sensors, but the driver cannot read that build option, so it reports false.
+            // FindHome sends :hC#. OnStepX can be built with home switches, but the driver cannot read that build
+            // option: until a status of this connection has shown a home search on the switches ('h' or 'g' with no
+            // GOTO, note_motion_end_locked()) it reports a slew to the stored home, and a sensor search after.
             if (!get_connected()) throw AlpacaException("Not connected to OnStep mount", AlpacaError::NotConnected);
-            const bool sensor_search = false;
-            return util::format_findhome_sensor_search(sensor_search, util::kFindHomeGotoStoredHome, "");
+            StateLock lock(lock_gate_, StateLock::Mode::State);
+            check_connected();
+            const bool sensor_search = switch_home_seen_;
+            return util::format_findhome_sensor_search(
+                sensor_search, sensor_search ? util::kFindHomeSwitchSearch : util::kFindHomeGotoStoredHome, "");
         }
         if (util::is_motion_safety_action(action_name)) {
             // #2819: SideOfPier is OnStepX's own :GU# letter or the hour-angle model, never encoders the driver
@@ -3647,10 +3651,15 @@ private:
     //   elsewhere failed. A home with switches ('h' or 'g' without a GOTO) is left to the bound: after the switches
     //   OnStepX moves the axes on to the sense offset (up to 180 degrees, Home.cpp guideDone(), Home.command.cpp :hC1)
     //   with nothing in :GU#, and OnStep 4.x has an idle moment between its fast and slow search (Home.ino FH_IDLE).
-    //   So is a home not yet seen running.
-    //   An OnStepX switch home that fails (a stop, or its 600 s search limit) re-zeroes the axes at home where it
-    //   stopped (Home.cpp guideDone(false) -> reset()), so it shows 'H' and reads as reached: nothing the mount sends
-    //   tells it apart.
+    //   So is a home not yet seen running. The exception is an OnStepX switch home that ends with a limit stop code:
+    //   OnStepX writes the limit codes as they stand (Limits.cpp poll(): `error.limitSense.axisN.min/max =
+    //   axisN.motionErrorSensed()` every pass, errorCode()), so a code in the end frame is a limit holding now, not an
+    //   older stop, and the home failed at once (the same text as a GOTO home's). OnStep 4.x latches its codes (until
+    //   :Te#, an unpark, a home reset or a reboot), so there a code says nothing about this home: left to the bound.
+    //   A failed OnStepX switch home (a stop, or its search limit: Guide.cpp -> Home.cpp guideDone(false)) sets only
+    //   `failed` and leaves the axes where they stopped (10.30h does not reset(); `H` needs isHome(), the trusted
+    //   coordinates at home), so it reads as not at home and the limit code, if a limit stopped it, stays visible.
+    //   A failure with no limit code (the search limit, a handset abort) shows nothing and stays with the bound.
     // Every status read reaches here: the poll's before its restore decision, and the control paths' through
     // note_status_read_locked(). `position` is where the mount was read with the status (the poll's frame); without
     // it a slew that needs it reads :GRa#/:GDe# now (every caller holds the operation lock), and if that fails the
@@ -3676,6 +3685,7 @@ private:
         if (status.is_slewing || (park && status.is_parking) || switch_home) {
             watched.saw_motion = true;
             watched.saw_switch_home = watched.saw_switch_home || switch_home;
+            switch_home_seen_ = switch_home_seen_ || switch_home;
             return;  // still running
         }
         const char* reason = limit_stop_reason(status.general_error);
@@ -3694,7 +3704,8 @@ private:
         if (home) {
             if (status.is_at_home) {
                 watched_motion_.reset();
-            } else if (!watched.saw_switch_home && (reason != nullptr || watched.saw_motion)) {
+            } else if (!watched.saw_switch_home ? (reason != nullptr || watched.saw_motion)
+                                                : (onstepx_ && reason != nullptr)) {
                 fail_watched_motion_locked("the mount ended the home without reaching home" + code, stop_code);
             }
             return;
@@ -3899,6 +3910,7 @@ private:
         park_home_bound_ = kParkHomeBoundFloor;
         goto_bound_ = kGotoBoundFloor;
         home_moves_one_axis_.reset();
+        switch_home_seen_ = false;
         warned_stop_code_ = 0;
         warned_stop_keys_.clear();
         polled_.reset();  // decision 0010: also drops a poll tick in flight, the fault and the loss latch
@@ -4487,7 +4499,15 @@ private:
         const MountStatus status = served_status_locked();
         // A MoveAxis is a guide move, which is_slewing does not show. One that a reconnect's or AbortSlew's stops have
         // not verifiably ended still counts, and so does one no :GU# since the stops has answered for (#3348, #3907).
-        return status.is_slewing || (stop_unverified_ && (!status_read_since_move_ || shows_motion(status)));
+        if (status.is_slewing || (stop_unverified_ && (!status_read_since_move_ || shows_motion(status)))) {
+            return true;
+        }
+        // A home on the switches shows 'h' with no GOTO ('N'), so is_slewing is false for its whole search, and shows
+        // nothing at all while OnStepX moves on to the sense offset (note_motion_end_locked()). A FindHome this driver
+        // started and watched keeps Slewing true until the watch ends it (home reached, failed or past its bound); one
+        // from a hand controller or another program has no watch, so there Slewing follows 'h': the mount is moving.
+        return status.is_homing ||
+               (watched_motion_ && watched_motion_->motion == MotionKind::Home && watched_motion_->saw_switch_home);
     }
 
     static bool shows_motion(const MountStatus& status) {
@@ -6125,6 +6145,9 @@ private:
     // FindHome past its 1 s target), and unknown after a connect that could not read it until a FindHome that sends a
     // home reads both flags. Under mutex_.
     std::optional<bool> home_moves_one_axis_;
+    // A status of this connection has shown a switch home running (note_motion_end_locked()), for
+    // findhomeissensorsearch. Cleared with the session (reset_session_state_locked()). Under mutex_.
+    mutable bool switch_home_seen_ = false;
     // The standing stop code and the keys already logged at WARN with it (log_motion_stop_locked(), decision 0007 rule
     // 9): a repeat of one of those keys while the code stands is logged at INFO. Under mutex_.
     mutable int warned_stop_code_ = 0;

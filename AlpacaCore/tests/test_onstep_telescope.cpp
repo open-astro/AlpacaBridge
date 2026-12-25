@@ -2612,9 +2612,12 @@ TEST_CASE("OnStep Telescope Driver - Park while parking and FindHome while homin
         mount->parking = false;
         mount->homing = true;
     }
-    REQUIRE_NOTHROW(on_clock(*mount, *driver, [&] { driver->find_home(); }));
+    // A home already running is not started again; Slewing follows its 'h' (a handset's home has no watch), so no
+    // settle loop: that mount homes for ever.
+    REQUIRE_NOTHROW(driver->find_home());
     CHECK(mount->count(":hC#") == 0);
     CHECK(mount->count(":Q") == 0);
+    CHECK(driver->get_slewing());
 
     driver->set_connected(false);
 }

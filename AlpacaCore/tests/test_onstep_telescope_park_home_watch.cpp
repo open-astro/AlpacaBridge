@@ -462,3 +462,113 @@ TEST_CASE("OnStep home watch - a reconnect reads the flags again", "[onstep][tel
     CHECK_FALSE(rig.driver->get_at_home());
     CHECK_NOTHROW(rig.driver->get_slewing());  // the new value is in use: not watched
 }
+
+// A home on the switches shows 'N' (no GOTO) and 'h' for the whole search (hardware, DIY OnStepX 10.30h: "nNphgvEo180"),
+// so Slewing, which follows the GOTO, read false after the first second. While the FindHome this driver started is
+// watched, Slewing stays true: through the search, through the move to the sense offset that shows nothing, until 'H'.
+// Falsified by: get_slewing_locked() dropping the "watched_motion_->saw_switch_home" term (the sense-offset frame reads
+// not slewing) or the "status.is_homing" term (the whole search reads not slewing, and the hand-controller section).
+TEST_CASE("OnStep home watch - Slewing stays true through a switch home until it ends",
+          "[onstep][telescope][snapshot][limit-stop]") {
+    Rig rig;
+    connect_rates(rig);
+    show(rig, "NpEW180#");
+    SECTION("a FindHome this driver started") {
+        rig.driver->find_home();
+        rig.clock.advance(seconds(3));  // the request window is over
+        show(rig, "nNphgEW180#");
+        CHECK(rig.driver->get_slewing());
+        elapse(rig, seconds(60));
+        CHECK(rig.driver->get_slewing());
+        show(rig, "nNpEW180#");  // the move to the sense offset: nothing in :GU#
+        CHECK(rig.driver->get_slewing());
+        show(rig, "nNpHEo180#");
+        CHECK_FALSE(rig.driver->get_slewing());
+        CHECK(rig.driver->get_at_home());
+    }
+    SECTION("a FindHome from a hand controller or another program follows 'h'") {
+        show(rig, "nNphEW180#");
+        CHECK(rig.driver->get_slewing());
+        show(rig, "nNpEW180#");
+        CHECK_FALSE(rig.driver->get_slewing());
+    }
+}
+
+// Bug b: a switch home stopped by a limit switch ended with ":GU# nNpvET1:3" and no 'h' or 'H'; it stayed unfailed until
+// the bound. OnStepX writes the limit codes as they stand (Limits.cpp poll()), so that code is a limit holding now and
+// the home fails at once. OnStep 4.x latches its codes: left to the bound. A home that still shows 'H' reached home.
+// Falsified by: note_motion_end_locked() dropping the "onstepx_ && reason != nullptr" arm for a watched switch home
+// (the OnStepX section reads no failure), or dropping its "onstepx_ &&" (the 4.x section fails at once).
+TEST_CASE("OnStep home watch - an OnStepX switch home that ends at a limit switch fails at once, 4.x waits for the bound",
+          "[onstep][telescope][snapshot][limit-stop]") {
+    Rig rig;
+    SECTION("OnStepX") {
+        connect_rates(rig);
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        show(rig, "nNphgEW180#");
+        CHECK_NOTHROW(rig.driver->get_at_home());
+        show(rig, "nNpEW183#");  // no 'h', no 'g', no 'H', general error 3
+        const auto [code, message] = thrown_by([&] { (void)rig.driver->get_at_home(); });
+        CHECK(code == alpacacore::AlpacaError::DriverException);
+        CHECK(contains(message, "FindHome failed: the mount ended the home without reaching home "
+                                "(:GU# general error 3, at a limit switch)"));
+        CHECK(thrown_by([&] { (void)rig.driver->get_slewing(); }).first == alpacacore::AlpacaError::DriverException);
+    }
+    SECTION("OnStepX, a stop code that does not stop a home is left to the bound") {
+        connect_rates(rig);
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        show(rig, "nNphgEW180#");
+        show(rig, "nNpEW189#");  // 9 is no limit stop
+        CHECK_NOTHROW(rig.driver->get_at_home());
+        CHECK(rig.driver->get_slewing());
+    }
+    SECTION("OnStepX, 'H' with the code still standing is home") {
+        connect_rates(rig);
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        show(rig, "nNphgEW180#");
+        show(rig, "nNpHEo183#");
+        CHECK(rig.driver->get_at_home());
+    }
+    SECTION("OnStep 4.x latches its codes: left to the bound") {
+        connect_rates(rig, "4.24s");
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        show(rig, "nNphgEW180#");
+        show(rig, "nNpEW183#");
+        CHECK_NOTHROW(rig.driver->get_at_home());
+        CHECK(rig.driver->get_slewing());
+        elapse(rig, std::chrono::minutes(21));
+        CHECK(contains(thrown_by([&] { (void)rig.driver->get_at_home(); }).second,
+                       "did not finish the home within 20 minutes"));
+    }
+}
+
+// Bug c: findhomeissensorsearch was false for ever. It turns true once this connection has seen a switch home, with the
+// switch search method, and is false again on a new connection.
+// Falsified by: action() returning false always (the second check), or the flag surviving reset_session_state_locked()
+// (the last check).
+TEST_CASE("OnStep home watch - findhomeissensorsearch is true once this connection has seen a switch home",
+          "[onstep][telescope][snapshot][findhome-sensor]") {
+    Rig rig;
+    connect_rates(rig);
+    show(rig, "NpEW180#");
+    CHECK(rig.driver->action("findhomeissensorsearch", "") ==
+          "{\"sensor_search\":false,\"method\":\"goto_stored_home\",\"model\":\"\"}");
+    rig.driver->find_home();
+    show(rig, "nphEW180#");  // a home that runs as a GOTO is no switch search
+    CHECK(rig.driver->action("findhomeissensorsearch", "") ==
+          "{\"sensor_search\":false,\"method\":\"goto_stored_home\",\"model\":\"\"}");
+    show(rig, "nNphgEW180#");
+    CHECK(rig.driver->action("findhomeissensorsearch", "") ==
+          "{\"sensor_search\":true,\"method\":\"home_switch_search\",\"model\":\"\"}");
+    show(rig, "nNpHEo180#");
+    CHECK(rig.driver->action("findhomeissensorsearch", "") ==
+          "{\"sensor_search\":true,\"method\":\"home_switch_search\",\"model\":\"\"}");
+    rig.driver->set_connected(false);
+    rig.driver->set_connected(true);
+    CHECK(rig.driver->action("findhomeissensorsearch", "") ==
+          "{\"sensor_search\":false,\"method\":\"goto_stored_home\",\"model\":\"\"}");
+}
