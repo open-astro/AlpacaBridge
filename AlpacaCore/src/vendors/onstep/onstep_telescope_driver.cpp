@@ -3656,10 +3656,15 @@ private:
     //   axisN.motionErrorSensed()` every pass, errorCode()), so a code in the end frame is a limit holding now, not an
     //   older stop, and the home failed at once (the same text as a GOTO home's). OnStep 4.x latches its codes (until
     //   :Te#, an unpark, a home reset or a reboot), so there a code says nothing about this home: left to the bound.
-    //   A failed OnStepX switch home (a stop, or its search limit: Guide.cpp -> Home.cpp guideDone(false)) sets only
-    //   `failed` and leaves the axes where they stopped (10.30h does not reset(); `H` needs isHome(), the trusted
-    //   coordinates at home), so it reads as not at home and the limit code, if a limit stopped it, stays visible.
-    //   A failure with no limit code (the search limit, a handset abort) shows nothing and stays with the bound.
+    //   'H' with a limit code standing after a switch home fails too, though it shows at home. A failed switch home
+    //   re-zeroes the axes at home where a limit switch stopped them on OnStepX before upstream 76a6e0a8 (10.30f,
+    //   "Correct homing lifecycle and coordinate trust": Home.cpp guideDone(false) calls reset(isRequestWithReset), so
+    //   a limit-stopped home shows 'H'; 10.30e and earlier, the 10.23a HM-17). Since it leaves the axes where they
+    //   stopped and keeps only `failed` (10.30h guideDone() does not reset(); `H` needs isHome(), the trusted
+    //   coordinates at home), 'H' is not shown there. Either way the limit code, still standing, is open now (not
+    //   latched), so a switch home that ends with 'H' and that code did not reach home on its own. A GOTO home ending
+    //   'H' with a code stays reached, and so does OnStep 4.x (latched codes). A failure with no limit code (the search
+    //   limit, a handset abort) shows nothing and stays with the bound.
     // Every status read reaches here: the poll's before its restore decision, and the control paths' through
     // note_status_read_locked(). `position` is where the mount was read with the status (the poll's frame); without
     // it a slew that needs it reads :GRa#/:GDe# now (every caller holds the operation lock), and if that fails the
@@ -3702,8 +3707,10 @@ private:
             return;
         }
         if (home) {
-            if (status.is_at_home) {
+            if (status.is_at_home && !(onstepx_ && watched.saw_switch_home && reason != nullptr)) {
                 watched_motion_.reset();
+            } else if (status.is_at_home) {
+                fail_watched_motion_locked("the mount ended the home on a limit stop" + code, stop_code);
             } else if (!watched.saw_switch_home ? (reason != nullptr || watched.saw_motion)
                                                 : (onstepx_ && reason != nullptr)) {
                 fail_watched_motion_locked("the mount ended the home without reaching home" + code, stop_code);
