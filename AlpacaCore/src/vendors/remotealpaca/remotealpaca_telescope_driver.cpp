@@ -1228,7 +1228,8 @@ private:
 
     // At the end of a session (a Connect or a Disconnect), with no lock held but transition_mutex_: a link lost while
     // this server's motion ran owes the relink stop (decision 0009, alternative E: a Disconnect leaves it owed). While
-    // one is owed, relink_axes_ keeps which axes were this server's.
+    // one is owed, relink_axes_ keeps which axes were this server's, less each axis that a relink stop has ended
+    // (send_relink_stop(), also when its Connect failed later).
     void end_motion_session() {
         const bool lost = proxy_.lost();  // takes the state lock itself
         proxy_.with_state([this, lost](Proxy::State&) {
@@ -1431,10 +1432,12 @@ private:
             settings_ = read_settings_;
             if (!running) return;
             relink_stop_.stop_sent();
+            // Consume the owed-axis list, which equals `running` here: send_relink_stop() has cleared each axis a
+            // taken stop ended. Only an axis whose stops were all refused is left, and it stays this server's jog in
+            // the new session.
+            axis_moving_ = std::exchange(relink_axes_, {false, false, false});
             for (int axis = 0; axis < kAxes; ++axis) {
-                if ((*running)[static_cast<std::size_t>(axis)]) {
-                    axis_moving_[static_cast<std::size_t>(axis)] = true;
-                } else {
+                if (!(*running)[static_cast<std::size_t>(axis)]) {
                     end_jog_locked(axis);
                 }
             }
@@ -1445,7 +1448,8 @@ private:
     // with nobody in control. AbortSlew and MoveAxis(axis, 0) on every movable axis go out before any client command,
     // whatever the upstream's Slewing says (a stop on a still mount is harmless; a Slewing that reads false may be a
     // MoveAxis the upstream does not count as a slew). An upstream that answers them with an error has heard the stop;
-    // a call with no reply fails the Connect, and the stop stays owed for the next one. Returns nullopt when none was
+    // a call with no reply fails the Connect, and the stop stays owed for the next one. An axis leaves relink_axes_ as
+    // soon as a stop for it is taken, so that next one does not count it as a jog. Returns nullopt when none was
     // owed. Else the stop went out, and the Connect's store marks it sent; the result is each axis that was this
     // server's jog and whose stops were all refused: it may still run, so it is this server's in the new session too.
     std::optional<std::array<bool, kAxes>> send_relink_stop() {
@@ -1466,12 +1470,20 @@ private:
                         "Relink: the link was lost while this server's motion ran; sending AbortSlew and "
                         "MoveAxis(axis, 0)");
         const bool aborted = taken([&] { client.put("abortslew"); });
+        if (aborted) {
+            proxy_.with_state([this](Proxy::State&) {
+                for (int axis = 0; axis < kAxes; ++axis) relink_axes_[static_cast<std::size_t>(axis)] = false;
+            });
+        }
         auto running = proxy_.with_state([this](const Proxy::State&) { return relink_axes_; });
-        if (aborted) running.fill(false);
         for (int axis = 0; axis < kAxes; ++axis) {
             const auto& can_move = read_settings_.can_move_axis[static_cast<std::size_t>(axis)];
             if (!can_move.value.value_or(false)) continue;
-            if (taken([&] { put_axis_stop(axis); })) running[static_cast<std::size_t>(axis)] = false;
+            if (taken([&] { put_axis_stop(axis); })) {
+                proxy_.with_state(
+                    [this, axis](Proxy::State&) { relink_axes_[static_cast<std::size_t>(axis)] = false; });
+                running[static_cast<std::size_t>(axis)] = false;
+            }
         }
         return running;
     }
@@ -1534,7 +1546,8 @@ private:
     // write, cleared at Connect and Disconnect.
     util::RateOffsetModel offset_model_;
     util::RelinkMotionStop relink_stop_;
-    std::array<bool, kAxes> relink_axes_{false, false, false};  // axis_moving_ of the session that owes relink_stop_
+    // axis_moving_ of the session that owes relink_stop_, less each axis whose relink stop was taken.
+    std::array<bool, kAxes> relink_axes_{false, false, false};
     // The Connect's reads before the store, under transition_mutex_ (only the connect path touches it).
     Settings read_settings_;
 
