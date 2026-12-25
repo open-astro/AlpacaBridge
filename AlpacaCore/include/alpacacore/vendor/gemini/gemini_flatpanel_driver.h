@@ -142,6 +142,9 @@ struct GeminiFlatPanelMotorizedSeams {
     /// The thread a connect or disconnect task runs on. A spawn that holds the task before it runs lets a case queue a
     /// Disconnect against a Connect still in flight. Set it before the first connect or disconnect.
     util::TestSpawn connection_spawn;
+    /// In OpenCover and CloseCover, after the connection check and before the cover body starts; no lock held. A
+    /// Disconnect made here overtakes the command.
+    util::TestHook<void()> cover_checked;
     /// The cover body's slot, so a case can make a start refuse its thread as the OS would. Set it while no cover move
     /// is running.
     util::TestSpawn cover_spawn;

@@ -15,6 +15,7 @@
 #include <alpacacore/util/auto_detect.h>
 #include <alpacacore/util/device_location_store.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/link_epoch.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/vendor/gemini/gemini_flatpanel_driver.h>
@@ -754,11 +755,13 @@ public:
 
     void open_cover() override {
         ensure_connected();
+        seams_.cover_checked();
         start_cover_task([this] { protocol_.open_cover(); });
     }
 
     void close_cover() override {
         ensure_connected();
+        seams_.cover_checked();
         start_cover_task([this] { protocol_.close_cover(); });
     }
 
@@ -840,6 +843,16 @@ private:
     }
 
     void ensure_connected() const { ensure_flatpanel_connected(connected_, protocol_); }
+
+    // What a cover or calibrator body keeps of the error that ended it, or nothing for a closed or lost link: every
+    // member raises NotConnected then, until a Connect that starts with no failure. A Disconnect can overtake a command
+    // between its connection check and its body's start, and a read that also passed its check must not report that as
+    // a failed move.
+    static std::optional<std::string> body_failure(const std::exception& e) {
+        if (!util::is_link_loss(e)) return e.what();
+        ALPACA_LOG_WARN("Gemini", "Flat panel v2 command ended with the link: " + std::string(e.what()));
+        return std::nullopt;
+    }
 
     // Disconnect body shared by the explicit disconnect and the reconnect over
     // a lost link. Caller holds transition_mutex_.
@@ -932,7 +945,7 @@ private:
                         no_reply = true;
                         ALPACA_LOG_WARN("Gemini", "Flat panel v2 cover command failed: " + std::string(e.what()));
                     } catch (const std::exception& e) {
-                        failure = e.what();
+                        failure = body_failure(e);
                     } catch (...) {
                         failure = "unknown error";
                     }
@@ -1055,7 +1068,7 @@ private:
             try {
                 run_calibrator_command(cmd.on, cmd.brightness);
             } catch (const std::exception& e) {
-                failure = e.what();
+                failure = body_failure(e);
             } catch (...) {
                 failure = "unknown error";
             }
