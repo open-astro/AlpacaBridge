@@ -718,7 +718,7 @@ void run_connect_and_device_numbers() {
             auto mount = std::make_shared<TrackingMount>();
             mount->set_connected(true);
             EXPECT(registry.register_device(mount));
-            const std::string reason = "Tracking Mount is tracking. Stop tracking, then try again.";
+            const std::string reason = "Tracking Mount is tracking. Stop tracking or disconnect it, then try again.";
 
             alpacahttp::Router router;
             auto busy_backend = std::make_unique<ScriptedBackend>();

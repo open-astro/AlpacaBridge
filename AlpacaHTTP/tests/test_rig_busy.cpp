@@ -127,7 +127,7 @@ int main() {
         EXPECT(!rig_busy({mount}).has_value());
         mount->tracking = kYes;
         EXPECT(activity({mount}) == Activity::Tracking);
-        EXPECT(text({mount}) == "Test Mount is tracking. Stop tracking, then try again.");
+        EXPECT(text({mount}) == "Test Mount is tracking. Stop tracking or disconnect it, then try again.");
         mount->pulse_guiding = kYes;
         EXPECT(activity({mount}) == Activity::PulseGuiding);
         EXPECT(text({mount}) == "Test Mount is guiding. Stop guiding, then try again.");

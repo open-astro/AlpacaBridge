@@ -29,7 +29,7 @@ The restart at the end of an upgrade ends an exposure and drops the mount link.
 - a connected camera or mount does not answer what it does.
 
 The card then names the device, says what it does and what to do, for example
-"EQ6-R is tracking. Stop tracking, then try again." AlpacaBridge does not stop
+"EQ6-R is tracking. Stop tracking or disconnect it, then try again." AlpacaBridge does not stop
 the exposure or the mount for the operator. A device that is not connected, or
 is still connecting, does not refuse the update. A camera that reports the
 state Error takes no exposure and does not refuse it either. Nor do the other
