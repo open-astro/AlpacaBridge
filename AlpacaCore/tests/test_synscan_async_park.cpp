@@ -28,6 +28,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <future>
 #include <memory>
@@ -1537,7 +1538,7 @@ TEST_CASE("SynScan Park - the mount stays at the park position through the settl
 // #4015: Park stops tracking before its settle time, and an AbortSlew in that time turns on what the client had on.
 TEST_CASE("SynScan Park - AbortSlew in the settle time leaves Tracking as the client set it (#4015)",
           "[synscan][telescope][park]") {
-    enum class Client { On, Off, OffInSettle };
+    enum class Client : std::uint8_t { On, Off, OffInSettle };
     const auto client = GENERATE(Client::On, Client::Off, Client::OffInSettle);
     CAPTURE(static_cast<int>(client));
     alpacacore::test::FakeTaskClock clock;
@@ -1561,6 +1562,52 @@ TEST_CASE("SynScan Park - AbortSlew in the settle time leaves Tracking as the cl
     alpacacore::test::abort_slew_stepping(clock, *driver);
     CHECK(driver->get_tracking() == (client == Client::On));
     CHECK((st->tracking_mode.load() != 0) == (client == Client::On));
+    CHECK_FALSE(driver->get_at_park());
+    driver->set_connected(false);
+}
+
+// #4015: the first Park of a connection, with no Tracking write and no slew before it. Only the status poll has read
+// the tracking mode then, and the settle time's AbortSlew must turn that mode on again.
+TEST_CASE("SynScan Park - AbortSlew in the settle time of the first Park of a connection keeps Tracking (#4015)",
+          "[synscan][telescope][park]") {
+    enum class Handset : std::uint8_t { Tracks, ReadInTheGoto, OffSinceTheLastConnection };
+    const auto handset = GENERATE(Handset::Tracks, Handset::ReadInTheGoto, Handset::OffSinceTheLastConnection);
+    CAPTURE(static_cast<int>(handset));
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    st->tracking_mode.store(2);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    ParkBodyThread park_body;
+    auto driver = mk(server.port(), clock);
+    if (handset == Handset::OffSinceTheLastConnection) {
+        REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
+        driver->set_tracking(true);
+        driver->set_connected(false);
+        st->tracking_mode.store(0);  // the keypad
+    }
+    st->reject_tracking_read.store(handset == Handset::ReadInTheGoto);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    driver->set_park();
+    driver->set_slew_settle_time(300);
+    park_body.install(*driver);
+    driver->park();
+    REQUIRE(park_body.parked(clock));
+    if (handset == Handset::ReadInTheGoto) {
+        st->reject_tracking_read.store(false);
+        alpacacore::vendor::synscan::poll_status_now_for_testing(*driver);
+    }
+    const bool tracks = handset != Handset::OffSinceTheLastConnection;
+    CHECK(driver->get_tracking() == tracks);
+    step_into_settle(clock, park_body);
+    REQUIRE(driver->get_slewing());
+    CHECK_FALSE(driver->get_tracking());
+    CHECK(st->tracking_mode.load() == 0);
+    park_body.freeze();
+    alpacacore::test::abort_slew_stepping(clock, *driver);
+    CHECK(driver->get_tracking() == tracks);
+    CHECK(st->tracking_mode.load() == (tracks ? 2 : 0));
     CHECK_FALSE(driver->get_at_park());
     driver->set_connected(false);
 }

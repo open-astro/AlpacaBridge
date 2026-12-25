@@ -1218,6 +1218,8 @@ public:
             const bool pulse_stopped = supersede_pulses_for_slew_locked(lock);
             check_connected();
             displaced = claim_slew_slot_locked() || pulse_stopped;
+            // Unlike a slew, a Park does not read the handset's mode: every stop from here on restores the held one.
+            (void)held_tracking_mode_locked();
             // Snapshot what the block below overwrites, for a refused start.
             prev_slewing = slewing_cached_;
             prev_at_home = at_home_;
@@ -1287,7 +1289,7 @@ public:
                         superseded()) {
                         return;
                     }
-                    if (tracking_mode_cached_ > 0) park_stopped_mode_ = tracking_mode_cached_;
+                    if (const int mode = held_tracking_mode_locked(); mode > 0) park_stopped_mode_ = mode;
                     set_tracking_mode_cached_locked(0);
                     tracking_mode_valid_ = true;
                     invalidate_readback_tick_locked();
@@ -2785,7 +2787,7 @@ private:
             }
             ra = manual_axis_slewing_[0];
             dec = manual_axis_slewing_[1];
-            mode = tracking_mode_valid_ ? tracking_mode_cached_ : 0;
+            mode = held_tracking_mode_locked();
         }
         if (!ra && !dec) return;
         try {
@@ -2951,7 +2953,7 @@ private:
             return;
         }
         relink_stop_.note_link_lost(true);
-        relink_tracking_mode_ = tracking_mode_valid_ ? tracking_mode_cached_ : 0;
+        relink_tracking_mode_ = held_tracking_mode_locked();
     }
 
     // A command that ends or replaces a motion drops that motion's state before it sends. When its exchange meets the
@@ -4723,6 +4725,13 @@ private:
         }
     }
 
+    // The mode a stop restores where nothing read the handset for it: before the first read or write of a connection
+    // only the polled frame has it, and the cache can hold the last connection's (#4015). 0 when it is off or unknown.
+    int held_tracking_mode_locked() const {
+        if (!tracking_mode_valid_) seed_tracking_mode_from_frame_locked();
+        return tracking_mode_valid_ ? tracking_mode_cached_ : 0;
+    }
+
     // After refresh_tracking_mode_locked(), which leaves the cache valid or throws.
     bool tracking_on_locked() const { return tracking_mode_cached_ != 0 && !ra_stop_unconfirmed_; }
 
@@ -4918,6 +4927,7 @@ private:
     // the exchange leaves both to the operation that replaced it. Park passes ends_slewing false: its failure path
     // (fail_park_locked) stops the axes and decides Slewing from that stop.
     // #3905, #4014: a refused or lost GOTO ends no jog, so the jogs it replaces are stopped first, in the same turn.
+    // Returns whether the GOTO was sent: not for a caller that lost the slew before its turn or during those stops.
     template <typename Owns, typename Fn>
     bool send_goto_in_turn_locked(std::unique_lock<std::mutex>& lock, Owns&& owns, Fn&& fn, bool ends_slewing) {
         ReplacedJogs jogs;
@@ -4930,14 +4940,17 @@ private:
             restore_mode = tracking_mode_cached_;  // read at the turn, as AbortSlew's restore
             return owns();
         };
+        bool sent = false;
         const auto send = [&] {
             const bool over_jog = jogs[0] || jogs[1];
             if (over_jog && !end_replaced_jogs(jogs, owns, restore_mode)) return;
             fn();
+            sent = true;
             if (over_jog) clear_replaced_jogs(jogs);  // an accepted GOTO drives both axes, answered stops or not
         };
         try {
-            return send_in_turn(lock, owns_at_turn, send);
+            (void)send_in_turn(lock, owns_at_turn, send);
+            return sent;
         } catch (...) {
             if (owns()) {
                 slew_hold_.clear();

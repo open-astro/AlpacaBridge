@@ -2313,6 +2313,31 @@ TEST_CASE("SynScan Telescope Driver - a relink with no known tracking mode write
     CHECK(rig.handset.command_count('T') == 0);  // T 0 would switch tracking off
 }
 
+// #4015: a Park and a Dec pulse do not read the tracking mode, so in a new connection only the status poll has it.
+TEST_CASE("SynScan Telescope Driver - a relink stop restores the tracking mode that only the status poll read (#4015)",
+          "[synscan][telescope][unit]") {
+    const bool park = GENERATE(true, false);
+    CAPTURE(park);
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    if (park) {
+        rig.handset.goto_never_ends.store(true);
+        d.park();
+        REQUIRE(alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 1; }));
+    } else {
+        d.pulse_guide(0, 60000);
+    }
+    REQUIRE(d.get_tracking());
+    REQUIRE(rig.handset.command_count('T') == 0);
+    rig.server->reset_connections();
+    alpacacore::vendor::synscan::poll_status_now_for_testing(d);
+    REQUIRE_FALSE(d.get_connected());
+    alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); });
+    REQUIRE(d.get_connected());
+    const auto sent = rig.handset.command_snapshot();
+    CHECK(std::count(sent.begin(), sent.end(), std::string("T\x01")) == 1);  // the stop turned tracking off
+}
+
 // The link is up and the stop did not go out, so the axis still turns when the Disconnect closes the link.
 TEST_CASE(
     "SynScan Telescope Driver - a Disconnect that cannot send the MoveAxis stop owes it to the next Connect "

@@ -184,6 +184,22 @@ TEST_CASE("SynScan slot - a refused park start stops the mount when it replaced 
     refused_slot_start_stops_mount([](alpacacore::TelescopeDriver& d) { d.park(); });
 }
 
+// #4015: a Dec pulse and a Park do not read the tracking mode, so in a new connection only the status poll has it.
+TEST_CASE("SynScan slot - a refused park start over a pulse restores the tracking mode the status poll read (#4015)",
+          "[synscan][telescope][async][slot]") {
+    Rig rig;
+    rig.driver->pulse_guide(0, 60000);
+    REQUIRE(rig.driver->get_tracking());
+    REQUIRE(rig.st->command_count('T') == 0);
+    refuse_slot_threads(*rig.driver);
+    require_alpaca_error([&] { alpacacore::test::call_stepping(rig.clock, [&] { rig.driver->park(); }); },
+                         alpacacore::AlpacaError::DriverException);
+    CHECK(rig.st->command_count('M') == 1);  // the stops went out, and they turn tracking off
+    const auto sent = rig.st->command_snapshot();
+    CHECK(std::count(sent.begin(), sent.end(), std::string("T\x01")) == 1);
+    CHECK(rig.driver->get_tracking());
+}
+
 TEST_CASE("SynScan slot - disconnect during a refused start's verified stop preserves the start error",
           "[synscan][telescope][async][slot]") {
     const bool park = GENERATE(false, true);

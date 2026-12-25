@@ -2887,7 +2887,11 @@ public:
             without_lock(lock, [&] {
                 seams_.failure_stop(FailureStopStep::BeforeCheck);
                 const std::lock_guard<std::mutex> start_lock(stop_check_start_mutex_);
-                if (!holds(watch)) return;  // a newer stop or command owns the mount, and starts any check it needs
+                if (!holds(watch)) {  // a newer stop or command owns the mount, and starts any check it needs
+                    const std::lock_guard<std::mutex> state(mutex_);
+                    if (stop_check_ && same_claim(*stop_check_, watch)) stop_check_.reset();
+                    return;
+                }
                 abort_verify_.start([this, watch, stop_answered](util::OperationContext& ctx) {
                     verify_abort_stop(ctx, watch, stop_answered);
                 });
