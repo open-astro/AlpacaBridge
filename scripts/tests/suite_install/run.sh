@@ -28,7 +28,9 @@ LOG=/var/log/alpacabridge-update/suite.log
 BOX=""
 failures=0
 
-trap '[ -z "${BOX}" ] || docker rm -f "${BOX}" >/dev/null; [ "${at_the_end:-}" = yes ] || echo "the test stopped in the middle"' EXIT
+# On a busy host docker sometimes sees the end of a container too late, and refuses.
+remove_box() { [ -z "${BOX}" ] || docker rm -f "${BOX}" >/dev/null || { sleep 10 && docker rm -f "${BOX}" >/dev/null; }; }
+trap 'remove_box; [ "${at_the_end:-}" = yes ] || echo "the test stopped in the middle"' EXIT
 docker build -q -t "${IMAGE}:new" --target new "${HERE}" >/dev/null
 docker build -q -t "${IMAGE}:complete" --target complete "${HERE}" >/dev/null
 docker run --rm -v "${ROOT}:/repo:ro" "${IMAGE}:new" bash -c \
@@ -408,7 +410,7 @@ for name in "${cases[@]}"; do
     failures=$((failures + 1))
     sh_box "cat ${LOG}; cat /t/events; journalctl --no-pager -u alpacabridge-suite.service -u alpacabridge-suite-repair.service | tail -n 12" || true
   fi
-  docker rm -f "${BOX}" >/dev/null
+  remove_box
   BOX=""
 done
 at_the_end=yes
