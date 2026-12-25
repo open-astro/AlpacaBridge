@@ -29,6 +29,7 @@
 #include "fake_usb_serial_tree.h"
 #include "fake_zwo_mount.h"
 #include "pty_responder.h"
+#include "signal_storm.h"
 
 namespace {
 
@@ -225,6 +226,20 @@ TEST_CASE("ZWO mount Auto - failed discovery probes release endpoint reservation
         CHECK(automatic.get_mount_info() == "AM5");
     }
     CHECK(enumerate_zwo_mounts(5000, kNoSerial, wifi(server)).size() == 1);
+}
+
+// #4069: the probe reads on after a signal, until its deadline.
+TEST_CASE("ZWO mount Auto - discovery finds a mount while signals interrupt its reads (#4069)",
+          "[zwo][network][auto]") {
+    FakeMountServer server([](const std::string& chunk) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));  // the probe waits while the signals come
+        return mount_reply(chunk, "AM5");
+    });
+    REQUIRE(server.ok());
+    const alpacacore::test::SignalStorm signals;
+    const auto devices = enumerate_zwo_mounts(5000, kNoSerial, wifi(server));
+    REQUIRE(devices.size() == 1);
+    CHECK(devices.front().model_name == "AM5");
 }
 
 TEST_CASE("ZWO mount Auto - a failed identity query write releases the endpoint for fresh discovery",

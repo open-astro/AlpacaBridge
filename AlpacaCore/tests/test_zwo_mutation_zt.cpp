@@ -940,11 +940,13 @@ TEST_CASE("ZWO telescope - a GOTO whose body cannot start gives back the slew wi
         return std::thread(std::move(body));
     });
     rig.connect();
-    rig.driver->find_home();  // opens a 5 s slew window
+    // Opens a 2 s slew window. The slew stops the jog and leaves the window. Not a FindHome: its record stays (#4051),
+    // so the poll would land it and end the window.
+    rig.driver->move_axis(0, 1.0);
     refuse = true;
     CHECK(error_code_of([&] { rig.driver->slew_to_coordinates_async(12.0, 40.0); }) == AlpacaError::DriverException);
     rig.tick();                        // the poll publishes the mount's own status again
-    CHECK(rig.driver->get_slewing());  // the FindHome's window, given back
+    CHECK(rig.driver->get_slewing());  // the jog's window, given back
     for (int i = 0; i < 6; ++i) rig.tick(1s);
     REQUIRE_FALSE(rig.driver->get_slewing());
     CHECK(error_code_of([&] { rig.driver->slew_to_coordinates_async(12.0, 40.0); }) == AlpacaError::DriverException);
