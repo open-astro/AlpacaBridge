@@ -250,7 +250,8 @@ public:
 
     explicit StoppedTrackingMount(Alignment alignment = Alignment::Equatorial)
         : StoppedTrackingMount(alignment, std::make_shared<std::shared_ptr<Fake>>(),
-                               std::make_shared<std::function<void(int)>>()) {}
+                               std::make_shared<std::function<void(int)>>(),
+                               std::make_shared<std::function<void()>>()) {}
 
     using SettleMount::drop_link;
 
@@ -259,6 +260,10 @@ public:
     // Runs with the mode on the mount's end of the link when it gets a tracking write, before it answers. Set before
     // the driver sends one.
     std::function<void(int)>& before_tracking_write() { return *before_tracking_write_; }
+
+    // Runs on the mount's end of the link when it gets a pier-side read, before it answers. Set it
+    // before the mount moves.
+    std::function<void()>& before_pier_reply() { return *before_pier_reply_; }
 
     void start_goto(double ra_offset = 0.0) {
         call([&] { driver().slew_to_coordinates_async(std::fmod(lst_hours() + ra_offset, 24.0), kDec); });
@@ -305,24 +310,29 @@ public:
 
 private:
     using Hook = std::shared_ptr<std::function<void(int)>>;
+    using PierHook = std::shared_ptr<std::function<void()>>;
 
     StoppedTrackingMount(Alignment alignment, const std::shared_ptr<std::shared_ptr<Fake>>& handset,
-                         const Hook& before_tracking_write)
+                         const Hook& before_tracking_write, const PierHook& before_pier_reply)
         : SettleMount([&](FakeTaskClock& clock) {
               auto mount = make_mount(clock, true, alignment, handset.get());
-              mount.respond = [respond = mount.respond, before_tracking_write](const std::string& command) {
+              mount.respond = [respond = mount.respond, before_tracking_write,
+                               before_pier_reply](const std::string& command) {
                   if (command.size() == 2 && command[0] == 'T' && *before_tracking_write) {
                       (*before_tracking_write)(command[1]);
                   }
+                  if (command == "p" && *before_pier_reply) (*before_pier_reply)();
                   return respond(command);
               };
               return mount;
           }),
           fake_(*handset),
-          before_tracking_write_(before_tracking_write) {}
+          before_tracking_write_(before_tracking_write),
+          before_pier_reply_(before_pier_reply) {}
 
     std::shared_ptr<Fake> fake_;
     Hook before_tracking_write_;
+    PierHook before_pier_reply_;
 };
 
 }  // namespace
@@ -715,6 +725,80 @@ TEST_CASE("Celestron NexStar - a PulseGuide does not end the stop check that owe
     CHECK_NOTHROW(m.call([&] { m.driver().pulse_guide(0, 500); }));
 }
 
+// The last jog reaches its time limit while the pulse reads the pier side. The mount answers that read only when the
+// stop check that owes tracking has started.
+TEST_CASE("Celestron NexStar - a PulseGuide is refused when the stop check starts during its pier read (#4068)",
+          "[celestron][telescope][unit][pulseguide]") {
+    alpacacore::test::Latch check_started;
+    std::atomic<bool> pulse_sent{false};
+    StoppedTrackingMount m;
+    std::future<int> pulse;
+    m.driver().set_move_axis_time_limit(5s);
+    m.before_pier_reply() = [&] {
+        if (pulse_sent.load()) check_started.block();  // the status poll reads the pier side too
+    };
+    m.jog_both_axes();
+    m.stop_jog(1);
+    celestron::nexstar_seams_for_testing(m.driver()).failure_stop.set([&](celestron::FailureStopStep step) {
+        if (step == celestron::FailureStopStep::AxisCapPublish) {
+            pulse_sent.store(true);
+            pulse = std::async(std::launch::async, [&] {
+                return alpacacore::test::worker_code_of([&] { m.driver().pulse_guide(0, 500); });
+            });
+            static_cast<void>(check_started.wait_entered());
+        } else if (step == celestron::FailureStopStep::BeforeCheck) {
+            check_started.release();
+        }
+    });
+    REQUIRE(m.until([&] { return pulse_sent.load(); }));
+    CHECK(check_started.wait_entered());
+    CHECK(pulse.get() == alpacacore::AlpacaError::InvalidOperation);
+    check_started.release();  // when no check started, or each later pier read waits too
+    CHECK_FALSE(m.driver().get_is_pulse_guiding());
+    m.require_tracks_again();
+}
+
+TEST_CASE("Celestron NexStar - a lost stop does not end the stop check that owes tracking (#4068)",
+          "[celestron][telescope][unit]") {
+    const bool abort = GENERATE(false, true);
+    CAPTURE(abort);
+    StoppedTrackingMount m;
+    m.jog_both_axes();
+    m.stop_jog(0);
+    m.stop_jog(1);
+    REQUIRE_FALSE(m.driver().get_slewing());  // the check runs for the tracking only
+    m.lose_stops(true);
+    CHECK_THROWS_AS(m.call([&] { abort ? m.driver().abort_slew() : m.driver().move_axis(0, 0.0); }),
+                    alpacacore::AlpacaException);
+    m.lose_stops(false);
+    REQUIRE(m.until([&] { return m.state().tracking; }, std::chrono::minutes(1)));
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { (void)m.driver().get_slewing(); }, &message) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK(message.find("stop failed") != std::string::npos);
+    m.stop_jog(0);
+    CHECK_FALSE(m.driver().get_slewing());
+}
+
+// The clock stands still, so the check ends only when the stop wakes it.
+TEST_CASE("Celestron NexStar - an answered MoveAxis stop ends an older stop check at once (#4068)",
+          "[celestron][telescope][unit]") {
+    std::atomic<bool> ended{false};
+    StoppedTrackingMount m;
+    celestron::nexstar_seams_for_testing(m.driver()).stop_verify_spawn.set([&](std::function<void()> body) {
+        return std::thread([&ended, body = std::move(body)] {
+            body();
+            ended.store(true);
+        });
+    });
+    m.jog(0);
+    m.driver().abort_slew();
+    REQUIRE_FALSE(ended.load());
+    m.driver().move_axis(0, 0.0);
+    CHECK(alpacacore::test::wait_until([&] { return ended.load(); }));
+    CHECK_FALSE(m.driver().get_slewing());
+}
+
 TEST_CASE("Celestron NexStar - a stop check that owes no tracking or has ended refuses no PulseGuide (#4068)",
           "[celestron][telescope][unit][pulseguide]") {
     const bool newer_jog = GENERATE(false, true);
@@ -819,8 +903,17 @@ TEST_CASE("Celestron NexStar - Slewing raises a tracking command that failed aft
 
 TEST_CASE("Celestron NexStar - the stop of a Connect after a lost link leaves the mount tracking (#4068)",
           "[celestron][telescope][unit]") {
+    const bool stopped = GENERATE(false, true);  // the stop check ran for the tracking only
+    CAPTURE(stopped);
     StoppedTrackingMount m;
-    m.start_goto();
+    if (stopped) {
+        m.jog_both_axes();
+        m.stop_jog(0);
+        m.stop_jog(1);
+        REQUIRE_FALSE(m.driver().get_slewing());
+    } else {
+        m.start_goto();
+    }
     m.drop_link();
     m.call([&] { m.driver().set_connected(true); });
     m.require_tracks_again();
