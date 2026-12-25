@@ -238,7 +238,10 @@ public:
 
     /// Whether the modelled mount is running (never true unless ignore_stops() or status_lies_until_stable() was
     /// called).
-    bool moving() const { return moving_.load(); }
+    bool moving() const {
+        static_cast<void>(server_.wait_received());  // as count()
+        return moving_.load();
+    }
 
     /// Issue #2186, HAE29C firmware: a ":Z" pulse-guide command makes the ":GLS" system status read 3 (auto-guiding)
     /// in place of 1 for the whole of the pulse. The fake has no pulse timer, so the status stays 3 until a test sets
@@ -246,8 +249,8 @@ public:
     void set_pulse_reports_guiding(bool on) { pulse_reports_guiding_.store(on); }
 
     /// Issue #2421: false answers a ":Z" pulse-guide command with nothing, as the HAE29C firmware (and the v3 spec)
-    /// does. On by default: a pulse is acked with "1", which also tells a TCP test the command was recorded and its
-    /// :ZQ/:ZS trim applied before the driver call returned.
+    /// does. On by default: a pulse is acked with "1". The driver waits only a short time for that ack, so on a
+    /// busy host its call can return before the fake has the command: the position calls below wait for the command.
     void set_pulse_acks(bool on) { pulse_acks_.store(on); }
 
     /// Tracking-rate digit of the ":GLS" reply (0 sidereal, 1 lunar, 2 solar, 3 King, 4 custom), as the firmware
@@ -260,13 +263,20 @@ public:
 
     /// Where the ":GEP" read says the mount points, until a GOTO, a trim pulse or an arrow command moves it.
     void set_position(double ra_hours, double dec_degrees) {
+        static_cast<void>(server_.wait_received());  // a trim still on its way would move the new position
         ra_units_.store(std::llround(ra_hours * 15.0 * 3600.0 * 100.0));
         dec_units_.store(std::llround(dec_degrees * 3600.0 * 100.0));
     }
 
     /// Where the fake points now (what ":GEP" answers).
-    double ra_hours() const { return static_cast<double>(ra_units_.load()) / (15.0 * 3600.0 * 100.0); }
-    double dec_degrees() const { return static_cast<double>(dec_units_.load()) / (3600.0 * 100.0); }
+    double ra_hours() const {
+        static_cast<void>(server_.wait_received());  // as count()
+        return static_cast<double>(ra_units_.load()) / (15.0 * 3600.0 * 100.0);
+    }
+    double dec_degrees() const {
+        static_cast<void>(server_.wait_received());  // as count()
+        return static_cast<double>(dec_units_.load()) / (3600.0 * 100.0);
+    }
 
     /// Answers ":GAC" with this Alt/Az (0.01 arcsec units) from now on; unset, the read gets the unparseable "0#".
     void set_alt_az(double altitude_degrees, double azimuth_degrees) {

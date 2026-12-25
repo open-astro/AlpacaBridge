@@ -37,7 +37,7 @@ using std::chrono::milliseconds;
 // The controller and its server; the devices a case builds on it are declared after it, so they go first.
 struct Controller {
     std::shared_ptr<OnStepXController> state = std::make_shared<OnStepXController>();
-    alpacacore::test::FakeMountServer server{[s = state](const std::string& chunk) { return s->reply(chunk); }};
+    alpacacore::test::FakeMountServer server{state->responder()};
 
     Controller() { REQUIRE(server.ok()); }
     onstep::ConnectionInfo info() const { return endpoint(server.port()); }

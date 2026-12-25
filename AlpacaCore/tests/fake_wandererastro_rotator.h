@@ -103,6 +103,13 @@ public:
     /// The next handshake reply waits @p delay first (connect_hold_gate.h), so a connect stays in flight.
     void hold_next_reply(std::chrono::milliseconds delay) { hold_ms_.store(static_cast<int>(delay.count())); }
 
+    /// A USB unplug: the driver's side hangs up. Not reversible.
+    void sever_link() {
+        stop_.store(true);
+        if (worker_.joinable()) worker_.join();
+        pty_.sever();
+    }
+
     /// DC power off (true) or on: the serial link keeps working, but a move in flight stops where it
     /// stands with no report, and a move sent while the power is off does nothing and reports nothing.
     void set_motor_power_off(bool off) { motor_off_.store(off); }

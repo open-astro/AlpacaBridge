@@ -99,9 +99,13 @@ public:
         return config;
     }
 
-    FakeMountMotionModel& motion() { return model_; }
+    FakeMountMotionModel& motion() {
+        source_.wait_received();  // as state()
+        return model_;
+    }
     /// The model's state with a MoveAxis told from a pulse: this fake runs both as model pulses.
     FakeMountMotionModel::State state() const {
+        source_.wait_received();  // the model has every command the driver sent, as count()
         std::lock_guard<std::mutex> lock(mutex_);
         auto s = model_.state();
         const TimePoint now = model_.now();
@@ -121,11 +125,15 @@ public:
         return answer_locked(command);
     }
 
+    // commands() and count() first wait until the fake has every command the driver sent: the driver does not wait for
+    // a command with no reply (:Q#, :Qe#, :Mn#), so on a busy host it goes on before the fake reads it.
     std::vector<std::string> commands() const {
+        source_.wait_received();
         std::lock_guard<std::mutex> lock(mutex_);
         return log_;
     }
     int count(const std::string& prefix) const {
+        source_.wait_received();
         std::lock_guard<std::mutex> lock(mutex_);
         return static_cast<int>(
             std::count_if(log_.begin(), log_.end(), [&](const std::string& c) { return c.rfind(prefix, 0) == 0; }));
@@ -136,6 +144,7 @@ private:
 
     // The server may deliver two commands in one chunk (a blind :RA# and the :Mn# behind it) or one in two.
     std::string receive(const std::string& chunk) {
+        source_.note();
         std::lock_guard<std::mutex> lock(mutex_);
         pending_ += chunk;
         std::string out;
@@ -526,6 +535,7 @@ private:
 
     FakeMountMotionModel model_;
     const std::string version_;
+    FakeMountServer::Source source_;
     mutable std::mutex mutex_;  // everything below; takes only the model's own mutex
     std::string pending_;
     std::vector<std::string> log_;

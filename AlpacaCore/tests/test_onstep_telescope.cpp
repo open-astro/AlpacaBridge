@@ -859,6 +859,11 @@ TEST_CASE("OnStep Telescope Driver - MoveAxis at rate 0 reports a stop it could 
 
 namespace {
 
+// A FakeMountServer whose responder gets one command per call, also when the server reads two commands in one chunk.
+struct FramedServer : alpacacore::test::FakeMountServer {
+    explicit FramedServer(Responder respond) : FakeMountServer(hash_terminated(std::move(respond))) {}
+};
+
 // #1378: a fake OnStepX for the MoveAxis re-send. Counts every :Me# sent and
 // answers :GU# with or without 'g' (a guide-style move is running).
 struct MoveAxisFake {
@@ -881,7 +886,7 @@ struct MoveAxisFake {
     // the poll tick. Declared before `server` and the driver, so it
     // outlives both.
     alpacacore::test::FakeTaskClock clock;
-    alpacacore::test::FakeMountServer server;
+    FramedServer server;
 
     explicit MoveAxisFake(bool firmware_sends_g)
         : server([m = mutex, sent = sent, g = guide_active, pg = pulse_guide, alt = altitude_tenths, hz = horizon,
@@ -938,7 +943,9 @@ struct MoveAxisFake {
               return std::string("0#");
           }) {}
 
+    // First waits until the fake has every command the driver sent, as ScriptedOnStep::count() does.
     std::size_t count(const std::string& needle) const {
+        static_cast<void>(server.wait_received());
         std::lock_guard<std::mutex> lock(*mutex);
         std::size_t n = 0;
         for (auto pos = sent->find(needle); pos != std::string::npos; pos = sent->find(needle, pos + 1)) {
@@ -1618,7 +1625,7 @@ TEST_CASE("OnStep Telescope Driver - a MoveAxis that meets a hangup ends the oth
 TEST_CASE("OnStep Telescope Driver - AbortSlew reports a stop it could not send", "[onstep][telescope][unit]") {
     auto log = std::make_shared<std::vector<std::string>>();
     auto log_mutex = std::make_shared<std::mutex>();
-    alpacacore::test::FakeMountServer server([log, log_mutex](const std::string& chunk) {
+    FramedServer server([log, log_mutex](const std::string& chunk) {
         {
             std::lock_guard<std::mutex> lock(*log_mutex);
             log->push_back(chunk);
@@ -1644,6 +1651,7 @@ TEST_CASE("OnStep Telescope Driver - AbortSlew reports a stop it could not send"
     REQUIRE(driver->get_slewing());
 
     SECTION("success clears Slewing and sends the abort and all four stops") {
+        REQUIRE(server.wait_received());  // the MoveAxis commands have no reply
         {
             std::lock_guard<std::mutex> lock(*log_mutex);
             log->clear();
@@ -1651,6 +1659,7 @@ TEST_CASE("OnStep Telescope Driver - AbortSlew reports a stop it could not send"
         REQUIRE_NOTHROW(driver->abort_slew());
         // #3907: true until a :GU# read since the stops shows no motion.
         CHECK(alpacacore::test::wait_until([&] { return !driver->get_slewing(); }, std::chrono::seconds(10)));
+        REQUIRE(server.wait_received());
         std::lock_guard<std::mutex> lock(*log_mutex);
         const auto count = [&](const char* needle) {
             return std::count_if(log->begin(), log->end(),
@@ -1690,7 +1699,7 @@ TEST_CASE("OnStep Telescope Driver - AbortSlew over TCP keeps its stops and the 
     const alpacacore::test::ProductionOnStepReadSlice production_slice;  // the case times the 200 ms TCP slice
     auto log = std::make_shared<std::vector<std::string>>();
     auto log_mutex = std::make_shared<std::mutex>();
-    alpacacore::test::FakeMountServer server([log, log_mutex](const std::string& chunk) {
+    FramedServer server([log, log_mutex](const std::string& chunk) {
         {
             std::lock_guard<std::mutex> lock(*log_mutex);
             log->push_back(chunk);
@@ -1719,6 +1728,7 @@ TEST_CASE("OnStep Telescope Driver - AbortSlew over TCP keeps its stops and the 
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
     driver->move_axis(0, 1.0);
     REQUIRE(driver->get_slewing());
+    REQUIRE(server.wait_received());  // the MoveAxis commands have no reply
     {
         std::lock_guard<std::mutex> lock(*log_mutex);
         log->clear();
@@ -2175,6 +2185,10 @@ struct ParkHomeFake {
     std::vector<alpacacore::util::TaskClock::clock::time_point> park_tries;
     // Set by track_bodies(): settle() and run_clock() step on the body itself.
     std::shared_ptr<ParkHomeBodies> bodies;
+    alpacacore::test::FakeMountServer::Source source;
+    // One command per answer(), also when the server reads two commands in one chunk.
+    const alpacacore::test::FakeMountServer::Responder framed =
+        alpacacore::test::FakeMountServer::hash_terminated([this](const std::string& c) { return answer(c); });
 
     void settle_locked() {
         if (stopping && clock.now() - stop_at >= std::chrono::milliseconds(brake_ms)) {
@@ -2190,13 +2204,16 @@ struct ParkHomeFake {
         settle_locked();
         return guide_active;
     }
+    // count() and first() first wait until the fake has every command the driver sent, as ScriptedOnStep::count() does.
     std::size_t count(const std::string& needle) {
+        source.wait_received();
         std::lock_guard<std::mutex> lock(mutex);
         return static_cast<std::size_t>(std::count_if(
             log.begin(), log.end(), [&](const std::string& c) { return c.find(needle) != std::string::npos; }));
     }
     // Index of the first logged command containing `needle`, or log size.
     std::size_t first(const std::string& needle) {
+        source.wait_received();
         std::lock_guard<std::mutex> lock(mutex);
         for (std::size_t i = 0; i < log.size(); ++i) {
             if (log[i].find(needle) != std::string::npos) return i;
@@ -2214,6 +2231,10 @@ struct ParkHomeFake {
         return refuse_code;
     }
     std::string reply(const std::string& chunk) {
+        source.note();
+        return framed(chunk);
+    }
+    std::string answer(const std::string& chunk) {
         std::lock_guard<std::mutex> lock(mutex);
         log.push_back(chunk);
         if (silent) return "";

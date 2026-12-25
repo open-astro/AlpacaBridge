@@ -298,7 +298,7 @@ text is written short enough for its longest variant. A text with a port path or
 `util::describe_device()` (`alpacacore/util/device_description.h`), which leaves out a part that does not fit;
 `util::short_port_name()` cuts a by-id path to its link name. Firmware goes in `get_device_firmware()`, not here.
 `test_contract_sweep.cpp` checks every driver's disconnected text. Still longer in some states: the iOptron mount with
-its altitude limit warning, the ARCO rotator, and a connected remotealpaca device, which passes the upstream's text on.
+its altitude limit warning, and a connected remotealpaca device, which passes the upstream's text on.
 
 ### Action names are case-insensitive (all drivers with actions)
 

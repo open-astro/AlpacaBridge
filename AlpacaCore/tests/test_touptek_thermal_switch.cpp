@@ -894,7 +894,7 @@ TEST_CASE("ToupTek Thermal Switch Driver - a value that is not finite is Invalid
 }
 
 // Issue #3922: the newer Disconnect wins, and of a lost link it still drops the reason (decision 0009 rule 5).
-// Falsified by: touptek_thermal_switch_driver.cpp set_connected() returning when consume_pending_disconnect() is true.
+// Falsified by: async_connectable.h consume_pending_disconnect() clearing pending_disconnect_ on every call.
 TEST_CASE("ToupTek Thermal Switch Driver - a Disconnect that overtakes a lost switch's Connect clears the loss (#3922)",
           "[touptek][switch][unit][link][issue3922]") {
     alpacacore::test::FakeTaskClock clock;  // first: it and the SDK outlive the driver
