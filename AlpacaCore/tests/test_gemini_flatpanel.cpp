@@ -1157,6 +1157,39 @@ TEST_CASE("Gemini Flat Panel Slots - OpenCover lets a cover read already claimed
     driver->set_connected(false);
 }
 
+// Falsified by: gemini_flatpanel_driver.cpp body_failure() returning e.what() for a link loss too: CoverMoving then
+// raises DriverException "cover move failed: Gemini flat panel not connected".
+TEST_CASE("Gemini Flat Panel Slots - a cover command that a Disconnect overtakes is not a failed move",
+          "[gemini][flatpanel][unit][fake]") {
+    FakeGeminiFlatPanel panel;
+    auto driver = connect_slot_pro(panel);
+    auto& seams = gemini::flatpanel_motorized_seams_for_testing(*driver);
+    std::promise<void> body_ended;
+    seams.cover_spawn.set([&](std::function<void()> body) {
+        return std::thread([&, body = std::move(body)] {
+            body();
+            body_ended.set_value();
+        });
+    });
+    seams.cover_checked.set([&] { driver->set_connected(false); });
+    // The read passes its connection check first. Then the whole of the overtaken command runs.
+    std::atomic<bool> overtaken{false};
+    seams.cover_read_started.set([&] {
+        if (overtaken.exchange(true)) return;
+        driver->open_cover();
+        CHECK(body_ended.get_future().wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+    });
+    require_alpaca_error([&] { (void)driver->get_cover_moving(); }, alpacacore::AlpacaError::NotConnected);
+    CHECK(overtaken.load());
+    CHECK(panel.count(">O#") == 0);
+
+    seams.cover_checked.set({});
+    driver->set_connected(true);
+    CHECK(driver->get_cover_state() == CoverState::Closed);
+    CHECK_FALSE(driver->get_cover_moving());
+    driver->set_connected(false);
+}
+
 // Falsified by: gemini_flatpanel_driver.cpp start_calibrator_task() dropping release_calibrator_claim() from the
 // inline path's catch (the failed command keeps CalibratorChanging true and the next command off the fast path)
 TEST_CASE("Gemini Flat Panel Slots - an inline calibrator command the panel garbles throws and frees its claim",

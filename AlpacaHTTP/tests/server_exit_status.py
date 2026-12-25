@@ -32,9 +32,23 @@ import time
 
 
 def free_port():
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+    """A free TCP port below Linux's default ephemeral range (32768 and up).
+
+    The server binds it later, and once more after the restart. The kernel can
+    give a port from bind(0) to any other socket in between, such as the client
+    end of another test's connection.
+    """
+    first, count = 20000, 12000
+    for offset in range(count):
+        port = first + (os.getpid() + offset) % count
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # as the server does
+            try:
+                probe.bind(("0.0.0.0", port))
+                return port
+            except OSError:
+                continue
+    raise OSError("no free TCP port below the ephemeral range")
 
 
 def request(port, method, path):
