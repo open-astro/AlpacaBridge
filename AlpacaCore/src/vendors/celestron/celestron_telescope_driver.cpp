@@ -1835,6 +1835,8 @@ public:
         begin_motion_failure_locked(message);
         const std::string stop_error = stop_park_slew(lock, owns);
         if (!owns()) {
+            // #4029: a Disconnect ended this body before the check of its stop could start.
+            if (verify_stop || !stop_error.empty()) relink_stop_.owe();
             return;
         }
         parking_ = false;
@@ -1860,6 +1862,8 @@ public:
         begin_motion_failure_locked(message);
         const std::string stop_error = stop_park_slew(lock, owns);
         if (!owns()) {
+            // #4029: a Disconnect ended this body before the check of its stop could start.
+            if (verify_stop || !stop_error.empty()) relink_stop_.owe();
             return;
         }
         if (stop_error.empty()) {
@@ -2844,9 +2848,10 @@ public:
 
     // #2409: whether a stop sent now stops motion, so it is verified: a MoveAxis, or a GOTO, Park or FindHome in
     // flight. A GOTO whose failure is stored never counts, even while its body is still inside its own failure stop
-    // (#575): a refused GOTO never moved the mount, and a failed one is stopped by that body. Under mutex_.
+    // (#575): a refused GOTO never moved the mount, and a failed one is stopped by that body. An owed stop always
+    // counts (#4029). Under mutex_.
     bool motion_to_verify_locked() const {
-        return manual_axis_slewing_[0] || manual_axis_slewing_[1] ||
+        return manual_axis_slewing_[0] || manual_axis_slewing_[1] || relink_stop_.stop_owed() ||
                (last_slew_error_.empty() && driver_motion_active_locked());
     }
 
@@ -2857,8 +2862,8 @@ public:
     // claims them, a newer stop or a disconnect cancels them, and either ends the check. A refused worker leaves the
     // stop unverified. Retain both the initiating failure and the reason the stop could not be checked. `stop_error`
     // (#3921): why the caller's stop failed; its failure is stored. The check then sends the stops again and keeps that
-    // failure whatever it finds; it ends the motion state only once a stop was answered and the mount is still. On a
-    // lost link nothing can be sent: Slewing stays true, so the next Connect owes the stop (relink_stop_). An answered
+    // failure whatever it finds; it ends the motion state only once a stop was answered and the mount is still. Until
+    // then the stop is owed (relink_stop_, #4029), also on a lost link, where nothing can be sent. An answered
     // stop is checked only when `verify_answered`, or when a home search may still drive an axis (#4014): the end of a
     // home search that was stopped can be read by this check only (goto_axes_). A body or the poll calls it with no
     // initiator lock, so a client's stop can start its own check first: stop_check_start_mutex_ keeps this older start
@@ -2868,6 +2873,7 @@ public:
         const bool stop_answered = stop_error.empty();
         if (stop_answered && !verify_answered && (goto_axes_ == 0 || !goto_is_home_)) return;
         set_slewing_locked(true);
+        relink_stop_.owe();
         if (!stop_answered && link_lost()) return;
         const util::MotionClaim watch = motion_owner_.observe(util::MotionOwner::kBothAxes);
         stop_check_ = watch;
@@ -2948,6 +2954,7 @@ public:
             if (!stop_answered) end_stopped_motion_locked();  // what the failed stop left set
             stop_check_.reset();
             goto_axes_ = 0;
+            relink_stop_.stop_sent();
             set_slewing_locked(false);
         } catch (const AlpacaException& ex) {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -3010,6 +3017,11 @@ private:
             std::lock_guard<std::mutex> lock(mutex_);
             ra = manual_axis_slewing_[0];
             dec = manual_axis_slewing_[1];
+            // #4029: the stop of the time limit is not verified yet, or a failure stop still waits for its turn.
+            if ((ra && move_axis_cap_.stop_begun(0)) || (dec && move_axis_cap_.stop_begun(1)) ||
+                (pending_stop_ && !lost_locked(pending_stop_->claim))) {
+                relink_stop_.owe();
+            }
         }
         if (!ra && !dec) return;
         try {
@@ -3017,7 +3029,7 @@ private:
         } catch (const std::exception& e) {
             ALPACA_LOG_WARN("Celestron", std::string("Disconnect: stopping MoveAxis failed: ") + e.what());
             std::lock_guard<std::mutex> lock(mutex_);
-            relink_stop_.note_link_lost(true);
+            relink_stop_.owe();
         }
     }
 
@@ -3086,14 +3098,12 @@ private:
                 // Acknowledged, not yet verified: the AbortSlew stop check follows it once the connect completes, and
                 // the stop stays owed until then (#3293).
                 relink_stop_sent = true;
-                ALPACA_LOG_INFO("Celestron",
-                                "Reconnect: sent the stops for the motion under way when the link was lost");
+                ALPACA_LOG_INFO("Celestron", "Reconnect: sent the stops that the last session left owed");
             } else {
-                relink_stop_failure =
-                    "Reconnect: stopping the motion under way when the link was lost failed: " + stop_error +
-                    "; the mount may still be moving";
+                relink_stop_failure = "Reconnect: the stops that the last session left owed failed: " + stop_error +
+                                      "; the mount may still be moving";
                 ALPACA_LOG_ERROR("Celestron", relink_stop_failure);
-                // Still owed: only a stop that went out clears it (#3072 review), so the next Connect that opens the
+                // Still owed: only a verified stop clears it (#3072 review), so the next Connect that opens the
                 // port sends the stops again, whether this Connect completes or a later handshake step fails it. A
                 // Connect that completes raises the failure through Slewing in that session, whose stop check sends
                 // the stops again (#3921).
@@ -3297,10 +3307,9 @@ private:
             site_longitude_cached_ = read_site->longitude_degrees;
             site_info_valid_ = true;
         }
-        // Last step: any throw above keeps a failed relink stop owed for the next Connect. set_connected() clears it
-        // once the status poll has started too; this session reports a failed relink stop through Slewing.
+        // Last step: any throw above keeps the relink stop owed for the next Connect, and only the check started below
+        // ends it. This session reports a failed relink stop through Slewing.
         connected_ = true;
-        if (relink_stop_sent) relink_stop_.stop_sent();
         start_stop_check(lock, "Reconnect", relink_stop_failure, relink_stop_sent);
     }
 
@@ -3481,6 +3490,7 @@ private:
                 fn();
                 sent = true;
             });
+        if (sent) relink_stop_.stop_sent();  // #4029: the motion the client asked for now is not to be stopped
         return sent;
     }
 
@@ -4903,10 +4913,12 @@ private:
     mutable util::HoldWindow slew_hold_;  // under mutex_; Slewing's 8 s hold from a GOTO's start (decision 0022)
     mutable bool manual_axis_slewing_[2] = {false, false};
     // #2409: a Connect or a Disconnect over a lost link (#3738) found driver motion under way; the next
-    // connect_session() that opens the port sends the stops before anything else. Kept across a failed open and a
-    // Disconnect, since the mount may still be moving then too, and kept when the stop fails, whether the Connect then
-    // completes or not; only a stop that went out clears it (#3072 review). Under transition_mutex_.
-    util::RelinkMotionStop relink_stop_;
+    // connect_session() that opens the port sends the stops before anything else. #4029: a stop of this session is owed
+    // too, from its start_stop_check() until the check verifies it. Kept across a failed open and a Disconnect, since
+    // the mount may still be moving then too, and kept when the stop fails, whether the Connect then completes or not;
+    // only a verified stop or an accepted GOTO, Park or FindHome ends it. Under mutex_, but for connect_session(),
+    // which reads it with every other user kept out.
+    mutable util::RelinkMotionStop relink_stop_;
     // #2409: the claim of each axis's running MoveAxis, so the cap's stop (move_axis_cap_hooks()) acts only
     // while that MoveAxis still owns the axis. Under mutex_.
     mutable util::MotionClaim move_axis_claim_[2];

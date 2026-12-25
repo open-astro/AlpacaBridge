@@ -967,6 +967,16 @@ TEST_CASE("RelinkMotionStop - a loss during a GoTo or MoveAxis owes one stop unt
     CHECK_FALSE(relink.stop_owed());
 }
 
+TEST_CASE("RelinkMotionStop - a stop that is not verified is owed without a lost link", "[motion-guards]") {
+    RelinkMotionStop relink;
+    relink.owe();
+    CHECK(relink.stop_owed());
+    relink.note_link_lost(false);
+    CHECK(relink.stop_owed());
+    relink.stop_sent();
+    CHECK_FALSE(relink.stop_owed());
+}
+
 // ── AbortSlew racing a slew-deadline expiry ───────────────────────────────────────────────────────────────────
 
 // Tagged [stress-guard], not [stress]: this file is in the unconditional TEST_SOURCES and is not a vendor driver

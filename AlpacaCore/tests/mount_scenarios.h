@@ -62,6 +62,10 @@ enum class Scenario {
     FailedAbortKeepsCap,
     FailedAbortStopsGoTo,
     FailedAbortOutlivesDisconnect,
+    FailedParkAbortOutlivesDisconnect,
+    IgnoredStopOutlivesDisconnect,
+    NewMotionEndsOwedStop,
+    VerifiedStopOwesNothing,
     LostRenewalKeepsCap,
     LostCapStopRaises,
     JogOverHome,
@@ -296,6 +300,41 @@ private:
         m.miss_stops(false);
         m.call([&] { m.driver().abort_slew(); });
         REQUIRE(m.until([&] { return stopped(m); }));
+    }
+
+    /// How a client or the driver ends a MoveAxis. The limit is the 5 s the scenario sets.
+    static void end_jog(MountSequence& m, const std::string& stop, int axis) {
+        if (stop == "AbortSlew") m.call([&] { m.driver().abort_slew(); });
+        if (stop == "MoveAxis 0") m.call([&] { m.driver().move_axis(axis, 0.0); });
+        if (stop == "time limit") (void)m.until([] { return false; }, std::chrono::seconds(6));
+    }
+
+    /// #4029: the next Connect stops the mount, and Slewing never reads false before that.
+    static void require_connect_stops(MountSequence& m) {
+        m.connect();
+        REQUIRE(m.until([&] {
+            const bool moves = MountSequence::moving(m.state());
+            const bool slewing = m.driver().get_slewing();
+            if (moves) REQUIRE(slewing);
+            return !moves && !slewing;
+        }));
+    }
+
+    /// #4029: the AbortSlew of the motion under way is lost, and a Disconnect follows before the driver sends another.
+    static void require_owed_stop_after_lost_abort(MountSequence& m) {
+        m.lose_stops(true);
+        (void)error_code_of([&] { m.call([&] { m.driver().abort_slew(); }); });
+        (void)error_code_of([&] { m.call([&] { m.driver().set_connected(false); }); });
+        m.lose_stops(false);
+        REQUIRE(MountSequence::slewing(m.state()));
+        require_connect_stops(m);
+    }
+
+    /// #4029: a slew is under way at the mount, and the next Connect lets it run on.
+    static void require_connect_leaves_slew(MountSequence& m) {
+        REQUIRE(m.state().slewing);
+        m.connect();
+        REQUIRE(m.state().slewing);
     }
 
     /// A GOTO with SlewSettleTime `settle` has ended at the mount, and the driver waits out the settle time.
@@ -573,20 +612,115 @@ private:
                  REQUIRE(std::abs(dec - target) > 1);  // short of the target: stopped, not landed
              }},
             {Scenario::FailedAbortOutlivesDisconnect,
-             "A GOTO whose AbortSlew was lost is stopped by the next Connect after a Disconnect (#4012)",
+             "A GOTO whose AbortSlew was lost is stopped by the next Connect after a Disconnect (#4012, #4029)",
              [](MountSequence& m, const ScenarioTable&) {
                  m.connect();
                  m.go_to(m.state());
                  const double target = m.driver().get_target_declination();
-                 m.lose_stops(true);
-                 (void)error_code_of([&] { m.call([&] { m.driver().abort_slew(); }); });
-                 (void)error_code_of([&] { m.call([&] { m.driver().set_connected(false); }); });
-                 m.lose_stops(false);
-                 REQUIRE(MountSequence::slewing(m.state()));
-                 m.connect();
-                 REQUIRE(m.until([&] { return stopped(m); }));
+                 require_owed_stop_after_lost_abort(m);
                  INFO("The mount came to rest at Dec " << m.state().dec_degrees);
                  REQUIRE(std::abs(m.state().dec_degrees - target) > 1);  // stopped on the way, not landed
+             }},
+            {Scenario::FailedParkAbortOutlivesDisconnect,
+             "A Park whose AbortSlew was lost is stopped by the next Connect after a Disconnect (#4029)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 m.connect();
+                 m.start_park();
+                 require_owed_stop_after_lost_abort(m);
+                 REQUIRE_FALSE(m.state().parked);
+                 REQUIRE_FALSE(m.driver().get_at_park());
+             }},
+            {Scenario::IgnoredStopOutlivesDisconnect,
+             "A MoveAxis whose stop the mount ignored is stopped by the next Connect after a Disconnect (#4029)",
+             [make](MountSequence&, const ScenarioTable&) {
+                 // No MoveAxis 0: most drivers take its answer for the stop and check nothing.
+                 for (const std::string& stop : std::vector<std::string>{"AbortSlew", "time limit"}) {
+                     for (bool check_ends : {false, true}) {
+                         CAPTURE(stop, check_ends);
+                         const auto m = make();
+                         m->connect();
+                         m->driver().set_move_axis_time_limit(std::chrono::seconds(5));
+                         m->jog(1);
+                         m->miss_stops(true);
+                         end_jog(*m, stop, 1);
+                         if (check_ends) {
+                             REQUIRE(m->until(
+                                 [&] { return error_code_of([&] { (void)m->driver().get_slewing(); }) != 0; }));
+                         }
+                         (void)error_code_of([&] { m->call([&] { m->driver().set_connected(false); }); });
+                         m->miss_stops(false);
+                         REQUIRE(m->state().axis_moving[1]);
+                         require_connect_stops(*m);
+                     }
+                 }
+             }},
+            {Scenario::NewMotionEndsOwedStop,
+             "A GOTO, Park or FindHome accepted after a lost AbortSlew gets no stop from the next Connect (#4029)",
+             [make](MountSequence&, const ScenarioTable&) {
+                 for (const std::string& motion : std::vector<std::string>{"GOTO", "Park", "FindHome"}) {
+                     CAPTURE(motion);
+                     const auto m = make();
+                     m->connect();
+                     if (motion == "FindHome" && !m->driver().get_can_find_home()) continue;
+                     m->go_to(m->state());
+                     m->lose_stops(true);
+                     (void)error_code_of([&] { m->call([&] { m->driver().abort_slew(); }); });
+                     m->lose_stops(false);
+                     if (!m->driver().get_tracking()) m->call([&] { m->driver().set_tracking(true); });
+                     if (motion == "GOTO") {
+                         if (error_code_of([&] { m->go_to(m->state()); }) != 0) {
+                             // The mount takes no GOTO during another one (OnStep). Let that one end by itself first.
+                             m->miss_stops(true);
+                             REQUIRE(m->until([&] { return !m->state().slewing; }, std::chrono::minutes(1)));
+                             m->miss_stops(false);
+                             m->go_to(m->state());
+                         }
+                     } else if (motion == "Park") {
+                         m->start_park();
+                         m->poll();  // a driver can stop the GOTO first
+                         m->poll();
+                     } else {
+                         m->call([&] { m->driver().find_home(); });
+                     }
+                     m->call([&] { m->driver().set_connected(false); });
+                     require_connect_leaves_slew(*m);
+                 }
+             }},
+            {Scenario::VerifiedStopOwesNothing, "A Connect after a verified stop sends no stop (#4029)",
+             [make](MountSequence&, const ScenarioTable&) {
+                 for (const std::string& stop : std::vector<std::string>{
+                          "AbortSlew of a GOTO", "AbortSlew", "MoveAxis 0", "time limit", "second AbortSlew"}) {
+                     CAPTURE(stop);
+                     const auto m = make();
+                     m->connect();
+                     m->driver().set_move_axis_time_limit(std::chrono::seconds(5));
+                     if (stop == "AbortSlew of a GOTO") {
+                         m->go_to(m->state());
+                         m->abort(false);
+                     } else {
+                         m->jog(1);
+                         if (stop == "second AbortSlew") {  // no check has verified the first one
+                             m->miss_stops(true);
+                             end_jog(*m, "AbortSlew", 1);
+                             REQUIRE(m->until(
+                                 [&] { return error_code_of([&] { (void)m->driver().get_slewing(); }) != 0; }));
+                             m->miss_stops(false);
+                             end_jog(*m, "AbortSlew", 1);
+                         } else {
+                             end_jog(*m, stop, 1);
+                         }
+                         // Slewing raises why the driver ended a jog at its limit, once the stop is verified.
+                         REQUIRE(m->until([&] {
+                             bool slewing = true;
+                             const int code = error_code_of([&] { slewing = m->driver().get_slewing(); });
+                             return !MountSequence::moving(m->state()) && (code != 0 || !slewing);
+                         }));
+                     }
+                     (void)m->until([] { return false; }, std::chrono::seconds(3));  // the check of the stop ends
+                     m->call([&] { m->driver().set_connected(false); });
+                     m->other_client_slews();
+                     require_connect_leaves_slew(*m);
+                 }
              }},
             {Scenario::LostRenewalKeepsCap, "A second MoveAxis whose stop is lost leaves the axis bounded (#3921)",
              [](MountSequence& m, const ScenarioTable&) {

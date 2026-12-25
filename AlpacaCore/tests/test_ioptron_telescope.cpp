@@ -2017,8 +2017,9 @@ TEST_CASE("iOptron Link - a reconnect over a lost link stops the GOTO that was r
     const auto log = mount.commands();
     REQUIRE(log.size() > sent);
     CHECK(log[sent] == ":Q#");
+    for (int n = 0; n < 12; ++n) advance_polling(clock, std::chrono::milliseconds(250));  // the check verifies it
     driver->set_connected(false);
-    // An ordinary later Connect must not replay a stop that the previous session already sent.
+    // An ordinary later Connect must not replay a stop that the previous session already verified.
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
     CHECK(mount.count(":Q#") == 1);
@@ -2055,7 +2056,7 @@ TEST_CASE("iOptron Link - a reconnect whose stop for the running GOTO cannot be 
     } catch (const alpacacore::AlpacaException& ex) {
         message = ex.what();
     }
-    CHECK(contains(message, "the stop for the motion running when the link dropped could not be sent"));
+    CHECK(contains(message, "the stop for the motion running when the last session ended could not be sent"));
     CHECK(mount.unplugged());
     CHECK(mount.model().count(":Q#") == 1);
     CHECK_FALSE(driver->get_connected());
@@ -4553,6 +4554,23 @@ TEST_CASE("iOptron Telescope Driver - an Alt/Az slew is refused while Tracking i
     }
 }
 
+// #4029: AbortSlew sends its :Q# before the refusal, and a parked mount is at rest.
+TEST_CASE("iOptron AbortSlew - the stop of a parked mount is not sent again by the next Connect",
+          "[ioptron][telescope][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_system_status(6);
+    auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope(0, loopback_endpoint(mount.port()), clock);
+    driver->set_connected(true);
+    require_alpaca_error([&] { driver->abort_slew(); }, alpacacore::AlpacaError::InvalidWhileParked);
+    CHECK(mount.count(":Q#") == 1);
+    driver->set_connected(false);
+    driver->set_connected(true);
+    CHECK(mount.count(":Q#") == 1);
+    driver->set_connected(false);
+}
+
 // #1298: the LST helper cut UTC to whole seconds.
 TEST_CASE("iOptron Telescope Driver - SiderealTime follows the clock to under a second",
           "[ioptron][telescope][unit][fake]") {
@@ -5348,8 +5366,11 @@ TEST_CASE("iOptron AbortSlew keeps a refused stop verifier visible to Slewing un
     CHECK(failure.find(reason) != std::string::npos);
     CHECK(slewing_failure(*driver) == failure);
     driver->set_connected(false);
+    io::seams_for_testing(*driver).stop_verify_spawn.set(
+        [](std::function<void()> body) { return std::thread(std::move(body)); });
     driver->set_connected(true);
     CHECK(slewing_failure(*driver).empty());
+    CHECK(mount.count(":Q#") == 2);  // nothing verified the first one (#4029)
 }
 
 TEST_CASE("iOptron motion bound - a MoveAxis left running past its dead-man is stopped",
@@ -7741,7 +7762,7 @@ TEST_CASE("iOptron Park deadline distinguishes a refused stop from a cable pulle
         verifier.release();  // the verifier may now retry the stop the watchdog failed to send
         driver->set_connected(false);
     }
-    SECTION("a cable pull reports the unconfirmed stop and preserves Park's reconnect policy") {
+    SECTION("a cable pull reports the unconfirmed stop and leaves it to the next Connect") {
         std::atomic<bool> unconfirmed{false};
         alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn, [&](auto, std::string_view text) {
             if (text.find("the link was lost before the stop could be confirmed") != std::string_view::npos) {
@@ -7768,8 +7789,8 @@ TEST_CASE("iOptron Park deadline distinguishes a refused stop from a cable pulle
         PtyIoptronMount replacement("0012");
         port.point_at(replacement.slave_path());
         driver->set_connected(true);
-        // Park and FindHome are autonomous firmware motions; only client GOTO and MoveAxis replay the stop.
-        CHECK(replacement.model().count(":Q#") == 0);
+        // A lost link alone lets a Park run on, but the driver had sent the stop of this one (#4029).
+        CHECK(replacement.model().count(":Q#") == 1);
         driver->set_connected(false);
     }
 }

@@ -421,6 +421,10 @@ public:
             start_pending_abort_verify();
         } else {
             const bool axis_moving = manual_axis_slewing_[0] || manual_axis_slewing_[1];
+            for (int axis = 0; axis < 2; ++axis) {
+                // #4029: the time limit's stop is not verified, so TheSkyX can ignore the one below too.
+                if (manual_axis_slewing_[axis] && move_axis_cap_.stop_begun(axis)) relink_move_stop_.owe();
+            }
             note_relink_stop_if_owed_locked();  // the joins below end the check or the stop with no verdict
             ++session_;
             ++pulse_request_;
@@ -2445,7 +2449,7 @@ private:
                     e.what(),
                 AlpacaError::DriverException);
         }
-        ALPACA_LOG_INFO("Bisque", "Connect: sent the stop for the motion a lost link left running");
+        ALPACA_LOG_INFO("Bisque", "Connect: sent the stop that the last session left owed");
         return sent;
     }
 
@@ -2563,6 +2567,7 @@ private:
     // the failure of the command's own stop if it had one. Under mutex_.
     void fail_stop_check_locked(const AbortVerifyRequest& request, const std::string& text) {
         abort_verify_owed_.reset();
+        if (request.axes[0] || request.axes[1]) relink_move_stop_.owe();  // until a later check verifies one (#4029)
         restore_motion_after_failed_stop_locked(request.slew, request.axes);
         const bool stop_failed = request.unanswered && !motion_error_.empty();
         keep_motion_error_locked(stop_failed ? motion_error_ + "; " + text : text);
@@ -2670,6 +2675,7 @@ private:
         if (!owns_locked()) return;
         if (failure.empty()) {
             abort_verify_owed_.reset();
+            if (request.axes[0] || request.axes[1]) relink_move_stop_.stop_sent();
             if (request.slew) slew_stop_owed_ = false;  // this stop verified in the place of the driver's own
             if (request.unanswered) {  // what the failed stop left set
                 if (request.slew) slewing_cached_ = false;

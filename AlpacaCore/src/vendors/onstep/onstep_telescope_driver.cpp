@@ -1270,7 +1270,7 @@ public:
         } else {
             // Decision 0016, item 4: Connected goes false under mutex_ BEFORE the close, which runs through
             // Wire with mutex_ released; a getter during the close reads NotConnected, not a closing link.
-            const bool jog_stopped = stop_jogs_before_close_locked();
+            stop_jogs_before_close_locked();
             published_connected_ = false;
             connected_ = false;
             reset_session_state_locked();
@@ -1278,11 +1278,6 @@ public:
                 seams_.disconnect_before_close();
                 release_link();
             });
-            // #3904: the stop the next Connect owes, in the loss stamp stop_motion_after_link_loss_locked() acts on.
-            if (!jog_stopped && !carried_lost_at_) {
-                carried_lost_at_ = clock_.now();
-                carried_alive_at_.reset();
-            }
         }
     }
 
@@ -2464,20 +2459,22 @@ public:
     }
 
     // #3904: a MoveAxis has no end of its own (the firmware's time limit apart), so a Disconnect (and the destructor,
-    // through it) stops it before it lets go of the link, with the per-axis stops: a GOTO runs on. False when a stop
-    // failed, or went to a mount whose poll is failing (the commands are blind): the next Connect owes it.
-    bool stop_jogs_before_close_locked() {
+    // through it) stops it before it lets go of the link, with the per-axis stops: a GOTO runs on. The next Connect
+    // owes a stop that failed, or that went to a mount whose poll is failing (the commands are blind), and the stop of
+    // a cap that is not verified, since the mount ignored one (#4029).
+    void stop_jogs_before_close_locked() {
         std::string error;
         bool jogging = false;
         for (int axis = 0; axis < 2 && error.empty(); ++axis) {
             if (!manual_axis_slewing_[axis]) continue;
             jogging = true;
+            if (move_axis_cap_.stop_begun(axis)) stop_unverified_ = true;
             error = stop_axis_locked(axis);
         }
         if (jogging && error.empty()) error = polled_.fault();
-        if (error.empty()) return true;
+        if (error.empty()) return;
         ALPACA_LOG_WARN("OnStep", "Disconnect: stopping MoveAxis failed: " + error);
-        return false;
+        stop_unverified_ = true;
     }
 
     // The stops this driver sends, from AbortSlew, MoveAxis(axis, 0) (stop_axis_locked()), the stops before
@@ -2486,10 +2483,11 @@ public:
     // so one lost command cannot skip the others (#781). They go through Wire: the operation lock keeps
     // them together, and mutex_ is free while they are on the wire (decision 0016, #1449). Returns the
     // first error, empty when every stop went out; `on_failure`, when set, also sees each failure with the
-    // command it was.
+    // command it was. A :Q# is owed until its check verifies it, sent or not (stop_unverified_, #4029).
     std::string send_stops_locked(bool abort_goto, std::initializer_list<int> directions,
                                   const std::function<void(const char*, const std::string&)>& on_failure = nullptr,
                                   std::string stop_error = {}) const {
+        if (abort_goto) stop_unverified_ = true;
         const Wire protocol = wire();
         const auto try_stop = [&](const char* what, const std::function<void()>& stop) {
             std::string error;
@@ -3363,6 +3361,7 @@ private:
 
     // The mount took the park or home: it now moves to it with tracking off.
     void finish_park_or_home_locked(bool home) {
+        stop_unverified_ = false;       // #4029: a stop from before it is not for this motion
         tracking_before_slew_ = false;  // never restart tracking afterwards (#1218)
         untrack_after_slew_ = false;    // the park or home ends with tracking off itself
         alt_az_correction_.reset();
@@ -3925,36 +3924,42 @@ private:
     // open-astro#521, #2406: OnStepX keeps running a GOTO while the serial link is out (on the HM-17 a GOTO pulled
     // mid-slew stopped only when this sent the stops, #1241), and a MoveAxis for up to about 10 s before the
     // firmware ends it by itself (#1098). Nobody was in control of that motion, however short the outage, so the
-    // connect that follows a loss stops it with the same commands AbortSlew sends, before anything else. No recorded
-    // loss (e.g. a fresh start) stops nothing: no stamp is not evidence that anything ran unattended. The outage,
+    // connect that follows a loss stops it with the same commands AbortSlew sends, before anything else. So does the
+    // connect after a session that left a stop unverified (stop_unverified_, #4029). No recorded loss and no such stop
+    // (e.g. a fresh start) stops nothing: no stamp is not evidence that anything ran unattended. The outage,
     // from the last time the link was seen alive (an auto-detect re-scan counts), is only logged. Tracking is kept.
     // The first stop error, empty when every stop went out; nullopt when it left the motion running (no loss, a park).
     std::optional<std::string> stop_motion_after_link_loss_locked() {
         // The loss stamps of the link this driver last let go of (release_link()), read and cleared: no I/O.
         const auto lost_at = std::exchange(carried_lost_at_, std::nullopt);
         const auto alive_at = std::exchange(carried_alive_at_, std::nullopt);
-        if (!lost_at) {
+        if (stop_unverified_) {
+            // A park too: the client stopped it.
+            ALPACA_LOG_WARN("OnStep",
+                            "The last session ended with a stop that was not verified; sending the stops again");
+        } else if (!lost_at) {
             return std::nullopt;
-        }
-        // The wrapper stamped both times on clock_ (set at connect).
-        const auto outage = clock_.now() - (alive_at ? *alive_at : *lost_at);
-        char seconds[32];
-        std::snprintf(seconds, sizeof(seconds), "%.1f", std::chrono::duration<double>(outage).count());
-        // A park still running is left to finish (#1289 item 5): :Q# would
-        // abort it and leave the mount unparked where it stopped (OnStepX
-        // Park::requestAborted()). A status that cannot be read stops anyway.
-        try {
-            if (wire().get_status().is_parking) {
-                ALPACA_LOG_INFO("OnStep", std::string("The link to the mount was last seen alive ") + seconds +
-                                              " s ago; the mount is parking, so the park is left to finish");
-                return std::nullopt;
+        } else {
+            // The wrapper stamped both times on clock_ (set at connect).
+            const auto outage = clock_.now() - (alive_at ? *alive_at : *lost_at);
+            char seconds[32];
+            std::snprintf(seconds, sizeof(seconds), "%.1f", std::chrono::duration<double>(outage).count());
+            // A park still running is left to finish (#1289 item 5): :Q# would
+            // abort it and leave the mount unparked where it stopped (OnStepX
+            // Park::requestAborted()). A status that cannot be read stops anyway.
+            try {
+                if (wire().get_status().is_parking) {
+                    ALPACA_LOG_INFO("OnStep", std::string("The link to the mount was last seen alive ") + seconds +
+                                                  " s ago; the mount is parking, so the park is left to finish");
+                    return std::nullopt;
+                }
+            } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): an unread status stops anyway
+                // unknown state: stop, as before
             }
-        } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): an unread status stops anyway
-            // unknown state: stop, as before
+            ALPACA_LOG_WARN("OnStep",
+                            std::string("The link to the mount was last seen alive ") + seconds +
+                                " s ago; stopping any slew or MoveAxis that ran unattended (open-astro#521, #2406)");
         }
-        ALPACA_LOG_WARN("OnStep",
-                        std::string("The link to the mount was last seen alive ") + seconds +
-                            " s ago; stopping any slew or MoveAxis that ran unattended (open-astro#521, #2406)");
         // Each stop on its own, as AbortSlew does (#781): a failed :Q# must
         // not skip the per-axis stops that end a MoveAxis.
         return send_stops_locked(true, {0, 1, 2, 3}, [](const char* what, const std::string& error) {
@@ -4426,6 +4431,7 @@ private:
         // The correction follows a :ST0# the mount took: tracking is off and nothing is owed (the frame is older).
         tracking_before_slew_ = correction ? false : frame_status_locked().is_tracking;
         untrack_after_slew_ = correction ? false : !tracking_before_slew_;
+        stop_unverified_ = false;                        // #4029: a stop from before it is not for this GOTO
         watch_motion_locked(MotionKind::Slew, context);  // #2296: before the write-through, from the status read
         if (correction && watched_motion_) {
             watched_motion_->fixed_hour_angle = true;
@@ -5410,16 +5416,14 @@ private:
     // out (#3905).
     void request_abort_verify_locked(bool stops_went_out = true) const {
         abort_verify_stops_went_out_ = stops_went_out;
-        stop_unverified_ = true;
         abort_verify_pending_.store(true);
     }
 
     // Every motion command (and a connect) ends the check of an older stop (begin_motion_command_locked()): the epoch
     // a body owns moves on, so a body started late, or one cancelled while it waited for the lock, owns nothing.
-    // cancel() never blocks, so mutex_ may be held (rule 10).
+    // cancel() never blocks, so mutex_ may be held (rule 10). The stop stays unverified (stop_unverified_).
     void end_abort_verify_locked() const {
         abort_verify_pending_.store(false);
-        stop_unverified_ = false;
         ++abort_verify_epoch_;
         abort_verify_.cancel();
     }
@@ -6018,7 +6022,9 @@ private:
         true;  // false: a stop to check could not be sent (#3905). Under mutex_.
     // #2698: the motion epoch a stop check owns; every motion command and a connect move it on. Under mutex_.
     mutable std::uint64_t abort_verify_epoch_ = 0;
-    // Stops went out and their check has not verified them (#3348, #3907). Under mutex_.
+    // A stop is owed: a :Q# that no check has verified (#3348, #3907), or a MoveAxis stop that the Disconnect could not
+    // rely on. An accepted GOTO, Park or FindHome ends it, a Disconnect does not: the next Connect sends the stops
+    // first (#4029). Under mutex_.
     mutable bool stop_unverified_ = false;
 
     bool does_refraction_ = false;

@@ -753,7 +753,9 @@ TEST_CASE("SynScan slot - a Disconnect during unanswered stops in front of a GOT
     rig.st->silent.store(false);
     const int cancels = rig.st->command_count('M');
     alpacacore::test::call_stepping(rig.clock, [&] { rig.driver->set_connected(true); });
-    CHECK((rig.st->command_count('M') > cancels) != answers_the_disconnect);  // the stop that the Disconnect owes
+    // The stop that the session owes: the Disconnect's without an answer, or the one after a GOTO without an answer,
+    // which no check has verified (#4029).
+    CHECK((rig.st->command_count('M') > cancels) == (!answers_the_disconnect || !tracking));
     CHECK_FALSE(rig.driver->get_slewing());
     CHECK(rig.st->goto_count.load() == 0);
 }

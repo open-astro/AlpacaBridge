@@ -249,6 +249,8 @@ protected:
     virtual void lose_status_reads(bool /*on*/) { no_such_step("lose_status_reads"); }
     /// The motion under way ends short of its target, as a hand controller's stop or a stalled axis ends it.
     virtual void stop_by_itself() { no_such_step("stop_by_itself"); }
+    /// Another client starts a GOTO at the mount.
+    virtual void other_client_slews() { no_such_step("other_client_slews"); }
     /// The mount answers the next Unpark a moment late. Returns whether it has got the command.
     virtual std::function<bool()> hold_unpark_reply() {
         no_such_step("hold_unpark_reply");
@@ -697,6 +699,7 @@ protected:
         wire_.arm(Fault::Lost, mount_.jog_start, {});
     }
     void stop_by_itself() override { mount_.model->stop(); }
+    void other_client_slews() override { mount_.model->goto_radec(lst_hours(), -75.0); }
     std::function<bool()> hold_unpark_reply() override {
         REQUIRE_FALSE(mount_.unpark.empty());
         wire_.arm(Fault::Late, mount_.unpark, std::chrono::milliseconds(200));  // real time, inside the reply timeout

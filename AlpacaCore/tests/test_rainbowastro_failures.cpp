@@ -957,6 +957,56 @@ TEST_CASE("Rainbow Astro Telescope Driver - a GOTO past its deadline is stopped"
     CHECK_FALSE(rig.mount.goto_active());
 }
 
+// Falsified by: rainbowastro_telescope_driver.cpp stop_motion_wire_locked() not owing its :Q#, or
+// note_driver_stop_verified() leaving a verified one owed.
+TEST_CASE(
+    "Rainbow Astro Telescope Driver - a failed GOTO's :Q# that is not verified is sent by the next Connect (#4029)",
+    "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
+    const bool verified = GENERATE(false, true);
+    CAPTURE(verified);
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.mount.set_tracking(true);
+    rig.mount.set_position(std::fmod(rig.mount.motion().lst_hours() + 23.0, 24.0), -50.0);
+    rig.mount.set_goto_start_delay(600s);
+    REQUIRE(connect_paused_error(rig).empty());
+    start_motion(rig, Motion::Goto);
+    if (!verified) rig.mount.set_cl_override(true);  // the mount reads as moving for good
+    REQUIRE(step_parked(rig, [&] { return throws([&] { return d.get_slewing(); }); }, 250ms));
+    CHECK(rig.sent(":Q#", verified ? 1 : 3));
+    rig.call_stepping([&] { d.set_connected(false); });
+    rig.mount.set_cl_override(std::nullopt);
+    const int stops = rig.mount.count(":Q#");
+    rig.call_stepping([&] { d.set_connected(true); });
+    CHECK(rig.mount.count(":Q#") == stops + (verified ? 0 : 1));
+}
+
+// Falsified by: rainbowastro_telescope_driver.cpp abort_slew() starting no stop check when only an earlier stop is
+// owed.
+TEST_CASE("Rainbow Astro Telescope Driver - a second AbortSlew checks the stop that the first could not verify (#4029)",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.connect();
+    d.move_axis(0, 3.0 * kSidereal);
+    REQUIRE(rig.sent(":Me#"));
+    rig.mount.set_cl_override(true);  // the mount reads as moving for good
+    d.abort_slew();
+    REQUIRE(rig.step_until([&] { return throws([&] { return d.get_slewing(); }); }, 250ms));
+    rig.mount.set_cl_override(std::nullopt);
+    const int polls = rig.mount.count(":CL#");
+    REQUIRE(rig.step_until([&] { return rig.mount.count(":CL#") >= polls + 3; }, 250ms));  // the driver sees it at rest
+    d.abort_slew();
+    CHECK(d.get_slewing());
+    REQUIRE(rig.step_until([&] { return !d.get_slewing(); }, 250ms));
+    rig.call_stepping([&] { d.set_connected(false); });
+    const int stops = rig.mount.count(":Q#");
+    rig.call_stepping([&] { d.set_connected(true); });
+    CHECK(rig.mount.count(":Q#") == stops);
+}
+
 // Falsified by: rainbowastro_telescope_driver.cpp park() not stopping a running GOTO before the park slew
 // (run_pre_stop()), or run_pre_stop() going on to the park slew after its stop failed.
 TEST_CASE("Rainbow Astro Telescope Driver - Park over a running GOTO stops it first",
@@ -1760,7 +1810,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - the relink stop and preset restore a
     jog_then_lose_link(rig);
     SECTION("the :Q# does not go out") {
         FailingSends failing(":Q#", 1);
-        CHECK(contains(reconnect_error(rig), "the stop owed since the link was lost"));
+        CHECK(contains(reconnect_error(rig), "the stop owed since the last session"));
         CHECK_FALSE(d.get_connected());
     }
     SECTION("the link drops at the check's :CL#") {

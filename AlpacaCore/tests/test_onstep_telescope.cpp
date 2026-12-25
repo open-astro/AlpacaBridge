@@ -6312,7 +6312,9 @@ TEST_CASE("OnStep Telescope Driver - a Park whose body cannot start fails and gi
             throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
         });
     CHECK(alpacacore::test::error_code_of([&] { driver->park(); }) != 0);
-    CHECK_FALSE(driver->get_slewing());
+    // True until a status read after the stops of the MoveAxis shows the mount at rest (#4029).
+    CHECK(driver->get_slewing());
+    CHECK(alpacacore::test::step_until(mount->clock, [&] { return !driver->get_slewing(); }));
     CHECK(mount->count(":hP#") == 0);
     driver->set_connected(false);
 }

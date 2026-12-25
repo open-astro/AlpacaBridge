@@ -1403,6 +1403,7 @@ public:
         if (!send_stop()) {
             return;
         }
+        note_stop_unverified_locked(stop_error.empty());
         if (!connected_ || ctx.stop_reason() != util::StopReason::None) {
             return;
         }
@@ -2342,7 +2343,7 @@ public:
                 // The mount may still be moving: leave Slewing and the rest of the slew state as they were.
                 throw AlpacaException("AbortSlew stop failed: " + stop_error, AlpacaError::DriverException);
             }
-            if (motion_stop_unverified_) {
+            if (was_moving || motion_stop_unverified_) {
                 note_stop_unverified_locked(/*stop_went_out=*/true);  // a stop is out now: polls from here may clear it
             }
             hold_tracking_reads_locked();  // the stops went out: the handset reads a moving mode while the axes settle
@@ -2455,7 +2456,6 @@ public:
         // The axes count as still from here, and a slow verify may have outlasted the settle the stops began.
         hold_tracking_reads_locked();
         publish_abort_stopped_locked();
-        motion_stop_unverified_ = false;  // a verified stop; an AbortSlew with nothing moving proves nothing (#3739)
     }
 
     void slew_to_alt_az(double altitude, double azimuth) override {
@@ -2572,15 +2572,15 @@ private:
         if (!stop_error.empty()) {
             protocol.disconnect();
             throw AlpacaException(
-                "Failed to connect to SynScan mount: the stop for the motion running when the link dropped did not "
-                "take: " +
+                "Failed to connect to SynScan mount: the stop for the motion running when the last session ended did "
+                "not take: " +
                 stop_error);
         }
         {
             std::lock_guard<std::mutex> lock(mutex_);
             relink_stop_.stop_sent();
         }
-        ALPACA_LOG_WARN("SynScan", "Reconnected over a lost link with motion running; sent the stops");
+        ALPACA_LOG_WARN("SynScan", "Sent the stops for the motion running when the last session ended");
     }
 
     void connect_session(SynScanProtocolWrapper& protocol) {
@@ -2777,6 +2777,11 @@ private:
             ra = manual_axis_slewing_[0];
             dec = manual_axis_slewing_[1];
             mode = tracking_mode_valid_ ? tracking_mode_cached_ : 0;
+            // #4029: a stop that no check has verified, the one of a MoveAxis time limit included.
+            if (motion_stop_unverified_ || (ra && move_axis_cap_.stop_begun(0)) ||
+                (dec && move_axis_cap_.stop_begun(1))) {
+                owe_relink_stop_locked();
+            }
         }
         if (!ra && !dec) return;
         try {
@@ -2784,8 +2789,7 @@ private:
         } catch (const std::exception& e) {
             ALPACA_LOG_WARN("SynScan", std::string("Disconnect: stopping MoveAxis failed: ") + e.what());
             std::lock_guard<std::mutex> lock(mutex_);
-            relink_stop_.note_link_lost(true);
-            relink_tracking_mode_ = mode;
+            owe_relink_stop_locked();
         }
     }
 
@@ -2941,7 +2945,12 @@ private:
         if (!moving || !connected_ || !link_lost()) {
             return;
         }
-        relink_stop_.note_link_lost(true);
+        owe_relink_stop_locked();
+    }
+
+    // The next Connect stops the mount, and then sends the tracking mode the client has now. mutex_ held.
+    void owe_relink_stop_locked() const {
+        relink_stop_.owe();
         relink_tracking_mode_ = tracking_mode_valid_ ? tracking_mode_cached_ : 0;
     }
 
@@ -3464,11 +3473,13 @@ private:
     // The verified stop under mutex_: the waits and reads run with `lock` released, `resend` runs with it held (it
     // sends in its wire turn). False when `owns` (under mutex_) no longer holds or the body behind `ctx` was stopped:
     // the newer owner owns the mount. Throws kStopNotVerifiedText as run_stop_verifier(), and NotConnected on a
-    // disconnect. `lock` (mutex_) is held on entry and on return or throw.
+    // disconnect. Its caller notes the stop as not verified when it sends it (note_stop_unverified_locked()), so a
+    // Disconnect before this returns true leaves it to the next Connect (#4029). `lock` (mutex_) is held on entry and
+    // on return or throw.
     template <typename Owns, typename Resend>
     bool verify_stop_locked(std::unique_lock<std::mutex>& lock, Owns&& owns, Resend&& resend,
                             util::OperationContext* ctx) {
-        return run_stop_verifier(
+        const bool verified = run_stop_verifier(
             [&]() -> std::optional<StopReads> {
                 StopReads reads;
                 const bool waited = without_lock(lock, [&] {
@@ -3494,6 +3505,8 @@ private:
                 return reads;
             },
             resend);
+        if (verified) motion_stop_unverified_ = false;
+        return verified;
     }
 
     // verify_stop_locked() as an outcome for a stop after a motion fault: "" when verified, the error text when not,
@@ -3533,7 +3546,9 @@ private:
                 },
                 [&] { stop_and_restore_tracking_wire(restore_mode, stop_error, restore_error); });
         };
-        if (!send_stop() || !owns()) {
+        const bool sent = send_stop();
+        if (sent) note_stop_unverified_locked(stop_error.empty());
+        if (!sent || !owns()) {
             check_connected();
             return;
         }
@@ -3599,6 +3614,7 @@ private:
             ALPACA_LOG_WARN("SynScan", "slew timeout dropped, the slew was taken over: " + message);
             return;
         }
+        note_stop_unverified_locked(stop_error.empty());
         if (!owns()) {
             check_connected();
             return;
@@ -3652,6 +3668,7 @@ private:
         };
         // Always sent: the refused initiator holds initiator_mutex_, under which alone connected_ turns false.
         (void)send_stop();
+        note_stop_unverified_locked(stop_error.empty());
         note_tracking_restore_locked(stop_error, restore_error, restore_mode, "refused slew start");
         const bool stop_went_out = stop_error.empty();
         if (stop_error.empty()) {
@@ -4926,6 +4943,8 @@ private:
             if (over_jog && !end_replaced_jogs(jogs, owns, restore_mode)) return;
             fn();
             if (over_jog) clear_replaced_jogs(jogs);  // an accepted GOTO drives both axes, answered stops or not
+            const std::lock_guard<std::mutex> state(mutex_);
+            motion_stop_unverified_ = false;  // #4029: nor does an earlier stop count for it
         };
         try {
             return send_in_turn(lock, owns_at_turn, send);
@@ -5633,9 +5652,10 @@ private:
     // that fails while a GOTO reaps it sets the flag after the Tracking gate, and it stays set across the GOTO because
     // that T never landed.
     mutable bool ra_stop_unconfirmed_ = false;
-    // #3739: a stop after a motion fault was not verified (note_stop_unverified_locked()) and no poll has shown the
-    // mount stopped since, so a link lost now owes the stop (relink_motion_locked()). Polls after the failure that pass
-    // the stop check's test (#3769), a verified AbortSlew or the session reset clear it; the epoch keeps a poll whose
+    // #3739: a stop after a motion fault was not verified (note_stop_unverified_locked()), or the check of a stop still
+    // runs, and no poll has shown the mount stopped since, so a link lost now owes the stop (relink_motion_locked()),
+    // and so does a Disconnect (#4029: stop_jogs_before_close()). Polls after the failure that pass the stop check's
+    // test (#3769), a verified stop, an accepted GOTO or the session reset clear it; the epoch keeps a poll whose
     // exchange came before a failure from counting. Under mutex_.
     bool motion_stop_unverified_ = false;
     bool motion_stop_went_out_ = false;  // false: every send of that stop failed, so no poll clears the record (#3905)
@@ -5677,8 +5697,9 @@ private:
     // the move it stopped (decision 0016 rule 6), so a renewal that lands during that exchange keeps its own flags.
     std::uint64_t manual_axis_move_id_[2] = {0, 0};
     // #2412 (#2396 AB-9): a GOTO, Park or MoveAxis was running when the link dropped. Taken by the exchange that met
-    // the loss (#3709) or by a Connect or a Disconnect over the lost link, before the motion flags are cleared, and
-    // kept until the stops are sent as the first commands after the next Connect's echo test. Under mutex_.
+    // the loss (#3709) or by a Connect or a Disconnect over the lost link, before the motion flags are cleared. A
+    // Disconnect that leaves a stop unverified takes it too (#4029). Kept until the stops are sent as the first
+    // commands after the next Connect's echo test. Under mutex_.
     mutable util::RelinkMotionStop relink_stop_;
     // The tracking mode the relink stop restores after its RA stop, as AbortSlew does (taken with the record).
     mutable int relink_tracking_mode_ = 0;

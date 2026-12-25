@@ -3607,6 +3607,37 @@ TEST_CASE("Celestron async - a slew deadline stop the mount ignores raises the n
     driver->set_connected(false);
 }
 
+// #4029: a client that disconnects while the stop of a deadline is still on the wire ends the body before its check.
+TEST_CASE("Celestron async - a Disconnect during the stop of a deadline leaves the stop to the next Connect",
+          "[celestron][telescope][async][goto-safety]") {
+    const bool park = GENERATE(false, true);
+    CAPTURE(park);
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    st->goto_never_ends.store(true);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    if (park) {
+        select_current_park_side(*driver, *st);
+        REQUIRE_NOTHROW(driver->park());
+    } else {
+        REQUIRE_NOTHROW(driver->slew_to_coordinates_async(no_flip_ra_hours(), 20.0));
+    }
+    REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
+    st->ignore_cancels.store(1);
+    st->stop_gate_ms.store(800);  // under the 1 s reply timeout: the stop is answered, late
+    REQUIRE(advance_until(clock, [&] { return st->stop_gate_entered.load() != 0; }));
+    driver->set_connected(false);
+    st->stop_gate_ms.store(0);
+    const int stops = st->cancel_goto_count.load();
+    REQUIRE(stops == 1);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    CHECK(st->cancel_goto_count.load() == stops + 1);
+    driver->set_connected(false);
+}
+
 TEST_CASE("Celestron sync slew - a 120 s deadline stop the mount ignores raises the not-verified text",
           "[celestron][telescope][async][goto-safety]") {
     alpacacore::test::FakeTaskClock clock;

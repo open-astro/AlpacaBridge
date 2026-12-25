@@ -258,6 +258,42 @@ TEST_CASE("MoveAxisCap - a cap stop that does not verify reports StopFailed with
                                         alpacacore::util::kStopNotVerifiedText);
 }
 
+// #4029: a Disconnect asks this before it trusts one more stop of an axis that a cap could not stop.
+TEST_CASE("MoveAxisCap - stop_begun is true from the start of an arm's stop until the next arm or cancel",
+          "[move-axis-cap]") {
+    CapRig rig;
+    CHECK_FALSE(rig.cap.stop_begun(0));  // never armed
+    rig.moving = true;
+    rig.move(0, 20s);
+    REQUIRE(rig.clock.wait_for_waiters(1, 2s));
+    CHECK_FALSE(rig.cap.stop_begun(0));  // its limit is ahead
+    rig.advance(20s);
+    rig.run_stop();
+    REQUIRE(rig.outcome_count() == 1);
+    CHECK(rig.cap.stop_begun(0));
+    CHECK_FALSE(rig.cap.stop_begun(1));
+    rig.cap.join();
+    CHECK(rig.cap.stop_begun(0));
+    SECTION("a cancel ends it") { rig.cap.cancel(0); }
+    SECTION("the next arm ends it") { static_cast<void>(rig.cap.arm(0, 20s)); }
+    CHECK_FALSE(rig.cap.stop_begun(0));
+}
+
+TEST_CASE("MoveAxisCap - stop_begun is true after an early stop", "[move-axis-cap]") {
+    CapRig rig;
+    rig.moving = true;
+    auto body = rig.body();
+    body.early_stop = [](alpacacore::util::OperationContext&) { return std::optional<std::string>("too low"); };
+    body.early_stop_interval = 1s;
+    rig.cap.start(rig.cap.arm(1, 60s), body);
+    REQUIRE(rig.clock.wait_for_waiters(1, 2s));
+    CHECK_FALSE(rig.cap.stop_begun(1));
+    rig.advance(1s);
+    rig.run_stop();
+    REQUIRE(rig.outcome_count() == 1);
+    CHECK(rig.cap.stop_begun(1));
+}
+
 TEST_CASE("MoveAxisCap - a cap on one axis leaves the other axis's cap running", "[move-axis-cap]") {
     CapRig rig;
     rig.move(0);

@@ -2495,7 +2495,9 @@ TEST_CASE("Celestron FindHome - the failure stops still go out when a sync held 
     if (next == Next::Reconnect) {
         driver->set_connected(false);
         st->level_mute = false;
+        const int stops = st->m_count.load();
         driver->set_connected(true);
+        CHECK(st->m_count.load() == stops + 1);  // the pending stop is owed (#4029)
     }
     if (next == Next::AbortThenRefusedPark) {
         // Abort took the axes, so a failed Park start must not revive the deferred stop from FindHome.
@@ -3185,7 +3187,8 @@ TEST_CASE("Celestron Link - a relink stop that fails is raised by Slewing",
     driver.set_connected(false);
 }
 
-// #3921: the link of the new session works, so the driver sends that stop again itself. The stop stays owed.
+// #3921: the link of the new session works, so the driver sends that stop again itself. Its check verifies it, so the
+// Connect after that sends none (#4029).
 TEST_CASE("Celestron Link - a relink stop that fails is sent again in the same session (#3921)",
           "[celestron][telescope][unit][fake][link-lost][goto-safety]") {
     SerialLinkRig rig;
@@ -3212,7 +3215,7 @@ TEST_CASE("Celestron Link - a relink stop that fails is sent again in the same s
     REQUIRE(driver.get_connected());
     const std::string received = rig.mount->received();
     REQUIRE_FALSE(received.empty());
-    CHECK(received.front() == 'M');
+    CHECK(received.front() != 'M');
     driver.set_connected(false);
 }
 

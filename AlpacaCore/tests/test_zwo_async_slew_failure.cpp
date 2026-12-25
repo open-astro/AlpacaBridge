@@ -2753,6 +2753,26 @@ TEST_CASE("ZWO goto-safety - the slew bound's :Q is checked and sent again while
     }
 }
 
+TEST_CASE("ZWO goto-safety - a slew bound's :Q that is not verified is sent by the next Connect (#4029)",
+          "[zwo][telescope][async][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    start_held_goto(rig);
+    const bool ignored = GENERATE(true, false);
+    CAPTURE(ignored);
+    rig.mount.ignore_stops(ignored ? 10 : 0);
+    run_polls(rig, std::chrono::minutes(15) + std::chrono::seconds(4));
+    REQUIRE(wait_until([&] { return count_exact(rig.mount, ":Q") >= 1; }, 5s));
+    run_polls(rig, std::chrono::seconds(4), std::chrono::milliseconds(250));
+    REQUIRE(rig.mount.slewing() == ignored);
+    REQUIRE_NOTHROW(rig.driver->set_connected(false));
+    rig.mount.ignore_stops(0);
+    const int before = count_exact(rig.mount, ":Q");
+    rig.connect();
+    CHECK(count_exact(rig.mount, ":Q") == before + (ignored ? 1 : 0));
+    CHECK_FALSE(rig.mount.slewing());
+}
+
 TEST_CASE("ZWO goto-safety - a reconnect after a link lost during a Park or a FindHome stops the mount first",
           "[zwo][telescope][async][goto-safety]") {
     Rig rig;
@@ -3734,7 +3754,7 @@ TEST_CASE("ZWO goto-safety - a Disconnect after an AbortSlew that could not be s
         CHECK(count_exact(rig.mount, ":Q") == (sent_at_last ? 1 : 0));
     }
     rig.connect();
-    CHECK(count_exact(rig.mount, ":Q") == 1);
+    CHECK(count_exact(rig.mount, ":Q") == (sent_at_last ? 2 : 1));  // no check verified the Disconnect's (#4029)
     CHECK_FALSE(rig.mount.slewing());
 }
 
