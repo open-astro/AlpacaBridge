@@ -49,6 +49,34 @@ jobs:
           config-file: ./.github/codeql/codeql-config.yml
 
       - name: Perform CodeQL analysis
+        id: analyze
         uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
         with:
+          category: "/language:c-cpp"
+          # The filtered SARIF is uploaded below; a failed run still reports its status.
+          upload: failure-only
+
+      # paths-ignore keeps CodeQL from extracting a vendored file on its own, but a
+      # vendored header that our sources #include (external/stb) is still
+      # extracted with them, and its findings are reported. Drop every result
+      # located under AlpacaCore/external/. A SARIF without a results list
+      # fails the step instead of uploading a scan that looks clean.
+      - name: Drop findings in vendored files
+        env:
+          SARIF_DIR: ${{ steps.analyze.outputs.sarif-output }}
+        run: |
+          in="${SARIF_DIR}/cpp.sarif"
+          mkdir -p "${RUNNER_TEMP}/codeql-filtered"
+          out="${RUNNER_TEMP}/codeql-filtered/cpp.sarif"
+          jq -e '.runs | length > 0 and all(.results | type == "array")' "${in}" > /dev/null
+          jq '.runs[].results |= map(select(
+                (.locations[0].physicalLocation.artifactLocation.uri // "")
+                | startswith("AlpacaCore/external/") | not))' "${in}" > "${out}"
+          count() { jq '[.runs[].results[]] | length' "$1"; }
+          echo "Uploading $(count "${out}") of $(count "${in}") results; the rest are in AlpacaCore/external/."
+
+      - name: Upload the SARIF to code scanning
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
+        with:
+          sarif_file: ${{ runner.temp }}/codeql-filtered/cpp.sarif
           category: "/language:c-cpp"
