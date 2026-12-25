@@ -46,8 +46,15 @@ using SlewBodyStopReason = std::function<util::StopReason()>;
 using SlewBodyHook = std::function<void(const SlewBodyStopReason&)>;
 
 /// The steps the `slew_body` seam sees: after a dispatch, or a boundary in the async GOTO's completion. The Park body
-/// has Dispatched only.
-enum class SlewBodyStep : std::uint8_t { Dispatched, BeforeLanding, Landed, TrackingRestored, Measured };
+/// has Dispatched, and ParkTrackingStopped between its tracking stop and AtPark.
+enum class SlewBodyStep : std::uint8_t {
+    Dispatched,
+    BeforeLanding,
+    Landed,
+    TrackingRestored,
+    Measured,
+    ParkTrackingStopped,
+};
 /// The steps the `slewing_read` seam sees: a slew status read, or the blocking slew's final landing read.
 enum class SlewingReadStep : std::uint8_t { Status, BlockingLanding };
 /// The steps the `failure_stop` seam sees: before a failed motion's stop attempt, before its result is published,

@@ -13,11 +13,18 @@
 #include <alpacacore/util/motion_guards.h>
 #include <alpacacore/vendor/celestron/celestron_telescope_driver.h>
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <functional>
 #include <future>
 #include <memory>
 #include <string>
+#include <system_error>
+#include <thread>
+#include <vector>
 
 #include "catch2_compat.h"
 #include "fake_celestron_handset.h"
@@ -36,8 +43,11 @@ namespace celestron = alpacacore::vendor::celestron;
 constexpr const char* kNoUnpark = "the hand controller has no park command, so an Unpark sends none";
 constexpr const char* kDropsOwedStop = "its Disconnect drops a stop that is not verified, so the GOTO runs on (#4029)";
 
-WireMount make_mount(FakeTaskClock& clock, bool goto_stops_tracking) {
-    using Fake = alpacacore::test::FakeCelestronHandset;
+using Fake = alpacacore::test::FakeCelestronHandset;
+
+WireMount make_mount(FakeTaskClock& clock, bool goto_stops_tracking,
+                     celestron::CelestronAlignmentSetting alignment = celestron::CelestronAlignmentSetting::Equatorial,
+                     std::shared_ptr<Fake>* handset = nullptr) {
     auto fake =
         std::make_shared<Fake>(clock, alpacacore::test::wire_sequence_motion(Fake::conformu_motion_config(), clock));
     // A fork on a wedge, as the fake ConformU row has it: a German mount refuses
@@ -45,20 +55,22 @@ WireMount make_mount(FakeTaskClock& clock, bool goto_stops_tracking) {
     fake->model_id.store(Fake::kCpcModel);
     fake->pier_side.store('0');
     fake->goto_stops_tracking.store(goto_stops_tracking);
-    (void)fake->responder()("T\x03");  // a client switched tracking on
+    const bool alt_az = alignment == celestron::CelestronAlignmentSetting::Auto;  // the CPC is a fork
+    (void)fake->responder()(alt_az ? "T\x01" : "T\x03");                          // a client switched tracking on
+    if (handset != nullptr) *handset = fake;
     return {.fake = fake,
             .model = fake->motion(),
             .respond = fake->responder(),
             .make_driver =
-                [](int port, FakeTaskClock& task_clock) {
+                [alignment](int port, FakeTaskClock& task_clock) {
                     celestron::ConnectionInfo info;
                     info.type = celestron::ConnectionType::Network;
                     info.host = "127.0.0.1";
                     info.tcp_port = port;
                     info.response_timeout_ms = 800;
-                    return celestron::create_celestron_telescope_with_site(
-                        0, info, -33.856784, 151.215297, 42.0,
-                        /*sync_time_on_connect=*/false, celestron::CelestronAlignmentSetting::Equatorial, task_clock);
+                    return celestron::create_celestron_telescope_with_site(0, info, -33.856784, 151.215297, 42.0,
+                                                                           /*sync_time_on_connect=*/false, alignment,
+                                                                           task_clock);
                 },
             .poll_reads = {"e"},
             .stops = {"M", {"P\x02\x10", 3}, {"P\x02\x11", 3}, {"P\x03\x10", 3}, {"P\x03\x11", 3}},
@@ -79,14 +91,21 @@ std::unique_ptr<WireSequence> make_sequence(bool goto_stops_tracking) {
 class SettleMount : public WireSequence {
 public:
     explicit SettleMount(bool goto_stops_tracking)
-        : WireSequence([goto_stops_tracking](FakeTaskClock& clock) { return make_mount(clock, goto_stops_tracking); }) {
-        connect();
-    }
+        : SettleMount([goto_stops_tracking](FakeTaskClock& clock) { return make_mount(clock, goto_stops_tracking); }) {}
+    explicit SettleMount(const std::function<WireMount(FakeTaskClock&)>& make) : WireSequence(make) { connect(); }
 
     using WireSequence::call;
     using WireSequence::call_async;
     using WireSequence::driver;
+    using WireSequence::jog;
+    using WireSequence::lst_hours;
+    using WireSequence::miss_stops;
+    using WireSequence::moving;
+    using WireSequence::poll;
+    using WireSequence::start_park;
     using WireSequence::state;
+    using WireSequence::stop_by_itself;
+    using WireSequence::take_commands;
     using WireSequence::until;
 
     // Lands an async GOTO `ra_offset` hours from the meridian and goes 20 s into its settle time.
@@ -114,25 +133,20 @@ TEST_CASE(
     "Celestron NexStar - seeded commands keep the reported motion "
     "consistent with the mount",
     "[celestron][telescope][unit][celestron-sequence]") {
-    alpacacore::test::run_mount_sequences({10u, 2097u, 2459u}, [] { return make_sequence(false); });
+    const bool goto_stops_tracking = GENERATE(true, false);
+    CAPTURE(goto_stops_tracking);
+    alpacacore::test::run_mount_sequences({10u, 2097u, 2459u}, [=] { return make_sequence(goto_stops_tracking); });
 }
 
+// The CGX-L firmware 7.18 leaves RA stopped after a GOTO (`goto_stops_tracking`).
 TEST_CASE("Celestron NexStar - shared motion scenarios", "[celestron][telescope][unit][mount-scenarios]") {
+    const bool goto_stops_tracking = GENERATE(true, false);
+    CAPTURE(goto_stops_tracking);
     alpacacore::test::MountScenarios::run(
-        [] { return make_sequence(false); },
+        [=] { return make_sequence(goto_stops_tracking); },
         {.skips = {{Scenario::ParkDuringUnpark, kNoUnpark}, {Scenario::FailedAbortOutlivesDisconnect, kDropsOwedStop}},
          .one_mount_per_bridge = true,
          .refuses_pulse_in_settle = true});
-}
-
-// The CGX-L firmware 7.18 leaves RA stopped after a GOTO.
-TEST_CASE("Celestron NexStar - settle scenarios on a mount whose GOTO stops tracking (#4015)",
-          "[celestron][telescope][unit][mount-scenarios]") {
-    alpacacore::test::MountScenarios::run([] { return make_sequence(true); },
-                                          {.one_mount_per_bridge = true,
-                                           .refuses_pulse_in_settle = true,
-                                           .only = {Scenario::SettleHoldsSlewing, Scenario::SettleEnds,
-                                                    Scenario::SettleOfSyncSlewEnds, Scenario::SettleOutlastsPulse}});
 }
 
 // The driver checks the landing and starts tracking again before the settle time (#4015). 30 s: the target drifts when
@@ -223,4 +237,381 @@ TEST_CASE("Celestron NexStar - a Park with a long settle time reaches AtPark (#4
     REQUIRE_FALSE(m.until([&] { return m.driver().get_at_park(); }, std::chrono::minutes(4)));
     REQUIRE(m.until([&] { return m.driver().get_at_park(); }, std::chrono::minutes(3)));
     CHECK_FALSE(m.driver().get_slewing());
+}
+
+namespace {
+
+// A mount whose GOTO stops tracking, on its way in a GOTO or Park (#4068).
+class StoppedTrackingMount : public SettleMount {
+public:
+    using Alignment = celestron::CelestronAlignmentSetting;
+
+    explicit StoppedTrackingMount(Alignment alignment = Alignment::Equatorial)
+        : StoppedTrackingMount(alignment, std::make_shared<std::shared_ptr<Fake>>()) {}
+
+    using SettleMount::drop_link;
+
+    Fake& handset() { return *fake_; }
+
+    void start_goto(double ra_offset = 0.0) {
+        call([&] { driver().slew_to_coordinates_async(std::fmod(lst_hours() + ra_offset, 24.0), kDec); });
+        REQUIRE(until([&] { return state().slewing; }));
+    }
+
+    // Both axes jog out of a GOTO, so no axis is left to it.
+    void jog_both_axes() {
+        start_goto();
+        jog(0);
+        jog(1);
+        REQUIRE_FALSE(state().tracking);
+    }
+
+    void stop_jog(int axis) {
+        call([&] { driver().move_axis(axis, 0.0); });
+    }
+
+    // Tracking starts again, and at no time on a mount that still moves.
+    void require_tracks_again() {
+        REQUIRE_FALSE(state().tracking);
+        const auto tracks_at_rest = [&] {
+            const auto now = state();
+            REQUIRE_FALSE((now.tracking && moving(now)));
+            return now.tracking;
+        };
+        REQUIRE(until(tracks_at_rest, std::chrono::minutes(1)));
+        CHECK(driver().get_tracking());
+    }
+
+    void require_idle() {
+        REQUIRE(until([&] { return !driver().get_slewing(); }));
+    }
+
+    // Whether a tracking write was the last of the tracking and stop commands since the last call.
+    bool tracking_sent_last() {
+        bool last = false;
+        for (const auto& command : take_commands()) {
+            if (command[0] == 'M' || command[0] == 'P') last = false;
+            if (command[0] == 'T') last = true;
+        }
+        return last;
+    }
+
+private:
+    StoppedTrackingMount(Alignment alignment, const std::shared_ptr<std::shared_ptr<Fake>>& handset)
+        : SettleMount([&](FakeTaskClock& clock) { return make_mount(clock, true, alignment, handset.get()); }),
+          fake_(*handset) {}
+
+    std::shared_ptr<Fake> fake_;
+};
+
+}  // namespace
+
+TEST_CASE("Celestron NexStar - tracking starts again once a stopped GOTO or Park is at rest (#4068)",
+          "[celestron][telescope][unit]") {
+    enum class Stop : std::uint8_t { AbortGoTo, MoveAxisZero, AbortPark, UnparkPark };
+    const auto stop = GENERATE(Stop::AbortGoTo, Stop::MoveAxisZero, Stop::AbortPark, Stop::UnparkPark);
+    const bool first_stop_missed = GENERATE(false, true);  // the stop check sends it again
+    CAPTURE(static_cast<int>(stop), first_stop_missed);
+    StoppedTrackingMount m;
+    if (stop == Stop::AbortGoTo || stop == Stop::MoveAxisZero) {
+        m.start_goto();
+    } else {
+        m.start_park();
+    }
+    m.miss_stops(first_stop_missed);
+    m.call([&] {
+        if (stop == Stop::MoveAxisZero) {
+            m.driver().move_axis(1, 0.0);
+        } else if (stop == Stop::UnparkPark) {
+            m.driver().unpark();
+        } else {
+            m.driver().abort_slew();
+        }
+    });
+    CHECK(m.moving(m.state()) == first_stop_missed);
+    m.miss_stops(false);
+    m.require_tracks_again();
+    m.require_idle();
+}
+
+TEST_CASE("Celestron NexStar - a client's Tracking write during a stopped GOTO wins (#4068)",
+          "[celestron][telescope][unit]") {
+    const bool tracking = GENERATE(false, true);
+    const bool during_stop_check = GENERATE(false, true);
+    CAPTURE(tracking, during_stop_check);
+    StoppedTrackingMount m;
+    m.start_goto();
+    const auto write = [&] { m.call([&] { m.driver().set_tracking(tracking); }); };
+    if (!during_stop_check) write();
+    m.call([&] { m.driver().abort_slew(); });
+    REQUIRE(m.driver().get_slewing());
+    if (during_stop_check) write();
+    m.require_idle();
+    m.poll();
+    CHECK(m.driver().get_tracking() == tracking);
+    CHECK(m.state().tracking == tracking);
+}
+
+TEST_CASE("Celestron NexStar - an Alt-Az mount tracks in its own mode after an AbortSlew (#4068)",
+          "[celestron][telescope][unit]") {
+    StoppedTrackingMount m(StoppedTrackingMount::Alignment::Auto);
+    REQUIRE(m.driver().get_alignment_mode() == alpacacore::AlignmentMode::AltAz);
+    m.start_goto();
+    (void)m.take_commands();
+    m.call([&] { m.driver().abort_slew(); });
+    m.require_tracks_again();
+    const auto commands = m.take_commands();
+    CHECK(std::count(commands.begin(), commands.end(), "T\x01") == 1);
+}
+
+TEST_CASE("Celestron NexStar - a failed slew or Park leaves the mount tracking (#4068)",
+          "[celestron][telescope][unit]") {
+    // A slew that stops far from its target or passes its time limit, and a Park whose status reads fail.
+    enum class Failure : std::uint8_t { FarMiss, TimeLimit, BlockingFarMiss, BlockingTimeLimit, ParkReads };
+    const auto failure = GENERATE(Failure::FarMiss, Failure::TimeLimit, Failure::BlockingFarMiss,
+                                  Failure::BlockingTimeLimit, Failure::ParkReads);
+    CAPTURE(static_cast<int>(failure));
+    constexpr double kFar = 10.0;  // hours: 150 degrees at 1 degree/s, and a slew may take 120 s
+    StoppedTrackingMount m;
+    std::future<int> blocking;
+    if (failure == Failure::ParkReads) {
+        m.start_park();
+    } else if (failure == Failure::FarMiss || failure == Failure::TimeLimit) {
+        m.start_goto(kFar);
+    } else {
+        blocking = m.call_async([&] {
+            return alpacacore::test::error_code_of(
+                [&] { m.driver().slew_to_coordinates(std::fmod(m.lst_hours() + kFar, 24.0), SettleMount::kDec); });
+        });
+        REQUIRE(m.until([&] { return m.state().slewing; }));
+    }
+    m.poll();
+    if (failure == Failure::FarMiss || failure == Failure::BlockingFarMiss) m.stop_by_itself();
+    if (failure == Failure::ParkReads) m.handset().malformed_slew_status.store(1);
+    const auto failed = [&] {
+        return alpacacore::test::error_code_of([&] { (void)m.driver().get_slewing(); }) ==
+               alpacacore::AlpacaError::DriverException;
+    };
+    REQUIRE(m.until(failed, std::chrono::minutes(3)));
+    m.handset().malformed_slew_status.store(0);
+    REQUIRE(m.until([&] { return m.state().tracking; }));
+    CHECK_FALSE(m.moving(m.state()));
+    CHECK(failed());
+    if (blocking.valid()) CHECK(blocking.get() != 0);
+}
+
+TEST_CASE("Celestron NexStar - a MoveAxis that took over a GOTO leaves the mount tracking (#4068)",
+          "[celestron][telescope][unit]") {
+    const bool capped = GENERATE(false, true);
+    const bool both_axes = GENERATE(false, true);
+    CAPTURE(capped, both_axes);
+    StoppedTrackingMount m;
+    if (capped) m.driver().set_move_axis_time_limit(5s);
+    if (both_axes) {
+        m.jog_both_axes();
+    } else {
+        m.start_goto();
+        m.jog(0);
+    }
+    if (!capped) {
+        m.stop_jog(0);
+        if (both_axes) {
+            m.poll();
+            m.poll();
+            CHECK(m.state().axis_moving[1]);  // the stop of one axis leaves the other jog alone
+            CHECK_FALSE(m.state().tracking);
+            m.stop_jog(1);
+        }
+    }
+    m.require_tracks_again();
+}
+
+TEST_CASE("Celestron NexStar - a stop in the settle time is followed by the tracking command (#4068)",
+          "[celestron][telescope][unit]") {
+    const bool park = GENERATE(false, true);
+    CAPTURE(park);
+    StoppedTrackingMount m;
+    m.land(90);
+    if (park) {
+        m.start_park();
+        REQUIRE(m.until([&] { return !m.state().slewing; }, std::chrono::minutes(3)));
+        m.poll();
+        REQUIRE_FALSE(m.driver().get_at_park());
+    }
+    (void)m.take_commands();
+    m.call([&] { m.driver().abort_slew(); });
+    m.require_idle();
+    CHECK(m.state().tracking);
+    CHECK(m.tracking_sent_last());
+}
+
+// Park stops tracking after the settle time, just before AtPark.
+TEST_CASE("Celestron NexStar - an AbortSlew of a Park that has stopped tracking starts it again (#4068)",
+          "[celestron][telescope][unit][park]") {
+    enum class After : std::uint8_t { Abort, ClientTurnsOff, Unpark };
+    const auto after = GENERATE(After::Abort, After::ClientTurnsOff, After::Unpark);
+    CAPTURE(static_cast<int>(after));
+    StoppedTrackingMount m;
+    std::atomic<bool> stopped{false};
+    celestron::nexstar_seams_for_testing(m.driver()).slew_body.set([&](celestron::SlewBodyStep step) {
+        celestron::SlewBodyHook hook;
+        if (step == celestron::SlewBodyStep::ParkTrackingStopped) {
+            hook = [&](const auto&) {
+                if (after == After::Unpark) {
+                    m.driver().unpark();
+                } else {
+                    m.driver().abort_slew();
+                }
+                if (after == After::ClientTurnsOff) m.driver().set_tracking(false);
+                stopped.store(true);
+            };
+        }
+        return hook;
+    });
+    m.start_park();
+    REQUIRE(m.until([&] { return stopped.load(); }, std::chrono::minutes(3)));
+    m.require_idle();
+    m.poll();
+    CHECK_FALSE(m.driver().get_at_park());
+    CHECK(m.state().tracking == (after == After::Abort));
+    CHECK(m.driver().get_tracking() == (after == After::Abort));
+}
+
+// The mode that Park ended is given back once, and to no motion after a later Park or a client that turned it off.
+TEST_CASE("Celestron NexStar - an aborted Park gives its tracking mode back once (#4068)",
+          "[celestron][telescope][unit][park]") {
+    enum class Then : std::uint8_t { ParkAndAbort, ParkAndHome, KeypadOffAndHome, ReconnectAndHome };
+    const auto then = GENERATE(Then::ParkAndAbort, Then::ParkAndHome, Then::KeypadOffAndHome, Then::ReconnectAndHome);
+    CAPTURE(static_cast<int>(then));
+    StoppedTrackingMount m;
+    std::atomic<int> aborts{then == Then::ParkAndAbort ? 2 : 1};
+    celestron::nexstar_seams_for_testing(m.driver()).slew_body.set([&](celestron::SlewBodyStep step) {
+        celestron::SlewBodyHook hook;
+        if (step == celestron::SlewBodyStep::ParkTrackingStopped && aborts.load() > 0) {
+            hook = [&](const auto&) {
+                m.driver().abort_slew();
+                aborts.fetch_sub(1);
+            };
+        }
+        return hook;
+    });
+    const int left = aborts.load() - 1;
+    m.start_park();
+    REQUIRE(m.until([&] { return aborts.load() == left; }, std::chrono::minutes(3)));
+    if (then == Then::KeypadOffAndHome) {
+        m.require_idle();
+        REQUIRE(m.state().tracking);
+        (void)m.handset().responder()(std::string("T\0", 2));
+        m.poll();
+        m.poll();
+    } else if (then == Then::ReconnectAndHome) {
+        REQUIRE_FALSE(m.state().tracking);  // the check of the abort has not given it back
+        m.call([&] { m.driver().set_connected(false); });
+        m.call([&] { m.driver().set_connected(true); });
+    } else {
+        REQUIRE_FALSE(m.state().tracking);  // as above
+        m.call([&] { m.driver().park(); });
+        REQUIRE(m.until([&] { return then == Then::ParkAndAbort ? aborts.load() == 0 : m.driver().get_at_park(); },
+                        std::chrono::minutes(4)));
+    }
+    if (then != Then::ParkAndAbort) {
+        m.call([&] { m.driver().unpark(); });
+        REQUIRE_FALSE(m.driver().get_tracking());
+        m.call([&] { m.driver().find_home(); });
+        m.call([&] { m.driver().abort_slew(); });
+    }
+    m.require_idle();
+    m.poll();
+    CHECK(m.state().tracking == (then == Then::ParkAndAbort));
+}
+
+TEST_CASE("Celestron NexStar - a PulseGuide does not end the stop check that owes tracking (#4068)",
+          "[celestron][telescope][unit][pulseguide]") {
+    StoppedTrackingMount m;
+    m.jog_both_axes();
+    m.stop_jog(0);
+    m.stop_jog(1);
+    CHECK(alpacacore::test::error_code_of([&] { m.driver().pulse_guide(0, 500); }) ==
+          alpacacore::AlpacaError::InvalidOperation);
+    m.require_tracks_again();
+    m.require_idle();
+    CHECK_NOTHROW(m.call([&] { m.driver().pulse_guide(0, 500); }));
+}
+
+TEST_CASE("Celestron NexStar - a refused slew start does not lose the tracking owed (#4068)",
+          "[celestron][telescope][unit]") {
+    StoppedTrackingMount m;
+    m.jog_both_axes();
+    m.stop_jog(0);
+    m.stop_jog(1);
+    celestron::nexstar_seams_for_testing(m.driver()).slew_spawn.set([](const std::function<void()>&) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    CHECK_THROWS_AS(m.call([&] { m.driver().slew_to_coordinates_async(m.lst_hours(), SettleMount::kDec); }),
+                    alpacacore::AlpacaException);
+    m.require_tracks_again();
+}
+
+TEST_CASE("Celestron NexStar - Slewing raises a tracking command that failed after a stop (#4068)",
+          "[celestron][telescope][unit]") {
+    StoppedTrackingMount m;
+    m.start_goto();
+    m.handset().reject_next_tracking_write.store(true);
+    m.call([&] { m.driver().abort_slew(); });
+    std::string message;
+    REQUIRE(m.until([&] {
+        return alpacacore::test::error_code_of([&] { (void)m.driver().get_slewing(); }, &message) ==
+               alpacacore::AlpacaError::DriverException;
+    }));
+    CHECK(message.find("tracking was not started again") != std::string::npos);
+    CHECK_FALSE(m.state().tracking);
+    m.call([&] { m.driver().abort_slew(); });  // the next stop tries again
+    m.require_tracks_again();
+    m.require_idle();
+}
+
+TEST_CASE("Celestron NexStar - the stop of a Connect after a lost link leaves the mount tracking (#4068)",
+          "[celestron][telescope][unit]") {
+    StoppedTrackingMount m;
+    m.start_goto();
+    m.drop_link();
+    m.call([&] { m.driver().set_connected(true); });
+    m.require_tracks_again();
+}
+
+// A slew, Park, FindHome or session that ended owes no tracking: the next stop sends no tracking command.
+TEST_CASE("Celestron NexStar - a finished motion owes no tracking to a later stop (#4068)",
+          "[celestron][telescope][unit]") {
+    enum class Motion : std::uint8_t { Async, Blocking, Park, FindHome, Disconnected };
+    const auto motion = GENERATE(Motion::Async, Motion::Blocking, Motion::Park, Motion::FindHome, Motion::Disconnected);
+    CAPTURE(static_cast<int>(motion));
+    StoppedTrackingMount m;
+    if (motion == Motion::Async) {
+        m.start_goto();
+        REQUIRE(m.until([&] { return !m.driver().get_slewing(); }, std::chrono::minutes(3)));
+    } else if (motion == Motion::Blocking) {
+        m.call([&] { m.driver().slew_to_coordinates(m.lst_hours(), SettleMount::kDec); });
+    } else if (motion == Motion::Park) {
+        m.start_park();
+        REQUIRE(m.until([&] { return m.driver().get_at_park(); }, std::chrono::minutes(4)));
+        m.call([&] { m.driver().unpark(); });
+        m.call([&] { m.driver().set_tracking(true); });
+    } else if (motion == Motion::Disconnected) {
+        m.start_goto();
+        m.call([&] { m.driver().set_connected(false); });
+        REQUIRE(m.until([&] { return !m.state().slewing; }, std::chrono::minutes(3)));
+    } else {
+        m.call([&] { m.driver().find_home(); });
+        REQUIRE(m.until([&] { return m.driver().get_at_home(); }));
+    }
+    if (motion != Motion::Disconnected) m.poll();
+    (void)m.take_commands();
+    if (motion == Motion::Disconnected) m.call([&] { m.driver().set_connected(true); });
+    m.require_idle();
+    m.jog(0);
+    m.stop_jog(0);
+    m.require_idle();
+    m.poll();
+    const auto commands = m.take_commands();
+    CHECK(std::none_of(commands.begin(), commands.end(), [](const auto& command) { return command[0] == 'T'; }));
 }

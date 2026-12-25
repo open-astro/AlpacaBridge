@@ -964,7 +964,10 @@ TEST_CASE("Celestron motion owner - the cap of a jog stops the GOTO again when t
     if (ignored == 1) {
         CHECK(rig.st->cancel_goto_count == 2);
         CHECK(text.find("the driver stopped it") != std::string::npos);
-        CHECK_NOTHROW(rig.driver->pulse_guide(jogged == 0 ? 0 : 2, 100));  // read as still, so the GOTO is over
+        // Read as still, so the GOTO is over. A pulse waits only for the check that starts tracking again (#4068).
+        CHECK(alpacacore::test::step_until(rig.clock, [&] {
+            return alpacacore::test::error_code_of([&] { rig.driver->pulse_guide(jogged == 0 ? 0 : 2, 100); }) == 0;
+        }));
     } else {
         CHECK(rig.st->cancel_goto_count == 3);
         CHECK(text.find("the stop failed") != std::string::npos);

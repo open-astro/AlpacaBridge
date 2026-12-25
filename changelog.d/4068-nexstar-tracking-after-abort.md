@@ -1,0 +1,3 @@
+### Fixed
+
+- **Celestron NexStar: an `AbortSlew` leaves tracking on** (AlpacaCore, #4068). On a mount that stops tracking for a GOTO (CGX-L with firmware 7.18), an `AbortSlew` left the mount without tracking, although `Tracking` was on before, and the target moved away. An `Unpark` during a `Park`, a `MoveAxis` during a slew, a slew that failed or passed its time limit, and the stop that a new connection sends had the same fault. The driver now starts tracking again after the mount has stopped. Tracking stays off if the client turned it off. If the mount does not accept the tracking command, `Slewing` reports the error. Not tested on hardware.
