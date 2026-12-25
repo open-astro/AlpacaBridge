@@ -140,6 +140,45 @@ case_clock_wrong_release() {
   check "result" result_is clock_wrong
   check "nothing changed" nothing_changed
 }
+case_debian_server_down() {
+  # A new image has no Debian lists, so the parts cannot be installed without them.
+  sh_box "printf '127.0.0.1 localhost apt.openastro.net\n127.0.0.2 deb.debian.org\n' >/etc/hosts"
+  suite_start
+  check "result" result_is server_unreachable
+  check "nothing changed" nothing_changed
+}
+case_debian_clock_wrong() {
+  box ln -sfn /t/repos/debian-future /t/www/deb.debian.org
+  suite_start
+  check "result" result_is clock_wrong
+  check "nothing changed" nothing_changed
+}
+small_var() { # small_var <kB>: /var on a disk of its own that has so much left
+  sh_box "cp -a /var /t/var && mount -t tmpfs -o size=300m tmpfs /var && cp -a /t/var/. /var/
+    dd if=/dev/zero of=/var/fill bs=4k 2>/dev/null; truncate -s -$1K /var/fill"
+}
+case_disk_nearly_full() {
+  small_var 1000
+  suite_start
+  check "result" result_is not_enough_space
+  check "nothing changed" nothing_changed
+  check "it stopped before the package lists" sh_box "! grep -q 'https://apt.openastro.net' ${LOG}"
+}
+case_disk_full() {
+  # Not one line fits into the transcript: the daemon has only the unit's state and the free space to go by.
+  small_var 0
+  suite_start
+  check "the unit failed" sh_box "[ \"\$(systemctl show --value -p ActiveState alpacabridge-suite.service)\" = failed ]"
+  check "the transcript is empty" sh_box "[ -e ${LOG} ] && [ ! -s ${LOG} ]"
+  check "nothing changed" nothing_changed
+}
+case_package_lists_do_not_fit() {
+  # Stands for lists that need more than the room the helper asks for first.
+  sh_box "mount -t tmpfs -o size=4k tmpfs /var/lib/apt/lists"
+  suite_start
+  check "result" result_is not_enough_space
+  check "nothing changed" nothing_changed
+}
 case_low_disk() {
   repo too-big
   suite_start
@@ -199,6 +238,24 @@ case_rig_starts_to_work_during_the_download() {
   check "result" result_is busy
   check "it stopped at prepare" step_is prepare
   check "nothing changed" nothing_changed
+}
+case_bridge_does_not_say_what_the_rig_does() {
+  sh_box "echo 12 >/t/6800-delay"
+  suite_start
+  check "result of an answer that takes too long" result_is busy
+  check "it stopped at prepare" step_is prepare
+  check "nothing changed" nothing_changed
+  sh_box "echo 0 >/t/6800-delay; echo '{\"ErrorNumber\":1280,\"ErrorMessage\":\"internal\"}' >/t/6800.json"
+  suite_start
+  check "result of an error" result_is busy
+  check "nothing changed" nothing_changed
+}
+case_bridge_is_stopped() {
+  # Then no rig works through it, and nothing would ever answer.
+  sh_box "systemctl stop alpacabridge.service"
+  suite_start
+  check "result" result_is success
+  check "all three services run" sh_box "systemctl is-active -q alpacabridge && systemctl is-active -q openastroara-server && systemctl is-active -q openastro-guider"
 }
 case_stale_debian_lists() {
   sh_box "apt-get update -qq"

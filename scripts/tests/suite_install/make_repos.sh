@@ -50,11 +50,12 @@ package() {
     dpkg-deb --build --root-owner-group "$dir" "/t/repos/$repo/pool/${name}_${version//:/%3a}_${arch}.deb" >/dev/null
 }
 
-web() { # web <port> <path>: answers it with /t/<port>.json, or "ok"
+web() { # web <port> <path>: answers it with /t/<port>.json, or "ok", after the seconds in /t/<port>-delay
     cat <<PY
-import http.server, os
+import http.server, os, time
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        time.sleep(float(open("/t/$1-delay").read()) if os.path.exists("/t/$1-delay") else 0)
         body = open("/t/$1.json", "rb").read() if os.path.exists("/t/$1.json") else b"ok"
         self.send_response(200 if self.path.startswith("$2") else 404)
         self.send_header("Content-Length", str(len(body)))
@@ -68,6 +69,8 @@ SERVER="$(web 5555 /healthz)"
 GUIDER='import socketserver
 socketserver.TCPServer(("127.0.0.1", 4400), socketserver.BaseRequestHandler).serve_forever()'
 DEAD='raise SystemExit(1)'
+# What AlpacaBridge answers while the helper runs and the rig does nothing.
+echo '{"Value":{"BlockedCode":"other_update_running"}}' >/t/6800.json
 
 index() { # index <repo>: Packages (the same in main and beta), Release and InRelease
     local dists="/t/repos/$1/dists/trixie" component
@@ -103,14 +106,18 @@ server slow && FIRST_IN_POSTINST="$once" guider slow
 server slow-unpack && PREINST="$once" guider slow-unpack
 package debian fake-debian-lib 1.0
 package debian-later fake-debian-lib 1.1
+package debian-future fake-debian-lib 1.0
 package local old-guider 1.0
 
 for repo in /t/repos/*/; do index "$(basename "$repo")"; done
 # Older than debian-later, so the server does not answer "not modified".
 touch -d 2026-01-01 /t/repos/debian/dists/trixie/InRelease
-# A repository published "tomorrow", as a host whose clock is behind sees it.
-sed -i "s/^Date: .*/Date: $(date -u -R -d '+300 days' | sed 's/+0000/UTC/')/" /t/repos/future/dists/trixie/Release
-gpg --batch --quiet --yes --clearsign -o /t/repos/future/dists/trixie/InRelease /t/repos/future/dists/trixie/Release
+# Repositories published "tomorrow", as a host whose clock is behind sees them.
+for repo in future debian-future; do
+    dists="/t/repos/$repo/dists/trixie"
+    sed -i "s/^Date: .*/Date: $(date -u -R -d '+300 days' | sed 's/+0000/UTC/')/" "$dists/Release"
+    gpg --batch --quiet --yes --clearsign -o "$dists/InRelease" "$dists/Release"
+done
 
 # --- the host as a new image has it: AlpacaBridge installed, two sources, no package lists
 keyring=/usr/share/keyrings/openastro-archive-keyring.gpg

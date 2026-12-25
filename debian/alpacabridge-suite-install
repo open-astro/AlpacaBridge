@@ -5,8 +5,8 @@
 # D-Bus for POST /management/v1/suite/install. It installs those of the three
 # packages below that this host does not have, from the apt sources the host
 # already trusts, starts their services and checks that all three answer.
-# Nothing here is parameterised by the daemon. It never upgrades an installed
-# part, removes a package or touches a kernel: it stops before the first
+# Nothing here is parameterised by the daemon. It never upgrades one of the
+# three, removes a package or touches a kernel: it stops before the first
 # change when apt plans one of these.
 #
 # The transcript goes to /var/log/alpacabridge-update/suite.log, the unit's own
@@ -121,10 +121,18 @@ http() {
         cat <&3' _ "$@" 2>/dev/null
 }
 
+# A full disk fails any apt call, each in words of its own.
+fail_if_disk_full() {
+    case "$OUTPUT" in
+        *"No space left on device"* | *"enough free space"*) fail not_enough_space "The disk of this computer is full." ;;
+    esac
+}
+
 # Why the download server did not work, and stop. Its clock is read over plain
 # HTTP, which works with a wrong clock here; the answer only picks the words.
 fail_network() {
     local date server
+    fail_if_disk_full
     case "$OUTPUT" in
         *"is not valid yet"*) fail clock_wrong "The clock of this computer is wrong. Set the time, then try again." ;;
     esac
@@ -171,13 +179,17 @@ refresh_openastro() {
 
 # The host's other lists, for the Debian packages the parts need: a new image
 # has none, old ones name files that are gone. Only when the parts cannot be
-# installed without it, and best effort: apt then says what is still missing.
-refresh_all_done=""
+# installed without it. One source that fails is no reason to stop, the parts
+# may not need it; plan_or_fail() uses what is remembered here when they do.
+refreshed=""
+refresh_output=""
 refresh_all() {
-    [ -z "$refresh_all_done" ] || return 1
-    refresh_all_done=1
+    [ -z "$refreshed" ] || return 1
+    refreshed=all
     echo "=== refreshing every package list"
-    fetch "$REFRESH_LIMIT" update || true
+    fetch "$REFRESH_LIMIT" update --error-on=any && return
+    refreshed=some
+    refresh_output="$OUTPUT"
 }
 
 # What apt would do now, in PLAN, checked line by line; stops the run when apt
@@ -201,20 +213,37 @@ plan() {
     done
 }
 
-# Room for the downloads, the unpacked files and some spare, on both disks apt writes to.
-check_space() {
-    local versions need free dir
-    mapfile -t versions < <(awk '/^Inst /{for (i = 3; i <= NF; ++i) if ($i ~ /^\(/) {print $2 "=" substr($i, 2); break}}' <<<"$PLAN")
-    [ "${#versions[@]}" -gt 0 ] || return 0
-    need="$(apt-cache show "${versions[@]}" |
-        awk -v spare="$SPARE_KB" '/^Installed-Size:/{kb += $2} /^Size:/{kb += $2 / 1024} END{printf "%d", kb + spare}')"
+# plan(), or stop with the reason. A list that could not be read makes apt say
+# that a part cannot be installed: then the network is the reason, not apt.
+plan_or_fail() {
+    plan && return
+    fail_if_disk_full
+    if [ "$refreshed" = some ]; then
+        OUTPUT="$refresh_output"
+        fail_network
+    fi
+    fail apt_refused "The package manager cannot install the missing parts on this computer."
+}
+
+# require_space <kB>: stops unless both disks that apt writes to have that much room.
+require_space() {
+    local need="$1" free dir
     for dir in /usr /var; do
         free="$(df -Pk "$dir" | awk 'NR == 2 {print $4}')"
         echo "=== $dir has $free kB free, the installation needs $need kB"
         if [ "$free" -lt "$need" ]; then
-            fail not_enough_space "The installation needs $((need / 1024)) MB of free disk space and $((free / 1024)) MB is free."
+            fail not_enough_space "The installation needs at least $((need / 1024)) MB of free disk space and $((free / 1024)) MB is free."
         fi
     done
+}
+
+# Room for the downloads, the unpacked files and some spare.
+check_space() {
+    local versions
+    mapfile -t versions < <(awk '/^Inst /{for (i = 3; i <= NF; ++i) if ($i ~ /^\(/) {print $2 "=" substr($i, 2); break}}' <<<"$PLAN")
+    [ "${#versions[@]}" -gt 0 ] || return 0
+    require_space "$(apt-cache show "${versions[@]}" |
+        awk -v spare="$SPARE_KB" '/^Installed-Size:/{kb += $2} /^Size:/{kb += $2 / 1024} END{printf "%d", kb + spare}')"
 }
 
 # The port AlpacaBridge listens on: its environment, its config file, or the default.
@@ -230,6 +259,20 @@ bridge_port() {
     esac
 }
 
+# What AlpacaBridge says about the rig, in RIG: "busy", "tracking", or that only
+# this run is in the way. Empty when it does not say it; an error is no answer.
+RIG=""
+ask_rig() {
+    local try
+    for try in 1 2 3; do
+        [ "$try" = 1 ] || sleep 5
+        RIG="$(http GET 127.0.0.1 "$(bridge_port)" /management/v1/suite/status |
+            grep -o -E '"BlockedCode":(null|"(busy|tracking|other_update_running)")')"
+        echo "=== AlpacaBridge says ${RIG:-nothing}"
+        [ -z "$RIG" ] || return 0
+    done
+}
+
 healthy() {
     case "$1" in
         alpacabridge) http GET 127.0.0.1 "$(bridge_port)" /management/apiversions | grep -q '^HTTP/1\.[01] 200' ;;
@@ -239,7 +282,6 @@ healthy() {
 }
 
 echo "=== AlpacaBridge suite install started $(stamp)"
-WORK="$(mktemp -d)" || fail internal "No temporary directory could be made."
 
 # --- check -----------------------------------------------------------------
 step check
@@ -267,6 +309,9 @@ for package in "${missing[@]}"; do
 done
 
 if [ "${#missing[@]}" -gt 0 ]; then
+    # Before the package lists, which take room themselves.
+    require_space "$SPARE_KB"
+    WORK="$(mktemp -d)" || fail internal "No temporary directory could be made."
     collect_sources || fail internal "This computer has no package source for $SOURCE_HOST."
     refresh_openastro || fail_network
     for package in "${missing[@]}"; do
@@ -280,26 +325,29 @@ if [ "${#missing[@]}" -gt 0 ]; then
             fail not_on_server "The download server has only an old Ara Server ($candidate)."
         fi
     done
-    plan || fail apt_refused "The package manager cannot install the missing parts on this computer."
+    plan_or_fail
     check_space
 
     # --- download ------------------------------------------------------------
     step download
     if ! fetch "$DOWNLOAD_LIMIT" "${INSTALL[@]}" --no-remove --download-only; then
         # Old lists name files that are gone: refresh them once and plan again.
-        { [[ "$OUTPUT" == *"404 "* ]] && refresh_all && plan; } || fail_network
+        { [[ "$OUTPUT" == *"404 "* ]] && refresh_all; } || fail_network
+        plan_or_fail
         fetch "$DOWNLOAD_LIMIT" "${INSTALL[@]}" --no-remove --download-only || fail_network
     fi
 
     # --- prepare ---------------------------------------------------------------
     # The rig may have started to work during the download: ask AlpacaBridge
-    # once more, right before the first change.
+    # once more, right before the first change. No answer counts as a working
+    # rig, unless AlpacaBridge does not run: then no rig works through it.
     step prepare
-    blocked="$(http GET 127.0.0.1 "$(bridge_port)" /management/v1/suite/status | grep -o '"BlockedCode":"[a-z_]*"')"
-    echo "=== AlpacaBridge says ${blocked:-nothing}"
-    case "$blocked" in
+    ask_rig
+    case "$RIG" in
         *'"busy"') fail busy "The telescope or a camera is working. Try again when it has finished." ;;
         *'"tracking"') fail tracking "The mount is tracking. Stop tracking, then try again." ;;
+        '') ! systemctl is-active --quiet alpacabridge.service ||
+            fail busy "AlpacaBridge does not say whether the rig is working. Try again later." ;;
     esac
 
     # --- install ---------------------------------------------------------------
@@ -308,9 +356,11 @@ if [ "${#missing[@]}" -gt 0 ]; then
     step install
     from="$(stat -c %s "$LOG")"
     if ! apt-get "${APT_OPTS[@]}" "${INSTALL[@]}" --no-remove --no-download -o APT::Keep-Downloaded-Packages=false; then
-        case "$(tail -c "+$((from + 1))" "$LOG")" in
+        OUTPUT="$(tail -c "+$((from + 1))" "$LOG")"
+        case "$OUTPUT" in
             *"Could not get lock"*) fail other_update_running "Another installation is running on this computer. Try again when it has finished." ;;
         esac
+        fail_if_disk_full
         fail apt_refused "The package manager could not install the missing parts."
     fi
 fi
