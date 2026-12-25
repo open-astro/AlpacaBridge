@@ -159,8 +159,9 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
   - `CoverMoving`: true exactly while `CoverState` is `Moving`. A failed move and a latched fault throw
     `DriverException`; a lost link `NotConnected`.
   - `HaltCover` ([decision 0030](../../docs/decisions/0030-cover-move-truth.md)): sent on a faulted link too; a `MOT_STOP` with
-    no answer, or one that the port did not take, is sent up to three times (1 s each, under `command_mutex_` only),
-    then throws `DriverException` with the move still reported; a refusal throws at once. An accepted stop sets the frame's `halted`, which reads
+    no answer, or one that the port did not take, is sent up to three times, then throws `DriverException` with the
+    move still reported; a refusal throws at once. Each try waits at most 2 s for the port to take the command
+    (`SerialLink::write_all()`), then at most 1 s for the answer, under `command_mutex_` only. An accepted stop sets the frame's `halted`, which reads
     `Unknown` instead of `Moving` while the motor runs down; the poll drops it at the first stopped frame, so a later
     move from outside reads `Moving`.
   - A Disconnect waits for a command that holds `command_mutex_`, so a Connect right after it finds the port free. An

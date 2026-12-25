@@ -39,8 +39,8 @@ constexpr auto kMoveStartGrace = std::chrono::seconds(3);
 // A move that has not reached its end by then is a failed move. INDI sets no bound; a full travel took about 35 s on
 // the rig's ALTO-1 and 36 s on its ALTO-2, so this leaves room for the larger, untested ALTO-3 and ALTO-3L.
 constexpr auto kMoveTimeout = std::chrono::seconds(120);
-// A MOT_STOP that was not written or has no answer is sent again, this many times in all; each waits at most the link's
-// 1 s reply timeout.
+// A MOT_STOP that was not written or has no answer is sent again, this many times in all. Each try waits at most 2 s
+// for the port to take it (util::SerialLink::write_all()), then at most the link's 1 s reply timeout.
 constexpr int kStopTries = 3;
 constexpr const char* kLog = "PrimaLuceLab";
 

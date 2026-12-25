@@ -356,7 +356,8 @@ TEST_CASE("OnStep Rotator Driver - a move whose replies are lost reads moving un
     onstep::set_onstep_rotator_poll_paused_for_testing(*driver, true);
     {
         std::lock_guard<std::mutex> lock(controller.state->mutex);
-        controller.state->rotator_goto_reply.clear();
+        // None, one that is neither 1 nor 0, or one longer than the wrapper reads.
+        controller.state->rotator_goto_reply = GENERATE(std::string(), std::string("?"), std::string(2000, 'x'));
         controller.state->ge_code.clear();
     }
     const auto [error, message] = alpacacore::test::thrown_by([&] { driver->move_mechanical(30.0); });
