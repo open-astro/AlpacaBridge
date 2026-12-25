@@ -4918,7 +4918,7 @@ void Router::persist_client_site(const std::shared_ptr<const alpacacore::AlpacaD
                         " not persisted (learnSiteFromClient is false)");
         return;
     }
-    if (!edit.changed) {
+    if (!edit.changed || !edit.entry) {
         return;  // no persisted entry (a device registered for this process only), or same value
     }
     std::ostringstream msg;
@@ -4983,10 +4983,11 @@ void Router::load_persisted_devices() {
             } else if (!learned_config.empty()) {
                 // What the registration returned for the entry (a new UniqueID, a
                 // cleared duplicate ZWO serial) goes back into the stored entry.
-                const auto key = persisted_key(entry);  // a registered entry has one
-                store_learned_config(alpacacore::management::DeviceRegistry::instance().get_device(
-                                         string_to_device_type(key->device_type), key->device_number),
-                                     entry, learned_config);
+                if (const auto key = persisted_key(entry)) {  // a registered entry has one
+                    store_learned_config(alpacacore::management::DeviceRegistry::instance().get_device(
+                                             string_to_device_type(key->device_type), key->device_number),
+                                         entry, learned_config);
+                }
             }
         } catch (const std::exception& e) {
             util::log_error("Failed to load persisted device: " + log_what(e));
