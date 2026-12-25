@@ -140,7 +140,8 @@ author must do. Read the docstring before changing a gate.
 - **Duplication** (`scripts/check_duplication.py`, the `duplication` job): PMD CPD 7.30.0 over the
   authored C++ trees fails when the duplicated-line share is above `MAX_DUPLICATED_LINE_SHARE`. A line
   covered by several duplications counts once. A PR that removes duplication lowers the constant;
-  never raise it. The pre-flight gate skips with `[SKIP] duplication (no java)` and never installs a JRE.
+  never raise it. The job runs PMD on the Java that the runner image ships, so it downloads no JDK.
+  The pre-flight gate skips with `[SKIP] duplication (no java)` and never installs a JRE.
 - **Docs drift** (`scripts/check_docs_drift.py`, a step of the `static-checks` job): its docstring lists all
   checks. The ones authors trip: bump the `zizmor` and the PMD versions and sha256s in `ci.yml` and
   `ci_preflight.sh` together, with the cache key in the `Restore the ...` step before each install (and
