@@ -282,7 +282,8 @@ TEST_CASE("Celestron MoveAxis - successful dispatch clears a stored slew error",
     REQUIRE_NOTHROW(driver->move_axis(0, 0.5));
     CHECK(driver->get_slewing());
     REQUIRE_NOTHROW(driver->move_axis(0, 0.0));
-    CHECK_FALSE(driver->get_slewing());
+    // The GOTO can have reached the mount, so this stop is for both axes and Slewing waits for its check (#4014).
+    CHECK(wait_until([&] { return !driver->get_slewing(); }, 10s));
     driver->set_connected(false);
 }
 
@@ -604,11 +605,19 @@ TEST_CASE("Celestron sync slew - three status-poll failures abort the wait",
         CHECK(ex.error_code() == alpacacore::AlpacaError::DriverException);
         CHECK(std::string(ex.what()).find("invalid response") != std::string::npos);
     }
+    CHECK(st->slew_status_polls.load() - polls_before == 3);
     std::string stored;
     if (takeover) {
         CHECK(read_slewing(*driver, &stored) == SlewingRead::True);
-        driver->move_axis(0, 0.0);
-        CHECK(read_slewing(*driver) == SlewingRead::False);
+        if (stop_answered) {  // answered is not stopped, so this stop is for both axes and is checked (#4014)
+            st->malformed_slew_status.store(0);
+            driver->move_axis(0, 0.0);
+            CHECK(advance_until(
+                clock, [&] { return read_slewing(*driver) == SlewingRead::False; }, std::chrono::milliseconds(250)));
+        } else {  // no stop reached the GOTO, so it still drives Dec (#4014)
+            require_alpaca_error([&] { driver->move_axis(0, 0.0); }, alpacacore::AlpacaError::DriverException);
+            CHECK(read_slewing(*driver) == SlewingRead::Threw);
+        }
     } else {
         REQUIRE(read_slewing(*driver, &stored) == SlewingRead::Threw);
         CHECK(stored.find("3 consecutive failures") != std::string::npos);
@@ -616,7 +625,6 @@ TEST_CASE("Celestron sync slew - three status-poll failures abort the wait",
     }
     CHECK(st->command_count('M') > 0);
     CHECK((st->cancel_goto_count.load() > 0) == stop_answered);
-    CHECK(st->slew_status_polls.load() - polls_before == 3);
     driver->set_connected(false);
 }
 
@@ -954,6 +962,9 @@ void refused_start_keeps_move_axis(const std::function<void(alpacacore::Telescop
     CHECK(st->command_count('M') == cancels_before);  // nothing in the slot: nothing to cancel
     CHECK(st->command_count('P') == passthrough_before);
     CHECK(read_slewing(*driver) == SlewingRead::True);  // axis 0 is still driven
+    // The jog keeps its 60 s limit, which stops it (#4014).
+    CHECK(alpacacore::test::step_until(clock, [&] { return st->command_count('P') > passthrough_before; },
+                                       {.step = 500ms, .limit = 62s}));
     driver->set_connected(false);
 }
 
@@ -2209,7 +2220,8 @@ TEST_CASE("Celestron MoveAxis - a cap stop the mount ignores is sent 3 times and
             if (step != cel::FailureStopStep::AxisCapPublish) return;
             st->goto_never_ends = true;
             driver->slew_to_coordinates_async(no_flip_ra_hours(), 20.0);
-            claimed = true;
+            // The jog is the cap's until its stop is answered, which comes before the GOTO (#4014).
+            claimed = wait_until([&] { return st->goto_count.load() == 1; }, 5s);
         });
     }
     start_cap(clock, [&] { REQUIRE_NOTHROW(driver->move_axis(0, 1.0)); });  // RA: the fake handset drifts RA only
@@ -2217,7 +2229,8 @@ TEST_CASE("Celestron MoveAxis - a cap stop the mount ignores is sent 3 times and
     step_virtual(clock, std::chrono::seconds(59));
     st->unsettled.store(true);  // the mount keeps moving through every stop
     step_virtual_fine(clock, std::chrono::seconds(8));
-    CHECK(axis_stop_count(*st, 0) == stops_before + 3 * 2);
+    // The cap's stops, and the one a slew sends before its GOTO because the axis may still turn (#4014).
+    const int stops = stops_before + (3 + (takeover ? 1 : 0)) * 2;
     if (takeover) {
         REQUIRE(wait_until([&] { return claimed.load(); }, 5s));
         CHECK(read_slewing(*driver) == SlewingRead::True);
@@ -2229,8 +2242,9 @@ TEST_CASE("Celestron MoveAxis - a cap stop the mount ignores is sent 3 times and
         CHECK(message.find("ran 60 s, the longest allowed; the stop failed: ") != std::string::npos);
         CHECK(message.find(alpacacore::util::kStopNotVerifiedText) != std::string::npos);
     }
+    CHECK(axis_stop_count(*st, 0) == stops);
     step_virtual_fine(clock, std::chrono::seconds(10));
-    CHECK(axis_stop_count(*st, 0) == stops_before + 3 * 2);  // no retry from the cap
+    CHECK(axis_stop_count(*st, 0) == stops);  // no retry from the cap
     st->unsettled.store(false);
     driver->set_connected(false);
 }
@@ -2615,7 +2629,7 @@ TEST_CASE("Celestron hold window - a failed pier read keeps the polled Slewing o
     driver->set_connected(false);
 }
 
-// A blocking SlewToCoordinates that takes over a MoveAxis or a FindHome keeps its flag until its GOTO is out. When
+// A blocking SlewToCoordinates that takes over a FindHome keeps its flag until its GOTO is out. When
 // the GOTO's reply is lost and the stops after it are answered, the mount is stopped: the MoveAxis or FindHome is
 // over with it, so Slewing reads false at once, not until a later MoveAxis(axis, 0) or AbortSlew.
 TEST_CASE("Celestron hold window - a failed blocking GOTO send ends a superseded MoveAxis or FindHome",
@@ -2649,7 +2663,8 @@ TEST_CASE("Celestron hold window - a failed blocking GOTO send ends a superseded
         CHECK_THROWS_AS(driver->slew_to_coordinates(no_flip_ra_hours(), 20.0), alpacacore::AlpacaException);
         lose_goto_reply.store(false);
         REQUIRE(st->goto_requests.load() == 1);      // the GOTO went out
-        REQUIRE(st->cancel_goto_count.load() == 1);  // and the stop after it was answered
+        // The stop after it was answered, and the one that ended the MoveAxis before the GOTO (#4014).
+        REQUIRE(st->cancel_goto_count.load() == (homing ? 1 : 2));
         CHECK(read_slewing(*driver) == SlewingRead::False);
         driver->set_connected(false);
     }

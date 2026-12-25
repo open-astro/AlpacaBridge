@@ -69,6 +69,9 @@ enum class Scenario {
     LostJogReply,
     StopOneOfTwoJogs,
     DisconnectStopsJog,
+    DisconnectAfterPark,
+    DisconnectAfterGoTo,
+    SilentReplacedJog,
     RemovalStopsJog,
     ShutdownStopsJog,
     UnsentStopIsOwed,
@@ -239,6 +242,43 @@ private:
             }
         });
         REQUIRE(comes_to_rest(m));
+    }
+
+    /// #4014: `replace` takes the place of a MoveAxis on `axis` while a poll holds the wire, and a Disconnect follows.
+    /// The GOTO never reaches the mount, so only a stop ends the jog, whichever of the two sends it.
+    static void require_disconnect_stops_replaced_jog(MountSequence& m, int axis,
+                                                      const std::function<void(TelescopeDriver&)>& replace) {
+        CAPTURE(axis);
+        m.connect();
+        m.jog(axis);
+        m.lose_go_tos(true);
+        m.hold_wire();
+        std::string refusal;  // a driver that sends the GOTO in the call itself refuses it
+        const int code = error_code_of([&] { m.call([&] { replace(m.driver()); }); }, &refusal);
+        INFO("The command answered " << code << " " << refusal);
+        m.call([&] { m.driver().set_connected(false); });
+        REQUIRE_FALSE(m.driver().get_connected());
+        // A mount with a park command of its own runs it on, as it does a GOTO.
+        REQUIRE(wait_until([&] { return !m.state().axis_moving[axis]; }, MountSequence::kBound));
+    }
+
+    /// #4014: the mount falls silent during a MoveAxis, and `replace` sends its first commands, stops included, for
+    /// nothing. The jog still runs after the Disconnect, so the next Connect stops it.
+    static void require_silent_replaced_jog_stop(MountSequence& m,
+                                                 const std::function<void(TelescopeDriver&)>& replace) {
+        m.connect();
+        m.jog(1);  // Dec: a tracking command ends an RA move on some mounts
+        m.go_silent(true);
+        REQUIRE(m.until([&] { return !m.driver().get_link_fault().empty(); }));
+        (void)m.take_commands();
+        (void)error_code_of([&] { m.call([&] { replace(m.driver()); }); });  // a driver that asks the mount refuses it
+        (void)wait_until([&] { return m.take_commands().size() > 1; }, std::chrono::seconds(1));
+        m.call([&] { m.driver().set_connected(false); });
+        REQUIRE(MountSequence::moving(m.state()));
+        m.go_silent(false);
+        m.connect();
+        REQUIRE(m.until([&] { return stopped(m); }));
+        m.call([&] { m.driver().set_connected(false); });  // the next mount may need the bridge's one link
     }
 
     /// #3907: the mount takes none of AbortSlew's stops. Slewing never reads false before the driver gives up on them.
@@ -624,6 +664,28 @@ private:
                      REQUIRE_FALSE(m.driver().get_connected());
                      REQUIRE(comes_to_rest(m));
                  }
+             }},
+            {Scenario::DisconnectAfterPark, "A Disconnect right after a Park over a MoveAxis stops the axis (#4014)",
+             [make](MountSequence& m, const ScenarioTable&) {
+                 const auto park = [](TelescopeDriver& d) { d.park(); };
+                 require_disconnect_stops_replaced_jog(m, 0, park);
+                 require_disconnect_stops_replaced_jog(*make(), 1, park);
+             }},
+            {Scenario::DisconnectAfterGoTo,
+             "A Disconnect right after a SlewToCoordinatesAsync over a MoveAxis stops the axis (#4014)",
+             [make](MountSequence& m, const ScenarioTable&) {
+                 const auto go_to = [](TelescopeDriver& d) {
+                     d.slew_to_coordinates_async(d.get_right_ascension(), -75);
+                 };
+                 require_disconnect_stops_replaced_jog(m, 0, go_to);
+                 require_disconnect_stops_replaced_jog(*make(), 1, go_to);
+             }},
+            {Scenario::SilentReplacedJog,
+             "A Disconnect while a Park or a slew over a MoveAxis waits for a silent mount owes the stop (#4014)",
+             [make](MountSequence& m, const ScenarioTable&) {
+                 require_silent_replaced_jog_stop(m, [](TelescopeDriver& d) { d.park(); });
+                 require_silent_replaced_jog_stop(
+                     *make(), [](TelescopeDriver& d) { d.slew_to_coordinates_async(d.get_right_ascension(), -75); });
              }},
             {Scenario::RemovalStopsJog, "Removing the device during a MoveAxis stops the axis (#3904)",
              [](MountSequence& m, const ScenarioTable&) { drop_device_while_jogging(m, false); }},

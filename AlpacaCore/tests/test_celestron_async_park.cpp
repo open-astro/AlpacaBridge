@@ -365,11 +365,14 @@ TEST_CASE("Celestron FindHome - refuses during Park without replacing the park t
 
 TEST_CASE("Celestron FindHome - dispatch failure persists through Slewing and AtHome",
           "[celestron][telescope][async][homefailure]") {
-    auto st = make_handset();
+    const bool still_moving = GENERATE(false, true);  // the stop of the failure is answered, but the mount moves on
+    CAPTURE(still_moving);
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
     st->reject_level_start.store(true);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
-    auto driver = alpacacore::vendor::celestron::create_celestron_telescope(0, endpoint(server.port()));
+    auto driver = make_driver(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
 
     try {
@@ -381,6 +384,16 @@ TEST_CASE("Celestron FindHome - dispatch failure persists through Slewing and At
     }
     CHECK(st->level_start_count.load() == 1);
     CHECK(read_slewing_error(*driver));
+    if (still_moving) {
+        st->unsettled.store(true);
+        std::string message;
+        CHECK(advance_until(clock, [&] {
+            return read_slewing_error(*driver, &message) &&
+                   message.find(alpacacore::util::kStopNotVerifiedText) != std::string::npos;
+        }));
+        CHECK(message.find("FindHome dispatch failed") != std::string::npos);
+        st->unsettled.store(false);
+    }
     try {
         static_cast<void>(driver->get_at_home());
         FAIL("AtHome returned normally after its FindHome dispatch failed");
@@ -391,7 +404,8 @@ TEST_CASE("Celestron FindHome - dispatch failure persists through Slewing and At
 
     REQUIRE_NOTHROW(driver->abort_slew());
     CHECK_FALSE(driver->get_at_home());
-    CHECK_FALSE(driver->get_slewing());
+    // The home search may have started with its reply lost, so the stop is checked (#4014).
+    CHECK(advance_until(clock, [&] { return !driver->get_slewing(); }));
     driver->set_connected(false);
 }
 
@@ -1187,8 +1201,11 @@ TEST_CASE("Celestron GOTO - MoveAxis takes over while the failed GOTO is waiting
     CHECK(rig.st->command_count('M') == 1);
     CHECK(obsolete_errors.load() == 0);
     CHECK(rig.driver->get_slewing());
+    // The GOTO may have started, and no stop of it was answered: the end of the jog stops Dec too (#4014).
+    rig.st->reject_stop = false;
     rig.driver->move_axis(0, 0.0);
-    CHECK_FALSE(rig.driver->get_slewing());
+    CHECK(rig.st->command_count('M') == 2);
+    REQUIRE(alpacacore::test::step_until(rig.clock, [&] { return !rig.driver->get_slewing(); }));
 }
 
 // AbortSlew supersedes the Park body, which then leaves the park state alone, so a failed stop must end the park
