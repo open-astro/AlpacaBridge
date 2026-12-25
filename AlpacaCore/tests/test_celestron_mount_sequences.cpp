@@ -417,6 +417,72 @@ TEST_CASE("Celestron NexStar - a failed slew or Park leaves the mount tracking (
     if (blocking.valid()) CHECK(blocking.get() != 0);
 }
 
+// The status reads fail after the driver's own stop, so its check never sees the mount at rest.
+TEST_CASE("Celestron NexStar - a stop check that fails keeps the first failure (#4068)",
+          "[celestron][telescope][unit]") {
+    enum class First : std::uint8_t { Reads, FarMiss, MoveAxisLimit, Abort, AbortStoppedPark, AbortJog };
+    const auto first = GENERATE(First::Reads, First::FarMiss, First::MoveAxisLimit, First::Abort,
+                                First::AbortStoppedPark, First::AbortJog);
+    const bool client_turns_off = GENERATE(false, true);
+    CAPTURE(static_cast<int>(first), client_turns_off);
+    StoppedTrackingMount m;
+    std::string message;
+    const auto failed = [&] {
+        return alpacacore::test::error_code_of([&] { (void)m.driver().get_slewing(); }, &message) ==
+               alpacacore::AlpacaError::DriverException;
+    };
+    std::string reason;
+    if (first == First::MoveAxisLimit) {
+        m.driver().set_move_axis_time_limit(5s);
+        m.jog_both_axes();
+        m.stop_jog(1);
+        reason = "ran 5 s, the longest allowed; the driver stopped it";
+    } else if (first == First::AbortJog) {  // no GOTO, so the mount tracks on
+        m.jog(0);
+    } else if (first == First::AbortStoppedPark) {  // Park has sent its own tracking stop
+        std::atomic<bool> aborted{false};
+        celestron::nexstar_seams_for_testing(m.driver()).slew_body.set([&](celestron::SlewBodyStep step) {
+            celestron::SlewBodyHook hook;
+            if (step == celestron::SlewBodyStep::ParkTrackingStopped) {
+                hook = [&](const auto&) {
+                    m.driver().abort_slew();
+                    aborted.store(true);
+                };
+            }
+            return hook;
+        });
+        m.start_park();
+        REQUIRE(m.until([&] { return aborted.load(); }, std::chrono::minutes(3)));
+        celestron::nexstar_seams_for_testing(m.driver()).slew_body.set(nullptr);
+    } else {
+        m.start_goto(10.0);  // hours: 150 degrees at 1 degree/s
+        m.poll();
+        if (first == First::Reads) {
+            m.handset().malformed_slew_status.store(1);
+            reason = "Slew completion polling failed";
+        } else if (first != First::Abort) {
+            m.stop_by_itself();
+            reason = "from the target";
+        }
+    }
+    if (client_turns_off) m.call([&] { m.driver().set_tracking(false); });
+    if (first == First::Abort || first == First::AbortJog) {
+        m.call([&] { m.driver().abort_slew(); });
+    } else if (first != First::AbortStoppedPark) {
+        REQUIRE(m.until(failed, std::chrono::minutes(3)));
+    }
+    m.handset().malformed_slew_status.store(1);
+    const auto check_failed = [&] {
+        return failed() && message.find(alpacacore::util::kStopNotVerifiedText) != std::string::npos;
+    };
+    REQUIRE(m.until(check_failed, std::chrono::minutes(1)));
+    CAPTURE(message);
+    CHECK(message.find(reason) != std::string::npos);
+    const bool says_not_tracking = message.find("tracking was not started again") != std::string::npos;
+    CHECK(says_not_tracking == (!client_turns_off && first != First::AbortJog));
+    CHECK(m.state().tracking == (!client_turns_off && first == First::AbortJog));
+}
+
 TEST_CASE("Celestron NexStar - a MoveAxis that took over a GOTO leaves the mount tracking (#4068)",
           "[celestron][telescope][unit]") {
     const bool capped = GENERATE(false, true);

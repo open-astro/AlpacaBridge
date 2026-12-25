@@ -1853,8 +1853,8 @@ public:
     // the caller can retry. A successful stop publishes Slewing=false; a failed
     // stop leaves a persistent Slewing error because the mount may still move.
     // `verify_stop` (the park deadline, #2824): an answered stop is checked by the shared verified stop
-    // (start_stop_check()), so Slewing stays true until the mount is still, and raises kStopNotVerifiedText if it
-    // never is.
+    // (start_stop_check()), so Slewing stays true until the mount is still, and kStopNotVerifiedText is added to
+    // the failure if it never is.
     void fail_park(std::unique_lock<std::mutex>& lock, const std::string& message, util::OperationContext& ctx,
                    bool verify_stop = false) {
         const auto owns = [this, &ctx] { return body_owns_locked(ctx); };
@@ -2940,11 +2940,20 @@ public:
             ALPACA_LOG_ERROR("Celestron", failure);
             if (!lost_locked(watch)) {
                 stop_check_.reset();
-                if (!last_slew_error_.empty()) last_slew_error_ += "; ";
-                last_slew_error_ += failure;
-                if (!last_home_error_.empty()) last_home_error_ = last_slew_error_;
+                add_stop_check_error_locked(failure);
             }
         }
+    }
+
+    // Keeps the reason of a failed stop check behind the failure that is stored (a FindHome failure is AtHome's too),
+    // and says so when the mount is left without the tracking that the client wants (#4068).
+    void add_stop_check_error_locked(const std::string& text) {
+        if (!last_slew_error_.empty()) last_slew_error_ += "; ";
+        last_slew_error_ += text;
+        const auto frame = polled_.read();
+        const bool tracking_off = frame && frame->value.tracking_mode == 0 && aborted_park_mode_ == 0;
+        if (tracking_restore_due_ && !tracking_off) last_slew_error_ += "; tracking was not started again";
+        if (!last_home_error_.empty()) last_home_error_ = last_slew_error_;
     }
 
     // The body of AbortSlew's verified stop, on util::run_verified_stop() (#2966). The caller already sent the stops,
@@ -3014,13 +3023,13 @@ public:
                 try {
                     restore_tracking_after_slew(lock, owns);
                 } catch (const std::exception& ex) {
-                    not_tracking = std::string("the mount stopped, but tracking was not started again: ") + ex.what();
+                    not_tracking = std::string("the mount stopped, but the tracking command failed: ") + ex.what();
                 }
                 if (!owns()) return;
                 if (not_tracking.empty()) end_tracking_restore_locked();  // else the next stop tries again
             }
             if (!not_tracking.empty()) {
-                last_slew_error_ += (last_slew_error_.empty() ? "" : "; ") + not_tracking;
+                add_stop_check_error_locked(not_tracking);
                 ALPACA_LOG_ERROR("Celestron", last_slew_error_);
             }
             if (!stop_answered) end_stopped_motion_locked();  // what the failed stop left set
@@ -3031,13 +3040,10 @@ public:
             std::lock_guard<std::mutex> lock(mutex_);
             if (!owns()) return;
             stop_check_.reset();
-            if (last_slew_error_.empty() || (stop_answered && last_home_error_.empty())) {
-                last_home_error_.clear();
-                last_slew_error_ = ex.what();
-            } else {  // a FindHome failure stays for AtHome too
-                last_slew_error_ += std::string("; ") + ex.what();
-                if (!last_home_error_.empty()) last_home_error_ = last_slew_error_;
-            }
+            const std::string reason = ex.what();
+            // The shared text names AbortSlew, which no client sent when another failure is stored.
+            add_stop_check_error_locked(last_slew_error_.empty() ? reason
+                                                                 : "the check of the stop failed (" + reason + ")");
             ALPACA_LOG_ERROR("Celestron", last_slew_error_);
         }
     }
