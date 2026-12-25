@@ -575,7 +575,10 @@ TEST_CASE("SkyWatcher state - the last of two Tracking writes holds (#4048)", "[
     Rig rig;
     rig.driver->set_right_ascension_rate(ra_rate);
     rig.driver->set_declination_rate(10.0);
-    if (last) rig.call([&] { rig.driver->set_tracking(true); });
+    if (last) {
+        rig.call([&] { rig.driver->set_tracking(true); });
+        REQUIRE(rig.until([&] { return rig.mount.axis_running(1); }, 5s));  // a duty burst has begun
+    }
     const int stops = rig.mount.stop_count(held);
     rig.mount.hold_running(held, true);
     auto first = async_on_clock(rig.clock, [&] { return error_code_of([&] { rig.driver->set_tracking(!last); }); });
