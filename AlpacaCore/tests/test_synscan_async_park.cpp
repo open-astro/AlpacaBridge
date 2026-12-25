@@ -1612,6 +1612,62 @@ TEST_CASE("SynScan Park - AbortSlew in the settle time of the first Park of a co
     driver->set_connected(false);
 }
 
+// #4015: the link fails in the settle time, when the Park has stopped tracking already. The next Connect stops the
+// mount, and it turns on the tracking that the Park turned off.
+TEST_CASE("SynScan Park - a Connect after a link loss in the settle time keeps Tracking (#4015)",
+          "[synscan][telescope][park]") {
+    enum class Tracking : std::uint8_t { WrittenOn, OnBeforeTheConnection, Off };
+    enum class Loss : std::uint8_t { ConnectInTheSettleTime, ConnectAfterTheSettleTime, FoundByUnpark, AfterUnpark };
+    const auto tracking = GENERATE(Tracking::WrittenOn, Tracking::OnBeforeTheConnection, Tracking::Off);
+    const auto loss =
+        GENERATE(Loss::ConnectInTheSettleTime, Loss::ConnectAfterTheSettleTime, Loss::FoundByUnpark, Loss::AfterUnpark);
+    CAPTURE(static_cast<int>(tracking), static_cast<int>(loss));
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    st->tracking_mode.store(2);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    ParkBodyThread park_body;
+    auto driver = mk(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    driver->set_park();
+    if (tracking != Tracking::OnBeforeTheConnection) driver->set_tracking(tracking == Tracking::WrittenOn);
+    driver->set_slew_settle_time(30);
+    park_body.install(*driver);
+    driver->park();
+    step_into_settle(clock, park_body);
+    REQUIRE(driver->get_slewing());
+    REQUIRE(st->tracking_mode.load() == 0);
+    const auto unpark = [&] {
+        alpacacore::test::call_stepping(clock, [&] {
+            alpacacore::test::require_alpaca_error([&] { driver->unpark(); }, alpacacore::AlpacaError::DriverException);
+        });
+    };
+    if (loss == Loss::AfterUnpark) {
+        st->drift_counts.store(0x10000);  // the stop goes out, and the mount still moves
+        unpark();
+        REQUIRE(driver->get_connected());
+        CHECK_FALSE(driver->get_tracking());
+        st->drift_counts.store(0);
+    }
+    REQUIRE(server.drop_connections());
+    if (loss == Loss::FoundByUnpark) {
+        unpark();
+    } else {
+        alpacacore::vendor::synscan::poll_status_now_for_testing(*driver);
+    }
+    REQUIRE_FALSE(driver->get_connected());
+    if (loss == Loss::ConnectAfterTheSettleTime) REQUIRE(park_body.finish(clock));
+    alpacacore::test::call_stepping(clock, [&] { driver->set_connected(true); });
+    REQUIRE(driver->get_connected());
+    const bool tracks = tracking != Tracking::Off;
+    CHECK(driver->get_tracking() == tracks);
+    CHECK(st->tracking_mode.load() == (tracks ? 2 : 0));
+    CHECK_FALSE(driver->get_at_park());
+    driver->set_connected(false);
+}
+
 // Case A: saved park Dec 0; mount reads Dec +30 deg; GOTO acked, mount never moves.
 TEST_CASE("SynScan case A - refused park GOTO must not report AtPark", "[park][synscan]") {
     alpacacore::test::FakeTaskClock clock;

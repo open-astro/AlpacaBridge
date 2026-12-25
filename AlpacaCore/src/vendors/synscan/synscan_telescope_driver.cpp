@@ -2075,6 +2075,7 @@ public:
                 last_slew_error_.clear();
             } else {
                 last_slew_error_ = "Unpark could not stop the park slew: " + stop_error;
+                owe_park_stopped_mode_locked();  // for the relink stop, should this link be lost
                 note_stop_unverified_locked(stop_went_out);
             }
         }
@@ -2276,10 +2277,7 @@ public:
             // Only a stop of motion is verified (#2412): an AbortSlew with nothing moving stays a plain no-op send.
             was_moving = motion_under_way_locked() || slewing_cached_;
             // A Park in its settle time has stopped tracking (#4015): that mode is owed, so the restore below sends it.
-            if (parking_ && park_stopped_mode_ > 0) {
-                set_tracking_mode_cached_locked(park_stopped_mode_);
-                ra_stop_unconfirmed_ = true;
-            }
+            if (parking_) owe_park_stopped_mode_locked();
             claim_slew_slot_locked();                    // supersedes the slew or park body; it is not joined
             // A stop claims nothing (#2263). The cancel also ends a synchronous slew's landing nudge at once, so the
             // stops below wait for its stop only.
@@ -2953,7 +2951,17 @@ private:
             return;
         }
         relink_stop_.note_link_lost(true);
+        if (parking_) owe_park_stopped_mode_locked();
         relink_tracking_mode_ = held_tracking_mode_locked();
+    }
+
+    // The Park to stop has turned tracking off on arrival (#4015): the stop owes the mode it had, as after an RA stop
+    // whose restore did not go out. mutex_ held.
+    void owe_park_stopped_mode_locked() const {
+        if (park_stopped_mode_ > 0) {
+            set_tracking_mode_cached_locked(park_stopped_mode_);
+            ra_stop_unconfirmed_ = true;
+        }
     }
 
     // A command that ends or replaces a motion drops that motion's state before it sends. When its exchange meets the
@@ -5743,7 +5751,7 @@ private:
 
     bool park_position_set_ = false;
     mutable bool parking_ = false;  // park task in flight (Slewing true, AtPark false)
-    int park_stopped_mode_ = 0;     // the tracking mode the park in flight stopped; 0 when none or a client wrote one
+    int park_stopped_mode_ = 0;     // the tracking mode the latest Park stopped; 0 when none or a client wrote one
     AlignmentMode park_alignment_mode_ = AlignmentMode::GermanPolar;
     bool park_ra_uses_hour_angle_ = false;
     double park_hour_angle_hours_ = 0.0;
