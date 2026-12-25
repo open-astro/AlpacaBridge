@@ -10,6 +10,7 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
+#include "fake_http_client.h"
 #include "test_routing_support.h"
 
 void run_connect_and_device_numbers() {
@@ -795,13 +796,15 @@ void run_connect_and_device_numbers() {
             alpacahttp::util::SoftwareUpdateSettings{alpacahttp::kVersion, alpacahttp::util::kDefaultPackagesUrl,
                                                      "alpacabridge", "", ""},
             std::move(update_backend)));
+        alpacacore::test::FakeHttpClient ara_server;
+        ara_server.refuse_next(1000);  // none runs here
         router.set_suite_install_manager(std::make_unique<alpacahttp::util::SuiteInstallManager>(
             alpacahttp::util::SuiteInstallSettings{alpacahttp::util::kDefaultPackagesUrl, "no-dpkg-status", "no-log"},
-            std::move(suite_backend), std::make_unique<ScriptedBackend>()));
+            std::move(suite_backend), std::make_unique<ScriptedBackend>(), ara_server.client()));
 
         auto json = reply_of(router, "GET", "/management/v1/suite/status?ClientTransactionID=4242");
         EXPECT(json["ErrorNumber"] == 0 && json["ClientTransactionID"] == 4242U);
-        EXPECT(json["Value"]["ContractVersion"] == 1 && json["Value"]["Packages"].size() == 3);
+        EXPECT(json["Value"]["ContractVersion"] == 2 && json["Value"]["Packages"].size() == 3);
         EXPECT(json["Value"]["BlockedCode"].is_null() && suite->fetches == 0);
         // The server does not have Ara Server yet: the check says so and an install is refused with the same words.
         json = reply_of(router, "PUT", "/management/suite/check");
@@ -840,6 +843,8 @@ void run_connect_and_device_numbers() {
             void start_channel_switch(alpacahttp::util::UpdateChannel) override {}
             alpacahttp::util::InstallerState channel_switch_state() override { return {}; }
         };
+        alpacacore::test::FakeHttpClient ara_server;
+        ara_server.refuse_next(1000);
         class TrackingMount final : public route_table_stubs::TelescopeStub {
         public:
             using TelescopeStub::TelescopeStub;
@@ -852,7 +857,7 @@ void run_connect_and_device_numbers() {
         };
         router.set_suite_install_manager(std::make_unique<alpacahttp::util::SuiteInstallManager>(
             alpacahttp::util::SuiteInstallSettings{alpacahttp::util::kDefaultPackagesUrl, "no-dpkg-status", "no-log"},
-            std::make_unique<IdleBackend>(), std::make_unique<IdleBackend>()));
+            std::make_unique<IdleBackend>(), std::make_unique<IdleBackend>(), ara_server.client()));
         auto& registry = alpacacore::management::DeviceRegistry::instance();
         auto mount = std::make_shared<TrackingMount>(97);
         mount->set_connected(true);

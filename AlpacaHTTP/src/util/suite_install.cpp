@@ -12,11 +12,17 @@
 
 #include "alpacahttp/suite_install.h"
 
+#include <alpacacore/util/http_client.h>
+
 #include <algorithm>
+#include <ctime>
+#include <exception>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <istream>
 #include <limits>
+#include <sstream>
 #include <system_error>
 #include <utility>
 
@@ -28,7 +34,9 @@ namespace alpacahttp::util {
 namespace {
 
 // The helper's marker lines (debian/alpacabridge-suite-install).
+constexpr std::string_view kStartedTag = "=== AlpacaBridge suite install started ";
 constexpr std::string_view kStepTag = "=== STEP: ";
+constexpr std::string_view kPutBackTag = "=== PUT BACK: ";
 constexpr std::string_view kSuccessTag = "=== RESULT: success ";
 constexpr std::string_view kFailureTag = "=== RESULT: failure ";
 constexpr std::string_view kCodeTag = "code=";
@@ -38,13 +46,18 @@ constexpr std::array<const char*, kSuiteSteps.size()> kStepTexts{"Checking this 
                                                                  "Downloading.",
                                                                  "Making sure that the rig is not working.",
                                                                  "Installing.",
-                                                                 "Starting the new parts.",
+                                                                 "Starting every part.",
                                                                  "Making sure that every part answers."};
 
 // Every failure code the helper gives; another one is "internal".
 constexpr std::array<std::string_view, 12> kFailureCodes{
     "busy",        "tracking",         "other_update_running", "not_on_server", "no_internet", "server_unreachable",
     "clock_wrong", "not_enough_space", "apt_refused",          "start_failed",  "interrupted", "internal"};
+
+constexpr std::size_t kAraServer = 1;  // its place in kSuitePackages
+static_assert(std::string_view(kSuitePackages[kAraServer].name) == "openastroara-server");
+
+constexpr std::array<std::string_view, 3> kPutBackStates{"running", "done", "failed"};
 
 bool starts_with(std::string_view text, std::string_view tag) { return text.substr(0, tag.size()) == tag; }
 
@@ -54,6 +67,15 @@ std::string_view take_word(std::string_view& text) {
     const std::string_view word = text.substr(0, end);
     text.remove_prefix(std::min(end + 1, text.size()));
     return word;
+}
+
+// "2026-12-25T16:36:08Z" in Unix seconds.
+std::optional<std::int64_t> parse_time(std::string_view text) {
+    std::tm utc{};
+    std::istringstream in{std::string(text)};
+    in >> std::get_time(&utc, "%Y-%m-%dT%H:%M:%SZ");
+    if (in.fail()) return std::nullopt;
+    return static_cast<std::int64_t>(::timegm(&utc));
 }
 
 // The last `max_bytes` of `log`, from the start of a line. No more than that is read.
@@ -71,8 +93,12 @@ std::string read_tail(std::istream& log, std::size_t max_bytes) {
     return line_end == std::string::npos ? std::string() : tail.substr(line_end + 1);
 }
 
-nlohmann::json or_null(const std::optional<std::string>& text) {
-    return text ? nlohmann::json(*text) : nlohmann::json(nullptr);
+template <typename T>
+nlohmann::json or_null(const std::optional<T>& value) {
+    return value ? nlohmann::json(*value) : nlohmann::json(nullptr);
+}
+nlohmann::json null_if_empty(const std::string& text) {
+    return text.empty() ? nlohmann::json(nullptr) : nlohmann::json(text);
 }
 
 SuiteBlock check_block(FetchFailure failure) {
@@ -116,6 +142,16 @@ SuiteTranscript parse_suite_transcript(std::istream& log) {
             if (step != kSuiteSteps.end()) out.step = static_cast<std::size_t>(step - kSuiteSteps.begin());
             continue;
         }
+        if (starts_with(text, kStartedTag)) {
+            out.started_at = parse_time(text.substr(kStartedTag.size()));
+            continue;
+        }
+        if (starts_with(text, kPutBackTag)) {
+            text.remove_prefix(kPutBackTag.size());
+            const auto* state = std::find(kPutBackStates.begin(), kPutBackStates.end(), take_word(text));
+            if (state != kPutBackStates.end()) out.put_back = *state;
+            continue;
+        }
         const bool failure = starts_with(text, kFailureTag);
         if (!failure && !starts_with(text, kSuccessTag)) continue;
         out.finished = true;
@@ -151,13 +187,54 @@ std::optional<std::string> find_installed_version(std::istream& dpkg_status, std
 
 SuiteInstallManager::SuiteInstallManager(SuiteInstallSettings settings,
                                          std::unique_ptr<SoftwareUpdateBackend> installer,
-                                         std::unique_ptr<SoftwareUpdateBackend> updater)
-    : settings_(std::move(settings)), installer_(std::move(installer)), updater_(std::move(updater)) {}
+                                         std::unique_ptr<SoftwareUpdateBackend> updater,
+                                         std::shared_ptr<alpacacore::util::HttpClient> ara_server)
+    : settings_(std::move(settings)),
+      installer_(std::move(installer)),
+      updater_(std::move(updater)),
+      ara_server_(std::move(ara_server)) {}
 
-SuiteInstallManager::Reading SuiteInstallManager::read(const SuiteRigCheck& rig_check) {
+std::optional<SuiteBlock> SuiteInstallManager::ask_ara_server() {
+    const SuiteBlock unclear{"busy", "Ara Server does not say whether the rig is working. Try again later."};
+    try {
+        const auto reply = ara_server_->get(kAraServerBusyUrl, kAraServerTimeout);
+        if (reply.status != 200) return unclear;
+        const auto answer = nlohmann::json::parse(reply.body);
+        if (!answer.at("busy").get<bool>()) return std::nullopt;
+        if (answer.value("reason", nlohmann::json()) == "tracking") {
+            return SuiteBlock{"tracking", "The mount is tracking. Stop tracking or disconnect it, then try again."};
+        }
+        return SuiteBlock{"busy", "Ara Server is working. Try again when it has finished."};
+    } catch (const alpacacore::util::HttpConnectRefused&) {
+        // Nobody listens. One that is still starting refuses too: the helper asks for longer.
+        return std::nullopt;
+    } catch (const std::exception&) {
+        return unclear;
+    }
+}
+
+std::optional<SuiteBlock> SuiteInstallManager::ask_rig(const SuiteRigCheck& rig_check, bool own_devices_only) {
+    auto own = rig_check();
+    if (own_devices_only || (own && own->code == "busy")) return own;
+    auto server = ask_ara_server();
+    // "tracking" says that nothing else goes on.
+    return own && !(server && server->code == "busy") ? own : server;
+}
+
+SuiteInstallManager::Repair SuiteInstallManager::repair_state(bool cut_off) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!cut_off) {
+        pending_since_.reset();
+        return Repair::None;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (!pending_since_) pending_since_ = now;
+    return now - *pending_since_ < settings_.repair_wait ? Repair::Awaited : Repair::Overdue;
+}
+
+SuiteInstallManager::Reading SuiteInstallManager::read_host() {
     Reading now;
     now.channel = installer_->read_channel();
-    now.rig = rig_check();
     now.other_update =
         updater_->installer_state().state == "running" || updater_->channel_switch_state().state == "running";
     const InstallerState unit = installer_->installer_state();
@@ -165,6 +242,9 @@ SuiteInstallManager::Reading SuiteInstallManager::read(const SuiteRigCheck& rig_
     std::ifstream log(settings_.transcript_path, std::ios::binary);
     now.transcript = parse_suite_transcript(log);
     now.log = read_tail(log, kLogTailBytes);
+    std::error_code unknown;
+    const Repair repair = repair_state(unit.state != "running" && !now.transcript.finished &&
+                                       std::filesystem::exists(settings_.journal_path, unknown));
     for (std::size_t i = 0; i < kSuitePackages.size(); ++i) {
         std::ifstream dpkg_status(settings_.dpkg_status_path);
         now.installed[i] = find_installed_version(dpkg_status, kSuitePackages[i].name);
@@ -173,22 +253,30 @@ SuiteInstallManager::Reading SuiteInstallManager::read(const SuiteRigCheck& rig_
         now.state = unit.state;
         now.detail = unit.detail;
         now.transcript = {};
-    } else if (unit.state == "running") {
-        now.state = unit.state;
+    } else if (unit.state == "running" || repair == Repair::Awaited) {
+        now.state = "running";
         if (now.transcript.finished) {
             // Of the run before: this one has not opened its transcript yet.
             now.transcript = {};
             now.log.clear();
         }
+        if (repair == Repair::Awaited) now.transcript.put_back = "running";
         now.transcript.step = now.transcript.step.value_or(0);
-        now.detail = kStepTexts[*now.transcript.step];
-    } else if (now.transcript.empty && unit.state != "failed") {
+        now.detail =
+            now.transcript.put_back.empty() ? kStepTexts[*now.transcript.step] : "Putting the old versions back.";
+    } else if (now.transcript.empty && unit.state != "failed" && repair == Repair::None) {
         now.state = "idle";
     } else {
-        if (!now.transcript.finished) {
+        if (repair == Repair::Overdue) {
+            now.transcript.put_back = "failed";
+            now.transcript.failure_code = "interrupted";
+            now.transcript.text = "The update was cut off, and the old versions are not back.";
+        } else if (!now.transcript.finished) {
             const SuiteBlock reason = no_result_reason(settings_, unit.state == "failed", now.transcript.empty);
             now.transcript.failure_code = reason.code;
             now.transcript.text = reason.text;
+            // The way back is over, or its journal would be there; only its end did not fit on the disk.
+            if (now.transcript.put_back == "running") now.transcript.put_back = "failed";
         }
         now.state = now.transcript.failure_code.empty() ? "succeeded" : "failed";
         now.detail = now.transcript.text;
@@ -196,7 +284,36 @@ SuiteInstallManager::Reading SuiteInstallManager::read(const SuiteRigCheck& rig_
     return now;
 }
 
+SuiteInstallManager::Reading SuiteInstallManager::read(const SuiteRigCheck& rig_check) {
+    Reading now = read_host();
+    bool going = false;
+    bool asked = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        going = now.state == "running" || install_in_flight_;
+        asked = going || (now.state != "unavailable" && work_locked(now));
+    }
+    // During a run Ara Server is away or about to be: the helper asks here only for this server's own devices.
+    if (asked) now.rig = ask_rig(rig_check, going);
+    return now;
+}
+
 bool SuiteInstallManager::checked_locked(UpdateChannel channel) const { return checked_channel_ == channel; }
+
+bool SuiteInstallManager::newer_locked(const Reading& now, std::size_t package) const {
+    const auto& installed = now.installed[package];
+    const auto& latest = latest_[package];
+    return checked_locked(now.channel) && installed && latest && compare_debian_versions(*latest, *installed) > 0;
+}
+
+bool SuiteInstallManager::work_locked(const Reading& now) const {
+    // After a failed run a second one starts and checks the services again, whatever is installed.
+    if (now.state == "failed") return true;
+    for (std::size_t i = 0; i < kSuitePackages.size(); ++i) {
+        if (!now.installed[i] || newer_locked(now, i)) return true;
+    }
+    return false;
+}
 
 std::optional<SuiteBlock> SuiteInstallManager::block_locked(const Reading& now) const {
     if (now.state == "unavailable") {
@@ -206,13 +323,13 @@ std::optional<SuiteBlock> SuiteInstallManager::block_locked(const Reading& now) 
         // The helper asks here, in the middle of its run, whether the rig started to work.
         return now.rig ? now.rig : SuiteBlock{"other_update_running", "The installation is already running."};
     }
-    const bool complete = std::all_of(now.installed.begin(), now.installed.end(), [](const auto& v) { return !!v; });
-    // After a failed run a second one starts and checks the services again, whatever is installed.
-    if (complete && now.state != "failed") return SuiteBlock{"nothing_missing", "Everything is installed."};
+    if (!work_locked(now)) return SuiteBlock{"nothing_missing", "Everything is installed."};
     if (now.rig) return now.rig;
     if (now.other_update) {
         return SuiteBlock{"other_update_running", "An update is running. Try again when it has finished."};
     }
+    // With nothing missing a run that failed can start again without the download server.
+    const bool complete = std::all_of(now.installed.begin(), now.installed.end(), [](const auto& v) { return !!v; });
     if (complete || !checked_locked(now.channel)) return std::nullopt;
     if (check_block_) return check_block_;
     for (std::size_t i = 0; i < kSuitePackages.size(); ++i) {
@@ -227,34 +344,41 @@ std::optional<SuiteBlock> SuiteInstallManager::block_locked(const Reading& now) 
 nlohmann::json SuiteInstallManager::status_locked(const Reading& now) const {
     const bool checked = checked_locked(now.channel);
     nlohmann::json out;
-    out["ContractVersion"] = 1;
+    out["ContractVersion"] = 2;
     out["Packages"] = nlohmann::json::array();
     out["Missing"] = nlohmann::json::array();
+    bool any_newer = false;
     for (std::size_t i = 0; i < kSuitePackages.size(); ++i) {
+        const bool newer = newer_locked(now, i);
+        any_newer = any_newer || newer;
         out["Packages"].push_back({{"Name", kSuitePackages[i].name},
                                    {"Title", kSuitePackages[i].title},
                                    {"InstalledVersion", or_null(now.installed[i])},
-                                   {"LatestVersion", or_null(checked ? latest_[i] : std::nullopt)}});
+                                   {"LatestVersion", or_null(checked ? latest_[i] : std::nullopt)},
+                                   {"UpdateAvailable", newer}});
         if (!now.installed[i]) out["Missing"].push_back(kSuitePackages[i].name);
     }
+    out["UpdateAvailable"] = any_newer;
     out["CheckedAt"] =
         checked_at_
             ? nlohmann::json(std::chrono::duration_cast<std::chrono::seconds>(checked_at_->time_since_epoch()).count())
             : nlohmann::json(nullptr);
     out["CheckInProgress"] = check_in_flight_;
     out["CheckError"] = or_null(check_error_);
+    out["CheckErrorCode"] = check_block_ ? nlohmann::json(check_block_->code) : nlohmann::json(nullptr);
     const auto block = block_locked(now);
     out["CanInstall"] = !block;
     out["BlockedCode"] = block ? nlohmann::json(block->code) : nlohmann::json(nullptr);
     out["BlockedText"] = block ? nlohmann::json(block->text) : nlohmann::json(nullptr);
     const auto& step = now.transcript.step;
-    const auto& failure = now.transcript.failure_code;
     nlohmann::json& installer = out["Installer"];
     installer["State"] = now.state;
     installer["Step"] = step ? nlohmann::json(kSuiteSteps[*step]) : nlohmann::json(nullptr);
     installer["StepIndex"] = step ? *step + 1 : 0;
     installer["StepCount"] = kSuiteSteps.size();
-    installer["FailureCode"] = failure.empty() ? nlohmann::json(nullptr) : nlohmann::json(failure);
+    installer["StartedAt"] = or_null(now.transcript.started_at);
+    installer["PutBack"] = null_if_empty(now.transcript.put_back);
+    installer["FailureCode"] = null_if_empty(now.transcript.failure_code);
     installer["Detail"] = now.detail;
     installer["Log"] = now.log;
     return out;
@@ -277,6 +401,8 @@ void SuiteInstallManager::fetch_index() {
                                                         SoftwareUpdateManager::kFetchTimeout);
         std::transform(kSuitePackages.begin(), kSuitePackages.end(), latest.begin(),
                        [&index](const SuitePackage& package) { return find_package_version(index, package.name); });
+        auto& ara_server = latest[kAraServer];
+        if (ara_server && compare_debian_versions(*ara_server, kAraServerMinimum) < 0) ara_server.reset();
         log_info("Suite install check: the download server was read");
     } catch (const UpdateFetchError& e) {
         error = e.what();
@@ -331,12 +457,12 @@ nlohmann::json SuiteInstallManager::install(const SuiteRigCheck& rig_check) {
                 self.install_in_flight_ = false;
             }
         } clear_in_flight{*this};
-        log_info("Suite install: installing the missing parts");
+        log_info("Suite install: installing and updating the parts");
         installer_->start_installer();
     }
     return status(rig_check);
 }
 
-bool SuiteInstallManager::running() { return installer_->installer_state().state == "running"; }
+bool SuiteInstallManager::running() { return read_host().state == "running"; }
 
 }  // namespace alpacahttp::util

@@ -439,6 +439,9 @@ target_link_libraries(alpacahttp
         ZLIB::ZLIB
         PkgConfig::SYSTEMD
         CURL::libcurl
+    PRIVATE
+        # Asks Ara Server whether it is busy (src/util/suite_install.cpp)
+        alpacacore_http_client
 )
 
 # Both QHY and ZWO SDKs define isLeapYear() at file scope — silence the
@@ -872,7 +875,9 @@ if(ALPACAHTTP_BUILD_TESTS)
     # helper, unit and polkit rule (docs/suite-install.md).
     add_executable(test_suite_install tests/test_suite_install.cpp)
     target_link_libraries(test_suite_install alpacahttp)
-    target_include_directories(test_suite_install PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    # fake_http_client.h stands for Ara Server's busy question.
+    target_include_directories(test_suite_install PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/../AlpacaCore/tests)
     target_compile_definitions(test_suite_install PRIVATE
         ALPACAHTTP_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
     add_test(NAME test_suite_install COMMAND test_suite_install)

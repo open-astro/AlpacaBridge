@@ -12,6 +12,7 @@
 
 #include <alpacacore/camera_driver.h>
 #include <alpacacore/device_registry.h>
+#include <alpacacore/util/http_client.h>
 #include <alpacahttp/server.h>
 #include <alpacahttp/util/logging_adapter.h>
 #include <alpacahttp/util/socket_utils.h>
@@ -93,7 +94,8 @@ Server::Server(const Config& config, SystemCalls calls)
         std::make_unique<util::SystemSoftwareUpdateBackend>(util::kSuiteInstallerUnit, util::kSuiteLogPath,
                                                             util::kChannelDropInPath, util::kChannelLogPath),
         std::make_unique<util::SystemSoftwareUpdateBackend>(util::kDefaultInstallerUnit, util::kUpdateLogPath,
-                                                            util::kChannelDropInPath, util::kChannelLogPath)));
+                                                            util::kChannelDropInPath, util::kChannelLogPath),
+        alpacacore::util::make_curl_http_client(std::string("AlpacaBridge/") + alpacahttp::kVersion)));
 
     // The reactor's wake pipe lives as long as the Server. Non-blocking on
     // both ends: a wake is one byte, and a full pipe already means a wake is

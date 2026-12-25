@@ -11,7 +11,7 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 // Suite install (docs/suite-install.md): the helper's transcript, dpkg's status file, the manager's policy over
-// scripted backends, and the shipped helper, unit and polkit rule. The helper itself runs in
+// scripted backends and a scripted Ara Server, and the shipped helper, units and polkit rule. The helper itself runs in
 // containers (scripts/tests/suite_install/run.sh); test_routing_connect_and_device_numbers covers the endpoints.
 
 #include <alpacahttp/suite_install.h>
@@ -38,10 +38,12 @@
 #include <utility>
 #include <vector>
 
+#include "fake_http_client.h"
 #include "test_assert.h"
 
 namespace {
 
+using alpacacore::test::FakeHttpClient;
 using alpacahttp::util::FetchFailure;
 using alpacahttp::util::find_installed_version;
 using alpacahttp::util::InstallerState;
@@ -95,16 +97,19 @@ std::string dpkg_stanza(const std::string& package, const std::string& version,
            "\nDescription: x\n\n";
 }
 
-// The manager on a host of its own: a dpkg status file and a transcript in a fresh directory. Idle rig.
+// The manager on a host of its own: a dpkg status file, a transcript and a journal in a fresh directory. Idle rig,
+// and nobody listens on Ara Server's port.
 struct Host {
     std::filesystem::path dir;
+    FakeHttpClient ara_server;
     FakeBackend* installer = nullptr;
     FakeBackend* updater = nullptr;
     std::optional<SuiteBlock> rig;
     std::unique_ptr<SuiteInstallManager> manager;
 
     // spare_bytes: 0 is a disk with room, the largest number a full one.
-    explicit Host(const std::string& packages_url = kDefaultPackagesUrl, std::uintmax_t spare_bytes = 0) {
+    explicit Host(const std::string& packages_url = kDefaultPackagesUrl, std::uintmax_t spare_bytes = 0,
+                  std::chrono::seconds repair_wait = std::chrono::hours(1)) {
         std::string tmpl = (std::filesystem::temp_directory_path() / "suite-install-XXXXXX").string();
         EXPECT(::mkdtemp(tmpl.data()) != nullptr);
         dir = tmpl;
@@ -114,9 +119,11 @@ struct Host {
         updater = update_units.get();
         manager = std::make_unique<SuiteInstallManager>(
             alpacahttp::util::SuiteInstallSettings{packages_url, (dir / "status").string(),
-                                                   (dir / "suite.log").string(), spare_bytes},
-            std::move(suite_unit), std::move(update_units));
+                                                   (dir / "suite.log").string(), spare_bytes,
+                                                   (dir / "put-back").string(), repair_wait},
+            std::move(suite_unit), std::move(update_units), ara_server.client());
         installed({"alpacabridge"});
+        ara_server.refuse_next(1000);
     }
     ~Host() {
         std::error_code ignored;
@@ -134,7 +141,32 @@ struct Host {
                                                                               : "3.1.0");
         }
     }
+    // All three, in these versions.
+    void versions(const std::string& bridge, const std::string& server, const std::string& guider) const {
+        std::ofstream(dir / "status") << dpkg_stanza("alpacabridge", bridge)
+                                      << dpkg_stanza("openastroara-server", server)
+                                      << dpkg_stanza("openastro-guider", guider);
+    }
+    // What the download server has.
+    void index(const std::string& bridge, const std::string& server, const std::string& guider) const {
+        installer->index = "Package: alpacabridge\nVersion: " + bridge +
+                           "\n\nPackage: openastroara-server\nVersion: " + server +
+                           "\n\nPackage: openastro-guider\nVersion: " + guider + "\n";
+    }
     void transcript(const std::string& text) const { std::ofstream(dir / "suite.log") << text; }
+    // The helper is changing installed parts, or was cut off while it did.
+    void journal(bool there) const {
+        if (there) {
+            std::ofstream(dir / "put-back") << "started t\n";
+        } else {
+            std::filesystem::remove(dir / "put-back");
+        }
+    }
+    void ara_server_says(const std::string& body, long status = 200) {
+        ara_server.refuse_next(0);
+        ara_server.set_status(status);
+        ara_server.set_body_source([body] { return body; });
+    }
 
     nlohmann::json status() { return manager->status(rig_check()); }
     nlohmann::json check() { return manager->check(rig_check()); }
@@ -155,6 +187,8 @@ struct Host {
 };
 
 const std::vector<std::string> kAll = {"alpacabridge", "openastroara-server", "openastro-guider"};
+const std::string kStarted = "=== AlpacaBridge suite install started 2026-12-25T16:36:08Z\n";
+constexpr std::int64_t kStartedAt = 1798216568;
 const std::string kCutOff = "=== STEP: check t\n=== STEP: install t\nUnpacking ...\n";
 const std::string kSucceeded =
     "=== STEP: verify t\n=== RESULT: success 2026-12-25T16:36:12Z Installed: Ara Server 0.9.0\n";
@@ -203,6 +237,22 @@ int main() {
     }
 
     {
+        // case: a suite transcript names its run and tells how far the way back is
+        const auto run = parsed(kStarted + kCutOff);
+        EXPECT(run.started_at == kStartedAt && run.put_back.empty());
+        EXPECT(!parsed(kCutOff).started_at);
+        EXPECT(!parsed("=== AlpacaBridge suite install started soon\n").started_at);
+        std::string log = kStarted + kCutOff;
+        for (const char* state : {"running", "done", "failed"}) {
+            log += "=== PUT BACK: " + std::string(state) + " t\n";
+            const auto back = parsed(log);
+            EXPECT(back.put_back == state && !back.finished);
+            EXPECT(back.step == 3U);  // it stays at the step that failed
+        }
+        EXPECT(parsed(log + "=== PUT BACK: sideways t\n").put_back == "failed");
+    }
+
+    {
         // case: an installed version is one that dpkg has fully installed
         const auto version = [](const std::string& status, const char* package) {
             std::istringstream in(status);
@@ -224,24 +274,114 @@ int main() {
         // case: the suite status is the sample that the Ara app is tested with
         const auto samples =
             nlohmann::json::parse(read_file(repo_root / "AlpacaHTTP/tests/fixtures/suite_status.json"));
-        Host host;
-        const auto expect_sample = [&](const char* name) {
+        const auto expect_sample = [&](Host& host, const char* name) {
+            const auto& sample = samples[name];
             auto status = host.status();
-            EXPECT(status["CheckedAt"].is_number_integer());
-            EXPECT(status["CheckedAt"] > 1790535600);
-            status["CheckedAt"] = 1790535600;
-            if (status != samples[name]) std::cerr << name << ": " << status.dump(2) << "\n";
-            EXPECT(status == samples[name]);
+            EXPECT(status["CheckedAt"].is_null() == sample["CheckedAt"].is_null());
+            if (status["CheckedAt"].is_number_integer() && status["CheckedAt"] > sample["CheckedAt"]) {
+                status["CheckedAt"] = sample["CheckedAt"];
+            }
+            // The transcript always says when the run began; some samples show only its end.
+            std::string log = status["Installer"]["Log"];
+            if (log.rfind(kStarted, 0) == 0 && sample["Installer"]["Log"] != log) log.erase(0, kStarted.size());
+            status["Installer"]["Log"] = log;
+            if (status != sample) std::cerr << name << ": " << status.dump(2) << "\n";
+            EXPECT(status == sample);
         };
-        host.check();
-        expect_sample("missing");
-        host.installer->state.state = "running";
-        host.transcript(samples["running"]["Installer"]["Log"]);
-        expect_sample("running");
-        host.installer->state.state = "failed";
-        host.transcript(samples["failed"]["Installer"]["Log"]);
-        host.installed(kAll);
-        expect_sample("failed");
+        const auto log_of = [&](const char* name) {
+            const std::string log = samples[name]["Installer"]["Log"];
+            return log.rfind(kStarted, 0) == 0 ? log : kStarted + log;
+        };
+        {
+            Host host;
+            host.check();
+            expect_sample(host, "missing");
+        }
+        {
+            Host host;
+            host.installed(kAll);
+            host.index("7.2.0", "0.9.1", "3.1.0");
+            host.check();
+            expect_sample(host, "update_available");
+            host.rig = SuiteBlock{"tracking", "EQ6-R is tracking. Stop tracking or disconnect it, then try again."};
+            expect_sample(host, "blocked");
+            host.rig.reset();
+            host.versions("7.2.0", "0.9.1", "3.1.0");
+            expect_sample(host, "up_to_date");
+            host.versions("7.2.0", "0.9.0", "3.1.0");
+            host.installer->state.state = "failed";
+            host.transcript(log_of("put_back"));
+            expect_sample(host, "put_back");
+        }
+        {
+            // A new daemon in the middle of the run: the check is forgotten, the run is not.
+            Host host;
+            host.versions("7.2.0", "0.9.0", "3.1.0");
+            host.installer->state.state = "running";
+            host.journal(true);
+            host.transcript(log_of("running"));
+            expect_sample(host, "running");
+            host.versions("7.2.0", "0.9.1", "3.1.0");
+            host.installer->state.state = "idle";
+            host.journal(false);
+            host.transcript(log_of("succeeded"));
+            expect_sample(host, "succeeded");
+        }
+        {
+            Host host;
+            host.installed(kAll);
+            host.check();
+            host.installer->state.state = "failed";
+            host.transcript(log_of("failed"));
+            expect_sample(host, "failed");
+        }
+    }
+
+    {
+        // case: an installed part with a newer version on the download server is an update, by dpkg's order
+        const auto newer = [](const nlohmann::json& status) {
+            std::vector<bool> parts;
+            for (const auto& package : status["Packages"]) parts.push_back(package["UpdateAvailable"]);
+            EXPECT(status["UpdateAvailable"] == (parts[0] || parts[1] || parts[2]));
+            return parts;
+        };
+        using Parts = std::vector<bool>;
+        Host host;
+        host.versions("7.1.0", "0.9.0~~nightly", "3.10.0");
+        EXPECT(newer(host.status()) == Parts({false, false, false}));  // unknown before a check
+        host.index("7.1.0", "0.9.0", "3.9.0");
+        EXPECT(newer(host.check()) == Parts({false, true, false}));
+        EXPECT(host.status()["CanInstall"] == true);
+        host.versions("7.2.0~~own", "0.9.0", "3.9.0");  // a newer one of their own stays
+        EXPECT(newer(host.status()) == Parts({false, false, false}));
+        EXPECT(host.status()["BlockedCode"] == "nothing_missing");
+        host.installed({"openastroara-server"});  // a part that is not there is missing, not old
+        host.index("7.1.0", "0.9.1", "3.1.0");
+        EXPECT(newer(host.check()) == Parts({false, true, false}));
+        EXPECT(host.status()["Missing"].size() == 2);
+        // Of the other channel nothing is known.
+        host.installer->channel = UpdateChannel::Beta;
+        EXPECT(newer(host.status()) == Parts({false, false, false}));
+        // After a check that failed either.
+        host.installer->channel = UpdateChannel::Stable;
+        host.installer->fetch_failure = FetchFailure::NoInternet;
+        EXPECT(newer(host.check()) == Parts({false, false, false}));
+    }
+
+    {
+        // case: an Ara Server from before the suite install counts as not on the download server
+        for (const auto& [version, counts] :
+             {std::pair{"0.8.9", false}, {"0.9.0~~", true}, {"0.9.0~beta1", true}, {"0.9.0", true}}) {
+            Host host;
+            host.index("7.1.0", version, "3.1.0");
+            const auto status = host.check();
+            EXPECT(status["Packages"][1]["LatestVersion"].is_null() != counts);
+            EXPECT((status["BlockedCode"] == "not_on_server") != counts);
+        }
+        Host host;
+        host.versions("7.1.0", "0.8.0", "3.1.0");
+        host.index("7.1.0", "0.8.9", "3.1.0");
+        EXPECT(host.check()["UpdateAvailable"] == false);
     }
 
     {
@@ -270,6 +410,7 @@ int main() {
             host.installer->fetch_failure = failure;
             const auto status = host.check();
             EXPECT(status["CheckError"] == "Update check failed: scripted");
+            EXPECT(status["CheckErrorCode"] == code);
             EXPECT(status["BlockedCode"] == code);
             // The technical reason for a bug report, plain words for the page.
             EXPECT(status["BlockedText"].get<std::string>().find("scripted") == std::string::npos);
@@ -277,7 +418,14 @@ int main() {
         }
         host.installer->fetch_failure.reset();
         const auto status = host.check();
-        EXPECT(status["CheckError"].is_null() && status["CanInstall"] == true);
+        EXPECT(status["CheckError"].is_null() && status["CheckErrorCode"].is_null() && status["CanInstall"] == true);
+        // With nothing missing it blocks nothing, but it is told.
+        host.installed(kAll);
+        host.installer->fetch_failure = FetchFailure::NoInternet;
+        const auto complete = host.check();
+        EXPECT(complete["CheckErrorCode"] == "no_internet" && complete["BlockedCode"] == "nothing_missing");
+        host.transcript(kStartFailed);  // a run that failed can start again at a dark site
+        EXPECT(host.status()["CanInstall"] == true);
     }
 
     {
@@ -383,6 +531,169 @@ int main() {
         EXPECT(host.check()["BlockedText"] == "Ara Server is not on the download server yet.");
         host.installed({"alpacabridge", "openastroara-server"});  // only what is missing must be there
         EXPECT(host.status()["CanInstall"] == true);
+    }
+
+    {
+        // case: a suite install waits for an Ara Server that works or gives no clear answer
+        struct Answer {
+            const char* what;
+            const char* code;  // nullptr: free
+            std::function<void(Host&)> make;
+        };
+        const auto says = [](const char* body, long status = 200) {
+            return [body, status](Host& host) { host.ara_server_says(body, status); };
+        };
+        const std::vector<Answer> answers = {
+            {"free", nullptr, says(R"({"busy":false,"reason":null})")},
+            {"nobody listens", nullptr, [](Host&) {}},
+            {"a plan runs", "busy", says(R"({"busy":true,"reason":"plan"})")},
+            {"the mount tracks", "tracking", says(R"({"busy":true,"reason":"tracking"})")},
+            {"no reason", "busy", says(R"({"busy":true})")},
+            {"an older one", "busy", says("", 404)},
+            {"an error that looks free", "busy", says(R"({"busy":false})", 500)},
+            {"no JSON", "busy", says("busy:false")},
+            {"another answer", "busy", says(R"({"ok":true})")},
+            {"no answer in time", "busy",
+             [](Host& host) {
+                 host.ara_server.refuse_next(0);
+                 host.ara_server.fail_next(1000);
+             }},
+        };
+        for (const auto& answer : answers) {
+            Host host;
+            answer.make(host);
+            const auto status = host.status();
+            const auto want = answer.code == nullptr ? nlohmann::json(nullptr) : nlohmann::json(answer.code);
+            if (status["BlockedCode"] != want) std::cerr << answer.what << ": " << status.dump(2) << "\n";
+            EXPECT(status["BlockedCode"] == want);
+            const auto asked = host.ara_server.requests();
+            EXPECT(asked.size() == 1 && asked[0].method == "GET");
+            EXPECT(asked[0].url == "http://127.0.0.1:5555/api/v1/server/busy");
+            EXPECT(asked[0].timeout == std::chrono::seconds(2));
+            if (answer.code == nullptr) {
+                host.install();
+                EXPECT(host.installer->starts == 1);
+                EXPECT(host.ara_server.calls() == 2);  // again right before the start
+            } else {
+                EXPECT(status["BlockedText"] == host.install_refusal().second);
+                EXPECT(host.installer->starts == 0);
+            }
+        }
+    }
+
+    {
+        // case: something that works comes before a mount that only tracks, whoever says it
+        const auto blocked = [](const char* own, const char* server_reason) {
+            Host host;
+            host.rig = SuiteBlock{own, "Own words."};
+            host.ara_server_says(R"({"busy":true,"reason":")" + std::string(server_reason) + "\"}");
+            const auto status = host.status();
+            return std::pair<std::string, bool>(status["BlockedCode"], status["BlockedText"] == "Own words.");
+        };
+        EXPECT(blocked("tracking", "exposure") == std::pair(std::string("busy"), false));
+        EXPECT(blocked("tracking", "tracking") == std::pair(std::string("tracking"), true));
+        EXPECT(blocked("busy", "tracking") == std::pair(std::string("busy"), true));
+        Host host;
+        host.rig = SuiteBlock{"tracking", "Own words."};
+        host.ara_server_says(R"({"busy":false,"reason":null})");
+        EXPECT(host.status()["BlockedCode"] == "tracking");
+    }
+
+    {
+        // case: Ara Server is asked only when there is something to install and no run is going
+        Host host;
+        int own = 0;
+        const auto asks = [&](bool install = false) {
+            own = 0;
+            const int before = host.ara_server.calls();
+            const alpacahttp::util::SuiteRigCheck rig = [&own] {
+                ++own;
+                return std::optional<SuiteBlock>();
+            };
+            if (install) {
+                host.manager->install(rig);
+            } else {
+                host.manager->status(rig);
+            }
+            return std::pair(own, host.ara_server.calls() - before);
+        };
+        EXPECT(asks() == std::pair(1, 1));
+        host.installed(kAll);
+        EXPECT(asks() == std::pair(0, 0));  // nothing to do: nobody looks at the rig
+        host.installer->state.state = "running";
+        EXPECT(asks() == std::pair(1, 0));  // the helper asks this server for its own devices
+        host.installer->state.state = "unavailable";
+        EXPECT(asks() == std::pair(0, 0));
+        host.installer->state.state = "idle";
+        host.transcript(kStartFailed);
+        EXPECT(asks(true) == std::pair(2, 1));  // before the start, and for the answer after it
+    }
+
+    {
+        // case: an update that was cut off is shown as going back until its repair is over
+        Host host;
+        host.versions("7.2.0", "0.9.0", "3.1.0");
+        host.transcript(kStarted + kCutOff);
+        host.journal(true);
+        // The host starts again: this server is there before the repair unit has started the helper.
+        const auto expect_going_back = [&](const char* step) {
+            const auto status = host.status();
+            const auto& installer = status["Installer"];
+            EXPECT(installer["State"] == "running" && installer["PutBack"] == "running");
+            EXPECT(installer["StartedAt"] == kStartedAt && installer["Step"] == step);
+            EXPECT(installer["FailureCode"].is_null() && installer["Detail"] == "Putting the old versions back.");
+            EXPECT(status["BlockedCode"] == "other_update_running");
+            EXPECT(host.manager->running());
+        };
+        expect_going_back("install");
+        host.installer->state.state = "running";
+        host.transcript(kStarted + kCutOff + "=== PUT BACK: running t\n");
+        expect_going_back("install");
+        // Over: the helper has written its result and deleted its journal.
+        host.transcript(kStarted + kCutOff + "=== PUT BACK: running t\n=== PUT BACK: done t\n" +
+                        "=== RESULT: failure t code=interrupted The update was cut off. The old version is back.\n");
+        host.journal(false);
+        host.installer->state.state = "failed";
+        auto status = host.status();
+        EXPECT(status["Installer"]["State"] == "failed" && status["Installer"]["PutBack"] == "done");
+        EXPECT(status["Installer"]["FailureCode"] == "interrupted" && status["CanInstall"] == true);
+        EXPECT(!host.manager->running());
+        // Over, and the full disk took no more lines.
+        host.transcript(kStarted + kCutOff + "=== PUT BACK: running t\n");
+        status = host.status();
+        EXPECT(status["Installer"]["State"] == "failed" && status["Installer"]["PutBack"] == "failed");
+        // The transcript was lost with the power: some hosts keep /var/log in memory.
+        std::filesystem::remove(host.dir / "suite.log");
+        host.installer->state.state = "idle";
+        host.journal(true);
+        status = host.status();
+        EXPECT(status["Installer"]["State"] == "running" && status["Installer"]["PutBack"] == "running");
+        // Cut off after the result was written: that one counts.
+        host.transcript(kStarted + kSucceeded);
+        EXPECT(host.status()["Installer"]["State"] == "succeeded");
+    }
+
+    {
+        // case: a repair that does not begin is not waited for without end, and can be started
+        Host host(kDefaultPackagesUrl, 0, std::chrono::seconds(0));
+        host.versions("7.2.0", "0.9.0", "3.1.0");
+        host.journal(true);
+        for (const std::string& log :
+             {kStarted + kCutOff, kStarted + kCutOff + "=== PUT BACK: running t\n", std::string()}) {
+            host.transcript(log);
+            const auto status = host.status();
+            EXPECT(status["Installer"]["State"] == "failed" && status["Installer"]["PutBack"] == "failed");
+            EXPECT(status["Installer"]["FailureCode"] == "interrupted");
+            EXPECT(status["CanInstall"] == true && !host.manager->running());
+        }
+        host.install();
+        EXPECT(host.installer->starts == 1);
+        // Each one has its own time to wait.
+        Host patient(kDefaultPackagesUrl, 0, std::chrono::hours(1));
+        patient.journal(true);
+        EXPECT(patient.manager->running());
+        patient.journal(false);
+        EXPECT(!patient.manager->running());
     }
 
     {
@@ -512,6 +823,7 @@ int main() {
         // case: the suite helper and its unit name the packages, steps, codes and files that the daemon knows
         const std::string helper = read_file(repo_root / "debian/alpacabridge-suite-install");
         const std::string unit = read_file(repo_root / "debian/alpacabridge-suite.service");
+        const std::string repair = read_file(repo_root / "debian/alpacabridge-suite-repair.service");
         std::string packages;
         for (const auto& package : kSuitePackages) {
             packages += (packages.empty() ? "" : " ") + std::string(package.name);
@@ -544,13 +856,32 @@ int main() {
         EXPECT(log.parent_path().parent_path() == "/var/log");
         EXPECT(unit.find("\nLogsDirectory=" + log.parent_path().filename().string() + "\n") != std::string::npos);
         EXPECT(unit.find("\nUser=") == std::string::npos);
+        // The journal is a file of root too, and what the repair unit looks for.
+        const std::filesystem::path journal = alpacahttp::util::kSuiteJournalPath;
+        EXPECT(helper.find("\nSTATE=" + journal.parent_path().string() + "\n") != std::string::npos);
+        EXPECT(helper.find("\nJOURNAL=\"$STATE/" + journal.filename().string() + "\"\n") != std::string::npos);
+        EXPECT(journal.parent_path().parent_path() == "/var/lib");
+        EXPECT(unit.find("\nStateDirectory=" + journal.parent_path().filename().string() + "\n") != std::string::npos);
+        EXPECT(repair.find("\nConditionPathExists=" + journal.string() + "\n") != std::string::npos);
+        // The repair starts the same unit, before the two parts that must not run until it is over, and after a kill.
+        EXPECT(repair.find("/usr/bin/systemctl start " + std::string(alpacahttp::util::kSuiteInstallerUnit) + ";") !=
+               std::string::npos);
+        EXPECT(repair.find("\nBefore=openastro-guider.service openastroara-server.service\n") != std::string::npos);
+        EXPECT(unit.find("\nOnFailure=alpacabridge-suite-repair.service\n") != std::string::npos);
+        // The marker lines, as the daemon reads them.
+        EXPECT(helper.find("mark \"AlpacaBridge suite install started $started\"") != std::string::npos);
+        for (const char* state : {"running", "done", "failed"}) {
+            EXPECT(helper.find("mark \"PUT BACK: " + std::string(state) + " $(stamp)\"") != std::string::npos);
+        }
+        EXPECT(helper.find("\nARA_SERVER_MINIMUM='" + std::string(alpacahttp::util::kAraServerMinimum) + "'\n") !=
+               std::string::npos);
         // Both sides call the same disk full.
         EXPECT(helper.find("\nSPARE_KB=" + std::to_string(alpacahttp::util::kSuiteSpareBytes / 1024) + "\n") !=
                std::string::npos);
         // Nothing is passed in, no step limit ends a dpkg run, and nothing starts it at boot.
         EXPECT(unit.find("\nExecStart=/usr/libexec/alpacabridge/suite-install\n") != std::string::npos);
         EXPECT(unit.find("\nTimeoutStartSec=infinity\n") != std::string::npos);
-        EXPECT(unit.find("\n[Install]\n") == std::string::npos);
+        EXPECT(unit.find("\n[Install]\n") == std::string::npos && repair.find("\n[Install]\n") == std::string::npos);
         for (const char* never : {"upgrade -", "dist-upgrade", "full-upgrade", "autoremove", "apt-get remove"}) {
             EXPECT(helper.find(never) == std::string::npos);
         }
@@ -558,6 +889,10 @@ int main() {
         EXPECT(rules.find("/usr/lib/systemd/system/" + std::string(alpacahttp::util::kSuiteInstallerUnit) + "\n") !=
                std::string::npos);
         EXPECT(rules.find("/usr/libexec/alpacabridge/suite-install\n") != std::string::npos);
+        EXPECT(rules.find("/usr/lib/systemd/system/alpacabridge-suite-repair.service\n") != std::string::npos);
+        EXPECT(rules.find("/usr/lib/systemd/system/multi-user.target.wants/alpacabridge-suite-repair.service\n") !=
+               std::string::npos);
+        EXPECT(rules.find("\tdh_installsystemd alpacabridge.service\n") != std::string::npos);
     }
 
     std::cout << "Suite install tests passed\n";
