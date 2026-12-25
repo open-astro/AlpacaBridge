@@ -254,11 +254,12 @@ private:
         GotoReply slew_to_ra_dec() const {
             return call([](auto& p) { return p.slew_to_ra_dec(); });
         }
-        // Every :Q# is owed until the stop check verifies it, sent or not (relink_stop_, #4029).
-        void stop_slewing() const {
-            driver_.relink_stop_.owe();
+        // A :Q# is owed until the stop check verifies it, sent or not (relink_stop_, #4029), but not with `owed` false:
+        // the AbortSlew of a mount at rest.
+        void stop_slewing(bool owed = true) const {
+            if (owed) driver_.relink_stop_.owe();
             call([](auto& p) { p.stop_slewing(); });
-            driver_.relink_stop_.owe(driver_.clock_.now());
+            if (owed) driver_.relink_stop_.owe(driver_.clock_.now());
         }
         void set_tracking(bool tracking) const {
             call([tracking](auto& p) {
@@ -577,8 +578,9 @@ public:
         const auto end_session = [&](bool link_was_lost) {
             if (link_was_lost) {
                 StateLock state(lock_gate_, StateLock::Mode::State);
+                // A stop that was not verified counts: the mount may not have obeyed it (#3348).
                 relink_stop_.note_link_lost(slew_in_progress_ || axis_move_active_primary_ ||
-                                            axis_move_active_secondary_);
+                                            axis_move_active_secondary_ || stop_unverified_locked());
             }
             // A disconnect, or a connect over a lost link (decision 0009 rule 4), ends the session's bodies
             // first, with no driver lock held: the clock-sync body and the slew dispatch take both locks, so a
@@ -1687,6 +1689,11 @@ public:
         if (stop_unverified_locked()) {
             return true;
         }
+        return motion_reported_locked(frame);
+    }
+
+    // What Slewing reports as motion, stored errors and stop checks left out.
+    bool motion_reported_locked(const PolledFrame& frame) const {
         if (axis_move_active_primary_ || axis_move_active_secondary_) {
             return true;
         }
@@ -2228,8 +2235,10 @@ public:
         // open-astro#768: the stop is sent even when the frame says the
         // mount is not slewing; that frame can lag a GOTO the mount accepted.
         const Wire protocol = wire();
+        const PolledFrame held = held_frame_locked();
+        const bool owed = !held.status_known || motion_reported_locked(held);
         try {
-            protocol.stop_slewing();
+            protocol.stop_slewing(owed);
         } catch (const std::exception& e) {
             throw_if_link_lost();
             // #3921: the motion goes on, so its claim (its deadline) and a stored error stay. An earlier stop's check

@@ -206,6 +206,7 @@ TEST_CASE("Sky-Watcher - shared motion scenarios", "[skywatcher][telescope][unit
                  {Scenario::NewMotionEndsOwedStop, "its Disconnect stops both axes, so no GOTO runs on"},
                  {Scenario::RepeatedMotionEndsOwedStop, "its Disconnect stops both axes, so no Park runs on"},
                  {Scenario::ObeyedStopOwesNothing, "it has no other client: the driver runs the GOTO itself"},
+                 {Scenario::IdleStopOwesNothing, "it has no other client: the driver runs the GOTO itself"},
                  {Scenario::VerifiedStopOwesNothing,
                   "the driver runs a GOTO itself, so no other client's runs on the board"},
                  {Scenario::SetParkAfterReconnect, "its Disconnect stops both axes, so no GOTO runs on"},

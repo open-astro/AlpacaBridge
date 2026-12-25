@@ -2485,10 +2485,11 @@ public:
     // so one lost command cannot skip the others (#781). They go through Wire: the operation lock keeps
     // them together, and mutex_ is free while they are on the wire (decision 0016, #1449). Returns the
     // first error, empty when every stop went out; `on_failure`, when set, also sees each failure with the
-    // command it was. A :Q# is owed until its check verifies it, sent or not (relink_stop_, #4029).
+    // command it was. A :Q# is owed until its check verifies it, sent or not (relink_stop_, #4029), but not with
+    // `owed` false: the AbortSlew of a mount at rest.
     std::string send_stops_locked(bool abort_goto, std::initializer_list<int> directions,
                                   const std::function<void(const char*, const std::string&)>& on_failure = nullptr,
-                                  std::string stop_error = {}) const {
+                                  bool owed = true, std::string stop_error = {}) const {
         const Wire protocol = wire();
         const auto try_stop = [&](const char* what, const std::function<void()>& stop) {
             std::string error;
@@ -2517,7 +2518,7 @@ public:
             const bool last = --left == 0;
             try_stop("axis stop", [&protocol, dir, last]() { protocol.move_axis_stop(dir, last); });
         }
-        if (abort_goto) relink_stop_.owe(stop_error.empty() ? std::optional(clock_.now()) : std::nullopt);
+        if (abort_goto && owed) relink_stop_.owe(stop_error.empty() ? std::optional(clock_.now()) : std::nullopt);
         return stop_error;
     }
 
@@ -2616,11 +2617,13 @@ public:
                 driver->motion_error_.reset();
             }
         } drop_watch{this};
+        const bool started = manual_axis_slewing_[0] || manual_axis_slewing_[1] || slew_hold_.active(clock_.now());
+        const bool owed = started || shows_motion(frame_status_locked());  // #4029: nothing for a mount at rest
         cancel_motion_locked(util::MotionOwner::kBothAxes);  // also ends a Park or FindHome still finishing (#1430)
         watched_motion_ = watched_slew;
         begin_motion_command_locked();
         // Every stop on its own, so one lost command cannot skip the others (#781).
-        const std::string stop_error = send_stops_locked(true, {0, 1, 2, 3});
+        const std::string stop_error = send_stops_locked(true, {0, 1, 2, 3}, nullptr, owed);
         if (!stop_error.empty()) {
             // The mount may still be moving: leave Slewing as it was, but
             // stop re-sending a MoveAxis the client asked to end.
@@ -2630,7 +2633,7 @@ public:
         }
         // #3907: a :GU# from before the stops may be from before the motion too, so it does not show what they left
         // moving.
-        if (manual_axis_slewing_[0] || manual_axis_slewing_[1] || slew_hold_.active(clock_.now())) {
+        if (started) {
             status_read_since_move_ = false;
         }
         slew_hold_.clear();

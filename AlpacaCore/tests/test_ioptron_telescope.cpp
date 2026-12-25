@@ -4554,15 +4554,18 @@ TEST_CASE("iOptron Telescope Driver - an Alt/Az slew is refused while Tracking i
     }
 }
 
-// #4029: AbortSlew sends its :Q# before the refusal, and a parked mount is at rest.
+// #4029: AbortSlew sends its :Q# before the refusal. With no status read yet, only that read shows a mount at rest.
 TEST_CASE("iOptron AbortSlew - the stop of a parked mount is not sent again by the next Connect",
           "[ioptron][telescope][unit][fake]") {
     alpacacore::test::FakeTaskClock clock;
     alpacacore::test::FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
     REQUIRE(mount.ok());
     mount.set_system_status(6);
+    mount.set_fail_reads(true);  // the Connect gets no status
     auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope(0, loopback_endpoint(mount.port()), clock);
     driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    mount.set_fail_reads(false);
     require_alpaca_error([&] { driver->abort_slew(); }, alpacacore::AlpacaError::InvalidWhileParked);
     CHECK(mount.count(":Q#") == 1);
     driver->set_connected(false);
@@ -4577,10 +4580,13 @@ TEST_CASE("iOptron AbortSlew - a stop that its check verified is not sent again 
     FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
     REQUIRE(mount.ok());
     FakeTaskClock clock;
+    mount.set_system_status(2);  // it slews at the Connect
     auto driver = hold_driver(mount, clock);
     alpacacore::test::MotionWorker check;
     io::seams_for_testing(*driver).stop_verify_spawn.set(check.spawn());
     io::set_state_poll_paused_for_testing(*driver, true);
+    REQUIRE(driver->get_slewing());
+    mount.set_system_status(1);
     driver->abort_slew();
     REQUIRE(check.parked(clock));
     advance_verify_for(clock, std::chrono::seconds(4));
@@ -5386,11 +5392,8 @@ TEST_CASE("iOptron AbortSlew keeps a refused stop verifier visible to Slewing un
     CHECK(failure.find(reason) != std::string::npos);
     CHECK(slewing_failure(*driver) == failure);
     driver->set_connected(false);
-    io::seams_for_testing(*driver).stop_verify_spawn.set(
-        [](std::function<void()> body) { return std::thread(std::move(body)); });
     driver->set_connected(true);
     CHECK(slewing_failure(*driver).empty());
-    CHECK(mount.count(":Q#") == 2);  // nothing verified the first one (#4029)
 }
 
 TEST_CASE("iOptron motion bound - a MoveAxis left running past its dead-man is stopped",

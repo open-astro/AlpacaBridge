@@ -2107,6 +2107,7 @@ public:
         // claiming between the fence and ":Q".
         std::lock_guard<std::mutex> initiator_lock(initiator_mutex_);
         fence_goto();
+        bool owed = false;
         {
             // #3921: before the ":Q", which can fail: the stop check then sends it again. Not during a jog, a Park or a
             // FindHome, which keep their own limit when it fails: a later ":Q" would stop a Park that then reads as
@@ -2115,9 +2116,13 @@ public:
             if (!jog_park_or_home_locked()) {
                 if (goto_watch_) goto_watch_->target.reset();  // where this GOTO stops is no missed target
                 stop_unsent_ = true;
-                request_stop_verify_locked();
+                stop_verify_pending_ = true;
             }
-            relink_stop_.owe();  // #4029: these are owed too, and no poll ends a stop that did not go out
+            // #4029: owed with nothing sent, so no poll ends it. A mount at rest is owed no stop; the frame shows the
+            // motion this driver started too (write_frame_locked()).
+            const auto frame = snapshot_.read();
+            owed = frame && frame->value.status && !frame->value.status->stop_or_tracking;
+            if (owed) relink_stop_.owe();
         }
         seams_.initiator("AbortSlew");
         protocol_.abort_motion();
@@ -2135,7 +2140,7 @@ public:
         // Slewing read must answer normally again.
         clear_last_slew_error_locked();
         // #2408 (#2396 AB-4): a stop the mount did not hear counted as done. The stop check verifies it (#2966).
-        request_stop_verify_locked();
+        request_stop_verify_locked(owed);
     }
 
     void pulse_guide(int direction, int duration) override {
@@ -4062,9 +4067,9 @@ private:
     // (clear_last_slew_error_locked(): a new initiator, AbortSlew, a connect or a disconnect) ends it. Unpark and a
     // stop alone (Sync, SetPark, MoveAxis(axis, 0)) do not: a ":Q" after them stops nothing new.
 
-    void request_stop_verify_locked() {
+    void request_stop_verify_locked(bool owed = true) {
         stop_verify_pending_ = true;
-        relink_stop_.owe(clock_.now());  // #4029: until it is verified
+        if (owed) relink_stop_.owe(clock_.now());  // #4029: until it is verified
     }
 
     // #4029: the mount accepted a GOTO, Park or FindHome, or is parked already, and a stop from before that is not for
@@ -4134,11 +4139,12 @@ private:
             std::lock_guard<std::mutex> lock(mutex_);
             stop_went_out = !stop_unsent_;
         }
-        const auto stop_reached_mount = [&] {
+        const auto stop_reached_mount = [&](bool verified) {
             std::lock_guard<std::mutex> lock(mutex_);
             if (stop_verify_epoch_ != epoch) return;
             stop_unsent_ = false;
             relink_stop_.owe(clock_.now());
+            if (verified) relink_stop_.stop_sent();
         };
         const auto send_stop = [&] {
             if (util::caller_sent_first_stop(first_call, stop_went_out)) return;
@@ -4157,7 +4163,7 @@ private:
             } end_stop{*this};
             ALPACA_LOG_WARN("ZWO", "The stop is not verified; sending :Q again");
             protocol_.abort_motion();
-            stop_reached_mount();
+            stop_reached_mount(/*verified=*/false);
         };
         const auto read_status = [&]() -> std::optional<util::MotionStatusReading> {
             seams_.stop_verify("read_status");  // test seam, no lock held
@@ -4179,11 +4185,7 @@ private:
         const util::StopVerifyHooks hooks{std::cref(send_stop), std::cref(read_status), std::cref(read_position)};
         try {
             if (util::run_verified_stop(ctx, clock_, hooks)) {
-                stop_reached_mount();
-                {
-                    std::lock_guard<std::mutex> lock(mutex_);
-                    if (owns_locked()) relink_stop_.stop_sent();
-                }
+                stop_reached_mount(/*verified=*/true);
                 ALPACA_LOG_DEBUG("ZWO", "The stop is verified");
             }
         } catch (const AlpacaException& ex) {

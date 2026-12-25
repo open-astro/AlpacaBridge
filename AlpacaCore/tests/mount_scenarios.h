@@ -69,6 +69,7 @@ enum class Scenario {
     RepeatedMotionEndsOwedStop,
     VerifiedStopOwesNothing,
     ObeyedStopOwesNothing,
+    IdleStopOwesNothing,
     LostRenewalKeepsCap,
     LostCapStopRaises,
     JogOverHome,
@@ -651,6 +652,7 @@ private:
                      const auto m = make();
                      m->connect();
                      m->go_to(m->state());
+                     const double target = m->driver().get_target_declination();
                      m->call([&] { m->driver().set_connected(false); });
                      m->connect();
                      REQUIRE(m->until([&] { return m->driver().get_slewing(); }));
@@ -662,6 +664,7 @@ private:
                      c.answered ? m->miss_stops(false) : m->lose_stops(false);
                      REQUIRE(m->state().slewing);
                      require_connect_stops(*m);
+                     REQUIRE(std::abs(m->state().dec_degrees - target) > 1);  // stopped on the way, not landed
                  }
              }},
             {Scenario::IgnoredStopOutlivesDisconnect,
@@ -868,6 +871,26 @@ private:
                      (void)m->until([] { return false; }, std::chrono::seconds(15));
                      REQUIRE_FALSE(MountSequence::moving(m->state()));
                      m->call([&] { m->driver().set_connected(false); });
+                     m->other_client_slews();
+                     require_connect_leaves_slew(*m);
+                 }
+             }},
+            {Scenario::IdleStopOwesNothing, "An AbortSlew of a mount at rest owes nothing to the next Connect (#4029)",
+             [make](MountSequence&, const ScenarioTable&) {
+                 for (const std::string& before : std::vector<std::string>{"nothing", "AbortSlew", "landed GOTO"}) {
+                     CAPTURE(before);
+                     const auto m = make();
+                     m->connect();
+                     m->poll();
+                     m->poll();
+                     if (before == "AbortSlew") m->call([&] { m->driver().abort_slew(); });
+                     if (before == "landed GOTO") {
+                         m->go_to(m->state());
+                         REQUIRE(m->until([&] { return !m->state().slewing && !m->driver().get_slewing(); },
+                                          std::chrono::minutes(4)));
+                     }
+                     m->call([&] { m->driver().abort_slew(); });
+                     m->call([&] { m->driver().set_connected(false); });  // before the check of the stop has ended
                      m->other_client_slews();
                      require_connect_leaves_slew(*m);
                  }

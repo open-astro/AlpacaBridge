@@ -699,7 +699,7 @@ protected:
         wire_.arm(Fault::Lost, mount_.jog_start, {});
     }
     void stop_by_itself() override { mount_.model->stop(); }
-    void other_client_slews() override { mount_.model->goto_radec(lst_hours(), -75.0); }
+    void other_client_slews() override { mount_.model->goto_radec(lst_hours(), state().dec_degrees < -60 ? -50 : -75); }
     std::function<bool()> hold_unpark_reply() override {
         REQUIRE_FALSE(mount_.unpark.empty());
         wire_.arm(Fault::Late, mount_.unpark, std::chrono::milliseconds(200));  // real time, inside the reply timeout

@@ -5809,8 +5809,11 @@ TEST_CASE("OnStep Telescope Driver - stops that could not be sent are sent by th
           "[onstep][telescope][unit][goto-safety]") {
     BoundedOnStep rig;
     OnStepStopFault fault;
+    rig.mount->set_status("pEW180#");  // another client's GOTO
+    rig.poll_after(std::chrono::seconds(1));
     fault.on = true;
     require_alpaca_error([&] { rig.driver->abort_slew(); }, alpacacore::AlpacaError::DriverException);
+    rig.mount->set_status("NpEW180#");
     for (int n = 0; n < 4; ++n) rig.poll_after(std::chrono::seconds(1));
     rig.driver->set_connected(false);
     fault.on = false;
@@ -5826,8 +5829,11 @@ TEST_CASE(
     BoundedOnStep rig;
     {
         OnStepStopFault fault;
+        rig.mount->set_status("pEW180#");  // another client's GOTO
+        rig.poll_after(std::chrono::seconds(1));
         fault.on = true;
         require_alpaca_error([&] { rig.driver->abort_slew(); }, alpacacore::AlpacaError::DriverException);
+        rig.mount->set_status("NpEW180#");
     }
     rig.mount->overlong_goto = true;
     REQUIRE_THROWS_AS(rig.driver->slew_to_coordinates_async(12.0, 45.0), alpacacore::AlpacaException);

@@ -252,7 +252,9 @@ protected:
     void lose_stops(bool on) override { on ? lost_stops_.arm() : lost_stops_.disarm(); }
 
     void stop_by_itself() override { model().stop(); }
-    void other_client_slews() override { model().goto_radec(model().lst_hours(), -75.0); }
+    void other_client_slews() override {
+        model().goto_radec(model().lst_hours(), state().dec_degrees < -60 ? -50 : -75);
+    }
     std::function<bool()> hold_unpark_reply() override {
         const int sent = mount_.count(":Spu");
         mount_.delay_next(":Spu", 200ms);  // real time, inside the reply timeout
