@@ -1431,6 +1431,7 @@ public:
             last_slew_error_ += "; stopping after failure failed: " + stop_error + "; the mount may still be moving";
             ALPACA_LOG_ERROR("SynScan",
                              "stop after park failure failed: " + stop_error + "; the mount may still be moving");
+            owe_park_stopped_mode_locked();  // for the relink stop, as Unpark
             note_stop_unverified_locked(stop_went_out);
         }
         slew_hold_.clear();

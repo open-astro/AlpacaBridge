@@ -1174,6 +1174,31 @@ TEST_CASE("run_park_slew - the target is checked before the settle time, and tra
     CHECK(stopped_at - checked_at >= 30s);
 }
 
+// A mount that went silent in the settle time must not end the Park at its position, and a client that turned tracking
+// on in it leaves the position.
+TEST_CASE("run_park_slew - tracking that stops on arrival is stopped again after the settle time (#4015)",
+          "[motion-guards][park-slew]") {
+    for (const int settle_seconds : {0, 30}) {
+        for (const bool silent : {false, true}) {
+            CAPTURE(settle_seconds, silent);
+            FakeTaskClock clock;
+            ParkRecord r;
+            ParkSlewHooks h = park_hooks(r);
+            h.stop_tracking_on_arrival = true;
+            h.stop_tracking = [&] {
+                if (silent && r.done("stop_tracking")) throw std::runtime_error("no answer");
+                r.calls.emplace_back("stop_tracking");
+            };
+            run_park(clock, settle_seconds, h);
+            std::vector<std::string> expected{"dispatch", "stop_tracking", "verify"};
+            if (settle_seconds > 0 && !silent) expected.emplace_back("stop_tracking");
+            expected.emplace_back(settle_seconds > 0 && silent ? "fail" : "complete");
+            CHECK(r.calls == expected);
+            CHECK(r.failure == (settle_seconds > 0 && silent ? "Park: stopping tracking failed: no answer" : ""));
+        }
+    }
+}
+
 TEST_CASE("run_park_slew - a cancel or an unpark during the settle abandons the park", "[motion-guards][park-slew]") {
     for (const bool cancel : {true, false}) {
         CAPTURE(cancel);

@@ -123,9 +123,10 @@ the upstream mount owns the limit. A flip that a `SideOfPier` write starts is a 
 time (#4018). A Park, a FindHome and a MoveAxis have no settle time in this rule.
 The settle time is the last step. A driver that checks the landing or restarts tracking itself does both first: a mount
 that does not track drifts 15 arcsec each second, and the settle time is no part of the time limit of the slew (#4015).
-`util::run_park_slew()` also checks the arrival before the settle time. It stops tracking after it, or before the check
-with `stop_tracking_on_arrival`: a park position in azimuth and altitude, or in hour angle, needs that, because a mount
-that tracks leaves it.
+`util::run_park_slew()` also checks the arrival before the settle time. It stops tracking after it. With
+`stop_tracking_on_arrival` it also stops tracking before the check: a park position in azimuth and altitude, or in hour
+angle, needs that, because a mount that tracks leaves it. The stop after the settle time stays: a mount that went silent
+in it does not answer, and the Park fails.
 
 A PulseGuide never ends the settle time: it runs in full (owner decision, 2026-12-24). ITelescopeV4 lets a driver refuse
 a PulseGuide with `InvalidOperation` while `Slewing` is true, and says that `Slewing` must not be true during one, so a new

@@ -31,7 +31,7 @@ namespace alpacacore::util {
  * drivers (ascom-contract.instructions.md, "Telescope Park / MoveAxis(axis, 0) are asynchronous
  * initiators"): dispatch the park GOTO, poll the hardware until the slew has
  * ended, check the mount landed at the park target, wait out the settle time, stop
- * tracking (before the check with `stop_tracking_on_arrival`), then publish AtPark
+ * tracking (also before the check with `stop_tracking_on_arrival`), then publish AtPark
  * and Slewing in one locked step. The driver keeps what differs between mounts (the target, the wire commands, the
  * state it clears) in the hooks.
  *
@@ -61,8 +61,9 @@ struct ParkSlewHooks {
     /// Stops tracking at the park position. May throw.
     std::function<void()> stop_tracking;
     /// The park position is fixed to the ground (an azimuth and altitude, or an hour angle): tracking stops before the
-    /// position check and the settle time, because a mount that tracks leaves it (#4015). When false the target is an
-    /// RA and Dec: tracking stops after the settle time, so an AbortSlew or an Unpark in it leaves Tracking as it was.
+    /// position check and the settle time, because a mount that tracks leaves it (#4015), and again after the settle
+    /// time, so `stop_tracking` runs twice. When false the target is an RA and Dec: tracking stops only after the
+    /// settle time, so an AbortSlew or an Unpark in it leaves Tracking as it was.
     bool stop_tracking_on_arrival = false;
     /// A failed step: stop hardware and record failure while this body still
     /// owns the park. If cancelled or superseded, the newer operation owns state.
@@ -193,7 +194,8 @@ inline void run_park_slew(OperationContext& ctx, std::unique_lock<std::mutex>& l
             return;
         }
     }
-    if (settle_seconds > 0 && check_error.empty() && miss.empty()) {
+    const bool settles = settle_seconds > 0 && check_error.empty() && miss.empty();
+    if (settles) {
         lock.unlock();
         const bool keep_going = ctx.wait_for(std::chrono::seconds(settle_seconds));
         lock.lock();
@@ -202,8 +204,9 @@ inline void run_park_slew(OperationContext& ctx, std::unique_lock<std::mutex>& l
             return;
         }
     }
-    // A missed park stops tracking too, before its repeat or its failure.
-    if (!hooks.stop_tracking_on_arrival && !stop_tracking()) {
+    // A missed park stops tracking too, before its repeat or its failure. Tracking that stopped on arrival is stopped
+    // again after a settle time: a mount that does not answer then fails the park, and a client's Tracking=true ends.
+    if ((settles || !hooks.stop_tracking_on_arrival) && !stop_tracking()) {
         return;
     }
     if (!check_error.empty()) {

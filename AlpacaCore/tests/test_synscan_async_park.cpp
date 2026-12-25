@@ -18,6 +18,7 @@
 
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/vendor/synscan/synscan_protocol_wrapper.h>
@@ -1662,6 +1663,68 @@ TEST_CASE("SynScan Park - a Connect after a link loss in the settle time keeps T
     alpacacore::test::call_stepping(clock, [&] { driver->set_connected(true); });
     REQUIRE(driver->get_connected());
     const bool tracks = tracking != Tracking::Off;
+    CHECK(driver->get_tracking() == tracks);
+    CHECK(st->tracking_mode.load() == (tracks ? 2 : 0));
+    CHECK_FALSE(driver->get_at_park());
+    driver->set_connected(false);
+}
+
+// #4015: the handset stops answering after the Park has stopped tracking, and the settle time ends before the driver
+// finds the link loss (30 s). The Park must not end at the park position over a mount that does not answer, and the
+// next Connect turns on the tracking that the Park turned off.
+TEST_CASE("SynScan Park - a handset that is silent when the settle time ends fails the Park and keeps Tracking (#4015)",
+          "[synscan][telescope][park]") {
+    enum class Silent : std::uint8_t { InTheSettleTime, AtThePositionCheck };
+    const auto [tracks, silent] =
+        GENERATE(std::pair(true, Silent::InTheSettleTime), std::pair(false, Silent::InTheSettleTime),
+                 std::pair(true, Silent::AtThePositionCheck));
+    CAPTURE(tracks, static_cast<int>(silent));
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    st->tracking_mode.store(2);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    ParkBodyThread park_body;
+    auto driver = mk(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    driver->set_park();
+    if (!tracks) driver->set_tracking(false);  // else on since before the connection
+    driver->set_slew_settle_time(10);
+    if (silent == Silent::AtThePositionCheck) {
+        std::lock_guard<std::mutex> lock(st->before_reply_mutex);
+        st->before_reply = [state = st.get()](const std::string& command) {
+            const bool position =
+                !command.empty() && std::string_view("eEzZ").find(command[0]) != std::string_view::npos;
+            if (position && state->goto_seen.load()) state->silent.store(true);
+        };
+    }
+    park_body.install(*driver);
+    driver->park();
+    if (silent == Silent::InTheSettleTime) {
+        step_into_settle(clock, park_body);
+        REQUIRE(driver->get_slewing());
+        REQUIRE(st->tracking_mode.load() == 0);
+        st->silent.store(true);
+    }
+    REQUIRE(park_body.finish(clock));
+    REQUIRE(st->tracking_mode.load() == 0);
+    REQUIRE(driver->get_connected());  // the driver has not found the loss
+    CHECK_FALSE(driver->get_at_park());
+    alpacacore::test::require_alpaca_error([&] { (void)driver->get_slewing(); },
+                                           alpacacore::AlpacaError::DriverException);
+    REQUIRE(st->silent.load());
+    for (int poll = 0; poll < 3; ++poll) alpacacore::vendor::synscan::poll_status_now_for_testing(*driver);
+    clock.advance(alpacacore::util::kLinkStalenessBound + 1s);
+    alpacacore::vendor::synscan::poll_status_now_for_testing(*driver);
+    REQUIRE_FALSE(driver->get_connected());
+    {
+        std::lock_guard<std::mutex> lock(st->before_reply_mutex);
+        st->before_reply = nullptr;
+    }
+    st->silent.store(false);
+    alpacacore::test::call_stepping(clock, [&] { driver->set_connected(true); });
+    REQUIRE(driver->get_connected());
     CHECK(driver->get_tracking() == tracks);
     CHECK(st->tracking_mode.load() == (tracks ? 2 : 0));
     CHECK_FALSE(driver->get_at_park());
