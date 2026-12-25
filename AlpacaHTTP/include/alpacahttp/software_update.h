@@ -75,6 +75,20 @@ private:
     std::int32_t alpaca_error_;
 };
 
+// Why the download server gave no answer, for a caller with words of its own
+// (suite_install.h).
+enum class FetchFailure : std::uint8_t { NoInternet, ServerUnreachable, ClockWrong };
+
+// What fetch_url() throws when the transfer failed.
+class UpdateFetchError : public SoftwareUpdateError {
+public:
+    UpdateFetchError(FetchFailure failure, const std::string& what);
+    FetchFailure failure() const { return failure_; }
+
+private:
+    FetchFailure failure_;
+};
+
 // The update channel (docs/software-update.md, docs/beta-channel.md). The
 // effective channel of a host is the presence of kChannelDropInPath, the apt
 // source the root helper writes for Beta and removes for Stable; the daemon
@@ -145,7 +159,8 @@ class SoftwareUpdateBackend {
 public:
     virtual ~SoftwareUpdateBackend() = default;
 
-    // The body of the Packages index at `url`, or throws SoftwareUpdateError.
+    // The body of the Packages index at `url`, or throws UpdateFetchError
+    // (SoftwareUpdateError when no transfer could be started).
     virtual std::string fetch_url(const std::string& url, std::chrono::milliseconds timeout) = 0;
 
     // Ask systemd to start the helper unit. Throws SoftwareUpdateError with a

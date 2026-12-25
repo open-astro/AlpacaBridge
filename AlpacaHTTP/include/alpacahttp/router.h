@@ -31,6 +31,7 @@
 #include <alpacacore/util/motion_policy.h>
 #include <alpacahttp/config.h>
 #include <alpacahttp/software_update.h>
+#include <alpacahttp/suite_install.h>
 
 #include <atomic>
 #include <chrono>
@@ -66,8 +67,8 @@ class ClientConnectionLedger;  // src/http/client_connection_ledger.h: per-clien
 class Router;
 struct ManagementRoute;
 
-// open-astro#2648: one known sub-path of a sub-routed management row (wifi/{sub}, update/{sub}) and the verbs it
-// accepts. `sub` is the tail; a tail written "prefix/{arg}" is every tail that starts "prefix/".
+// open-astro#2648: one known sub-path of a sub-routed management row (wifi/{sub}, update/{sub}, suite/{sub}) and the
+// verbs it accepts. `sub` is the tail; a tail written "prefix/{arg}" is every tail that starts "prefix/".
 struct ManagementSubRoute {
     const char* sub;
     unsigned verbs;
@@ -76,7 +77,7 @@ struct ManagementSubRoute {
 struct RouteMatch {
     std::string device_type;
     std::uint32_t device_number = 0;
-    // A device method, or the tail of a management path (logfiles/<name>, wifi/<sub>, update/<sub>).
+    // A device method, or the tail of a management path (logfiles/<name>, wifi/<sub>, update/<sub>, suite/<sub>).
     std::string method_name;
     // open-astro#2485: the management route table row the path matched, null for a device path.
     const ManagementRoute* management = nullptr;
@@ -319,6 +320,10 @@ public:
     // endpoints answer NOT_IMPLEMENTED, like restart without its callback.
     void set_software_update_manager(std::unique_ptr<util::SoftwareUpdateManager> manager);
 
+    // Suite install (docs/suite-install.md): the manager behind
+    // /management/v1/suite/*, installed the same way.
+    void set_suite_install_manager(std::unique_ptr<util::SuiteInstallManager> manager);
+
     // Set shutdown callback (called when shutdown endpoint is requested)
     void set_shutdown_callback(std::function<void()> callback);
     // Set restart callback (called when restart endpoint is requested)
@@ -420,6 +425,7 @@ private:
     // Set once at construction by Server (or a test), read by every
     // /management/v1/update/* request; the manager serializes internally.
     std::unique_ptr<util::SoftwareUpdateManager> software_update_;
+    std::unique_ptr<util::SuiteInstallManager> suite_install_;  // the same for /management/v1/suite/*
 
     // Parse route from path
     RouteMatch parse_route(const std::string& path);
@@ -463,6 +469,9 @@ private:
     // Software update (docs/software-update.md); match.method_name carries
     // the sub-endpoint (status/check/install).
     Response handle_software_update(const Request& request, const RouteMatch& match, std::uint32_t server_tx_id);
+    // Suite install (docs/suite-install.md); match.method_name carries the
+    // sub-endpoint (status/check/install).
+    Response handle_suite_install(const Request& request, const RouteMatch& match, std::uint32_t server_tx_id);
     Response handle_log_level(const Request& request, std::uint32_t server_tx_id);
     Response handle_logs(const Request& request, std::uint32_t server_tx_id);
     Response handle_log_files_list(const Request& request, std::uint32_t server_tx_id);

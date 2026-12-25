@@ -2196,6 +2196,12 @@ int main() {
         const auto response = route(router, "GET", "/management/v1/update/status");
         EXPECT(error_number(response) == 0x500);
         EXPECT(error_message(response) == "Software update (internal): channel exploded");
+        router.set_suite_install_manager(std::make_unique<alpacahttp::util::SuiteInstallManager>(
+            alpacahttp::util::SuiteInstallSettings{}, std::make_unique<ThrowingBackend>(),
+            std::make_unique<ThrowingBackend>()));
+        const auto suite = route(router, "GET", "/management/v1/suite/status");
+        EXPECT(error_number(suite) == 0x500);
+        EXPECT(error_message(suite) == "Suite install (internal): channel exploded");
     }
 
     {
