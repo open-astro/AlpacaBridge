@@ -333,8 +333,12 @@ TEST_CASE("FakeZwoMount - delay_next holds one reply and wait_for_delayed_reply 
     REQUIRE(rig.mount.wait_for_delayed_reply(5s));
     CHECK(std::chrono::steady_clock::now() - start >= 400ms);
     CHECK(reply.get() == "12:00:00#");
-    // One shot: the delay is spent.
-    CHECK(alpacacore::test::returns_within(300ms, [&] { CHECK(rig.client.ask(":GR#") == "12:00:00#"); }));
+    // One shot: the reply after a delayed one is not delayed. Each try delays a reply first.
+    const auto ask = [&] { CHECK(rig.client.ask(":GR#") == "12:00:00#"); };
+    CHECK(alpacacore::test::returns_within(300ms, ask, [&] {
+        rig.mount.delay_next(":GR", 400ms);
+        ask();
+    }));
 }
 
 TEST_CASE("FakeZwoMount - set_reply_delay holds every reply for the real-time delay", "[zwo][fake][unit]") {

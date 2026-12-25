@@ -278,8 +278,8 @@ TEST_CASE("ZWO a blocked sibling exchange cannot stall another telescope",
     b.clock.advance(250ms);
     REQUIRE(b.mount.wait_until_held(5s));
     CHECK(test::returns_within(100ms, [&] { CHECK(a.driver->get_right_ascension() == 12.0); }, {}, 2s));
-    auto command = std::async(std::launch::async, [&] { return a.driver->command_string(":GVP", false); });
-    const auto ready = command.wait_for(2s);  // b's read is held for 5 s
+    auto command = test::async_running([&] { return a.driver->command_string(":GVP", false); });
+    const auto ready = command.wait_for(800ms);  // under each bounded wait of the driver (1 s and more)
     const auto disconnect_start = std::chrono::steady_clock::now();
     b.driver->set_connected(false);
     b.driver.reset();
@@ -487,28 +487,40 @@ TEST_CASE("ZWO commanded getters themselves expire a fault while the wire is hel
           "[zwo][telescope][telemetry][faulted-reads][getter-stall]") {
     const int member = GENERATE(0, 1, 2, 3, 4, 5, 6, 7);
     CAPTURE(member);
-    Rig rig(5000);
-    rig.connect();
-    const std::vector<std::function<void()>> reads{
-        [&] { rig.driver->get_is_pulse_guiding(); },     [&] { rig.driver->get_slewing(); },
-        [&] { rig.driver->get_right_ascension_rate(); }, [&] { rig.driver->get_declination_rate(); },
-        [&] { rig.driver->get_tracking_rate(); },        [&] { rig.driver->get_guide_rate(); },
-        [&] { rig.driver->get_site_latitude(); },        [&] { rig.driver->get_site_longitude(); }};
-    rig.fail(":GU", true);
-    rig.tick();
-    rig.tick();
-    rig.tick();
-    const auto fault = rig.driver->get_link_fault();
-    REQUIRE_FALSE(fault.empty());
-    REQUIRE(rig.driver->get_connected());
-    rig.mount.hold_reply(":GU");
-    rig.clock.advance(250ms);
-    REQUIRE(rig.mount.wait_until_held(5s));
-    rig.clock.advance(29749ms);
-    const auto commands = rig.mount.commands();
-    error(reads[member], AlpacaError::DriverException, fault);
-    rig.clock.advance(1ms);
-    CHECK(test::returns_within(100ms, [&] { error(reads[member], AlpacaError::NotConnected); }, {}, 2s));
+    std::unique_ptr<Rig> held;
+    std::string fault;
+    std::vector<std::string> commands;
+    const auto read = [&] {
+        auto& driver = *held->driver;
+        const std::vector<std::function<void()>> reads{
+            [&] { driver.get_is_pulse_guiding(); },     [&] { driver.get_slewing(); },
+            [&] { driver.get_right_ascension_rate(); }, [&] { driver.get_declination_rate(); },
+            [&] { driver.get_tracking_rate(); },        [&] { driver.get_guide_rate(); },
+            [&] { driver.get_site_latitude(); },        [&] { driver.get_site_longitude(); }};
+        reads[member]();
+    };
+    // The first read past the limit drops the link, so each timed try needs a new driver.
+    const auto fault_at_its_limit = [&] {
+        held = std::make_unique<Rig>(5000);
+        Rig& rig = *held;
+        rig.connect();
+        rig.fail(":GU", true);
+        rig.tick();
+        rig.tick();
+        rig.tick();
+        fault = rig.driver->get_link_fault();
+        REQUIRE_FALSE(fault.empty());
+        REQUIRE(rig.driver->get_connected());
+        rig.mount.hold_reply(":GU");
+        rig.clock.advance(250ms);
+        REQUIRE(rig.mount.wait_until_held(5s));
+        rig.clock.advance(29749ms);
+        commands = rig.mount.commands();
+        error(read, AlpacaError::DriverException, fault);
+        rig.clock.advance(1ms);
+    };
+    CHECK(test::returns_within(100ms, [&] { error(read, AlpacaError::NotConnected); }, fault_at_its_limit));
+    Rig& rig = *held;
     CHECK_FALSE(rig.driver->get_connected());
     CHECK(rig.driver->get_device_state().empty());
     CHECK(rig.driver->get_link_fault() == fault);
@@ -521,7 +533,7 @@ TEST_CASE("ZWO commanded getters themselves expire a fault while the wire is hel
     const auto probes = rig.mount.count(":GVP");
     rig.connect();
     CHECK(rig.mount.count(":GVP") > probes);
-    REQUIRE_NOTHROW(reads[member]());
+    REQUIRE_NOTHROW(read());
 }
 
 TEST_CASE("ZWO motion shortcuts refuse faults while both axis stops remain available",

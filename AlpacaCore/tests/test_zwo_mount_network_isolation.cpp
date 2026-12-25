@@ -591,17 +591,19 @@ TEST_CASE("ZWO mount network - disconnect during probe contention leaves the dri
             driver->connect();
     });
     const auto waited = log.waiting.wait_for(2s);
-    auto getters = std::async(std::launch::async, [&] {
+    // A connect waits up to 1500 ms for the probe to end, so a call that waits for the connect takes about that long.
+    // The bounds below stay well under it, and each starts once the call's thread runs.
+    auto getters = alpacacore::test::async_running([&] {
         return !driver->get_connected() && driver->get_connecting() == !sync_connect && !driver->get_name().empty();
     });
-    const auto responsive = getters.wait_for(2s);  // the probe is held for 5 s
-    auto disconnect = std::async(std::launch::async, [&] {
+    const auto responsive = getters.wait_for(500ms);
+    auto disconnect = alpacacore::test::async_running([&] {
         if (sync_disconnect)
             driver->set_connected(false);
         else
             driver->disconnect();
     });
-    const auto deferred = disconnect.wait_for(sync_connect ? 100ms : 2000ms);  // the probe is still held
+    const auto deferred = disconnect.wait_for(sync_connect ? 100ms : 500ms);
     mount.release();
     (void)probe.get();
     connect.get();

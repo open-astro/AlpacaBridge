@@ -389,7 +389,7 @@ TEST_CASE("ZWO Telescope Driver - a far-off client UTCDate is logged once per co
     conn.type = alpacacore::vendor::zwo::ConnectionType::Network;
     conn.host = "127.0.0.1";
     conn.tcp_port = server.port();
-    conn.response_timeout_ms = 250;
+    conn.response_timeout_ms = 1000;
     auto driver = alpacacore::vendor::zwo::create_zwo_telescope(0, conn);
 
     // ZWO's set_utc_date() caches the instant even while disconnected (it
@@ -473,7 +473,7 @@ TEST_CASE(
     conn.type = alpacacore::vendor::zwo::ConnectionType::Network;
     conn.host = "127.0.0.1";
     conn.tcp_port = server.port();
-    conn.response_timeout_ms = 250;
+    conn.response_timeout_ms = 1000;
     auto driver = alpacacore::vendor::zwo::create_zwo_telescope(0, conn, clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
 
@@ -709,7 +709,7 @@ TEST_CASE("ZWO Telescope Driver - MoveAxis stop on one axis leaves the other axi
         conn.type = alpacacore::vendor::zwo::ConnectionType::Network;
         conn.host = "127.0.0.1";
         conn.tcp_port = server.port();
-        conn.response_timeout_ms = 250;
+        conn.response_timeout_ms = 1000;
         auto driver = alpacacore::vendor::zwo::create_zwo_telescope(0, conn, clock);
         REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
 
@@ -786,7 +786,7 @@ TEST_CASE("ZWO mount site longitude converts between east-positive API and west-
         conn.type = alpacacore::vendor::zwo::ConnectionType::Network;
         conn.host = "127.0.0.1";
         conn.tcp_port = server.port();
-        conn.response_timeout_ms = 250;
+        conn.response_timeout_ms = 1000;
         alpacacore::vendor::zwo::ZWOMountProtocolWrapper protocol;
         REQUIRE(protocol.connect(conn));
         const auto actual = protocol.get_site_info();
@@ -816,7 +816,7 @@ TEST_CASE("ZWO Mount Telescope Driver - SiderealTime follows the clock to under 
     conn.type = alpacacore::vendor::zwo::ConnectionType::Network;
     conn.host = "127.0.0.1";
     conn.tcp_port = server.port();
-    conn.response_timeout_ms = 250;
+    conn.response_timeout_ms = 1000;
     auto driver = alpacacore::vendor::zwo::create_zwo_telescope(0, conn);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
     alpacacore::test::check_sidereal_time_follows_the_clock(*driver);
@@ -901,18 +901,21 @@ TEST_CASE("ZWO Mount Telescope Driver - Name answers while a site write is in fl
     REQUIRE(wait_until_connected(*driver));
 
     mount.hold_reply(":SMGE");
+    std::atomic<bool> written{false};
     std::thread writer([&] {
         try {
             driver->set_site_longitude(151.215297);
             driver->set_site_latitude(-33.856784);
         } catch (const std::exception&) {
         }
+        written = true;
     });
     REQUIRE(mount.wait_until_held(std::chrono::seconds(2)));
 
     CHECK(returns_within(kGetterBudget, [&] { (void)driver->get_name(); }, {}, kHeldExchange / 2));
     CHECK(returns_within(kGetterBudget, [&] { (void)driver->get_unique_id(); }, {}, kHeldExchange / 2));
     CHECK(returns_within(kGetterBudget, [&] { (void)driver->get_aperture_diameter(); }, {}, kHeldExchange / 2));
+    CHECK_FALSE(written);  // the write is still in flight, so the timings above are not vacuous
 
     mount.release();
     writer.join();

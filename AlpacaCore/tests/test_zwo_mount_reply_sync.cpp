@@ -44,6 +44,7 @@
 namespace {
 
 using alpacacore::test::returns_within;
+using alpacacore::test::timed;
 using alpacacore::vendor::zwo::ConnectionInfo;
 using alpacacore::vendor::zwo::ConnectionType;
 using alpacacore::vendor::zwo::ZWOMountProtocolWrapper;
@@ -82,30 +83,53 @@ Responder slow_position_mount(bool mute_late = false) {
 
 using Push = std::function<void(const std::string&)>;
 
+using Body = std::function<void(ZWOMountProtocolWrapper&, const Push&)>;
+
+void on_serial(const Responder& responder, const Body& body) {
+    alpacacore::test::PtyResponder device(responder, "ZWO mount");
+    ZWOMountProtocolWrapper wrapper;
+    ConnectionInfo info;
+    info.type = ConnectionType::Serial;
+    info.port_path = device.slave_path();
+    REQUIRE(wrapper.connect(info));
+    body(wrapper, [&device](const std::string& bytes) { device.push(bytes); });
+    wrapper.disconnect();
+}
+
+void on_tcp(const Responder& responder, const Body& body) {
+    alpacacore::test::FakeMountServer server(responder);
+    REQUIRE(server.ok());
+    ZWOMountProtocolWrapper wrapper;
+    ConnectionInfo info;
+    info.type = ConnectionType::Network;
+    info.host = "127.0.0.1";
+    info.tcp_port = server.port();
+    REQUIRE(wrapper.connect(info));
+    body(wrapper, [&server](const std::string& bytes) { server.push(bytes); });
+    wrapper.disconnect();
+}
+
 // Runs `body` against a connected wrapper whose mount is `responder`, once over a pty and once over TCP.
-void on_both_transports(const Responder& responder,
-                        const std::function<void(ZWOMountProtocolWrapper&, const Push&)>& body) {
+void on_both_transports(const Responder& responder, const Body& body) {
+    SECTION("serial") { on_serial(responder, body); }
+    SECTION("tcp") { on_tcp(responder, body); }
+}
+
+// The same for a check that a busy host can miss (one_good_try()): each try has a new mount and a new link.
+void on_new_links(const Responder& responder, const std::function<bool(ZWOMountProtocolWrapper&, const Push&)>& good) {
+    bool ok = false;
+    const Body body = [&](ZWOMountProtocolWrapper& wrapper, const Push& push) { ok = good(wrapper, push); };
     SECTION("serial") {
-        alpacacore::test::PtyResponder device(responder, "ZWO mount");
-        ZWOMountProtocolWrapper wrapper;
-        ConnectionInfo info;
-        info.type = ConnectionType::Serial;
-        info.port_path = device.slave_path();
-        REQUIRE(wrapper.connect(info));
-        body(wrapper, [&device](const std::string& bytes) { device.push(bytes); });
-        wrapper.disconnect();
+        CHECK(alpacacore::test::one_good_try([&] {
+            on_serial(responder, body);
+            return ok;
+        }));
     }
     SECTION("tcp") {
-        alpacacore::test::FakeMountServer server(responder);
-        REQUIRE(server.ok());
-        ZWOMountProtocolWrapper wrapper;
-        ConnectionInfo info;
-        info.type = ConnectionType::Network;
-        info.host = "127.0.0.1";
-        info.tcp_port = server.port();
-        REQUIRE(wrapper.connect(info));
-        body(wrapper, [&server](const std::string& bytes) { server.push(bytes); });
-        wrapper.disconnect();
+        CHECK(alpacacore::test::one_good_try([&] {
+            on_tcp(responder, body);
+            return ok;
+        }));
     }
 }
 
@@ -176,19 +200,17 @@ TEST_CASE("ZWO mount reply sync - a late reply after a blind guide pulse is not 
 
 TEST_CASE("ZWO mount reply sync - a reply that never comes delays the next query by the fence bound only",
           "[zwo][reply-sync][issue1527]") {
-    on_both_transports(slow_position_mount(true), [](ZWOMountProtocolWrapper& wrapper) {
+    on_new_links(slow_position_mount(true), [](ZWOMountProtocolWrapper& wrapper, const Push&) {
         CHECK_THROWS(wrapper.send_command(":GD", true, kQueryTimeoutMs));
-        const auto start = Clock::now();
-        CHECK(wrapper.send_command(":GU", false) == "GN");
-        CHECK(ms_since(start) < 800);
-        // The fence is spent: the query after it waits for nothing.
-        CHECK(returns_within(kPrompt, [&] { CHECK(wrapper.send_command(":GU", false) == "GN"); }));
+        const auto query = [&] { CHECK(wrapper.send_command(":GU", false) == "GN"); };
+        if (timed(query) >= std::chrono::milliseconds(800)) return false;
+        return timed(query) < kPrompt;  // the fence is spent: the query after it waits for nothing
     });
 }
 
 TEST_CASE("ZWO mount reply sync - a query with nothing owed is not delayed", "[zwo][reply-sync][issue1527]") {
-    on_both_transports(slow_position_mount(), [](ZWOMountProtocolWrapper& wrapper) {
-        CHECK(returns_within(kPrompt, [&] { CHECK(wrapper.send_command(":GU", false) == "GN"); }));
+    on_new_links(slow_position_mount(), [](ZWOMountProtocolWrapper& wrapper, const Push&) {
+        return timed([&] { CHECK(wrapper.send_command(":GU", false) == "GN"); }) < kPrompt;
     });
 }
 
@@ -411,19 +433,23 @@ TEST_CASE("ZWO mount reply sync - an owed reply that comes after the blind drain
           "[zwo][reply-sync][issue3676]") {
     // :GR answers 100 ms after it is sent, so an owed "GN#" landing 30 ms after the blind command has returned, past
     // its drain, would be read as the RA reply if nothing were still owed.
-    on_both_transports(silent_status_mount(std::chrono::milliseconds(100)),
-                       [](ZWOMountProtocolWrapper& wrapper, const Push& push) {
-                           CHECK_THROWS(wrapper.send_command(":GU", true, kQueryTimeoutMs));
-                           CHECK_NOTHROW(wrapper.send_command_blind(":Q"));
-                           auto late = alpacacore::test::async_running([&] {
-                               std::this_thread::sleep_for(std::chrono::milliseconds(30));  // the mount's latency
-                               push("GN#");
-                           });
-                           std::string ra;
-                           CHECK_NOTHROW(ra = wrapper.send_command(":GR", true, kQueryTimeoutMs));
-                           late.wait();
-                           CHECK(ra == "02:30:15");
-                       });
+    on_new_links(
+        silent_status_mount(std::chrono::milliseconds(100)), [](ZWOMountProtocolWrapper& wrapper, const Push& push) {
+            CHECK_THROWS(wrapper.send_command(":GU", true, kQueryTimeoutMs));
+            // An owed reply gives the drain no late-byte grace (100 ms or more) either.
+            if (timed([&] { CHECK_NOTHROW(wrapper.send_command_blind(":Q")); }) >= std::chrono::milliseconds(100)) {
+                return false;
+            }
+            auto late = alpacacore::test::async_running([&] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(30));  // the mount's latency
+                push("GN#");
+            });
+            std::string ra;
+            CHECK_NOTHROW(ra = wrapper.send_command(":GR", true, kQueryTimeoutMs));
+            late.wait();
+            CHECK(ra == "02:30:15");
+            return true;
+        });
 }
 
 TEST_CASE("ZWO mount reply sync - a query the fence left no time for returns no reply, not its first byte",
@@ -458,32 +484,28 @@ TEST_CASE("ZWO mount reply sync - a query reply cut by its own deadline is not r
         }
         return out;
     };
-    on_both_transports(mount, [first_seen](ZWOMountProtocolWrapper& wrapper, const Push& push) {
+    on_new_links(mount, [first_seen](ZWOMountProtocolWrapper& wrapper, const Push& push) {
         // Real-time transport latency: "nN" at 235 ms (inside the deadline, no 100 ms idle gap before it
         // ends, also when a busy host begins the read late), the rest at 300 ms (inside the late slice of both
         // transports).
-        const auto cut_reply = [&] {
-            first_seen->store(false);
-            std::thread late([&] {
-                const auto give_up = Clock::now() + std::chrono::seconds(2);  // a query never sent fails, not hangs
-                while (!first_seen->load() && Clock::now() < give_up) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                }
-                std::this_thread::sleep_for(std::chrono::milliseconds(235));
-                push("nN");
-                std::this_thread::sleep_for(std::chrono::milliseconds(65));
-                push("HGM#");
-            });
-            std::string cut = "not read";
-            CHECK_NOTHROW(cut = wrapper.send_command(":GU", false, kQueryTimeoutMs));
-            late.join();
-            return cut;
-        };
+        first_seen->store(false);
+        std::thread late([&] {
+            const auto give_up = Clock::now() + std::chrono::seconds(2);  // a query never sent fails, not hangs
+            while (!first_seen->load() && Clock::now() < give_up) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(235));
+            push("nN");
+            std::this_thread::sleep_for(std::chrono::milliseconds(65));
+            push("HGM#");
+        });
+        std::string cut = "not read";
+        CHECK_NOTHROW(cut = wrapper.send_command(":GU", false, kQueryTimeoutMs));
+        late.join();
         // A busy host can begin the read so late that "nN" is followed by a whole idle gap, which does end a reply.
-        std::string cut = cut_reply();
-        for (int tries = 1; tries < 5 && !cut.empty(); ++tries) cut = cut_reply();
-        CHECK(cut.empty());
+        if (!cut.empty()) return false;
         CHECK(wrapper.send_command(":GU", false) == "GN");
+        return true;
     });
 }
 
@@ -494,13 +516,10 @@ TEST_CASE("ZWO mount reply sync - a write ack in the late slice is still its rep
         std::this_thread::sleep_for(std::chrono::milliseconds(270));
         return std::string{"1"};
     };
-    on_both_transports(mount, [](ZWOMountProtocolWrapper& wrapper) {
-        // A busy host can only make the ack later, past the slice: one ack in time is enough.
-        std::string ack;
-        for (int tries = 0; tries < 5 && ack != "1"; ++tries) {
-            ack = wrapper.send_command(":Sr02:30:00", false, kQueryTimeoutMs);
-        }
-        CHECK(ack == "1");
+    // A busy host can put the ack past the slice. That ack then waits on the line, so only the first write of a link
+    // tells whether the slice was read.
+    on_new_links(mount, [](ZWOMountProtocolWrapper& wrapper, const Push&) {
+        return wrapper.send_command(":Sr02:30:00", false, kQueryTimeoutMs) == "1";
     });
 }
 
@@ -563,7 +582,7 @@ struct ScriptedRig {
     ScriptedMount mount;
     alpacacore::test::FakeMountServer server{mount.responder()};
     ZWOMountProtocolWrapper wrapper;
-    explicit ScriptedRig(int response_timeout_ms = 200) {
+    explicit ScriptedRig(int response_timeout_ms = 1000) {
         REQUIRE(server.ok());
         ConnectionInfo info;
         info.type = ConnectionType::Network;

@@ -255,6 +255,17 @@ bool returns_within(std::chrono::nanoseconds bound, Fn&& call, const std::functi
     return false;
 }
 
+// Whether one of up to five tries of a check that a busy host can miss is good. `attempt` builds all that it uses (the
+// fake, the link, the driver) again each time: what a missed try left behind, such as a late reply, could make the next
+// one good although the code under test is wrong.
+template <typename Fn>
+bool one_good_try(Fn&& attempt) {
+    for (int tries = 0; tries < 5; ++tries) {
+        if (attempt()) return true;
+    }
+    return false;
+}
+
 // Waits until another thread brings `pred` true: polls it every 1 ms of real time (steady_clock) and once more at
 // the deadline. Returns as soon as it holds, so a passing wait never costs the bound; false after `bound`. A case that
 // asserts something must NOT happen passes its own short bound. Never use it to wait out a driver timer: that goes

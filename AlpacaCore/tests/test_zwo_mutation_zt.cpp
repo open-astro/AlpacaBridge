@@ -1212,9 +1212,10 @@ TEST_CASE("ZWO telescope - the poll releases the port of a lost link", "[zwo][te
     CHECK_FALSE(zwo::utc_anchor_for_testing(*rig.driver).has_value());
     alpacacore::test::FakeUsbSerialTree tree;
     const zwo::ZwoWifiTarget wifi{"127.0.0.1", rig.mount.port()};
-    // The poll leaves its loop and releases the port on its next pass, if it did not end already.
-    CHECK(rig.clock.drain_until([&] { return zwo::enumerate_zwo_mounts(1500, tree.roots(), wifi).size() == 1; }, 250ms,
-                                20s));
+    // The poll leaves its loop and releases the port on its next pass at the latest, so one step is enough.
+    CHECK(alpacacore::test::step_until(rig.clock,
+                                       [&] { return zwo::enumerate_zwo_mounts(1500, tree.roots(), wifi).size() == 1; },
+                                       {.step = 250ms, .limit = 250ms, .rendezvous = 20s}));
 }
 
 // ---- Host clock re-sync and motion -------------------------------------------------------------------------------

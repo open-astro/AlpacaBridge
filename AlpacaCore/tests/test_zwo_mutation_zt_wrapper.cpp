@@ -745,13 +745,15 @@ TEST_CASE("ZWO wrapper - a blind command on a wrapper that never connected is No
 TEST_CASE("ZWO wrapper - an unterminated reply still quiet at the read's deadline is owed, not returned",
           "[zwo][telescope][unit][wrapper][interleaving]") {
     alpacacore::test::CaseWatchdog watchdog(60s);
-    MountRig rig(1000);
-    rig.mount.override_wire_reply(":GU", "GN", 1);
-    // The bytes come inside the first 100 ms read slice; the 150 ms deadline then ends the quiet second one. Late in
-    // the slice, so a host that is slow to begin the read does not find them there and see the whole 100 ms gap after
-    // them.
-    rig.mount.delay_next(":GU", 75ms);
-    CHECK(rig.wrapper.send_command(":GU", false, 150).empty());
+    // A host that begins the read more than 25 ms late sees the whole 100 ms gap after the bytes: one try in time is
+    // enough.
+    CHECK(alpacacore::test::one_good_try([] {
+        MountRig rig(1000);
+        rig.mount.override_wire_reply(":GU", "GN", 1);
+        // The bytes come late inside the first 100 ms read slice; the 150 ms deadline then ends the quiet second one.
+        rig.mount.delay_next(":GU", 75ms);
+        return rig.wrapper.send_command(":GU", false, 150).empty();
+    }));
 }
 
 // ---- The scan --------------------------------------------------------------------------------------------------

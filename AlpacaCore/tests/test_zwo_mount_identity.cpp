@@ -307,7 +307,7 @@ TEST_CASE("ZWO blocked identity keeps operational calls offline and configuratio
     rig.driver->connect();
     ReleaseProbe release{rig.probe};
     REQUIRE(rig.probe.wait());
-    auto calls = std::async(std::launch::async, [&] {
+    auto calls = test::async_running([&] {
         std::vector<int> errors;
         errors.push_back(error_code_of([&] { (void)rig.driver->get_right_ascension(); }));
         errors.push_back(error_code_of([&] { (void)rig.driver->get_tracking(); }));
@@ -323,7 +323,8 @@ TEST_CASE("ZWO blocked identity keeps operational calls offline and configuratio
         return errors;
     });
     ReleaseProbe release_calls{rig.probe};
-    const bool while_held = calls.wait_for(2s) == std::future_status::ready;  // the held probe ends after 5 s
+    // Under each bounded wait of the driver (1 s and more), and the probe is held for up to 5 s.
+    const bool while_held = calls.wait_for(800ms) == std::future_status::ready;
     if (!while_held) rig.probe.release();
     REQUIRE(while_held);
     for (const auto code : calls.get()) CHECK(code == AlpacaError::NotConnected);
