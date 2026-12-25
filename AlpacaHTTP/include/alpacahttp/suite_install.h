@@ -78,12 +78,16 @@ using SuiteRigCheck = std::function<std::optional<SuiteBlock>()>;
 
 // What the helper's transcript says.
 struct SuiteTranscript {
+    bool empty = true;                // no line at all
     std::optional<std::size_t> step;  // the last step begun, an index into kSuiteSteps
     bool finished = false;            // it ends with a result
     std::string failure_code;         // empty after a success
     std::string text;                 // the result line's text
 };
-SuiteTranscript parse_suite_transcript(const std::string& log);
+// Line by line, so its size does not matter: of a longer line than this, only
+// the start is looked at.
+inline constexpr std::size_t kSuiteLineBytes = 1024;
+SuiteTranscript parse_suite_transcript(std::istream& log);
 
 // The version of `package` that dpkg has fully installed, from its status file;
 // nullopt when it has none (never installed, removed, or cut off half-way).
@@ -135,7 +139,7 @@ private:
         UpdateChannel channel = UpdateChannel::Stable;
         std::string state;   // Installer.State
         std::string detail;  // Installer.Detail
-        std::string log;
+        std::string log;     // its last kLogTailBytes
         SuiteTranscript transcript;
         std::array<std::optional<std::string>, kSuitePackages.size()> installed;
         std::optional<SuiteBlock> rig;

@@ -12,7 +12,7 @@
 
 // Suite install (docs/suite-install.md): the helper's transcript, dpkg's status file, the manager's policy over
 // scripted backends, what the rig is asked, and the shipped helper, unit and polkit rule. The helper itself runs in
-// containers (scripts/tests/suite_install/run.sh); test_routing covers the endpoints.
+// containers (scripts/tests/suite_install/run.sh); test_routing_connect_and_device_numbers covers the endpoints.
 
 #include <alpacacore/alpaca_errors.h>
 #include <alpacacore/util/error_handling.h>
@@ -54,7 +54,6 @@ using alpacahttp::util::InstallerState;
 using alpacahttp::util::kDefaultPackagesUrl;
 using alpacahttp::util::kSuitePackages;
 using alpacahttp::util::kSuiteSteps;
-using alpacahttp::util::parse_suite_transcript;
 using alpacahttp::util::SoftwareUpdateError;
 using alpacahttp::util::SuiteBlock;
 using alpacahttp::util::SuiteInstallManager;
@@ -195,6 +194,11 @@ std::string rig_code(const std::vector<std::shared_ptr<alpacacore::AlpacaDriver>
     return block ? block->code : "";
 }
 
+alpacahttp::util::SuiteTranscript parsed(const std::string& log) {
+    std::istringstream in(log);
+    return alpacahttp::util::parse_suite_transcript(in);
+}
+
 }  // namespace
 
 int main() {
@@ -206,24 +210,29 @@ int main() {
 
     {
         // case: a suite transcript gives the last step, the result and only a known failure code
-        const auto running =
-            parse_suite_transcript("=== started\n=== STEP: check t\nGet:1\n=== STEP: download t\nGet:2\n");
+        const auto running = parsed("=== started\n=== STEP: check t\nGet:1\n=== STEP: download t\nGet:2\n");
         EXPECT(running.step == 1U);
         EXPECT(!running.finished);
-        const auto done = parse_suite_transcript(kSucceeded);
+        const auto done = parsed(kSucceeded);
         EXPECT(done.finished && done.failure_code.empty());
         EXPECT(done.step == 5U);
         EXPECT(done.text == "Installed: Ara Server 0.9.0");
-        const auto failed = parse_suite_transcript(kStartFailed);
+        const auto failed = parsed(kStartFailed);
         EXPECT(failed.finished && failed.failure_code == "start_failed");
         EXPECT(failed.text == "Ara Server does not answer.");
-        EXPECT(parse_suite_transcript("=== RESULT: failure t code=made_up x\n").failure_code == "internal");
-        EXPECT(parse_suite_transcript("=== RESULT: failure\n").failure_code.empty());  // no such line
-        EXPECT(parse_suite_transcript("=== RESULT: failure t\n").failure_code == "internal");
+        EXPECT(parsed("=== RESULT: failure t code=made_up x\n").failure_code == "internal");
+        EXPECT(parsed("=== RESULT: failure\n").failure_code.empty());  // no such line
+        EXPECT(parsed("=== RESULT: failure t\n").failure_code == "internal");
         // A marker inside another line and a step nobody knows count for nothing.
-        const auto odd =
-            parse_suite_transcript("x === STEP: verify t\n=== STEP: dance t\necho === RESULT: success t\n");
+        const auto odd = parsed("x === STEP: verify t\n=== STEP: dance t\necho === RESULT: success t\n");
         EXPECT(!odd.step && !odd.finished);
+        EXPECT(parsed("").empty && !parsed("\n").empty);
+        // Of a line without an end only the start counts, and the lines after it still do.
+        const std::string endless(5 * (alpacahttp::util::kSuiteLineBytes - 1), 'x');  // whole reads, no rest
+        const auto after = parsed("=== STEP: download t\n" + endless + "=== STEP: verify t\n" + endless);
+        EXPECT(after.step == 1U && !after.finished);
+        const auto cut = parsed("=== RESULT: failure t code=busy " + endless + "\n=== STEP: start t\n");
+        EXPECT(cut.failure_code == "busy" && cut.step == 4U && cut.text.size() < alpacahttp::util::kSuiteLineBytes);
     }
 
     {
@@ -595,7 +604,7 @@ int main() {
             words >> code;
             if (code.find_first_not_of("abcdefghijklmnopqrstuvwxyz_") != std::string::npos) continue;
             ++codes;
-            EXPECT(parse_suite_transcript("=== RESULT: failure t code=" + code + " x\n").failure_code == code);
+            EXPECT(parsed("=== RESULT: failure t code=" + code + " x\n").failure_code == code);
         }
         EXPECT(codes >= 20);
         // The transcript is the one file, in the directory the unit makes; root only, never the service user's.

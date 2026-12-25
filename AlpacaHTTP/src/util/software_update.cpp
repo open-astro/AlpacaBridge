@@ -226,6 +226,7 @@ struct CurlHandle {
 
 FetchFailure fetch_failure(const SoftwareUpdateSystemCalls& calls, CURL* handle, CURLcode result) {
     if (result == CURLE_COULDNT_RESOLVE_HOST) return FetchFailure::NoInternet;
+    if (result != CURLE_PEER_FAILED_VERIFICATION) return FetchFailure::ServerUnreachable;
     // A certificate that is not valid yet: this host's clock is behind, as on a board without a clock chip. A clock
     // that is ahead reads as an expired certificate, which may just as well be the server's fault. debian/control
     // allows either flavour of libcurl, and neither's TLS header is a build dependency.

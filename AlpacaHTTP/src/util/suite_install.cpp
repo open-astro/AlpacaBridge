@@ -15,8 +15,8 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
-#include <iterator>
-#include <sstream>
+#include <istream>
+#include <limits>
 #include <system_error>
 #include <utility>
 
@@ -56,16 +56,19 @@ std::string_view take_word(std::string_view& text) {
     return word;
 }
 
-std::string read_file(const std::string& path) {
-    std::ifstream in(path, std::ios::binary);
-    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-}
-
-// The last `max_bytes` of `log`, from the start of a line.
-std::string tail_of(const std::string& log, std::size_t max_bytes) {
-    if (log.size() <= max_bytes) return log;
-    const auto line_end = log.find('\n', log.size() - max_bytes);
-    return line_end == std::string::npos ? std::string() : log.substr(line_end + 1);
+// The last `max_bytes` of `log`, from the start of a line. No more than that is read.
+std::string read_tail(std::istream& log, std::size_t max_bytes) {
+    log.clear();
+    log.seekg(0, std::ios::end);
+    const auto size = static_cast<std::size_t>(std::max<std::streamoff>(log.tellg(), 0));
+    const std::size_t start = size > max_bytes ? size - max_bytes : 0;
+    log.seekg(static_cast<std::streamoff>(start));
+    std::string tail(size - start, '\0');
+    log.read(tail.data(), static_cast<std::streamsize>(tail.size()));
+    tail.resize(static_cast<std::size_t>(log.gcount()));
+    if (start == 0) return tail;
+    const auto line_end = tail.find('\n');
+    return line_end == std::string::npos ? std::string() : tail.substr(line_end + 1);
 }
 
 nlohmann::json or_null(const std::optional<std::string>& text) {
@@ -97,11 +100,16 @@ SuiteBlock no_result_reason(const SuiteInstallSettings& settings, bool unit_fail
 
 }  // namespace
 
-SuiteTranscript parse_suite_transcript(const std::string& log) {
+SuiteTranscript parse_suite_transcript(std::istream& log) {
     SuiteTranscript out;
-    std::istringstream lines(log);
-    for (std::string line; std::getline(lines, line);) {
-        std::string_view text = line;
+    std::array<char, kSuiteLineBytes> line{};
+    while (log.getline(line.data(), line.size()), log.gcount() > 0) {
+        if (log.fail() && !log.eof()) {
+            log.clear();
+            log.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+        }
+        out.empty = false;
+        std::string_view text = line.data();
         if (starts_with(text, kStepTag)) {
             text.remove_prefix(kStepTag.size());
             const auto* step = std::find(kSuiteSteps.begin(), kSuiteSteps.end(), take_word(text));
@@ -154,8 +162,9 @@ SuiteInstallManager::Reading SuiteInstallManager::read(const SuiteRigCheck& rig_
         updater_->installer_state().state == "running" || updater_->channel_switch_state().state == "running";
     const InstallerState unit = installer_->installer_state();
     // After the unit's state: a run that ends in between has written its result by then.
-    now.log = read_file(settings_.transcript_path);
-    now.transcript = parse_suite_transcript(now.log);
+    std::ifstream log(settings_.transcript_path, std::ios::binary);
+    now.transcript = parse_suite_transcript(log);
+    now.log = read_tail(log, kLogTailBytes);
     for (std::size_t i = 0; i < kSuitePackages.size(); ++i) {
         std::ifstream dpkg_status(settings_.dpkg_status_path);
         now.installed[i] = find_installed_version(dpkg_status, kSuitePackages[i].name);
@@ -173,11 +182,11 @@ SuiteInstallManager::Reading SuiteInstallManager::read(const SuiteRigCheck& rig_
         }
         now.transcript.step = now.transcript.step.value_or(0);
         now.detail = kStepTexts[*now.transcript.step];
-    } else if (now.log.empty() && unit.state != "failed") {
+    } else if (now.transcript.empty && unit.state != "failed") {
         now.state = "idle";
     } else {
         if (!now.transcript.finished) {
-            const SuiteBlock reason = no_result_reason(settings_, unit.state == "failed", now.log.empty());
+            const SuiteBlock reason = no_result_reason(settings_, unit.state == "failed", now.transcript.empty);
             now.transcript.failure_code = reason.code;
             now.transcript.text = reason.text;
         }
@@ -247,7 +256,7 @@ nlohmann::json SuiteInstallManager::status_locked(const Reading& now) const {
     installer["StepCount"] = kSuiteSteps.size();
     installer["FailureCode"] = failure.empty() ? nlohmann::json(nullptr) : nlohmann::json(failure);
     installer["Detail"] = now.detail;
-    installer["Log"] = tail_of(now.log, kLogTailBytes);
+    installer["Log"] = now.log;
     return out;
 }
 

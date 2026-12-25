@@ -1910,6 +1910,8 @@ int main() {
         EXPECT(fault() == FetchFailure::ClockWrong);
         fake.responses[url] = {CURLE_PEER_FAILED_VERIFICATION, 0, "", 10};  // expired
         EXPECT(fault() == FetchFailure::ServerUnreachable);
+        fake.responses[url] = {CURLE_OPERATION_TIMEDOUT, 0, "", 9};  // no certificate was refused
+        EXPECT(fault() == FetchFailure::ServerUnreachable);
         EXPECT(fake.live() == 0);
     }
 
