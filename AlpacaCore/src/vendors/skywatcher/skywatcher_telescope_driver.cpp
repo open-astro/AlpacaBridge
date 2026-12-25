@@ -6003,7 +6003,6 @@ private:
         }
         if (moves[0]) protocol.start_motion(kAxisRa);
         if (moves[1]) protocol.start_motion(kAxisDec);
-        dec_stop_.reset();
         // open-astro#459: every commanded dec-axis angle passes through here
         // (sky goto, the no-indexer FindHome and Park gotos to home, the
         // AutoHome hunt phases), so this is the one place the branch memory
@@ -8370,9 +8369,9 @@ private:
     double ra_duty_rate_deg_s_ = 0.0;            // sub-floor effective RA rate (duty-cycled)
     double dec_duty_rate_deg_s_ = 0.0;           // sub-floor Dec rate (duty-cycled)
     bool dec_offset_running_ = false;
-    // Set from a stop, or a failed start, of the DeclinationRate offset until a command has stopped Dec. A command that
-    // takes Dec and cannot stop it leaves it set: Dec may still run at the old rate (#4048). The claim tells a stop
-    // that lost Dec whether a newer stop is the one that waits.
+    // Set from a stop, or a failed start, of the DeclinationRate offset until a stop of it or a Sync saw Dec at rest,
+    // or a start put a new rate on Dec. A command that takes Dec and cannot stop it leaves it set: Dec may still run at
+    // the old rate (#4048). The claim tells a stop that lost Dec whether a newer stop is the one that waits.
     std::optional<util::MotionClaim> dec_stop_;
     mutable double cmd_axis_rate_deg_s_[2] = {0.0, 0.0};  // dead-reckoning rates
     // #2263: who owns each axis. Every motion command claims the axes it moves (claim_axis_locked(),

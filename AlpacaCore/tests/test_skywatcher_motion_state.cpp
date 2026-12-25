@@ -1040,6 +1040,8 @@ TEST_CASE("SkyWatcher state - a stop of Dec that two commands could not do is st
         REQUIRE(rig.until(
             [&] { return error_code_of([&] { static_cast<void>(rig.driver->get_is_pulse_guiding()); }) != 0; }, 10s));
     }
+    rig.run_for(1s);
+    CHECK(rig.driver->get_tracking() == (second == "PulseGuide"));  // the Sync has stopped RA
     REQUIRE(rig.mount.axis_running(2));
     rig.call([&] {
         if (last == "Tracking=false") rig.driver->set_tracking(false);
@@ -1515,16 +1517,20 @@ TEST_CASE("SkyWatcher state - a failed stop of the DeclinationRate offset is sen
     rig.driver->set_connected(false);
 }
 
-// #4048: two Tracking=false on a DeclinationRate offset. The second sends its own stop, and the first cannot say that
-// Dec rests: the stop of the second may still fail.
+// #4048: a second Tracking=false or an AbortSlew takes Dec from a Tracking=false that waits for the DeclinationRate
+// offset to stop. It sends its own stop, and the first cannot say that Dec rests: the newer stop may still fail.
 TEST_CASE("SkyWatcher state - a Tracking=false that lost Dec to another one does not report success (#4048)",
           "[skywatcher][async][goto-safety]") {
+    const bool abort = GENERATE(false, true);
+    CAPTURE(abort);
     Rig rig;
     outlive_tracking(rig);
-    rig.mount.ignore_ramped_stops(2, 2);
+    rig.mount.ignore_ramped_stops(2, abort ? 1 : 2);
+    if (abort) rig.mount.reject_instant_stop(2, 1);
     auto first = async_on_clock(rig.clock, [&] { return error_code_of([&] { rig.driver->set_tracking(false); }); });
     rig.run_for(200ms);
-    CHECK(error_code_of([&] { rig.call([&] { rig.driver->set_tracking(false); }); }) != 0);
+    CHECK(error_code_of(
+              [&] { rig.call([&] { abort ? rig.driver->abort_slew() : rig.driver->set_tracking(false); }); }) != 0);
     REQUIRE(rig.until([&] { return first.wait_for(0s) == std::future_status::ready; }, 10s));
     CHECK(first.get() != 0);
     REQUIRE(rig.mount.axis_running(2));

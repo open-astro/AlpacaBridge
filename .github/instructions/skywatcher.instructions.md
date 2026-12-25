@@ -244,10 +244,10 @@ datagrams before each send so replies cannot get off-by-one.
     (`dec_offset_moves_locked()`): it stops Dec and sends RA nothing.
   - When RA has stopped and the stop of Dec fails, the call throws and `tracking_` stays false: only the stop of Dec is
     owed (`dec_stop_`), and no command but `Tracking=true` starts RA. `Tracking=false`, `DeclinationRate=0` and a
-    TrackingRate write send that stop again, also after an AbortSlew that failed. A command that stops Dec settles it. A
-    command that takes Dec and cannot stop it (a PulseGuide, a Sync) does not: `dec_stop_` stays set, whatever its claim
-    reads.
-    The limit guard runs while the offset runs, whatever Tracking reads (`drive_moves_locked()`).
+    TrackingRate write send that stop again, also after an AbortSlew that failed. A Sync or a new
+    start on Dec settles it. A command that takes Dec and cannot stop it (a PulseGuide, a Sync) does not: `dec_stop_`
+    stays set, whatever its claim reads. The limit guard runs while the offset runs, whatever Tracking reads
+    (`drive_moves_locked()`).
   - When RA tracks and the start of the DeclinationRate offset fails, the call throws, `tracking_` stays true and
     `dec_offset_running_` goes false. `Tracking=true` or the same `DeclinationRate` again is then no repeated value
     (`dec_offset_missing_locked()`): it starts the offset, or throws again, and leaves RA alone. A stop of Dec is owed
