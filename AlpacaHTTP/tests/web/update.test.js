@@ -276,7 +276,7 @@ const UPDATE_READY = { InstalledVersion: '4.1.0', LatestVersion: '4.2.0', Update
                        Installer: { State: 'idle' } };
 
 test('Install Update on a busy rig shows the reason and asks for nothing', async () => {
-    const reason = 'Test Mount is tracking. Stop tracking, then try again.';
+    const reason = 'Test Mount is tracking. Stop tracking or disconnect it, then try again.';
     const card = updateCard({ 'GET status': { ...UPDATE_READY, RigBusy: reason } });
     await card.ctx.updateInstallClicked();
     assert.strictEqual(card.message().textContent, reason);
