@@ -3109,6 +3109,30 @@ TEST_CASE("Celestron Link - a relink stop that takes a resend to verify ends wit
     driver.set_connected(false);
 }
 
+// #4014: the relink stop was answered, but the check of it did not end. A MoveAxis that takes the mount from the check
+// leaves the FindHome of the lost session its other axis.
+TEST_CASE("Celestron Link - a MoveAxis over a relink stop check still knows of the lost FindHome (#4014)",
+          "[celestron][telescope][unit][fake][link-lost][goto-safety]") {
+    const bool disconnect = GENERATE(false, true);
+    CAPTURE(disconnect);
+    SerialLinkRig rig;
+    auto& driver = *rig.driver;
+    rig.connect();
+    REQUIRE_NOTHROW(driver.find_home());
+    REQUIRE_NOTHROW(driver.move_axis(0, 0.5));
+    rig.mount->unplug_on(on_command('T'));
+    require_alpaca_error([&] { driver.set_tracking(false); }, err::NotConnected);
+    if (disconnect) driver.set_connected(false);
+    rig.replug();
+    driver.set_connected(true);
+    REQUIRE_NOTHROW(driver.move_axis(0, 0.5));
+    require_alpaca_error([&] { driver.pulse_guide(0, 100); }, err::InvalidOperation);
+    const int cancels = rig.st->m_count.load();
+    REQUIRE_NOTHROW(driver.move_axis(0, 0.0));
+    CHECK(rig.st->m_count.load() == cancels + 1);
+    driver.set_connected(false);
+}
+
 // #3293: a newer motion command or a Disconnect takes the check over, as it does AbortSlew's.
 TEST_CASE("Celestron Link - a relink stop check is taken over by AbortSlew and by Disconnect",
           "[celestron][telescope][unit][fake][link-lost][goto-safety]") {

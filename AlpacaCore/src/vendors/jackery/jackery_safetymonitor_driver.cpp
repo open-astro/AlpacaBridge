@@ -131,12 +131,7 @@ public:
         std::lock_guard<std::mutex> transition(transition_mutex_);
         if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) return;
         const bool live = connected_.load() && session_.alive() && !state_.link_lost();
-        if (connected && consume_pending_disconnect(live)) {
-            // A newer Disconnect wins. Over a lost link Connected already reads false, but a session is still held:
-            // tear it down, or IsSafe and LinkFault would keep answering as if connected (decision 0009 rule 4).
-            if (connected_.load() || session_.current()) teardown();
-            return;
-        }
+        if (connected && consume_pending_disconnect(live)) return;
         // A connect is a no-op only on a live link; a lost one relinks (decision 0009 rule 4). A disconnect is a no-op
         // only when nothing is held.
         if (connected ? live : !connected_.load() && !session_.current()) return;

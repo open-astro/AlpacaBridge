@@ -177,7 +177,9 @@ Every telescope driver keeps these rules; the motion guards above (`util/motion_
   guide pulse does not refuse it, except on OnStep, whose firmware does, and on
   Rainbow Astro, whose driver does. CGX has no SetPark, and remotealpaca leaves
   the decision to the upstream. A command that replaces the jog (a slew, Park, FindHome) stops it before its own first
-  exchange, because that command may be refused. A start whose reply is lost counts as a start. The `#3905` cases in `AlpacaCore/tests/mount_scenarios.h` hold every mount with a sequence test to this.
+  exchange, because that command may be refused. Until the mount has taken that stop the jog keeps its flag and its cap,
+  so a Disconnect in between stops the axis or owes the stop (#4014). Where the stop goes out blind, only an answer to a
+  later command says so. A start whose reply is lost counts as a start. The `#3905` and `#4014` cases in `AlpacaCore/tests/mount_scenarios.h` hold every mount with a sequence test to this.
 - A Disconnect stops a running MoveAxis (#3904), and so do a device removal and a service shutdown, which reach the driver only through its destructor: nobody is left to end the jog, and the MoveAxis cap goes with the session. The driver sends the stop of each jogging axis before the link closes, never a stop that would end a GOTO: an accepted GOTO runs on (Sky-Watcher direct, whose driver runs the GOTO itself, stops both axes). The stop is best effort with a short bound, so a silent mount does not hold up the Disconnect, and it takes the locks of any other exchange. A stop that could not be sent, was not answered where the protocol answers it, or went to a mount whose poll was failing is owed by the next Connect through the driver's relink stop.
 - Raw pass-through never carries motion, limit, site or time commands by default (#2818, below).
 - A client treats a raised `Slewing` as a failed move.
@@ -248,7 +250,9 @@ read that invents a value. Clear the kept error in the connect/teardown path as 
 site on its own. Precedent: the QHY CFW3 `Position` (`move_failure_`), the Gemini flat panel. A pulse that
 stops short is a failed operation too: `IsPulseGuiding` raises it, and RightAscension and Declination leave out
 the part that was not sent. A Park or FindHome whose mount stops without reporting parked or home has failed:
-`Slewing` raises it once `util::kArrivalStatusGrace` passed with no such report (#3907).
+`Slewing` raises it once `util::kArrivalStatusGrace` passed with no such report (#3907). The ZWO AM5N Park is the
+exception: that mount may never report parked, so the driver takes a mount that moved after the Park and then stopped
+for parked ([ZWO](zwo.instructions.md), `kInfersParked` in `test_zwo_mount_sequences.cpp`).
 
 ### A cover is reported as it is (CoverCalibrator drivers)
 
@@ -298,7 +302,7 @@ text is written short enough for its longest variant. A text with a port path or
 `util::describe_device()` (`alpacacore/util/device_description.h`), which leaves out a part that does not fit;
 `util::short_port_name()` cuts a by-id path to its link name. Firmware goes in `get_device_firmware()`, not here.
 `test_contract_sweep.cpp` checks every driver's disconnected text. Still longer in some states: the iOptron mount with
-its altitude limit warning, the ARCO rotator, and a connected remotealpaca device, which passes the upstream's text on.
+its altitude limit warning, and a connected remotealpaca device, which passes the upstream's text on.
 
 ### Action names are case-insensitive (all drivers with actions)
 

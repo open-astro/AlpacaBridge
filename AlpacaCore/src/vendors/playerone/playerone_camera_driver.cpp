@@ -298,9 +298,8 @@ public:
         if (!connected && record_disconnect_if_connect_in_flight(link_.is_open())) {
             return;
         }
-        // The Disconnect wins and runs below: of a lost link it still drops the reason (issue #3922).
         if (connected && consume_pending_disconnect(link_.is_open())) {
-            connected = false;
+            return;
         }
         if (!connected && !exposure_stop_error.empty()) {
             throw AlpacaException(exposure_stop_error, AlpacaError::DriverException);

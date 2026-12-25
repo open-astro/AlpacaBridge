@@ -118,7 +118,10 @@ public:
     }
 
     /// The motion model of a ConformU-mode mount; null for the scripted default.
-    FakeMountMotionModel* motion() const { return motion_.get(); }
+    FakeMountMotionModel* motion() const {
+        static_cast<void>(wait_received());
+        return motion_.get();
+    }
 
     /// One command in (without its '#'), the reply out: the wire exchange, for a case that drives the mount directly.
     std::string respond_to(const std::string& command) { return answer(command); }
@@ -298,19 +301,19 @@ public:
     void reset_connections() { server_.reset_connections(); }
 
     void set_position(double ra_hours, double dec_degrees) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        const auto lock = state_lock();
         settle_locked();
         ra_hours_ = ra_hours;
         dec_degrees_ = dec_degrees;
         at_home_ = false;
     }
     void set_tracking(bool on) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        const auto lock = state_lock();
         tracking_ = on;
     }
     /// ":Gps#" digit: 0 not parked, 1 in progress, 2 parked, 3 error.
     void set_park_state(int state) {
-        std::lock_guard<std::mutex> lock(mutex_);
+        const auto lock = state_lock();
         park_state_ = state;
         park_pending_ = false;
     }
@@ -323,67 +326,75 @@ public:
     // ---- State ----------------------------------------------------------
 
     bool slewing() {
-        std::lock_guard<std::mutex> lock(mutex_);
+        const auto lock = state_lock();
         return slewing_locked();
     }
     double ra_hours() {
-        std::lock_guard<std::mutex> lock(mutex_);
+        const auto lock = state_lock();
         settle_locked();
         return ra_hours_;
     }
     double dec_degrees() {
-        std::lock_guard<std::mutex> lock(mutex_);
+        const auto lock = state_lock();
         settle_locked();
         return dec_degrees_;
     }
     bool tracking() {
-        std::lock_guard<std::mutex> lock(mutex_);
+        const auto lock = state_lock();
         return tracking_;
     }
     int park_state() {
-        std::lock_guard<std::mutex> lock(mutex_);
+        const auto lock = state_lock();
         settle_locked();
         return park_state_;
     }
     bool jogging() {
-        std::lock_guard<std::mutex> lock(mutex_);
+        const auto lock = state_lock();
         return jog_[0] || jog_[1] || jog_[2] || jog_[3];
     }
     /// The axes with a jog on (0: east or west, 1: north or south): the MoveAxis cap bodies (#2651) a case has running.
     int jogging_axes() {
-        std::lock_guard<std::mutex> lock(mutex_);
+        const auto lock = state_lock();
         return static_cast<int>(jog_[0] || jog_[1]) + static_cast<int>(jog_[2] || jog_[3]);
     }
     /// At the home position: a ":hC" slew has landed and nothing has moved the mount since.
     bool at_home() {
-        std::lock_guard<std::mutex> lock(mutex_);
+        const auto lock = state_lock();
         settle_locked();
         return at_home_;
     }
     /// ":TQ" 0 sidereal, ":TL" 1 lunar, ":TS" 2 solar; ":GT#" reports it.
     int tracking_rate() {
-        std::lock_guard<std::mutex> lock(mutex_);
+        const auto lock = state_lock();
         return tracking_rate_;
     }
     /// The last ":Rv" move rate, a sidereal multiple (the wire sends "NNNN.NN", not an index).
     double move_rate() {
-        std::lock_guard<std::mutex> lock(mutex_);
+        const auto lock = state_lock();
         return move_rate_;
     }
     /// The last ":Rg" payload; ":Ggr#" answers it.
     std::string guide_rate() {
-        std::lock_guard<std::mutex> lock(mutex_);
+        const auto lock = state_lock();
         return guide_rate_;
     }
 
     // ---- Command record ---------------------------------------------------
 
+    /// FakeMountServer::wait_received() of this mount's server.
+    bool wait_received() const { return server_.wait_received(); }
+    // motion(), the state calls above, set_position(), set_tracking(), set_park_state(), commands() and count() first
+    // wait until the fake has every command the driver sent: the driver does not wait for a blind command (":Q",
+    // ":Me"), so on a busy host it goes on before the fake reads it. A command that a knob holds or delays is in the
+    // record and has not changed the state yet.
     std::vector<std::string> commands() const {
+        static_cast<void>(wait_received());
         std::lock_guard<std::mutex> lock(record_mutex_);
         return commands_;
     }
     /// Commands received that start with @p prefix (the trailing '#' is not part of the match).
     int count(const std::string& prefix) const {
+        static_cast<void>(wait_received());
         std::lock_guard<std::mutex> lock(record_mutex_);
         return static_cast<int>(std::count_if(commands_.begin(), commands_.end(), [&](const std::string& command) {
             return command.rfind(prefix, 0) == 0;
@@ -399,6 +410,11 @@ public:
     }
 
 private:
+    std::unique_lock<std::mutex> state_lock() {
+        static_cast<void>(wait_received());
+        return std::unique_lock<std::mutex>(mutex_);
+    }
+
     // The model is a member before server_, so the server's threads never see it half built. A modelled mount ignores
     // ":hP" while tracking is on, as an AM5 on firmware 1.8.8 does (open-astro#2097).
     FakeZwoMount(util::TaskClock& clock, std::unique_ptr<FakeMountMotionModel> motion, std::string identity)
@@ -458,6 +474,7 @@ private:
     void maybe_hold(const std::string& command) {
         std::unique_lock<std::mutex> lock(hold_mutex_);
         if (hold_prefix_.empty() || released_ || command.rfind(hold_prefix_, 0) != 0) return;
+        FakeMountServer::note_taken();
         held_ = true;
         hold_cv_.notify_all();
         hold_cv_.wait(lock, [&] { return released_; });
@@ -503,12 +520,14 @@ private:
                 owed = pending_.substr(0, end + 1);
                 pending_.erase(0, end + 1);
                 const std::string command = owed.substr(0, owed.size() - 1);
+                FakeMountServer::expect_more(pending_.find('#') != std::string::npos);
                 {
                     std::lock_guard<std::mutex> record(record_mutex_);
                     commands_.push_back(command);
                 }
                 maybe_hold(command);
                 if (const int delay = reply_delay_ms_.load(); delay > 0) {
+                    FakeMountServer::note_taken();
                     std::this_thread::sleep_for(std::chrono::milliseconds(delay));
                 }
                 delay_once(command);
@@ -530,6 +549,7 @@ private:
             delay_ms_ = 0;
             delayed_command_ = true;
         }
+        FakeMountServer::note_taken();
         std::this_thread::sleep_for(std::chrono::milliseconds(delay));
     }
     void finish_delay() {

@@ -149,9 +149,9 @@ TEST_CASE("iOptron wrapper - a signed field without a sign keeps its first digit
     CHECK(altaz.altitude_degrees == 100000000.0 / 100.0 / 3600.0);
 }
 
-// Falsified by: ioptron_filterwheel_driver.cpp:134 the connect gate's connected_.load() read as false
-// (`consume_pending_disconnect(connected_.load())` -> `consume_pending_disconnect(0)`): a connect task that finds the
-// wheel already connected then eats the Disconnect recorded against it, and the wheel stays connected. The connect
+// Falsified by: async_connectable.h run_connection_task() whose tail drops pending_disconnect_ without setting
+// need_disconnect: a connect task that finds the wheel already connected then loses the Disconnect recorded against
+// it, and the wheel stays connected. The connect
 // task is held deterministically behind a synchronous connect that owns the transition lock while its handshake
 // reply is withheld; that connect then succeeds, so the task's connect is a no-op that must leave the flag for the
 // task tail's deferred disconnect.

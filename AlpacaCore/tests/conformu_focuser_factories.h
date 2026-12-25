@@ -131,7 +131,7 @@ inline std::unique_ptr<FocuserDriver> make_celestron_focuser(int device_number) 
 struct OnStepFocuserHost {
     std::shared_ptr<onstep_controller::OnStepXController> state =
         std::make_shared<onstep_controller::OnStepXController>();
-    FakeMountServer server{[s = state](const std::string& chunk) { return s->reply(chunk); }};
+    FakeMountServer server{state->responder()};
 };
 inline OnStepFocuserHost& onstep_controller_host() {
     static OnStepFocuserHost host;

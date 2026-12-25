@@ -50,9 +50,10 @@ using SlewBodyHook = std::function<void(const SlewBodyStopReason&)>;
 enum class SlewBodyStep : std::uint8_t { Dispatched, BeforeLanding, Landed, TrackingRestored, Measured };
 /// The steps the `slewing_read` seam sees: a slew status read, or the blocking slew's final landing read.
 enum class SlewingReadStep : std::uint8_t { Status, BlockingLanding };
-/// The steps the `failure_stop` seam sees: before a failed motion's stop attempt, before its result is published, or
-/// before a MoveAxis cap body keeps its outcome.
-enum class FailureStopStep : std::uint8_t { BeforeSend, BeforePublish, AxisCapPublish };
+/// The steps the `failure_stop` seam sees: before a failed motion's stop attempt, before its result is published,
+/// before a MoveAxis cap body keeps its outcome, or before the slot of a stop check starts its body. The check of a
+/// client's own stop holds the initiator lock there; that of a failed slew or Park body holds no driver lock.
+enum class FailureStopStep : std::uint8_t { BeforeSend, BeforePublish, AxisCapPublish, BeforeCheck };
 
 /// The steps of a host clock re-sync (open-astro#2419) a test hook sees. In the body, each with no driver lock held:
 /// Decided once it has read the client write generation and before its first time write, Exchange right before each

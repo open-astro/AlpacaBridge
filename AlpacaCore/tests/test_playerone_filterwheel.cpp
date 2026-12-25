@@ -881,8 +881,7 @@ TEST_CASE("Player One PW Filter Wheel Driver - a sync Disconnect while a connect
 }
 
 // Falsified by: playerone_filterwheel_driver.cpp:108 consume_pending_disconnect() is passed true (a held connect of a
-// disconnected wheel opens it before the recorded Disconnect runs); also passed false (a no-op connect of a connected
-// wheel eats the recorded Disconnect and the wheel stays connected).
+// disconnected wheel opens it before the recorded Disconnect runs).
 TEST_CASE("Player One PW Filter Wheel Driver - a Disconnect recorded against a held connect wins",
           "[playerone][filterwheel][unit][fake-sdk]") {
     for (const bool connected_before : {false, true}) {
@@ -1067,7 +1066,7 @@ TEST_CASE("Player One PW Filter Wheel Driver - the test seams refuse another ven
 #endif
 
 // Issue #3922: the newer Disconnect wins, and of a lost link it still drops the reason (decision 0009 rule 5).
-// Falsified by: playerone_filterwheel_driver.cpp set_connected() returning when consume_pending_disconnect() is true.
+// Falsified by: async_connectable.h consume_pending_disconnect() clearing pending_disconnect_ on every call.
 TEST_CASE(
     "Player One PW Filter Wheel Driver - a Disconnect that overtakes a lost wheel's Connect clears the loss (#3922)",
     "[playerone][filterwheel][unit][link][issue3922]") {

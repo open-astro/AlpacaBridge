@@ -240,6 +240,9 @@ protected:
     virtual void lose_stops(bool /*on*/) { no_such_step("lose_stops"); }
     /// Each GOTO is lost on the way while on, as lose_stops() loses the stops.
     virtual void lose_go_tos(bool /*on*/) { no_such_step("lose_go_tos"); }
+    /// The status poll waits for its reply when this returns, and gets it a moment later (real time, inside
+    /// the reply timeout).
+    virtual void hold_wire() { no_such_step("hold_wire"); }
     /// The mount obeys the next MoveAxis start, and its reply is lost.
     virtual void lose_jog_reply() { no_such_step("lose_jog_reply"); }
     /// While on, the mount obeys its stops and answers no status read.
@@ -375,8 +378,10 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         return delivered_;
     }
-    /// The mount never sees a command that holds one of `texts`; the driver still reads `reply`.
+    /// The mount never sees a command that holds one of `texts`; the driver still reads `reply`. As pass_only(), it
+    /// applies from the next command on: one that is still on its way meets the rule it was sent under.
     void swallow(std::vector<std::string> texts, std::string reply) {
+        static_cast<void>(server_.wait_received());
         std::lock_guard<std::mutex> lock(mutex_);
         swallowed_ = std::move(texts);
         swallow_reply_ = std::move(reply);
@@ -384,11 +389,13 @@ public:
     /// The mount sees only the commands that hold one of `texts`, and the driver reads no reply to any other. Empty
     /// lets every command through.
     void pass_only(std::vector<std::string> texts) {
+        static_cast<void>(server_.wait_received());
         std::lock_guard<std::mutex> lock(mutex_);
         passed_ = std::move(texts);
     }
     /// Every command that came in since the last call.
     std::vector<std::string> take_commands() {
+        static_cast<void>(server_.wait_received());  // a command with no reply can still be on its way
         std::lock_guard<std::mutex> lock(mutex_);
         return std::exchange(commands_, {});
     }
@@ -414,7 +421,10 @@ private:
         if (!armed) return reply;
         if (armed->fault == Fault::Lost) reply.clear();
         // Real time, as the reply deadline it has to miss (decision 0005 rule 6).
-        if (armed->fault == Fault::Late) std::this_thread::sleep_for(armed->late_by);
+        if (armed->fault == Fault::Late) {
+            FakeMountServer::note_taken();
+            std::this_thread::sleep_for(armed->late_by);
+        }
         if (armed->fault == Fault::Cut) reply.resize(reply.size() / 2);
         if (armed->fault == Fault::Repeated) reply += reply;
         std::lock_guard<std::mutex> lock(mutex_);
@@ -662,7 +672,10 @@ public:
 
 protected:
     TelescopeDriver& driver() override { return *driver_; }
-    State state() override { return mount_.state ? mount_.state() : mount_.model->state(); }
+    State state() override {
+        static_cast<void>(wire_.server().wait_received());  // as take_commands()
+        return mount_.state ? mount_.state() : mount_.model->state();
+    }
     double lst_hours() override { return mount_.model->lst_hours(); }
 
     void miss_stops(bool on) override {
@@ -672,6 +685,12 @@ protected:
     void lose_stops(bool on) override { wire_.swallow(on ? mount_.stops : std::vector<std::string>{}, {}); }
     void lose_go_tos(bool on) override {
         wire_.swallow(on ? std::vector<std::string>{mount_.go_to} : std::vector<std::string>{}, {});
+    }
+    void hold_wire() override {
+        poll();
+        wire_.arm(Fault::Late, mount_.poll_reads.front(), std::chrono::milliseconds(300));
+        clock_.advance(std::chrono::seconds(2));  // no step_clock(): it returns only once the poll has its reply
+        REQUIRE(wait_until([this] { return wire_.hit(); }, kBound));
     }
     void lose_jog_reply() override {
         REQUIRE_FALSE(mount_.jog_start.empty());
