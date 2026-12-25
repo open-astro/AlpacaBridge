@@ -476,6 +476,19 @@ TEST_CASE("poll_until - signals neither end the wait nor extend it (#4069)", "[s
     CHECK((pfd.revents & POLLIN) != 0);
 }
 
+// #4069: the read that empties the iOptron network input has no retry of its own.
+TEST_CASE("socket_read_byte - a signal does not end the wait for the byte (#4069)", "[serial][serial_read]") {
+    SocketPair sp;
+    std::jthread writer([fd = sp.b] {
+        std::this_thread::sleep_for(100ms);  // the read waits while the signals come
+        [[maybe_unused]] const ssize_t sent = ::write(fd, "x", 1);
+    });
+    const alpacacore::test::SignalStorm signals;
+    char byte = 0;
+    CHECK(alpacacore::util::socket_read_byte(sp.a, &byte, 5000) == 1);
+    CHECK(byte == 'x');
+}
+
 // ReadSpec::late_byte_grace (issue #1686): the byte in flight when the timeout runs out settles the read. Each case
 // gives the read a 100 ms deadline and a 200 ms grace, with "12" waiting in the line and the rest written late.
 namespace {
