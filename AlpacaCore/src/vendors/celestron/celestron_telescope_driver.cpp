@@ -574,6 +574,10 @@ public:
         }
         throw_if_link_faulted();
         if (!last_pulse_error_.empty()) throw AlpacaException(last_pulse_error_, AlpacaError::DriverException);
+        return pulse_active_locked();
+    }
+
+    bool pulse_active_locked() const {
         const auto now = clock_.now();
         return pulse_hold_[0].active(now) || pulse_hold_[1].active(now);
     }
@@ -702,7 +706,8 @@ public:
         }
         if (connected_) {
             set_tracking_mode_cached_locked(mode);
-            aborted_park_mode_ = 0;  // the client's newer request
+            park_stopped_mode_ = 0;  // the client's request is newer than the mode a Park ended
+            aborted_park_mode_ = 0;
         }
     }
 
@@ -1434,6 +1439,7 @@ public:
             clear_motion_errors_locked();
             parking_ = true;
             park_stopped_tracking_ = false;
+            park_stopped_mode_ = 0;
         }
 
         // Every hook runs with mutex_ held and releases it around its own exchange; whatever takes the park over
@@ -1464,21 +1470,18 @@ public:
                 };
                 hooks.poll_slewing = [&] { return poll_hardware_slewing(lock, park_claim); };
                 const auto stop_tracking = [&] {
-                    int stopped_mode = 0;
-                    const bool sent = send_motion_locked(
-                        lock,
-                        [&] {
+                    const auto owns = [&] {
+                        if (!still_mine(ctx)) return false;
+                        // Kept in the step that commits the stop: an AbortSlew can come before the reply (#4068).
+                        if (motion_sends_in_flight_ == 0) {
                             const auto held = polled_.read();
-                            stopped_mode = held ? held->value.tracking_mode : 0;
-                            if (aborted_park_mode_ > 0) stopped_mode = aborted_park_mode_;  // not given back yet
-                            return still_mine(ctx);
-                        },
-                        [this] { wrapper_.set_tracking_mode(0); });
-                    if (sent) {
+                            park_stopped_mode_ = held ? held->value.tracking_mode : 0;
+                        }
+                        return true;
+                    };
+                    if (send_motion_locked(lock, owns, [this] { wrapper_.set_tracking_mode(0); })) {
                         set_tracking_mode_cached_locked(0);  // the mount was told, whoever owns the slot now
                         park_stopped_tracking_ = true;       // #3109: set_tracking(true) refuses from here on
-                        park_stopped_mode_ = stopped_mode;
-                        aborted_park_mode_ = 0;
                     }
                     run_slew_body_hook(lock, ctx, SlewBodyStep::ParkTrackingStopped);
                 };
@@ -1517,7 +1520,7 @@ public:
                 hooks.complete = [this, &publish_landing] {
                     if (!publish_landing()) return;
                     goto_axes_ = 0;
-                    tracking_restore_due_ = false;  // a parked mount does not track
+                    end_tracking_restore_locked();  // a parked mount does not track
                     set_slewing_locked(false);
                     slew_hold_.clear();
                     parked_ = true;
@@ -1541,6 +1544,12 @@ public:
     // answered (#742). The wrapper's per-link lock serialises them, so the caller has mutex_ free (decision 0016). An
     // answered stop does not end goto_axes_: only a read of the mount says that it obeyed.
     std::string stop_park_slew_wire() const { return util::stop_goto_and_axes(wrapper_); }
+
+    // #4068: no later stop starts tracking again, and none gives back the mode of an older Park.
+    void end_tracking_restore_locked() const {
+        tracking_restore_due_ = false;
+        aborted_park_mode_ = 0;
+    }
 
     void clear_motion_errors_locked() {
         last_slew_error_.clear();
@@ -1680,11 +1689,16 @@ public:
 
     // #3306: the axes a cap stop of `axis` stops: both while a GOTO or FindHome that the jog took one axis from still
     // drives the other, as a MoveAxis stop then does, else its own. #4068: both too for the last of two jogs that took
-    // over a GOTO, which the hand controller may still run. Under mutex_.
+    // over a GOTO, which the hand controller may still run, unless that would cut a pulse on the other axis: the check
+    // that follows stops what still moves after the pulse. Under mutex_.
     std::uint8_t cap_stop_axes_locked(int axis) const {
-        return goto_axes_ != 0 || (tracking_restore_due_ && !manual_axis_slewing_[1 - axis])
+        return goto_axes_ != 0 || (tracking_restore_due_ && !jogs_or_pulses_locked(1 - axis))
                    ? util::MotionOwner::kBothAxes
                    : util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis);
+    }
+
+    bool jogs_or_pulses_locked(int axis) const {
+        return manual_axis_slewing_[axis] || pulse_hold_[static_cast<std::size_t>(axis)].active(clock_.now());
     }
 
     // With mutex_ free, inside the send gate. A both-axes stop is the GOTO cancel and both rates 0, as AbortSlew's.
@@ -1709,9 +1723,9 @@ public:
     // The hooks of one axis's verified stop. Each runs with no driver lock held between exchanges (decision 0016).
     // The stop is the axis's rate 0 through the send gate, which checks ownership in the step that takes the gate. The
     // verification reads that axis alone: the hand controller's GOTO flag is the whole mount's and reads false during a
-    // jog (and is not read at all while the other axis jogs), and the position is the axis's own coordinate (azimuth
-    // and altitude on an alt-az mount, RA and Dec otherwise) with the other field pinned. While a GOTO or FindHome
-    // still drives the other axis, the stop is for both, and so is the verification (#4014).
+    // jog (and is not read at all while the other axis jogs or pulses), and the position is the axis's own coordinate
+    // (azimuth and altitude on an alt-az mount, RA and Dec otherwise) with the other field pinned. While a GOTO or
+    // FindHome still drives the other axis, the stop is for both, and so is the verification (#4014).
     util::StopVerifyHooks move_axis_cap_hooks(int axis, const util::MotionClaim& claim,
                                               const util::OperationContext& ctx) {
         const auto send_stop = [this, axis, claim, &ctx] {
@@ -1727,8 +1741,8 @@ public:
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (!connected_) return std::nullopt;
-                if (manual_axis_slewing_[1 - axis]) {
-                    return util::MotionStatusReading{false, clock_.now()};  // the other axis's jog is not this axis's
+                if (jogs_or_pulses_locked(1 - axis)) {
+                    return util::MotionStatusReading{false, clock_.now()};  // the other axis's motion is not this one's
                 }
                 hc = hc_available_;
                 both = goto_axes_ != 0;
@@ -2267,7 +2281,7 @@ public:
         if (lost_locked(mine)) {
             throw AlpacaException("Slew superseded by a concurrent motion command", AlpacaError::InvalidOperation);
         }
-        tracking_restore_due_ = false;
+        end_tracking_restore_locked();
     }
 
     void slew_to_coordinates_async(double ra, double dec) override {
@@ -2485,7 +2499,7 @@ public:
                             return;
                         }
                     }
-                    tracking_restore_due_ = false;
+                    end_tracking_restore_locked();
                     set_slewing_locked(false);
                     slew_hold_.clear();
                 } catch (const std::exception& ex) {
@@ -2825,7 +2839,7 @@ public:
             // command out until its stops are sent.
             claim_slew_slot_locked();
             motion_owner_.cancel_keep_jogs(util::MotionOwner::kBothAxes);
-            if (parking_ && park_stopped_tracking_) aborted_park_mode_ = park_stopped_mode_;
+            if (parking_ && park_stopped_mode_ > 0) aborted_park_mode_ = park_stopped_mode_;
             parking_ = false;
         }
         // Stop both pulse chains before stopping hardware, so none can re-arm a guide pulse after the stop commands:
@@ -2941,6 +2955,14 @@ public:
     // `stop_answered`: whether the caller's stop was. Until one is, no read can verify: a slow jog looks still.
     void verify_abort_stop(util::OperationContext& ctx, const util::MotionClaim& watch, const bool stop_answered) {
         const auto owns = [this, &ctx, &watch] { return body_owns_locked(ctx) && !lost_locked(watch); };
+        // #4068: a pulse that ran beside the last jog ends first. A stop sent again would cut it.
+        const auto pulsing = [this] {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            return pulse_active_locked();
+        };
+        while (stop_answered && pulsing()) {
+            if (!ctx.wait_for(util::kStopVerifyPollInterval)) return;
+        }
         bool first_call = true;
         util::StopVerifyHooks hooks;
         const auto send_stop = [&] {
@@ -2995,8 +3017,7 @@ public:
                     not_tracking = std::string("the mount stopped, but tracking was not started again: ") + ex.what();
                 }
                 if (!owns()) return;
-                tracking_restore_due_ = !not_tracking.empty();  // still due: the next stop tries again
-                if (!tracking_restore_due_) aborted_park_mode_ = 0;
+                if (not_tracking.empty()) end_tracking_restore_locked();  // else the next stop tries again
             }
             if (!not_tracking.empty()) {
                 last_slew_error_ += (last_slew_error_.empty() ? "" : "; ") + not_tracking;
@@ -3099,8 +3120,7 @@ private:
         slew_hold_.clear();
         if (!relink_stop_.stop_owed()) {  // else the check of the reconnect's stop ends them
             goto_axes_ = 0;
-            tracking_restore_due_ = false;
-            aborted_park_mode_ = 0;
+            end_tracking_restore_locked();
         }
         end_jog_locked(0);
         end_jog_locked(1);
@@ -4335,7 +4355,7 @@ private:
                 }
                 homing_ = false;
                 goto_axes_ = 0;
-                tracking_restore_due_ = false;  // a mount that tracks leaves its home
+                end_tracking_restore_locked();  // a mount that tracks leaves its home
                 at_home_ = true;
                 set_slewing_locked(false);
             }
@@ -5020,8 +5040,8 @@ private:
     bool park_position_set_ = false;
     mutable bool parking_ = false;  // park task in flight (Slewing true, AtPark false)
     bool park_stopped_tracking_ = false;  // the park in flight sent its tracking stop (#3109)
-    int park_stopped_mode_ = 0;           // the mode that stop ended
-    int aborted_park_mode_ = 0;           // #4068: that mode, which an AbortSlew of the park gives back; 0 when none
+    int park_stopped_mode_ = 0;           // the mode that stop ends, from its send on
+    mutable int aborted_park_mode_ = 0;   // #4068: that mode, which an AbortSlew of the park gives back; 0 when none
     double park_ra_hours_ = 0.0;
     double park_dec_degrees_ = 0.0;
     double ra_slew_offset_hours_ = 0.0;
