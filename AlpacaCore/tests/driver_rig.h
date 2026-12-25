@@ -43,6 +43,7 @@
 #include <filesystem>
 #include <functional>
 #include <future>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -966,12 +967,13 @@ void disconnect_overtakes_connect(Driver& driver, const std::function<void()>& s
     CHECK_FALSE(driver.get_connected());
 }
 
-// While it lives, a serial write that contains `text` fails with EINVAL, which is not the loss of the port: the command
-// never goes out and the link stays up. One at a time.
+// While it lives, the first `times` serial writes that contain `text` fail with EINVAL, which is not the loss of the
+// port: the command never goes out and the link stays up. One at a time.
 class RefusedWrite {
 public:
-    explicit RefusedWrite(std::string text) {
+    explicit RefusedWrite(std::string text, int times = std::numeric_limits<int>::max()) {
         text_ = std::move(text);
+        left_ = times;
         previous_ = util::tty_write_syscall_for_testing().exchange(&write);
     }
     ~RefusedWrite() { util::tty_write_syscall_for_testing().store(previous_); }
@@ -980,7 +982,8 @@ public:
 
 private:
     static ssize_t write(int fd, const void* data, std::size_t size) {
-        if (std::string_view(static_cast<const char*>(data), size).find(text_) != std::string_view::npos) {
+        if (std::string_view(static_cast<const char*>(data), size).find(text_) != std::string_view::npos && left_ > 0) {
+            --left_;
             errno = EINVAL;
             return -1;
         }
@@ -988,6 +991,7 @@ private:
     }
 
     static inline std::string text_;
+    static inline std::atomic<int> left_{0};
     util::TtyWriteFn previous_ = nullptr;
 };
 

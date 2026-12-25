@@ -307,6 +307,29 @@ TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A lost stop is sent again"
     CHECK_FALSE(rig.driver->get_cover_moving());
 }
 
+// Issue #3922: a stop that the port did not take ended the tries, so the cover ran on.
+TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A stop that was never written is sent again",
+          "[primalucelab][covercalibrator][fake]") {
+    Rig rig;
+    REQUIRE(rig.connect());
+    rig.driver->open_cover();
+    rig.tick();
+    SECTION("the last try goes out") {
+        const alpacacore::test::RefusedWrite refused("\"MOT_STOP\"", 2);
+        rig.driver->halt_cover();
+        CHECK(rig.alto.count("\"MOT_STOP\"") == 1);
+        CHECK_FALSE(rig.alto.moving());
+        CHECK_FALSE(rig.driver->get_cover_moving());
+    }
+    SECTION("no try goes out") {
+        const alpacacore::test::RefusedWrite refused("\"MOT_STOP\"", 3);
+        require_alpaca_error([&] { rig.driver->halt_cover(); }, AlpacaError::DriverException);
+        CHECK(rig.alto.count("\"MOT_STOP\"") == 0);  // bounded: a fourth try would go out
+        CHECK(rig.alto.moving());
+        CHECK(rig.driver->get_cover_moving());
+    }
+}
+
 // Falsified by: primalucelab_alto_driver.cpp halt_cover() returning when no MOT_STOP was answered.
 TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A stop never answered throws and the cover stays Moving",
           "[primalucelab][covercalibrator][fake]") {
