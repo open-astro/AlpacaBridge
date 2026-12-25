@@ -645,7 +645,7 @@ TEST_CASE("iOptron telescope - a GOTO bound stop whose Tracking restore fails jo
 
 // A MoveAxis cap stop whose Tracking restore failed drops the tracking state it kept: the next jog keeps the state the
 // mount reads then, and its stop restores that one.
-// Falsified by: ioptron_telescope_driver.cpp:3987 tracking_restore_ left at EveryStop after the failed restore: the
+// Falsified by: ioptron_telescope_driver.cpp:4425 tracking_restore_ left at Jog after the failed restore: the
 // next jog's stop then turns Tracking back on.
 TEST_CASE("iOptron telescope - a jog after a cap stop whose Tracking restore failed restores its own tracking state",
           "[ioptron][telescope][unit][fake][moveaxis][mutation]") {
