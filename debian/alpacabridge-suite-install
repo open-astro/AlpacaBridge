@@ -1,0 +1,344 @@
+#!/bin/bash
+# AlpacaBridge suite install helper (docs/suite-install.md).
+#
+# Runs as root under alpacabridge-suite.service, which the daemon starts over
+# D-Bus for POST /management/v1/suite/install. It installs those of the three
+# packages below that this host does not have, from the apt sources the host
+# already trusts, starts their services and checks that all three answer.
+# Nothing here is parameterised by the daemon. It never upgrades an installed
+# part, removes a package or touches a kernel: it stops before the first
+# change when apt plans one of these.
+#
+# The transcript goes to /var/log/alpacabridge-update/suite.log, the unit's own
+# LogsDirectory= (root:root 0755), for the reason update.log does: never a
+# directory the alpacabridge user owns. The daemon parses three kinds of line
+# (AlpacaHTTP/src/util/suite_install.cpp; test_suite_install checks that both
+# sides name the same steps and codes):
+#   === STEP: <check|download|prepare|install|start|verify> <time>
+#   === RESULT: success <time> <text>
+#   === RESULT: failure <time> code=<code> <text>
+# A transcript without a RESULT line means the run was killed or the host lost
+# power.
+
+set -u
+
+PACKAGES=(alpacabridge openastroara-server openastro-guider)
+# The first Ara Server that this flow can set up; '~~' also admits its betas.
+ARA_SERVER_MINIMUM='0.9.0~~'
+SOURCE_HOST=apt.openastro.net
+LOG=/var/log/alpacabridge-update/suite.log
+REFRESH_LIMIT=300
+DOWNLOAD_LIMIT=3600
+HEALTH_WAIT=90
+SPARE_KB=204800
+KERNEL_PACKAGES='^(linux-(image|headers|modules|dtb|kbuild|u-boot)|raspberrypi-(kernel|bootloader)|raspi-firmware|rpi-eeprom|armbian-(bsp|firmware))'
+APT_OPTS=(-y -q -o DPkg::Lock::Timeout=120 -o Dpkg::Options::=--force-confold -o Dpkg::Use-Pty=0
+    -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+# All three by name every time: some images turn recommended packages off, so
+# nothing may rely on them. --no-upgrade leaves the installed ones as they are.
+INSTALL=(install --no-install-recommends --fix-broken --no-upgrade "${PACKAGES[@]}")
+
+export DEBIAN_FRONTEND=noninteractive LC_ALL=C
+
+# The directory is the unit's LogsDirectory=; no mkdir here, so a run outside
+# the unit cannot create it with the wrong owner or mode.
+: > "$LOG"
+chmod 0644 "$LOG"
+exec >>"$LOG" 2>&1
+
+stamp() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+step() { echo "=== STEP: $1 $(stamp)"; }
+fail() {
+    trap '' TERM INT HUP
+    echo "=== RESULT: failure $(stamp) code=$1 $2"
+    exit 1
+}
+
+child=""
+# shellcheck disable=SC2329,SC2317 # invoked through trap
+on_signal() {
+    trap '' TERM INT HUP
+    [ -z "$child" ] || kill "$child"
+    fail interrupted "The installation was stopped before it finished."
+}
+trap on_signal TERM INT HUP
+
+title() {
+    case "$1" in
+        alpacabridge) echo "AlpacaBridge" ;;
+        openastroara-server) echo "Ara Server" ;;
+        openastro-guider) echo "Ara Guider" ;;
+    esac
+}
+
+package_state() { dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null; }
+installed() { [ "$(package_state "$1")" = installed ]; }
+
+# bounded <seconds> <command...>: runs it with a time limit, in the background
+# so that a stop signal ends it at once. OUTPUT is what it printed.
+OUTPUT=""
+bounded() {
+    local limit="$1" from rc
+    shift
+    from="$(stat -c %s "$LOG")"
+    timeout -k 10 "$limit" "$@" &
+    child=$!
+    wait "$child"
+    rc=$?
+    child=""
+    OUTPUT="$(tail -c "+$((from + 1))" "$LOG")"
+    return "$rc"
+}
+
+# fetch <seconds> <apt-get arguments...>: an apt-get that only downloads. While
+# another apt works (the daily timer), it waits and tries again.
+fetch() {
+    local limit="$1" try
+    shift
+    for try in 1 2 3 4 5 6 7 8 9 10 11 12; do
+        bounded "$limit" apt-get "${APT_OPTS[@]}" "$@" && return 0
+        case "$OUTPUT" in
+            *"Could not get lock"* | *"Unable to lock"*) ;;
+            *) return 1 ;;
+        esac
+        echo "=== another package tool is working, waiting ($try)"
+        sleep 10
+    done
+    fail other_update_running "Another installation is running on this computer. Try again when it has finished."
+}
+
+# connects <host> <port>: something accepts a connection there.
+connects() {
+    # shellcheck disable=SC2016 # expanded by the inner shell
+    timeout 10 bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$1" "$2" 2>/dev/null
+}
+
+# http <method> <host> <port> <path>: the whole reply, status line and headers included.
+http() {
+    # shellcheck disable=SC2016 # expanded by the inner shell
+    timeout 10 bash -c 'exec 3<>"/dev/tcp/$2/$3" &&
+        printf "%s %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n" "$1" "$4" "$2" >&3 &&
+        cat <&3' _ "$@" 2>/dev/null
+}
+
+# Why the download server did not work, and stop. Its clock is read over plain
+# HTTP, which works with a wrong clock here; the answer only picks the words.
+fail_network() {
+    local date server
+    case "$OUTPUT" in
+        *"is not valid yet"*) fail clock_wrong "The clock of this computer is wrong. Set the time, then try again." ;;
+    esac
+    if ! timeout 20 getent ahosts "$SOURCE_HOST" >/dev/null; then
+        fail no_internet "This computer has no internet connection."
+    fi
+    date="$(http HEAD "$SOURCE_HOST" 80 / | tr -d '\r' | sed -n 's/^[Dd]ate: *//p' | head -n 1)"
+    if [ -n "$date" ] && server="$(date -d "$date" +%s)"; then
+        echo "=== the server's time is $date"
+        server=$((server - $(date +%s)))
+        if [ "${server#-}" -gt 3600 ]; then
+            fail clock_wrong "The clock of this computer is wrong. Set the time, then try again."
+        fi
+    elif ! connects "$SOURCE_HOST" 443 && ! connects deb.debian.org 80; then
+        fail no_internet "This computer has no internet connection."
+    fi
+    fail server_unreachable "The download server does not answer as it should. Try again later."
+}
+
+# The host's own apt entries for the download server, alone in one directory:
+# they are refreshed strictly, whatever another source does.
+collect_sources() {
+    local file count=0 host="${SOURCE_HOST//./\\.}"
+    mkdir "$WORK/sources"
+    for file in /etc/apt/sources.list /etc/apt/sources.list.d/*.list; do
+        [ -f "$file" ] || continue
+        count=$((count + 1))
+        grep -E "^[[:space:]]*deb[[:space:]].*://$host(/|[[:space:]])" "$file" >"$WORK/sources/$count.list"
+    done
+    for file in /etc/apt/sources.list.d/*.sources; do
+        [ -f "$file" ] || continue
+        count=$((count + 1))
+        SUITE_HOST="://$SOURCE_HOST" awk -v RS= -v ORS='\n\n' \
+            'index($0, ENVIRON["SUITE_HOST"]) && !/(^|\n)Enabled:[ \t]*(no|false|off|0)/' \
+            "$file" >"$WORK/sources/$count.sources"
+    done
+    [ -n "$(cat "$WORK"/sources/*)" ]
+}
+
+refresh_openastro() {
+    fetch "$REFRESH_LIMIT" update --error-on=any -o Dir::Etc::sourcelist=/dev/null \
+        -o Dir::Etc::sourceparts="$WORK/sources" -o APT::Get::List-Cleanup=0
+}
+
+# The host's other lists, for the Debian packages the parts need: a new image
+# has none, old ones name files that are gone. Only when the parts cannot be
+# installed without it, and best effort: apt then says what is still missing.
+refresh_all_done=""
+refresh_all() {
+    [ -z "$refresh_all_done" ] || return 1
+    refresh_all_done=1
+    echo "=== refreshing every package list"
+    fetch "$REFRESH_LIMIT" update || true
+}
+
+# What apt would do now, in PLAN, checked line by line; stops the run when apt
+# plans more than adding the missing parts and what they need.
+PLAN=""
+plan() {
+    local line
+    if ! bounded "$REFRESH_LIMIT" apt-get "${APT_OPTS[@]}" --simulate "${INSTALL[@]}"; then
+        refresh_all && plan
+        return
+    fi
+    PLAN="$OUTPUT"
+    line="$(awk '/^Remv /{print $2; exit}' <<<"$PLAN")"
+    [ -z "$line" ] || fail apt_refused "The installation would remove $line from this computer, so nothing was changed."
+    line="$(awk '/^(Inst|Conf) /{print $2}' <<<"$PLAN" | grep -m 1 -E "$KERNEL_PACKAGES")"
+    [ -z "$line" ] || fail apt_refused "The installation would change the system kernel ($line), so nothing was changed."
+    for line in "${PACKAGES[@]}"; do
+        if installed "$line" && grep -q -E "^Inst $line(:[a-z0-9]+)? " <<<"$PLAN"; then
+            fail apt_refused "$(title "$line") must be updated first."
+        fi
+    done
+}
+
+# Room for the downloads, the unpacked files and some spare, on both disks apt writes to.
+check_space() {
+    local versions need free dir
+    mapfile -t versions < <(awk '/^Inst /{for (i = 3; i <= NF; ++i) if ($i ~ /^\(/) {print $2 "=" substr($i, 2); break}}' <<<"$PLAN")
+    [ "${#versions[@]}" -gt 0 ] || return 0
+    need="$(apt-cache show "${versions[@]}" |
+        awk -v spare="$SPARE_KB" '/^Installed-Size:/{kb += $2} /^Size:/{kb += $2 / 1024} END{printf "%d", kb + spare}')"
+    for dir in /usr /var; do
+        free="$(df -Pk "$dir" | awk 'NR == 2 {print $4}')"
+        echo "=== $dir has $free kB free, the installation needs $need kB"
+        if [ "$free" -lt "$need" ]; then
+            fail not_enough_space "The installation needs $((need / 1024)) MB of free disk space and $((free / 1024)) MB is free."
+        fi
+    done
+}
+
+# The port AlpacaBridge listens on: its environment, its config file, or the default.
+bridge_port() {
+    local port
+    port="$(systemctl show --value -p Environment alpacabridge.service | tr ' ' '\n' | sed -n 's/^ALPACAHTTP_PORT=//p' | tail -n 1)"
+    # shellcheck disable=SC2016 # an awk program
+    [ -n "$port" ] || port="$(timeout 5 awk '/^[^ #]/{http = /^http:/} http && /^ +port:/{print $2; exit}' \
+        /var/lib/alpacabridge/config/default.yaml 2>/dev/null)"
+    case "$port" in
+        '' | *[!0-9]*) echo 6800 ;;
+        *) echo "$port" ;;
+    esac
+}
+
+healthy() {
+    case "$1" in
+        alpacabridge) http GET 127.0.0.1 "$(bridge_port)" /management/apiversions | grep -q '^HTTP/1\.[01] 200' ;;
+        openastroara-server) http GET 127.0.0.1 5555 /healthz | grep -q '^HTTP/1\.[01] 200' ;;
+        openastro-guider) connects 127.0.0.1 4400 ;;
+    esac
+}
+
+echo "=== AlpacaBridge suite install started $(stamp)"
+WORK="$(mktemp -d)" || fail internal "No temporary directory could be made."
+
+# --- check -----------------------------------------------------------------
+step check
+if systemctl list-units --plain --no-legend --state=active,activating,reloading,deactivating \
+    alpacabridge-update.service 'alpacabridge-channel@*.service' 'openastroara-update@*.service' | grep .; then
+    fail other_update_running "Another update is running on this computer. Try again when it has finished."
+fi
+# After a power cut in the middle of an installation apt does nothing, not even
+# a download, until dpkg has finished the packages it was working on.
+if [ -n "$(dpkg --audit)" ]; then
+    echo "=== an earlier installation was cut off, finishing it"
+    dpkg --configure -a
+fi
+missing=()
+for package in "${PACKAGES[@]}"; do
+    installed "$package" || missing+=("$package")
+done
+echo "=== missing: ${missing[*]:-nothing}"
+for package in "${missing[@]}"; do
+    # Cut off while it was unpacked: apt calls it installed and would skip it.
+    # --reinstall applies to every name, so the installed parts are left out.
+    if [ "$(package_state "$package")" = half-installed ]; then
+        INSTALL=(install --no-install-recommends --fix-broken --reinstall "${missing[@]}")
+    fi
+done
+
+if [ "${#missing[@]}" -gt 0 ]; then
+    collect_sources || fail internal "This computer has no package source for $SOURCE_HOST."
+    refresh_openastro || fail_network
+    for package in "${missing[@]}"; do
+        candidate="$(apt-cache policy "$package" | sed -n 's/^  Candidate: //p')"
+        echo "=== $package: ${candidate:-(none)}"
+        case "$candidate" in
+            '' | '(none)') fail not_on_server "$(title "$package") is not on the download server yet." ;;
+        esac
+        if [ "$package" = openastroara-server ] &&
+            ! dpkg --compare-versions "$candidate" ge "$ARA_SERVER_MINIMUM"; then
+            fail not_on_server "The download server has only an old Ara Server ($candidate)."
+        fi
+    done
+    plan || fail apt_refused "The package manager cannot install the missing parts on this computer."
+    check_space
+
+    # --- download ------------------------------------------------------------
+    step download
+    if ! fetch "$DOWNLOAD_LIMIT" "${INSTALL[@]}" --no-remove --download-only; then
+        # Old lists name files that are gone: refresh them once and plan again.
+        { [[ "$OUTPUT" == *"404 "* ]] && refresh_all && plan; } || fail_network
+        fetch "$DOWNLOAD_LIMIT" "${INSTALL[@]}" --no-remove --download-only || fail_network
+    fi
+
+    # --- prepare ---------------------------------------------------------------
+    # The rig may have started to work during the download: ask AlpacaBridge
+    # once more, right before the first change.
+    step prepare
+    blocked="$(http GET 127.0.0.1 "$(bridge_port)" /management/v1/suite/status | grep -o '"BlockedCode":"[a-z_]*"')"
+    case "$blocked" in
+        *'"busy"') fail busy "The telescope or a camera is working. Try again when it has finished." ;;
+        *'"tracking"') fail tracking "The mount is tracking. Stop tracking, then try again." ;;
+    esac
+
+    # --- install ---------------------------------------------------------------
+    # No time limit from here on, and in the foreground: a stop signal waits
+    # until dpkg is done.
+    step install
+    from="$(stat -c %s "$LOG")"
+    if ! apt-get "${APT_OPTS[@]}" "${INSTALL[@]}" --no-remove --no-download -o APT::Keep-Downloaded-Packages=false; then
+        case "$(tail -c "+$((from + 1))" "$LOG")" in
+            *"Could not get lock"*) fail other_update_running "Another installation is running on this computer. Try again when it has finished." ;;
+        esac
+        fail apt_refused "The package manager could not install the missing parts."
+    fi
+fi
+
+# --- start, verify -------------------------------------------------------------
+# All three, the ones that were here before too, so a second run repairs an
+# installation whose service did not start.
+step start
+for package in "${PACKAGES[@]}"; do
+    systemctl reset-failed "$package.service"
+    systemctl start "$package.service" || fail start_failed "$(title "$package") is installed but does not start."
+done
+
+step verify
+for package in "${PACKAGES[@]}"; do
+    deadline=$((SECONDS + HEALTH_WAIT))
+    until healthy "$package"; do
+        if [ "$SECONDS" -ge "$deadline" ]; then
+            systemctl status --no-pager --lines=20 "$package.service"
+            fail start_failed "$(title "$package") is installed but does not answer."
+        fi
+        sleep 2
+    done
+    echo "=== $package answers"
+done
+
+done_text=""
+for package in "${missing[@]}"; do
+    done_text+="${done_text:+, }$(title "$package") $(dpkg-query -W -f='${Version}' "$package")"
+done
+trap '' TERM INT HUP
+echo "=== RESULT: success $(stamp) ${done_text:+Installed: }${done_text:-Everything is installed and running.}"
