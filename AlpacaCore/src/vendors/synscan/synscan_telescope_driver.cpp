@@ -4679,8 +4679,8 @@ private:
         // A body that owns the slew slot is an RA motion in progress: its answer comes from the driver (before the
         // first read, the polled mode), never from a handset exchange queued behind the body's own (an initiator must
         // not wait for the old body).
-        if (!tracking_mode_valid_ && slew_.running()) {
-            seed_tracking_mode_from_frame_locked();
+        if (slew_.running()) {
+            (void)held_tracking_mode_locked();
         }
         // After a restore that did not land, the cache is the mode still owed to the handset and the handset's own
         // answer is the driver's unfinished stop: the RA rate command replaced tracking and the `T` never arrived, so

@@ -369,6 +369,7 @@ set(ALPACAHTTP_SOURCES
     src/http/device_call.cpp
     src/http/management_call.cpp
     src/http/persisted_config_store.cpp
+    src/http/rig_busy.cpp
     src/http/secret_store.cpp
     src/http/image_payload.cpp
     src/http/request_collector.cpp
@@ -700,6 +701,13 @@ if(ALPACAHTTP_BUILD_TESTS)
     target_link_libraries(test_client_connection_ledger alpacahttp)
     target_include_directories(test_client_connection_ledger PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     add_test(NAME test_client_connection_ledger COMMAND test_client_connection_ledger)
+
+    # "Is the rig busy" on stub devices (src/http/rig_busy.h is an internal seam,
+    # hence src/ on the include path): no Router, no registry.
+    add_executable(test_rig_busy tests/test_rig_busy.cpp)
+    target_link_libraries(test_rig_busy alpacahttp)
+    target_include_directories(test_rig_busy PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    add_test(NAME test_rig_busy COMMAND test_rig_busy)
     
     # Socket-level tests for the Server request-read path (RequestCollector), which
     # the test_routing cases bypass. Covers the header-size (431) boundary (#129).

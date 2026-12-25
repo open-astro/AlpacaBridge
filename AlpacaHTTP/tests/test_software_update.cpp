@@ -42,6 +42,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -82,6 +83,9 @@ public:
 private:
     std::filesystem::path path_;
 };
+
+// What install() is told about the rig in every case that is not about a busy one.
+const alpacahttp::util::RigBusyCheck kIdleRig = [] { return std::nullopt; };
 
 // Scripted backend: canned index (or a throw), a recorded start, a settable
 // installer state.
@@ -143,7 +147,12 @@ public:
         switches.push_back(requested);
         channel_state.state = "running";
     }
-    InstallerState channel_switch_state() override { return channel_state; }
+    // Runs inside channel_switch_state(), the last thing install() reads from the system.
+    std::function<void()> on_channel_switch_state;
+    InstallerState channel_switch_state() override {
+        if (on_channel_switch_state) on_channel_switch_state();
+        return channel_state;
+    }
 };
 
 // A fake libcurl and a fake systemd behind SoftwareUpdateSystemCalls (issue #2897), so the system backend itself
@@ -613,7 +622,7 @@ int main() {
         // Install before any check is refused without touching the backend.
         bool threw = false;
         try {
-            manager.install();
+            manager.install(kIdleRig);
         } catch (const SoftwareUpdateError& e) {
             threw = true;
             EXPECT(e.alpaca_error() == alpacahttp::util::ErrorCode::INVALID_OPERATION);
@@ -638,7 +647,7 @@ int main() {
 
         bool threw = false;
         try {
-            manager.install();
+            manager.install(kIdleRig);
         } catch (const SoftwareUpdateError& e) {
             threw = true;
             EXPECT(e.alpaca_error() == alpacahttp::util::ErrorCode::INVALID_OPERATION);
@@ -668,7 +677,7 @@ int main() {
         EXPECT(checked["LatestVersion"] == "4.2.0");
         EXPECT(checked["UpdateAvailable"] == true);
 
-        const auto installed = manager.install();
+        const auto installed = manager.install(kIdleRig);
         EXPECT(fake->starts == 1);
         EXPECT(status_state(installed) == "running");
         EXPECT(installed["Installer"]["Detail"].get<std::string>().find("activating") != std::string::npos);
@@ -676,7 +685,7 @@ int main() {
         // A second install while the helper runs is refused, not restarted.
         bool threw = false;
         try {
-            manager.install();
+            manager.install(kIdleRig);
         } catch (const SoftwareUpdateError& e) {
             threw = true;
             EXPECT(e.alpaca_error() == alpacahttp::util::ErrorCode::INVALID_OPERATION);
@@ -703,7 +712,7 @@ int main() {
         manager.check();
         bool threw = false;
         try {
-            manager.install();
+            manager.install(kIdleRig);
         } catch (const SoftwareUpdateError& e) {
             threw = true;
             EXPECT(e.alpaca_error() == alpacahttp::util::ErrorCode::NOT_IMPLEMENTED);
@@ -723,7 +732,7 @@ int main() {
         manager.check();
         bool threw = false;
         try {
-            manager.install();
+            manager.install(kIdleRig);
         } catch (const SoftwareUpdateError& e) {
             threw = true;
             EXPECT(e.alpaca_error() == alpacahttp::util::ErrorCode::DRIVER_ERROR);
@@ -758,7 +767,7 @@ int main() {
         // Install is still refused: no successful check has happened.
         threw = false;
         try {
-            manager.install();
+            manager.install(kIdleRig);
         } catch (const SoftwareUpdateError& e) {
             threw = true;
             EXPECT(e.alpaca_error() == alpacahttp::util::ErrorCode::INVALID_OPERATION);
@@ -899,7 +908,7 @@ int main() {
         EXPECT(status["ReleaseNotes"].is_null());
         EXPECT(status["ReleaseUrl"] == "https://rel.example/v4.2.0");
         // Install is still allowed: the notes are informational.
-        manager.install();
+        manager.install(kIdleRig);
         EXPECT(fake->starts == 1);
     }
 
@@ -978,7 +987,7 @@ int main() {
         EXPECT(status["CheckError"].is_string());
         EXPECT(status["LatestVersion"] == "4.2.0");
         EXPECT(status["UpdateAvailable"] == true);
-        manager.install();
+        manager.install(kIdleRig);
         EXPECT(fake->starts == 1);
     }
 
@@ -1257,7 +1266,7 @@ int main() {
         SoftwareUpdateManager manager(settings("4.1.0", "u"), std::move(backend));
         EXPECT(manager.check()["UpdateAvailable"] == true);
 
-        std::thread installer([&] { manager.install(); });
+        std::thread installer([&] { manager.install(kIdleRig); });
         {
             std::unique_lock<std::mutex> lock(blocking->m);
             blocking->cv.wait(lock, [&] { return blocking->parked; });
@@ -1277,7 +1286,7 @@ int main() {
         // A second install is refused by the in-flight flag, not started twice.
         bool threw = false;
         try {
-            manager.install();
+            manager.install(kIdleRig);
         } catch (const SoftwareUpdateError& e) {
             threw = true;
             EXPECT(e.alpaca_error() == alpacahttp::util::ErrorCode::INVALID_OPERATION);
@@ -1622,7 +1631,7 @@ int main() {
         EXPECT(manager.status()["UpdateAvailable"] == false);
         bool threw = false;
         try {
-            manager.install();
+            manager.install(kIdleRig);
         } catch (const SoftwareUpdateError& e) {
             threw = e.alpaca_error() == alpacahttp::util::ErrorCode::INVALID_OPERATION;
         }
@@ -1704,15 +1713,57 @@ int main() {
         fake->channel_state.state = "running";
         bool refused = false;
         try {
-            manager.install();
+            manager.install(kIdleRig);
         } catch (const SoftwareUpdateError& e) {
             refused = e.alpaca_error() == alpacahttp::util::ErrorCode::INVALID_OPERATION;
         }
         EXPECT(refused);
         EXPECT(fake->starts == 0);
         fake->channel_state.state = "idle";
-        manager.install();
+        manager.install(kIdleRig);
         EXPECT(fake->starts == 1);
+    }
+
+    {
+        // case: an install is refused with the reason while the rig is busy and works once it is not
+        auto backend = std::make_unique<FakeBackend>();
+        auto* fake = backend.get();
+        fake->index = "Package: alpacabridge\nVersion: 4.2.0\n";
+        SoftwareUpdateManager manager(settings("4.1.0", "u"), std::move(backend));
+        manager.check();
+        std::string refusal;
+        try {
+            manager.install([] { return std::optional<std::string>("Test Mount is slewing."); });
+        } catch (const SoftwareUpdateError& e) {
+            EXPECT(e.alpaca_error() == alpacahttp::util::ErrorCode::INVALID_OPERATION);
+            refusal = e.what();
+        }
+        EXPECT(refusal == "Test Mount is slewing.");
+        EXPECT(fake->starts == 0);
+        // The refusal left nothing behind that blocks the next try.
+        EXPECT(status_state(manager.install(kIdleRig)) == "running");
+        EXPECT(fake->starts == 1);
+    }
+
+    {
+        // case: the rig is asked last, so work that starts while the system is read still refuses the install
+        auto backend = std::make_unique<FakeBackend>();
+        auto* fake = backend.get();
+        fake->index = "Package: alpacabridge\nVersion: 4.2.0\n";
+        SoftwareUpdateManager manager(settings("4.1.0", "u"), std::move(backend));
+        manager.check();
+        bool exposing = false;
+        fake->on_channel_switch_state = [&] { exposing = true; };
+        bool refused = false;
+        try {
+            manager.install([&] {
+                return exposing ? std::optional<std::string>("Test Camera is taking an exposure.") : std::nullopt;
+            });
+        } catch (const SoftwareUpdateError&) {
+            refused = true;
+        }
+        EXPECT(refused);
+        EXPECT(fake->starts == 0);
     }
 
     {
@@ -2060,7 +2111,7 @@ int main() {
         manager.check();
         std::pair<std::string, std::int32_t> refused;
         fake->on_start = [&] { refused = failure([&] { manager.set_channel(UpdateChannel::Beta); }); };
-        manager.install();
+        manager.install(kIdleRig);
         EXPECT(refused.first == "An update is being installed");
         EXPECT(refused.second == alpacahttp::util::ErrorCode::INVALID_OPERATION);
         EXPECT(fake->switches.empty());

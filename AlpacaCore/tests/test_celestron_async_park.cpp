@@ -1463,13 +1463,27 @@ TEST_CASE("Celestron Park - Unpark during the final position reads keeps the mou
     rig.keep_first_body_thread_alive(0);
     rig.driver->set_park();
     rig.st->no_motion.store(true);
-    // Tracking is stopped before verify_at_target reads the equatorial pair. The next position read is
-    // complete's final snapshot. Neither delayed read may republish AtPark after the client unparks.
-    rig.st->e_hold_skip = GENERATE(0, 1);
-    rig.st->e_hold_after_tracking_ms = 1500;
+    // verify_at_target reads the equatorial pair before tracking is stopped (#4015); the position reads after that stop
+    // are complete's final snapshot. No delayed read may republish AtPark after the client unparks.
+    const bool in_check = GENERATE(true, false);
+    const int tracking_writes = rig.st->t_count.load();
+    if (in_check) {
+        // The poll that finds the GOTO ended reads the position too. The body's next read is the check.
+        cel::nexstar_seams_for_testing(*rig.driver)
+            .slewing_read.set(
+                [st = rig.st, reads = rig.st->position_reads.load(), armed = false](cel::SlewingReadStep) mutable {
+                    if (armed || st->goto_requests.load() == 0 || st->position_reads.load() == reads) return;
+                    armed = true;
+                    st->e_hold_ms = 1500;
+                });
+    } else {
+        rig.st->e_hold_skip = GENERATE(0, 1);
+        rig.st->e_hold_after_tracking_ms = 1500;
+    }
     rig.driver->park();
     std::jthread stepper([&] { (void)advance_until(rig.clock, [&] { return rig.st->e_hold_entered.load() != 0; }); });
     REQUIRE(wait_until([&] { return rig.st->e_hold_entered.load() != 0; }, 10s));
+    CHECK(rig.st->t_count.load() == tracking_writes + (in_check ? 0 : 1));
     rig.driver->unpark();
     stepper.join();
     REQUIRE(wait_until([&] { return rig.bodies_done.load() != 0; }, 5s));
