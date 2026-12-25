@@ -678,7 +678,7 @@ command channel. Nothing scans the network; the host is typed in.
   `SiteLatitude`, `SiteLongitude`, `UTCDate`, `SiderealTime`, `DestinationSideOfPier`, `GuideRate` (the mount's `:GX90#` value),
   `TargetRightAscension`/`TargetDeclination` (#2075),
   `DoesRefraction`, `IsPulseGuiding`, `Slewing` (also while a `Park` or `FindHome` is pending or within
-  the slew grace) and the rate getters (`DeclinationRate`, `RightAscensionRate`, `TrackingRate`, which
+  the slew grace, and while `:GU#` shows `h`) and the rate getters (`DeclinationRate`, `RightAscensionRate`, `TrackingRate`, which
   answer from the driver's rate state, below), throw the fault too (decision 0009 rule 1, as in
   Sky-Watcher, open-astro#882). The client's own values answer: `SlewSettleTime`, `SiteElevation` (the device config) and the `Can*` constants. A getter asks the mount nothing while faulted, so a faulted
   `DeviceState` costs no reply timeout (the 2 s back-off of #1626 is gone with the getter reads). Writes
@@ -827,14 +827,19 @@ command channel. Nothing scans the network; the host is typed in.
     OnStepX `Home::request()` sets `HS_HOMING` and starts the GOTO before `:hC#` returns; OnStep 4.x `goHome()`) and
     ends elsewhere fails: "FindHome failed: the mount ended the home without reaching home", as does one whose end
     frame carries a stop code before any status showed it running. A home with switches (`h` or `g` with no GOTO) is
-    not judged from such a frame: after the switches OnStepX moves on to the sense offset (up to
+    not judged from an end frame with no limit code: after the switches OnStepX moves on to the sense offset (up to
     180 degrees, `Home.command.cpp` `:hC1`/`:hC2`) as an axis move with nothing in `:GU#` (`Home.cpp` `guideDone()`),
     and OnStep 4.x is idle between its fast and slow search (`Home.ino` `FH_IDLE`). Neither is a home not yet seen
-    running. Those are left to the bound. A switch home that fails is not always seen. An OnStepX search that a
+    running, so those are left to the bound. On OnStepX (not 4.x) a watched switch home whose end frame shows a limit
+    stop code fails at once ("FindHome failed: the mount ended the home without reaching home (:GU# general error
+    N, ...)"): OnStepX writes the limit codes as they stand (`Limits.cpp` `poll()`), so the code is a limit holding
+    now. One whose end frame shows `H` with a limit code standing fails too, with "the mount ended the home on a
+    limit stop". OnStep 4.x latches its codes (a code says nothing about this home), so it and any failure with no
+    limit code wait for the bound. A switch home that fails is not always seen. An OnStepX search that a
     handset or ST4 stop ends, or that reaches its 600 s `GUIDE_HOME_TIME_LIMIT`, re-zeroes the axes at the home position
     where they stopped (`Home.cpp` `guideDone(false)` calls `reset()`). `H` is a match of the axis coordinates with home
-    (`Mount.h` `isHome()`), so the end frame shows `H` and the driver reports the home reached. OnStepX keeps the
-    failure (`home.failed`) out of `:GU#` and every `:GX` reply. A mount with absolute encoders, or one whose reset the
+    (`Mount.h` `isHome()`), so the end frame shows `H` and, with no limit code, the driver reports the home reached.
+    OnStepX keeps the failure (`home.failed`) out of `:GU#` and every `:GX` reply. A mount with absolute encoders, or one whose reset the
     sync threshold refuses, shows no `H`, so the bound fails it. OnStep 4.x latches error `3` on a timed-out search and
     does not set `atHome` (`Home.ino` `checkHome()`), so the bound fails it. On a mount built with a tangent arm or a
     sector gear (`:GXEF#`/`:GXEG#` answer `1`), FindHome centres that axis and neither firmware then reports `H`
@@ -906,7 +911,7 @@ command channel. Nothing scans the network; the host is typed in.
   frame, stale or not (`kSnapshotMaxAge` 3 s is the freshness bound; stale never refuses, decision 0010
   rule 6): `RightAscension`, `Declination` (through the rate-offset model while an offset runs on 10.30d and later, see "Rates"),
   `Altitude`, `Azimuth`, `Tracking`, `AtPark`, `AtHome`,
-  `Slewing` (with the driver's own MoveAxis flags, slew grace and pending Park/FindHome), `SideOfPier`
+  `Slewing` (with the driver's own MoveAxis flags, slew grace, pending Park and `h` of a FindHome), `SideOfPier`
   (on an OnStepX German mount the frame's `:GU#` pier-side letter; otherwise, or when there is none, the hour-angle
   rule from the frame's RA, #2179) and `DeviceState`, whose `TimeStamp` is the frame's `measured_at`
   (`device_state_age()`). A field the mount has not answered yet throws `DriverException` "not
@@ -1259,4 +1264,4 @@ command channel. Nothing scans the network; the host is typed in.
   `get_side_of_pier()`'s live position round trip, since fixed), which is why they are documented.
   The HM-17 reports are the OnStep telescope ConformU validation.
   See `AlpacaCore/conformu/OnStep/TeSeek HM-17/` and `SUPPORTED-DRIVERS.md`.
-- **`findhomeissensorsearch` action**: false (`goto_stored_home`); optional OnStepX home sensors are a build option the driver cannot read. Rule in [ascom-contract](ascom-contract.instructions.md#telescope-findhomeissensorsearch-action-every-telescope-driver).
+- **`findhomeissensorsearch` action**: false (`goto_stored_home`) until a status frame this connection read shows a home search on the switches, then true (`home_switch_search`). The driver cannot read whether OnStepX was built with home sensors, so it waits for the sign: `h` with no GOTO (from a FindHome of this driver or of a hand controller), or `g` with no GOTO during a FindHome this driver watches. A bare `g` with no home is a MoveAxis or pulse guide and does not count. A relink clears it (`reset_session_state_locked()`), so the action reads false until the next `h`/`g` frame, which is the safe answer. Rule in [ascom-contract](ascom-contract.instructions.md#telescope-findhomeissensorsearch-action-every-telescope-driver).

@@ -465,11 +465,11 @@ TEST_CASE("OnStep home watch - a reconnect reads the flags again", "[onstep][tel
 
 // A home on the switches shows 'N' (no GOTO) and 'h' for the whole search (hardware, DIY OnStepX 10.30h:
 // "nNphgvEo180"), so Slewing, which follows the GOTO, read false after the first second. While the FindHome this driver
-// started is watched, Slewing stays true: through the search, through the move to the sense offset that shows nothing,
-// until 'H'. Falsified by: get_slewing_locked() dropping the "watched_motion_->saw_switch_home" term (the sense-offset
-// frame reads not slewing) or the "status.is_homing" term (the whole search reads not slewing, and the hand-controller
-// section).
-TEST_CASE("OnStep home watch - Slewing stays true through a switch home until it ends",
+// started is watched or one from a hand controller, Slewing follows 'h' through the search. The move to the sense
+// offset afterwards shows nothing in :GU#, so Slewing reads false there (TODO: check on a rig). Falsified by:
+// get_slewing_locked() dropping the "status.is_homing" term (the search reads not slewing, in both sections), or
+// adding the old watched-home term back (the sense-offset frame and the failed home with no code read slewing).
+TEST_CASE("OnStep home watch - Slewing follows 'h' through a switch home",
           "[onstep][telescope][snapshot][limit-stop]") {
     Rig rig;
     connect_rates(rig);
@@ -482,7 +482,7 @@ TEST_CASE("OnStep home watch - Slewing stays true through a switch home until it
         elapse(rig, seconds(60));
         CHECK(rig.driver->get_slewing());
         show(rig, "nNpEW180#");  // the move to the sense offset: nothing in :GU#
-        CHECK(rig.driver->get_slewing());
+        CHECK_FALSE(rig.driver->get_slewing());
         show(rig, "nNpHEo180#");
         CHECK_FALSE(rig.driver->get_slewing());
         CHECK(rig.driver->get_at_home());
@@ -530,7 +530,7 @@ TEST_CASE(
         show(rig, "nNphgEW180#");
         show(rig, "nNpEW189#");  // 9 is no limit stop
         CHECK_NOTHROW(rig.driver->get_at_home());
-        CHECK(rig.driver->get_slewing());
+        CHECK_FALSE(rig.driver->get_slewing());  // nothing shows a motion; the home waits for the bound
     }
     SECTION("OnStepX, 'H' with a limit code still standing after a switch home failed (older firmware re-zeroes)") {
         connect_rates(rig);
@@ -575,7 +575,7 @@ TEST_CASE(
         show(rig, "nNphgEW180#");
         show(rig, "nNpEW183#");
         CHECK_NOTHROW(rig.driver->get_at_home());
-        CHECK(rig.driver->get_slewing());
+        CHECK_FALSE(rig.driver->get_slewing());
         elapse(rig, std::chrono::minutes(21));
         CHECK(contains(thrown_by([&] { (void)rig.driver->get_at_home(); }).second,
                        "did not finish the home within 20 minutes"));
@@ -607,4 +607,26 @@ TEST_CASE("OnStep home watch - findhomeissensorsearch is true once this connecti
     rig.driver->set_connected(true);
     CHECK(rig.driver->action("findhomeissensorsearch", "") ==
           "{\"sensor_search\":false,\"method\":\"goto_stored_home\",\"model\":\"\"}");
+}
+
+// findhomeissensorsearch also turns true for a home from a hand controller or another program (an 'h' frame with no
+// GOTO and no FindHome of this driver). 'g' with no GOTO is a plain MoveAxis or pulse guide too, so alone it does not.
+// Falsified by: setting the flag only inside a watched FindHome (the 'h' section reads false), or setting it from
+// "status.is_guide_active" with no watch (the MoveAxis 'g' section reads true).
+TEST_CASE("OnStep home watch - findhomeissensorsearch follows 'h' from a hand controller, not a guide 'g'",
+          "[onstep][telescope][snapshot][findhome-sensor]") {
+    Rig rig;
+    connect_rates(rig);
+    show(rig, "NpEW180#");
+    const std::string no = "{\"sensor_search\":false,\"method\":\"goto_stored_home\",\"model\":\"\"}";
+    const std::string yes = "{\"sensor_search\":true,\"method\":\"home_switch_search\",\"model\":\"\"}";
+    SECTION("a hand controller's home shows 'h'") {
+        show(rig, "nNphEW180#");
+        CHECK(rig.driver->get_slewing());
+        CHECK(rig.driver->action("findhomeissensorsearch", "") == yes);
+    }
+    SECTION("a 'g' with no GOTO is no home") {
+        show(rig, "nNpgEW180#");
+        CHECK(rig.driver->action("findhomeissensorsearch", "") == no);
+    }
 }

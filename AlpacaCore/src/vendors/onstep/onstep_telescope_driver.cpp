@@ -1295,8 +1295,9 @@ public:
         (void)action_parameters;
         if (util::is_findhome_sensor_search_action(action_name)) {
             // FindHome sends :hC#. OnStepX can be built with home switches, but the driver cannot read that build
-            // option: until a status of this connection has shown a home search on the switches ('h' or 'g' with no
-            // GOTO, note_motion_end_locked()) it reports a slew to the stored home, and a sensor search after.
+            // option: until a status this connection read has shown a home search on the switches ('h' with no GOTO,
+            // or 'g' with no GOTO during a FindHome this driver watches, note_motion_end_locked()) it reports a slew
+            // to the stored home, and a sensor search after. A relink clears it (reset_session_state_locked()).
             if (!get_connected()) throw AlpacaException("Not connected to OnStep mount", AlpacaError::NotConnected);
             StateLock lock(lock_gate_, StateLock::Mode::State);
             check_connected();
@@ -3676,6 +3677,10 @@ private:
             warned_stop_code_ = 0;
             warned_stop_keys_.clear();
         }
+        // findhomeissensorsearch: an 'h' with no GOTO is a home search on the switches, from a FindHome of this
+        // driver or of a hand controller. 'g' with no GOTO is also a plain MoveAxis or pulse guide, so on a frame
+        // with no watched home only 'h' counts; the watched home below also takes 'g' (it shows 'g' for a home).
+        switch_home_seen_ = switch_home_seen_ || (!status.is_slewing && status.is_homing);
         expire_watched_motion_locked();
         if (!watched_motion_) {
             return;
@@ -4509,12 +4514,12 @@ private:
         if (status.is_slewing || (stop_unverified_ && (!status_read_since_move_ || shows_motion(status)))) {
             return true;
         }
-        // A home on the switches shows 'h' with no GOTO ('N'), so is_slewing is false for its whole search, and shows
-        // nothing at all while OnStepX moves on to the sense offset (note_motion_end_locked()). A FindHome this driver
-        // started and watched keeps Slewing true until the watch ends it (home reached, failed or past its bound); one
-        // from a hand controller or another program has no watch, so there Slewing follows 'h': the mount is moving.
-        return status.is_homing ||
-               (watched_motion_ && watched_motion_->motion == MotionKind::Home && watched_motion_->saw_switch_home);
+        // A home on the switches shows 'h' with no GOTO ('N'), so is_slewing is false for its whole search: Slewing
+        // follows 'h', for a FindHome from this driver or from a hand controller or another program alike. OnStepX
+        // then moves the axes on to the sense offset with nothing in :GU# (note_motion_end_locked()), so Slewing may
+        // read false for that short move. TODO: check on a rig whether that move shows 'h', 'g' or a GOTO;
+        // until then a failed home with no limit code reads Slewing false at once, not true until the bound.
+        return status.is_homing;
     }
 
     static bool shows_motion(const MountStatus& status) {
@@ -6152,8 +6157,9 @@ private:
     // FindHome past its 1 s target), and unknown after a connect that could not read it until a FindHome that sends a
     // home reads both flags. Under mutex_.
     std::optional<bool> home_moves_one_axis_;
-    // A status of this connection has shown a switch home running (note_motion_end_locked()), for
-    // findhomeissensorsearch. Cleared with the session (reset_session_state_locked()). Under mutex_.
+    // A status this connection read has shown a switch home running ('h' with no GOTO, or 'g' with no GOTO in a watched
+    // FindHome; note_motion_end_locked()), for findhomeissensorsearch. Cleared with the session
+    // (reset_session_state_locked()). Under mutex_.
     mutable bool switch_home_seen_ = false;
     // The standing stop code and the keys already logged at WARN with it (log_motion_stop_locked(), decision 0007 rule
     // 9): a repeat of one of those keys while the code stands is logged at INFO. Under mutex_.
