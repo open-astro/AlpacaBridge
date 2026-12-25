@@ -1,0 +1,2 @@
+### Fixed
+- **ZWO AM mount: a stopped FindHome no longer reports a failure** (AlpacaCore, issue #4051): when a client stopped a FindHome with MoveAxis at rate 0 or with a Sync, Slewing stayed true for about 3 s and then raised "FindHome failed". Slewing now reads false when the mount is at rest, and no error is raised. If the mount does not obey the stop, the FindHome keeps its time limit of 300 s. A GOTO that the mount refuses during a FindHome now also leaves that time limit in place, and site and time writes stay refused until the FindHome ends. Not tested on hardware.
