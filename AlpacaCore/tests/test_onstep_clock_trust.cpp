@@ -509,8 +509,7 @@ namespace {
 struct ModelRig {
     std::shared_ptr<alpacacore::test::FakeOnStepMount> mount = std::make_shared<alpacacore::test::FakeOnStepMount>();
     alpacacore::test::FakeTaskClock clock;
-    alpacacore::test::FakeMountServer server{
-        alpacacore::test::FakeMountServer::hash_terminated(mount->responder())};
+    alpacacore::test::FakeMountServer server{alpacacore::test::FakeMountServer::hash_terminated(mount->responder())};
     std::unique_ptr<alpacacore::TelescopeDriver> driver;
 
     explicit ModelRig(double stored_timezone_hours) {
@@ -535,8 +534,8 @@ struct ModelRig {
 
     std::size_t index_of(const std::string& prefix) const {
         const auto all = mount->commands();
-        const auto it = std::find_if(all.begin(), all.end(),
-                                     [&](const std::string& c) { return c.rfind(prefix, 0) == 0; });
+        const auto it =
+            std::find_if(all.begin(), all.end(), [&](const std::string& c) { return c.rfind(prefix, 0) == 0; });
         return static_cast<std::size_t>(it - all.begin());
     }
 };
@@ -547,7 +546,7 @@ TEST_CASE("OnStep host clock - a connect with a stored timezone leaves the contr
           "[onstep][clock]") {
     using namespace std::chrono;
     alpacacore::test::HostClockTrustGuard trusted(true);
-    ModelRig rig(5.0);  // the controller kept :SG+05:00 from an earlier session
+    ModelRig rig(5.0);                              // the controller kept :SG+05:00 from an earlier session
     rig.mount->set_clock_error_seconds(-3 * 3600);  // and its clock is 3 h wrong, so only a correct write passes
     const auto before = system_clock::now();
     rig.driver->set_connected(true);
