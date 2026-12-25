@@ -52,6 +52,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <nlohmann/json.hpp>
@@ -203,6 +204,10 @@ private:
     const SoftwareUpdateSystemCalls* calls_;
 };
 
+// Why the rig must not lose this server now, in words for the operator; nullopt when nothing needs it. The router
+// answers it from the devices (src/http/rig_busy.h).
+using RigBusyCheck = std::function<std::optional<std::string>()>;
+
 // Everything the manager needs to know about this host and the repository.
 struct SoftwareUpdateSettings {
     // The running build (alpacahttp::kVersion).
@@ -272,6 +277,7 @@ public:
     // links and CheckError are redacted the same way (redact_url_userinfo).
     // A cached check made for the other
     // channel is not reported: LatestVersion is null, UpdateAvailable false.
+    // The router adds "RigBusy" to every answer; the manager knows no devices.
     nlohmann::json status();
 
     // Fetch the index, compare, cache, and return status(). Throws
@@ -289,10 +295,12 @@ public:
     nlohmann::json check();
 
     // Start the installer. Throws INVALID_OPERATION when no successful check
-    // has found a newer version, or when the installer is already running or
-    // being started; otherwise whatever the backend throws. Returns status()
-    // afterwards. The sd-bus calls run outside mutex_ like the fetches.
-    nlohmann::json install();
+    // has found a newer version, when the installer is already running or
+    // being started, or with the answer of rig_busy when the rig is busy;
+    // otherwise whatever the backend throws. rig_busy is asked last, right
+    // before the unit is started. Returns status() afterwards. The sd-bus
+    // calls and rig_busy run outside mutex_ like the fetches.
+    nlohmann::json install(const RigBusyCheck& rig_busy);
 
     // Switch the channel by starting the helper unit instance for it. Throws
     // INVALID_OPERATION when packages_url is an override, or when the update

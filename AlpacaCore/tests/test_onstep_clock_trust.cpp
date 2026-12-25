@@ -42,6 +42,7 @@
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_mount_server.h"
+#include "fake_onstep_mount.h"
 #include "fake_onstep_scripted.h"
 #include "fake_task_clock.h"
 
@@ -500,4 +501,84 @@ TEST_CASE("OnStep host clock - a re-sync that cannot start is logged", "[onstep]
     CHECK(log.contains(expected));
     CHECK_FALSE(onstep::clock_resync_running_for_testing(*rig.driver));
     CHECK(rig.time_writes() == 0);
+}
+
+namespace {
+
+// The modelled OnStepX (fake_onstep_mount.h): :SL#/:SC# are local time read through the timezone :SG# stored earlier.
+struct ModelRig {
+    std::shared_ptr<alpacacore::test::FakeOnStepMount> mount = std::make_shared<alpacacore::test::FakeOnStepMount>();
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeMountServer server{alpacacore::test::FakeMountServer::hash_terminated(mount->responder())};
+    std::unique_ptr<alpacacore::TelescopeDriver> driver;
+
+    explicit ModelRig(double stored_timezone_hours) {
+        mount->set_stored_timezone_hours(stored_timezone_hours);
+        REQUIRE(server.ok());
+        onstep::ConnectionInfo info;
+        info.type = onstep::ConnectionType::Network;
+        info.host = "127.0.0.1";
+        info.tcp_port = server.port();
+        info.response_timeout_ms = 1000;
+        driver = onstep::create_onstep_telescope_with_site(0, info, 40.5, -74.0, std::nullopt, true, clock);
+        onstep::set_status_poll_paused_for_testing(*driver, true);
+    }
+    ~ModelRig() {
+        try {
+            driver->set_connected(false);
+        } catch (...) {  // NOLINT(bugprone-empty-catch): best-effort teardown
+        }
+    }
+    ModelRig(const ModelRig&) = delete;
+    ModelRig& operator=(const ModelRig&) = delete;
+
+    std::size_t index_of(const std::string& prefix) const {
+        const auto all = mount->commands();
+        const auto it =
+            std::find_if(all.begin(), all.end(), [&](const std::string& c) { return c.rfind(prefix, 0) == 0; });
+        return static_cast<std::size_t>(it - all.begin());
+    }
+};
+
+}  // namespace
+
+TEST_CASE("OnStep host clock - a connect with a stored timezone leaves the controller on the host's UTC",
+          "[onstep][clock]") {
+    using namespace std::chrono;
+    alpacacore::test::HostClockTrustGuard trusted(true);
+    ModelRig rig(5.0);                              // the controller kept :SG+05:00 from an earlier session
+    rig.mount->set_clock_error_seconds(-3 * 3600);  // and its clock is 3 h wrong, so only a correct write passes
+    const auto before = system_clock::now();
+    rig.driver->set_connected(true);
+    REQUIRE(rig.driver->get_connected());
+    const auto after = system_clock::now();
+    // :SL#/:SC# are local time through the stored zone, so :SG#+0 has to land first (Site.command.cpp :SC/:SL/:SG).
+    const auto ut = rig.mount->mount_ut();
+    CHECK(ut >= before - seconds(2));
+    CHECK(ut <= after + seconds(2));
+}
+
+TEST_CASE("OnStep host clock - a UTCDate write with a stored timezone sets the mount's UT to that UTC",
+          "[onstep][clock]") {
+    using namespace std::chrono;
+    alpacacore::test::HostClockTrustGuard untrusted(false);
+    ModelRig rig(-3.5);
+    rig.driver->set_connected(true);
+    REQUIRE(rig.driver->get_connected());
+    const auto wanted = sys_days{year{2026} / December / day{25}} + hours{7} + minutes{8} + seconds{46};
+    rig.driver->set_utc_date(wanted);
+    const auto diff = rig.mount->mount_ut() - system_clock::time_point(wanted);
+    CHECK(diff < seconds(2));
+    CHECK(diff > -seconds(2));
+}
+
+TEST_CASE("OnStep host clock - the time sync sends :SG# before :SL# and :SC#", "[onstep][clock]") {
+    using namespace std::chrono;
+    alpacacore::test::HostClockTrustGuard untrusted(false);
+    ModelRig rig(0.0);
+    rig.driver->set_connected(true);
+    REQUIRE(rig.driver->get_connected());
+    rig.driver->set_utc_date(sys_days{year{2026} / December / day{25}} + hours{7});
+    CHECK(rig.index_of(":SG") < rig.index_of(":SL"));
+    CHECK(rig.index_of(":SL") < rig.index_of(":SC"));
 }

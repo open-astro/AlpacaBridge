@@ -2449,6 +2449,148 @@ TEST_CASE("ZWO telescope clock - a :Mg that fails after AbortSlew ended the puls
     CHECK_FALSE(rig.driver->get_is_pulse_guiding());
 }
 
+namespace {
+
+// A write that is refused while the driver has a record of a motion.
+int site_write_code(TelescopeDriver& driver) {
+    return alpacacore::test::error_code_of([&] { driver.set_site_elevation(43.0); });
+}
+
+int slewing_code(const TelescopeDriver& driver) {
+    return alpacacore::test::error_code_of([&] { static_cast<void>(driver.get_slewing()); });
+}
+
+}  // namespace
+
+// #4051: the client stopped the FindHome, so the place where the mount stops is no failure.
+TEST_CASE("ZWO telescope clock - a FindHome that MoveAxis 0 or a Sync stops ends with no error (#4051)",
+          "[zwo][telescope][unit][clock][goto-safety]") {
+    const std::string stop = GENERATE("MoveAxis 0", "MoveAxis 1", "Sync");
+    CAPTURE(stop);
+    Rig rig;
+    rig.connect();
+    rig.mount.set_slew_duration(60s);
+    rig.driver->find_home();
+    for (int i = 0; i < 4; ++i) rig.advance(250ms);  // still inside the 5 s window
+    REQUIRE(rig.driver->get_slewing());
+    if (stop == "Sync") {
+        rig.mount.override_reply(":SMMC", "e4", 1);
+        const double ra = rig.driver->get_right_ascension();
+        const double dec = rig.driver->get_declination();
+        auto& sync = rig.call_on_clock([&, ra, dec] { rig.driver->sync_to_coordinates(ra, dec); });
+        rig.advance_until([&] { return ready(sync, 0ms); }, 50ms, 10s);
+        REQUIRE(ready(sync, kReal));
+        REQUIRE_NOTHROW(sync.get());
+        CHECK(rig.mount.count(":Q") == 1);
+    } else {
+        rig.driver->move_axis(stop == "MoveAxis 0" ? 0 : 1, 0.0);
+    }
+    rig.advance(250ms);
+    for (int i = 0; i < 20; ++i) {  // past the wait for a late Home flag
+        REQUIRE(slewing_code(*rig.driver) == 0);
+        REQUIRE_FALSE(rig.driver->get_slewing());
+        rig.advance(250ms);
+    }
+    CHECK_FALSE(rig.driver->get_at_home());
+    CHECK(site_write_code(*rig.driver) == 0);
+
+    // The next FindHome is judged again.
+    rig.driver->find_home();
+    rig.mount.override_reply(":GU", "nNG#");
+    for (int i = 0; i < 20; ++i) rig.advance(250ms);
+    CHECK(slewing_code(*rig.driver) == AlpacaError::DriverException);
+}
+
+// #4051: a stop that the mount did not hear leaves the FindHome running, so its record and its time limit stay.
+TEST_CASE("ZWO telescope clock - a FindHome goes on under its time limit when a MoveAxis 0 does not stop it (#4051)",
+          "[zwo][telescope][unit][clock][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    rig.mount.hold_running(true);
+    rig.driver->find_home();
+    rig.advance(1s);
+    rig.mount.ignore_stops(1);
+    rig.driver->move_axis(0, 0.0);
+    rig.advance(250ms);
+    CHECK(rig.driver->get_slewing());
+    CHECK(site_write_code(*rig.driver) == AlpacaError::InvalidOperation);
+    for (int i = 0; i < 16; ++i) rig.advance(20s);
+    const std::string error = alpacacore::test::alpaca_error_message(
+        [&] { static_cast<void>(rig.driver->get_slewing()); }, AlpacaError::DriverException);
+    CHECK(error.find("FindHome did not end within") != std::string::npos);
+}
+
+// #4051: a stop that could not be sent changes nothing in the record of the FindHome.
+TEST_CASE("ZWO telescope clock - a MoveAxis 0 that cannot be sent leaves a FindHome judged (#4051)",
+          "[zwo][telescope][unit][clock][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    rig.mount.set_slew_duration(60s);
+    rig.driver->find_home();
+    rig.advance(1s);
+    {
+        const alpacacore::test::FailedZwoSend fail(":Q#");
+        REQUIRE_THROWS(rig.driver->move_axis(0, 0.0));
+    }
+    rig.advance(250ms);
+    CHECK(rig.driver->get_slewing());
+    CHECK(site_write_code(*rig.driver) == AlpacaError::InvalidOperation);
+    rig.mount.override_reply(":GU", "nNG#");
+    for (int i = 0; i < 20; ++i) rig.advance(250ms);
+    CHECK(slewing_code(*rig.driver) == AlpacaError::DriverException);
+}
+
+// #4051: only a GOTO that the mount took replaces the FindHome.
+TEST_CASE("ZWO telescope clock - a refused GOTO leaves the record of a FindHome, an accepted one ends it (#4051)",
+          "[zwo][telescope][unit][clock][goto-safety]") {
+    const bool refused = GENERATE(true, false);
+    CAPTURE(refused);
+    Rig rig;
+    rig.connect();
+    rig.mount.set_slew_duration(60s);
+    rig.driver->find_home();
+    rig.advance(1s);
+    if (refused) rig.mount.reject_goto("e3", 1);
+    rig.driver->slew_to_coordinates_async(6.0, 30.0);
+    REQUIRE(rig.mount.wait_for_count(":MS", 1, kReal));
+    rig.await_poll_resumed();
+    CHECK(site_write_code(*rig.driver) == AlpacaError::InvalidOperation);
+    CHECK(slewing_code(*rig.driver) == (refused ? AlpacaError::DriverException : 0));
+    CHECK(alpacacore::test::error_code_of([&] { rig.driver->pulse_guide(0, 100); }) == AlpacaError::InvalidOperation);
+    for (int i = 0; i < 70; ++i) rig.advance(1s);
+    CHECK(site_write_code(*rig.driver) == 0);
+    CHECK(rig.driver->get_at_home() == refused);
+    CHECK(slewing_code(*rig.driver) == (refused ? AlpacaError::DriverException : 0));
+}
+
+// #4051: the GOTO still being set up owns the mount: a ":Q" of the FindHome's time limit there would stop nothing of
+// use, and its error would stay over the GOTO.
+TEST_CASE("ZWO telescope clock - the time limit of a FindHome waits while a GOTO is set up (#4051)",
+          "[zwo][telescope][unit][clock][goto-safety]") {
+    alpacacore::test::Latch setup;  // before the rig: the GOTO body leaves it before the driver goes
+    Rig rig;
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).goto_send.set([&](std::string_view label) {
+        if (label != ":hC") setup.block();
+    });
+    rig.connect();
+    rig.mount.hold_running(true);
+    rig.driver->find_home();
+    for (int i = 0; i < 14; ++i) rig.advance(20s);  // 280 s of the search's 300 s
+    rig.mount.hold_reply(":GU");
+    rig.clock.advance(21s);
+    REQUIRE(rig.mount.wait_until_held(kReal));  // a poll that began before the GOTO
+    rig.driver->slew_to_coordinates_async(6.0, 30.0);
+    REQUIRE(setup.wait_entered());
+    rig.mount.release();
+    REQUIRE(rig.clock.wait_for_woken_settled(kReal));  // that poll has ended, its time limits checked
+    CHECK(rig.mount.count(":Q") == 0);
+    setup.release();
+    REQUIRE(rig.mount.wait_for_count(":MS", 1, kReal));
+    rig.await_poll_resumed();
+    CHECK(slewing_code(*rig.driver) == 0);
+    CHECK(rig.mount.count(":Q") == 0);
+}
+
 // #3907: a FindHome whose mount stops with no Home flag did not arrive. The flag may come some polls after the stop,
 // so the operation runs on for a short time first.
 TEST_CASE("ZWO telescope clock - a FindHome that stops short is raised by Slewing (#3907)",

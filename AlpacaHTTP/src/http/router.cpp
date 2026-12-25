@@ -78,6 +78,7 @@
 #include "image_payload.h"
 #include "management_call.h"
 #include "persisted_config_store.h"
+#include "rig_busy.h"
 #include "router_helpers.h"
 #include "secret_store.h"
 #include "thread_join.h"
@@ -4399,6 +4400,16 @@ void Router::set_software_update_manager(std::unique_ptr<util::SoftwareUpdateMan
     software_update_ = std::move(manager);
 }
 
+namespace {
+
+// What the rig is busy with now, for the update card and right before an install (docs/software-update.md).
+std::optional<std::string> rig_busy_text() {
+    const auto busy = rig_busy(alpacacore::management::DeviceRegistry::instance().get_all_devices());
+    return busy ? std::optional<std::string>(busy->text()) : std::nullopt;
+}
+
+}  // namespace
+
 Response Router::handle_software_update(const Request& request, const RouteMatch& match, std::uint32_t server_tx_id) {
     // Unauthenticated like every other management endpoint (trusted-LAN
     // threat model, see handle_sync_time). What a caller can make happen is
@@ -4427,7 +4438,7 @@ Response Router::handle_software_update(const Request& request, const RouteMatch
         } else if (sub == "check" && is_put) {
             value = software_update_->check();
         } else if (sub == "install" && is_put) {
-            value = software_update_->install();
+            value = software_update_->install(rig_busy_text);
         } else if (sub == "channel" && is_put) {
             // Body {"Channel":"stable"|"beta"}; anything else is refused
             // before the manager is reached. The unit started is picked from
@@ -4447,6 +4458,8 @@ Response Router::handle_software_update(const Request& request, const RouteMatch
         } else {
             return fail(util::ErrorCode::INVALID_VALUE, "Unknown update endpoint or method: " + sub);
         }
+        const auto busy = rig_busy_text();
+        value["RigBusy"] = busy ? nlohmann::json(*busy) : nlohmann::json(nullptr);
         return call.ok(value);
     } catch (const util::SoftwareUpdateError& e) {
         return fail(e.alpaca_error(), e.what());
