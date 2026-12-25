@@ -17,6 +17,7 @@
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
+#include <alpacacore/util/serial_read.h>
 #include <alpacacore/util/serial_scan.h>
 #include <alpacacore/util/synscan_handset_probe.h>
 #include <alpacacore/vendor/skywatcher/skywatcher_protocol_wrapper.h>
@@ -499,10 +500,6 @@ std::string probe_skywatcher_udp(const SkyWatcherDiscoveryTargets& discovery, in
         close(fd);
         return "";
     }
-    timeval tv{};
-    tv.tv_sec = timeout_ms / 1000;
-    tv.tv_usec = static_cast<long>(timeout_ms % 1000) * 1000;
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
     const char probe[] = ":e1\r";
     if (sendto(fd, probe, sizeof(probe) - 1, 0, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
@@ -513,7 +510,13 @@ std::string probe_skywatcher_udp(const SkyWatcherDiscoveryTargets& discovery, in
     sockaddr_in from{};
     socklen_t from_len = sizeof(from);
     if (discovery.on_receive_wait) discovery.on_receive_wait(true);
-    ssize_t n = recvfrom(fd, buf, sizeof(buf) - 1, 0, reinterpret_cast<sockaddr*>(&from), &from_len);
+    pollfd pfd{};
+    pfd.fd = fd;
+    pfd.events = POLLIN;
+    ssize_t n = -1;
+    if (util::poll_until(&pfd, 1, std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms)) > 0) {
+        n = recvfrom(fd, buf, sizeof(buf) - 1, MSG_DONTWAIT, reinterpret_cast<sockaddr*>(&from), &from_len);
+    }
     close(fd);
     return n < 0 ? "" : detail::version_from_datagram(std::string_view(buf, static_cast<std::size_t>(n)));
 }
@@ -1495,7 +1498,8 @@ private:
                     // and keep waiting for the matching reply.
                     continue;
                 }
-                if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+                if (n < 0 && errno == EINTR) continue;  // a signal, not a timeout (#4069)
+                if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
                     break;  // timeout — retransmit
                 }
                 if (n < 0) {
