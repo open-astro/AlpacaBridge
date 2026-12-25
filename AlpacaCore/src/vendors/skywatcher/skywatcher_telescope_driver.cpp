@@ -5229,9 +5229,13 @@ private:
                             // Zeroed by its owner, or a same-axis command took
                             // the axis: nothing left for this burst to stop.
                             ax[i].bursting = false;
-                        } else if (!lost && same_axis_owner) {
+                        } else if ((!lost && same_axis_owner) || (lost && tracking_off_pending_ > 0)) {
                             // Same-axis operation is dispatching this tick;
-                            // it will supersede momentarily. Retry.
+                            // it will supersede momentarily. Retry. The same
+                            // while a Tracking=false waits for the stop it
+                            // sent (#4034): a fresh claim would end that wait
+                            // and leave Tracking on. If that stop fails, the
+                            // tick after it stops the burst below.
                         } else {
                             util::MotionClaim stop_claim = ax[i].claim;
                             if (lost) {
@@ -5244,8 +5248,9 @@ private:
                             }
                             ax[i].bursting = false;
                         }
-                    } else if (rate != 0.0 && now >= ax[i].next_start && connected_ && tracking_ &&
-                               !axes_busy_locked() && !restoring_tracking_ && !link_faulted_locked()) {
+                    } else if (rate != 0.0 && now >= ax[i].next_start && connected_ &&
+                               tracking_effectively_on_locked() && !axes_busy_locked() && !restoring_tracking_ &&
+                               !link_faulted_locked()) {
                         // open-astro#882: a burst is a motion command the
                         // driver sends by itself, so no burst STARTS while the
                         // link is faulted or the board restarted. next_start is
@@ -5301,7 +5306,9 @@ private:
         try {
             StateLock lock(lock_gate_);
             for (int channel = 1; channel <= 2; ++channel) {
-                if (duty_rate_locked(channel) != 0.0 && connected_) {
+                // Not RA while a Tracking=false waits for the stop it sent there: a claim would end that wait (#4034).
+                const bool stop_owned = channel == kAxisRa && tracking_off_pending_ > 0;
+                if (duty_rate_locked(channel) != 0.0 && connected_ && !stop_owned) {
                     const util::MotionClaim claim = claim_axis_locked(channel);
                     static_cast<void>(stop_axis_and_wait_locked(lock, channel, claim));
                 }
@@ -6033,9 +6040,10 @@ private:
                     return;
                 }
                 wait_axis_stationary_locked(lock, kAxisRa);
-                if (!tracking_) {
+                if (!tracking_effectively_on_locked()) {
                     // Do not restart the drive: the client turned tracking off
-                    // while we waited for the axis to settle.
+                    // while we waited for the axis to settle, or its stop-wait
+                    // is still running (#4034).
                     ALPACA_LOG_INFO("SkyWatcher",
                                     "Post-slew tracking rate check skipped: tracking was turned off while the axis "
                                     "settled, so the drive was not restarted");
@@ -7778,10 +7786,11 @@ private:
     // tracking_ still reads true. A counter, not a flag: a second setter can
     // enter the wait while the first is in its unlocked poll, and the first
     // one's exit must not clear the second's pending state. The RA pulse
-    // task's unlocked restore can land inside such a wait; every pulse-task
-    // read of "tracking is on" goes through tracking_effectively_on_locked(),
-    // so it stops RA instead of restarting it (which would supersede the
-    // setter or leave its wait to time out).
+    // task's unlocked restore can land inside such a wait; every read of
+    // "tracking is on" that lets a background body start RA (the pulse task,
+    // the duty worker, the post-slew rate check, #4034) goes through
+    // tracking_effectively_on_locked(), so it does not restart RA (which would
+    // supersede the setter or leave its wait to time out).
     int tracking_off_pending_ = 0;
     // Caller holds mutex_.
     bool tracking_effectively_on_locked() const { return tracking_ && tracking_off_pending_ == 0; }

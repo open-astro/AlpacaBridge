@@ -179,6 +179,13 @@ datagrams before each send so replies cannot get off-by-one.
   pre-armed by a `RightAscensionRate` or `SiteLatitude` write during the pulse, or a sub-floor or zero effective
   rate) goes through `apply_ra_drive_locked()`, which stops RA for the duty worker, and skips the post-stop rate
   verify; a `:I` write there clamps at the floor rate (#1720).
+- **A background body never starts RA, or claims it, inside a `Tracking=false` stop-wait (#4034).** The setter claims
+  RA, sends `:K` and waits with the lock released while `tracking_` still reads true. A new claim ends that wait with
+  "superseded" and leaves Tracking on. So the duty worker (burst start, the stop of a burst that lost RA, its exit
+  stop), the pulse task, the MoveAxis stop body and the post-slew rate check read `tracking_effectively_on_locked()` or
+  `tracking_off_pending_`, never `tracking_` alone. In a test, make a duty-cycled RA with `RightAscensionRate` 0.99, not
+  with the rate that cancels the drive: arm64 Release fuses the multiply and add and leaves about 1e-19 deg/s (duty
+  bursts), where other builds get exactly zero (no bursts).
 - **A live `:I` on a running axis is not always applied** (EQM-35 Pro, MC firmware 3.39,
   2026-09-06): the board stores the preset (`:i` reads it back) but the motor keeps its old
   rate. Every live in-place `:I` is therefore followed by a `:J` re-latch (INDI does the
