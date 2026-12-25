@@ -270,16 +270,11 @@ void SuiteInstallManager::fetch_index() {
 }
 
 nlohmann::json SuiteInstallManager::check(const SuiteRigCheck& rig_check) {
-    bool fetch = false;
-    {
+    // Turned off in the configuration, it reads nothing and is no failure: the helper reads the server through apt.
+    bool fetch = !settings_.packages_url.empty();
+    if (fetch) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (settings_.packages_url.empty()) {
-            // It blocks nothing: the helper reads the server through apt.
-            check_error_ =
-                "Checking the download server is turned off in the server configuration (update_packages_url is empty)";
-        } else {
-            fetch = !std::exchange(check_in_flight_, true);
-        }
+        fetch = !std::exchange(check_in_flight_, true);
     }
     if (fetch) {
         struct ClearInFlight {

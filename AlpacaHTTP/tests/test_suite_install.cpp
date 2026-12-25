@@ -309,8 +309,9 @@ int main() {
         Host off("");
         const auto status = off.check();
         EXPECT(off.installer->urls.empty());
-        EXPECT(status["CheckError"].get<std::string>().find("turned off") != std::string::npos);
-        EXPECT(status["CanInstall"] == true && status["CheckedAt"].is_null());
+        // No failure: the helper reads the server through apt, and a client may go on.
+        EXPECT(status["CheckError"].is_null() && status["CheckedAt"].is_null());
+        EXPECT(status["CanInstall"] == true);
     }
 
     {
