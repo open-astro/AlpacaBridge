@@ -156,8 +156,8 @@ the operation needs, never add a fourth without changing
   update, `debian/alpacabridge-update.service` +
   `debian/alpacabridge-software-update` + `debian/alpacabridge-update.polkit-rules`,
   `docs/software-update.md`; the suite install,
-  `debian/alpacabridge-suite.service` + `debian/alpacabridge-suite-install`,
-  `docs/suite-install.md`). Use this for anything that must run as root and
+  `debian/alpacabridge-suite.service` + `debian/alpacabridge-suite-install` +
+  `debian/alpacabridge-suite-repair.service`, `docs/suite-install.md`). Use this for anything that must run as root and
   has no D-Bus API (apt, dpkg, mount, mkfs). Rules that came out of building it:
   - **The daemon passes no arguments.** What runs is fixed in the unit's
     `ExecStart`; parameters travel through a file the daemon writes and the

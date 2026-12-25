@@ -74,7 +74,7 @@ cannot run `apt` and cannot use `sudo`. The feature is split along that line:
   equality, no prefix or pattern match):
   `alpacabridge-channel@stable.service` and `alpacabridge-channel@beta.service`,
   described under [Update channel](#update-channel), and
-  `alpacabridge-suite.service`, which installs the missing Ara parts
+  `alpacabridge-suite.service`, which installs and updates the Ara parts
   ([suite-install.md](suite-install.md)). An update and a channel switch are
   refused while that one runs.
 

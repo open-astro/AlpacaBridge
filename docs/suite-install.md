@@ -1,19 +1,23 @@
-# Setting up Ara on the board
+# Setting up and updating Ara on the board
 
-A board that has AlpacaBridge can get the rest of the OpenAstro suite from it.
-The Ara app finds the board, asks AlpacaBridge what is missing and tells it to
-install that. The suite is three packages, always these:
+A board that has AlpacaBridge can get the rest of the OpenAstro suite from it,
+and all three parts are updated together. The Ara app finds the board, asks
+AlpacaBridge what is missing or old and tells it to install that. The suite is
+three packages, always these:
 
 | Package | Shown as | Port it answers on |
 |---|---|---|
 | `alpacabridge` | AlpacaBridge | 6800 (or the configured one) |
-| `openastroara-server` | Ara Server (includes Ara Solver) | 5555 |
+| `openastroara-server` | Ara Server (includes Ara Solver) | 5555 (or the one in `/etc/openastroara/server.env`) |
 | `openastro-guider` | Ara Guider | 4400 |
 
-It installs **missing** parts only. It does not update a part that is already
-there; AlpacaBridge's own update is [Software update](software-update.md) in
-the web UI. Nothing runs on its own: a client starts every check and every install.
-The web UI does not offer it.
+One run installs the **missing** parts and brings the installed ones to the
+newest version on the download server, AlpacaBridge too. A part that is newer
+than the released one stays as it is. When an update does not work, the old
+versions and their settings come back by themselves. AlpacaBridge's own update
+is also [Software update](software-update.md) in the web UI. Nothing runs on its
+own: a client starts every check and every install. The web UI does not
+offer it.
 
 ## Privilege model
 
@@ -30,34 +34,64 @@ The same shape as the [software update](software-update.md#privilege-model)
   the helper; a request cannot name a package, a version or an address.
 - **The polkit rule** (`50-alpacabridge-update.rules`) names the unit by exact
   string and allows the `start` verb only.
+- **The repair unit**, `alpacabridge-suite-repair.service`, runs the same unit
+  when an update was cut off. The daemon cannot start it.
 
-`debian/rules` keeps the unit out of `dh_installsystemd`, so no package upgrade
-starts, stops or enables it.
+`debian/rules` keeps both units out of `dh_installsystemd`, so no package
+upgrade starts, stops or enables them. The package ships the link that starts
+the repair unit with the board.
 
 ## What the helper does
 
 Six steps, in this order. Everything that can fail without harm comes first.
 
-1. **check**: stops when another update runs. Finishes packages that a power
-   cut left half configured. Stops when `/usr` or `/var` has less than 200 MB
-   free, because the package lists need room too. Refreshes the OpenAstro
-   package list, and only that one, with `--error-on=any`. Stops when a missing
-   part is not on the server, or when the server has an Ara Server older than
-   0.9.0. Then simulates the installation and stops when apt would remove a
-   package, touch a kernel or boot firmware package, or upgrade an installed
-   part. A system library that a part needs in a newer version is upgraded.
-   Last, it compares the free space with what the plan needs plus 200 MB.
-2. **download**: fetches every package. This is the only long step that has a
-   time limit (one hour).
-3. **prepare**: asks AlpacaBridge once more whether the rig works now. The
-   download may have taken long enough for a session to begin. No answer after
-   three tries counts as a working rig (`busy`), unless the AlpacaBridge
-   service does not run.
+1. **check**: stops when another update runs, and when `/usr`, `/var` or `/opt`
+   has less than 200 MB free, because the package lists need room too. Finishes
+   packages that a power cut left half configured (see below). Asks which of
+   the three parts answer now. Refreshes the OpenAstro package list, and only
+   that one, with `--error-on=any`, and compares the versions. Stops when a
+   missing part is not on the server; an Ara Server older than 0.9.0 counts as
+   not there. Then simulates the installation, one part after the other, and
+   stops when apt would remove a package, touch a kernel or boot firmware
+   package, or change one of the three parts before its turn. A system library
+   that a part needs in a newer version is upgraded. Last, it compares the free
+   space with what the plan needs plus 200 MB. For an update that includes the
+   old packages, and the settings twice.
+2. **download**: fetches every new package, and for the way back the installed
+   version of each part that will change. This is the only long step with a time
+   limit: one hour for each download.
+3. **prepare**: asks once more whether the rig works now, and whether another
+   update runs. The download may have taken long enough for a session to begin.
+   It asks AlpacaBridge for its own cameras and mounts, and Ara Server. When an
+   installed part gets a new version, it then stops Ara Server and Ara Guider
+   and saves the [settings](#the-settings) of all three.
 4. **install**: installs from the downloaded files, without the network and
    without a time limit. A shutdown waits up to five minutes for it, because a
-   killed `dpkg` leaves half-installed packages.
-5. **start**: starts the three services.
+   killed `dpkg` leaves half-installed packages. In an update the parts come one
+   after the other: AlpacaBridge, Ara Guider, Ara Server. AlpacaBridge and Ara
+   Guider must answer before the next one is touched. Ara Server comes last,
+   because other devices connect to it by themselves and use it at once.
+5. **start**: starts the three services. One that already ran while nobody
+   listened on its port is restarted.
 6. **verify**: waits up to 90 seconds for each part to answer on its port.
+
+apt is given all three names every time, the parts that stay with the version
+they have. Nothing relies on a recommended package: some board images turn
+those off.
+
+**Is the rig free?** While the AlpacaBridge service runs, no answer from it after
+three tries counts as a working rig (`busy`). An answer of Ara Server that is not
+clear counts as `busy` too, also from one that is too old to know the question.
+It counts as not running only when nobody listens on its port for 30 seconds. The
+helper never stops the mount, an exposure or a plan.
+
+**Packages that were left half configured.** Until dpkg has finished them, apt
+does nothing at all, not even a download, whatever package it is. So this is the
+one thing that changes the board before step 4. It runs after the free space and
+the rig were checked, and only when `dpkg --audit` finds such a package. It
+is `dpkg --configure -a`: it finishes every package that dpkg was working on,
+which can be another one than the three, also a kernel, and it can restart
+services.
 
 The Debian package lists are refreshed only when the parts cannot be installed
 with the lists the board has (a new image has none, and old lists name files
@@ -65,26 +99,94 @@ that are gone). When a list cannot be read and the parts cannot be installed,
 the network is the reason that is given (`server_unreachable`, `no_internet` or
 `clock_wrong`), not `apt_refused`.
 
-A second run repairs a first one that was cut off. When nothing is missing it
-starts the services and checks that they answer.
+A second run repairs a first one that was cut off. When nothing is missing and
+nothing is newer, it starts the services and checks that they answer. It does
+that also without a network, when a part did not answer in step 1.
 
-AlpacaBridge does not restart during an install.
+A part that has no new version and did not answer before the run is no reason
+to stop: the others get their new version, and the run ends with `start_failed`.
+
+AlpacaBridge restarts only when it gets a new version.
+
+### The settings
+
+Saved in `/var/lib/alpacabridge-suite/settings`, one archive for each
+directory, with owners, modes, ACLs and times. Only root can read them.
+
+| Directory | Not saved, and left alone on the way back |
+|---|---|
+| `/var/lib/alpacabridge` | `web` |
+| `/var/lib/openastroara` | `sky-data`, `logs`, `backups`, `bug-reports`, `frames`, `updates` |
+| `/etc/openastroara` | |
+| `/var/lib/openastro-guider` | `PHD2` (its logs) |
+
+An archive gets its name when it is whole and on the disk, so one that a power
+cut left half written is never used. The archives of the last update stay until
+the next one replaces them, so there is one set at most. The packages are
+deleted at the end of every run.
+
+When `OPENASTROARA_PROFILE_DIR` in `/etc/openastroara/server.env` names another
+directory, an update stops before the download: its settings would not be saved.
+
+### The way back
+
+When a step or a health check fails after the first installed part changed, the
+helper puts back every part that this run updated, AlpacaBridge too, and the
+settings of all of them. Ara Server and Ara Guider only ever go back as a pair.
+A part that was missing before the run stays. AlpacaBridge's settings stay when
+it had no new version.
+
+The settings are unpacked first, in a directory of root. Then everything in the
+service's directory goes, also what the new version added, and the old files
+take its place. So a database never meets the write-ahead log (`-wal`, `-shm`)
+of another version. When that fails, the archives are kept in
+`/var/lib/alpacabridge-suite/settings-not-restored`, and no later run touches
+them.
+
+The old packages come from the download server, or from apt's own cache. When
+there is no old package of a part, the update goes on without it. The other
+parts go back all the same, and the way back then counts as failed.
+
+### A power cut
+
+The helper writes the file `/var/lib/alpacabridge-suite/put-back` right before
+the first installed part changes, and deletes it at the end. While it is there,
+every start of the helper goes back and does nothing else.
+`alpacabridge-suite-repair.service` starts the helper when the board starts and
+the file is there. Ara Guider and Ara Server wait for it, so nobody uses the rig
+before the old versions are back. It needs no network. The same unit runs when
+the helper itself was killed or stopped.
+
+Before the first change nothing has to go back, and no file is written: a board
+that loses its power then starts with the old versions as they were.
+
+### The transcript
 
 The transcript is `/var/log/alpacabridge-update/suite.log`, truncated at the
 start of each run, in the same root-owned directory as the update transcript
-and for the same reason. The daemon reads three kinds of line from it:
+and for the same reason. A repair after a power cut continues the one of its
+run. The daemon reads these kinds of line from it:
 
 ```
+=== AlpacaBridge suite install started <time>
 === STEP: <step> <time>
+=== PUT BACK: <running|done|failed> <time>
 === RESULT: success <time> <text>
 === RESULT: failure <time> code=<code> <text>
 ```
+
+`RESULT` is the last one. Each is on the disk before the work it names begins.
+During an update the daemon and the helper can be of two versions, so a later
+version still writes and reads these lines, and the helper still finds
+`BlockedCode` in the status.
 
 A transcript that has no `RESULT` line while the unit does not run means that
 the run was cut off (`interrupted`). When systemd says that the unit failed, two
 more reasons are possible: `not_enough_space` when the log's disk has less than
 200 MB free, since a full disk takes no result line either, and `internal` when
-the transcript is empty.
+the transcript is empty. While the file `put-back` is there, the daemon says
+that the way back runs. When the unit has not started after a minute, it says
+that the update failed, and a client can start it again.
 
 ## API
 
@@ -95,11 +197,14 @@ or `POST` for writes, the cross-origin guard on writes, HTTP 405 for a verb a
 sub-path does not take. No endpoint reads a body.
 
 - `GET /management/v1/suite/status`: what is installed, what the last check
-  found and how the installer stands. No network fetch and no side effect.
+  found and how the installer stands. Nothing is fetched from the internet and
+  nothing changes. When there is something to install and no run is going, it
+  asks Ara Server on `127.0.0.1:5555` whether it is busy, for two seconds at
+  most.
 - `POST /management/v1/suite/check`: fetches the package index once, then
   answers the same payload. A second check during the first returns at once
   with `CheckInProgress: true`. A check that fails still answers
-  `ErrorNumber` 0; `CheckError` and `BlockedCode` say what went wrong.
+  `ErrorNumber` 0; `CheckErrorCode` and `CheckError` say what went wrong.
 - `POST /management/v1/suite/install`: starts the unit and answers the same
   payload with `Installer.State` `running`. It answers `ErrorNumber` 1035
   (`InvalidOperation`) with the text of `BlockedText` when `BlockedCode` is
@@ -108,16 +213,18 @@ sub-path does not take. No endpoint reads a body.
 
 ```json
 {
-  "ContractVersion": 1,
+  "ContractVersion": 2,
   "Packages": [
-    {"Name": "alpacabridge", "Title": "AlpacaBridge", "InstalledVersion": "7.1.0", "LatestVersion": "7.1.0"},
-    {"Name": "openastroara-server", "Title": "Ara Server", "InstalledVersion": null, "LatestVersion": "0.9.0"},
-    {"Name": "openastro-guider", "Title": "Ara Guider", "InstalledVersion": null, "LatestVersion": "3.1.0"}
+    {"Name": "alpacabridge", "Title": "AlpacaBridge", "InstalledVersion": "7.1.0", "LatestVersion": "7.2.0", "UpdateAvailable": true},
+    {"Name": "openastroara-server", "Title": "Ara Server", "InstalledVersion": "0.9.0", "LatestVersion": "0.9.1", "UpdateAvailable": true},
+    {"Name": "openastro-guider", "Title": "Ara Guider", "InstalledVersion": "3.1.0", "LatestVersion": "3.1.0", "UpdateAvailable": false}
   ],
-  "Missing": ["openastroara-server", "openastro-guider"],
-  "CheckedAt": 1790535600,
+  "Missing": [],
+  "UpdateAvailable": true,
+  "CheckedAt": 1798215600,
   "CheckInProgress": false,
   "CheckError": null,
+  "CheckErrorCode": null,
   "CanInstall": true,
   "BlockedCode": null,
   "BlockedText": null,
@@ -126,6 +233,8 @@ sub-path does not take. No endpoint reads a body.
     "Step": null,
     "StepIndex": 0,
     "StepCount": 6,
+    "StartedAt": null,
+    "PutBack": null,
     "FailureCode": null,
     "Detail": "",
     "Log": ""
@@ -134,17 +243,38 @@ sub-path does not take. No endpoint reads a body.
 ```
 
 `Packages` always has these three, in this order. `InstalledVersion` is null
-when the part is not installed. `LatestVersion` is null before the first check
-and when the server does not have the part. The check follows the host's
-[update channel](software-update.md#update-channel) and `update_packages_url`.
-When that setting is empty the check reads nothing and reports no error; the
-install still works, because the helper reads the server through apt.
+when the part is not installed. `LatestVersion` is null before the first check,
+after a check that failed, and when the server does not have the part.
+`UpdateAvailable` says that the part is installed and the server's version is
+higher, by dpkg's order; it is false when one of the two is not known. The
+daemon keeps the check in memory, so a restart forgets it. The check follows the
+host's [update channel](software-update.md#update-channel) and
+`update_packages_url`. When that setting is empty the check reads nothing and
+reports no error; the install still works, because the helper reads the server
+through apt.
 
 `Installer.State` is `idle`, `running`, `succeeded`, `failed` or `unavailable`.
 `Installer.Step` is one of the six step names above, `StepIndex` its number
-from 1, and null and 0 when idle. `Installer.Log` is the end of the transcript.
+from 1, and null and 0 when idle. `Installer.StartedAt` is when the run began,
+in Unix seconds; it tells one run from the next. `Installer.Log` is the end of
+the transcript. `Installer.PutBack` is null as long as nothing goes back:
 
-`AlpacaHTTP/tests/fixtures/suite_status.json` holds three complete samples.
+| `State` | `PutBack` | Meaning |
+|---|---|---|
+| `succeeded` | null | All three parts answer |
+| `failed` | null | Nothing had to go back |
+| `running` | `running` | The old versions are being put back, now or after a power cut |
+| `failed` | `done` | The versions and settings from before the run are back, and they answer |
+| `failed` | `failed` | Not all of them came back or answer |
+
+While the old versions go back, `Installer.Step` stays at the step that failed,
+and `FailureCode` says why the update failed, not why the way back did.
+
+Version 2 of the contract added the five fields `UpdateAvailable` (for a part
+and for the whole), `CheckErrorCode`, `StartedAt` and `PutBack`, and the update.
+A client of version 1 still installs missing parts.
+
+`AlpacaHTTP/tests/fixtures/suite_status.json` holds eight complete samples.
 The Ara app's tests use a copy of it.
 
 ### Codes
@@ -155,19 +285,29 @@ and `Installer.Detail` are short English for a client that has none.
 
 | Code | Meaning |
 |---|---|
-| `busy` | A camera exposes or reads out, or the mount slews or pulse guides, or one of them, or AlpacaBridge itself, cannot say what it does |
-| `tracking` | The mount is tracking |
+| `busy` | A camera exposes or reads out, the mount slews or pulse guides, a plan runs or waits in Ara Server, or one of these, or AlpacaBridge itself, cannot say what it does |
+| `tracking` | The mount is tracking, and nothing else goes on |
 | `other_update_running` | This installer, the software update, the channel switch, an Ara Server update or another apt runs |
-| `nothing_missing` | All three are installed (only as `BlockedCode`; after a failed run an install may start again) |
-| `not_on_server` | The download server does not have a missing part, or (only as `FailureCode`) has only an Ara Server older than 0.9.0 |
+| `nothing_missing` | All three are installed and nothing newer is known (only as `BlockedCode`; after a failed run an install may start again) |
+| `not_on_server` | The download server does not have a missing part, or has only an Ara Server older than 0.9.0 |
 | `no_internet` | The board cannot reach the internet |
 | `server_unreachable` | The download server does not answer as it should |
 | `clock_wrong` | The board's clock is wrong, so the server's certificate or list is refused |
-| `not_enough_space` | Too little free disk space |
-| `apt_refused` | apt cannot install the parts, or it would remove a package, touch a kernel or upgrade an installed part |
+| `not_enough_space` | Too little free disk space for the packages, the old packages and the settings |
+| `apt_refused` | apt cannot install the parts, or it would remove a package or touch a kernel |
 | `start_failed` | The parts are installed, but one does not start or does not answer |
 | `interrupted` | The run was cut off (a shutdown, a power cut) |
 | `internal` | Anything else, for example no apt source for `apt.openastro.net` on this board |
+
+The first that applies is given, in this order: no helper (`internal`), a run is
+going, `nothing_missing`, `busy` or `tracking`, another update, and only when a
+part is missing the reason why the last check failed and `not_on_server`. After
+`nothing_missing` nobody looks at the rig.
+
+The daemon asks Ara Server on port 5555 only, because the file that sets another
+port is readable for root and Ara Server alone. When Ara Server uses another
+port, the status shows it as free, and the helper, which reads that file, stops
+in `prepare`.
 
 The software update and the channel switch are refused with `ErrorNumber` 1035
 while the suite install runs, and the suite install while one of them runs.
@@ -178,14 +318,14 @@ A board whose AlpacaBridge is older than these endpoints answers a non-zero
 ## Testing
 
 - `AlpacaHTTP/tests/test_suite_install.cpp` covers the daemon's half over a
-  scripted backend, and checks that the helper, the unit and the daemon name
+  scripted backend, and checks that the helper, the units and the daemon name
   the same packages, steps, codes and paths.
 - `scripts/tests/suite_install/run.sh [CASE...]` runs the real helper, as the
-  real unit, in a systemd container without a network. A small local server
-  plays `apt.openastro.net` with fake packages. Among its cases: a new board,
-  one part missing, nothing missing, a part that is not on the server, no
-  internet, no Debian server, a wrong clock, a full disk, a removal, a kernel,
-  a rig that works or cannot be asked, a service that does not start, a second
-  start, a stop during the download, and a kill in the middle of the unpacking.
-  It needs Docker and takes some minutes; CI does not run it. Run it after every
-  change to the helper or the unit.
+  real units, in a systemd container without a network. A small local server
+  plays `apt.openastro.net` with fake packages. The cases of the first install
+  are in that file, those of the update, the way back and the power cut at each
+  step in `update_cases.sh` beside it. It needs Docker. In CI it is the workflow
+  `.github/workflows/suite-install.yml`, which runs when a pull request changes
+  the helper, its units or these tests.
+- A power cut is played by killing the container. The kernel under it keeps
+  running, so these cases do not show what a disk loses that was not written yet.
