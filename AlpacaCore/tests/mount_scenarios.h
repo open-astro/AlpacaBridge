@@ -63,6 +63,7 @@ enum class Scenario {
     FailedAbortStopsGoTo,
     FailedAbortOutlivesDisconnect,
     FailedParkAbortOutlivesDisconnect,
+    EarlierSlewAbortOutlivesDisconnect,
     IgnoredStopOutlivesDisconnect,
     NewMotionEndsOwedStop,
     RepeatedMotionEndsOwedStop,
@@ -332,11 +333,17 @@ private:
         require_connect_stops(m);
     }
 
-    /// #4029: a slew is under way at the mount, and the next Connect lets it run on.
+    /// #4029: a slew is under way at the mount, and the next Connect lets it run on. Slewing raises no failed stop.
     static void require_connect_leaves_slew(MountSequence& m) {
         REQUIRE(m.state().slewing);
         m.connect();
         REQUIRE(m.state().slewing);
+        REQUIRE(m.until(
+            [&] {
+                (void)m.driver().get_slewing();
+                return !m.state().slewing;
+            },
+            std::chrono::minutes(4)));
     }
 
     /// A GOTO with SlewSettleTime `settle` has ended at the mount, and the driver waits out the settle time.
@@ -632,6 +639,31 @@ private:
                  REQUIRE_FALSE(m.state().parked);
                  REQUIRE_FALSE(m.driver().get_at_park());
              }},
+            {Scenario::EarlierSlewAbortOutlivesDisconnect,
+             "A lost AbortSlew of a GOTO from an earlier session is sent by the next Connect (#4029)",
+             [make](MountSequence&, const ScenarioTable&) {
+                 struct Case {
+                     bool answered;  // the mount ignores the stop, or does not get it
+                     bool wait;      // the Disconnect comes 2 s after the AbortSlew
+                 };
+                 for (const Case c : {Case{false, false}, Case{true, false}, Case{false, true}, Case{true, true}}) {
+                     CAPTURE(c.answered, c.wait);
+                     const auto m = make();
+                     m->connect();
+                     m->go_to(m->state());
+                     m->call([&] { m->driver().set_connected(false); });
+                     m->connect();
+                     REQUIRE(m->until([&] { return m->driver().get_slewing(); }));
+                     REQUIRE(m->state().slewing);
+                     c.answered ? m->miss_stops(true) : m->lose_stops(true);
+                     (void)error_code_of([&] { m->call([&] { m->driver().abort_slew(); }); });
+                     if (c.wait) m->poll();
+                     (void)error_code_of([&] { m->call([&] { m->driver().set_connected(false); }); });
+                     c.answered ? m->miss_stops(false) : m->lose_stops(false);
+                     REQUIRE(m->state().slewing);
+                     require_connect_stops(*m);
+                 }
+             }},
             {Scenario::IgnoredStopOutlivesDisconnect,
              "A MoveAxis whose stop the mount ignored is stopped by the next Connect after a Disconnect (#4029)",
              [make](MountSequence&, const ScenarioTable&) {
@@ -659,21 +691,42 @@ private:
             {Scenario::NewMotionEndsOwedStop,
              "A GOTO, Park or FindHome accepted after a lost AbortSlew gets no stop from the next Connect (#4029)",
              [make](MountSequence&, const ScenarioTable&) {
-                 for (const std::string& motion : std::vector<std::string>{"GOTO", "Park", "FindHome"}) {
-                     CAPTURE(motion);
+                 struct Case {
+                     std::string motion;
+                     bool jog;  // the AbortSlew was for a MoveAxis, and its check has failed
+                 };
+                 for (const Case& c : std::vector<Case>{{"GOTO", false},
+                                                        {"Park", false},
+                                                        {"FindHome", false},
+                                                        {"GOTO", true},
+                                                        {"Park", true},
+                                                        {"FindHome", true}}) {
+                     const std::string& motion = c.motion;
+                     CAPTURE(motion, c.jog);
                      const auto m = make();
                      m->connect();
                      if (motion == "FindHome" && !m->driver().get_can_find_home()) continue;
-                     m->go_to(m->state());
-                     m->lose_stops(true);
-                     (void)error_code_of([&] { m->call([&] { m->driver().abort_slew(); }); });
-                     m->lose_stops(false);
+                     if (c.jog) {
+                         m->jog(1);
+                         m->miss_stops(true);
+                         end_jog(*m, "AbortSlew", 1);
+                         REQUIRE(
+                             m->until([&] { return error_code_of([&] { (void)m->driver().get_slewing(); }) != 0; }));
+                         m->miss_stops(false);
+                     } else {
+                         m->go_to(m->state());
+                         m->lose_stops(true);
+                         (void)error_code_of([&] { m->call([&] { m->driver().abort_slew(); }); });
+                         m->lose_stops(false);
+                     }
                      if (!m->driver().get_tracking()) m->call([&] { m->driver().set_tracking(true); });
                      if (motion == "GOTO") {
                          if (error_code_of([&] { m->go_to(m->state()); }) != 0) {
-                             // The mount takes no GOTO during another one (OnStep). Let that one end by itself first.
+                             // The mount takes no GOTO during a motion (OnStep). Let that one end by itself first.
                              m->miss_stops(true);
-                             REQUIRE(m->until([&] { return !m->state().slewing; }, std::chrono::minutes(1)));
+                             if (c.jog) m->stop_by_itself();
+                             REQUIRE(
+                                 m->until([&] { return !MountSequence::moving(m->state()); }, std::chrono::minutes(1)));
                              m->miss_stops(false);
                              m->go_to(m->state());
                          }
@@ -683,6 +736,7 @@ private:
                          m->poll();
                      } else {
                          m->call([&] { m->driver().find_home(); });
+                         if (c.jog && !m->until([&] { return m->state().slewing; })) continue;  // the fake stays still
                      }
                      m->call([&] { m->driver().set_connected(false); });
                      require_connect_leaves_slew(*m);

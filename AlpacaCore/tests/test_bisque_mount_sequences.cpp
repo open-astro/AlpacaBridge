@@ -62,6 +62,8 @@ TEST_CASE("Bisque - seeded commands keep the reported motion consistent with the
 TEST_CASE("Bisque - shared motion scenarios", "[bisque][telescope][unit][mount-scenarios]") {
     alpacacore::test::MountScenarios::run([] { return std::make_unique<WireSequence>(make_mount); },
                                           {.skips = {{alpacacore::test::Scenario::SetParkAfterReconnect,
+                                                      "Slewing covers only a slew of this session (#3921)"},
+                                                     {alpacacore::test::Scenario::EarlierSlewAbortOutlivesDisconnect,
                                                       "Slewing covers only a slew of this session (#3921)"}},
                                            .one_mount_per_bridge = true});
 }

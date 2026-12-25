@@ -2268,8 +2268,10 @@ public:
             std::lock_guard<std::mutex> lock(mutex_);
             check_connected();
             check_not_fully_parked_locked("AbortSlew");  // AbortSlew may cancel a park in flight
-            // Only a stop of motion is verified (#2412): an AbortSlew with nothing moving stays a plain no-op send.
-            was_moving = motion_under_way_locked() || slewing_cached_;
+            // Only a stop of motion is verified (#2412): an AbortSlew with nothing moving stays a plain no-op send. The
+            // polled frame knows a GOTO that this session did not start (#4029); read(), as a latched fault throws.
+            const auto frame = polled_.read();
+            was_moving = motion_under_way_locked() || slewing_cached_ || (frame && frame->value.slewing);
             claim_slew_slot_locked();                    // supersedes the slew or park body; it is not joined
             // A stop claims nothing (#2263). The cancel also ends a synchronous slew's landing nudge at once, so the
             // stops below wait for its stop only.

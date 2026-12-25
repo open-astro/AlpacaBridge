@@ -1843,6 +1843,7 @@ private:
     // owed ends too: it would abort the Park or FindHome, which has its own deadline and stop.
     void end_replaced_slew(const util::MotionClaim& claim) {
         std::lock_guard<std::mutex> lock(mutex_);
+        relink_move_stop_.stop_sent();                                     // #4029, as in send_slew()
         if (motion_owner_.stop_reason(claim) != util::StopReason::None) {  // a disconnect, during the send
             end_motion_send_locked(/*taken=*/true);
             return;
@@ -2729,6 +2730,7 @@ private:
         }
         lock.lock();
         end_motion_send_locked(/*taken=*/true);
+        relink_move_stop_.stop_sent();  // #4029: the slew replaced the jog that an older stop did not end
         lock.unlock();
     }
 

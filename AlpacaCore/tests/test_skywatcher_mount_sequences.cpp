@@ -200,6 +200,7 @@ TEST_CASE("Sky-Watcher - shared motion scenarios", "[skywatcher][telescope][unit
                  {Scenario::DisconnectKeepsGoTo, "the driver runs a GOTO itself, and its Disconnect stops both axes"},
                  {Scenario::FailedParkAbortOutlivesDisconnect,
                   "the park ends by itself before the driver has given up on its stops"},
+                 {Scenario::EarlierSlewAbortOutlivesDisconnect, "its Disconnect stops both axes, so no GOTO runs on"},
                  {Scenario::IgnoredStopOutlivesDisconnect,
                   "a Disconnect stops both axes and takes the board's answers for the stop"},
                  {Scenario::NewMotionEndsOwedStop, "its Disconnect stops both axes, so no GOTO runs on"},
