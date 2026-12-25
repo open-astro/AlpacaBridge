@@ -3659,9 +3659,9 @@ private:
     //   'H' with a limit code standing after a switch home fails too, though it shows at home. A failed switch home
     //   re-zeroes the axes at home where a limit switch stopped them on OnStepX before upstream 76a6e0a8 (10.30f,
     //   "Correct homing lifecycle and coordinate trust": Home.cpp guideDone(false) calls reset(isRequestWithReset), so
-    //   a limit-stopped home shows 'H'; 10.30e and earlier, the 10.23a HM-17). Since it leaves the axes where they
-    //   stopped and keeps only `failed` (10.30h guideDone() does not reset(); `H` needs isHome(), the trusted
-    //   coordinates at home), 'H' is not shown there. Either way the limit code, still standing, is open now (not
+    //   a limit-stopped home shows 'H'; 10.30e and earlier, the 10.23a HM-17). From 10.30f a failed switch home
+    //   leaves the axes where they stopped and keeps only `failed` (10.30h guideDone() does not reset(); `H` needs
+    //   isHome(), the trusted coordinates at home), so 'H' is not shown there. Either way the limit code, still standing, is open now (not
     //   latched), so a switch home that ends with 'H' and that code did not reach home on its own. A GOTO home ending
     //   'H' with a code stays reached, and so does OnStep 4.x (latched codes). A failure with no limit code (the search
     //   limit, a handset abort) shows nothing and stays with the bound.
