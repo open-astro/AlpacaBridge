@@ -30,7 +30,8 @@ failures=0
 
 # On a busy host docker sometimes sees the end of a container too late, and refuses.
 remove_box() { [ -z "${BOX}" ] || docker rm -f "${BOX}" >/dev/null || { sleep 10 && docker rm -f "${BOX}" >/dev/null; }; }
-trap 'remove_box; [ "${at_the_end:-}" = yes ] || echo "the test stopped in the middle"' EXIT
+EVENTS="$(mktemp)"
+trap 'remove_box; rm -f "${EVENTS}"; [ "${at_the_end:-}" = yes ] || echo "the test stopped in the middle"' EXIT
 docker build -q -t "${IMAGE}:new" --target new "${HERE}" >/dev/null
 docker build -q -t "${IMAGE}:complete" --target complete "${HERE}" >/dev/null
 docker run --rm -v "${ROOT}:/repo:ro" "${IMAGE}:new" bash -c \

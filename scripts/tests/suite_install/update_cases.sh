@@ -60,8 +60,10 @@ log_order_is() { sh_box "cat ${LOG}" | in_order "$@"; }
 
 # --- a power cut ---
 power_cut() {
-  sh_box "echo 'power cut' >>/t/events"
   docker kill -s KILL "${BOX}" >/dev/null
+  # Written while nothing runs: until the kill, a service that fails is started again and again.
+  { docker cp -q "${BOX}:/t/events" - 2>/dev/null | tar -xO 2>/dev/null || true; echo "power cut"; } >"${EVENTS}"
+  docker cp -q "${EVENTS}" "${BOX}:/t/events"
   docker start "${BOX}" >/dev/null
   wait_for_the_start
 }
