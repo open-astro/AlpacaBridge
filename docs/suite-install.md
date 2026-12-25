@@ -39,17 +39,20 @@ starts, stops or enables it.
 Six steps, in this order. Everything that can fail without harm comes first.
 
 1. **check**: stops when another update runs. Finishes packages that a power
-   cut left half configured. Refreshes the OpenAstro package list, and only
-   that one, with `--error-on=any`. Stops when a missing part is not on the
-   server, or when the server has an Ara Server older than 0.9.0. Then
-   simulates the installation and stops when apt would remove a package, touch
-   a kernel or boot firmware package, or upgrade an installed part. Last, it
-   compares the free space on `/usr` and `/var` with what the plan needs plus
-   200 MB.
+   cut left half configured. Stops when `/usr` or `/var` has less than 200 MB
+   free, because the package lists need room too. Refreshes the OpenAstro
+   package list, and only that one, with `--error-on=any`. Stops when a missing
+   part is not on the server, or when the server has an Ara Server older than
+   0.9.0. Then simulates the installation and stops when apt would remove a
+   package, touch a kernel or boot firmware package, or upgrade an installed
+   part. A system library that a part needs in a newer version is upgraded.
+   Last, it compares the free space with what the plan needs plus 200 MB.
 2. **download**: fetches every package. This is the only long step that has a
    time limit (one hour).
 3. **prepare**: asks AlpacaBridge once more whether the rig works now. The
-   download may have taken long enough for a session to begin.
+   download may have taken long enough for a session to begin. No answer after
+   three tries counts as a working rig (`busy`), unless the AlpacaBridge
+   service does not run.
 4. **install**: installs from the downloaded files, without the network and
    without a time limit. A shutdown waits up to five minutes for it, because a
    killed `dpkg` leaves half-installed packages.
@@ -58,7 +61,9 @@ Six steps, in this order. Everything that can fail without harm comes first.
 
 The Debian package lists are refreshed only when the parts cannot be installed
 with the lists the board has (a new image has none, and old lists name files
-that are gone). That refresh may fail in part; apt then says what is missing.
+that are gone). When a list cannot be read and the parts cannot be installed,
+the network is the reason that is given (`server_unreachable`, `no_internet` or
+`clock_wrong`), not `apt_refused`.
 
 A second run repairs a first one that was cut off. When nothing is missing it
 starts the services and checks that they answer.
@@ -76,7 +81,10 @@ and for the same reason. The daemon reads three kinds of line from it:
 ```
 
 A transcript that has no `RESULT` line while the unit does not run means that
-the run was cut off (`interrupted`).
+the run was cut off (`interrupted`). When systemd says that the unit failed, two
+more reasons are possible: `not_enough_space` when the log's disk has less than
+200 MB free, since a full disk takes no result line either, and `internal` when
+the transcript is empty.
 
 ## API
 
@@ -147,11 +155,11 @@ and `Installer.Detail` are short English for a client that has none.
 
 | Code | Meaning |
 |---|---|
-| `busy` | A camera exposes or reads out, or the mount slews or pulse guides, or one of them cannot say what it does |
+| `busy` | A camera exposes or reads out, or the mount slews or pulse guides, or one of them, or AlpacaBridge itself, cannot say what it does |
 | `tracking` | The mount is tracking |
 | `other_update_running` | This installer, the software update, the channel switch, an Ara Server update or another apt runs |
 | `nothing_missing` | All three are installed (only as `BlockedCode`; after a failed run an install may start again) |
-| `not_on_server` | The download server does not have a missing part, or only an Ara Server older than 0.9.0 |
+| `not_on_server` | The download server does not have a missing part, or (only as `FailureCode`) has only an Ara Server older than 0.9.0 |
 | `no_internet` | The board cannot reach the internet |
 | `server_unreachable` | The download server does not answer as it should |
 | `clock_wrong` | The board's clock is wrong, so the server's certificate or list is refused |
@@ -176,8 +184,8 @@ A board whose AlpacaBridge is older than these endpoints answers a non-zero
   real unit, in a systemd container without a network. A small local server
   plays `apt.openastro.net` with fake packages. Among its cases: a new board,
   one part missing, nothing missing, a part that is not on the server, no
-  internet, a wrong clock, a full disk, a removal, a kernel, a service that
-  does not start, a second start, a stop during the download, and a kill in
-  the middle of the unpacking. It needs Docker and takes some minutes; CI does
-  not run it. Run it after every change
-  to the helper or the unit.
+  internet, no Debian server, a wrong clock, a full disk, a removal, a kernel,
+  a rig that works or cannot be asked, a service that does not start, a second
+  start, a stop during the download, and a kill in the middle of the unpacking.
+  It needs Docker and takes some minutes; CI does not run it. Run it after every
+  change to the helper or the unit.
