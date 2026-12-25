@@ -1511,6 +1511,11 @@ public:
         ensure_status_read_locked("Tracking", /*refuse=*/tracking);
         if (tracking) {
             check_not_parked_locked("Tracking");
+            // Tracking=false and every other write stay allowed; OnStepX would switch tracking on and turn it off again.
+            if (limit_switch_open_locked()) {
+                throw AlpacaException("Tracking cannot be turned on while a limit switch is open (:GU# general error 3)",
+                                      AlpacaError::InvalidOperation);
+            }
         }
         // The reply is read, not drained: OnStep 4.x refuses :ST while slewing
         // (#1379); the internal tracking restores stay blind.
@@ -3657,6 +3662,13 @@ private:
     // watch stays for the next status.
     void note_motion_end_locked(const MountStatus& status, std::optional<Position> position = std::nullopt) const {
         end_slew_claim_if_ended_locked(status);  // #2522
+        // The first stop code any status shows while a coordinate GOTO runs: a limit that opens and closes again
+        // before the mount has stopped is gone from the end frame (OnStepX rebuilds the code on every poll). OnStep 4.x
+        // latches its codes, so its end frame keeps them.
+        if (onstepx_ && goto_target_ && goto_worst_stop_code_ == 0 &&
+            limit_stop_reason(status.general_error) != nullptr) {
+            goto_worst_stop_code_ = status.general_error;
+        }
         if (warned_stop_code_ != 0 && status.general_error != warned_stop_code_) {
             // Another code (or none): the next stop with a code is logged at WARN again (log_motion_stop_locked()).
             warned_stop_code_ = 0;
@@ -3981,8 +3993,7 @@ private:
         // Tracking=false just written counts as off; before any target or GOTO command is sent.
         void require_tracking() const {
             if (!driver.tracking_as_served_locked()) {
-                throw AlpacaException(std::string(who) + " requires Tracking to be true",
-                                      AlpacaError::InvalidOperation);
+                throw AlpacaException(driver.tracking_required_text_locked(who), AlpacaError::InvalidOperation);
             }
         }
         // The Alt/Az members (the gate runs it after the fault, named before the site read, #1414): the site read is
@@ -4010,6 +4021,12 @@ private:
     // Tracking a GOTO dropped is still to be restored, the frame does not say that the client turned Tracking off.
     struct PulseGateChecks : GateChecks {
         void check_tracking() const {
+            // Before the Tracking test: with the switch open the cause is the limit, whatever Tracking reads.
+            if (driver.limit_switch_open_locked()) {
+                throw AlpacaException(
+                    std::string(who) + " is not allowed while a limit switch is open (:GU# general error 3)",
+                    AlpacaError::InvalidOperation);
+            }
             const MountStatus status = driver.frame_status_locked();
             if (shows_motion(status) || status.is_parking || driver.goto_unlanded_locked() ||
                 driver.tracking_before_slew_ || driver.manual_axis_slewing_[0] || driver.manual_axis_slewing_[1]) {
@@ -4118,6 +4135,22 @@ private:
     // gate's Tracking checks) first runs check_not_parked_locked() for a non-stop, whose ensure_status_read_locked()
     // leaves a frame with a status or throws, and no later write takes the status away (#2885).
     bool tracking_as_served_locked() const { return frame_status_locked().is_tracking; }
+
+    // OnStepX writes :GU# general error 3 only while a limit switch is open (Limits.cpp poll(): the error is rebuilt on
+    // every poll, not latched), and turns tracking off again within a poll or two ("tracking without limits
+    // disallowed"); a pulse guide moves nothing. OnStep 4.x latches its codes until :Te#, an unpark, a home reset or a
+    // reboot, so a code 3 there can be stale and refusing Tracking=true on it would block the :Te# that clears it:
+    // these limit refusals are OnStepX's only. Reads the served frame.
+    bool limit_switch_open_locked() const { return onstepx_ && frame_status_locked().general_error == 3; }
+
+    // The Tracking refusal of a slew or a flip: when a limit switch is open, it names the cause too.
+    std::string tracking_required_text_locked(const char* who) const {
+        std::string text = std::string(who) + " requires Tracking to be true";
+        if (limit_switch_open_locked()) {
+            text += stop_code_suffix(3, limit_stop_reason(3));
+        }
+        return text;
+    }
 
     // ── Rates (OnStepX tracking rate, rate offsets, pulse-guide rate) ──────────
 
@@ -4453,6 +4486,7 @@ private:
             },
             [](const Wire& protocol) { return protocol.slew_to_target(); });
         goto_target_ = util::MountPosition{ra, dec};  // #2406: its landing is judged against this
+        goto_worst_stop_code_ = 0;
         goto_seen_slewing_ = false;
         if (watched_motion_) {
             // #3756: a GOTO sent with tracking off (an Alt/Az slew) holds its target's hour angle, so its landing is
@@ -5397,7 +5431,12 @@ private:
         }
         char text[160];
         std::snprintf(text, sizeof(text), "The GOTO ended %.0f arcsec from its target", miss);
-        stop_goto_locked(text);
+        std::string why = text;
+        // An end frame with no code, after a status showed one: the stop's cause (a limit that closed before the end).
+        if (limit_stop_reason(frame.status.general_error) == nullptr && goto_worst_stop_code_ != 0) {
+            why += stop_code_suffix(goto_worst_stop_code_, limit_stop_reason(goto_worst_stop_code_));
+        }
+        stop_goto_locked(why);
     }
 
     // ── The AbortSlew stop check (#2406, #2698) ─────────────────────────────────────────────────────────────────
@@ -5994,6 +6033,9 @@ private:
     // #2406: the last GOTO's target, until a frame with no GOTO after one that showed it running judges its landing
     // (judge_landing_locked()); cleared like goto_deadline_ otherwise. Under mutex_.
     mutable std::optional<util::MountPosition> goto_target_;
+    // The first limit stop code a status showed while that GOTO ran (note_motion_end_locked()), 0 for none; reset with
+    // each target. Under mutex_.
+    mutable int goto_worst_stop_code_ = 0;
     // #3756: when the last GOTO's :MS# was answered, and that it was sent with tracking off, so its landing is judged
     // in hour angle (judge_landing_locked()). Written with goto_target_. Under mutex_.
     mutable util::TaskClock::clock::time_point goto_commanded_at_{};

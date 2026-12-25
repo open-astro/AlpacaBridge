@@ -635,3 +635,112 @@ TEST_CASE("OnStep limit stop - a synchronous slew whose stop-code position read 
     CHECK(read_failed.count() == 0);  // the lost link went up as it is, not as a failed read
     CHECK(rig.mount->count(":Te#") == 0);
 }
+
+// OnStepX writes :GU# general error 3 only while a limit switch is open (Limits.cpp poll()), and turns tracking off
+// again within a poll or two. A PulseGuide and Tracking=true are refused naming the switch, a slew's Tracking refusal
+// names it too; Tracking=false and error 0 are untouched. OnStep 4.x latches its codes, so none of this applies there.
+// Falsified by: limit_switch_open_locked() returning false (every refusal and the suffix), or without its onstepx_
+// test (the OnStep 4.x section), or set_tracking() refusing Tracking=false (the Tracking=false check).
+TEST_CASE("OnStep limit switch open - PulseGuide, Tracking=true and a slew name the switch",
+          "[onstep][telescope][snapshot][limit-stop]") {
+    Rig rig;
+    rig.mount->hash_acks = true;
+    connect_rates(rig);
+    SECTION("PulseGuide is refused with the switch open, tracking or not, and sends nothing") {
+        for (const char* status : {"NpEW183#", "nNpEW183#"}) {
+            CAPTURE(status);
+            show(rig, status);
+            rig.mount->clear_log();
+            const auto [code, message] = thrown_by([&] { rig.driver->pulse_guide(0, 500); });
+            CHECK(code == alpacacore::AlpacaError::InvalidOperation);
+            CHECK(contains(message, "limit switch"));
+            CHECK(rig.mount->count(":Mg") == 0);
+        }
+    }
+    SECTION("PulseGuide goes out with error 0") {
+        show(rig, "NpEW180#");
+        rig.mount->clear_log();
+        CHECK_NOTHROW(rig.driver->pulse_guide(0, 500));
+        CHECK(rig.mount->count(":Mgn") == 1);
+    }
+    SECTION("Tracking=true is refused with the switch open and sends nothing; Tracking=false is allowed") {
+        show(rig, "nNpEW183#");
+        rig.mount->clear_log();
+        const auto [code, message] = thrown_by([&] { rig.driver->set_tracking(true); });
+        CHECK(code == alpacacore::AlpacaError::InvalidOperation);
+        CHECK(contains(message, "limit switch"));
+        CHECK(rig.mount->count(":Te#") == 0);
+        CHECK_NOTHROW(rig.driver->set_tracking(false));
+        CHECK(rig.mount->count(":Td#") + rig.mount->count(":ST0#") >= 1);
+    }
+    SECTION("Tracking=true goes out with error 0") {
+        show(rig, "nNpEW180#");
+        rig.mount->clear_log();
+        CHECK_NOTHROW(rig.driver->set_tracking(true));
+        CHECK(rig.mount->count(":Te#") == 1);
+    }
+    SECTION("a slew refused for Tracking names the switch; with error 0 it names only Tracking") {
+        show(rig, "nNpEW183#");
+        auto [code, message] = thrown_by([&] { rig.driver->slew_to_coordinates_async(2.0, 20.0); });
+        CHECK(code == alpacacore::AlpacaError::InvalidOperation);
+        CHECK(contains(message, "requires Tracking to be true"));
+        CHECK(contains(message, "general error 3, at a limit switch"));
+        show(rig, "nNpEW180#");
+        message = thrown_by([&] { rig.driver->slew_to_coordinates_async(2.0, 20.0); }).second;
+        CHECK(contains(message, "requires Tracking to be true"));
+        CHECK_FALSE(contains(message, "limit switch"));
+    }
+    SECTION("OnStep 4.x: a latched code 3 refuses nothing, so :Te# can clear it") {
+        Rig old;
+        old.mount->hash_acks = true;
+        connect_rates(old, "4.24s");
+        show(old, "nNpEW183#");
+        old.mount->clear_log();
+        CHECK_NOTHROW(old.driver->set_tracking(true));
+        CHECK_NOTHROW(old.driver->pulse_guide(0, 500));
+        CHECK(old.mount->count(":Mgn") == 1);
+    }
+}
+
+// A limit switch that opened and closed again while a GOTO was still braking leaves no code in the end frame. The
+// failure of a GOTO that ends short keeps the first stop code any status showed; one that landed stays landed.
+// Falsified by: note_motion_end_locked() not recording goto_worst_stop_code_ (or judge_landing_locked() not appending
+// it), or recording it on OnStep 4.x (the 4.x section).
+TEST_CASE("OnStep limit switch open - a GOTO that ends short names the stop code a status showed",
+          "[onstep][telescope][snapshot][limit-stop]") {
+    Rig rig;
+    rig.mount->hash_acks = true;
+    SECTION("a code seen while it ran, none in the end frame, far from the target") {
+        goto_started(rig);
+        show(rig, "npEW183#");  // still running, the stop code showing
+        show(rig, "nNpEW180#");  // the end frame: the code is gone; the fake's position is far from 2 h +20
+        const auto [code, message] = thrown_by([&] { (void)rig.driver->get_slewing(); });
+        CHECK(code == alpacacore::AlpacaError::DriverException);
+        CHECK(contains(message, "arcsec from its target"));
+        CHECK(contains(message, "general error 3, at a limit switch"));
+    }
+    SECTION("no code at all keeps the plain text") {
+        goto_started(rig);
+        show(rig, "npEW180#");
+        show(rig, "nNpEW180#");
+        const auto message = thrown_by([&] { (void)rig.driver->get_slewing(); }).second;
+        CHECK(contains(message, "arcsec from its target"));
+        CHECK_FALSE(contains(message, "general error"));
+    }
+    SECTION("a GOTO that landed within tolerance stays landed") {
+        goto_started(rig);
+        show(rig, "npEW183#");
+        rig.mount->set_position(2.0, 20.0);
+        show(rig, "nNpEW180#");
+        CHECK_NOTHROW(rig.driver->get_slewing());
+        CHECK(rig.mount->count(":Q#") == 0);
+    }
+    SECTION("OnStep 4.x latches its code: nothing is recorded") {
+        goto_started(rig, "4.24s");
+        show(rig, "npEW183#");
+        show(rig, "nNpEW180#");
+        const auto message = thrown_by([&] { (void)rig.driver->get_slewing(); }).second;
+        CHECK(contains(message, "arcsec from its target"));
+        CHECK_FALSE(contains(message, "general error"));
+    }
+}
