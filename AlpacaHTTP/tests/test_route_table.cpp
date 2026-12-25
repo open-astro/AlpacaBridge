@@ -666,6 +666,9 @@ const std::vector<ManagementRow> kManagementFixture = {
     {"/management/v1/update/{sub}", "/management/update/{sub}", "check", kVerbGet | kVerbPost | kVerbPut,
      Guard::BeforeVerbCheck, "software update", WrongVerb::MethodNotAllowed,
      "Unsupported HTTP method for update endpoint", 0, false, true},
+    {"/management/v1/suite/{sub}", "/management/suite/{sub}", "check", kVerbGet | kVerbPost | kVerbPut,
+     Guard::BeforeVerbCheck, "suite install", WrongVerb::MethodNotAllowed,
+     "Unsupported HTTP method for suite endpoint", 0, false, true},
 };
 // clang-format on
 
@@ -785,7 +788,7 @@ void check_management_routes(alpacahttp::Router& router) {
 // open-astro#2648: each known sub-path of a sub-routed row and the verbs it accepts. A tail written
 // "prefix/{arg}" is every tail starting "prefix/"; the probe sends "x" for the argument.
 struct SubRow {
-    const char* base;  // "wifi" or "update": the row's /management/v1/<base>/{sub}
+    const char* base;  // "wifi", "update" or "suite": the row's /management/v1/<base>/{sub}
     const char* sub;
     unsigned verbs;
 };
@@ -805,6 +808,9 @@ const std::vector<SubRow> kSubFixture = {
     {"update", "check", kVerbPost | kVerbPut},
     {"update", "install", kVerbPost | kVerbPut},
     {"update", "channel", kVerbPost | kVerbPut},
+    {"suite", "status", kVerbGet},
+    {"suite", "check", kVerbPost | kVerbPut},
+    {"suite", "install", kVerbPost | kVerbPut},
 };
 // clang-format on
 
@@ -873,7 +879,7 @@ void check_management_subroutes(alpacahttp::Router& router) {
         });
     }
     // An unknown sub-path, and a known one with an extra segment, are not wrong-verb answers, whatever the verb.
-    for (const char* base : {"wifi", "update"}) {
+    for (const char* base : {"wifi", "update", "suite"}) {
         for (const char* tail : {"bogus", "status/extra"}) {
             probe_spellings(base, tail, [&](const std::string& path) {
                 for (const auto& [verb, bit] : verbs) {

@@ -106,6 +106,9 @@ DebianVersion split_debian_version(std::string_view v) {
 
 }  // namespace
 
+UpdateFetchError::UpdateFetchError(FetchFailure failure, const std::string& what)
+    : SoftwareUpdateError(ErrorCode::DRIVER_ERROR, what), failure_(failure) {}
+
 int compare_debian_versions(std::string_view a, std::string_view b) {
     const DebianVersion va = split_debian_version(util::trim_view(a));
     const DebianVersion vb = split_debian_version(util::trim_view(b));
@@ -220,6 +223,17 @@ struct CurlHandle {
         if (handle) calls.curl_cleanup(handle);
     }
 };
+
+FetchFailure fetch_failure(const SoftwareUpdateSystemCalls& calls, CURL* handle, CURLcode result) {
+    if (result == CURLE_COULDNT_RESOLVE_HOST) return FetchFailure::NoInternet;
+    // X509_V_ERR_CERT_NOT_YET_VALID (openssl/x509_vfy.h, not a build dependency): this host's clock is behind the
+    // certificate, as on a board without a clock chip. A clock that is ahead reads as an expired certificate, which
+    // may just as well be the server's fault.
+    constexpr long kCertificateNotYetValid = 9;
+    long verify_result = 0;
+    calls.curl_getinfo(handle, CURLINFO_SSL_VERIFYRESULT, &verify_result);
+    return verify_result == kCertificateNotYetValid ? FetchFailure::ClockWrong : FetchFailure::ServerUnreachable;
+}
 
 struct BusHandle {
     const SoftwareUpdateSystemCalls& calls;
@@ -342,16 +356,16 @@ std::string SystemSoftwareUpdateBackend::fetch_url(const std::string& url, std::
 
     const CURLcode result = calls.curl_perform(curl.handle);
     if (result != CURLE_OK) {
-        throw SoftwareUpdateError(
-            ErrorCode::DRIVER_ERROR,
+        throw UpdateFetchError(
+            fetch_failure(calls, curl.handle, result),
             std::string("Update check failed: ") + curl_easy_strerror(result) + " (" + redact_url_userinfo(url) + ")");
     }
     long status_code = 0;
     calls.curl_getinfo(curl.handle, CURLINFO_RESPONSE_CODE, &status_code);
     if (status_code >= 400) {
-        throw SoftwareUpdateError(ErrorCode::DRIVER_ERROR, "Update check failed: the repository answered HTTP " +
-                                                               std::to_string(status_code) + " for " +
-                                                               redact_url_userinfo(url));
+        throw UpdateFetchError(FetchFailure::ServerUnreachable, "Update check failed: the repository answered HTTP " +
+                                                                    std::to_string(status_code) + " for " +
+                                                                    redact_url_userinfo(url));
     }
     return body;
 }

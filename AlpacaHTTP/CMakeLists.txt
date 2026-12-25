@@ -370,6 +370,7 @@ set(ALPACAHTTP_SOURCES
     src/http/management_call.cpp
     src/http/persisted_config_store.cpp
     src/http/secret_store.cpp
+    src/http/suite_rig_check.cpp
     src/http/image_payload.cpp
     src/http/request_collector.cpp
     src/http/server.cpp
@@ -379,6 +380,7 @@ set(ALPACAHTTP_SOURCES
     src/util/host_timezone.cpp
     src/util/wifi_manager.cpp
     src/util/software_update.cpp
+    src/util/suite_install.cpp
     src/util/url_password.cpp
     src/discovery/discovery.cpp
 )
@@ -857,6 +859,16 @@ if(ALPACAHTTP_BUILD_TESTS)
     target_compile_definitions(test_software_update PRIVATE
         ALPACAHTTP_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
     add_test(NAME test_software_update COMMAND test_software_update)
+
+    # Suite install: the transcript, the installed versions, the manager's
+    # policy over scripted backends, what the rig is asked, and the shipped
+    # helper, unit and polkit rule (docs/suite-install.md).
+    add_executable(test_suite_install tests/test_suite_install.cpp)
+    target_link_libraries(test_suite_install alpacahttp)
+    target_include_directories(test_suite_install PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_definitions(test_suite_install PRIVATE
+        ALPACAHTTP_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
+    add_test(NAME test_suite_install COMMAND test_suite_install)
 
     # Issue #1015: the server binary's command line. --help and --version must
     # print and exit before anything starts (TIMEOUT: a regression that starts

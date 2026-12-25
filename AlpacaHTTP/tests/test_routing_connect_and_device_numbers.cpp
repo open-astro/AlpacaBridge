@@ -486,6 +486,9 @@ void run_connect_and_device_numbers() {
             {"POST", "/management/v1/update/check", "{}", "software update"},
             {"POST", "/management/v1/update/install", "{}", "software update"},
             {"POST", "/management/v1/update/channel", R"({"Channel":"beta"})", "software update"},
+            // Suite install (docs/suite-install.md): the same two.
+            {"POST", "/management/v1/suite/check", "{}", "suite install"},
+            {"POST", "/management/v1/suite/install", "{}", "suite install"},
             {"DELETE", "/management/v1/logfiles/alpaca.log", "", "log file"},
             // The collection form deletes EVERY log file. Guarding the
             // per-file DELETE and not this one would have been exactly the
@@ -704,6 +707,113 @@ void run_connect_and_device_numbers() {
 
         // A path outside the sub-endpoint grammar is not a management route.
         EXPECT(route_request(router, "GET", "/management/v1/update/status/extra").status_code() == 404);
+    }
+
+    {
+        // case: the suite endpoints check, install and keep an update waiting meanwhile
+        class ScriptedBackend final : public alpacahttp::util::SoftwareUpdateBackend {
+        public:
+            int fetches = 0;
+            int starts = 0;
+            alpacahttp::util::InstallerState state;
+            std::string fetch_url(const std::string&, std::chrono::milliseconds) override {
+                ++fetches;
+                return "Package: alpacabridge\nVersion: 99.0.0\n\nPackage: openastro-guider\nVersion: 3.1.0\n";
+            }
+            void start_installer() override {
+                ++starts;
+                state.state = "running";
+            }
+            alpacahttp::util::InstallerState installer_state() override { return state; }
+            alpacahttp::util::UpdateChannel read_channel() override { return alpacahttp::util::UpdateChannel::Stable; }
+            void start_channel_switch(alpacahttp::util::UpdateChannel) override { ++starts; }
+            alpacahttp::util::InstallerState channel_switch_state() override { return {}; }
+        };
+        const auto reply_of = [](alpacahttp::Router& router, const char* method, const char* path) {
+            const auto response = route_request(router, method, path, "{}");
+            EXPECT(response.status_code() == 200);
+            return nlohmann::json::parse(response.body());
+        };
+        alpacahttp::Router router;
+        for (const char* path : {"/management/v1/suite/status", "/management/suite/status"}) {
+            const auto bare = reply_of(router, "GET", path);
+            EXPECT(bare["ErrorNumber"] == alpacahttp::util::ErrorCode::NOT_IMPLEMENTED);
+            EXPECT(bare["ErrorMessage"] == "Suite install not configured");
+        }
+
+        auto update_backend = std::make_unique<ScriptedBackend>();
+        auto suite_backend = std::make_unique<ScriptedBackend>();
+        auto* update = update_backend.get();
+        auto* suite = suite_backend.get();
+        router.set_software_update_manager(std::make_unique<alpacahttp::util::SoftwareUpdateManager>(
+            alpacahttp::util::SoftwareUpdateSettings{alpacahttp::kVersion, alpacahttp::util::kDefaultPackagesUrl,
+                                                     "alpacabridge", "", ""},
+            std::move(update_backend)));
+        router.set_suite_install_manager(std::make_unique<alpacahttp::util::SuiteInstallManager>(
+            alpacahttp::util::SuiteInstallSettings{alpacahttp::util::kDefaultPackagesUrl, "no-dpkg-status", "no-log"},
+            std::move(suite_backend), std::make_unique<ScriptedBackend>()));
+
+        auto json = reply_of(router, "GET", "/management/v1/suite/status?ClientTransactionID=4242");
+        EXPECT(json["ErrorNumber"] == 0 && json["ClientTransactionID"] == 4242U);
+        EXPECT(json["Value"]["ContractVersion"] == 1 && json["Value"]["Packages"].size() == 3);
+        EXPECT(json["Value"]["BlockedCode"].is_null() && suite->fetches == 0);
+        // The server does not have Ara Server yet: the check says so and an install is refused with the same words.
+        json = reply_of(router, "PUT", "/management/suite/check");
+        EXPECT(json["ErrorNumber"] == 0 && suite->fetches == 1);
+        EXPECT(json["Value"]["BlockedCode"] == "not_on_server");
+        const std::string blocked = json["Value"]["BlockedText"];
+        json = reply_of(router, "POST", "/management/v1/suite/install");
+        EXPECT(json["ErrorNumber"] == alpacahttp::util::ErrorCode::INVALID_OPERATION);
+        EXPECT(json["ErrorMessage"] == blocked && suite->starts == 0);
+        EXPECT(reply_of(router, "GET", "/management/v1/suite/bogus")["ErrorNumber"] ==
+               alpacahttp::util::ErrorCode::INVALID_VALUE);
+
+        // While the suite unit runs, neither the updater nor a channel switch starts.
+        EXPECT(reply_of(router, "POST", "/management/v1/update/check")["Value"]["UpdateAvailable"] == true);
+        suite->state.state = "running";
+        for (const char* path : {"/management/v1/update/install", "/management/v1/update/channel"}) {
+            json = reply_of(router, "POST", path);
+            EXPECT(json["ErrorNumber"] == alpacahttp::util::ErrorCode::INVALID_OPERATION);
+            EXPECT(json["ErrorMessage"].get<std::string>().rfind("Ara is being installed", 0) == 0);
+        }
+        EXPECT(update->starts == 0);
+        suite->state.state = "idle";
+        EXPECT(reply_of(router, "POST", "/management/v1/update/install")["ErrorNumber"] == 0);
+        EXPECT(update->starts == 1);
+    }
+
+    {
+        // case: the suite status tells that a registered device is working
+        alpacahttp::Router router;
+        class IdleBackend final : public alpacahttp::util::SoftwareUpdateBackend {
+        public:
+            std::string fetch_url(const std::string&, std::chrono::milliseconds) override { return ""; }
+            void start_installer() override {}
+            alpacahttp::util::InstallerState installer_state() override { return {}; }
+            alpacahttp::util::UpdateChannel read_channel() override { return alpacahttp::util::UpdateChannel::Stable; }
+            void start_channel_switch(alpacahttp::util::UpdateChannel) override {}
+            alpacahttp::util::InstallerState channel_switch_state() override { return {}; }
+        };
+        class TrackingMount final : public route_table_stubs::TelescopeStub {
+        public:
+            using TelescopeStub::TelescopeStub;
+            bool get_tracking() const override { return true; }
+        };
+        router.set_suite_install_manager(std::make_unique<alpacahttp::util::SuiteInstallManager>(
+            alpacahttp::util::SuiteInstallSettings{alpacahttp::util::kDefaultPackagesUrl, "no-dpkg-status", "no-log"},
+            std::make_unique<IdleBackend>(), std::make_unique<IdleBackend>()));
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        auto mount = std::make_shared<TrackingMount>(97);
+        mount->set_connected(true);
+        const auto code = [&] {
+            return nlohmann::json::parse(
+                route_request(router, "GET", "/management/v1/suite/status").body())["Value"]["BlockedCode"];
+        };
+        EXPECT(code().is_null());
+        EXPECT(registry.register_device(mount));
+        EXPECT(code() == "tracking");
+        EXPECT(registry.unregister_device(alpacacore::DeviceType::Telescope, 97));
+        EXPECT(code().is_null());
     }
 
     // Issue #444: the buildinfo endpoint the header badge reads. Nothing
