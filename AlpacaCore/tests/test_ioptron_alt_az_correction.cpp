@@ -40,6 +40,7 @@ using namespace std::chrono_literals;
 using alpacacore::AlpacaException;
 using alpacacore::TelescopeDriver;
 using alpacacore::test::advance_polling;
+using alpacacore::test::error_code_of;
 using alpacacore::test::FakeIoptronMount;
 using alpacacore::test::FakeMountMotionModel;
 using alpacacore::test::FakeTaskClock;
@@ -142,6 +143,26 @@ struct MovingRig {
         REQUIRE(step_until(clock, [&] { return !slewing_error(*driver).empty() || !driver->get_slewing(); },
                            {.limit = 120s}));
         return slewing_error(*driver);
+    }
+
+    // Stands near the sky's equator with Tracking off, and returns an Alt/Az request `degrees` above it. 15 degrees are
+    // 10 s of travel, so the slew needs its correction; 0.5 degrees need none.
+    std::pair<double, double> request_above(double degrees) {
+        mount.motion()->set_position(alpacacore::util::wrap_hours(mount.motion()->lst_hours() + 1.0), -60.0);
+        advance_polling(clock, 1s);
+        const auto [altitude, azimuth] = reported_alt_az();
+        return {altitude + degrees, azimuth};
+    }
+
+    // An async slew that a status has shown stopped and whose correction is not decided yet.
+    void run_to_the_gap() {
+        const auto [altitude, azimuth] = request_above(15.0);
+        driver->slew_to_alt_az_async(altitude, azimuth);
+        REQUIRE(wait_until([&] { return mount.count(":MS1#") == 1; }));
+        REQUIRE(step_until(clock, [&] { return !mount.motion()->slewing(); }, {.limit = 60s}));
+        advance_polling(clock, 300ms);  // one poll; the correction needs two, 500 ms apart
+        REQUIRE(mount.count(":MS1#") == 1);
+        REQUIRE(driver->get_slewing());
     }
 
     // Steps until the correcting GOTO is out.
@@ -437,7 +458,158 @@ TEST_CASE("iOptron Alt/Az correction - a link lost at the correction reads NotCo
     mount.model().set_system_status(1);
     REQUIRE(step_until(clock, [&] { return mount.unplugged(); }, {.limit = 5s}));
     CHECK(wait_until([&] { return !driver->get_connected(); }));
-    CHECK(alpacacore::test::error_code_of([&] { (void)driver->get_slewing(); }) ==
-          alpacacore::AlpacaError::NotConnected);
+    CHECK(error_code_of([&] { (void)driver->get_slewing(); }) == alpacacore::AlpacaError::NotConnected);
     driver->set_connected(false);
+}
+
+// #4052: the client turns Tracking on during the slew, so nothing but the slew itself refuses the pulse.
+TEST_CASE("iOptron Alt/Az correction - a PulseGuide is refused and Slewing stays true until the slew has landed",
+          "[ioptron][telescope][unit][fake][altaz-correction][pulseguide]") {
+    const std::string model = GENERATE("0025", "0012", "0036");  // without and with the settle gate
+    const bool synchronous = GENERATE(false, true);
+    const bool corrected = GENERATE(true, false);
+    CAPTURE(model, synchronous, corrected);
+    MovingRig rig(model);
+    const auto [altitude, azimuth] = rig.request_above(corrected ? 15.0 : 0.5);
+    bool tracking_written = false;
+    int accepted_during_slew = 0;
+    int slewing_again = 0;
+    bool ended = false;
+    const auto look = [&] {
+        if (rig.mount.count(":MS1#") == 0) return;
+        if (!tracking_written) rig.driver->set_tracking(true);
+        tracking_written = true;
+        const bool slewing = rig.driver->get_slewing();
+        if (ended && slewing) ++slewing_again;
+        if (!slewing) ended = true;
+        if (ended) return;
+        if (error_code_of([&] { rig.driver->pulse_guide(2, 500); }) != alpacacore::AlpacaError::InvalidOperation) {
+            ++accepted_during_slew;
+        }
+    };
+    if (synchronous) {
+        const auto error = run_stepping_clock(
+            rig.clock, [&] { rig.driver->slew_to_alt_az(altitude, azimuth); }, [&](auto) { look(); });
+        CHECK(message_of(error) == "");
+    } else {
+        rig.driver->slew_to_alt_az_async(altitude, azimuth);
+        REQUIRE(wait_until([&] { return rig.mount.count(":MS1#") == 1; }));
+        look();
+        // Steps shorter than a poll, so a PulseGuide also reads the stopped status before a poll does.
+        for (int i = 0; i < 600 && !ended; ++i) {
+            advance_polling(rig.clock, 100ms);
+            look();
+        }
+        for (int i = 0; i < 10; ++i) {
+            advance_polling(rig.clock, 100ms);
+            look();
+        }
+    }
+    CHECK(ended);
+    CHECK(accepted_during_slew == 0);
+    CHECK(slewing_again == 0);
+    CHECK(rig.mount.count(":Z") == 0);
+    CHECK(rig.mount.count(":MS1#") == (corrected ? 2 : 1));
+    rig.driver->pulse_guide(2, 500);
+    CHECK(rig.mount.count(":Z") == 1);
+}
+
+// A SetPark there would store a position the mount leaves again, and a new site would move the correction's target.
+TEST_CASE("iOptron Alt/Az correction - SetPark and a site write are refused before the correction",
+          "[ioptron][telescope][unit][fake][altaz-correction]") {
+    MovingRig rig;
+    rig.run_to_the_gap();
+    const double latitude = rig.driver->get_site_latitude();
+    CHECK(error_code_of([&] { rig.driver->set_park(); }) == alpacacore::AlpacaError::InvalidOperation);
+    CHECK(error_code_of([&] { rig.driver->set_site_latitude(latitude + 1.0); }) ==
+          alpacacore::AlpacaError::InvalidOperation);
+    CHECK(rig.ends() == "");
+    CHECK(rig.mount.count(":MS1#") == 2);
+    rig.driver->set_park();
+}
+
+TEST_CASE("iOptron Alt/Az correction - a command that ends the slew before the correction leaves none",
+          "[ioptron][telescope][unit][fake][altaz-correction][goto-safety]") {
+    const std::string command = GENERATE("AbortSlew", "MoveAxis", "MoveAxis 0", "Park", "FindHome", "reconnect");
+    CAPTURE(command);
+    MovingRig rig;
+    rig.run_to_the_gap();
+    if (command == "AbortSlew") rig.driver->abort_slew();
+    if (command == "MoveAxis") rig.driver->move_axis(0, rig.driver->get_axis_rate_range(0).first);
+    if (command == "MoveAxis 0") rig.driver->move_axis(0, 0.0);
+    if (command == "Park") rig.driver->park();
+    if (command == "FindHome") rig.driver->find_home();
+    if (command == "reconnect") {
+        rig.driver->set_connected(false);
+        rig.driver->set_connected(true);
+        wait_for_ioptron_connect_parked(rig.clock);
+    }
+    for (int i = 0; i < 12; ++i) advance_polling(rig.clock, 250ms);  // the stop check of AbortSlew ends too
+    CHECK(rig.driver->get_slewing() == (command == "MoveAxis" || command == "Park" || command == "FindHome"));
+    if (command == "MoveAxis") rig.driver->move_axis(0, 0.0);
+    CHECK(rig.ends() == "");
+    advance_polling(rig.clock, 5s);
+    CHECK_FALSE(rig.driver->get_slewing());
+    CHECK(rig.mount.count(":MS1#") == 1);
+    if (command == "Park") rig.driver->unpark();
+    rig.driver->set_tracking(true);
+    advance_polling(rig.clock, 3s);
+    rig.driver->pulse_guide(2, 500);  // nothing of the slew refuses a pulse any more
+    CHECK(rig.mount.count(":Z") == 1);
+}
+
+// The driver reports the pulse for its whole time, although the GOTO replaced it on the mount.
+TEST_CASE("iOptron Alt/Az correction - a pulse from before the slew does not hide the landing",
+          "[ioptron][telescope][unit][fake][altaz-correction][pulseguide]") {
+    const auto [model, equatorial] = GENERATE(table<std::string, bool>({
+        {"0025", false}, {"0036", false}, {"0036", true},  // the settle gate holds Slewing after the stop
+    }));
+    CAPTURE(model, equatorial);
+    MovingRig rig(model);
+    const auto [altitude, azimuth] = rig.request_above(15.0);
+    rig.driver->set_tracking(true);
+    rig.driver->pulse_guide(2, 60000);
+    if (equatorial) {
+        rig.driver->slew_to_coordinates_async(rig.driver->get_right_ascension(), rig.driver->get_declination() + 15.0);
+    } else {
+        rig.driver->set_tracking(false);
+        rig.driver->slew_to_alt_az_async(altitude, azimuth);
+    }
+    REQUIRE(wait_until([&] { return rig.mount.count(":MS1#") == 1; }));
+    int ticks = 0;
+    for (; ticks < 200 && rig.driver->get_slewing(); ++ticks) advance_polling(rig.clock, 100ms);
+    CAPTURE(ticks);
+    CHECK(rig.driver->get_is_pulse_guiding());
+    CHECK(rig.mount.count(":MS1#") == (equatorial ? 1 : 2));
+    CHECK_FALSE(rig.mount.motion()->slewing());
+    advance_polling(rig.clock, 60s);  // the window closes
+    CHECK_FALSE(rig.driver->get_is_pulse_guiding());
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
+TEST_CASE("iOptron Alt/Az correction - a PulseGuide is accepted after a correction that failed",
+          "[ioptron][telescope][unit][fake][altaz-correction][pulseguide]") {
+    MovingRig rig;
+    rig.run_to_the_gap();
+    rig.mount.set_reject_goto(true);
+    CHECK(contains(rig.ends(), "the correcting GOTO failed"));
+    rig.driver->set_tracking(true);
+    rig.driver->pulse_guide(2, 500);
+    CHECK(rig.mount.count(":Z") == 1);
+}
+
+// The settle time starts at the landing of the correction, not at the first stop.
+TEST_CASE("iOptron Alt/Az correction - Slewing has no break before the settle time ends",
+          "[ioptron][telescope][unit][fake][altaz-correction]") {
+    MovingRig rig;
+    rig.driver->set_slew_settle_time(5);
+    rig.run_to_the_gap();
+    rig.driver->set_tracking(true);
+    CHECK(error_code_of([&] { rig.driver->pulse_guide(2, 500); }) == alpacacore::AlpacaError::InvalidOperation);
+    CHECK(rig.driver->get_slewing());
+    rig.wait_for_correction();
+    REQUIRE(step_until(rig.clock, [&] { return !rig.mount.motion()->slewing(); }, {.limit = 60s}));
+    const auto landed = rig.clock.now();
+    CHECK(rig.ends() == "");
+    CHECK(rig.clock.now() - landed >= 5s);
 }
