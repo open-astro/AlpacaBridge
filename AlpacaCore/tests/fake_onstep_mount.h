@@ -125,6 +125,18 @@ public:
         return answer_locked(command);
     }
 
+    /// The timezone the controller holds from an earlier session (what :SG# stores), in hours added to local to give UT.
+    void set_stored_timezone_hours(double hours) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        timezone_seconds_ = std::llround(hours * 3600.0);
+    }
+    /// The controller's UT: what the model's clock plus every :SL#/:SC# write, read through the stored timezone, gives.
+    std::chrono::system_clock::time_point mount_ut() const {
+        source_.wait_received();
+        std::lock_guard<std::mutex> lock(mutex_);
+        return std::chrono::system_clock::from_time_t(mount_utc_locked());
+    }
+
     // commands() and count() first wait until the fake has every command the driver sent: the driver does not wait for
     // a command with no reply (:Q#, :Qe#, :Mn#), so on a busy host it goes on before the fake reads it.
     std::vector<std::string> commands() const {
@@ -204,15 +216,16 @@ private:
     std::time_t mount_utc_locked() const {
         return std::chrono::system_clock::to_time_t(model_.now()) + clock_offset_s_;
     }
+    // :GL#/:GC# and the :SL#/:SC# read-modify-write work in local time: UT less the stored timezone.
     std::tm mount_tm_locked() const {
-        const std::time_t t = mount_utc_locked();
+        const std::time_t t = mount_utc_locked() - static_cast<std::time_t>(timezone_seconds_);
         std::tm tm{};
         gmtime_r(&t, &tm);
         return tm;
     }
     void write_time_locked(const std::tm& wanted) {
         std::tm copy = wanted;
-        clock_offset_s_ = static_cast<std::int64_t>(timegm(&copy)) -
+        clock_offset_s_ = static_cast<std::int64_t>(timegm(&copy)) + timezone_seconds_ -
                           static_cast<std::int64_t>(std::chrono::system_clock::to_time_t(model_.now()));
     }
 
@@ -320,7 +333,7 @@ private:
         if (starts(":Sg")) return set_site_locked(payload(3), false);
         if (starts(":SL")) return set_clock_locked(payload(3), true);
         if (starts(":SC")) return set_clock_locked(payload(3), false);
-        if (starts(":SG")) return "1";
+        if (starts(":SG")) return set_timezone_locked(payload(3));
 
         // Tracking
         if (command == ":Te#" || starts(":ST")) return set_tracking_locked(command != ":ST0#");
@@ -437,6 +450,20 @@ private:
         return numeric(true, kNone);
     }
 
+    // :SGsHH[:MM]# stores the hours added to local time to give UT (OnStepX Site.command.cpp :SG, ~166); the clock
+    // itself does not move.
+    std::string set_timezone_locked(const std::string& text) {
+        int hours = 0, minutes = 0;
+        const int n = std::sscanf(text.c_str(), "%d:%d", &hours, &minutes);
+        if (n < 1 || (n == 2 && minutes != 0 && minutes != 30 && minutes != 45)) return "0";
+        const double hour = std::fabs(hours) + (n == 2 ? minutes / 60.0 : 0.0);
+        const bool negative = !text.empty() && text[0] == '-';
+        const double signed_hours = negative ? -hour : hour;
+        if (signed_hours < -13.75 || signed_hours > 12.0) return "0";
+        timezone_seconds_ = std::llround(signed_hours * 3600.0);
+        return "1";
+    }
+
     // :SLHH:MM:SS# then :SCMM/DD/YY#: each moves the mount's clock to the written part.
     std::string set_clock_locked(const std::string& text, bool time_of_day) {
         std::tm tm = mount_tm_locked();
@@ -549,6 +576,7 @@ private:
     double rate_offset_[2] = {0.0, 0.0};  // :SXTR#, :SXTD#
     TimePoint move_until_[2]{};           // a MoveAxis per axis ends here (RA, Dec)
     TimePoint pulse_until_[2]{};          // a pulse guide per axis ends here
+    std::int64_t timezone_seconds_ = 0;   // the stored :SG# timezone: seconds added to local time to give UT
     std::int64_t clock_offset_s_ = 0;     // the mount's clock less the model's, set by :SL#/:SC#
 };
 

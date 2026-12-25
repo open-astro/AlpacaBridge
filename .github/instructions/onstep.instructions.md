@@ -52,7 +52,7 @@ also first drops whatever is already buffered, as `tcflush()` does on serial.
 | `:GE#` | last command error (after a refused `:hP#`/`:hC#`, #1430, or `:ST`/`:hQ#`/`:hR#`, #1379, or a refused focuser `:F<n>s`/`:F<n>c0`/`:F<n>c1`, #2223) | 2-digit code `#` | `#`-terminated; codes below; read inside the link's sequence lock, right after its command (#2223) |
 | `:SrHH:MM:SS#` / `:SdsDD*MM:SS#` | GOTO target | `0`/`1` | bare digit, `1` accepted |
 | `:StsDD*MM#` / `:SgsDDD*MM#` | site latitude / longitude | `0`/`1` | bare digit |
-| `:SLHH:MM:SS#` / `:SCMM/DD/YY#` / `:SGsHH[:MM]#` | time sync (UTC as local, offset 0) | `0`/`1` | bare digit |
+| `:SGsHH[:MM]#` then `:SLHH:MM:SS#` / `:SCMM/DD/YY#` | time sync (UTC as local, offset 0; `:SG#` first, because OnStepX reads `:SL#`/`:SC#` as local time through the stored zone) | `0`/`1` | bare digit |
 | `:MS#` | GOTO | one digit `0`..`9` | bare digit; `0` accepted, the rest below |
 | `:CM#` | sync | `N/A#`, or `E1#`..`E9#` on failure (the `:MS#` digits) | `#`-terminated; `E<n>` throws with the digit's reason (#1379) |
 | `:Q#` | stop all slews, abort GOTO | none | blind |
