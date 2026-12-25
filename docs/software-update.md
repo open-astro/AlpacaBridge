@@ -18,6 +18,33 @@ two always agree (see [Update channel](#update-channel)).
 Nothing updates on its own. The check runs only when the button is pressed,
 and the install only after the confirmation dialog.
 
+## A busy rig refuses the update
+
+The restart at the end of an upgrade ends an exposure and drops the mount link.
+**Install Update** is therefore refused while
+
+- a connected camera takes an exposure, from its start until the image is read
+  out, or
+- a connected mount slews, pulse-guides or tracks, or
+- a connected camera or mount does not answer what it does.
+
+The card then names the device, says what it does and what to do, for example
+"EQ6-R is tracking. Stop tracking, then try again." AlpacaBridge does not stop
+the exposure or the mount for the operator. A device that is not connected, or
+is still connecting, does not refuse the update. A camera that reports the
+state Error takes no exposure and does not refuse it either. Nor do the other
+device types, such as a moving focuser, rotator or dome.
+
+The rig is asked twice: when Install Update is pressed, before the dialog
+opens, and again in the server right before the update unit is started. The
+unit then downloads the package before the service restarts, and the rig is not
+asked again in that time: do not start an exposure or move the mount until the
+update has finished. An upgrade with `apt` in a terminal does not ask at all.
+
+The question is `rig_busy()` in `AlpacaHTTP/src/http/rig_busy.h`. It only reads
+the state that the drivers already hold. It sends nothing to a device and does
+not count as client activity for the motion watchdog.
+
 ## Privilege model
 
 The service runs as the `alpacabridge` user with `NoNewPrivileges=true`, so it
@@ -170,6 +197,7 @@ A verb a known sub-path does not take (a `GET` on `check`, a `POST` on `status`)
     "ReleaseNotes": "# AlpacaBridge 4.2.0\n\nOne paragraph...\n\n## Read this first\n\n- ...",
     "ReleaseNotesUrl": "https://raw.githubusercontent.com/open-astro/AlpacaBridge/v4.2.0/docs/releases/4.2.0.md",
     "ReleaseUrl": "https://github.com/open-astro/AlpacaBridge/releases/tag/v4.2.0",
+    "RigBusy": null,
     "Installer": {
       "State": "running",
       "Detail": "ActiveState=activating SubState=start",
@@ -184,6 +212,8 @@ A verb a known sub-path does not take (a `GET` on `check`, a `POST` on `status`)
   `LatestVersion` and `CheckedAt` are `null` until a check has run.
   `CheckError` carries the last failed check's message and is `null`
   otherwise. `CheckInProgress` is `true` while a check is fetching.
+  `RigBusy` is the text an install would be refused with now, or `null` when
+  the rig is free (see [above](#a-busy-rig-refuses-the-update)).
   `PackagesUrl`, `ReleaseNotesUrl`, `ReleaseUrl` and every check error text
   carry the URL without any `user:password@` part, and so does the log. `Installer.State` is one of `idle`, `running`, `succeeded`,
   `failed` and `unavailable` (the helper unit is not installed on this host,
@@ -208,8 +238,9 @@ A verb a known sub-path does not take (a `GET` on `check`, a `POST` on `status`)
 
 - `POST /management/v1/update/install` starts the helper and answers the same
   payload with `Installer.State` = `running`. It refuses with 0x40B
-  (`InvalidOperation`) when no successful check has found a newer version or
-  when a run is already in progress, with 0x400 (`NotImplemented`) when the
+  (`InvalidOperation`) when no successful check has found a newer version,
+  when a run is already in progress or when the rig is busy (`ErrorMessage` is
+  the `RigBusy` text), with 0x400 (`NotImplemented`) when the
   helper unit is not installed, and with 0x500 when systemd refuses the start
   (the message names polkit and the rule file).
 
@@ -262,8 +293,8 @@ informational and never gate the install.
   date. A dev build with the same version as the repository also reads as up
   to date; the check compares numbers, not commits.
 - The upgrade disconnects every Alpaca client for a few seconds when the
-  service restarts. Do not start it mid-exposure or mid-slew. The
-  confirmation dialog says so.
+  service restarts. A busy rig refuses it, but do not start an exposure or move
+  the mount until the upgrade has finished. The confirmation dialog says so.
 - A failed run keeps its transcript in `/var/log/alpacabridge-update/update.log`, and
   `journalctl -u alpacabridge-update` has the same text. A channel switch keeps
   its transcript in `/var/log/alpacabridge-update/channel.log`, and

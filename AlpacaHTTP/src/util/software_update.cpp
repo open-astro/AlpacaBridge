@@ -808,7 +808,7 @@ nlohmann::json SoftwareUpdateManager::check() {
     return status_locked(installer, channel_switch, channel);
 }
 
-nlohmann::json SoftwareUpdateManager::install() {
+nlohmann::json SoftwareUpdateManager::install(const RigBusyCheck& rig_busy) {
     const UpdateChannel channel = backend_->read_channel();
     std::string latest;
     {
@@ -845,6 +845,10 @@ nlohmann::json SoftwareUpdateManager::install() {
     }
     if (backend_->channel_switch_state().state == "running") {
         throw SoftwareUpdateError(ErrorCode::INVALID_OPERATION, "The update channel is being switched");
+    }
+    // Last, with nothing slow after it: the page asked before its dialog, and the rig may have started work since.
+    if (const auto busy = rig_busy()) {
+        throw SoftwareUpdateError(ErrorCode::INVALID_OPERATION, *busy);
     }
     log_info("Software update: installing " + settings_.package + " " + latest + " over " +
              settings_.installed_version);

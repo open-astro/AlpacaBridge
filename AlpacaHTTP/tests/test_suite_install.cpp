@@ -11,11 +11,9 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 // Suite install (docs/suite-install.md): the helper's transcript, dpkg's status file, the manager's policy over
-// scripted backends, what the rig is asked, and the shipped helper, unit and polkit rule. The helper itself runs in
+// scripted backends, and the shipped helper, unit and polkit rule. The helper itself runs in
 // containers (scripts/tests/suite_install/run.sh); test_routing_connect_and_device_numbers covers the endpoints.
 
-#include <alpacacore/alpaca_errors.h>
-#include <alpacacore/util/error_handling.h>
 #include <alpacahttp/suite_install.h>
 #include <alpacahttp/util/error_mapping.h>
 
@@ -40,14 +38,10 @@
 #include <utility>
 #include <vector>
 
-#include "http/suite_rig_check.h"
-#include "route_table_stubs.h"
 #include "test_assert.h"
 
 namespace {
 
-using alpacacore::CameraState;
-using alpacahttp::suite_rig_check;
 using alpacahttp::util::FetchFailure;
 using alpacahttp::util::find_installed_version;
 using alpacahttp::util::InstallerState;
@@ -166,33 +160,6 @@ const std::string kSucceeded =
     "=== STEP: verify t\n=== RESULT: success 2026-12-25T16:36:12Z Installed: Ara Server 0.9.0\n";
 const std::string kStartFailed =
     "=== STEP: verify t\n=== RESULT: failure 2026-12-25T16:39:07Z code=start_failed Ara Server does not answer.\n";
-
-class RigCamera final : public route_table_stubs::CameraStub {
-public:
-    explicit RigCamera(CameraState state) : CameraStub(0), state_(state) { set_connected(true); }
-    CameraState get_camera_state() const override { return state_; }
-
-private:
-    CameraState state_;
-};
-
-class RigMount final : public route_table_stubs::TelescopeStub {
-public:
-    bool slewing = false;
-    bool tracking = false;
-    bool connecting = false;
-    std::function<bool()> pulse_guiding = [] { return false; };
-    RigMount() : TelescopeStub(0) { set_connected(true); }
-    bool get_connecting() const override { return connecting; }
-    bool get_slewing() const override { return slewing; }
-    bool get_tracking() const override { return tracking; }
-    bool get_is_pulse_guiding() const override { return pulse_guiding(); }
-};
-
-std::string rig_code(const std::vector<std::shared_ptr<alpacacore::AlpacaDriver>>& devices) {
-    const auto block = suite_rig_check(devices);
-    return block ? block->code : "";
-}
 
 alpacahttp::util::SuiteTranscript parsed(const std::string& log) {
     std::istringstream in(log);
@@ -539,42 +506,6 @@ int main() {
         EXPECT(tail.rfind("Get:1", 0) == 0);
         host.transcript(std::string(2 * SuiteInstallManager::kLogTailBytes, 'x'));  // one endless line
         EXPECT(host.status()["Installer"]["Log"] == "");
-    }
-
-    {
-        // case: the rig check tells a working device from a tracking mount and an idle rig
-        const auto camera = [](CameraState state) { return std::make_shared<RigCamera>(state); };
-        EXPECT(rig_code({}).empty());
-        EXPECT(rig_code({camera(CameraState::Idle), camera(CameraState::Error), std::make_shared<RigMount>()}).empty());
-        for (const auto state :
-             {CameraState::Waiting, CameraState::Exposing, CameraState::Reading, CameraState::Download}) {
-            EXPECT(rig_code({camera(state)}) == "busy");
-        }
-        auto mount = std::make_shared<RigMount>();
-        mount->tracking = true;
-        EXPECT(rig_code({mount}) == "tracking");
-        EXPECT(rig_code({mount, camera(CameraState::Exposing)}) == "busy");  // whatever comes first
-        EXPECT(suite_rig_check({camera(CameraState::Exposing)})->text ==
-               "Route Table Stub camera is working. Try again when it has finished.");
-        mount->slewing = true;
-        EXPECT(rig_code({mount}) == "busy");
-        mount->slewing = mount->tracking = false;
-        mount->pulse_guiding = [] { return true; };
-        EXPECT(rig_code({mount}) == "busy");
-        // A mount that cannot pulse-guide is idle; one that cannot say is not.
-        mount->pulse_guiding = []() -> bool {
-            throw alpacacore::AlpacaException("no guide port", alpacacore::AlpacaError::PropertyNotImplemented);
-        };
-        EXPECT(rig_code({mount}).empty());
-        mount->pulse_guiding = []() -> bool { throw alpacacore::AlpacaException("no answer"); };
-        EXPECT(rig_code({mount}) == "busy");
-        mount->pulse_guiding = []() -> bool { throw std::runtime_error("no answer"); };
-        EXPECT(rig_code({mount}) == "busy");
-        mount->connecting = true;
-        EXPECT(rig_code({mount}).empty());
-        mount->connecting = false;
-        mount->set_connected(false);
-        EXPECT(rig_code({mount}).empty());
     }
 
     {

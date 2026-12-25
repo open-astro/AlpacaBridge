@@ -78,9 +78,9 @@
 #include "image_payload.h"
 #include "management_call.h"
 #include "persisted_config_store.h"
+#include "rig_busy.h"
 #include "router_helpers.h"
 #include "secret_store.h"
-#include "suite_rig_check.h"
 #include "thread_join.h"
 
 namespace {
@@ -4415,6 +4415,27 @@ void Router::set_software_update_manager(std::unique_ptr<util::SoftwareUpdateMan
     software_update_ = std::move(manager);
 }
 
+namespace {
+
+std::optional<RigBusy> rig_busy_now() {
+    return rig_busy(alpacacore::management::DeviceRegistry::instance().get_all_devices());
+}
+
+// What the rig is busy with now, for the update card and right before an install (docs/software-update.md).
+std::optional<std::string> rig_busy_text() {
+    const auto busy = rig_busy_now();
+    return busy ? std::optional<std::string>(busy->text()) : std::nullopt;
+}
+
+// The same for the suite install, with the code that a client has its own words for (docs/suite-install.md).
+std::optional<util::SuiteBlock> suite_rig_check() {
+    const auto busy = rig_busy_now();
+    if (!busy) return std::nullopt;
+    return util::SuiteBlock{busy->activity == RigBusy::Activity::Tracking ? "tracking" : "busy", busy->text()};
+}
+
+}  // namespace
+
 void Router::set_suite_install_manager(std::unique_ptr<util::SuiteInstallManager> manager) {
     suite_install_ = std::move(manager);
 }
@@ -4426,15 +4447,12 @@ Response Router::handle_suite_install(const Request& request, const RouteMatch& 
     const ManagementCall call(request, server_tx_id);
     if (!suite_install_) return call.error(util::ErrorCode::NOT_IMPLEMENTED, "Suite install not configured");
 
-    const auto rig = [] {
-        return suite_rig_check(alpacacore::management::DeviceRegistry::instance().get_all_devices());
-    };
     const std::string& sub = match.method_name;
     try {
         // The route table has refused every other verb of these three.
-        if (sub == "status") return call.ok(suite_install_->status(rig));
-        if (sub == "check") return call.ok(suite_install_->check(rig));
-        if (sub == "install") return call.ok(suite_install_->install(rig));
+        if (sub == "status") return call.ok(suite_install_->status(suite_rig_check));
+        if (sub == "check") return call.ok(suite_install_->check(suite_rig_check));
+        if (sub == "install") return call.ok(suite_install_->install(suite_rig_check));
         return call.error(util::ErrorCode::INVALID_VALUE, "Unknown suite endpoint: " + sub);
     } catch (const util::SoftwareUpdateError& e) {
         return call.error(e.alpaca_error(), e.what());
@@ -4475,7 +4493,7 @@ Response Router::handle_software_update(const Request& request, const RouteMatch
         } else if (sub == "check" && is_put) {
             value = software_update_->check();
         } else if (sub == "install" && is_put) {
-            value = software_update_->install();
+            value = software_update_->install(rig_busy_text);
         } else if (sub == "channel" && is_put) {
             // Body {"Channel":"stable"|"beta"}; anything else is refused
             // before the manager is reached. The unit started is picked from
@@ -4495,6 +4513,8 @@ Response Router::handle_software_update(const Request& request, const RouteMatch
         } else {
             return fail(util::ErrorCode::INVALID_VALUE, "Unknown update endpoint or method: " + sub);
         }
+        const auto busy = rig_busy_text();
+        value["RigBusy"] = busy ? nlohmann::json(*busy) : nlohmann::json(nullptr);
         return call.ok(value);
     } catch (const util::SoftwareUpdateError& e) {
         return fail(e.alpaca_error(), e.what());

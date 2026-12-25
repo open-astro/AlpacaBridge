@@ -73,7 +73,7 @@ struct SuiteBlock {
 
 // What the rig does that an install must not disturb: code "busy" or "tracking",
 // nullopt when nothing. The router answers it from the devices
-// (src/http/suite_rig_check.h); the manager knows no devices.
+// (src/http/rig_busy.h); the manager knows no devices.
 using SuiteRigCheck = std::function<std::optional<SuiteBlock>()>;
 
 // What the helper's transcript says.
