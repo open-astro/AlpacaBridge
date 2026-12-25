@@ -901,12 +901,12 @@ public:
             } catch (...) {
                 // A hangup in place of the reply may follow the Park script. The driver does not stop a park it cannot
                 // watch: parked is the safe end state, and the reconnect reads IsParked (#3474 review).
-                end_parking(claim);
+                const bool refused = refused_by_theskyx(std::current_exception());
+                // One hold: between the two steps Slewing would read false while the first motion goes on (#4049).
+                std::lock_guard<std::mutex> lock(mutex_);
+                end_parking_locked(claim);
                 // With no reply either Park may run, and IsParked reports both.
-                if (refused_by_theskyx(std::current_exception()) || replaced.parking) {
-                    std::lock_guard<std::mutex> lock(mutex_);
-                    put_back_body_locked(replaced, claim);
-                }
+                if (refused || replaced.parking) put_back_body_locked(replaced, claim);
                 throw;
             }
             sent_at = clock_.now();
@@ -1190,13 +1190,14 @@ public:
     void unpark() override {
         const std::uint64_t session = check_link_now();
         auto& protocol = BisqueProtocolWrapper::instance();
+        // Initiator lock over the exchanges and the state write, as every motion command (#4049): a Park goes out after
+        // the write, and a refused command has put the running motion back by now. The wrapper refuses an old session.
+        const std::unique_lock<std::mutex> ilock = lock_initiator();
         send_during_home([&] { protocol.unpark(session); });
         // Confirm unpark.
         if (protocol.is_parked()) {
             throw AlpacaException("Failed to unpark mount");
         }
-        // A command that waits for TheSkyX may be refused, and the Park or FindHome it replaced then goes on (#4049).
-        const std::unique_lock<std::mutex> ilock = lock_initiator();
         std::lock_guard<std::mutex> lock(mutex_);
         parked_ = false;
         parking_ = false;  // a park poll still running no longer blocks slews
@@ -2635,21 +2636,23 @@ private:
             sent_at = motion_sent_at_;
             park = parking_;
         }
+        bool flag = true;  // start_motion_body()'s: the catch below clears the member with the error, in one hold
         try {
             if (park) {
                 const util::MotionTime start = sent_at.value_or(clock_.now());
                 start_motion_body(
                     claim, [this, claim, start](util::OperationContext& ctx) { run_park_poll(ctx, claim, start); },
-                    parking_);
+                    flag);
             } else {
                 const bool send = !sent_at.has_value();
                 start_motion_body(
-                    claim, [this, claim, send](util::OperationContext& ctx) { run_home_poll(ctx, claim, send); },
-                    homing_);
+                    claim, [this, claim, send](util::OperationContext& ctx) { run_home_poll(ctx, claim, send); }, flag);
             }
         } catch (const std::exception& e) {
             std::lock_guard<std::mutex> lock(mutex_);
             if (motion_owner_.stop_reason(claim) != util::StopReason::None) return;
+            parking_ = false;
+            homing_ = false;
             motion_error_ = std::string("The driver cannot watch the Park or FindHome that still runs: ") + e.what();
             ALPACA_LOG_ERROR("Bisque", motion_error_);
         }
@@ -2685,8 +2688,8 @@ private:
     }
 
     // Clears parking_ unless a newer Park, an AbortSlew, an Unpark or a disconnect retired `claim` (they own it now).
-    void end_parking(const util::MotionClaim& claim) {
-        std::lock_guard<std::mutex> lock(mutex_);
+    // Under mutex_.
+    void end_parking_locked(const util::MotionClaim& claim) {
         if (motion_owner_.stop_reason(claim) == util::StopReason::None) parking_ = false;
     }
 
@@ -2721,7 +2724,10 @@ private:
         struct ParkingGuard {  // cleared on every exit
             BisqueTelescopeDriver& self;
             const util::MotionClaim& claim;
-            ~ParkingGuard() { self.end_parking(claim); }
+            ~ParkingGuard() {
+                std::lock_guard<std::mutex> lock(self.mutex_);
+                self.end_parking_locked(claim);
+            }
         } guard{*this, claim};
         const auto retired = [&] {
             std::lock_guard<std::mutex> lock(mutex_);
