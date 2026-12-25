@@ -1072,6 +1072,8 @@ TEST_CASE("Celestron telescope - after AbortSlew ends a GOTO a jog took one axis
     REQUIRE(wait_until([&] { return rig.handset->goto_count.load() == 1; }, 5s));
     REQUIRE_NOTHROW(rig.driver->move_axis(1, 0.5));
     REQUIRE_NOTHROW(rig.driver->abort_slew());
+    // The mount can answer the stop and move on, so the refusal ends with the check of the stop (#4014).
+    CHECK(step_until(rig, [&] { return slewing_text(*rig.driver) == "false"; }, 200));
     CHECK_NOTHROW(rig.driver->pulse_guide(2, 100));
 }
 
