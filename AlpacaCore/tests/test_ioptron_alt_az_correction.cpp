@@ -587,6 +587,29 @@ TEST_CASE("iOptron Alt/Az correction - a pulse from before the slew does not hid
     CHECK_FALSE(rig.driver->get_slewing());
 }
 
+// The status can read stopped once and then slewing again (a status that stopped too early).
+TEST_CASE("iOptron Alt/Az correction - a pulse from before the slew does not hide a status that slews again",
+          "[ioptron][telescope][unit][fake][altaz-correction][pulseguide]") {
+    const std::string model = GENERATE("0025", "0012", "0036");  // without and with the settle gate
+    CAPTURE(model);
+    ScriptedRig rig(model);
+    rig.driver->set_tracking(true);
+    rig.driver->pulse_guide(2, 99000);
+    rig.driver->set_tracking(false);
+    rig.run(20s);
+    rig.mount.set_system_status(0);
+    rig.ticks(1);  // the correction needs two samples, 500 ms apart
+    REQUIRE(rig.mount.count(":MS1#") == 1);
+    CHECK(rig.driver->get_slewing());
+    rig.mount.set_system_status(2);
+    rig.ticks(4);
+    CHECK(rig.driver->get_is_pulse_guiding());
+    CHECK(rig.driver->get_slewing());
+    CHECK(rig.mount.count(":MS1#") == 1);
+    rig.mount.set_system_status(0);
+    CHECK(step_until(rig.clock, [&] { return rig.mount.count(":MS1#") == 2; }, {.limit = 5s}));
+}
+
 TEST_CASE("iOptron Alt/Az correction - a PulseGuide is accepted after a correction that failed",
           "[ioptron][telescope][unit][fake][altaz-correction][pulseguide]") {
     MovingRig rig;
