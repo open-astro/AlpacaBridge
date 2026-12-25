@@ -1478,9 +1478,8 @@ private:
             const auto& can_move = read_settings_.can_move_axis[static_cast<std::size_t>(axis)];
             if (!can_move.value.value_or(false)) continue;
             if (taken([&] { put_axis_stop(axis); })) {
-                proxy_.with_state([this, axis](Proxy::State&) {
-                    relink_axes_[static_cast<std::size_t>(axis)] = false;
-                });
+                proxy_.with_state(
+                    [this, axis](Proxy::State&) { relink_axes_[static_cast<std::size_t>(axis)] = false; });
                 running[static_cast<std::size_t>(axis)] = false;
             }
         }
