@@ -1228,7 +1228,8 @@ private:
 
     // At the end of a session (a Connect or a Disconnect), with no lock held but transition_mutex_: a link lost while
     // this server's motion ran owes the relink stop (decision 0009, alternative E: a Disconnect leaves it owed). While
-    // one is owed, relink_axes_ keeps which axes were this server's.
+    // one is owed, relink_axes_ keeps which axes were this server's, less each axis that a relink stop has ended
+    // (send_relink_stop(), also when its Connect failed later).
     void end_motion_session() {
         const bool lost = proxy_.lost();  // takes the state lock itself
         proxy_.with_state([this, lost](Proxy::State&) {
@@ -1431,9 +1432,9 @@ private:
             settings_ = read_settings_;
             if (!running) return;
             relink_stop_.stop_sent();
-            // Consume the owed-axis list: an axis a taken stop ended is no jog any more, so a later link loss
-            // must not keep it. Only an axis whose stops were all refused (still set in `running`, the list just
-            // swapped into axis_moving_) stays this server's jog in the new session.
+            // Consume the owed-axis list, which equals `running` here: send_relink_stop() has cleared each axis a
+            // taken stop ended. Only an axis whose stops were all refused is left, and it stays this server's jog in
+            // the new session.
             axis_moving_ = std::exchange(relink_axes_, {false, false, false});
             for (int axis = 0; axis < kAxes; ++axis) {
                 if (!(*running)[static_cast<std::size_t>(axis)]) {
@@ -1447,7 +1448,8 @@ private:
     // with nobody in control. AbortSlew and MoveAxis(axis, 0) on every movable axis go out before any client command,
     // whatever the upstream's Slewing says (a stop on a still mount is harmless; a Slewing that reads false may be a
     // MoveAxis the upstream does not count as a slew). An upstream that answers them with an error has heard the stop;
-    // a call with no reply fails the Connect, and the stop stays owed for the next one. Returns nullopt when none was
+    // a call with no reply fails the Connect, and the stop stays owed for the next one. An axis leaves relink_axes_ as
+    // soon as a stop for it is taken, so that next one does not count it as a jog. Returns nullopt when none was
     // owed. Else the stop went out, and the Connect's store marks it sent; the result is each axis that was this
     // server's jog and whose stops were all refused: it may still run, so it is this server's in the new session too.
     std::optional<std::array<bool, kAxes>> send_relink_stop() {
