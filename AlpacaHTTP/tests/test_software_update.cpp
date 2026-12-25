@@ -21,6 +21,7 @@
 #include <alpacacore/util/serial_io.h>
 #include <alpacahttp/software_update.h>
 #include <alpacahttp/software_update_calls.h>
+#include <alpacahttp/suite_install.h>
 #include <alpacahttp/util/error_mapping.h>
 #include <alpacahttp/version.h>
 #include <sys/wait.h>
@@ -181,6 +182,7 @@ public:
         CURLcode result = CURLE_OK;
         long code = 200;
         std::string body;
+        long verify_result = 0;  // CURLINFO_SSL_VERIFYRESULT: 0, or the OpenSSL error of a refused certificate
     };
     struct Unit {
         std::string load_state = "loaded";
@@ -250,6 +252,7 @@ private:
         curl_write_callback write = nullptr;
         void* data = nullptr;
         long code = 0;
+        long verify_result = 0;
         Request request;
     };
     struct Message {
@@ -328,6 +331,7 @@ private:
         const auto it = f.responses.find(url);
         if (it == f.responses.end()) return CURLE_COULDNT_RESOLVE_HOST;
         const Response& response = it->second;
+        handle->verify_result = response.verify_result;
         if (response.result != CURLE_OK) return response.result;
         const auto cap = handle->request.sizes.find(CURLOPT_MAXFILESIZE_LARGE);
         if (cap != handle->request.sizes.end() && static_cast<curl_off_t>(response.body.size()) > cap->second) {
@@ -346,10 +350,12 @@ private:
     }
     static CURLcode curl_getinfo(CURL* h, CURLINFO info, ...) {
         Handle* handle = fake().handle(h);
-        if (handle == nullptr || info != CURLINFO_RESPONSE_CODE) return CURLE_BAD_FUNCTION_ARGUMENT;
+        if (handle == nullptr || (info != CURLINFO_RESPONSE_CODE && info != CURLINFO_SSL_VERIFYRESULT)) {
+            return CURLE_BAD_FUNCTION_ARGUMENT;
+        }
         std::va_list args;
         va_start(args, info);
-        *va_arg(args, long*) = handle->code;
+        *va_arg(args, long*) = info == CURLINFO_RESPONSE_CODE ? handle->code : handle->verify_result;
         va_end(args);
         return CURLE_OK;
     }
@@ -1357,15 +1363,17 @@ int main() {
     };
 
     {
-        // case: polkit rule names the three units by exact string and nothing else
+        // case: polkit rule names the four units by exact string and nothing else
         const std::string rules = read_file(repo_root / "debian" / "alpacabridge-update.polkit-rules");
         EXPECT(!rules.empty());
         EXPECT(rules.find("unit !== \"alpacabridge-update.service\"") != std::string::npos);
         for (const auto channel : {UpdateChannel::Stable, UpdateChannel::Beta}) {
             EXPECT(rules.find(std::string("unit !== \"") + channel_unit_name(channel) + "\"") != std::string::npos);
         }
+        EXPECT(rules.find(std::string("unit !== \"") + alpacahttp::util::kSuiteInstallerUnit + "\"") !=
+               std::string::npos);
         EXPECT(rules.find("action.lookup(\"verb\") === \"start\"") != std::string::npos);
-        // Exactly three unit names appear in the code (comments excluded).
+        // Exactly four unit names appear in the code (comments excluded).
         std::string code;
         std::istringstream lines(rules);
         for (std::string line; std::getline(lines, line);) {
@@ -1380,7 +1388,7 @@ int main() {
             for (std::size_t pos = 0; (pos = code.find(needle, pos)) != std::string::npos; ++pos) ++n;
             return n;
         };
-        EXPECT(count("alpacabridge-") == 3);
+        EXPECT(count("alpacabridge-") == 4);
         // YES for the start verb only: one YES, one verb read, and the YES is the start branch's body.
         EXPECT(count("polkit.Result.YES") == 1);
         EXPECT(count("action.lookup(\"verb\")") == 1);
@@ -1923,6 +1931,38 @@ int main() {
         EXPECT(what == "Update check failed: the repository answered HTTP 400 for https://mirror.example/Packages");
         EXPECT(code == alpacahttp::util::ErrorCode::DRIVER_ERROR);
         EXPECT(backend.fetch_url("https://mirror.example/moved", std::chrono::seconds(1)) == "Package: alpacabridge\n");
+        EXPECT(fake.live() == 0);
+    }
+
+    {
+        // case: a failed fetch says whether the internet, the server or this host's clock is at fault
+        using alpacahttp::util::FetchFailure;
+        const TempDir temp("alpacabridge-sw-failure");
+        FakeSoftwareUpdateSystem fake;
+        const std::string url = "https://apt.example/Packages";
+        auto backend = system_backend(temp.path());
+        const auto fault = [&] {
+            try {
+                backend.fetch_url(url, std::chrono::seconds(1));
+            } catch (const alpacahttp::util::UpdateFetchError& e) {
+                return e.failure();
+            }
+            EXPECT(false);
+            return FetchFailure::ServerUnreachable;
+        };
+        EXPECT(fault() == FetchFailure::NoInternet);  // the name does not resolve
+        fake.responses[url] = {CURLE_COULDNT_CONNECT, 0, ""};
+        EXPECT(fault() == FetchFailure::ServerUnreachable);
+        fake.responses[url] = {CURLE_OK, 503, ""};
+        EXPECT(fault() == FetchFailure::ServerUnreachable);
+        fake.responses[url] = {CURLE_PEER_FAILED_VERIFICATION, 0, "", 9};  // not yet valid
+        EXPECT(fault() == FetchFailure::ClockWrong);
+        fake.responses[url] = {CURLE_PEER_FAILED_VERIFICATION, 0, "", 512 | 2};  // the same from a GnuTLS libcurl
+        EXPECT(fault() == FetchFailure::ClockWrong);
+        fake.responses[url] = {CURLE_PEER_FAILED_VERIFICATION, 0, "", 10};  // expired
+        EXPECT(fault() == FetchFailure::ServerUnreachable);
+        fake.responses[url] = {CURLE_OPERATION_TIMEDOUT, 0, "", 9};  // no certificate was refused
+        EXPECT(fault() == FetchFailure::ServerUnreachable);
         EXPECT(fake.live() == 0);
     }
 
