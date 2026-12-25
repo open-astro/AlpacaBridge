@@ -1,6 +1,6 @@
 # Shared serial auto-detect scan
 
-Status: proposed
+Status: accepted
 
 ## Context
 

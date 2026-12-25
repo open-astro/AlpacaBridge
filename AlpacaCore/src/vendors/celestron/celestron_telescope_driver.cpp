@@ -3505,7 +3505,8 @@ private:
         }
         const std::lock_guard<std::mutex> state(mutex_);
         for (const int axis : {0, 1}) {
-            if (jogs[axis] && same_claim(*jogs[axis], move_axis_claim_[axis])) end_jog_locked(axis);
+            const std::optional<util::MotionClaim>& jog = jogs[axis];
+            if (jog && same_claim(*jog, move_axis_claim_[axis])) end_jog_locked(axis);
         }
     }
 
