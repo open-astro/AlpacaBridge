@@ -478,7 +478,7 @@ TEST_CASE("OnStep Telescope Driver - UTCDate throws InvalidOperation when the mo
             return std::string("+085*30#");
         }
         if (chunk.rfind(":S", 0) == 0) {
-            return std::string("1");  // bare-digit set acks (:SL/:SC/:SG)
+            return std::string("1");  // bare-digit set acks (:SG/:SL/:SC)
         }
         return std::string("0#");
     });

@@ -125,10 +125,17 @@ public:
         return answer_locked(command);
     }
 
-    /// The timezone the controller holds from an earlier session (what :SG# stores), in hours added to local to give UT.
+    /// The timezone the controller holds from an earlier session (what :SG# stores),
+    /// in hours added to local time to give UT.
     void set_stored_timezone_hours(double hours) {
         std::lock_guard<std::mutex> lock(mutex_);
         timezone_seconds_ = std::llround(hours * 3600.0);
+    }
+    /// A controller clock that is wrong by this many seconds before the driver writes it
+    /// (a later :SL#/:SC# replaces it).
+    void set_clock_error_seconds(std::int64_t seconds) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        clock_offset_s_ = seconds;
     }
     /// The controller's UT: what the model's clock plus every :SL#/:SC# write, read through the stored timezone, gives.
     std::chrono::system_clock::time_point mount_ut() const {

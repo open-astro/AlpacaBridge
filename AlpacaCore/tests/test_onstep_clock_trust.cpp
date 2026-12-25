@@ -548,6 +548,7 @@ TEST_CASE("OnStep host clock - a connect with a stored timezone leaves the contr
     using namespace std::chrono;
     alpacacore::test::HostClockTrustGuard trusted(true);
     ModelRig rig(5.0);  // the controller kept :SG+05:00 from an earlier session
+    rig.mount->set_clock_error_seconds(-3 * 3600);  // and its clock is 3 h wrong, so only a correct write passes
     const auto before = system_clock::now();
     rig.driver->set_connected(true);
     REQUIRE(rig.driver->get_connected());
