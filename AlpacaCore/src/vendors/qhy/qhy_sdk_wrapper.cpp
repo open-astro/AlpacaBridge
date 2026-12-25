@@ -418,10 +418,11 @@ std::vector<QHYCameraInfo> QHYSDKWrapper::enumerate_cameras() {
     std::lock_guard<std::mutex> table_lock(pimpl_->table_mutex);
     pimpl_->ensure_resource();
     const auto table = pimpl_->enter_table();
-    const std::size_t open_handles = [&] {
+    std::size_t open_handles = 0;
+    {
         std::lock_guard<std::mutex> lock(pimpl_->mutex);
-        return pimpl_->handles.size();
-    }();
+        open_handles = pimpl_->handles.size();
+    }
 
     static_assert(QHYCCD_SUCCESS == 0);
     static_assert(QHYCCD_ERROR == 0xffffffffU);
