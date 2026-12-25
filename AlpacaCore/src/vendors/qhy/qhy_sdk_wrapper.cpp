@@ -130,6 +130,14 @@ bool has_usb_handle(const std::string& camera_id, qhyccd_handle* handle) {
 
 class QHYSDKWrapper::Impl {
 public:
+    // One owner at a time for the SDK's camera table: InitQHYCCDResource, a scan, a model lookup, an open and a close
+    // hold it across their SDK calls, so no two of them overlap. The exception is a deferred close: when a call on the
+    // handle still runs at the last close_camera(), CloseQHYCCD runs without this lock, on that call's thread, when the
+    // call returns, and can overlap any of them. Taken before `mutex`, never by a call on an open camera, which would
+    // then wait for another camera's connect (#3922).
+    std::mutex table_mutex;
+    // The short lock of `handles` and the worker flags. The one SDK call under it is cancel_exposure()'s, which returns
+    // at once.
     mutable std::mutex mutex;
     // shared_ptr, not a raw pointer: a handful of calls (control_temp,
     // set_param, get_single_frame) release `mutex` before making their
@@ -176,20 +184,20 @@ public:
     std::unordered_map<std::string, SharedHandle> handles;
     // The QHY USB devices on the bus at each open handle's OpenQHYCCD, with their device numbers (#3688):
     // camera_replugged() and camera_left_usb() compare them. Taken at the fresh open only (a shared reopen keeps the
-    // first plug's) and dropped with the handle's entry. Guarded by usb_mutex, a leaf taken inside `mutex` and never
-    // around an SDK call, not by `mutex`: open_camera() holds `mutex` across the whole USB open, and the wheel's idle
-    // check reads this from a Position read that must not wait behind a connect (decision 0016, #3878).
+    // first plug's) and dropped with the handle's entry. Guarded by usb_mutex, a leaf never held around an SDK call:
+    // the wheel's idle check reads this from a Position read that must not wait behind a connect (decision 0016,
+    // #3878).
     mutable std::mutex usb_mutex;
     struct UsbAtOpen {
         util::UsbDevnumSnapshot snapshot;
         std::shared_ptr<detail::UnplugGate::Open> open;
     };
     std::unordered_map<std::string, UsbAtOpen> usb_at_open;
-    // Our unplug callback on the SDK's hotplug context (#3878). Guarded by `mutex`.
+    // Our unplug callback on the SDK's hotplug context (#3878). Guarded by `table_mutex`.
     std::optional<libusb_hotplug_callback_handle> unplug_callback;
-    bool unplug_warned{false};  // one WARN for a host without the callback, not one per scan. Guarded by `mutex`.
+    bool unplug_warned{false};  // one WARN for a host without the callback, not one per scan. Guarded by `table_mutex`.
     // Where the snapshots read sysfs; set_sysfs_root_for_testing() moves it to a tree a test builds. Guarded by
-    // `mutex`.
+    // `table_mutex`.
     std::filesystem::path sysfs_root{"/sys"};
     // Deliberately a SEPARATE map from `handles` above, not a field on
     // SharedHandle: close_camera() erases the handles entry once the last
@@ -207,10 +215,10 @@ public:
     std::unordered_map<std::string, std::shared_ptr<std::atomic<bool>>> cooler_off_worker_flags;
     mutable bool resource_initialized{false};
     mutable bool resource_init_attempted{false};
-    // Filled on successful init. Guarded by its own leaf mutex, not `mutex`:
-    // open_camera() holds `mutex` across the whole USB open, and the SDK
+    // Filled on successful init. Guarded by its own leaf mutex, not `table_mutex`:
+    // open_camera() holds that across the whole USB open, and the SDK
     // version hook must not wait behind a connect (open-astro#1646). Never
-    // held while taking `mutex` or a call_mutex.
+    // held while taking another lock.
     mutable std::mutex sdk_version_mutex;
     mutable std::string sdk_version_cache;
 
@@ -278,7 +286,7 @@ public:
     // sleeps 1 s after it starts the thread). Called before each physical open, so the callback is newest even when the
     // listener was slow to start. Any vendor: the SDK opens cameras under others than 1618, and the gate matches the
     // device by its address. Without the callback (no libusb, or a refused registration) nothing is refused and an
-    // unplug is found from sysfs, as before. The caller holds `mutex`.
+    // unplug is found from sysfs, as before. The caller holds `table_mutex`.
     void watch_unplug() {
         const auto warn = [this](const std::string& why) {
             if (!std::exchange(unplug_warned, true)) {
@@ -309,7 +317,7 @@ public:
         unplug_callback = handle;
     }
 
-    // A call that reads or changes the SDK's camera table. The caller holds `mutex`.
+    // A call that reads or changes the SDK's camera table. The caller holds `table_mutex`.
     detail::UnplugGate::Call enter_table() {
         if (!unplug_callback) watch_unplug();
         return unplug().gate.enter_table(unplug().limits.teardown);
@@ -354,7 +362,7 @@ public:
     }
 
     // Lazy one-shot init (see the constructor comment for why). Callers hold
-    // `mutex`, which serializes the attempt.
+    // `table_mutex`, which serializes the attempt.
     void ensure_resource() const {
         if (!resource_init_attempted) {
             resource_init_attempted = true;
@@ -407,17 +415,21 @@ QHYSDKWrapper::~QHYSDKWrapper() = default;
 // ────────────────────────────────────────────────────────────────────────────
 
 std::vector<QHYCameraInfo> QHYSDKWrapper::enumerate_cameras() {
-    std::lock_guard<std::mutex> lock(pimpl_->mutex);
+    std::lock_guard<std::mutex> table_lock(pimpl_->table_mutex);
     pimpl_->ensure_resource();
     const auto table = pimpl_->enter_table();
+    const std::size_t open_handles = [&] {
+        std::lock_guard<std::mutex> lock(pimpl_->mutex);
+        return pimpl_->handles.size();
+    }();
 
     static_assert(QHYCCD_SUCCESS == 0);
     static_assert(QHYCCD_ERROR == 0xffffffffU);
-    return detail::enumerate_cameras(ScanQHYCCD, GetQHYCCDId, GetQHYCCDModel, pimpl_->handles.size());
+    return detail::enumerate_cameras(ScanQHYCCD, GetQHYCCDId, GetQHYCCDModel, open_handles);
 }
 
 bool QHYSDKWrapper::is_camera_listed(const std::string& camera_id) {
-    std::lock_guard<std::mutex> lock(pimpl_->mutex);
+    std::lock_guard<std::mutex> table_lock(pimpl_->table_mutex);
     pimpl_->ensure_resource();
     const auto table = pimpl_->enter_table();
     return detail::camera_listed(ScanQHYCCD, GetQHYCCDId, camera_id);
@@ -428,7 +440,7 @@ bool QHYSDKWrapper::camera_replugged(const std::string& camera_id) { return pimp
 bool QHYSDKWrapper::camera_left_usb(const std::string& camera_id) { return pimpl_->left_usb(camera_id); }
 
 void QHYSDKWrapper::set_libusb_for_testing(const detail::LibusbCalls& calls, const QHYUnplugLimits& limits) {
-    std::lock_guard<std::mutex> lock(pimpl_->mutex);
+    std::lock_guard<std::mutex> table_lock(pimpl_->table_mutex);
     unplug().libusb = calls;
     unplug().limits = limits;
     pimpl_->unplug_callback.reset();
@@ -436,12 +448,12 @@ void QHYSDKWrapper::set_libusb_for_testing(const detail::LibusbCalls& calls, con
 }
 
 void QHYSDKWrapper::set_sysfs_root_for_testing(const std::filesystem::path& root) {
-    std::lock_guard<std::mutex> lock(pimpl_->mutex);
+    std::lock_guard<std::mutex> table_lock(pimpl_->table_mutex);
     pimpl_->sysfs_root = root;
 }
 
 bool QHYSDKWrapper::get_camera_model(const std::string& camera_id, std::string& model) {
-    std::lock_guard<std::mutex> lock(pimpl_->mutex);
+    std::lock_guard<std::mutex> table_lock(pimpl_->table_mutex);
     pimpl_->ensure_resource();
     const auto table = pimpl_->enter_table();
 
@@ -461,7 +473,7 @@ bool QHYSDKWrapper::get_camera_model(const std::string& camera_id, std::string& 
 // ────────────────────────────────────────────────────────────────────────────
 
 void QHYSDKWrapper::open_camera(const std::string& camera_id) {
-    std::lock_guard<std::mutex> lock(pimpl_->mutex);
+    std::lock_guard<std::mutex> table_lock(pimpl_->table_mutex);
     pimpl_->ensure_resource();
 
     // Shared open: if another owner (camera driver or CFW driver) already
@@ -479,31 +491,35 @@ void QHYSDKWrapper::open_camera(const std::string& camera_id) {
     // from the USB snapshot on its next Position read and releases its count
     // (#3526), so a Connect of the camera alone then opens a fresh handle. A
     // wheel nobody reads keeps the dead handle until it is read or disconnected.
-    const auto cooler = pimpl_->cooler_off_worker_flags.find(camera_id);
-    if (cooler != pimpl_->cooler_off_worker_flags.end() && cooler->second->load()) {
-        throw AlpacaException("Camera cooler OFF is still finishing; try again shortly", AlpacaError::InvalidOperation);
-    }
-    auto it = pimpl_->handles.find(camera_id);
-    if (it != pimpl_->handles.end() && it->second.open_count > 0) {
-        ++it->second.open_count;
-        return;
-    }
+    {
+        std::lock_guard<std::mutex> lock(pimpl_->mutex);
+        const auto cooler = pimpl_->cooler_off_worker_flags.find(camera_id);
+        if (cooler != pimpl_->cooler_off_worker_flags.end() && cooler->second->load()) {
+            throw AlpacaException("Camera cooler OFF is still finishing; try again shortly",
+                                  AlpacaError::InvalidOperation);
+        }
+        auto it = pimpl_->handles.find(camera_id);
+        if (it != pimpl_->handles.end() && it->second.open_count > 0) {
+            ++it->second.open_count;
+            return;
+        }
 
-    // No live handle to reuse -- about to OpenQHYCCD() a fresh one. Refuse
-    // if a prior exposure for this id might still be inside the SDK (its
-    // registered flag is still true): it could be blocked inside
-    // GetQHYCCDSingleFrame on the OLD handle even though close_camera()
-    // already erased the entry above. Opening a second, independent handle to
-    // the same physical USB device while that call is in flight is undefined
-    // territory for the vendor SDK -- and reachable through EITHER the
-    // camera driver reconnecting OR the paired CFW driver reconnecting
-    // independently, since both call this same function for the same id
-    // (review finding on PR #201).
-    auto flag_it = pimpl_->exposure_worker_flags.find(camera_id);
-    if (flag_it != pimpl_->exposure_worker_flags.end() && flag_it->second && flag_it->second->load()) {
-        throw AlpacaException(
-            "Camera cannot reopen while a previous exposure download is still finishing; try again shortly",
-            AlpacaError::InvalidOperation);
+        // No live handle to reuse -- about to OpenQHYCCD() a fresh one. Refuse
+        // if a prior exposure for this id might still be inside the SDK (its
+        // registered flag is still true): it could be blocked inside
+        // GetQHYCCDSingleFrame on the OLD handle even though close_camera()
+        // already erased the entry above. Opening a second, independent handle to
+        // the same physical USB device while that call is in flight is undefined
+        // territory for the vendor SDK -- and reachable through EITHER the
+        // camera driver reconnecting OR the paired CFW driver reconnecting
+        // independently, since both call this same function for the same id
+        // (review finding on PR #201).
+        auto flag_it = pimpl_->exposure_worker_flags.find(camera_id);
+        if (flag_it != pimpl_->exposure_worker_flags.end() && flag_it->second && flag_it->second->load()) {
+            throw AlpacaException(
+                "Camera cannot reopen while a previous exposure download is still finishing; try again shortly",
+                AlpacaError::InvalidOperation);
+        }
     }
 
     char id_buf[64] = {};
@@ -543,12 +559,15 @@ void QHYSDKWrapper::open_camera(const std::string& camera_id) {
             // Nothing to recover here.
         }
     };
-    auto& entry = pimpl_->handles[camera_id];
-    entry = Impl::SharedHandle{std::shared_ptr<qhyccd_handle>(raw_handle, close_handle), 1};
+    Impl::SharedHandle entry{std::shared_ptr<qhyccd_handle>(raw_handle, close_handle), 1};
     entry.usb = open;
     auto snapshot = util::UsbDevnumSnapshot::take(pimpl_->sysfs_root, kQhyUsbVendorId);
-    std::lock_guard<std::mutex> usb_lock(pimpl_->usb_mutex);
-    pimpl_->usb_at_open[camera_id] = {std::move(snapshot), std::move(open)};
+    {
+        std::lock_guard<std::mutex> usb_lock(pimpl_->usb_mutex);
+        pimpl_->usb_at_open[camera_id] = {std::move(snapshot), std::move(open)};
+    }
+    std::lock_guard<std::mutex> lock(pimpl_->mutex);
+    pimpl_->handles[camera_id] = std::move(entry);
 }
 
 void QHYSDKWrapper::init_camera(const std::string& camera_id) {
@@ -558,23 +577,28 @@ void QHYSDKWrapper::init_camera(const std::string& camera_id) {
 }
 
 void QHYSDKWrapper::close_camera(const std::string& camera_id) {
-    std::lock_guard<std::mutex> lock(pimpl_->mutex);
-    auto it = pimpl_->handles.find(camera_id);
-    if (it == pimpl_->handles.end()) {
-        return;  // not open -- idempotent
-    }
-    if (it->second.open_count > 1) {
-        --it->second.open_count;  // another owner (camera or CFW) still has it open
-        return;
-    }
-    // Last owner: erase, don't call CloseQHYCCD directly. The shared_ptr
-    // deleter runs it once the last reference drops. If control_temp()/
-    // set_param()/get_single_frame() are mid-call on this handle right now
-    // (they hold their own copy while pimpl_->mutex is released -- see those
-    // functions), this erase just drops OUR reference; the actual hardware
+    std::lock_guard<std::mutex> table_lock(pimpl_->table_mutex);
+    // Last owner: take the entry out of the map, don't call CloseQHYCCD directly. The
+    // shared_ptr deleter runs it once the last reference drops. If control_temp()/
+    // set_param()/get_single_frame() are mid-call on this handle right now (they hold
+    // their own copy), dropping `closing` only drops OUR reference; the actual hardware
     // close is deferred until that in-flight call returns and its copy goes
-    // out of scope, instead of racing it.
-    pimpl_->handles.erase(it);
+    // out of scope, instead of racing it. `closing` outlives the `mutex` scope, so a
+    // slow CloseQHYCCD here holds only `table_mutex`, and a deferred one holds neither (#3922).
+    Impl::SharedHandle closing;
+    {
+        std::lock_guard<std::mutex> lock(pimpl_->mutex);
+        auto it = pimpl_->handles.find(camera_id);
+        if (it == pimpl_->handles.end()) {
+            return;  // not open -- idempotent
+        }
+        if (it->second.open_count > 1) {
+            --it->second.open_count;  // another owner (camera or CFW) still has it open
+            return;
+        }
+        closing = std::move(it->second);
+        pimpl_->handles.erase(it);
+    }
     std::lock_guard<std::mutex> usb_lock(pimpl_->usb_mutex);
     pimpl_->usb_at_open.erase(camera_id);
 }
@@ -679,8 +703,9 @@ void QHYSDKWrapper::set_param(const std::string& camera_id, int control_id, doub
     // Some params (e.g. MANULPWM) can block for an extended time on real
     // hardware, same as ControlQHYCCDTemp below. Fetch the handle+call_mutex
     // under pimpl_->mutex (brief), then release it before the call: close_camera()
-    // during a concurrent disconnect only needs pimpl_->mutex to erase its map
-    // entry, and must not stall behind this call. The per-handle call_mutex
+    // during a concurrent disconnect takes pimpl_->table_mutex and then pimpl_->mutex,
+    // and must not stall behind this call, which holds neither. It can still wait
+    // for an open, a scan or a model lookup. The per-handle call_mutex
     // (held for the actual SDK call) is what actually serialises this against
     // every other call on the SAME handle -- see the SharedHandle comment.
     auto ref = pimpl_->get_handle_ref(camera_id);
@@ -986,8 +1011,8 @@ std::string QHYSDKWrapper::get_sdk_version() {
     // library's first entry point spawns its PnP listener thread, which
     // segfaults on hosts without a working USB stack. Empty until the first
     // real camera operation initializes the SDK. Takes only the leaf
-    // sdk_version_mutex, never `mutex`, so it returns while open_camera() holds
-    // `mutex` across a USB open (open-astro#1646).
+    // sdk_version_mutex, so it returns while open_camera() holds
+    // `table_mutex` across a USB open (open-astro#1646).
     std::lock_guard<std::mutex> lock(pimpl_->sdk_version_mutex);
     return pimpl_->sdk_version_cache;
 }
