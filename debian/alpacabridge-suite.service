@@ -1,0 +1,38 @@
+[Unit]
+Description=AlpacaBridge suite install (the missing parts of alpacabridge, openastroara-server and openastro-guider)
+Documentation=https://github.com/open-astro/AlpacaBridge
+# Root-side half of /management/v1/suite/install (docs/suite-install.md), the
+# same shape as alpacabridge-update.service: the daemon runs as the
+# alpacabridge user with NoNewPrivileges=true and cannot run apt, so it asks
+# systemd over D-Bus to start this unit, and the polkit rule in
+# 50-alpacabridge-update.rules authorises exactly that (this one unit, the
+# start verb, that one user). The daemon passes no arguments: the three
+# package names are fixed in the helper. The helper's transcript goes to
+# /var/log/alpacabridge-update/suite.log, which the daemon reads back.
+#
+# No [Install] section on purpose: started on demand only, and debian/rules
+# keeps dh_installsystemd from generating enable/start/restart snippets for it.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/alpacabridge/suite-install
+# The same root-owned directory as the update transcript, never the daemon's
+# own /var/log/AlpacaBridge. Keep in step with kSuiteLogPath in
+# AlpacaHTTP/include/alpacahttp/suite_install.h; test_suite_install checks the
+# two agree.
+LogsDirectory=alpacabridge-update
+LogsDirectoryMode=0755
+# apt needs the real /usr, /var and /etc, so no mount-namespace hardening.
+PrivateTmp=true
+# No limit on the whole run: a killed dpkg leaves half-installed packages. The
+# helper itself limits every step that only downloads or waits.
+TimeoutStartSec=infinity
+# A stop (a shutdown during the install) signals the helper alone. It ends a
+# download at once and lets a running dpkg finish, for up to TimeoutStopSec.
+KillMode=mixed
+TimeoutStopSec=5min
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=alpacabridge-suite
