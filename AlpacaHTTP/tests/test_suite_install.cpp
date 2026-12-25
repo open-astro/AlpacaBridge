@@ -32,6 +32,7 @@
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -627,6 +628,16 @@ int main() {
         host.installer->state.state = "idle";
         host.transcript(kStartFailed);
         EXPECT(asks(true) == std::pair(2, 1));  // before the start, and for the answer after it
+        // A check that fails is an error and never a free rig.
+        host.transcript(kStarted + kSucceeded);
+        host.installed({"alpacabridge"});
+        bool passed_on = false;
+        try {
+            host.manager->install([]() -> std::optional<SuiteBlock> { throw std::runtime_error("no answer"); });
+        } catch (const std::runtime_error&) {
+            passed_on = true;
+        }
+        EXPECT(passed_on && host.installer->starts == 1);
     }
 
     {
