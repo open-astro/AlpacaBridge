@@ -22,9 +22,19 @@ certificate() { # certificate <name> <not before> <not after>
 certificate server 20200101000000Z 20490101000000Z
 certificate future "$(date -u -d '+300 days' +%Y%m%d%H%M%SZ)" 20490101000000Z
 
+# --- what the packages and their services call
+# event <text>: one line in /t/events, to check the order of things.
+printf '%s\n' '#!/bin/sh' 'echo "$*" >>/t/events' >/usr/bin/event
+# hold <point>: when /t/hold names this point, stop here, once, until somebody ends the sleep. Then run.sh cuts the power.
+# shellcheck disable=SC2016 # expanded by the script
+printf '%s\n' '#!/bin/sh' '[ "$(cat /t/hold 2>/dev/null)" = "$1" ] && [ ! -e /t/held ] || exit 0' \
+    'touch /t/held' 'sleep infinity || true' >/usr/bin/hold
+chmod 755 /usr/bin/event /usr/bin/hold
+
 # --- packages: package <repo> <name> <version> [<daemon code or ''> [<control line>...]]
+# PREINST, FIRST_IN_POSTINST: more lines for its scripts.
 package() {
-    local repo="$1" name="$2" version="$3" code="${4:-}" dir
+    local repo="$1" name="$2" version="$3" code="${4:-}" dir verb=restart
     shift 3
     [ "$#" -eq 0 ] || shift
     dir="$(mktemp -d)"
@@ -36,41 +46,77 @@ package() {
     if [ -n "$code" ]; then
         mkdir -p "$dir/usr/lib/systemd/system"
         printf '%s\n' "$code" >"$dir/usr/share/$name/daemon.py"
-        printf '%s\n' "[Service]" "ExecStart=/usr/bin/python3 /usr/share/$name/daemon.py" "Restart=on-failure" \
-            "RestartSec=3" "[Install]" "WantedBy=multi-user.target" >"$dir/usr/lib/systemd/system/$name.service"
-        printf '%s\n' "#!/bin/sh" "set -e" "${FIRST_IN_POSTINST:-}" "systemctl enable $name.service" \
-            "if [ -d /run/systemd/system ]; then systemctl daemon-reload; systemctl start $name.service || true; fi" \
+        printf '%s\n' "[Service]" "ExecStartPre=/usr/bin/event start $name $version" \
+            "ExecStart=/usr/bin/python3 /usr/share/$name/daemon.py" "ExecStopPost=/usr/bin/event stop $name $version" \
+            "Restart=on-failure" "RestartSec=3" "[Install]" "WantedBy=multi-user.target" \
+            >"$dir/usr/lib/systemd/system/$name.service"
+        # As the real ones: Ara Server is stopped before and started after, the others are restarted after.
+        if [ "$name" = openastroara-server ]; then
+            verb=start
+            printf '%s\n' "#!/bin/sh" "[ ! -d /run/systemd/system ] || systemctl stop $name.service || true" >"$dir/DEBIAN/prerm"
+            chmod 755 "$dir/DEBIAN/prerm"
+        fi
+        printf '%s\n' "#!/bin/sh" "set -e" "event configure $name $version" "hold $name-$version-postinst" \
+            "${FIRST_IN_POSTINST:-}" "systemctl enable $name.service" \
+            "if [ -d /run/systemd/system ]; then systemctl daemon-reload; systemctl $verb $name.service || true; fi" \
             >"$dir/DEBIAN/postinst"
         chmod 755 "$dir/DEBIAN/postinst"
     fi
-    if [ -n "${PREINST:-}" ]; then
-        printf '%s\n' "#!/bin/sh" "$PREINST" >"$dir/DEBIAN/preinst"
-        chmod 755 "$dir/DEBIAN/preinst"
-    fi
+    printf '%s\n' "#!/bin/sh" "event unpack $name $version" "hold $name-$version-preinst" "${PREINST:-}" >"$dir/DEBIAN/preinst"
+    chmod 755 "$dir/DEBIAN/preinst"
     dpkg-deb --build --root-owner-group "$dir" "/t/repos/$repo/pool/${name}_${version//:/%3a}_${arch}.deb" >/dev/null
 }
 
-web() { # web <port> <path>: answers it with /t/<port>.json, or "ok", after the seconds in /t/<port>-delay
+# web <port> <path>: answers it with /t/<port>.json, or "ok", after the seconds in /t/<port>-delay. Ara Server answers
+# /api/v1/server/busy that way, and its health always with "ok". /t/hang-<port>: it runs and does not listen, once.
+web() {
     cat <<PY
 import http.server, os, time
+if os.path.exists("/t/hang-$1"):
+    os.remove("/t/hang-$1")
+    time.sleep(100000)
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         time.sleep(float(open("/t/$1-delay").read()) if os.path.exists("/t/$1-delay") else 0)
-        body = open("/t/$1.json", "rb").read() if os.path.exists("/t/$1.json") else b"ok"
-        self.send_response(200 if self.path.startswith("$2") else 404)
+        question = self.path in ("/management/v1/suite/status", "/api/v1/server/busy")
+        body = b"ok"
+        if question:
+            os.system("event asked $1")
+            body = open("/t/$1.json", "rb").read()
+        self.send_response(200 if question and body.startswith(b"{") or self.path.startswith("$2") else 404)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
-http.server.HTTPServer(("127.0.0.1", $1), Handler).serve_forever()
+class Server(http.server.ThreadingHTTPServer):
+    allow_reuse_address = True
+Server(("127.0.0.1", $1), Handler).serve_forever()
 PY
 }
 BRIDGE="$(web 6800 /management/)"
 SERVER="$(web 5555 /healthz)"
 GUIDER='import socketserver
+socketserver.TCPServer.allow_reuse_address = True
 socketserver.TCPServer(("127.0.0.1", 4400), socketserver.BaseRequestHandler).serve_forever()'
 DEAD='raise SystemExit(1)'
-# What AlpacaBridge answers while the helper runs and the rig does nothing.
+# What the first start of a new version does to the settings: it changes, adds and deletes.
+changes() { # changes <directory>
+    cat <<PY
+import os, shutil
+for root, _, files in os.walk("$1"):
+    for name in files:
+        path = os.path.join(root, name)
+        if not os.path.islink(path):
+            open(path, "a").write("changed by the new version\n")
+            os.chmod(path, 0o666)
+shutil.rmtree("$1/config", ignore_errors=True)
+for name in ("added", "openastroara.db-wal", "openastroara.db-shm", "sequences/added"):
+    os.makedirs(os.path.dirname("$1/" + name), exist_ok=True)
+    open("$1/" + name, "w").write("of the new version\n")
+PY
+}
+# What AlpacaBridge and Ara Server answer while the helper runs and the rig does nothing.
 echo '{"Value":{"BlockedCode":"other_update_running"}}' >/t/6800.json
+echo '{"busy":false,"reason":null}' >/t/5555.json
 
 index() { # index <repo>: Packages (the same in main and beta), Release and InRelease
     local dists="/t/repos/$1/dists/trixie" component
@@ -109,6 +155,45 @@ package debian-later fake-debian-lib 1.1
 package debian-future fake-debian-lib 1.0
 package local old-guider 1.0
 
+# --- updates: update <repo> <bridge code> <guider code> <server code>: the installed versions and a newer one of each
+new_bridge() { package "$1" alpacabridge 7.2.0 "$2"; }
+new_guider() { package "$1" openastro-guider 3.1.1 "$2"; }
+new_server() { package "$1" openastroara-server 0.9.1 "$2" "Depends: fake-debian-lib"; }
+update() {
+    common "$1" && guider "$1" && server "$1"
+    new_bridge "$1" "$2" && new_guider "$1" "$3" && new_server "$1" "$4"
+}
+update update "$BRIDGE" "$GUIDER" "$SERVER"
+CHANGING_BRIDGE="$(changes /var/lib/alpacabridge)
+$BRIDGE"
+CHANGING_GUIDER="$(changes /var/lib/openastro-guider)
+$GUIDER"
+CHANGING_SERVER="$(changes /var/lib/openastroara)
+$SERVER"
+DEAD_SERVER="$(changes /var/lib/openastroara)
+$DEAD"
+update changing "$CHANGING_BRIDGE" "$CHANGING_GUIDER" "$CHANGING_SERVER"
+update bridge-dead "$(changes /var/lib/alpacabridge)
+$DEAD" "$CHANGING_GUIDER" "$CHANGING_SERVER"
+update guider-dead "$CHANGING_BRIDGE" "$(changes /var/lib/openastro-guider)
+$DEAD" "$CHANGING_SERVER"
+update server-dead "$CHANGING_BRIDGE" "$CHANGING_GUIDER" "$DEAD_SERVER"
+common guider-only && guider guider-only && server guider-only && new_guider guider-only "$GUIDER"
+common guider-only-dead && guider guider-only-dead && server guider-only-dead &&
+    new_guider guider-only-dead "$(changes /var/lib/openastro-guider)
+$DEAD"
+common server-only && guider server-only && server server-only && new_server server-only "$SERVER"
+# The server keeps no old version of Ara Server.
+common no-old && guider no-old && new_bridge no-old "$CHANGING_BRIDGE" && new_guider no-old "$CHANGING_GUIDER" &&
+    new_server no-old "$DEAD_SERVER"
+common script-fails && guider script-fails && server script-fails && new_bridge script-fails "$CHANGING_BRIDGE" &&
+    FIRST_IN_POSTINST='false' new_guider script-fails "$CHANGING_GUIDER"
+# The new AlpacaBridge cannot live with the old Ara Server, so the parts cannot be updated one after the other.
+common together && guider together && server together && new_server together "$SERVER" &&
+    package together alpacabridge 7.2.0 "$BRIDGE" "Breaks: openastroara-server (<< 0.9.1)"
+package cut-off other-package 1.0 'import time
+time.sleep(100000)'
+
 for repo in /t/repos/*/; do index "$(basename "$repo")"; done
 # Older than debian-later, so the server does not answer "not modified".
 touch -d 2026-01-01 /t/repos/debian/dists/trixie/InRelease
@@ -130,3 +215,4 @@ dpkg -i /t/repos/base/pool/alpacabridge_7.1.0_"$arch".deb
 printf '%s\n' "[Service]" "ExecStart=/usr/bin/python3 /t/serve.py" "[Install]" "WantedBy=multi-user.target" \
     >/usr/lib/systemd/system/fake-download-server.service
 systemctl enable fake-download-server.service
+rm -f /t/events

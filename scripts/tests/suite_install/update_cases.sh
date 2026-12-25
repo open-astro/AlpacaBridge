@@ -1,0 +1,582 @@
+# AlpacaBridge
+# Copyright (c) 2025-2026 Joey Troy and contributors
+#
+# This file is part of AlpacaBridge.
+#
+# AlpacaBridge is licensed under the GNU Affero General Public License,
+# version 3 or (at your option) any later version (AGPL-3.0-or-later),
+# with an additional permission allowing combination with proprietary
+# device-vendor SDKs. See the LICENSE file in this repository for the full
+# license text and the vendor-SDK linking exception, or the license online at:
+# https://www.gnu.org/licenses/agpl-3.0.html
+#
+# shellcheck shell=bash
+# The cases of run.sh, which sources this file, for a computer that has all three parts and the settings of a user
+# (make_settings.sh): the update, the way back and the repair after a power cut.
+
+versions_are() { has alpacabridge "$1" && has openastro-guider "$2" && has openastroara-server "$3"; }
+all_run() { running alpacabridge && running openastro-guider && running openastroara-server; }
+main_pids() { box systemctl show --value -p MainPID alpacabridge.service openastro-guider.service openastroara-server.service; }
+
+# Every file that is a setting: owner, mode, time, content; and every directory and link with its owner and mode.
+settings() {
+  sh_box "cd / && find var/lib/alpacabridge etc/openastroara var/lib/openastroara var/lib/openastro-guider \
+      \( -path var/lib/openastroara/frames -o -path var/lib/openastroara/logs -o -path var/lib/openastro-guider/PHD2 \) -prune -o \
+      \( -type f -printf '%p %M %U:%G %T@ ' -exec sha256sum {} \; -o ! -type f -printf '%p %M %U:%G %l\n' \) | sort"
+}
+settings_before=""
+pids_before=""
+remember_the_host() {
+  sh_box "for i in \$(seq 100); do systemctl is-active -q openastro-guider openastroara-server && break; sleep 0.1; done; sleep 1; rm -f /t/events"
+  settings_before="$(settings)"
+  pids_before="$(main_pids)"
+}
+same_settings() { diff <(echo "${settings_before}") <(settings); }
+# What is no setting stays as the new version left it.
+other_files_stay() { sh_box "grep -q 'of the user' /var/lib/openastroara/frames/night.fits && grep -q 'new version' /var/lib/openastroara/frames/night.fits"; }
+untouched() { versions_are 7.1.0 3.1.0 0.9.0 && same_settings && [ "$(main_pids)" = "${pids_before}" ]; }
+old_set_is_back() { versions_are 7.1.0 3.1.0 0.9.0 && same_settings && all_run; }
+put_back_is() { # put_back_is <done|failed|none>
+  local last
+  last="$(sh_box "sed -n 's/^=== PUT BACK: \([a-z]*\) .*/\1/p' ${LOG} | tail -n 1")"
+  [ "${last:-none}" = "$1" ]
+}
+# Nothing of the run is left but the last copy of the settings, for root alone.
+state_is_tidy() {
+  sh_box "[ \"\$(ls -A /var/lib/alpacabridge-suite | grep -v -x settings)\" = '' ] &&
+    { [ ! -e /var/lib/alpacabridge-suite/settings ] || [ \"\$(stat -c '%U %a' /var/lib/alpacabridge-suite/settings)\" = 'root 700' ]; }"
+}
+
+# in_order <text> <line...>: the text has lines that begin so, in this order; others may be between them.
+in_order() {
+  awk 'BEGIN {n = ARGC - 1; for (i = 1; i <= n; ++i) {want[i] = ARGV[i]; ARGV[i] = ""}; at = 1}
+    at <= n && index($0, want[at]) == 1 {++at}
+    END {if (at <= n) {print "    not found in this order: " want[at]; exit 1}}' "$@"
+}
+events() { sh_box "cat /t/events 2>/dev/null || true"; }
+order_is() { events | in_order "$@"; }
+never() { ! events | grep -q -x -F -e "$1"; }
+log_order_is() { sh_box "cat ${LOG}" | in_order "$@"; }
+
+# --- a power cut ---
+power_cut() {
+  sh_box "echo 'power cut' >>/t/events"
+  docker kill -s KILL "${BOX}" >/dev/null
+  docker start "${BOX}" >/dev/null
+  wait_for_the_start
+}
+# The start of the computer is over, the repair included.
+wait_for_the_start() {
+  sh_box "for i in \$(seq 900); do case \"\$(systemctl is-system-running 2>/dev/null)\" in running | degraded) exit 0 ;; esac; sleep 0.1; done; systemctl list-jobs"
+}
+wait_for_the_hold() { sh_box "for i in \$(seq 600); do [ -e /t/held ] && exit 0; sleep 0.1; done; echo '    never came to: ' \$(cat /t/hold 2>/dev/null); exit 1"; }
+# cut_at <point>: an update that loses its power where a package script (make_repos.sh) or a tool holds.
+cut_at() {
+  sh_box "echo $1 >/t/hold"
+  suite_start --no-block
+  check "it came to $1" wait_for_the_hold
+  power_cut
+}
+# hold_tool <name> <pattern> [after]: this tool, called by the helper with such arguments, holds, before or after its work.
+hold_tool() {
+  sh_box "cat >/usr/local/bin/$1; chmod 755 /usr/local/bin/$1" <<TOOL
+#!/bin/bash
+pattern='$2'
+if [ ! -e /t/held ] && [[ "$1 \$*" == \$pattern ]]; then
+  [ -z "${3:-}" ] || /usr/bin/$1 "\$@"
+  touch /t/held
+  exec sleep infinity
+fi
+exec /usr/bin/$1 "\$@"
+TOOL
+}
+cut_when() { # cut_when <tool> <pattern> [after]
+  hold_tool "$@"
+  suite_start --no-block
+  check "it came to $1 $2" wait_for_the_hold
+  power_cut
+}
+went_back() {
+  check "result" result_is interrupted
+  check "the way back is told" put_back_is "done"
+  check "the old set is back and runs" old_set_is_back
+  check "nothing is left" state_is_tidy
+}
+# Nobody can use the rig before the repair is over: the first of the two that starts is the old Ara Guider.
+the_guider_came_first() {
+  events | awk '/^power cut/ {seen = 1; first = ""} seen && first == "" && /^start openastro/ {first = $0} END {exit first != "start openastro-guider 3.1.0"}'
+}
+went_back_after_the_cut() {
+  went_back
+  check "Ara Server started last" the_guider_came_first
+}
+nothing_to_go_back() {
+  check "no result line" sh_box "! grep -q RESULT ${LOG}"
+  check "nothing went back" put_back_is none
+  check "the old set runs, and nobody touched it" old_set_is_back
+}
+
+# --- the update -----------------------------------------------------------------
+case_update_all_three() {
+  repo update
+  suite_start
+  check "result" result_is success
+  check "the new versions" versions_are 7.2.0 3.1.1 0.9.1
+  check "they run" all_run
+  check "the settings are as they were" same_settings
+  check "the result names them" log_has "RESULT: success .* Installed: AlpacaBridge 7.2.0, Ara Server 0.9.1, Ara Guider 3.1.1$"
+  check "nothing went back" put_back_is none
+  check "nothing is left" state_is_tidy
+  # The rig is asked right before the first stop, and each part answers before the next one is touched.
+  check "the order" order_is "asked 6800" "asked 5555" "stop openastroara-server 0.9.0" "stop openastro-guider 3.1.0" \
+    "unpack alpacabridge 7.2.0" "configure alpacabridge 7.2.0" "start alpacabridge 7.2.0" \
+    "unpack openastro-guider 3.1.1" "configure openastro-guider 3.1.1" "start openastro-guider 3.1.1" \
+    "unpack openastroara-server 0.9.1" "configure openastroara-server 0.9.1" "start openastroara-server 0.9.1"
+  check "each answered before the next one" log_order_is "=== STEP: install" "Setting up alpacabridge" "=== alpacabridge answers" \
+    "Unpacking openastro-guider" "=== openastro-guider answers" "Unpacking openastroara-server" "=== STEP: start"
+  check "the old Ara Server never came between" never "start openastroara-server 0.9.0"
+}
+case_update_one_part() {
+  repo guider-only
+  suite_start
+  check "result" result_is success
+  check "one new version" versions_are 7.1.0 3.1.1 0.9.0
+  check "AlpacaBridge did not restart" same_bridge
+  check "all three run" all_run
+  check "the settings are as they were" same_settings
+  check "Ara Server waited for Ara Guider" log_order_is "=== openastro-guider answers" "=== STEP: start"
+  check "nothing is left" state_is_tidy
+}
+case_update_finds_nothing_newer() {
+  suite_start
+  check "result" result_is success
+  check "nothing changed" untouched
+}
+case_update_keeps_a_part_that_is_newer() {
+  sh_box "dpkg-deb -R /t/repos/update/pool/alpacabridge_7.2.0_*.deb /t/own && sed -i 's/^Version: .*/Version: 7.3.0~~own/' /t/own/DEBIAN/control &&
+    dpkg-deb --build /t/own /t/own.deb >/dev/null && dpkg -i /t/own.deb >/dev/null 2>&1"
+  repo update
+  suite_start
+  check "result" result_is success
+  check "the other two are new" versions_are "7.3.0~~own" 3.1.1 0.9.1
+}
+case_update_and_a_missing_part() {
+  sh_box "systemctl stop openastro-guider.service; dpkg --remove openastro-guider >/dev/null 2>&1"
+  repo update
+  suite_start
+  check "result" result_is success
+  check "all three are new" versions_are 7.2.0 3.1.1 0.9.1
+}
+case_update_second_start_while_one_runs() {
+  repo update
+  sh_box "echo 2 >/t/deb-delay"
+  suite_start --no-block
+  sleep 2
+  suite_start --no-block
+  suite_wait
+  check "result" result_is success
+  check "the new versions" versions_are 7.2.0 3.1.1 0.9.1
+  check "one run only" sh_box "[ \"\$(journalctl -u alpacabridge-suite.service | grep -c 'Starting ')\" = 1 ]"
+}
+case_update_again_after_one_that_went_back() {
+  repo server-dead
+  suite_start
+  check "the first result" result_is start_failed
+  check "the old set is back" old_set_is_back
+  repo update
+  # Newer than the one before, so the server does not answer "not modified".
+  sh_box "touch /t/repos/update/dists/trixie/*"
+  suite_start
+  check "the second result" result_is success
+  check "the new versions" versions_are 7.2.0 3.1.1 0.9.1
+  check "nothing is left" state_is_tidy
+}
+
+# --- why it does not start --------------------------------------------------------
+says() { sh_box "echo '$2' >/t/$1.json"; }
+refused() { # refused <code>
+  suite_start
+  check "result" result_is "$1"
+  check "it stopped at prepare" step_is prepare
+  check "nothing changed, nothing was stopped" untouched
+}
+case_update_waits_for_the_rig() {
+  repo update
+  says 6800 '{"Value":{"BlockedCode":"busy"}}'
+  refused busy
+  says 6800 '{"Value":{"BlockedCode":"tracking"}}'
+  refused tracking
+  # Something works and the mount tracks: that is busy.
+  says 5555 '{"busy":true,"reason":"plan"}'
+  refused busy
+}
+case_update_waits_for_ara_server() {
+  repo update
+  says 5555 '{"busy":true,"reason":"plan"}'
+  refused busy
+  says 5555 '{"busy":true,"reason":"tracking"}'
+  refused tracking
+  # One from before the question existed answers 404, and one that hangs says nothing.
+  says 5555 'not found'
+  refused busy
+  says 5555 '{"busy":false,"reason":null}'
+  sh_box "echo 12 >/t/5555-delay"
+  refused busy
+}
+case_update_asks_on_the_port_of_ara_server() {
+  repo update
+  sh_box "echo 'OPENASTROARA_PORT=\"5600\"' >/etc/openastroara/server.env
+    sed 's/5555), Handler/5600), Handler/' -i /usr/share/openastroara-server/daemon.py && systemctl restart openastroara-server && sleep 1"
+  remember_the_host
+  says 5555 '{"busy":true,"reason":"exposure"}'
+  refused busy
+}
+case_update_the_rig_starts_to_work_during_the_download() {
+  repo update
+  sh_box "echo 2 >/t/deb-delay"
+  suite_start --no-block
+  sleep 3
+  says 5555 '{"busy":true,"reason":"plan"}'
+  suite_wait
+  check "result" result_is busy
+  check "it stopped at prepare" step_is prepare
+  check "nothing changed, nothing was stopped" untouched
+}
+case_update_when_ara_server_is_stopped() {
+  repo update
+  sh_box "systemctl stop openastroara-server.service"
+  suite_start
+  check "result" result_is success
+  check "the new versions" versions_are 7.2.0 3.1.1 0.9.1
+  check "it was asked again for a while" sh_box "[ \"\$(grep -c 'Ara Server says refused' ${LOG})\" -ge 3 ]"
+}
+case_update_another_updater_starts_during_the_download() {
+  repo update
+  sh_box "printf '[Service]\nType=oneshot\nExecStart=/bin/sleep 60\n' >/etc/systemd/system/openastroara-update@.service; systemctl daemon-reload; echo 2 >/t/deb-delay"
+  suite_start --no-block
+  sleep 3
+  sh_box "systemctl start --no-block openastroara-update@1.service"
+  suite_wait
+  check "result" result_is other_update_running
+  check "nothing changed" untouched
+}
+case_update_no_internet() {
+  sh_box "echo '127.0.0.1 localhost' >/etc/hosts"
+  suite_start
+  check "result, so that nobody takes it for an update" result_is no_internet
+  check "nothing changed" untouched
+  # A part that does not run is started all the same.
+  sh_box "systemctl stop openastro-guider.service"
+  suite_start
+  check "result of the repair" result_is success
+  check "all three run" all_run
+}
+case_update_not_enough_space_for_the_settings() {
+  repo update
+  # 60 MB of settings need twice that, and 200 MB must stay free.
+  small_var 270000
+  sh_box "head -c 20M /dev/zero >/var/lib/openastroara/big; head -c 40M /dev/zero >/var/lib/openastro-guider/big"
+  remember_the_host
+  suite_start
+  check "result" result_is not_enough_space
+  check "nothing changed" untouched
+  check "the settings were counted" log_has "=== the settings need 12[0-9]* kB"
+}
+case_update_the_disk_fills_up_while_the_settings_are_saved() {
+  repo update
+  # shellcheck disable=SC2016 # for the shell in the box
+  sh_box 'mkdir -p /var/lib/alpacabridge-suite && mount -t tmpfs -o size=1m tmpfs /var/lib/alpacabridge-suite
+    head -c 2M /dev/zero >/var/lib/openastroara/big'
+  remember_the_host
+  suite_start
+  check "result" result_is not_enough_space
+  check "it stopped at prepare" step_is prepare
+  check "the old set runs, with its settings" old_set_is_back
+  check "nothing went back" put_back_is none
+}
+case_update_not_one_after_the_other() {
+  repo together
+  suite_start
+  check "result" result_is apt_refused
+  check "nothing changed" untouched
+}
+case_update_settings_in_another_place() {
+  repo update
+  sh_box "echo OPENASTROARA_PROFILE_DIR=/srv/ara >>/etc/openastroara/server.env"
+  remember_the_host
+  suite_start
+  check "result" result_is internal
+  check "nothing changed" untouched
+}
+
+# --- the way back -----------------------------------------------------------------
+goes_back() { # goes_back <repo> <code>
+  repo "$1"
+  suite_start
+  check "result" result_is "$2"
+  check "the result says so" log_has "The old version is back.$"
+  check "the way back is told" log_order_is "=== STEP:" "=== PUT BACK: running" "=== PUT BACK: done" "=== RESULT: failure"
+  check "the old set is back and runs" old_set_is_back
+  check "nothing is left" state_is_tidy
+}
+case_update_the_new_bridge_does_not_start() {
+  goes_back bridge-dead start_failed
+  check "it stopped at install" step_is install
+  check "nothing else was touched" never "unpack openastro-guider 3.1.1"
+  check "Ara Server started last" order_is "configure alpacabridge 7.1.0" "start alpacabridge 7.1.0" "start openastro-guider 3.1.0" "start openastroara-server 0.9.0"
+}
+case_update_the_new_guider_does_not_start() {
+  goes_back guider-dead start_failed
+  check "Ara Server was not touched" never "unpack openastroara-server 0.9.1"
+  check "AlpacaBridge went back too" order_is "start alpacabridge 7.2.0" "configure alpacabridge 7.1.0" "start alpacabridge 7.1.0"
+}
+case_update_the_new_server_does_not_start() {
+  goes_back server-dead start_failed
+  check "it stopped at verify" step_is verify
+  check "logs and frames were left alone" other_files_stay
+  check "all three went back, Ara Server last" order_is "start openastroara-server 0.9.1" "configure alpacabridge 7.1.0" \
+    "start alpacabridge 7.1.0" "start openastro-guider 3.1.0" "start openastroara-server 0.9.0"
+}
+case_update_one_part_that_does_not_start() {
+  # Ara Guider alone was new; the settings of Ara Server go back with it.
+  goes_back guider-only-dead start_failed
+  check "AlpacaBridge ran all the time" same_bridge
+}
+case_update_a_package_script_fails() {
+  goes_back script-fails apt_refused
+}
+case_update_no_old_package() {
+  repo no-old
+  suite_start
+  check "result" result_is start_failed
+  check "the way back is told" put_back_is failed
+  check "the others are back" versions_are 7.1.0 3.1.0 0.9.1
+  check "the settings of AlpacaBridge are back" sh_box "[ \"\$(cat /var/lib/alpacabridge/config/registered_devices.json)\" = '/var/lib/alpacabridge/config/registered_devices.json of the user' ]"
+  check "it was said before the update" log_order_is "=== there is no old package of openastroara-server" "=== STEP: prepare"
+}
+case_update_old_package_from_the_cache_of_apt() {
+  sh_box "cp /t/repos/base/pool/openastroara-server_0.9.0_*.deb /var/cache/apt/archives/"
+  goes_back no-old start_failed
+}
+case_update_a_new_part_stays() {
+  sh_box "systemctl stop openastro-guider.service; dpkg --remove openastro-guider >/dev/null 2>&1"
+  repo server-dead
+  suite_start
+  check "result" result_is start_failed
+  check "the way back is told" put_back_is "done"
+  check "the part that was missing stays" versions_are 7.1.0 3.1.1 0.9.0
+  check "all three run" all_run
+}
+case_update_settings_on_another_disk() {
+  # Somebody moved the settings of Ara Server and left a link.
+  sh_box "systemctl stop openastroara-server; mkdir -p /srv/disk && mount -t tmpfs tmpfs /srv/disk &&
+    mv /var/lib/openastroara /srv/disk/ara && ln -s /srv/disk/ara /var/lib/openastroara && systemctl start openastroara-server"
+  sh_box "cd /srv/disk/ara && find . -path ./frames -prune -o -path ./logs -prune -o -type f -printf '%p %M %U ' -exec sha256sum {} \; | sort >/t/before"
+  remember_the_host
+  goes_back server-dead start_failed
+  check "the settings on the other disk are back" sh_box "cd /srv/disk/ara && [ -s /t/before ] &&
+    find . -path ./frames -prune -o -path ./logs -prune -o -type f -printf '%p %M %U ' -exec sha256sum {} \; | sort | diff /t/before -"
+}
+broken_guider() {
+  sh_box "echo 'raise SystemExit(1)' >/usr/share/openastro-guider/daemon.py; systemctl restart openastro-guider.service; sleep 1"
+}
+case_update_goes_on_without_a_part_that_was_silent_before() {
+  broken_guider
+  repo server-only
+  suite_start
+  check "result" result_is start_failed
+  check "nothing went back" put_back_is none
+  check "the other one has its new version" versions_are 7.1.0 3.1.0 0.9.1
+  check "Ara Server runs" running openastroara-server
+  check "nothing is left" state_is_tidy
+}
+case_update_repairs_a_part_that_was_silent_before() {
+  broken_guider
+  repo update
+  suite_start
+  check "result" result_is success
+  check "the new versions" versions_are 7.2.0 3.1.1 0.9.1
+}
+case_update_restarts_a_part_that_hangs() {
+  sh_box "touch /t/hang-5555; systemctl restart openastroara-server.service; sleep 1"
+  suite_start
+  check "result" result_is success
+  check "it was asked whether the rig works" order_is "start openastroara-server 0.9.0" "asked 6800" "start openastroara-server 0.9.0"
+  check "all three run" all_run
+}
+case_update_settings_cannot_go_back() {
+  repo server-dead
+  # The archive is damaged after it was written: tar says so on the way back.
+  hold_tool systemctl 'systemctl stop alpacabridge.service' after
+  suite_start --no-block
+  check "it is on the way back" wait_for_the_hold
+  sh_box "truncate -s 700 /var/lib/alpacabridge-suite/settings/_var_lib_openastroara.tar; pkill -x sleep"
+  suite_wait
+  check "result" result_is start_failed
+  check "the way back is told" put_back_is failed
+  check "the old versions run" versions_are 7.1.0 3.1.0 0.9.0
+  check "the settings that are there were left alone" sh_box "[ -s /var/lib/openastroara/openastroara.db ]"
+  check "the archives are kept" sh_box "[ -e /var/lib/alpacabridge-suite/settings-not-restored/_var_lib_openastro-guider.tar ]"
+  # The next update does not replace them.
+  sh_box "rm /usr/local/bin/systemctl; touch /t/repos/update/dists/trixie/*"
+  repo update
+  suite_start
+  check "the next update" result_is success
+  check "the archives are still kept" sh_box "[ -e /var/lib/alpacabridge-suite/settings-not-restored/_var_lib_openastro-guider.tar ]"
+}
+
+# --- a power cut at each step -------------------------------------------------------
+case_update_cut_at_check() {
+  repo changing
+  cut_when apt-get '*--simulate*'
+  nothing_to_go_back
+}
+case_update_cut_at_download() {
+  repo changing
+  cut_when apt-get '*download openastro*'
+  nothing_to_go_back
+}
+case_update_cut_at_prepare() {
+  # In the middle of the backup: the part of an archive that is there is never used.
+  repo changing
+  cut_when tar '*--create*_etc_openastroara*'
+  nothing_to_go_back
+  suite_start
+  check "a second run updates" result_is success
+  check "the new versions" versions_are 7.2.0 3.1.1 0.9.1
+  check "nothing is left" state_is_tidy
+}
+case_update_cut_before_the_first_change() {
+  repo changing
+  cut_when mv '*put-back.part*' after
+  check "result" result_is interrupted
+  check "nothing went back" put_back_is none
+  check "the old set runs, and nobody touched it" old_set_is_back
+  check "nothing is left" state_is_tidy
+}
+case_update_cut_while_the_bridge_is_unpacked() {
+  repo changing
+  cut_at alpacabridge-7.2.0-preinst
+  went_back_after_the_cut
+}
+case_update_cut_while_the_bridge_is_configured() {
+  repo changing
+  cut_at alpacabridge-7.2.0-postinst
+  went_back_after_the_cut
+  check "AlpacaBridge ran before the two others" order_is "start alpacabridge 7.1.0" "start openastro-guider 3.1.0"
+}
+case_update_cut_while_the_guider_is_unpacked() {
+  repo changing
+  cut_at openastro-guider-3.1.1-preinst
+  went_back_after_the_cut
+}
+case_update_cut_while_the_server_is_configured() {
+  repo changing
+  cut_at openastroara-server-0.9.1-postinst
+  went_back_after_the_cut
+  check "the new Ara Server never started" never "start openastroara-server 0.9.1"
+}
+case_update_cut_at_start_with_the_log_in_memory() {
+  repo changing
+  cut_when systemctl '*reset-failed openastroara-server.service'
+  went_back_after_the_cut
+  check "the run has its name again" log_order_is "=== AlpacaBridge suite install started" "=== STEP: install" "=== PUT BACK: running"
+}
+case_update_cut_at_verify() {
+  repo server-dead
+  suite_start --no-block
+  sh_box "for i in \$(seq 600); do grep -q 'STEP: verify' ${LOG} && break; sleep 0.1; done"
+  power_cut
+  went_back_after_the_cut
+}
+case_update_cut_after_the_result() {
+  repo changing
+  cut_when rm '*suite/put-back'
+  check "the result stays" result_is success
+  check "nothing went back" put_back_is none
+  check "the new versions stay" versions_are 7.2.0 3.1.1 0.9.1
+  check "they run" all_run
+  check "nothing is left" state_is_tidy
+}
+case_update_cut_on_the_way_back_at_the_packages() {
+  repo server-dead
+  cut_when dpkg '*--configure -a'
+  went_back_after_the_cut
+}
+case_update_cut_on_the_way_back_at_the_settings() {
+  # In the middle: Ara Server's old settings are gone, not all are back.
+  repo server-dead
+  cut_when mv '*/openastroara.db'
+  went_back_after_the_cut
+}
+case_update_cut_on_the_way_back_at_the_start() {
+  repo server-dead
+  cut_when sync '*-f /var/lib/openastro-guider' after
+  went_back_after_the_cut
+}
+case_update_cut_again_during_the_repair() {
+  repo changing
+  cut_at openastro-guider-3.1.1-postinst
+  # Nothing was held during the repair, so it is over. Do it once more, with a second cut in it.
+  went_back_after_the_cut
+  sh_box "rm -f /t/held /t/hold /t/events"
+  hold_tool mv '*/profile.json'
+  sh_box "echo openastro-guider-3.1.1-postinst >/t/hold"
+  suite_start --no-block
+  check "it came to the script" wait_for_the_hold
+  # The next hold is mv's: in the repair, while the computer starts.
+  sh_box "rm -f /t/held /t/hold"
+  docker kill -s KILL "${BOX}" >/dev/null
+  docker start "${BOX}" >/dev/null
+  check "it came to the settings" wait_for_the_hold
+  check "nobody can use the rig yet" sh_box "! systemctl is-active -q openastroara-server openastro-guider"
+  power_cut
+  went_back_after_the_cut
+}
+case_update_cut_and_no_network_after_it() {
+  repo changing
+  sh_box "systemctl disable fake-download-server.service 2>/dev/null"
+  cut_at openastroara-server-0.9.1-preinst
+  went_back_after_the_cut
+}
+
+# --- a run that is stopped --------------------------------------------------------------
+case_update_shutdown_during_the_install() {
+  repo changing
+  sh_box "echo openastro-guider-3.1.1-postinst >/t/hold"
+  suite_start --no-block
+  check "it came to the script" wait_for_the_hold
+  # The script ends in time, so dpkg finishes this package before the computer is off.
+  sh_box "(sleep 3; pkill -x sleep) >/dev/null 2>&1 &"
+  docker stop -t 60 "${BOX}" >/dev/null
+  docker cp -q "${BOX}:${LOG}" - | tar -xO | grep -q '=== RESULT' && check "a shutdown leaves no result" false
+  docker start "${BOX}" >/dev/null
+  wait_for_the_start
+  went_back
+}
+wait_for_the_repair() { sh_box "for i in \$(seq 600); do grep -q '=== RESULT' ${LOG} && break; sleep 0.1; done"; suite_wait; }
+case_update_stopped_during_the_install() {
+  repo server-dead
+  suite_start --no-block
+  sh_box "for i in \$(seq 600); do grep -q 'STEP: verify' ${LOG} && break; sleep 0.1; done; systemctl stop alpacabridge-suite.service"
+  wait_for_the_repair
+  went_back
+}
+case_update_killed_during_the_install() {
+  repo changing
+  sh_box "echo openastro-guider-3.1.1-postinst >/t/hold"
+  suite_start --no-block
+  check "it came to the script" wait_for_the_hold
+  box systemctl kill -s KILL --kill-whom=all alpacabridge-suite.service
+  wait_for_the_repair
+  went_back
+}
+case_update_stopped_during_the_download() {
+  repo changing
+  sh_box "echo 30 >/t/deb-delay"
+  suite_start --no-block
+  sleep 4
+  check "a stop ends it at once" sh_box "timeout 8 systemctl stop alpacabridge-suite.service"
+  check "result" result_is interrupted
+  check "nothing changed" untouched
+}

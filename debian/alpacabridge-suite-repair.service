@@ -1,0 +1,22 @@
+[Unit]
+Description=AlpacaBridge suite repair (an update that was cut off)
+Documentation=https://github.com/open-astro/AlpacaBridge
+# A power cut in the middle of an update leaves a mix of old and new parts and
+# the file below (docs/suite-install.md). Then this starts the suite unit while
+# the computer starts, and its helper puts the old versions and settings back.
+# The two other parts start only after that, so nobody works with the mix. The
+# daemon shows the state of the suite unit, so the helper runs there and not
+# here. It also runs when the suite unit was killed or stopped (its OnFailure=).
+#
+# No [Install] section: the package ships the link in multi-user.target.wants,
+# because debian/rules keeps dh_installsystemd away from the helper units.
+ConditionPathExists=/var/lib/alpacabridge-suite/put-back
+Before=openastro-guider.service openastroara-server.service
+
+[Service]
+Type=oneshot
+# The helper deletes the file when it is done, also when it could not put
+# everything back. A helper that is killed starts again, but not for ever.
+ExecStart=/bin/sh -c 'for try in 1 2 3; do [ ! -e /var/lib/alpacabridge-suite/put-back ] || /usr/bin/systemctl start alpacabridge-suite.service; done'
+TimeoutStartSec=infinity
+SyslogIdentifier=alpacabridge-suite
