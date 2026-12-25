@@ -48,7 +48,8 @@ using alpacacore::test::time_stamp_of;
 using alpacacore::test::wait_until;
 
 // The response timeout of a mount the case silences: each silent query costs it on the wire, in real time (#3274). A
-// silent poll still fails as it did at 500 ms; the timeout's length is not what these cases check.
+// silent poll still fails as it does at the rig's default of 1000 ms; the timeout's length is not what these cases
+// check.
 constexpr int kSilentTimeoutMs = 200;
 
 void error(const std::function<void()>& call, int code, const std::string& text = {}) {
@@ -69,7 +70,7 @@ struct Rig {
     std::unique_ptr<TelescopeDriver> driver;
     bool silent_ = false;
 
-    explicit Rig(int response_timeout_ms = 500, int device_number = 0, bool sync_time = false) {
+    explicit Rig(int response_timeout_ms = 1000, int device_number = 0, bool sync_time = false) {
         mount.override_reply(":Gps", "e1");  // AM5N: optional query unsupported.
         mount.set_slew_duration(0ns);        // a GOTO or park is over at once; a test that needs motion set_moving()s
         set_mount_time(0);
@@ -149,7 +150,7 @@ struct Rig {
 
 TEST_CASE("ZWO disconnecting an idle entry leaves its connected sibling untouched", "[zwo][telescope][isolation]") {
     const bool asynchronous = GENERATE(false, true);
-    Rig live(500, 3), idle(100, 7);
+    Rig live(1000, 3), idle(100, 7);
     live.connect();
     if (asynchronous)
         idle.driver->disconnect();
@@ -165,7 +166,7 @@ TEST_CASE("ZWO disconnecting an idle entry leaves its connected sibling untouche
 
 TEST_CASE("ZWO sibling telescope reads writes and safety stops use their own endpoints",
           "[zwo][telescope][isolation]") {
-    Rig a(500, 3), b(500, 7);
+    Rig a(1000, 3), b(1000, 7);
     b.mount.set_position(18.0, 45.0);
     a.connect();
     b.connect();
@@ -201,7 +202,7 @@ TEST_CASE("ZWO sibling telescope reads writes and safety stops use their own end
 }
 
 TEST_CASE("ZWO a failed sibling connect and destruction cannot close a healthy link", "[zwo][telescope][isolation]") {
-    Rig live(500, 3);
+    Rig live(1000, 3);
     live.connect();
     vendor::zwo::ConnectionInfo info;
     info.port_path = "/dev/does-not-exist-issue-1524";
@@ -215,7 +216,7 @@ TEST_CASE("ZWO a failed sibling connect and destruction cannot close a healthy l
 }
 
 TEST_CASE("ZWO pulse and GOTO workers keep their endpoint after a sibling connects", "[zwo][telescope][isolation]") {
-    Rig a(500, 3), b(500, 7);
+    Rig a(1000, 3), b(1000, 7);
     a.connect();
     b.connect();
     a.driver->pulse_guide(0, 100);
@@ -236,7 +237,7 @@ TEST_CASE("ZWO pulse and GOTO workers keep their endpoint after a sibling connec
 
 TEST_CASE("ZWO one-sided fault loss and explicit reconnect leave a sibling healthy", "[zwo][telescope][isolation]") {
     const bool transport_loss = GENERATE(false, true);
-    Rig a(500, 3), b(transport_loss ? 500 : kSilentTimeoutMs, 7);
+    Rig a(1000, 3), b(transport_loss ? 1000 : kSilentTimeoutMs, 7);
     b.mount.set_position(18.0, 45.0);
     a.connect();
     b.connect();
@@ -271,7 +272,7 @@ TEST_CASE("ZWO one-sided fault loss and explicit reconnect leave a sibling healt
 
 TEST_CASE("ZWO a blocked sibling exchange cannot stall another telescope",
           "[zwo][telescope][isolation][getter-stall]") {
-    Rig a(500, 3), b(5000, 7);
+    Rig a(1000, 3), b(5000, 7);
     a.connect();
     b.connect();
     b.mount.hold_reply(":GU");
@@ -580,7 +581,7 @@ TEST_CASE("ZWO motion shortcuts refuse faults while both axis stops remain avail
 TEST_CASE("ZWO mandatory telemetry alone controls fault recovery and loss", "[zwo][telescope][telemetry]") {
     const int failure = GENERATE(0, 1, 2, 3);
     CAPTURE(failure);
-    Rig rig(failure == 3 ? kSilentTimeoutMs : 500);
+    Rig rig(failure == 3 ? kSilentTimeoutMs : 1000);
     rig.mount.set_moving(true);
     rig.connect();
     REQUIRE(rig.driver->get_slewing());
@@ -898,7 +899,7 @@ TEST_CASE("ZWO serial transport removal is immediate loss rather than a timeout 
     });
     vendor::zwo::ConnectionInfo info;
     info.port_path = serial->slave_path();
-    info.response_timeout_ms = 500;
+    info.response_timeout_ms = 1000;
     auto driver = vendor::zwo::create_zwo_telescope_with_site(0, info, 30.0, -100.0, {}, false, clock);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
@@ -1351,7 +1352,7 @@ TEST_CASE("ZWO an old UTC writer cannot replace an offline write after disconnec
 TEST_CASE("ZWO UTC refuses a lost link and starts fresh on explicit reconnect",
           "[zwo][telescope][utc][issue1522][stress]") {
     const bool transport_loss = GENERATE(false, true);
-    Rig rig(transport_loss ? 500 : kSilentTimeoutMs);
+    Rig rig(transport_loss ? 1000 : kSilentTimeoutMs);
     rig.connect();
     const auto old = std::chrono::sys_days{std::chrono::year{2001} / 1 / 2};
     rig.driver->set_utc_date(old);

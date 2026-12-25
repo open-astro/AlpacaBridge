@@ -255,8 +255,10 @@ public:
 
     /// The controller hangs up mid-exchange: the next chunk that starts with `prefix` is taken and
     /// not answered, and its connection closes before replying. Use a reset for an abrupt link loss or a FIN
-    /// for an orderly shutdown. Once; the listener stays up.
+    /// for an orderly shutdown. Once; the listener stays up. Waits first until the responder has every byte sent so
+    /// far, so a blind command still on its way does not share the chunk of the next one.
     void hang_up_on(const std::string& prefix, bool reset = true) {
+        static_cast<void>(wait_received());
         std::lock_guard<std::mutex> lock(conn_mutex_);
         hang_up_prefix_ = prefix;
         reset_on_hang_up_ = reset;

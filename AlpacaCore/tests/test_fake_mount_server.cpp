@@ -29,6 +29,7 @@
 #include <functional>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
 #include <thread>
@@ -202,6 +203,32 @@ TEST_CASE("FakeMountServer - a signal with no client waiting neither blocks nor 
     CHECK(returned);
     CHECK(received.get());
     CHECK(client.ask(":GVP#") == "0#");
+}
+
+TEST_CASE("FakeMountServer - a hang-up armed while a blind command is on its way hits the next command",
+          "[fake][mount-server][unit]") {
+    Latch busy;
+    std::mutex mutex;
+    std::vector<std::string> seen;
+    FakeMountServer server([&](const std::string& chunk) {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            seen.push_back(chunk);
+        }
+        if (chunk == ":GVP#") busy.block();
+        return std::string();
+    });
+    REQUIRE(server.ok());
+    const Client client(server.port());
+    client.send(":GVP#");
+    REQUIRE(busy.wait_entered());
+    client.send(":Me#");  // the server is still at the first command
+    const ReleaseSoon release([&] { busy.release(); });
+    server.hang_up_on(":Qe#");
+    client.send(":Qe#");
+    REQUIRE(server.wait_received());
+    std::lock_guard<std::mutex> lock(mutex);
+    CHECK(seen == std::vector<std::string>{":GVP#", ":Me#"});
 }
 
 TEST_CASE("FakeOnStepMount - the log and the motion wait for a command that is still on its way",

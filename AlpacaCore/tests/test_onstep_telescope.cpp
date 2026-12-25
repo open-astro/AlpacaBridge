@@ -817,18 +817,24 @@ TEST_CASE("OnStep Telescope Driver - non-finite slew and sync coordinates are re
 // (#2220), so the next stop cannot be sent either.
 TEST_CASE("OnStep Telescope Driver - MoveAxis at rate 0 reports a stop it could not send",
           "[onstep][telescope][unit]") {
-    alpacacore::test::FakeMountServer server([](const std::string& chunk) {
-        if (chunk.rfind(":SL", 0) == 0 || chunk.rfind(":SC", 0) == 0 || chunk.rfind(":SG", 0) == 0) {
-            return std::string("1");
-        }
-        // Status: not tracking, not slewing, not parked. The canned "0#"
-        // lacks the 'N' and so reads as a GOTO in progress, which would make
-        // Slewing true whatever MoveAxis did.
-        if (chunk.rfind(":GU", 0) == 0) {
-            return std::string("nNp#");
-        }
-        return std::string("0#");
-    });
+    alpacacore::test::FakeMountServer server(
+        alpacacore::test::FakeMountServer::hash_terminated([](const std::string& chunk) {
+            if (chunk.rfind(":SL", 0) == 0 || chunk.rfind(":SC", 0) == 0 || chunk.rfind(":SG", 0) == 0) {
+                return std::string("1");
+            }
+            // Status: not tracking, not slewing, not parked. The canned "0#"
+            // lacks the 'N' and so reads as a GOTO in progress, which would make
+            // Slewing true whatever MoveAxis did.
+            if (chunk.rfind(":GU", 0) == 0) {
+                return std::string("nNp#");
+            }
+            // No reply to the blind rate, move and stop commands: it would answer the next read, which a busy host can
+            // hand to the server in one chunk with them.
+            if (chunk.rfind(":R", 0) == 0 || chunk.rfind(":M", 0) == 0 || chunk.rfind(":Q", 0) == 0) {
+                return std::string();
+            }
+            return std::string("0#");
+        }));
     REQUIRE(server.ok());
     alpacacore::vendor::onstep::ConnectionInfo conn;
     conn.type = alpacacore::vendor::onstep::ConnectionType::Network;

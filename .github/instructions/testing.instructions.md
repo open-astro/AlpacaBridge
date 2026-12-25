@@ -252,6 +252,10 @@ Dropping a reply is the correct answer here: a reply the driver is not draining
 is one it was never going to read, and a fake whose destructor can hang is worse
 than one that drops a frame.
 
+### A fake mount on FakeMountServer gets one command per call
+
+`FakeMountServer` gives its responder the bytes of one `recv()`. On a busy host that is a command with no reply (a stop, a jog, a guide pulse, a rate) and the read after it, for example `:Qn#:Q#:Te#`: a responder that looks at the whole chunk then gives the read no reply, or a wrong one. For a protocol whose commands end with `#`, wrap the responder in `FakeMountServer::hash_terminated()`, or split the chunk in the fake as `FakeZwoMount` does, and return an empty string for each command with no reply.
+
 ### Filter wheel move model: one case set over ZWO EFW and QHY CFW3 (#1629)
 
 `AlpacaCore/tests/test_filterwheel_move_model.cpp` runs six case bodies unchanged over the ZWO EFW driver and the QHY CFW3 driver: `Position` is -1 while moving then the target, a valid write returns without waiting, an out-of-range write is `InvalidValue`, `InvalidValue` precedes `NotConnected`, a cache primed at connect needs no device read, and transit slots (including the pre-move slot) never reach `Position` (failure 0001). The bodies are templates over a rig struct; a rig only builds the driver, scripts a slow move and counts device reads. Both drivers pass all six (the ZWO EFW since #3920: a cache seeded at connect and a kept move target).

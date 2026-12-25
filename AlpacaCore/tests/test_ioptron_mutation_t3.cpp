@@ -712,20 +712,23 @@ TEST_CASE("iOptron telescope - an RA cap stop is verified while the Dec axis sti
 
 namespace {
 
-// A fake whose ":GEP#" Dec gains `dec_step_units` (0.01 arcsec) on every read while drifting is on.
+// A fake whose ":GEP#" Dec gains `step_units` (0.01 arcsec) on every read while drifting is on, also when the read
+// comes in one chunk with the blind stop before it.
 struct DecDriftServer {
     FakeIoptronMount mount{"0012", 0.0};
     std::atomic<bool> drifting{false};
     std::atomic<long long> offset{0};
     long long step_units = 0;
-    alpacacore::test::FakeMountServer server{[this](const std::string& chunk) {
-        std::string reply = mount.respond_to(chunk);
-        if (chunk == ":GEP#" && drifting.load() && reply.size() == 21) {
-            const long long dec = std::atoll(reply.substr(0, 9).c_str()) + offset.fetch_add(step_units) + step_units;
-            reply = signed_eight(dec) + reply.substr(9);
-        }
-        return reply;
-    }};
+    alpacacore::test::FakeMountServer server{
+        alpacacore::test::FakeMountServer::hash_terminated([this](const std::string& command) {
+            std::string reply = mount.respond_to(command);
+            if (command == ":GEP#" && drifting.load() && reply.size() == 21) {
+                const long long dec =
+                    std::atoll(reply.substr(0, 9).c_str()) + offset.fetch_add(step_units) + step_units;
+                reply = signed_eight(dec) + reply.substr(9);
+            }
+            return reply;
+        })};
 };
 
 }  // namespace
