@@ -1714,11 +1714,11 @@ public:
             // open-astro#843: the firmware reports system status 2 (slewing) while it runs a pulse.
             // ASCOM keeps Slewing false during PulseGuide (IsPulseGuiding carries it). The mask covers
             // the pulse plus kPulseGuideCompletionDelay, and only with no driver-started GOTO still
-            // dispatching (a motion kept in driver_motion_ returned above).
-            return !(pulse_window_open() && (!slew_in_progress_ || goto_seen_stopped_));
+            // under way (a motion kept in driver_motion_ returned above).
+            return !pulse_masks_slewing_locked();
         }
-        // Issue #2063: the client's pulse takes over from the trim of a GOTO the mount already finished.
-        if (pulse_window_open() && goto_seen_stopped_) {
+        // Issue #2063: the client's pulse takes over from the landing gate of a GOTO the mount already finished.
+        if (pulse_masks_slewing_locked()) {
             return false;
         }
         // The poll's advance_motion_locked() trims and lands the GOTO and clears this flag; the getter only reads it.
@@ -2314,8 +2314,9 @@ public:
             // What landed unpolled (a Park, or a FindHome with Tracking off): the gate had the old frame.
             util::check_pulse_guide_state(kCommandLimits, checks);
         }
-        // Issue #2504: a pulse would change the GOTO, Park or FindHome the driver started; on a goto_refine_active()
-        // mount that includes the GOTO's settle wait (#3449), where the trim would undo the pulse.
+        // Issue #2504: a pulse would change the GOTO, Park or FindHome the driver started. That includes the settle
+        // wait on a goto_refine_active() mount (#3449) and the time before the correcting GOTO of an Alt/Az slew
+        // (#4052), which would undo the pulse.
         if (own_motion_running()) {
             throw AlpacaException("PulseGuide is not allowed while a slew, park or home is running",
                                   AlpacaError::InvalidOperation);
@@ -3161,7 +3162,7 @@ private:
             untrack_after_slew_ = false;
         }
         if (!last_slew_error_.empty() || axis_move_active_primary_ || axis_move_active_secondary_ ||
-            !goto_seen_stopped_ || reports_motion(frame.status) || pulse_window_open()) {
+            !goto_seen_stopped_ || reports_motion(frame.status) || pulse_masks_slewing_locked()) {
             return;
         }
         advance_motion_locked(frame, sampled_at);
@@ -4878,10 +4879,16 @@ private:
     }
 
     // Under mutex_: the driver's GOTO is under way until a status read shows it stopped past the dispatch window
-    // (goto_seen_stopped_, #2063), and on a goto_refine_active() mount until the poll's settle gate lands it (#3449):
-    // Slewing reads true for that wait and the settle trim measures after it, so a client pulse in it would be undone
-    // by the trim, and the pulse mask would read Slewing false while the GOTO had not landed.
-    bool goto_under_way_locked() const { return slew_in_progress_ && (!goto_seen_stopped_ || goto_refine_active()); }
+    // (goto_seen_stopped_, #2063). On a goto_refine_active() mount (#3449) and for an Alt/Az slew (#4052) it is until
+    // the poll lands it: a settle trim or the correcting GOTO can still come after the stop and would undo a client
+    // pulse, and the pulse mask would read Slewing false while the GOTO had not landed.
+    bool goto_under_way_locked() const {
+        return slew_in_progress_ && (!goto_seen_stopped_ || goto_refine_active() || !equatorial_slew_);
+    }
+
+    // Under mutex_: a client's pulse hides the mount's slewing status and holds the landing of a finished GOTO. A pulse
+    // from before a GOTO does neither while that GOTO is under way (#4052).
+    bool pulse_masks_slewing_locked() const { return pulse_window_open() && !goto_under_way_locked(); }
 
     // Issue #2765: a site write changes the limit maths of a motion under way. Moving is the driver's own motion, a
     // pulse, the post-dispatch Slewing hold, or a status of slewing (2) or meridian flip (4). A status that cannot be

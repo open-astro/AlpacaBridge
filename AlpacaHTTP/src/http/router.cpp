@@ -1598,6 +1598,12 @@ bool match_update_tail(const std::string& path, std::string& tail) {
     return match_tail(path, kUpdateRegex, tail);
 }
 
+// Suite install: /management/v1/suite/<status|check|install>.
+bool match_suite_tail(const std::string& path, std::string& tail) {
+    static const std::regex kSuiteRegex(R"(^/management/(?:v1/)?suite/([a-z]+)/?$)");
+    return match_tail(path, kSuiteRegex, tail);
+}
+
 // A table handler is one signature; these adapt the handlers that take less.
 template <Response (Router::*Handle)(const Request&, std::uint32_t)>
 Response call(Router& router, const Request& request, const RouteMatch& /*match*/, std::uint32_t server_tx_id) {
@@ -1687,6 +1693,11 @@ const std::vector<ManagementRoute>& Router::management_routes() {
         {"install", kWrite},
         {"channel", kWrite},
     };
+    static const ManagementSubRoute kSuiteSubs[] = {
+        {"status", kGet},
+        {"check", kWrite},
+        {"install", kWrite},
+    };
     // clang-format off
     static const std::vector<ManagementRoute> kRoutes = {
         // Root endpoint: server information (JSON API). Reads only.
@@ -1766,6 +1777,10 @@ const std::vector<ManagementRoute>& Router::management_routes() {
         {"/management/v1/update/{sub}", "/management/update/{sub}", &match_update_tail, kGet | kWrite,
          G::BeforeVerbCheck, "software update", W::MethodNotAllowed, "Unsupported HTTP method for update endpoint",
          false, &call_with_match<&Router::handle_software_update>, kUpdateSubs},
+        // check fetches from the network, install starts the helper.
+        {"/management/v1/suite/{sub}", "/management/suite/{sub}", &match_suite_tail, kGet | kWrite,
+         G::BeforeVerbCheck, "suite install", W::MethodNotAllowed, "Unsupported HTTP method for suite endpoint",
+         false, &call_with_match<&Router::handle_suite_install>, kSuiteSubs},
     };
     // clang-format on
     return kRoutes;
@@ -4402,21 +4417,57 @@ void Router::set_software_update_manager(std::unique_ptr<util::SoftwareUpdateMan
 
 namespace {
 
+std::optional<RigBusy> rig_busy_now() {
+    return rig_busy(alpacacore::management::DeviceRegistry::instance().get_all_devices());
+}
+
 // What the rig is busy with now, for the update card and right before an install (docs/software-update.md).
 std::optional<std::string> rig_busy_text() {
-    const auto busy = rig_busy(alpacacore::management::DeviceRegistry::instance().get_all_devices());
+    const auto busy = rig_busy_now();
     return busy ? std::optional<std::string>(busy->text()) : std::nullopt;
 }
 
+// The same for the suite install, with the code that a client has its own words for (docs/suite-install.md).
+std::optional<util::SuiteBlock> suite_rig_check() {
+    const auto busy = rig_busy_now();
+    if (!busy) return std::nullopt;
+    return util::SuiteBlock{busy->activity == RigBusy::Activity::Tracking ? "tracking" : "busy", busy->text()};
+}
+
 }  // namespace
+
+void Router::set_suite_install_manager(std::unique_ptr<util::SuiteInstallManager> manager) {
+    suite_install_ = std::move(manager);
+}
+
+Response Router::handle_suite_install(const Request& request, const RouteMatch& match, std::uint32_t server_tx_id) {
+    // Unauthenticated like handle_software_update(), and bounded the same way: no field of the request is read, the
+    // helper unit installs fixed packages from the host's own signed apt sources, and the polkit rule lets the
+    // service user start that unit and nothing else of it.
+    const ManagementCall call(request, server_tx_id);
+    if (!suite_install_) return call.error(util::ErrorCode::NOT_IMPLEMENTED, "Suite install not configured");
+
+    const std::string& sub = match.method_name;
+    try {
+        // The route table has refused every other verb of these three.
+        if (sub == "status") return call.ok(suite_install_->status(suite_rig_check));
+        if (sub == "check") return call.ok(suite_install_->check(suite_rig_check));
+        if (sub == "install") return call.ok(suite_install_->install(suite_rig_check));
+        return call.error(util::ErrorCode::INVALID_VALUE, "Unknown suite endpoint: " + sub);
+    } catch (const util::SoftwareUpdateError& e) {
+        return call.error(e.alpaca_error(), e.what());
+    } catch (const std::exception& e) {
+        return call.error(util::ErrorCode::DRIVER_ERROR, std::string("Suite install (internal): ") + e.what());
+    }
+}
 
 Response Router::handle_software_update(const Request& request, const RouteMatch& match, std::uint32_t server_tx_id) {
     // Unauthenticated like every other management endpoint (trusted-LAN
     // threat model, see handle_sync_time). What a caller can make happen is
     // bounded outside this process: the helper unit installs one fixed
     // package from the host's own signed apt sources, and the polkit rule
-    // lets the service user start three units and nothing else: the update
-    // unit and the two channel instances. The channel route takes no request
+    // lets the service user start four units and nothing else: the update
+    // unit, the two channel instances and the suite unit. The channel route takes no request
     // text into a unit name (a two-entry table picks it). The check is
     // read-only.
     const ManagementCall call(request, server_tx_id);
@@ -4432,6 +4483,10 @@ Response Router::handle_software_update(const Request& request, const RouteMatch
     const bool is_put = request.method() == HttpMethod::PUT || request.method() == HttpMethod::POST;
 
     try {
+        // One root helper at a time: apt would keep the second waiting and then fail it.
+        if ((sub == "install" || sub == "channel") && is_put && suite_install_ && suite_install_->running()) {
+            return fail(util::ErrorCode::INVALID_OPERATION, "Ara is being installed; try again when it has finished");
+        }
         nlohmann::json value;
         if (sub == "status" && is_get) {
             value = software_update_->status();

@@ -1,0 +1,74 @@
+{
+  "missing": {
+    "ContractVersion": 1,
+    "Packages": [
+      {"Name": "alpacabridge", "Title": "AlpacaBridge", "InstalledVersion": "7.1.0", "LatestVersion": "7.1.0"},
+      {"Name": "openastroara-server", "Title": "Ara Server", "InstalledVersion": null, "LatestVersion": "0.9.0"},
+      {"Name": "openastro-guider", "Title": "Ara Guider", "InstalledVersion": null, "LatestVersion": "3.1.0"}
+    ],
+    "Missing": ["openastroara-server", "openastro-guider"],
+    "CheckedAt": 1790535600,
+    "CheckInProgress": false,
+    "CheckError": null,
+    "CanInstall": true,
+    "BlockedCode": null,
+    "BlockedText": null,
+    "Installer": {
+      "State": "idle",
+      "Step": null,
+      "StepIndex": 0,
+      "StepCount": 6,
+      "FailureCode": null,
+      "Detail": "",
+      "Log": ""
+    }
+  },
+  "running": {
+    "ContractVersion": 1,
+    "Packages": [
+      {"Name": "alpacabridge", "Title": "AlpacaBridge", "InstalledVersion": "7.1.0", "LatestVersion": "7.1.0"},
+      {"Name": "openastroara-server", "Title": "Ara Server", "InstalledVersion": null, "LatestVersion": "0.9.0"},
+      {"Name": "openastro-guider", "Title": "Ara Guider", "InstalledVersion": null, "LatestVersion": "3.1.0"}
+    ],
+    "Missing": ["openastroara-server", "openastro-guider"],
+    "CheckedAt": 1790535600,
+    "CheckInProgress": false,
+    "CheckError": null,
+    "CanInstall": false,
+    "BlockedCode": "other_update_running",
+    "BlockedText": "The installation is already running.",
+    "Installer": {
+      "State": "running",
+      "Step": "download",
+      "StepIndex": 2,
+      "StepCount": 6,
+      "FailureCode": null,
+      "Detail": "Downloading.",
+      "Log": "=== STEP: check 2026-12-25T16:36:10Z\n=== STEP: download 2026-12-25T16:36:11Z\n"
+    }
+  },
+  "failed": {
+    "ContractVersion": 1,
+    "Packages": [
+      {"Name": "alpacabridge", "Title": "AlpacaBridge", "InstalledVersion": "7.1.0", "LatestVersion": "7.1.0"},
+      {"Name": "openastroara-server", "Title": "Ara Server", "InstalledVersion": "0.9.0", "LatestVersion": "0.9.0"},
+      {"Name": "openastro-guider", "Title": "Ara Guider", "InstalledVersion": "3.1.0", "LatestVersion": "3.1.0"}
+    ],
+    "Missing": [],
+    "CheckedAt": 1790535600,
+    "CheckInProgress": false,
+    "CheckError": null,
+    "CanInstall": true,
+    "BlockedCode": null,
+    "BlockedText": null,
+    "Installer": {
+      "State": "failed",
+      "Step": "verify",
+      "StepIndex": 6,
+      "StepCount": 6,
+      "FailureCode": "start_failed",
+      "Detail": "Ara Server is installed but does not answer.",
+      "Log": "=== STEP: verify 2026-12-25T16:39:00Z\n=== RESULT: failure 2026-12-25T16:39:07Z code=start_failed Ara Server is installed but does not answer.\n"
+    }
+  }
+}
