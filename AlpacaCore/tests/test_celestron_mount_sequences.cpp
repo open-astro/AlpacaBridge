@@ -22,6 +22,7 @@
 #include <future>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <vector>
@@ -294,15 +295,21 @@ public:
         CHECK(driver().get_tracking());
     }
 
+    // Moves the clock past the pulse, also while a driver thread does not settle.
+    void end_pulse() { clock_.advance(30s); }
+
     void require_idle() {
         REQUIRE(until([&] { return !driver().get_slewing(); }));
     }
 
-    // Whether a tracking write was the last of the tracking and stop commands since the last call.
+    // Whether a tracking write was the last of the tracking and stop commands since the last call. The status poll can
+    // send a pass-through read (P) at any time, so only the rate commands of a stop count.
     bool tracking_sent_last() {
         bool last = false;
         for (const auto& command : take_commands()) {
-            if (command[0] == 'M' || command[0] == 'P') last = false;
+            const bool sets_rate = command[0] == 'P' && command.size() > 3 &&
+                                   std::string_view("\x24\x25\x06\x07").find(command[3]) != std::string_view::npos;
+            if (command[0] == 'M' || sets_rate) last = false;
             if (command[0] == 'T') last = true;
         }
         return last;
@@ -844,6 +851,58 @@ TEST_CASE("Celestron NexStar - the end of the last jog leaves a PulseGuide on th
         return tracks;
     };
     REQUIRE(m.until(tracks_after_the_pulse, std::chrono::minutes(1)));
+}
+
+// The clock stands still, so only the Disconnect can end the check's wait for the pulse.
+TEST_CASE("Celestron NexStar - a Disconnect ends a stop check that waits for a PulseGuide (#4068)",
+          "[celestron][telescope][unit][pulseguide]") {
+    StoppedTrackingMount m;
+    m.jog_both_axes();
+    m.stop_jog(1);
+    m.driver().pulse_guide(0, 20000);
+    m.driver().move_axis(0, 0.0);
+    REQUIRE(m.driver().get_is_pulse_guiding());
+    auto disconnect = std::async(
+        std::launch::async, [&] { return alpacacore::test::worker_code_of([&] { m.driver().set_connected(false); }); });
+    const auto returned = [&] { return disconnect.wait_for(0s) == std::future_status::ready; };
+    CHECK(alpacacore::test::wait_until(returned));
+    m.end_pulse();  // frees a Disconnect that did not return
+    CHECK(disconnect.get() == 0);
+    CHECK_FALSE(m.driver().get_connected());
+}
+
+TEST_CASE("Celestron NexStar - a stop check that cannot start says that tracking may be off (#4068)",
+          "[celestron][telescope][unit]") {
+    const bool after_goto = GENERATE(true, false);  // a jog alone owes no tracking
+    CAPTURE(after_goto);
+    StoppedTrackingMount m;
+    if (after_goto) {
+        m.jog_both_axes();
+        m.stop_jog(0);
+    } else {
+        m.jog(1);
+    }
+    std::atomic<bool> refuse{true};
+    celestron::nexstar_seams_for_testing(m.driver()).stop_verify_spawn.set([&](std::function<void()> body) {
+        if (refuse.load()) throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        return std::thread(std::move(body));
+    });
+    if (after_goto) {
+        m.stop_jog(1);
+    } else {
+        m.call([&] { m.driver().abort_slew(); });
+    }
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { (void)m.driver().get_slewing(); }, &message) ==
+          alpacacore::AlpacaError::DriverException);
+    CAPTURE(message);
+    CHECK(message.find("the stop check did not start") != std::string::npos);
+    CHECK(message.ends_with("; tracking may be off") == after_goto);
+    CHECK(m.state().tracking == !after_goto);
+    refuse.store(false);
+    m.call([&] { m.driver().abort_slew(); });  // the next stop starts its check
+    REQUIRE(m.until([&] { return m.state().tracking; }));
+    m.require_idle();
 }
 
 TEST_CASE("Celestron NexStar - a failed AbortSlew is sent again at once beside a PulseGuide (#4068)",
