@@ -424,7 +424,8 @@ std::vector<iOptronNetworkHostInfo> enumerate_ioptron_network_hosts() {
                 pfds[i].revents = 0;
             }
             util::poll_until(pfds.data(), pfds.size(),
-                             std::chrono::steady_clock::now() + std::chrono::milliseconds(KNOWN_ADDR_TIMEOUT_MS));
+                             std::chrono::steady_clock::now() +
+                                 hooks.connect_wait.value_or(std::chrono::milliseconds(KNOWN_ADDR_TIMEOUT_MS)));
 
             for (std::size_t i = 0; i < pending.size(); ++i) {
                 bool connected = false;
@@ -568,7 +569,8 @@ std::vector<iOptronNetworkHostInfo> enumerate_ioptron_network_hosts() {
             }
 
             util::poll_until(pfds.data(), pfds.size(),
-                             std::chrono::steady_clock::now() + std::chrono::milliseconds(CONNECT_TIMEOUT_MS));
+                             std::chrono::steady_clock::now() +
+                                 hooks.connect_wait.value_or(std::chrono::milliseconds(CONNECT_TIMEOUT_MS)));
 
             for (std::size_t i = 0; i < pending.size(); ++i) {
                 bool connected = false;
