@@ -463,11 +463,12 @@ TEST_CASE("OnStep home watch - a reconnect reads the flags again", "[onstep][tel
     CHECK_NOTHROW(rig.driver->get_slewing());  // the new value is in use: not watched
 }
 
-// A home on the switches shows 'N' (no GOTO) and 'h' for the whole search (hardware, DIY OnStepX 10.30h: "nNphgvEo180"),
-// so Slewing, which follows the GOTO, read false after the first second. While the FindHome this driver started is
-// watched, Slewing stays true: through the search, through the move to the sense offset that shows nothing, until 'H'.
-// Falsified by: get_slewing_locked() dropping the "watched_motion_->saw_switch_home" term (the sense-offset frame reads
-// not slewing) or the "status.is_homing" term (the whole search reads not slewing, and the hand-controller section).
+// A home on the switches shows 'N' (no GOTO) and 'h' for the whole search (hardware, DIY OnStepX 10.30h:
+// "nNphgvEo180"), so Slewing, which follows the GOTO, read false after the first second. While the FindHome this driver
+// started is watched, Slewing stays true: through the search, through the move to the sense offset that shows nothing,
+// until 'H'. Falsified by: get_slewing_locked() dropping the "watched_motion_->saw_switch_home" term (the sense-offset
+// frame reads not slewing) or the "status.is_homing" term (the whole search reads not slewing, and the hand-controller
+// section).
 TEST_CASE("OnStep home watch - Slewing stays true through a switch home until it ends",
           "[onstep][telescope][snapshot][limit-stop]") {
     Rig rig;
@@ -494,18 +495,19 @@ TEST_CASE("OnStep home watch - Slewing stays true through a switch home until it
     }
 }
 
-// Bug b: a switch home stopped by a limit switch ended with ":GU# nNpvET1:3" and no 'h' or 'H'; it stayed unfailed until
-// the bound. OnStepX writes the limit codes as they stand (Limits.cpp poll()), so that code is a limit holding now and
-// the home fails at once. OnStep 4.x latches its codes: left to the bound. A switch home ending 'H' with a code standing
-// fails on OnStepX (OnStepX before 76a6e0a8, 10.30f, re-zeroes a limit-stopped home, so it shows 'H'); a GOTO home or
-// 4.x with 'H' and a code stays reached.
-// Falsified by: note_motion_end_locked() dropping the "onstepx_ && reason != nullptr" arm for a watched switch home
-// (the OnStepX section reads no failure), or dropping its "onstepx_ &&" (the 4.x section fails at once); dropping
-// the "!(onstepx_ && watched.saw_switch_home && reason != nullptr)" guard on is_at_home (the 'H' with a limit code
-// section reads home); dropping its "watched.saw_switch_home" (the GOTO home 'H' section fails); dropping its
-// "onstepx_" (the 4.x 'H' section fails); dropping its "reason != nullptr" (the 'H' with no code section fails).
-TEST_CASE("OnStep home watch - an OnStepX switch home that ends at a limit switch fails at once, 4.x waits for the bound",
-          "[onstep][telescope][snapshot][limit-stop]") {
+// Bug b: a switch home stopped by a limit switch ended with ":GU# nNpvET1:3" and no 'h' or 'H'; it stayed unfailed
+// until the bound. OnStepX writes the limit codes as they stand (Limits.cpp poll()), so that code is a limit holding
+// now and the home fails at once. OnStep 4.x latches its codes: left to the bound. A switch home ending 'H' with a code
+// standing fails on OnStepX (OnStepX before 76a6e0a8, 10.30f, re-zeroes a limit-stopped home, so it shows 'H'); a GOTO
+// home or 4.x with 'H' and a code stays reached. Falsified by: note_motion_end_locked() dropping the "onstepx_ &&
+// reason != nullptr" arm for a watched switch home (the OnStepX section reads no failure), or dropping its "onstepx_
+// &&" (the 4.x section fails at once); dropping the "!(onstepx_ && watched.saw_switch_home && reason != nullptr)" guard
+// on is_at_home (the 'H' with a limit code section reads home); dropping its "watched.saw_switch_home" (the GOTO home
+// 'H' section fails); dropping its "onstepx_" (the 4.x 'H' section fails); dropping its "reason != nullptr" (the 'H'
+// with no code section fails).
+TEST_CASE(
+    "OnStep home watch - an OnStepX switch home that ends at a limit switch fails at once, 4.x waits for the bound",
+    "[onstep][telescope][snapshot][limit-stop]") {
     Rig rig;
     SECTION("OnStepX") {
         connect_rates(rig);
@@ -516,8 +518,9 @@ TEST_CASE("OnStep home watch - an OnStepX switch home that ends at a limit switc
         show(rig, "nNpEW183#");  // no 'h', no 'g', no 'H', general error 3
         const auto [code, message] = thrown_by([&] { (void)rig.driver->get_at_home(); });
         CHECK(code == alpacacore::AlpacaError::DriverException);
-        CHECK(contains(message, "FindHome failed: the mount ended the home without reaching home "
-                                "(:GU# general error 3, at a limit switch)"));
+        CHECK(contains(message,
+                       "FindHome failed: the mount ended the home without reaching home "
+                       "(:GU# general error 3, at a limit switch)"));
         CHECK(thrown_by([&] { (void)rig.driver->get_slewing(); }).first == alpacacore::AlpacaError::DriverException);
     }
     SECTION("OnStepX, a stop code that does not stop a home is left to the bound") {
@@ -537,8 +540,9 @@ TEST_CASE("OnStep home watch - an OnStepX switch home that ends at a limit switc
         show(rig, "nNpHEo183#");
         const auto [code, message] = thrown_by([&] { (void)rig.driver->get_at_home(); });
         CHECK(code == alpacacore::AlpacaError::DriverException);
-        CHECK(contains(message, "FindHome failed: the mount ended the home on a limit stop "
-                                "(:GU# general error 3, at a limit switch)"));
+        CHECK(contains(message,
+                       "FindHome failed: the mount ended the home on a limit stop "
+                       "(:GU# general error 3, at a limit switch)"));
     }
     SECTION("OnStepX, 'H' with no code after a switch home is home") {
         connect_rates(rig);

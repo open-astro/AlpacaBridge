@@ -3661,10 +3661,10 @@ private:
     //   "Correct homing lifecycle and coordinate trust": Home.cpp guideDone(false) calls reset(isRequestWithReset), so
     //   a limit-stopped home shows 'H'; 10.30e and earlier, the 10.23a HM-17). From 10.30f a failed switch home
     //   leaves the axes where they stopped and keeps only `failed` (10.30h guideDone() does not reset(); `H` needs
-    //   isHome(), the trusted coordinates at home), so 'H' is not shown there. Either way the limit code, still standing, is open now (not
-    //   latched), so a switch home that ends with 'H' and that code did not reach home on its own. A GOTO home ending
-    //   'H' with a code stays reached, and so does OnStep 4.x (latched codes). A failure with no limit code (the search
-    //   limit, a handset abort) shows nothing and stays with the bound.
+    //   isHome(), the trusted coordinates at home), so 'H' is not shown there. Either way the limit code, still
+    //   standing, is open now (not latched), so a switch home that ends with 'H' and that code did not reach home on
+    //   its own. A GOTO home ending 'H' with a code stays reached, and so does OnStep 4.x (latched codes). A failure
+    //   with no limit code (the search limit, a handset abort) shows nothing and stays with the bound.
     // Every status read reaches here: the poll's before its restore decision, and the control paths' through
     // note_status_read_locked(). `position` is where the mount was read with the status (the poll's frame); without
     // it a slew that needs it reads :GRa#/:GDe# now (every caller holds the operation lock), and if that fails the
