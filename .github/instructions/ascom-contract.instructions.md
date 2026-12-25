@@ -250,7 +250,9 @@ read that invents a value. Clear the kept error in the connect/teardown path as 
 site on its own. Precedent: the QHY CFW3 `Position` (`move_failure_`), the Gemini flat panel. A pulse that
 stops short is a failed operation too: `IsPulseGuiding` raises it, and RightAscension and Declination leave out
 the part that was not sent. A Park or FindHome whose mount stops without reporting parked or home has failed:
-`Slewing` raises it once `util::kArrivalStatusGrace` passed with no such report (#3907).
+`Slewing` raises it once `util::kArrivalStatusGrace` passed with no such report (#3907). The ZWO AM5N Park is the
+exception: that mount may never report parked, so the driver takes a mount that moved after the Park and then stopped
+for parked ([ZWO](zwo.instructions.md), `kInfersParked` in `test_zwo_mount_sequences.cpp`).
 
 ### A cover is reported as it is (CoverCalibrator drivers)
 
