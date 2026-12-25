@@ -70,16 +70,16 @@ nlohmann::json or_null(const std::optional<std::string>& text) {
     return text ? nlohmann::json(*text) : nlohmann::json(nullptr);
 }
 
-std::string check_failure_code(FetchFailure failure) {
+SuiteBlock check_block(FetchFailure failure) {
     switch (failure) {
         case FetchFailure::NoInternet:
-            return "no_internet";
+            return {"no_internet", "This computer has no internet connection."};
         case FetchFailure::ClockWrong:
-            return "clock_wrong";
+            return {"clock_wrong", "The clock of this computer is wrong. Set the time, then try again."};
         case FetchFailure::ServerUnreachable:
             break;
     }
-    return "server_unreachable";
+    return {"server_unreachable", "The download server does not answer. Try again later."};
 }
 
 }  // namespace
@@ -179,19 +179,19 @@ std::optional<SuiteBlock> SuiteInstallManager::block_locked(const Reading& now) 
     if (now.state == "unavailable") {
         return SuiteBlock{"internal", "This AlpacaBridge was not installed as a package and cannot install Ara."};
     }
+    if (now.state == "running" || install_in_flight_) {
+        // The helper asks here, in the middle of its run, whether the rig started to work.
+        return now.rig ? now.rig : SuiteBlock{"other_update_running", "The installation is already running."};
+    }
     const bool complete = std::all_of(now.installed.begin(), now.installed.end(), [](const auto& v) { return !!v; });
     // After a failed run a second one starts and checks the services again, whatever is installed.
     if (complete && now.state != "failed") return SuiteBlock{"nothing_missing", "Everything is installed."};
-    // Before "running": the helper asks here, in the middle of its run, whether the rig started to work.
     if (now.rig) return now.rig;
-    if (now.state == "running" || install_in_flight_) {
-        return SuiteBlock{"other_update_running", "The installation is already running."};
-    }
     if (now.other_update) {
         return SuiteBlock{"other_update_running", "An update is running. Try again when it has finished."};
     }
     if (complete || !checked_locked(now.channel)) return std::nullopt;
-    if (check_failure_) return check_failure_;
+    if (check_block_) return check_block_;
     for (std::size_t i = 0; i < kSuitePackages.size(); ++i) {
         if (!now.installed[i] && !latest_[i]) {
             return SuiteBlock{"not_on_server",
@@ -219,20 +219,21 @@ nlohmann::json SuiteInstallManager::status_locked(const Reading& now) const {
             ? nlohmann::json(std::chrono::duration_cast<std::chrono::seconds>(checked_at_->time_since_epoch()).count())
             : nlohmann::json(nullptr);
     out["CheckInProgress"] = check_in_flight_;
-    out["CheckError"] = check_failure_ ? nlohmann::json(check_failure_->text) : nlohmann::json(nullptr);
+    out["CheckError"] = or_null(check_error_);
     const auto block = block_locked(now);
     out["CanInstall"] = !block;
     out["BlockedCode"] = block ? nlohmann::json(block->code) : nlohmann::json(nullptr);
     out["BlockedText"] = block ? nlohmann::json(block->text) : nlohmann::json(nullptr);
     const auto& step = now.transcript.step;
     const auto& failure = now.transcript.failure_code;
-    out["Installer"] = {{"State", now.state},
-                        {"Step", step ? nlohmann::json(kSuiteSteps[*step]) : nlohmann::json(nullptr)},
-                        {"StepIndex", step ? *step + 1 : 0},
-                        {"StepCount", kSuiteSteps.size()},
-                        {"FailureCode", failure.empty() ? nlohmann::json(nullptr) : nlohmann::json(failure)},
-                        {"Detail", now.detail},
-                        {"Log", tail_of(now.log, kLogTailBytes)}};
+    nlohmann::json& installer = out["Installer"];
+    installer["State"] = now.state;
+    installer["Step"] = step ? nlohmann::json(kSuiteSteps[*step]) : nlohmann::json(nullptr);
+    installer["StepIndex"] = step ? *step + 1 : 0;
+    installer["StepCount"] = kSuiteSteps.size();
+    installer["FailureCode"] = failure.empty() ? nlohmann::json(nullptr) : nlohmann::json(failure);
+    installer["Detail"] = now.detail;
+    installer["Log"] = tail_of(now.log, kLogTailBytes);
     return out;
 }
 
@@ -246,6 +247,7 @@ void SuiteInstallManager::fetch_index() {
     const UpdateChannel channel = installer_->read_channel();
     const bool stock = settings_.packages_url == kDefaultPackagesUrl;
     std::array<std::optional<std::string>, kSuitePackages.size()> latest;
+    std::optional<std::string> error;
     std::optional<SuiteBlock> failure;
     try {
         const std::string index = installer_->fetch_url(stock ? channel_packages_url(channel) : settings_.packages_url,
@@ -254,7 +256,8 @@ void SuiteInstallManager::fetch_index() {
                        [&index](const SuitePackage& package) { return find_package_version(index, package.name); });
         log_info("Suite install check: the download server was read");
     } catch (const UpdateFetchError& e) {
-        failure = SuiteBlock{check_failure_code(e.failure()), e.what()};
+        error = e.what();
+        failure = check_block(e.failure());
         // A client starts each check, so its failures are not WARNING (decision 0007 rule 9).
         log_info(e.what());
     }
@@ -262,7 +265,8 @@ void SuiteInstallManager::fetch_index() {
     checked_at_ = std::chrono::system_clock::now();
     checked_channel_ = channel;
     latest_ = std::move(latest);
-    check_failure_ = std::move(failure);
+    check_error_ = std::move(error);
+    check_block_ = std::move(failure);
 }
 
 nlohmann::json SuiteInstallManager::check(const SuiteRigCheck& rig_check) {
@@ -270,10 +274,9 @@ nlohmann::json SuiteInstallManager::check(const SuiteRigCheck& rig_check) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (settings_.packages_url.empty()) {
-            // Without a code: the helper reads the server through apt and may still install.
-            check_failure_ = SuiteBlock{"",
-                                        "Checking the download server is turned off in the server configuration "
-                                        "(update_packages_url is empty)"};
+            // It blocks nothing: the helper reads the server through apt.
+            check_error_ =
+                "Checking the download server is turned off in the server configuration (update_packages_url is empty)";
         } else {
             fetch = !std::exchange(check_in_flight_, true);
         }

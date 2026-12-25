@@ -292,7 +292,8 @@ int main() {
             const auto status = host.check();
             EXPECT(status["CheckError"] == "Update check failed: scripted");
             EXPECT(status["BlockedCode"] == code);
-            EXPECT(status["BlockedText"] == status["CheckError"]);
+            // The technical reason for a bug report, plain words for the page.
+            EXPECT(status["BlockedText"].get<std::string>().find("scripted") == std::string::npos);
             EXPECT(status["CanInstall"] == false && status["CheckInProgress"] == false);
         }
         host.installer->fetch_failure.reset();
@@ -321,6 +322,7 @@ int main() {
         bool release = false;
         host.installer->on_fetch = [&] {
             std::unique_lock<std::mutex> lock(m);
+            if (parked) return;  // only the first one waits
             parked = true;
             cv.notify_all();
             cv.wait(lock, [&] { return release; });
@@ -370,6 +372,12 @@ int main() {
              [](Host& h) {
                  h.installer->fetch_failure = FetchFailure::NoInternet;
                  h.check();
+             }},
+            // The packages are in, the services are still being checked.
+            {"other_update_running",
+             [](Host& h) {
+                 h.installer->state.state = "running";
+                 h.installed(kAll);
              }},
             // The helper asks in the middle of its own run whether the rig started to work.
             {"busy",
@@ -436,6 +444,7 @@ int main() {
         EXPECT(number == ErrorCode::DRIVER_ERROR);
         EXPECT(text == "could not start: Access denied");
         host.installer->start_refused = false;
+        EXPECT(host.status()["BlockedCode"].is_null());
         host.install();
         EXPECT(host.installer->starts == 2);
     }

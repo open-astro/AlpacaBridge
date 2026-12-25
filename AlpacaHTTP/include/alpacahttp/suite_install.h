@@ -150,11 +150,13 @@ private:
     std::mutex mutex_;
     bool check_in_flight_ = false;
     bool install_in_flight_ = false;
-    // The last check: when, of which channel, what it found or why it failed.
+    // The last check: when, of which channel, what it found, or why it failed
+    // and what that blocks.
     std::optional<std::chrono::system_clock::time_point> checked_at_;
     std::optional<UpdateChannel> checked_channel_;
     std::array<std::optional<std::string>, kSuitePackages.size()> latest_;
-    std::optional<SuiteBlock> check_failure_;  // no code: it stops no install
+    std::optional<std::string> check_error_;
+    std::optional<SuiteBlock> check_block_;
 };
 
 }  // namespace alpacahttp::util

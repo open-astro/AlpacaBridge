@@ -226,13 +226,15 @@ struct CurlHandle {
 
 FetchFailure fetch_failure(const SoftwareUpdateSystemCalls& calls, CURL* handle, CURLcode result) {
     if (result == CURLE_COULDNT_RESOLVE_HOST) return FetchFailure::NoInternet;
-    // X509_V_ERR_CERT_NOT_YET_VALID (openssl/x509_vfy.h, not a build dependency): this host's clock is behind the
-    // certificate, as on a board without a clock chip. A clock that is ahead reads as an expired certificate, which
-    // may just as well be the server's fault.
-    constexpr long kCertificateNotYetValid = 9;
+    // A certificate that is not valid yet: this host's clock is behind, as on a board without a clock chip. A clock
+    // that is ahead reads as an expired certificate, which may just as well be the server's fault. debian/control
+    // allows either flavour of libcurl, and neither's TLS header is a build dependency.
+    constexpr long kOpensslNotYetValid = 9;         // X509_V_ERR_CERT_NOT_YET_VALID
+    constexpr long kGnutlsNotActivated = 1L << 9U;  // GNUTLS_CERT_NOT_ACTIVATED, one of several flags
     long verify_result = 0;
     calls.curl_getinfo(handle, CURLINFO_SSL_VERIFYRESULT, &verify_result);
-    return verify_result == kCertificateNotYetValid ? FetchFailure::ClockWrong : FetchFailure::ServerUnreachable;
+    const bool clock_wrong = verify_result == kOpensslNotYetValid || (verify_result & kGnutlsNotActivated) != 0;
+    return clock_wrong ? FetchFailure::ClockWrong : FetchFailure::ServerUnreachable;
 }
 
 struct BusHandle {

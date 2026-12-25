@@ -296,6 +296,7 @@ if [ "${#missing[@]}" -gt 0 ]; then
     # once more, right before the first change.
     step prepare
     blocked="$(http GET 127.0.0.1 "$(bridge_port)" /management/v1/suite/status | grep -o '"BlockedCode":"[a-z_]*"')"
+    echo "=== AlpacaBridge says ${blocked:-nothing}"
     case "$blocked" in
         *'"busy"') fail busy "The telescope or a camera is working. Try again when it has finished." ;;
         *'"tracking"') fail tracking "The mount is tracking. Stop tracking, then try again." ;;

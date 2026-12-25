@@ -1906,6 +1906,8 @@ int main() {
         EXPECT(fault() == FetchFailure::ServerUnreachable);
         fake.responses[url] = {CURLE_PEER_FAILED_VERIFICATION, 0, "", 9};  // not yet valid
         EXPECT(fault() == FetchFailure::ClockWrong);
+        fake.responses[url] = {CURLE_PEER_FAILED_VERIFICATION, 0, "", 512 | 2};  // the same from a GnuTLS libcurl
+        EXPECT(fault() == FetchFailure::ClockWrong);
         fake.responses[url] = {CURLE_PEER_FAILED_VERIFICATION, 0, "", 10};  // expired
         EXPECT(fault() == FetchFailure::ServerUnreachable);
         EXPECT(fake.live() == 0);
