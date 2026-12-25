@@ -201,7 +201,10 @@ helper script, and a second polkit rule
 (`50-alpacabridge-update.rules`) lets the service user start exactly that unit
 and the two update-channel instances (`alpacabridge-channel@stable.service`, `@beta.service`, which add or remove the beta apt source) and nothing else. The version check needs no privilege at all: it fetches the
 repository's `Packages` index with libcurl in-process. Routes live under
-`/management/v1/update/`.
+`/management/v1/update/`. The suite install (`src/util/suite_install.cpp`,
+[suite-install.md](suite-install.md)) uses the same mechanism with one more
+unit, `alpacabridge-suite.service`: it installs the Ara packages that the board
+does not have, for the Ara app, under `/management/v1/suite/`.
 
 Every state-changing management request carries a CSRF guard (browser
 `Origin` header must match `Host`, else 403); the surface is otherwise

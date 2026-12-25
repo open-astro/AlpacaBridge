@@ -43,10 +43,13 @@ cannot run `apt` and cannot use `sudo`. The feature is split along that line:
   verb falls through to the default (admin authentication), which a service
   user cannot satisfy. This is the same shape as the WiFi card's
   NetworkManager rule and requires the `polkitd` package. The same rule also
-  answers `YES` for the `start` verb on exactly two more units,
-  `alpacabridge-channel@stable.service` and `alpacabridge-channel@beta.service`
-  (string equality, no prefix or pattern match), described under
-  [Update channel](#update-channel).
+  answers `YES` for the `start` verb on exactly three more units (string
+  equality, no prefix or pattern match):
+  `alpacabridge-channel@stable.service` and `alpacabridge-channel@beta.service`,
+  described under [Update channel](#update-channel), and
+  `alpacabridge-suite.service`, which installs the missing Ara parts
+  ([suite-install.md](suite-install.md)). An update and a channel switch are
+  refused while that one runs.
 
 The helper unit is outside `alpacabridge.service`'s control group, so it
 survives the restart that the new package's `postinst` performs part-way
