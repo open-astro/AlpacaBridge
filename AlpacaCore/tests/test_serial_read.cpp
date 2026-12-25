@@ -15,6 +15,7 @@
 
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_read.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <sys/socket.h>
@@ -29,7 +30,9 @@
 #include <vector>
 
 #include "catch2_compat.h"
+#include "driver_rig.h"
 #include "fake_pty_write.h"
+#include "signal_storm.h"
 
 using namespace std::chrono_literals;
 using alpacacore::test::PtyPair;
@@ -444,7 +447,7 @@ TEST_CASE("read_until - a signal during the wait is retried on a tty", "[serial]
     CHECK(bytes == "ok#");
 }
 
-// Falsified by: serial_read.h read_until_impl() treating EINTR as an error instead of retrying
+// Falsified by: serial_read.h poll_until() and read_until_impl() both not retrying EINTR
 TEST_CASE("read_until_socket - a signal during the wait is retried", "[serial][serial_read][issue1604]") {
     SocketPair sp;
     std::string bytes;
@@ -453,6 +456,24 @@ TEST_CASE("read_until_socket - a signal during the wait is retried", "[serial][s
                             [&] { feed(sp.b, "ok#"); }, &bytes);
     CHECK(outcome == ReadOutcome::Terminator);
     CHECK(bytes == "ok#");
+}
+
+// #4069: the wait goes on after a signal, and the signals do not move its end.
+TEST_CASE("poll_until - signals neither end the wait nor extend it (#4069)", "[serial][serial_read]") {
+    SocketPair sp;
+    pollfd pfd{};
+    pfd.fd = sp.a;
+    pfd.events = POLLIN;
+    const alpacacore::test::SignalStorm signals;
+
+    const auto start = Clock::now();
+    alpacacore::test::CaseWatchdog watchdog(20s);  // a wait that starts again at each signal never ends
+    CHECK(alpacacore::util::poll_until(&pfd, 1, start + 100ms) == 0);
+    CHECK(Clock::now() - start >= 100ms);
+
+    feed(sp.b, "x");
+    CHECK(alpacacore::util::poll_until(&pfd, 1, Clock::now() + 5s) == 1);
+    CHECK((pfd.revents & POLLIN) != 0);
 }
 
 // ReadSpec::late_byte_grace (issue #1686): the byte in flight when the timeout runs out settles the read. Each case
