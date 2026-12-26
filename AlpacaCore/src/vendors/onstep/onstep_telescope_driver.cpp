@@ -1511,13 +1511,6 @@ public:
         ensure_status_read_locked("Tracking", /*refuse=*/tracking);
         if (tracking) {
             check_not_parked_locked("Tracking");
-            // Tracking=false and every other write stay allowed; OnStepX would switch tracking on and turn it off
-            // again.
-            if (limit_switch_open_locked()) {
-                throw AlpacaException(
-                    "Tracking cannot be turned on while a limit switch is open (:GU# general error 3)",
-                    AlpacaError::InvalidOperation);
-            }
         }
         // The reply is read, not drained: OnStep 4.x refuses :ST while slewing
         // (#1379); the internal tracking restores stay blind.
@@ -4027,6 +4020,9 @@ private:
     struct PulseGateChecks : GateChecks {
         void check_tracking() const {
             // Before the Tracking test: with the switch open the cause is the limit, whatever Tracking reads.
+            // OnStepX's Guide::validate() refuses guide-rate moves on limits.isError(), which includes the limit
+            // switches (Guide.cpp ~398-407), so the pulse would move nothing. OnStep 4.x is excluded: its code 3 is
+            // latched until :Te#.
             if (driver.limit_switch_open_locked()) {
                 throw AlpacaException(
                     std::string(who) + " is not allowed while a limit switch is open (:GU# general error 3)",
@@ -4142,13 +4138,16 @@ private:
     bool tracking_as_served_locked() const { return frame_status_locked().is_tracking; }
 
     // OnStepX writes :GU# general error 3 only while a limit switch is open (Limits.cpp poll(): the error is rebuilt on
-    // every poll, not latched), and turns tracking off again within a poll or two ("tracking without limits
-    // disallowed"); a pulse guide moves nothing. OnStep 4.x latches its codes until :Te#, an unpark, a home reset or a
-    // reboot, so a code 3 there can be stale and refusing Tracking=true on it would block the :Te# that clears it:
-    // these limit refusals are OnStepX's only. Reads the served frame.
+    // every poll, not latched). A pulse guide is refused on it because OnStepX's Guide::validate() refuses guide-rate
+    // moves on limits.isError(), which includes the limit switches (Guide.cpp ~398-407): the pulse would move nothing.
+    // Tracking=true is not refused: OnStepX turns tracking off for a switch only through stopAxis1(GA_FORWARD) or, on a
+    // non-equatorial mount, either axis, and the driver cannot read the firmware's LIMIT_SENSE_STRICT. OnStep 4.x
+    // latches its codes until :Te#, an unpark, a home reset or a reboot, so a code 3 there can be stale and a refusal
+    // on it would block the :Te# that clears it: these limit refusals are OnStepX's only. Reads the served frame.
     bool limit_switch_open_locked() const { return onstepx_ && frame_status_locked().general_error == 3; }
 
-    // The Tracking refusal of a slew or a flip: when a limit switch is open, it names the cause too.
+    // The Tracking refusal of a slew or a flip: while a limit switch is open it names that too. OnStepX does not always
+    // turn tracking off for a switch, so the text only adds the switch to a refusal Tracking already caused.
     std::string tracking_required_text_locked(const char* who) const {
         std::string text = std::string(who) + " requires Tracking to be true";
         if (limit_switch_open_locked()) {
