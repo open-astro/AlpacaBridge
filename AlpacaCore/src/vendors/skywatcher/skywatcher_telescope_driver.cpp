@@ -5055,10 +5055,6 @@ private:
         return motion_owner_.stop_reason(claim) != util::StopReason::None;
     }
 
-    static bool same_claim(const util::MotionClaim& a, const util::MotionClaim& b) {
-        return a.axes == b.axes && a.generation == b.generation && a.cancels == b.cancels;
-    }
-
     static constexpr std::uint8_t axis_bit(int channel) {
         return channel == kAxisRa ? util::MotionOwner::kPrimaryAxis : util::MotionOwner::kSecondaryAxis;
     }
@@ -7358,12 +7354,8 @@ private:
         const std::lock_guard<std::mutex> start_lock(abort_verify_start_mutex_);
         {
             StateLock lock(lock_gate_, StateLock::Mode::State);
-            if (!connected_ || held_axes_locked(abort_generation) == 0) {
-                if (abort_braking_watch_ && same_claim(*abort_braking_watch_, abort_generation)) {
-                    abort_braking_watch_.reset();
-                }
-                return;
-            }
+            // A watch that holds no axis reads as ended already (abort_braking_locked()).
+            if (!connected_ || held_axes_locked(abort_generation) == 0) return;
         }
         try {
             abort_verify_.start(
