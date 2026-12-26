@@ -490,7 +490,7 @@ GPS module (see the vendor files). OnStep does not offer it yet.
 so a client (Ara) can tell whether a completed FindHome puts the mount at its true home whatever position it believed
 before. `sensor_search` is true only when FindHome is a search on the mount's own home or zero sensors; a slew to a
 stored or power-on home is false, since a lost or wrong position lands it somewhere else. The action reads only state
-the connect cached, never the wire. It is listed in `SupportedActions` and `CanAction` is true only while connected;
+the driver already holds (the connect's cache, or for OnStep the status frames this connection read), never the wire. It is listed in `SupportedActions` and `CanAction` is true only while connected;
 `NotConnected` otherwise. The format and the method words live in `util/findhome_sensor_search.h`; `model` is the
 mount model or code the answer depends on, else `""`. A client treats a missing action or a reply it cannot parse as
 false, and even when true trusts AtHome only after a FindHome it sent in this session that ended with no error.
@@ -502,7 +502,7 @@ false, and even when true trusts AtHome only after a FindHome it sent in this se
 | Celestron CGX USB | true | `home_switch_search` | Connect refuses a CGX whose home switches do not answer. |
 | Sky-Watcher direct | true when both axes report the home index feature (bit 0x04, the Wave) | `home_index_search` / `goto_stored_home` | AutoHome hunts the index sensors; other boards' FindHome is the count-frame goto to the power-on index. |
 | Bisque / TheSkyX | false | `external_find_home` | TheSkyX's Find Home on a Paramount is likely a homing-sensor search, but the driver cannot tell which mount TheSkyX drives and no Paramount run has verified it. |
-| OnStep | false | `goto_stored_home` | `:hC#` slews to the stored home; optional OnStepX home sensors are a build option the driver cannot read. |
+| OnStep | true once a status frame this connection read shows a home search (`h`, or `g` in a watched FindHome, with no GOTO; not a tangent-arm or sector-gear centring); a relink clears it | `home_switch_search` / `goto_stored_home` | The driver cannot read whether OnStepX has home sensors; `:hC#` slews to the stored home unless the frames show a switch search. |
 | ZWO AM | false | `goto_stored_home` | `:hC#` slews to the stored home. |
 | SynScan | false | `not_supported` | The handset has no home command (CanFindHome false). |
 | Rainbow Astro | true for the RST series and the MC700GEII | `home_switch_search` / `not_supported` | `:Ch#` runs the controller's home sensor search, ended by its `CH` report; the configured model decides, and the other MC models have no home sensor (CanFindHome false). Fake evidence only. |
