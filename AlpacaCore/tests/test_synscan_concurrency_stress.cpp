@@ -201,9 +201,9 @@ TEST_CASE("SynScan telescope - concurrent connect/disconnect/slew/pulse stress",
     // to be named. A real driver defect would show up as a code outside this
     // set, and guard.report() names every distinct one it saw.
     alpacacore::test::StressCallGuard guard{
-        alpacacore::AlpacaError::NotConnected,     alpacacore::AlpacaError::InvalidValue,
-        alpacacore::AlpacaError::InvalidOperation, alpacacore::AlpacaError::ValueNotSet,
-        alpacacore::AlpacaError::NotImplemented,   alpacacore::AlpacaError::DriverException};
+        alpacacore::AlpacaError::NotConnected, alpacacore::AlpacaError::InvalidValue,
+        alpacacore::AlpacaError::InvalidOperation, alpacacore::AlpacaError::NotImplemented,
+        alpacacore::AlpacaError::DriverException};
     alpacacore::test::run_lifecycle_stress(*driver, [&guard](AlpacaDriver& d) { telescope_operate(guard, d); });
 
     // open-astro#326: settle_connected() rather than a bare set_connected():
@@ -245,8 +245,8 @@ TEST_CASE("SynScan telescope - destruction ends an in-flight connect before the 
     auto driver = alpacacore::vendor::synscan::create_synscan_telescope(
         0, synscan_endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4);
     const AlpacaDriver& observed = *driver;
-    alpacacore::vendor::synscan::set_closing_hook_for_testing(*driver,
-                                                              [&observed] { CHECK_FALSE(observed.get_connecting()); });
+    alpacacore::vendor::synscan::seams_for_testing(*driver).closing.set(
+        [&observed] { CHECK_FALSE(observed.get_connecting()); });
     driver->connect();
     REQUIRE(driver->get_connecting());
     driver.reset();
@@ -291,9 +291,9 @@ TEST_CASE("SynScan telescope - handset muted and severed mid-storm, then relinke
     REQUIRE(alpacacore::test::settle_connected(*driver, true, 5s));
 
     alpacacore::test::StressCallGuard guard{
-        alpacacore::AlpacaError::NotConnected,     alpacacore::AlpacaError::InvalidValue,
-        alpacacore::AlpacaError::InvalidOperation, alpacacore::AlpacaError::ValueNotSet,
-        alpacacore::AlpacaError::NotImplemented,   alpacacore::AlpacaError::DriverException};
+        alpacacore::AlpacaError::NotConnected, alpacacore::AlpacaError::InvalidValue,
+        alpacacore::AlpacaError::InvalidOperation, alpacacore::AlpacaError::NotImplemented,
+        alpacacore::AlpacaError::DriverException};
 
     // Mute (and on alternate rounds sever) the handset while the lifecycle and operate threads run, and move the
     // task clock past the staleness bound so the lifecycle-churn phase races the poll against connect/disconnect. Each

@@ -412,10 +412,10 @@ TEST_CASE("Celestron CGX TCP driver - a motor fault report costs the reference",
         const double dec = rig.driver->get_declination();
         const int ra_labels = rig.adapter.count(kRa, 0x04);
         const int dec_labels = rig.adapter.count(kDec, 0x04);
-        cgx::set_coordinate_read_hook_for_testing(*rig.driver, report_motor_fault);
+        cgx::cgx_seams_for_testing(*rig.driver).coordinate_read.set(report_motor_fault);
         auto sync = std::async(std::launch::async, [&] { rig.driver->sync_to_coordinates(ra, dec); });
         alpacacore::test::drain_cgx_clock_task(sync, rig.clock);
-        cgx::set_coordinate_read_hook_for_testing(*rig.driver, nullptr);
+        cgx::cgx_seams_for_testing(*rig.driver).coordinate_read.set(nullptr);
         try {
             sync.get();
             FAIL("Sync used coordinates from the old session");
@@ -511,13 +511,7 @@ struct TcpArrivalRig {
         return alpacacore::test::step_cgx_motion(
             clock, [this](std::chrono::milliseconds elapsed) { advance(elapsed); }, done, 20ms);
     }
-    bool slew_ended() const {
-        try {
-            return !driver->get_slewing();
-        } catch (const alpacacore::AlpacaException&) {
-            return true;  // a failed slew ends too; the case reads the failure
-        }
-    }
+    bool slew_ended() const { return alpacacore::test::cgx_motion_ended(*driver); }
     // A slew to hour angle +1 (Normal), stepped until it ends.
     void slew() {
         target_ra = std::fmod(driver->get_sidereal_time() - 1.0 + 24.0, 24.0);
@@ -669,8 +663,7 @@ TEST_CASE("Celestron CGX WiFi Telescope Driver - Device metadata", "[celestron][
     auto driver = alpacacore::test::create_cgx_telescope_poll_held(3, wifi_info(1), clock);
     CHECK(driver->get_device_number() == 3);
     CHECK(driver->get_name() == "Celestron CGX/CGX-L");  // decision 0024: the transport is not in the name
-    CHECK(driver->get_description() ==
-          "Celestron CGX/CGX-L mount over SkyPortal WiFi (TCP); lost replies recovered: 0");
+    CHECK(driver->get_description() == "Celestron CGX over SkyPortal WiFi; lost replies recovered: 0");
     CHECK(driver->get_driver_info() == "AlpacaCore Celestron CGX AUX Driver");
     CHECK(driver->get_driver_version() == alpacacore::kVersion);
     CHECK(driver->get_interface_version() == 4);

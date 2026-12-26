@@ -63,7 +63,10 @@ public:
           device_number_(device_number),
           // IFilterWheelV3 is the first FilterWheel with Connect; an older upstream gets Connected=true.
           proxy_({"filterwheel", "FilterWheel", 3, [this] { return sample(); }}, config, std::move(http),
-                 std::move(self), clock) {}
+                 std::move(self), clock) {
+        proxy_.set_command_waiting_hook([this] { seams_.command_waiting(); });
+        proxy_.set_disconnect_hook([this] { seams_.disconnect(); });
+    }
 
     ~RemoteAlpacaFilterWheelDriver() override {
         // Blocks new connection tasks, then joins the in-flight one: first, before members the task touches die.
@@ -104,7 +107,7 @@ public:
         if (!connected && record_disconnect_if_connect_in_flight(proxy_.connected_flag().load())) {
             return;
         }
-        if (connected && consume_pending_disconnect(proxy_.connected_flag().load())) {
+        if (connected && consume_pending_disconnect(get_connected())) {
             return;
         }
         if (connected) {
@@ -150,8 +153,8 @@ public:
             throw AlpacaException("Filter position out of range", AlpacaError::InvalidValue);
         }
         proxy_.run_command([this, position](util::OperationContext& ctx) {
-            if (command_hook_) command_hook_();
-            proxy_.client().put("position", {{"Position", std::to_string(position)}});
+            seams_.command();
+            proxy_.checked_put("position", {{"Position", std::to_string(position)}});
             write_through(ctx, [](Frame& frame) { frame.position = {-1, 0, {}}; });
         });
     }
@@ -177,10 +180,8 @@ public:
 
     void set_poll_paused(bool paused) { proxy_.set_poll_paused(paused); }
 
-    // Set while no command runs; a Position write body calls it before its PUT.
-    void set_command_hook(std::function<void()> hook) { command_hook_ = std::move(hook); }
-
-    void set_command_waiting_hook(std::function<void()> hook) { proxy_.set_command_waiting_hook(std::move(hook)); }
+    // The test seams, for seams_for_testing().
+    RemoteAlpacaCommandSeams& seams() { return seams_; }
 
 private:
     // Write-through (decision 0010 rule 2): the next read sees the command before the next poll. A superseded body
@@ -234,8 +235,7 @@ private:
     }
 
     const int device_number_;
-
-    std::function<void()> command_hook_;  // test seam: set_command_hook_for_testing()
+    RemoteAlpacaCommandSeams seams_;  // test seams, bound in the constructor; empty in production
 
     // Under the proxy's state lock (with_connected(), with_state(), the Connect's store).
     util::FilterWheelSlots slots_;
@@ -271,16 +271,8 @@ void set_poll_paused_for_testing(FilterWheelDriver& driver, bool paused) {
     }
 }
 
-void set_command_hook_for_testing(FilterWheelDriver& driver, std::function<void()> hook) {
-    if (auto* remote = dynamic_cast<RemoteAlpacaFilterWheelDriver*>(&driver)) {
-        remote->set_command_hook(std::move(hook));
-    }
-}
-
-void set_command_waiting_hook_for_testing(FilterWheelDriver& driver, std::function<void()> hook) {
-    if (auto* remote = dynamic_cast<RemoteAlpacaFilterWheelDriver*>(&driver)) {
-        remote->set_command_waiting_hook(std::move(hook));
-    }
+RemoteAlpacaCommandSeams& seams_for_testing(FilterWheelDriver& driver) {
+    return dynamic_cast<RemoteAlpacaFilterWheelDriver&>(driver).seams();
 }
 
 }  // namespace alpacacore::vendor::remotealpaca

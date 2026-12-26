@@ -24,12 +24,11 @@
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/http_client.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 #include <alpacacore/vendor/remotealpaca/remote_device_config.h>
 #include <alpacacore/vendor/remotealpaca/self_loop.h>
 
-#include <functional>
 #include <memory>
-#include <thread>
 
 namespace alpacacore::vendor::remotealpaca {
 
@@ -54,21 +53,28 @@ std::unique_ptr<TelescopeDriver> create_remotealpaca_telescope(int device_number
 // (the contract sweep's stale-frame case). No effect on a driver of another type.
 void set_poll_paused_for_testing(TelescopeDriver& driver, bool paused);
 
-// Runs `hook` first inside each command body, before its first upstream call, so a test can hold a body before
-// anything reaches the upstream. Set it while no command runs.
-void set_command_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
+/// Test seams of the proxied Telescope (issue #3888). Empty in production.
+struct RemoteAlpacaTelescopeSeams {
+    /// On the command slot's thread, first inside each command body, before its first upstream call, so a test can
+    /// hold a body before anything reaches the upstream. No state lock is held; the command's caller holds the command
+    /// order lock.
+    util::TestHook<void()> command;
+    /// In a command's caller that finds an earlier command still running, before it waits for it (commands reach the
+    /// upstream in caller order), with no lock held, so a test knows the caller is waiting.
+    util::TestHook<void()> command_waiting;
+    /// In a Disconnect once no command but a stop can send, before it joins the poll and the command slot, with
+    /// transition_mutex_ held and no other driver lock, so a test knows a command body that runs from then on is
+    /// refused.
+    util::TestHook<void()> disconnect;
+    /// The command slot, so a case can make a command's start fail (a Disconnect's jog stops, for one). Set it while
+    /// no command runs.
+    util::TestSpawn command_spawn;
+    /// The three MoveAxis cap slots, one per axis, so a case can make a cap's start fail. Set it while no MoveAxis
+    /// runs.
+    util::TestSpawn move_axis_cap_spawn;
+};
 
-// Runs `hook` in a command's caller that finds an earlier command still running, before it waits for it (commands
-// reach the upstream in caller order), so a test knows the caller is waiting. Set it while no command runs.
-void set_command_waiting_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
-
-// Test seam: replaces the thread factory of the command slot, so a case can make a command's start fail (a Disconnect's
-// jog stops, for one). Set it while no command runs.
-void set_command_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
-
-// Test seam: replaces the thread factory of the three MoveAxis cap slots, so a case can make a cap's start fail. Set it
-// while no MoveAxis runs.
-void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
-                                         const std::function<std::thread(std::function<void()>)>& spawn);
+/// The seams of a driver from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+RemoteAlpacaTelescopeSeams& seams_for_testing(TelescopeDriver& driver);
 
 }  // namespace alpacacore::vendor::remotealpaca

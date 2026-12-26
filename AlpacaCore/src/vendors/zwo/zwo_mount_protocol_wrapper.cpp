@@ -12,11 +12,13 @@
 
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/network_endpoint_claim.h>
 #include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/util/serial_read.h>
+#include <alpacacore/util/serial_scan.h>
 #include <alpacacore/util/sexagesimal.h>
 #include <alpacacore/util/tcp_connect.h>
 #include <alpacacore/vendor/zwo/zwo_mount_protocol_wrapper.h>
@@ -40,16 +42,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <filesystem>
 #include <functional>
 #include <iomanip>
-#include <map>
 #include <mutex>
 #include <optional>
 #include <regex>
 #include <sstream>
 #include <string_view>
-#include <thread>
 #include <vector>
 
 namespace alpacacore::vendor::zwo {
@@ -235,106 +234,6 @@ std::string format_utc_minutes_to_protocol_timezone(int utc_offset_minutes) {
 // device holds, and lists one a ZWO mount holds without opening it.
 constexpr const char* kSerialOwner = "ZWO mount";
 
-// Registry lock is a leaf: only memory operations, never DNS, socket I/O, other locks or joins.
-// Explicit pairs keep their existing sharing policy; Auto and probes require an unused endpoint.
-class NetworkEndpointClaim {
-public:
-    enum class Kind : std::uint8_t { Probe, AutoLink, ExplicitLink };
-    enum class Result : std::uint8_t { Acquired, Held, TimedOut, Cancelled };
-    ~NetworkEndpointClaim() {
-        auto& reg = registry();
-        {
-            std::lock_guard lock(reg.mutex);
-            reg.holders.erase(this);
-        }
-        reg.released.notify_all();
-    }
-    NetworkEndpointClaim() = default;
-    NetworkEndpointClaim(const NetworkEndpointClaim&) = delete;
-    NetworkEndpointClaim& operator=(const NetworkEndpointClaim&) = delete;
-
-    // A wait for a probe ends after 1500 ms or at @p latest (the caller's connect deadline), whichever is first.
-    Result claim(const sockaddr_in& address, Kind kind, const std::atomic<bool>* cancelled = nullptr,
-                 std::chrono::steady_clock::time_point latest = std::chrono::steady_clock::time_point::max()) {
-        auto& reg = registry();
-        std::unique_lock lock(reg.mutex);
-        std::optional<std::chrono::steady_clock::time_point> deadline;
-        for (;;) {
-            if (cancelled && cancelled->load()) return Result::Cancelled;
-            bool probe = false;
-            for (const auto& [owner, holder] : reg.holders) {
-                if (holder.address.sin_addr.s_addr != address.sin_addr.s_addr ||
-                    holder.address.sin_port != address.sin_port)
-                    continue;
-                if (kind != Kind::ExplicitLink || holder.kind == Kind::AutoLink) return Result::Held;
-                probe = probe || holder.kind == Kind::Probe;
-            }
-            // Never admit after the deadline, even if the probe released just before it.
-            if (deadline && std::chrono::steady_clock::now() >= *deadline) return Result::TimedOut;
-            if (!probe) {
-                reg.holders.emplace(this, Holder{address, kind});
-                return Result::Acquired;
-            }
-            if (!deadline) {
-                deadline = std::min(std::chrono::steady_clock::now() + std::chrono::milliseconds(1500), latest);
-                lock.unlock();
-                ALPACA_LOG_DEBUG("ZWO", "Waiting up to 1500 ms for a network discovery probe to release its endpoint");
-                lock.lock();
-                continue;  // Logging runs unlocked; recheck before waiting or admitting a link.
-            }
-            // Cancellation is lock-free; bounded slices avoid needing its caller to take the registry lock.
-            reg.released.wait_until(
-                lock, std::min(*deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(50)));
-        }
-    }
-
-private:
-    struct Holder {
-        sockaddr_in address;
-        Kind kind;
-    };
-    struct Registry {
-        std::mutex mutex;
-        std::condition_variable released;
-        std::map<const NetworkEndpointClaim*, Holder> holders;
-    };
-    static Registry& registry() {
-        // Static wrappers may release their claims at process exit.
-        static auto* reg = new Registry();  // NOLINT(cppcoreguidelines-owning-memory): never destroyed (exit order)
-        return *reg;
-    }
-};
-
-// The IPv4 address the endpoint claim is keyed on, looked up by @p deadline (#2711). "" or why there is none.
-std::string resolve_network_endpoint(const std::string& host, int port, sockaddr_in& address,
-                                     const util::TcpDeadline& deadline, const std::atomic<bool>* cancel = nullptr,
-                                     const util::TcpResolver& resolver = {}) {
-    const util::TcpLookup lookup = util::lookup_tcp_host(host, port, AF_INET, deadline, cancel, resolver);
-    if (!lookup.error.empty()) return lookup.error;
-    std::memcpy(&address, &lookup.addresses.front().storage, sizeof(address));
-    return "";
-}
-
-// Issue #1202: whether the scan may probe @p port. A port another connected
-// device holds is never opened. One a connected ZWO mount holds is listed at
-// its scan position without being probed (model unknown), so the order of
-// the results stays stable; connecting to it is refused by the link claim,
-// which names the holder.
-bool zwo_mount_candidate_free(const std::string& port, const std::string& name, std::vector<ZWODeviceInfo>& results) {
-    switch (util::serial_candidate_use(port, kSerialOwner)) {
-        case util::SerialCandidateUse::HeldByOther:
-            ALPACA_LOG_DEBUG("ZWO", "Auto-detect: skipping " + port + ": held by another connected device");
-            return false;
-        case util::SerialCandidateUse::HeldBySibling:
-            ALPACA_LOG_DEBUG("ZWO", "Auto-detect: listing " + port + " unprobed: a connected ZWO mount holds it");
-            results.emplace_back(ConnectionType::Serial, port, "", 4030, "", name);
-            return false;
-        case util::SerialCandidateUse::Free:
-            break;
-    }
-    return true;
-}
-
 // 8N1 raw, no flow control.
 void configure_mount_line(struct termios& tty, speed_t speed) { util::make_raw_8n1(tty, speed); }
 
@@ -389,9 +288,9 @@ std::string probe_serial_mount(const std::string& port_path, int timeout_ms) {
 std::string probe_network_mount(const std::string& host, int port, int timeout_ms) {
     const auto deadline = util::TcpDeadline::in(timeout_ms);
     sockaddr_in addr{};
-    if (!resolve_network_endpoint(host, port, addr, deadline).empty()) return "";
-    NetworkEndpointClaim claim;
-    if (claim.claim(addr, NetworkEndpointClaim::Kind::Probe) != NetworkEndpointClaim::Result::Acquired) {
+    if (!util::resolve_ipv4_endpoint(host, port, addr, deadline).empty()) return "";
+    util::NetworkEndpointClaim claim{"ZWO"};
+    if (claim.claim(addr, util::NetworkEndpointClaim::Kind::Probe) != util::NetworkEndpointClaim::Result::Acquired) {
         ALPACA_LOG_DEBUG("ZWO", "Auto-detect: skipping held network endpoint " + host + ":" + std::to_string(port));
         return "";
     }
@@ -408,149 +307,76 @@ std::string probe_network_mount(const std::string& host, int port, int timeout_m
         ~SocketCloser() { ::close(fd); }
     } closer{sock};  // closes before the endpoint claim releases, including on exceptions
 
-    // Bound the receive side so recv() cannot block past the probe timeout:
-    // a peer that accepts the TCP connection but never answers :GVP (firewalled
-    // port, wrong device, flaky AP) must fail the probe, not hang it.
-    timeval rcv_timeout{};
-    rcv_timeout.tv_sec = timeout_ms / 1000;
-    rcv_timeout.tv_usec = static_cast<suseconds_t>(timeout_ms % 1000) * 1000;
-    if (setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &rcv_timeout, sizeof(rcv_timeout)) != 0) return "";
-
     const auto query = [&](const std::string& cmd) -> std::optional<std::string> {
         if (!util::send_all(sock, cmd.c_str(), cmd.size(), MSG_NOSIGNAL)) {
             return std::nullopt;
         }
 
-        std::string response;
-        bool terminated = false;
-        const auto start = std::chrono::steady_clock::now();
-        while (std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count() <
-               timeout_ms) {
-            char ch = '\0';
-            // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection): probe socket has the checked SO_RCVTIMEO.
-            const ssize_t n = ::recv(sock, &ch, 1, 0);
-            if (n == 1) {
-                if (ch == '#') {
-                    terminated = true;
-                    break;
-                }
-                response.push_back(ch);
-            } else if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
-                break;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
-        if (!terminated) return std::nullopt;
-        return trim_copy(std::move(response));
+        // The deadline ends the probe of a peer that accepts the connection but never answers (firewalled port, wrong
+        // device, flaky AP). A signal does not end it (#4069).
+        util::ReadSpec spec;  // up to the '#'
+        spec.skip.clear();
+        spec.max_len = 4096;  // as the serial probe: only bounds a runaway stream
+        auto reply = util::read_until_socket(sock, spec,
+                                             std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms));
+        if (reply.outcome != util::ReadOutcome::Terminator) return std::nullopt;
+        reply.bytes.pop_back();
+        return trim_copy(std::move(reply.bytes));
     };
     return identify_mount(query);
 }
 
 }  // namespace
 
-namespace {
-
-// The probe loop of the candidate overload. `results` is taken by value and returned, so this function keeps no local
-// whose cleanup only an exception could run (#2895).
-std::vector<ZWODeviceInfo> probe_candidates(const std::vector<ZWODeviceInfo>& candidates, int probe_timeout_ms,
-                                            std::vector<ZWODeviceInfo> results) {
-    for (auto candidate : candidates) {
-        if (candidate.type == ConnectionType::Serial) {
-            if (!zwo_mount_candidate_free(candidate.port_path, candidate.label, results)) continue;
-            candidate.model_name = probe_serial_mount(candidate.port_path, probe_timeout_ms);
-        } else if (candidate.type == ConnectionType::Network) {
-            candidate.model_name = probe_network_mount(candidate.host, candidate.tcp_port, probe_timeout_ms);
-        } else {
-            continue;
-        }
-        if (!candidate.model_name.empty()) results.push_back(std::move(candidate));
-    }
-    return results;
+const std::vector<std::string>& zwo_mount_usb_tokens() {
+    // "ZWO" matches the by-id name and the descriptor strings (usb-ZWO_Systems_ZWO_Device_<serial>-if00).
+    // "03c3" is ZWO's USB vendor ID. The AM5 is 03c3:4001, a cdc_acm tty: INDIGO's udev rule names it ZWO_AM5
+    // (indigo_drivers/mount_lx200/99-indigo_lx200.rules). AM3 and AM7 product IDs are not known yet; the vendor ID
+    // covers them, and ZWO's cameras, EAF and EFW share 03c3 but create no tty node. The AM5 tested reports the
+    // placeholder USB serial "123456"; if other units do too, two AM5s share one by-id name and only the raw 03c3 walk
+    // finds the second (#3583).
+    static const std::vector<std::string> tokens{"ZWO", "03c3"};
+    return tokens;
 }
 
-}  // namespace
-
-std::vector<ZWODeviceInfo> enumerate_zwo_mounts(const std::vector<ZWODeviceInfo>& candidates, int probe_timeout_ms) {
-    return probe_candidates(candidates, probe_timeout_ms, {});
-}
-
-std::vector<ZWODeviceInfo> enumerate_zwo_mounts(int probe_timeout_ms) {
-    return enumerate_zwo_mounts(probe_timeout_ms, ZwoMountScanPaths{});
-}
-
-std::vector<ZWODeviceInfo> enumerate_zwo_mounts(int probe_timeout_ms, const ZwoMountScanPaths& paths) {
-    // Probes own temporary links; the serial registry keeps them off connected siblings' ports.
+std::vector<ZWODeviceInfo> enumerate_zwo_mounts(int probe_timeout_ms, const catalog::AttachedDeviceRoots& roots,
+                                                const ZwoWifiTarget& wifi) {
+    // USB: the shared scan (decision 0029). Probes run concurrently, each under its own SerialLink probe claim; a
+    // port another device holds is never opened, and one a connected ZWO mount holds keeps its place unprobed.
+    const auto matches = [](const std::string&, const std::optional<util::UsbTtyDescriptor>& descriptor) {
+        return descriptor && util::usb_tty_descriptor_matches(*descriptor, zwo_mount_usb_tokens());
+    };
+    const auto probe = [probe_timeout_ms](const std::string& port) -> std::optional<std::string> {
+        auto model = probe_serial_mount(port, probe_timeout_ms);
+        if (model.empty()) return std::nullopt;
+        return model;
+    };
     std::vector<ZWODeviceInfo> results;
-
-    // USB: scan /dev/serial/by-id for symlinks naming ZWO (e.g.
-    // usb-ZWO_Systems_ZWO_Device_123456-if00), probe each with :GVP.
-    // list_serial_by_id() and canonical()'s error_code overload below skip a
-    // stale/dangling symlink (device unplugged mid-scan) instead of aborting
-    // the auto-detect (including the WiFi fallback below).
-    const std::filesystem::path serial_by_id(paths.serial_by_id);
-    if (alpacacore::util::path_exists(serial_by_id)) {
-        for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
-            const std::string& name = sym.name;
-            if (name.find("ZWO") == std::string::npos) {
-                continue;
-            }
-            std::error_code canon_ec;
-            const std::string resolved = std::filesystem::canonical(sym.path, canon_ec).string();
-            if (canon_ec) continue;
-            if (!zwo_mount_candidate_free(resolved, name, results)) continue;
-            const std::string model = probe_serial_mount(resolved, probe_timeout_ms);
-            if (!model.empty()) {
-                std::string found_msg = "Auto-detect: found ";
-                found_msg += model;
-                found_msg += " on USB ";
-                found_msg += resolved;
-                ALPACA_LOG_INFO("ZWO", found_msg);
-                results.emplace_back(ConnectionType::Serial, resolved, "", 4030, model, name);
-            }
-        }
+    for (auto& port : util::scan_serial_ports<std::string>(
+             roots, {kSerialOwner, zwo_mount_usb_tokens(), matches, "ZWO mount", probe, "ZWO"})) {
+        if (port.info) ALPACA_LOG_DEBUG("ZWO", "Auto-detect: " + *port.info + " on USB " + port.path);
+        auto label = port.by_id_name.empty() ? port.path : std::move(port.by_id_name);
+        results.emplace_back(ConnectionType::Serial, std::move(port.path), "", 4030, std::move(port.info).value_or(""),
+                             std::move(label));
     }
 
-    // Fallback when /dev/serial/by-id is unavailable or the entry does not
-    // name ZWO: probe /dev/ttyACM* directly.
-    if (results.empty()) {
-        for (int i = 0; i < 4; ++i) {
-            const std::string port = paths.acm_prefix + std::to_string(i);
-            if (!alpacacore::util::path_exists(port)) {
-                continue;
-            }
-            if (!zwo_mount_candidate_free(port, port, results)) continue;
-            const std::string model = probe_serial_mount(port, probe_timeout_ms);
-            if (!model.empty()) {
-                std::string found_msg = "Auto-detect: found ";
-                found_msg += model;
-                found_msg += " on USB ";
-                found_msg += port;
-                ALPACA_LOG_INFO("ZWO", found_msg);
-                results.emplace_back(ConnectionType::Serial, port, "", 4030, model, port);
-            }
-        }
+    // Wi-Fi, after the serial scan: the mount's hand-controller access point, reachable when this host is on it.
+    const std::string model = probe_network_mount(wifi.host, wifi.port, probe_timeout_ms);
+    if (!model.empty()) {
+        ALPACA_LOG_INFO("ZWO",
+                        "Auto-detect: found " + model + " on WiFi " + wifi.host + ":" + std::to_string(wifi.port));
+        results.emplace_back(ConnectionType::Network, "", wifi.host, wifi.port, model, "WiFi AP");
     }
-
-    // WiFi: the mount's hand-controller access point (protocol docs:
-    // IP 192.168.4.1, port 4030). Reachable when this host is on the mount AP.
-    {
-        const std::string model = probe_network_mount(paths.wifi_host, paths.wifi_port, probe_timeout_ms);
-        if (!model.empty()) {
-            const std::string endpoint = paths.wifi_host + ":" + std::to_string(paths.wifi_port);
-            ALPACA_LOG_INFO("ZWO", "Auto-detect: found " + model + " on WiFi " + endpoint);
-            results.emplace_back(ConnectionType::Network, "", paths.wifi_host, paths.wifi_port, model, "WiFi AP");
-        }
-    }
-
     return results;
 }
 
 class ZWOMountProtocolWrapper::Impl {
 public:
-    explicit Impl(bool require_identity, std::optional<std::vector<ZWODeviceInfo>> discovery_candidates,
+    explicit Impl(bool require_identity, catalog::AttachedDeviceRoots roots, ZwoWifiTarget wifi,
                   util::TcpResolver resolver, int network_connect_timeout_ms)
         : require_identity_(require_identity),
-          discovery_candidates_(std::move(discovery_candidates)),
+          roots_(std::move(roots)),
+          wifi_(std::move(wifi)),
           resolver_(std::move(resolver)),
           network_connect_timeout_ms_(network_connect_timeout_ms),
           connected_(false),
@@ -587,8 +413,7 @@ public:
             // :GVP probe and keeps connectionType=auto responsive.
             constexpr int kProbeTimeoutMs = 1500;
             const int timeout = std::min(info.response_timeout_ms, kProbeTimeoutMs);
-            const auto devices = discovery_candidates_ ? enumerate_zwo_mounts(*discovery_candidates_, timeout)
-                                                       : enumerate_zwo_mounts(timeout);
+            const auto devices = enumerate_zwo_mounts(timeout, roots_, wifi_);
             for (const auto& dev : devices) {
                 if (closing_.load()) break;
                 ConnectionInfo candidate = info;
@@ -671,6 +496,32 @@ public:
         std::lock_guard<std::mutex> yield(yield_mutex_);
         yield_cv_.notify_all();
     }
+
+    void send_final_stops(const std::vector<std::string>& commands) {
+        std::lock_guard<std::mutex> lock(mutex_);  // the exchange in flight sees closing_ within one read slice
+        if (!connected_ || link_lost_.load()) {
+            throw AlpacaException("ZWO mount transport lost", AlpacaError::NotConnected);
+        }
+        for (const auto& command : commands) {
+            if (!write_data(frame_command(command))) {
+                note_transport_error();
+                throw AlpacaException("Failed to send command to ZWO mount");
+            }
+            ALPACA_LOG_TRACE("ZWO", "CMD " + command + " (final)");
+            // Read here, since read_response() stops at closing_: an unread reply would make the close reset the
+            // socket and could take the stop with it.
+            util::ReadSpec spec;
+            spec.max_len = kMaxReplyLen;
+            spec.stop = util::ReadSpec::Stop::TerminatorOrIdleGap;
+            spec.idle_gap = std::chrono::milliseconds(kIdleBreakMs);
+            const auto reply = read_reply(spec, std::chrono::steady_clock::now() + std::chrono::milliseconds(40));
+            if (reply.outcome == util::ReadOutcome::LinkDead) {
+                throw AlpacaException("ZWO mount transport lost", AlpacaError::NotConnected);
+            }
+        }
+    }
+
+    void set_io_wait_hook_for_testing(std::function<void(bool)> hook) { io_wait_hook_ = std::move(hook); }
 
     void try_disconnect() {
         std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
@@ -782,6 +633,11 @@ public:
         return response;
     }
 
+    static void set_send_fault(std::function<int(const std::string&)> hook) {
+        std::lock_guard<std::mutex> lock(send_fault_mutex_);
+        send_fault_ = std::move(hook);
+    }
+
     void send_command_blind(const std::string& command) {
         const auto lock = lock_exchange();
         if (!connected_ || closing_.load()) {
@@ -795,7 +651,9 @@ public:
 
         // A blind command never waits for an owed reply: a guide pulse or an abort (":Q") must not be delayed
         // by the fence. The owed reply stays owed for the next query to settle, unless this command's own input
-        // flush or 40 ms drain reads the reply's '#': then it is gone and nothing is owed any more.
+        // flush or 40 ms drain reads the reply's '#': then it is gone and nothing is owed any more. The drain ends at
+        // its 40 ms with no late-byte grace (#3676): the grace would hold the I/O lock 100 ms (serial) or 200 ms (TCP)
+        // past it on a silent line, and a '#' that comes after the drain leaves the reply owed for the next fence.
         bool saw_hash = false;
         discard_pending_input(&saw_hash);
         if (!write_data(full_command)) {
@@ -806,7 +664,8 @@ public:
         ALPACA_LOG_TRACE("ZWO", "CMD " + full_command + " (blind)");
 
         try {
-            (void)read_response(false, 40, false, &saw_hash);
+            (void)read_response(/*require_hash_terminator=*/false, 40, /*reply_expected=*/false, &saw_hash,
+                                /*preserve_whitespace=*/false, /*late_grace=*/false);
         } catch (const std::exception&) {
             // Ignore best-effort drain failures for fire-and-forget commands.
         }
@@ -826,9 +685,11 @@ private:
                 yield_cv_.wait_for(yield, kBackgroundYieldBound,
                                    [&] { return foreground_waiting_.load() == 0 || closing_.load(); });
             }
+            if (io_wait_hook_) io_wait_hook_(true);
             return std::unique_lock<std::mutex>(mutex_);
         }
         foreground_waiting_.fetch_add(1);
+        if (io_wait_hook_) io_wait_hook_(false);
         std::unique_lock<std::mutex> lock(mutex_);
         if (foreground_waiting_.fetch_sub(1) == 1) {
             std::lock_guard<std::mutex> yield(yield_mutex_);
@@ -1004,22 +865,25 @@ private:
         // shortcut: a driver's cancel flag replaces closing_ for the lookup, the claim and the TCP connect (one flag
         // per wait); nothing sets closing_ during a driver's connect. Upgrade if a caller ever needs both.
         const std::atomic<bool>* stop = connect_cancel_;
-        const std::string lookup_error = resolve_network_endpoint(host, port, addr, deadline, stop, resolver_);
+        const std::string lookup_error = util::resolve_ipv4_endpoint(host, port, addr, deadline, stop, resolver_);
         if (!lookup_error.empty()) return fail(lookup_error);
-        auto claim = std::make_unique<NetworkEndpointClaim>();
+        // Auto opens need an unused endpoint; explicit pairs keep their sharing policy (util/network_endpoint_claim.h).
+        auto claim = std::make_unique<util::NetworkEndpointClaim>("ZWO");
         const auto result = claim->claim(
-            addr, automatic ? NetworkEndpointClaim::Kind::AutoLink : NetworkEndpointClaim::Kind::ExplicitLink, stop,
-            deadline.at);
+            addr,
+            automatic ? util::NetworkEndpointClaim::Kind::ExclusiveLink : util::NetworkEndpointClaim::Kind::SharedLink,
+            stop, deadline.at);
         const bool out_of_time = std::chrono::steady_clock::now() >= deadline.at;
-        if (result != NetworkEndpointClaim::Result::Acquired) {
-            last_connect_error_ = "ZWO mount network endpoint is held by another ZWO entry or discovery probe";
-            if (result == NetworkEndpointClaim::Result::TimedOut)
+        if (result != util::NetworkEndpointClaim::Result::Acquired) {
+            last_connect_error_ =
+                "ZWO mount network endpoint is held by another entry on this server or a discovery probe";
+            if (result == util::NetworkEndpointClaim::Result::TimedOut)
                 last_connect_error_ =
                     out_of_time ? "ZWO mount network connect deadline (" + std::to_string(network_connect_timeout_ms_) +
                                       " ms) passed while a discovery probe held the endpoint; retry Connect"
                                 : "ZWO mount network endpoint claim deadline expired after waiting up to 1500 ms for a "
                                   "discovery probe; retry Connect";
-            if (result == NetworkEndpointClaim::Result::Cancelled)
+            if (result == util::NetworkEndpointClaim::Result::Cancelled)
                 last_connect_error_ = "ZWO mount connection cancelled";
             ALPACA_LOG_DEBUG("ZWO", "Skipping held network endpoint " + host + ":" + std::to_string(port));
             return false;
@@ -1064,7 +928,20 @@ private:
         return link_.write_all(data);  // the util::SerialLink verdict judges a failure (#2262); errno is kept
     }
 
+    static int send_fault_for(const std::string& data) {
+        std::function<int(const std::string&)> hook;
+        {
+            std::lock_guard<std::mutex> lock(send_fault_mutex_);
+            hook = send_fault_;
+        }
+        return hook ? hook(data) : 0;
+    }
+
     bool write_network(const std::string& data) {
+        if (const int err = send_fault_for(data)) {
+            errno = err;
+            return false;
+        }
         // Loop over short sends; MSG_NOSIGNAL so a dropped peer can't SIGPIPE
         // the server.
         return util::send_all(socket_fd_, data.c_str(), data.size(), MSG_NOSIGNAL);
@@ -1080,7 +957,7 @@ private:
     }
 
     std::string read_response(bool require_hash_terminator, int timeout_ms, bool reply_expected,
-                              bool* saw_hash = nullptr, bool preserve_whitespace = false) {
+                              bool* saw_hash = nullptr, bool preserve_whitespace = false, bool late_grace = true) {
         const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
         std::string response;
 
@@ -1139,12 +1016,13 @@ private:
         // so the byte in flight then (one read slice: 100 ms over serial, the socket's 200 ms SO_RCVTIMEO over
         // TCP) settled the reply: a '#' still ended it, any other byte was kept and the reply had timed out. A
         // strict deadline would leave a late '#' to answer the next command; a deadline one slice later would take
-        // a whole late reply.
+        // a whole late reply. A read with no late_grace (the blind drain) ends at its timeout.
         util::ReadSpec late_spec;
         late_spec.stop = util::ReadSpec::Stop::Length;
         late_spec.length = 1;
         late_spec.skip = spec.skip;
-        const auto late_until = end + std::chrono::milliseconds(connection_type_ == ConnectionType::Serial ? 100 : 200);
+        const auto grace = std::chrono::milliseconds(connection_type_ == ConnectionType::Serial ? 100 : 200);
+        const auto late_until = late_grace ? end + grace : end;
         std::string late;
         while (late.empty() && std::chrono::steady_clock::now() < late_until) {
             late = read_slice(late_spec, late_until).bytes;
@@ -1176,12 +1054,17 @@ private:
 private:
     mutable std::mutex mutex_;
     const bool require_identity_;
-    const std::optional<std::vector<ZWODeviceInfo>> discovery_candidates_;
+    const catalog::AttachedDeviceRoots roots_;
+    const ZwoWifiTarget wifi_;
     const util::TcpResolver resolver_;  // empty: getaddrinfo
     const int network_connect_timeout_ms_;
     bool identity_verified_ = false;
     bool connected_;
     std::atomic<bool> link_lost_{false};
+    // set_send_fault_for_testing(), for every wrapper; empty in production. Its own leaf mutex, never held across the
+    // hook.
+    static inline std::mutex send_fault_mutex_;
+    static inline std::function<int(const std::string&)> send_fault_;
     std::atomic<bool> closing_{false};
     const std::atomic<bool>* connect_cancel_ = &closing_;  // under mutex_: the stop flag of the connect in progress
     ConnectionType connection_type_;
@@ -1190,21 +1073,22 @@ private:
     // open-astro#2165 (lock_exchange()): client exchanges waiting for mutex_, and the background poll's wait on them.
     // yield_mutex_ is a leaf, never held while taking mutex_.
     std::atomic<int> foreground_waiting_{0};
+    std::function<void(bool)> io_wait_hook_;  // test seam
     std::mutex yield_mutex_;
     std::condition_variable yield_cv_;
     std::chrono::steady_clock::time_point owed_until_{};
 
     util::SerialLink link_;
-    std::unique_ptr<NetworkEndpointClaim> network_claim_;
+    std::unique_ptr<util::NetworkEndpointClaim> network_claim_;
     int serial_fd_;  // link_.fd() while connected over serial, else -1
     int socket_fd_;
     std::string last_connect_error_;
 };
 
-ZWOMountProtocolWrapper::ZWOMountProtocolWrapper(bool require_identity,
-                                                 std::optional<std::vector<ZWODeviceInfo>> discovery_candidates,
-                                                 util::TcpResolver resolver, int network_connect_timeout_ms)
-    : pimpl_(std::make_unique<Impl>(require_identity, std::move(discovery_candidates), std::move(resolver),
+ZWOMountProtocolWrapper::ZWOMountProtocolWrapper(bool require_identity, catalog::AttachedDeviceRoots roots,
+                                                 ZwoWifiTarget wifi, util::TcpResolver resolver,
+                                                 int network_connect_timeout_ms)
+    : pimpl_(std::make_unique<Impl>(require_identity, std::move(roots), std::move(wifi), std::move(resolver),
                                     network_connect_timeout_ms)) {}
 
 ZWOMountProtocolWrapper::~ZWOMountProtocolWrapper() = default;
@@ -1214,7 +1098,13 @@ ZWOMountProtocolWrapper::BackgroundIoScope::~BackgroundIoScope() { t_background_
 
 bool ZWOMountProtocolWrapper::link_lost() const { return pimpl_->link_lost(); }
 void ZWOMountProtocolWrapper::cancel_pending_io() { pimpl_->cancel_pending_io(); }
+void ZWOMountProtocolWrapper::send_final_stops(const std::vector<std::string>& commands) {
+    pimpl_->send_final_stops(commands);
+}
 void ZWOMountProtocolWrapper::try_disconnect() { pimpl_->try_disconnect(); }
+void ZWOMountProtocolWrapper::set_io_wait_hook_for_testing(std::function<void(bool background)> hook) {
+    pimpl_->set_io_wait_hook_for_testing(std::move(hook));
+}
 
 bool ZWOMountProtocolWrapper::connect(const ConnectionInfo& info, const std::atomic<bool>* cancel) {
     return pimpl_->connect(info, cancel);
@@ -1393,13 +1283,19 @@ void ZWOMountProtocolWrapper::sync_target() {
     throw AlpacaException("ZWO mount rejected sync request", AlpacaError::InvalidOperation);
 }
 
+void ZWOMountProtocolWrapper::set_send_fault_for_testing(std::function<int(const std::string& command)> hook) {
+    Impl::set_send_fault(std::move(hook));
+}
+
 void ZWOMountProtocolWrapper::abort_motion() {
     send_command_blind(":Q");
 }
 
-StatusInfo ZWOMountProtocolWrapper::get_status() {
+StatusInfo ZWOMountProtocolWrapper::get_status() { return detail::parse_status(send_command(":GU", false)); }
+
+StatusInfo detail::parse_status(const std::string& reply) {
     StatusInfo status;
-    status.raw = trim_copy(send_command(":GU", false));
+    status.raw = trim_copy(reply);
     if (status.raw.empty()) throw AlpacaException("No ZWO mount status response", AlpacaError::DriverException);
     throw_if_mount_error(status.raw, ":GU");
 
@@ -1486,7 +1382,9 @@ int ZWOMountProtocolWrapper::get_tracking_rate() {
         return 0;
     }
 
-    // TODO: Verify whether firmware reports 1=lunar/2=solar or 1=solar/2=lunar.
+    // 0 sidereal, 1 lunar, 2 solar: ":GT#" read after ":TQ#", ":TL#" and ":TS#" on an AM5 with firmware 1.8.8 (#3920).
+    // The Chinese and the English text of the vendor's protocol document disagree. The English text also lists a reply
+    // 3 and does not say what it means. No mount has shown it; solar is a guess.
     if (raw_rate == 3) {
         return 2;
     }
@@ -1579,8 +1477,10 @@ void ZWOMountProtocolWrapper::pulse_guide(int direction, int duration_ms) {
     send_command_blind(cmd.str());
 }
 
-double ZWOMountProtocolWrapper::get_guide_rate() {
-    const std::string response = trim_copy(send_command(":Ggr", false));
+double ZWOMountProtocolWrapper::get_guide_rate() { return detail::parse_guide_rate(send_command(":Ggr", false)); }
+
+double detail::parse_guide_rate(const std::string& reply) {
+    const std::string response = trim_copy(reply);
     throw_if_mount_error(response, ":Ggr");
     if (response.empty()) {
         throw AlpacaException("Invalid guide rate response", AlpacaError::DriverException);
@@ -1591,6 +1491,9 @@ double ZWOMountProtocolWrapper::get_guide_rate() {
     } catch (const std::exception&) {
         // Non-numeric device response must surface as AlpacaException, not a
         // raw std::invalid_argument/std::out_of_range from std::stod.
+        throw AlpacaException("Invalid guide rate response: '" + response + "'", AlpacaError::DriverException);
+    }
+    if (!std::isfinite(value)) {  // std::stod reads "nan" and "inf"
         throw AlpacaException("Invalid guide rate response: '" + response + "'", AlpacaError::DriverException);
     }
     // Some firmware revisions return the 0.1-0.9 rate, others return a value scaled by 15.
@@ -1636,8 +1539,10 @@ double ZWOMountProtocolWrapper::set_guide_rate(double guide_rate) {
     }
 }
 
-SiteInfo ZWOMountProtocolWrapper::get_site_info() {
-    const std::string response = trim_copy(send_command(":GMGE", false));
+SiteInfo ZWOMountProtocolWrapper::get_site_info() { return detail::parse_site_info(send_command(":GMGE", false)); }
+
+SiteInfo detail::parse_site_info(const std::string& reply) {
+    const std::string response = trim_copy(reply);
     throw_if_mount_error(response, ":GMGE");
 
     SiteInfo info;
@@ -1703,9 +1608,16 @@ bool ZWOMountProtocolWrapper::set_site_info_if(const std::function<std::optional
     return true;
 }
 
-TimeInfo ZWOMountProtocolWrapper::get_time_info() {
-    const std::string response = trim_copy(send_command(":GMTI", false));
+TimeInfo ZWOMountProtocolWrapper::get_time_info() { return detail::parse_time_info(send_command(":GMTI", false)); }
+
+TimeInfo detail::parse_time_info(const std::string& reply) {
+    const std::string response = trim_copy(reply);
     throw_if_mount_error(response, ":GMTI");
+    // libstdc++ std::regex recurses once per repeated character, so a long run of spaces overflows the stack (a crash,
+    // as open-astro#711). "MM/DD/YY&HH:MM:SS&sHH:MM" is 24 characters.
+    if (response.size() > 64) {
+        throw AlpacaException("Invalid time response from ZWO mount", AlpacaError::DriverException);
+    }
 
     const std::size_t first_sep = response.find('&');
     if (first_sep == std::string::npos) {

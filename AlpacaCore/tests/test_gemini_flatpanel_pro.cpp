@@ -85,9 +85,8 @@ TEST_CASE("Gemini Flat Panel Pro Driver - Not connected throws", "[gemini][flatp
 
     // Unlike the Cover Lite (light-only, no motor -- these three always
     // throw MethodNotImplemented, connected or not), this model HAS a
-    // motorized cover, so OpenCover/CloseCover/HaltCover are real operations
-    // gated by connection state like everything else, not a structurally
-    // absent capability.
+    // motorized cover. A disconnected client gets NotConnected from every
+    // cover member.
     require_alpaca_error([&]() { driver->open_cover(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { driver->close_cover(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { driver->halt_cover(); }, alpacacore::AlpacaError::NotConnected);
@@ -109,36 +108,15 @@ TEST_CASE("Gemini Flat Panel Pro Driver - Unsupported actions", "[gemini][flatpa
 
 TEST_CASE("Gemini Flat Panel Pro Driver - Motorized cover is a real capability, not structurally absent",
           "[gemini][flatpanel][unit]") {
-    // This is the key contrast with the Cover Lite (test_gemini_flatpanel.cpp
-    // "No motorized cover" cases): there, OpenCover/CloseCover/HaltCover throw
-    // MethodNotImplemented once connected, because the capability doesn't
-    // exist on that hardware at all. Here it does exist, so the SAME calls
-    // must never throw MethodNotImplemented; while disconnected they throw
-    // NotConnected (asserted above), as the Lite's do.
-    auto driver = alpacacore::vendor::gemini::create_gemini_flatpanel_pro(0, "/dev/ttyUSB0");
-
-    try {
-        driver->open_cover();
-        FAIL("Expected AlpacaException");
-    } catch (const alpacacore::AlpacaException& ex) {
-        CHECK(ex.error_code() != alpacacore::AlpacaError::MethodNotImplemented);
-        CHECK(ex.error_code() == alpacacore::AlpacaError::NotConnected);
-    }
-    try {
-        driver->halt_cover();
-        FAIL("Expected AlpacaException");
-    } catch (const alpacacore::AlpacaException& ex) {
-        CHECK(ex.error_code() != alpacacore::AlpacaError::MethodNotImplemented);
-        CHECK(ex.error_code() == alpacacore::AlpacaError::NotConnected);
-    }
-
-    // Connected, the same members are real operations: neither throws MethodNotImplemented or anything else.
+    // Unlike the Cover Lite, whose three cover methods all throw MethodNotImplemented once connected, this model opens
+    // and closes its cover. It has no stop command, so HaltCover alone is not implemented (decision 0030).
     alpacacore::test::FakeGeminiFlatPanel panel;
-    auto connected = alpacacore::vendor::gemini::create_gemini_flatpanel_pro(0, panel.slave_path(), 9600);
-    connected->set_connected(true);
-    REQUIRE(connected->get_connected());
-    CHECK_NOTHROW(connected->halt_cover());
-    CHECK_NOTHROW(connected->open_cover());
+    auto driver = alpacacore::vendor::gemini::create_gemini_flatpanel_pro(0, panel.slave_path(), 9600);
+    require_alpaca_error([&]() { driver->halt_cover(); }, alpacacore::AlpacaError::NotConnected);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    require_alpaca_error([&]() { driver->halt_cover(); }, alpacacore::AlpacaError::MethodNotImplemented);
+    CHECK_NOTHROW(driver->open_cover());
 }
 
 TEST_CASE("Gemini Flat Panel Pro Driver - Value range validation", "[gemini][flatpanel][unit]") {
@@ -201,22 +179,13 @@ TEST_CASE("Gemini Flat Panel Pro Driver - Expected handshake identity per model"
 }
 
 TEST_CASE("Gemini Flat Panel Pro Driver - Unsupported methods", "[gemini][flatpanel][unit]") {
-    // Pro has no wire-level abort either (INDI's AbortCap() just returns OK),
-    // so HaltCover must FUNCTION (ConformU rule for cover-capable devices)
-    // rather than throw MethodNotImplemented; disconnected it gates on
-    // NotConnected like every other cover member.
+    // Pro has no wire-level abort either (INDI's AbortCap() just returns OK), so HaltCover is not implemented; while
+    // disconnected it gives NotConnected like every other cover member.
     auto driver = alpacacore::vendor::gemini::create_gemini_flatpanel_pro(0, "/dev/ttyUSB0");
     require_alpaca_error([&]() { driver->halt_cover(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { driver->open_cover(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { driver->close_cover(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { (void)driver->get_max_brightness(); }, alpacacore::AlpacaError::NotConnected);
-
-    // Connected, HaltCover functions (no wire command, but no throw either).
-    alpacacore::test::FakeGeminiFlatPanel panel;
-    auto connected = alpacacore::vendor::gemini::create_gemini_flatpanel_pro(0, panel.slave_path(), 9600);
-    connected->set_connected(true);
-    REQUIRE(connected->get_connected());
-    CHECK_NOTHROW(connected->halt_cover());
 }
 
 // ---------------------------------------------------------------------------
@@ -309,7 +278,7 @@ TEST_CASE("Gemini Flat Panel Pro Driver - A cover move issued mid-toggle waits f
     auto driver = connect_fake_pro(panel);
 
     std::thread toggler([&] { driver->calibrator_on(200); });
-    std::this_thread::sleep_for(std::chrono::milliseconds(60));  // toggle is now on the wire
+    CHECK(wait_until([&] { return panel.count(">B200#") == 1; }));  // the toggle holds the wire until its ack
     const auto t0 = std::chrono::steady_clock::now();
     driver->open_cover();  // async initiator: returns at once, task waits for the toggle
     CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(150));
@@ -360,7 +329,7 @@ TEST_CASE("Gemini Flat Panel Pro Driver - A CalibratorOff overlapping an inline 
     auto driver = connect_fake_pro(panel);
 
     std::thread on_thread([&] { driver->calibrator_on(200); });
-    std::this_thread::sleep_for(std::chrono::milliseconds(60));  // the ON toggle is on the wire
+    CHECK(wait_until([&] { return panel.count(">B200#") == 1; }));  // the ON toggle holds the wire until its ack
     const auto t0 = std::chrono::steady_clock::now();
     driver->calibrator_off();  // pending != 0 -> background path, must queue behind the inline ON
     CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(150));

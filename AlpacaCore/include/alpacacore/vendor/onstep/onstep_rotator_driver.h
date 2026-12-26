@@ -47,11 +47,4 @@ void set_onstep_rotator_poll_paused_for_testing(RotatorDriver& driver, bool paus
 /// One poll cycle on the calling thread.
 void poll_onstep_rotator_now_for_testing(RotatorDriver& driver);
 
-namespace detail {
-/// The firmware angle a move to `mechanical` (0-360) goes to: the one of mechanical + 360 k inside the travel limits
-/// [min, max] (OnStepX :rI#/:rM#) nearest `current`, so the rotator never leaves its travel and takes the shorter way
-/// when the travel holds two. std::nullopt when no such angle is inside the limits.
-std::optional<double> rotator_angle_within_travel(double mechanical, double current, double min, double max);
-}  // namespace detail
-
 }  // namespace alpacacore::vendor::onstep

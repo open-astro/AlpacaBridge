@@ -347,6 +347,7 @@ TEST_CASE("iOptron motion owner - MoveAxis on one axis leaves a guide pulse on t
         REQUIRE(driver->get_connected());
         const auto stops = [&] { return rig.mount.count(":q") + rig.mount.count(":Q#"); };
 
+        driver->set_tracking(true);
         driver->pulse_guide(leg.direction, 3000);
         REQUIRE(rig.mount.motion()->pulse_active(leg.pulsed));
         const int stops_before = stops();

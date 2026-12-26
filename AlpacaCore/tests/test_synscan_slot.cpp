@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <exception>
 #include <functional>
 #include <future>
 #include <memory>
@@ -30,6 +31,7 @@
 #include <string>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "catch2_compat.h"
@@ -66,7 +68,7 @@ alpacacore::vendor::synscan::ConnectionInfo endpoint(int port) {
 }
 
 void refuse_slot_threads(alpacacore::TelescopeDriver& driver) {
-    alpacacore::vendor::synscan::set_slew_spawn_for_testing(driver, [](std::function<void()>) -> std::thread {
+    alpacacore::vendor::synscan::seams_for_testing(driver).slew_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
 }
@@ -108,38 +110,12 @@ void refused_slot_start_stops_mount(const std::function<void(alpacacore::Telesco
     CHECK_FALSE(rig.driver->get_at_park());
 }
 
-// Jogs `axis` under a limit of 2 s and returns the thread of the cap body once it waits on the task clock.
-std::thread::id jog_capped(Rig& rig, int axis) {
-    std::thread::id cap;
-    alpacacore::vendor::synscan::set_move_axis_cap_spawn_for_testing(*rig.driver, [&cap](std::function<void()> body) {
-        std::thread thread(std::move(body));
-        cap = thread.get_id();
-        return thread;
-    });
-    rig.driver->set_move_axis_time_limit(2s);
-    rig.driver->move_axis(axis, 0.5);
-    alpacacore::vendor::synscan::set_move_axis_cap_spawn_for_testing(
-        *rig.driver, [](std::function<void()> body) { return std::thread(std::move(body)); });
-    REQUIRE(rig.clock.wait_for_waiter_thread(cap, 5s));
-    return cap;
-}
-
-// Steps the clock for the thread of a cap body until `pred` holds.
-bool step_cap_until(Rig& rig, std::thread::id cap, const std::function<bool()>& pred) {
-    for (int i = 0; i < 60 && !pred(); ++i) {
-        if (!rig.clock.wait_for_waiter_thread(cap, 5s)) break;
-        rig.clock.advance(250ms);
-        rig.clock.wait_for_woken_settled(2s);
-    }
-    return pred();
-}
-
 // A refused start that replaced nothing must put back every field the
 // initiator's locked block wrote, not only Slewing: a MoveAxis in motion stays
 // reported as Slewing, and no stop is sent because the axis is still driven.
 void refused_start_keeps_move_axis(const std::function<void(alpacacore::TelescopeDriver&)>& second) {
     Rig rig;
-    const auto cap = jog_capped(rig, 0);
+    rig.driver->move_axis(0, 0.5);
     REQUIRE(rig.driver->get_slewing());
     const int cancels_before = rig.st->command_count('M');
     const int passthrough_before = rig.st->command_count('P');
@@ -150,13 +126,14 @@ void refused_start_keeps_move_axis(const std::function<void(alpacacore::Telescop
     CHECK(rig.st->command_count('M') == cancels_before);  // nothing in the slot: nothing to cancel
     CHECK(rig.st->command_count('P') == passthrough_before);
     CHECK(rig.driver->get_slewing());  // axis 0 is still driven
-    // The jog keeps its limit, which stops it and reports it (#4014).
+    // The jog keeps its 60 s limit, which stops it and reports it (#4014).
     std::string error;
-    CHECK(step_cap_until(rig, cap, [&] {
-        alpacacore::test::error_code_of([&] { (void)rig.driver->get_slewing(); }, &error);
-        return error.find("the longest allowed; the driver stopped it") != std::string::npos;
-    }));
+    const auto reported = [&] {
+        return alpacacore::test::error_code_of([&] { (void)rig.driver->get_slewing(); }, &error) != 0;
+    };
+    CHECK(alpacacore::test::step_until(rig.clock, reported, {.step = 500ms, .limit = 65s}));
     CHECK(rig.st->command_count('P') > passthrough_before);
+    CHECK(error.find("the longest allowed; the driver stopped it") != std::string::npos);
 }
 
 using Command = std::function<void(alpacacore::TelescopeDriver&)>;
@@ -164,48 +141,36 @@ const Command kPark = [](alpacacore::TelescopeDriver& d) { d.park(); };
 const Command kSlewAsync = [](alpacacore::TelescopeDriver& d) { d.slew_to_coordinates_async(5.5, 20.0); };
 const Command kSlew = [](alpacacore::TelescopeDriver& d) { d.slew_to_coordinates(5.5, 20.0); };
 
-// The rate-0 frames that the handset took for `axis`.
-int axis_stops(Rig& rig, int axis) {
-    const auto log = rig.st->command_snapshot();
-    return static_cast<int>(std::count_if(log.begin(), log.end(), [axis](const std::string& c) {
-        return c.size() >= 6 && c[0] == 'P' && c[2] == 16 + axis && c[4] == 0 && c[5] == 0;
-    }));
-}
-
-void step_virtual(Rig& rig, std::chrono::milliseconds span) {
-    for (auto done = 0ms; done < span; done += 250ms) {
-        rig.clock.advance(250ms);
-        rig.clock.wait_for_woken_settled(2s);
-    }
-}
-
-// The slew and Park bodies that start from here wait for `latch` before their first line.
-void hold_slew_bodies(Rig& rig, alpacacore::test::Latch& latch) {
-    alpacacore::vendor::synscan::set_slew_spawn_for_testing(*rig.driver, [&latch](std::function<void()> body) {
-        return std::thread([&latch, body = std::move(body)] {
-            latch.block();
-            body();
-        });
+// Jogs Dec under a cap of 2 s and returns the thread of the cap body once it waits on the task clock.
+std::thread::id jog_dec_capped(Rig& rig) {
+    std::promise<std::thread::id> started;
+    auto& seam = alpacacore::vendor::synscan::seams_for_testing(*rig.driver).move_axis_cap_spawn;
+    seam.set([&started](std::function<void()> body) {
+        std::thread thread(std::move(body));
+        started.set_value(thread.get_id());
+        return thread;
     });
+    rig.driver->set_move_axis_time_limit(2s);
+    rig.driver->move_axis(1, 0.5);
+    seam.set([](std::function<void()> body) { return std::thread(std::move(body)); });
+    const auto cap = started.get_future().get();
+    REQUIRE(rig.clock.wait_for_waiter_thread(cap, 5s));
+    return cap;
 }
 
-// Declared after the rig: a failed REQUIRE must not leave the rig's Disconnect waiting for a held body.
-struct ReleaseOnExit {
-    alpacacore::test::Latch& latch;
-    ~ReleaseOnExit() { latch.release(); }
-};
+bool is_dec_stop(const std::string& c) { return c.size() >= 6 && c[0] == 'P' && c[2] == 17 && c[4] == 0 && c[5] == 0; }
 
-struct BeforeReply {
-    Rig& rig;
-    BeforeReply(Rig& r, std::function<void(const std::string&)> hook) : rig(r) { set(std::move(hook)); }
-    ~BeforeReply() { set({}); }
-    BeforeReply(const BeforeReply&) = delete;
-    BeforeReply& operator=(const BeforeReply&) = delete;
-    void set(std::function<void(const std::string&)> hook) const {
-        const std::lock_guard<std::mutex> lock(rig.st->before_reply_mutex);
-        rig.st->before_reply = std::move(hook);
+int dec_stops(Rig& rig) {
+    const auto log = rig.st->command_snapshot();
+    return static_cast<int>(std::count_if(log.begin(), log.end(), is_dec_stop));
+}
+
+void step_virtual(alpacacore::test::FakeTaskClock& clock, std::chrono::milliseconds span) {
+    for (auto done = 0ms; done < span; done += 250ms) {
+        clock.advance(250ms);
+        clock.wait_for_woken_settled(2s);
     }
-};
+}
 
 }  // namespace
 
@@ -219,20 +184,44 @@ TEST_CASE("SynScan slot - a refused park start stops the mount when it replaced 
     refused_slot_start_stops_mount([](alpacacore::TelescopeDriver& d) { d.park(); });
 }
 
+// #4015: a Dec pulse and a Park do not read the tracking mode, so in a new connection only the status poll has it.
+TEST_CASE("SynScan slot - a refused park start over a pulse restores the tracking mode the status poll read (#4015)",
+          "[synscan][telescope][async][slot]") {
+    Rig rig;
+    rig.driver->pulse_guide(0, 60000);
+    REQUIRE(rig.driver->get_tracking());
+    REQUIRE(rig.st->command_count('T') == 0);
+    refuse_slot_threads(*rig.driver);
+    require_alpaca_error([&] { alpacacore::test::call_stepping(rig.clock, [&] { rig.driver->park(); }); },
+                         alpacacore::AlpacaError::DriverException);
+    CHECK(rig.st->command_count('M') == 1);  // the stops went out, and they turn tracking off
+    const auto sent = rig.st->command_snapshot();
+    CHECK(std::count(sent.begin(), sent.end(), std::string("T\x01")) == 1);
+    CHECK(rig.driver->get_tracking());
+}
+
 TEST_CASE("SynScan slot - disconnect during a refused start's verified stop preserves the start error",
           "[synscan][telescope][async][slot]") {
+    const bool park = GENERATE(false, true);
+    CAPTURE(park);
     Rig rig;
     rig.driver->slew_to_coordinates_async(5.5, 20.0);
     REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
     refuse_slot_threads(*rig.driver);
     std::atomic<bool> closing{false};
-    alpacacore::vendor::synscan::set_closing_hook_for_testing(*rig.driver, [&] { closing = true; });
+    alpacacore::vendor::synscan::seams_for_testing(*rig.driver).closing.set([&] { closing = true; });
     std::atomic<bool> refusal_done{false};
-    int refusal_code = 0;
-    std::string refusal_message;
+    std::exception_ptr failure;
     std::jthread refusal([&] {
-        refusal_code = alpacacore::test::error_code_of([&] { rig.driver->slew_to_coordinates_async(6.5, 25.0); },
-                                                       &refusal_message);
+        try {
+            if (park) {
+                rig.driver->park();
+            } else {
+                rig.driver->slew_to_coordinates_async(6.5, 25.0);
+            }
+        } catch (...) {
+            failure = std::current_exception();
+        }
         refusal_done = true;
     });
     const bool in_verifier = rig.clock.wait_for_waiter_thread(refusal.get_id(), 5s);
@@ -242,13 +231,15 @@ TEST_CASE("SynScan slot - disconnect during a refused start's verified stop pres
     const bool completed = rig.clock.drain_until([&] { return refusal_done.load(); }, 100ms, 5s);
     refusal.join();
     disconnect.join();
-    alpacacore::vendor::synscan::set_closing_hook_for_testing(*rig.driver, {});
+    alpacacore::vendor::synscan::seams_for_testing(*rig.driver).closing.set({});
     REQUIRE(in_verifier);
     CHECK(closing_during_stop);
     CHECK(completed);
     CHECK(cancels == 1);
-    CHECK(refusal_code == alpacacore::AlpacaError::DriverException);
-    CHECK(refusal_message.find("start") != std::string::npos);
+    REQUIRE(failure);
+    const auto message = alpacacore::test::alpaca_error_message([&] { std::rethrow_exception(failure); },
+                                                                alpacacore::AlpacaError::DriverException);
+    CHECK(message.find("start") != std::string::npos);
     CHECK_FALSE(rig.driver->get_connected());
 }
 
@@ -305,9 +296,10 @@ TEST_CASE("SynScan slot - a refused pulse timer start stops the axis and clears 
     Rig rig;
     const int passthrough_before = rig.st->command_count('P');
 
-    alpacacore::vendor::synscan::set_pulse_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
-        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
-    });
+    alpacacore::vendor::synscan::seams_for_testing(*rig.driver)
+        .pulse_spawn.set([](std::function<void()>) -> std::thread {
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        });
     require_alpaca_error([&] { rig.driver->pulse_guide(0, 2000); }, alpacacore::AlpacaError::DriverException);
 
     CHECK(rig.st->command_count('P') >= passthrough_before + 2);  // the rate command, then the stop
@@ -339,9 +331,10 @@ TEST_CASE("SynScan slot - a refused RA pulse timer start restores tracking after
     rig.driver->set_tracking(true);
     const int tracking_before = rig.st->command_count('T');
 
-    alpacacore::vendor::synscan::set_pulse_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
-        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
-    });
+    alpacacore::vendor::synscan::seams_for_testing(*rig.driver)
+        .pulse_spawn.set([](std::function<void()>) -> std::thread {
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        });
     CHECK_THROWS_AS(rig.driver->pulse_guide(2, 2000), alpacacore::AlpacaException);
 
     CHECK(rig.st->command_count('T') > tracking_before);
@@ -352,9 +345,10 @@ TEST_CASE("SynScan slot - a refused start whose tracking restore lands clears th
           "[synscan][telescope][async][slot]") {
     Rig rig;
     rig.driver->set_tracking(true);
-    alpacacore::vendor::synscan::set_pulse_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
-        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
-    });
+    alpacacore::vendor::synscan::seams_for_testing(*rig.driver)
+        .pulse_spawn.set([](std::function<void()>) -> std::thread {
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        });
 
     // The RA rate command and its stop replace tracking on the handset, so after this restore fails the handset holds
     // mode 0; the next pulse still restores the mode the client asked for, not that 0.
@@ -374,9 +368,10 @@ TEST_CASE("SynScan slot - a refused RA pulse timer start restores the tracking m
     Rig rig;
     rig.driver->set_tracking(true);
     const auto mode = static_cast<char>(rig.st->tracking_mode.load());
-    alpacacore::vendor::synscan::set_pulse_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
-        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
-    });
+    alpacacore::vendor::synscan::seams_for_testing(*rig.driver)
+        .pulse_spawn.set([](std::function<void()>) -> std::thread {
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        });
     CHECK_THROWS_AS(rig.driver->pulse_guide(2, 2000), alpacacore::AlpacaException);
 
     const auto commands = rig.st->command_snapshot();
@@ -390,9 +385,10 @@ TEST_CASE("SynScan slot - a refused Dec pulse timer start leaves tracking alone"
     Rig rig;
     rig.driver->set_tracking(true);
     const int tracking_before = rig.st->command_count('T');
-    alpacacore::vendor::synscan::set_pulse_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
-        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
-    });
+    alpacacore::vendor::synscan::seams_for_testing(*rig.driver)
+        .pulse_spawn.set([](std::function<void()>) -> std::thread {
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        });
     CHECK_THROWS_AS(rig.driver->pulse_guide(0, 2000), alpacacore::AlpacaException);
 
     CHECK(rig.st->command_count('T') == tracking_before);  // a Dec stop does not touch tracking
@@ -427,7 +423,7 @@ TEST_CASE("SynScan slot - an async goto overtaken before its wire turn sends no 
     alpacacore::test::Latch dispatch;
     std::atomic<bool> goto_queued{false};
     alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*rig.driver, true);
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*rig.driver, [&] {
+    alpacacore::vendor::synscan::seams_for_testing(*rig.driver).wire_turn_wait.set([&] {
         if (!goto_queued.exchange(true)) {
             dispatch.block();
         } else {
@@ -437,15 +433,63 @@ TEST_CASE("SynScan slot - an async goto overtaken before its wire turn sends no 
     rig.driver->slew_to_coordinates_async(5.5, 20.0);
     REQUIRE(dispatch.wait_entered());
     alpacacore::test::call_stepping(rig.clock, [&] { rig.driver->abort_slew(); });
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*rig.driver, {});
+    alpacacore::vendor::synscan::seams_for_testing(*rig.driver).wire_turn_wait.set({});
     rig.driver->set_connected(false);  // join the replaced worker before counting all its writes
     CHECK(rig.st->goto_count.load() == 0);
     CHECK(rig.st->command_count('M') == 1);
 }
 
+TEST_CASE("SynScan slot - a late Park body cannot release the next Park's motion gate",
+          "[synscan][telescope][async][slot]") {
+    alpacacore::test::Latch dispatch;
+    bool first = true;
+    std::atomic<bool> returned{false};
+    Rig rig;
+    auto& driver = *rig.driver;
+    // Hold the first Park before it takes a wire turn. Unpark and the second Park can finish their claims.
+    alpacacore::vendor::synscan::seams_for_testing(driver).slew_spawn.set([&](std::function<void()> body) {
+        if (!std::exchange(first, false)) return std::thread(std::move(body));
+        return std::thread([&, body = std::move(body)] {
+            dispatch.block();
+            body();
+            returned = true;
+        });
+    });
+    driver.park();
+    REQUIRE(dispatch.wait_entered());
+    alpacacore::test::call_stepping(rig.clock, [&] { driver.unpark(); });
+    driver.park();
+    REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
+    dispatch.release();
+    REQUIRE(wait_until([&] { return returned.load(); }, 5s));
+    require_alpaca_error([&] { driver.move_axis(1, 0.5); }, alpacacore::AlpacaError::InvalidWhileParked);
+}
+
+TEST_CASE("SynScan slot - Unpark ends a failed Park's stop verification without a worker error",
+          "[synscan][telescope][async][slot][send-fault]") {
+    using SendFault = alpacacore::test::SendFaultGuard<alpacacore::vendor::synscan::SynScanProtocolWrapper>;
+    std::atomic<bool> returned{false};
+    SendFault fault(EHOSTUNREACH, [](const std::string& command) { return command.starts_with('r'); });
+    Rig rig;
+    auto& driver = *rig.driver;
+    alpacacore::vendor::synscan::seams_for_testing(driver).slew_body_exit.set([&] { returned = true; });
+    REQUIRE(rig.clock.wait_for_waiters(1, 5s));  // status poll
+    const auto waiters = rig.clock.waiter_threads();
+    fault.arm();
+    driver.park();
+    REQUIRE(wait_until([&] { return rig.st->command_count('M') == 1; }, 5s));
+    REQUIRE(fault.failed() == 1);
+    REQUIRE(rig.clock.wait_for_waiter_other_than(waiters, 5s));
+    alpacacore::test::call_stepping(rig.clock, [&] { driver.unpark(); });
+    CHECK_FALSE(driver.get_at_park());
+    CHECK_FALSE(driver.get_slewing());
+    driver.set_connected(false);  // join the Park body before checking its normal return
+    CHECK(returned.load());
+}
+
 // A keypad slew's end drops the pulse estimate (the getters serve the mount again) while its override still runs. A
-// refused goto start that replaced nothing must put that state back, not revive the estimate.
-TEST_CASE("SynScan slot - a refused goto start does not revive a pulse estimate a keypad slew ended",
+// refused start that replaced nothing must put that state back, not revive the estimate.
+TEST_CASE("SynScan slot - a refused goto or Park start does not revive a pulse estimate a keypad slew ended",
           "[synscan][telescope][async][slot]") {
     using SendFault = alpacacore::test::SendFaultGuard<alpacacore::vendor::synscan::SynScanProtocolWrapper>;
     Rig rig;
@@ -457,7 +501,7 @@ TEST_CASE("SynScan slot - a refused goto start does not revive a pulse estimate 
     std::promise<std::thread::id> body_thread;
     auto body_id = body_thread.get_future();
     std::atomic<bool> named{false};
-    alpacacore::vendor::synscan::set_pulse_spawn_for_testing(driver, [&](std::function<void()> body) {
+    alpacacore::vendor::synscan::seams_for_testing(driver).pulse_spawn.set([&](std::function<void()> body) {
         std::thread thread(std::move(body));
         if (!named.exchange(true)) body_thread.set_value(thread.get_id());
         return thread;
@@ -483,47 +527,17 @@ TEST_CASE("SynScan slot - a refused goto start does not revive a pulse estimate 
     REQUIRE_FALSE(driver.get_is_pulse_guiding());
 
     refuse_slot_threads(driver);
-    require_alpaca_error([&] { driver.slew_to_coordinates_async(5.5, 20.0); },
-                         alpacacore::AlpacaError::DriverException);
+    SECTION("goto") {
+        require_alpaca_error([&] { driver.slew_to_coordinates_async(5.5, 20.0); },
+                             alpacacore::AlpacaError::DriverException);
+    }
+    SECTION("Park") {
+        require_alpaca_error([&] { driver.park(); }, alpacacore::AlpacaError::DriverException);
+    }
     CHECK(driver.get_declination() == mount_dec);
 }
 
-// #4014: the client disconnects while the Park or slew that replaces its MoveAxis still waits. The body never sends
-// anything, so the Disconnect stops both axes, or owes the stops to the next Connect when the handset is silent.
-TEST_CASE("SynScan slot - a Disconnect before a waiting slew or Park has sent anything stops each jogging axis (#4014)",
-          "[synscan][telescope][async][slot][goto-safety]") {
-    const bool park = GENERATE(false, true);
-    const bool silent = GENERATE(false, true);
-    CAPTURE(park, silent);
-    alpacacore::test::Latch body;
-    Rig rig;
-    const ReleaseOnExit release_body{body};
-    rig.driver->move_axis(0, 0.5);
-    rig.driver->move_axis(1, 0.5);
-    const int ra_stops = axis_stops(rig, 0);
-    const int dec_stops = axis_stops(rig, 1);
-    hold_slew_bodies(rig, body);
-    (park ? kPark : kSlewAsync)(*rig.driver);
-    REQUIRE(body.wait_entered());
-    rig.st->silent.store(silent);
-    {
-        std::jthread disconnect([&] { rig.driver->set_connected(false); });
-        // Real time for the Disconnect to cancel the body, which nothing shows. A body that runs before that stops the
-        // axes itself, so the checks hold either way.
-        std::this_thread::sleep_for(100ms);
-        body.release();
-    }
-    CHECK((axis_stops(rig, 0) > ra_stops) != silent);
-    CHECK((axis_stops(rig, 1) > dec_stops) != silent);
-    rig.st->silent.store(false);
-    const int cancels = rig.st->command_count('M');
-    const int stops_before_connect = axis_stops(rig, 1);
-    alpacacore::test::call_stepping(rig.clock, [&] { rig.driver->set_connected(true); });
-    CHECK((rig.st->command_count('M') > cancels) == silent);
-    CHECK((axis_stops(rig, 1) > stops_before_connect) == silent);
-    CHECK_FALSE(rig.driver->get_slewing());
-}
-
+// #4014: Park's GOTO can be refused or lost, so the jog it replaces is stopped first, as for a slew (#3905).
 TEST_CASE("SynScan slot - a slew or Park stops the running MoveAxis before its GOTO (#4014)",
           "[synscan][telescope][async][slot][goto-safety]") {
     const auto& [name, command] =
@@ -531,51 +545,60 @@ TEST_CASE("SynScan slot - a slew or Park stops the running MoveAxis before its G
     CAPTURE(name);
     Rig rig;
     rig.st->land_on_goto.store(true);
-    jog_capped(rig, 1);
+    jog_dec_capped(rig);
     std::atomic<int> stops_at_goto{-1};
-    const BeforeReply hook(rig, [&](const std::string& c) {
-        const bool go_to = !c.empty() && std::string("rRbB").find(c[0]) != std::string::npos;
-        if (int none = -1; go_to) stops_at_goto.compare_exchange_strong(none, axis_stops(rig, 1));
-    });
+    std::atomic<int> stops{0};
+    {
+        const std::lock_guard<std::mutex> lock(rig.st->before_reply_mutex);
+        rig.st->before_reply = [&](const std::string& c) {
+            if (is_dec_stop(c)) ++stops;
+            const bool go_to = !c.empty() && std::string("rRbB").find(c[0]) != std::string::npos;
+            if (int none = -1; go_to) stops_at_goto.compare_exchange_strong(none, stops.load());
+        };
+    }
     alpacacore::test::call_stepping(rig.clock, [&] { command(*rig.driver); });
     REQUIRE(wait_until([&] { return stops_at_goto.load() >= 0; }, 5s));
     CHECK(stops_at_goto.load() > 0);
-    const int sent = axis_stops(rig, 1);
-    step_virtual(rig, 4s);
-    CHECK(axis_stops(rig, 1) == sent);  // the jog's limit ended with it
+    const int sent = stops.load();
+    step_virtual(rig.clock, 4s);
+    CHECK(stops.load() == sent);  // the jog's cap ended with it
+    {
+        const std::lock_guard<std::mutex> lock(rig.st->before_reply_mutex);
+        rig.st->before_reply = {};
+    }
 }
 
-// A jog runs until the stop in front of the GOTO, and so does its limit, which ends the jog only.
-TEST_CASE("SynScan slot - the limit of a MoveAxis that a waiting slew or Park replaces ends the jog only (#4014)",
+// A jog runs until the stop in front of the GOTO, and so does its cap. The cap ends the jog only, not the operation.
+TEST_CASE("SynScan slot - the cap of a MoveAxis that a waiting slew or Park replaces ends the jog only (#4014)",
           "[synscan][telescope][async][slot][goto-safety]") {
     const bool park = GENERATE(false, true);
     CAPTURE(park);
     alpacacore::test::Latch body;
     Rig rig;
-    const ReleaseOnExit release_body{body};
-    const auto cap = jog_capped(rig, 1);
+    const alpacacore::test::ReleaseLatchOnExit release_body{body};
+    const auto cap = jog_dec_capped(rig);
     std::atomic<bool> cap_reported{false};
     const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info, [&](auto, std::string_view message) {
         if (message.find("the driver stopped it") != std::string_view::npos) cap_reported = true;
     });
-    hold_slew_bodies(rig, body);
+    alpacacore::vendor::synscan::seams_for_testing(*rig.driver).slew_spawn.set(alpacacore::test::spawn_held_by(body));
     (park ? kPark : kSlewAsync)(*rig.driver);
     REQUIRE(body.wait_entered());
-    REQUIRE(step_cap_until(rig, cap, [&] { return cap_reported.load(); }));
-    CHECK(axis_stops(rig, 1) > 0);
+    REQUIRE(alpacacore::test::step_until(rig.clock, [&] { return cap_reported.load(); }, {.on_thread = cap}));
+    CHECK(dec_stops(rig) > 0);
     CHECK(rig.driver->get_slewing());  // throws for a stored error
     body.release();
     CHECK(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
 }
 
-// The limit has sent its stop when a blocking slew waits for the wire. The slew owns Slewing from its claim, not from
-// the end of its GOTO.
-TEST_CASE("SynScan slot - the limit of a MoveAxis that a waiting blocking slew replaces ends the jog only (#4014)",
+// The cap has sent its stop when a blocking slew waits for the wire. The slew owns Slewing from its claim, not from the
+// end of its GOTO.
+TEST_CASE("SynScan slot - the cap of a MoveAxis that a waiting blocking slew replaces ends the jog only (#4014)",
           "[synscan][telescope][slot][goto-safety]") {
     Rig rig;
     rig.st->land_on_goto.store(true);
-    const auto cap = jog_capped(rig, 1);
-    REQUIRE(step_cap_until(rig, cap, [&] { return axis_stops(rig, 1) > 0; }));
+    const auto cap = jog_dec_capped(rig);
+    REQUIRE(alpacacore::test::step_until(rig.clock, [&] { return dec_stops(rig) > 0; }, {.on_thread = cap}));
     REQUIRE(rig.clock.wait_for_waiter_thread(cap, 5s));  // between the reads that verify its stop
     std::atomic<bool> cap_reported{false};
     const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info, [&](auto, std::string_view message) {
@@ -583,16 +606,17 @@ TEST_CASE("SynScan slot - the limit of a MoveAxis that a waiting blocking slew r
     });
     bool ended = false;
     std::string error;
+    auto& wire_turn_wait = alpacacore::vendor::synscan::seams_for_testing(*rig.driver).wire_turn_wait;
     std::atomic<bool> held{false};
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*rig.driver, [&] {
-        if (held.exchange(true)) return;  // the first turn is the slew's own, on its thread with no driver lock held
-        ended = step_cap_until(rig, cap, [&] { return cap_reported.load(); });
+    wire_turn_wait.set([&] {  // on the thread of the slew, with no driver lock held
+        if (held.exchange(true)) return;
+        ended = alpacacore::test::step_until(rig.clock, [&] { return cap_reported.load(); }, {.on_thread = cap});
         alpacacore::test::error_code_of([&] { (void)rig.driver->get_slewing(); }, &error);
     });
     CHECK_NOTHROW(alpacacore::test::call_stepping(rig.clock, [&] { kSlew(*rig.driver); }));
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*rig.driver, {});
+    wire_turn_wait.set({});
     CHECK(ended);
-    CHECK(error.empty());
+    CHECK(error == "");
     CHECK(rig.st->goto_count.load() == 1);
     CHECK_FALSE(rig.driver->get_slewing());  // throws for a stored error
 }
@@ -605,17 +629,14 @@ TEST_CASE("SynScan slot - a Park that cannot stop the running MoveAxis sends no 
     std::atomic<int> cancels{0};
     SendFault fault(EHOSTUNREACH, [&](const std::string& c) { return c == "M" && (cancels++ == 0 || all_stops_lost); });
     Rig rig;
-    jog_capped(rig, 1);
+    jog_dec_capped(rig);
     fault.arm();
     rig.driver->park();
     std::string error;
-    REQUIRE(wait_until(
-        [&] {
-            rig.clock.advance(50ms);  // the stop of the failure is verified on the task clock
-            rig.clock.wait_for_woken_settled(2s);
-            return alpacacore::test::error_code_of([&] { (void)rig.driver->get_slewing(); }, &error) != 0;
-        },
-        10s));
+    const auto failed = [&] {
+        return alpacacore::test::error_code_of([&] { (void)rig.driver->get_slewing(); }, &error) != 0;
+    };
+    REQUIRE(alpacacore::test::step_until(rig.clock, failed, {.step = 50ms}));
     CHECK(error.find("the running MoveAxis could not be stopped") != std::string::npos);
     CHECK(rig.st->goto_count.load() == 0);
     CHECK_FALSE(rig.driver->get_at_park());
@@ -633,45 +654,17 @@ TEST_CASE("SynScan slot - Unpark before the Park's GOTO ends the MoveAxis that t
           "[synscan][telescope][async][slot][goto-safety]") {
     alpacacore::test::Latch body;
     Rig rig;
-    const ReleaseOnExit release_body{body};
-    jog_capped(rig, 1);
-    hold_slew_bodies(rig, body);
+    const alpacacore::test::ReleaseLatchOnExit release_body{body};
+    jog_dec_capped(rig);
+    alpacacore::vendor::synscan::seams_for_testing(*rig.driver).slew_spawn.set(alpacacore::test::spawn_held_by(body));
     rig.driver->park();
     REQUIRE(body.wait_entered());
     alpacacore::test::call_stepping(rig.clock, [&] { rig.driver->unpark(); });
     CHECK_FALSE(rig.driver->get_slewing());
-    const int stops = axis_stops(rig, 1);
-    step_virtual(rig, 4s);
-    CHECK(axis_stops(rig, 1) == stops);
+    const int stops = dec_stops(rig);
+    step_virtual(rig.clock, 4s);
+    CHECK(dec_stops(rig) == stops);
     CHECK_FALSE(rig.driver->get_slewing());
-}
-
-// The refused start replaced a slew that had sent nothing yet, so its stop is for the MoveAxis below both.
-TEST_CASE("SynScan slot - a refused start over a waiting slew ends the MoveAxis both replace (#4014)",
-          "[synscan][telescope][async][slot][goto-safety][send-fault]") {
-    using SendFault = alpacacore::test::SendFaultGuard<alpacacore::vendor::synscan::SynScanProtocolWrapper>;
-    const bool stops_lost = GENERATE(false, true);
-    CAPTURE(stops_lost);
-    alpacacore::test::Latch body;
-    SendFault fault(EHOSTUNREACH, [](const std::string& c) { return c == "M"; });
-    Rig rig;
-    const ReleaseOnExit release_body{body};
-    const auto cap = jog_capped(rig, 1);
-    hold_slew_bodies(rig, body);
-    rig.driver->slew_to_coordinates_async(5.5, 20.0);
-    REQUIRE(body.wait_entered());
-    refuse_slot_threads(*rig.driver);
-    if (stops_lost) fault.arm();
-    require_alpaca_error([&] { alpacacore::test::call_stepping(rig.clock, [&] { rig.driver->park(); }); },
-                         alpacacore::AlpacaError::DriverException);
-    fault.disarm();
-    if (stops_lost) {  // the axis may still turn: the jog keeps its limit
-        const int stops = axis_stops(rig, 1);
-        CHECK(step_cap_until(rig, cap, [&] { return axis_stops(rig, 1) > stops; }));
-    } else {
-        CHECK_FALSE(rig.driver->get_slewing());
-        CHECK_NOTHROW(rig.driver->pulse_guide(0, 100));
-    }
 }
 
 // The stops in front of the GOTO are on the wire when the client starts a new jog. A GOTO sent now would end it.
@@ -681,30 +674,82 @@ TEST_CASE("SynScan slot - a slew that loses the mount during its MoveAxis stops 
     std::atomic<bool> held{false};
     std::atomic<bool> returned{false};
     Rig rig;
-    const ReleaseOnExit release_cancel{cancel};
-    rig.driver->move_axis(0, 0.5);
-    jog_capped(rig, 1);
-    const BeforeReply hook(rig, [&](const std::string& c) {
-        if (c == "M" && !held.exchange(true)) cancel.block();
-    });
-    alpacacore::vendor::synscan::set_slew_body_exit_hook_for_testing(*rig.driver, [&] { returned = true; });
+    const alpacacore::test::ReleaseLatchOnExit release_cancel{cancel};
+    auto& seams = alpacacore::vendor::synscan::seams_for_testing(*rig.driver);
+    jog_dec_capped(rig);
+    {
+        const std::lock_guard<std::mutex> lock(rig.st->before_reply_mutex);
+        rig.st->before_reply = [&](const std::string& c) {
+            if (c == "M" && !held.exchange(true)) cancel.block();
+        };
+    }
+    seams.slew_body_exit.set([&] { returned = true; });
     rig.driver->slew_to_coordinates_async(5.5, 20.0);
     REQUIRE(cancel.wait_entered());
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*rig.driver, [&] { cancel.release(); });
-    rig.driver->move_axis(1, 0.25);  // claims Dec, then waits for its wire turn
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*rig.driver, {});
+    seams.wire_turn_wait.set([&] { cancel.release(); });
+    rig.driver->move_axis(1, 0.25);  // claims the axis, then waits for its wire turn
+    seams.wire_turn_wait.set({});
     REQUIRE(wait_until([&] { return returned.load(); }, 5s));
     CHECK(rig.st->goto_count.load() == 0);
-    CHECK(rig.driver->get_slewing());  // the new jog
-    const int stops = axis_stops(rig, 1);
-    CHECK(wait_until(  // its limit still runs
-        [&] {
-            step_virtual(rig, 250ms);
-            return axis_stops(rig, 1) > stops;
-        },
-        10s));
-    CHECK_NOTHROW(rig.driver->pulse_guide(2, 100));  // the stops ended the RA jog
+    CHECK(rig.driver->get_slewing());
+    const int stops = dec_stops(rig);
+    CHECK(alpacacore::test::step_until(rig.clock, [&] { return dec_stops(rig) > stops; }));  // its cap still runs
+    {
+        const std::lock_guard<std::mutex> lock(rig.st->before_reply_mutex);
+        rig.st->before_reply = {};
+    }
 }
+
+// The stops in front of the GOTO end both jogs, also when a MoveAxis on one axis takes the slew over meanwhile.
+TEST_CASE("SynScan slot - a MoveAxis over a slew leaves no jog on the axis that the slew stopped (#4014)",
+          "[synscan][telescope][async][slot][goto-safety]") {
+    alpacacore::test::Latch cancel;
+    std::atomic<bool> held{false};
+    std::atomic<bool> returned{false};
+    Rig rig;
+    const alpacacore::test::ReleaseLatchOnExit release_cancel{cancel};
+    auto& seams = alpacacore::vendor::synscan::seams_for_testing(*rig.driver);
+    rig.driver->move_axis(0, 0.5);
+    rig.driver->move_axis(1, 0.5);
+    {
+        const std::lock_guard<std::mutex> lock(rig.st->before_reply_mutex);
+        rig.st->before_reply = [&](const std::string& c) {
+            if (c == "M" && !held.exchange(true)) cancel.block();
+        };
+    }
+    seams.slew_body_exit.set([&] { returned = true; });
+    rig.driver->slew_to_coordinates_async(5.5, 20.0);
+    REQUIRE(cancel.wait_entered());
+    seams.wire_turn_wait.set([&] { cancel.release(); });
+    rig.driver->move_axis(1, 0.25);  // claims Dec, then waits for its wire turn
+    seams.wire_turn_wait.set({});
+    REQUIRE(wait_until([&] { return returned.load(); }, 5s));
+    CHECK(rig.driver->get_slewing());  // Dec
+    rig.driver->move_axis(1, 0.0);
+    CHECK_FALSE(rig.driver->get_slewing());
+    {
+        const std::lock_guard<std::mutex> lock(rig.st->before_reply_mutex);
+        rig.st->before_reply = {};
+    }
+}
+
+namespace {
+
+// `command` over a Dec jog of a handset that answers nothing, up to the first exchange after the stops that waits for
+// an answer: the tracking restore, or the GOTO with tracking off. The returned call ends with the session.
+std::future<int> replace_jog_of_silent_handset(Rig& rig, const Command& command, bool tracking = true) {
+    alpacacore::test::call_stepping(rig.clock, [&] { rig.driver->set_tracking(tracking); });
+    jog_dec_capped(rig);
+    auto& asked = rig.st->received(tracking ? 'T' : 'r');
+    const int before = asked.load();
+    rig.st->silent.store(true);
+    auto call = std::async(std::launch::async,
+                           [&rig, &command] { return alpacacore::test::error_code_of([&] { command(*rig.driver); }); });
+    CHECK(wait_until([&] { return asked.load() > before; }, 5s));  // no REQUIRE: only a Disconnect ends a blocking slew
+    return call;
+}
+
+}  // namespace
 
 // The stops go out blind. Only an answer after them says that the handset took them, so until then the jog keeps its
 // flag, and the Disconnect sends the stop again or owes it.
@@ -715,23 +760,12 @@ TEST_CASE("SynScan slot - a Disconnect during unanswered stops in front of a GOT
     const bool answers_the_disconnect = GENERATE(true, false);
     CAPTURE(name, tracking, answers_the_disconnect);
     Rig rig;
-    alpacacore::test::call_stepping(rig.clock, [&] { rig.driver->set_tracking(tracking); });
-    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*rig.driver, true);
-    jog_capped(rig, 1);
-    // The first exchange after the stops that waits for an answer: the tracking restore, or with tracking off the GOTO.
-    std::atomic<bool> asked{false};
-    const BeforeReply hook(rig, [&, first = tracking ? 'T' : 'r'](const std::string& c) {
-        if (!c.empty() && c[0] == first) asked = true;
-    });
-    rig.st->silent.store(true);
-    auto call =
-        std::async(std::launch::async, [&] { return alpacacore::test::worker_code_of([&] { command(*rig.driver); }); });
-    CHECK(wait_until([&] { return asked.load(); }, 5s));  // no REQUIRE: only a Disconnect ends a blocking slew
-    CHECK(axis_stops(rig, 1) == 0);                       // the handset took none of them
+    auto call = replace_jog_of_silent_handset(rig, command, tracking);
+    CHECK(dec_stops(rig) == 0);  // the handset took none of them
     if (answers_the_disconnect) rig.st->silent.store(false);
     rig.driver->set_connected(false);
     REQUIRE(call.wait_for(10s) == std::future_status::ready);
-    CHECK((axis_stops(rig, 1) > 0) == answers_the_disconnect);
+    CHECK((dec_stops(rig) > 0) == answers_the_disconnect);
     rig.st->silent.store(false);
     const int cancels = rig.st->command_count('M');
     alpacacore::test::call_stepping(rig.clock, [&] { rig.driver->set_connected(true); });
@@ -740,86 +774,28 @@ TEST_CASE("SynScan slot - a Disconnect during unanswered stops in front of a GOT
     CHECK(rig.st->goto_count.load() == 0);
 }
 
+TEST_CASE("SynScan slot - a GOTO lost after unanswered stops leaves the MoveAxis its cap (#4014)",
+          "[synscan][telescope][async][slot][goto-safety]") {
+    Rig rig;
+    CHECK(replace_jog_of_silent_handset(rig, kSlewAsync).get() == 0);
+    const auto failed = [&] { return alpacacore::test::error_code_of([&] { (void)rig.driver->get_slewing(); }) != 0; };
+    REQUIRE(wait_until(failed, 10s));
+    rig.st->silent.store(false);
+    CHECK(alpacacore::test::step_until(rig.clock, [&] { return dec_stops(rig) > 0; }));
+    CHECK(rig.st->goto_count.load() == 0);
+}
+
 TEST_CASE("SynScan slot - an accepted GOTO ends the MoveAxis whose stops were not answered (#4014)",
           "[synscan][telescope][async][slot][goto-safety]") {
     Rig rig;
     rig.st->land_on_goto.store(true);
-    jog_capped(rig, 1);
-    rig.st->reject_tracking.store(true);  // the restore after the stops gets no answer
+    jog_dec_capped(rig);
+    rig.st->reject_tracking.store(true);
     kSlewAsync(*rig.driver);
     REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
-    const int stops = axis_stops(rig, 1);
-    step_virtual(rig, 6s);
-    CHECK(wait_until(
-        [&] {
-            rig.clock.advance(250ms);
-            rig.clock.wait_for_woken_settled(2s);
-            return !rig.driver->get_slewing();
-        },
-        10s));
-    CHECK(axis_stops(rig, 1) == stops);  // the jog's limit ended with it
-}
-
-// A MoveAxis has no end of its own, so the Disconnect stops it. A GOTO ends by itself and runs on.
-TEST_CASE("SynScan slot - a Disconnect stops a running MoveAxis and leaves a GOTO alone (#4014)",
-          "[synscan][telescope][slot][goto-safety]") {
-    Rig rig;
-    rig.driver->set_tracking(true);
-    SECTION("MoveAxis on RA: that axis is stopped and tracking is given back") {
-        rig.driver->move_axis(0, 0.5);
-        const int ra_stops = axis_stops(rig, 0);
-        const int dec_stops = axis_stops(rig, 1);
-        REQUIRE(rig.st->tracking_mode.load() == 0);
-        rig.driver->set_connected(false);
-        CHECK(axis_stops(rig, 0) > ra_stops);
-        CHECK(axis_stops(rig, 1) == dec_stops);
-        CHECK(rig.st->tracking_mode.load() != 0);
-    }
-    SECTION("GOTO") {
-        rig.st->goto_never_ends.store(true);
-        rig.driver->slew_to_coordinates_async(5.5, 20.0);
-        REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
-        const int cancels = rig.st->command_count('M');
-        const int passthroughs = rig.st->command_count('P');
-        rig.driver->set_connected(false);
-        CHECK(rig.st->command_count('M') == cancels);
-        CHECK(rig.st->command_count('P') == passthroughs);
-    }
-}
-
-TEST_CASE("SynScan slot - a Disconnect that cannot send the MoveAxis stop owes it to the next Connect (#4014)",
-          "[synscan][telescope][slot][goto-safety][send-fault]") {
-    using SendFault = alpacacore::test::SendFaultGuard<alpacacore::vendor::synscan::SynScanProtocolWrapper>;
-    SendFault fault(EHOSTUNREACH, [](const std::string& c) { return !c.empty() && c[0] == 'P'; });
-    Rig rig;
-    rig.driver->move_axis(1, 0.5);
-    const int stops = axis_stops(rig, 1);
-    fault.arm();
-    rig.driver->set_connected(false);
-    fault.disarm();
-    CHECK(fault.failed() > 0);
-    CHECK(axis_stops(rig, 1) == stops);
-    alpacacore::test::call_stepping(rig.clock, [&] { rig.driver->set_connected(true); });
-    CHECK(axis_stops(rig, 1) > stops);
+    const int stops = dec_stops(rig);
+    REQUIRE(alpacacore::test::step_until(rig.clock, [&] { return !rig.driver->get_slewing(); }));
+    step_virtual(rig.clock, 4s);
+    CHECK(dec_stops(rig) == stops);  // the jog's cap ended with it
     CHECK_FALSE(rig.driver->get_slewing());
-}
-
-// A handset that is busy with an interrupted body's commands can miss one. The echo that does not come back says so.
-TEST_CASE("SynScan slot - a Disconnect whose echo is lost sends the MoveAxis stop again (#4014)",
-          "[synscan][telescope][async][slot][goto-safety]") {
-    Rig rig;
-    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*rig.driver, true);
-    rig.driver->move_axis(1, 0.5);
-    const int stops = axis_stops(rig, 1);
-    std::atomic<int> echoes{0};
-    {
-        const BeforeReply hook(rig, [&](const std::string& c) { rig.st->silent = c[0] == 'K' && ++echoes == 1; });
-        rig.driver->set_connected(false);
-    }
-    rig.st->silent = false;
-    CHECK(echoes.load() == 2);
-    CHECK(axis_stops(rig, 1) > stops);
-    const int cancels = rig.st->command_count('M');
-    alpacacore::test::call_stepping(rig.clock, [&] { rig.driver->set_connected(true); });
-    CHECK(rig.st->command_count('M') == cancels);  // nothing owed
 }

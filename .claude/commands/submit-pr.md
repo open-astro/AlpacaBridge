@@ -45,13 +45,16 @@ This is checked here so a bad report never reaches CI in the first place, but it
 python3 scripts/check_conformu_reports.py main
 ```
 
+For a PR with `--base stable/X.Y`, pass `origin/stable/X.Y` instead of `main` (after `git fetch origin`; `upstream/stable/X.Y` from a fork).
+
 If it reports "nothing to check", skip the rest of this subsection. Otherwise it prints exactly which file and which counts/lines failed — the pass criteria are:
 
 - **JSON reports** (`*.json`) — fail if any of `ErrorCount`, `IssueCount`, `TimingIssuesCount` is non-zero.
 - **Text logs** (`*.txt`) — fail if any of these are true:
   - a line matches `OUTSIDE (FAST|STANDARD|EXTENDED) RESPONSE TIME TARGET`
   - a line matches `took longer than its target response time`
-  - the file does NOT contain any of the known ConformU success phrasings (see `SUCCESS_PATTERNS` in the script — there are two, since the per-device and protocol-level ConformU checks word it differently)
+  - the file does NOT contain any of the known ConformU success phrasings (see `SUCCESS_PATTERNS` in the script — there are two, since the per-device and protocol-level ConformU checks word it differently) and no protocol count line `Found 0 errors, 0 issues and N information messages.`
+  - it has a protocol count line with an error or an issue
 
 If it fails, **STOP**. Do NOT push. Do NOT open the PR. Tell the user exactly which file and which counts/lines failed:
 
@@ -105,16 +108,13 @@ a PR's head branch on merge (`delete_branch_on_merge`), and `/pr-checker`'s upda
 merges the base into the head, which on `stable/X.Y` would put `main`'s unreleased work on the
 stable branch. The head is named per receiving branch, `merge-down/X.Y-to-main` or
 `merge-down/X.Y-to-X.Z`, so merging one of a hotfix's two PRs never deletes the other's head. First
-confirm an active ruleset protects the stable branches, or stop and ask the maintainer to add one.
-The list endpoint returns no conditions, so read each active ruleset by id:
+confirm that active rules protect `stable/X.Y` itself, or stop and ask the maintainer to add them. Read
+the rules of the branch, not the include list of a ruleset: a ruleset can include `stable/**` and
+exclude this branch by name.
 
 ```bash
-for id in $(gh api repos/open-astro/AlpacaBridge/rulesets --jq '.[] | select(.enforcement=="active") | .id'); do
-  gh api "repos/open-astro/AlpacaBridge/rulesets/${id}" \
-    --jq '"\(.id) \((.conditions.ref_name.include // []) | join(",")) rules=\([.rules[].type] | join(","))"'
-done
-# one line must include refs/heads/stable/** (or refs/heads/stable/*) with rules deletion and non_fast_forward
-# (~DEFAULT_BRANCH is main's own ruleset, not this one)
+gh api "repos/open-astro/AlpacaBridge/rules/branches/stable/X.Y" \
+  --jq '[.[].type] | index("deletion") != null and index("non_fast_forward") != null'   # true
 ```
 
 Then build the head (the receiving branch is merged into it, so the version files are resolved
@@ -557,19 +557,21 @@ bot marks "out of scope, open an issue" is listed for the user in Step 10, never
 
 **Do NOT push anything further to this branch — approval is the stopping point.** The Notes an
 approval carries are listed in Step 10; open a follow-up issue for one only when the user asks.
-Then ask the user for approval to merge; on yes, for a PR into `stable/X.Y` (no queue there):
+Then ask the user for approval to merge; on yes, for a PR into a base with no merge queue
+(`gh api "repos/open-astro/AlpacaBridge/rules/branches/<base>" --jq '[.[].type]'` has no `merge_queue`):
 
 ```bash
-gh pr merge <number> --merge   # stable/X.Y only; for main, see below
+gh pr merge <number> --merge   # a base with no queue only; otherwise see below
 ```
 
-A PR into `main` goes through the merge queue (`ci-gates`, "Merge queue"): add it with the
+A PR into `main`, or into a `stable/X.Y` whose ruleset has the `merge_queue` rule, goes through the
+merge queue (`ci-gates`, "Merge queue"): add it with the
 `enqueuePullRequest` call in `/pr-checker`'s Step 3, not `gh pr merge`, which tries to turn on
 auto-merge and fails here because the repository has auto-merge off. The queue runs `ci.yml` on
 the merged commit, including `sanitizers-tsan` and `package-deb`, which a PR into `main` skips.
 Never pass `--admin` to `gh pr merge`: it bypasses the queue. Wait for the PR to merge or leave the queue with the background block in
 `/pr-checker`'s Step 3, and treat a removal like a red CI check: fix, push, poll for the fresh
-verdict, queue it again. Never update or rebase the branch because `main` moved.
+verdict, queue it again. Never update or rebase the branch because its base moved.
 
 ### Follow-up issue format
 

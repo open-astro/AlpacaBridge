@@ -214,9 +214,10 @@ public:
             throw alpacacore::AlpacaException("Fake SVBONY ROI changed during video capture",
                                               alpacacore::AlpacaError::DriverException);
         }
-        if (bin <= 0 || width <= 0 || height <= 0 || x < 0 || y < 0 ||
-            std::find(camera_.supported_bins.begin(), camera_.supported_bins.end(), bin) ==
-                camera_.supported_bins.end()) {
+        // A camera that lists no bins still takes its native bin, 1.
+        const auto& bins = camera_.supported_bins;
+        const bool known_bin = bins.empty() ? bin == 1 : std::find(bins.begin(), bins.end(), bin) != bins.end();
+        if (!known_bin || width <= 0 || height <= 0 || x < 0 || y < 0) {
             throw alpacacore::AlpacaException("Fake SVBONY ROI is outside configured sensor bounds",
                                               alpacacore::AlpacaError::InvalidValue);
         }

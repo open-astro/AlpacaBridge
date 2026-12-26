@@ -17,6 +17,7 @@
 #include <alpacacore/util/link_epoch.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/stale_fault_loss.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/util/ttl_status_cache.h>
 #include <alpacacore/util/version_format.h>
@@ -309,12 +310,10 @@ public:
 
     void halt() override {
         ensure_connected();
-        {
-            // Waits for a status refill in flight (the I/O lock is not preemptible); the stop follows at once.
-            std::lock_guard<std::mutex> io(io_mutex_);
-            call_locked([&] { sdk_.stop(open_id_); });
-        }
-        status_cache_.invalidate();
+        const auto drop_frame = status_cache_.invalidate_on_exit();  // also when the call throws (#3922)
+        // Waits for a status refill in flight (the I/O lock is not preemptible); the stop follows at once.
+        std::lock_guard<std::mutex> io(io_mutex_);
+        call_locked([&] { sdk_.stop(open_id_); });
     }
 
     void move(int position) override {
@@ -332,11 +331,9 @@ public:
         if (const std::string fault = status_cache_.fault(); !fault.empty()) {
             throw AlpacaException("ZWO EAF communications compromised: " + fault, AlpacaError::DriverException);
         }
-        {
-            std::lock_guard<std::mutex> io(io_mutex_);
-            call_locked([&] { sdk_.move(open_id_, position); });
-        }
-        status_cache_.invalidate();
+        const auto drop_frame = status_cache_.invalidate_on_exit();  // also when the call throws (#3922)
+        std::lock_guard<std::mutex> io(io_mutex_);
+        call_locked([&] { sdk_.move(open_id_, position); });
     }
 
 private:
@@ -528,30 +525,14 @@ private:
     // mark_lost() refuses and the new session is never dropped on the old one's fault (a Connect resets the cache
     // before it publishes).
     void lose_link_if_fault_stale_locked(util::LostLinkLatch::Word captured) const {
-        // The text first: a stale fault latched at least the bound ago, so it is set here (a refill that finished
-        // before this took io_mutex_ can clear it, or latch a fresh one that is not stale yet).
-        const std::string fault = status_cache_.fault();
-        if (!status_cache_.fault_stale()) {
-            return;
-        }
-        // Decision 0009 rules 3 and 5: the reason and the task-clock stamp are latched with the loss, in one step.
-        if (!link_.mark_lost(captured,
-                             unit_label_locked() + " did not answer for " +
-                                 std::to_string(util::kLinkStalenessBound.count()) + " s (" + printable(fault) +
-                                 "); Connect again when it answers",
-                             clock_.now())) {
-            return;
-        }
-        ALPACA_LOG_WARN("ZWO", unit_label_locked() + " lost: status fault stood for " +
-                                   std::to_string(util::kLinkStalenessBound.count()) + " s; last position " +
-                                   std::to_string(last_position_) + ", max step " + std::to_string(max_step_.load()));
-        // The unit may still be attached (a generic error, not a removal), so close the open now: best effort,
-        // the loss stands whatever the close does.
-        try {
-            release_open_locked();
-        } catch (const std::exception& e) {
-            ALPACA_LOG_WARN("ZWO", "EAF close at a lost link failed: " + printable(e.what()));
-        }
+        // Decision 0009 rules 3 and 5: the shared step latches the reason and the task-clock stamp with the loss. The
+        // unit may still be attached (a generic error, not a removal), so its open is closed: best effort.
+        (void)util::lose_link_if_fault_stale(
+            status_cache_, link_, captured, unit_label_locked(), "ZWO", clock_.now(), [this] {
+                ALPACA_LOG_INFO("ZWO", unit_label_locked() + " last position " + std::to_string(last_position_) +
+                                           ", max step " + std::to_string(max_step_.load()));
+                release_open_locked();
+            });
     }
 
     void ensure_connected() const {

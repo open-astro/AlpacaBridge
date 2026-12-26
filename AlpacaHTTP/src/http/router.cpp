@@ -78,6 +78,7 @@
 #include "image_payload.h"
 #include "management_call.h"
 #include "persisted_config_store.h"
+#include "rig_busy.h"
 #include "router_helpers.h"
 #include "secret_store.h"
 #include "thread_join.h"
@@ -381,8 +382,8 @@ bool is_lowercase_ascii(const std::string& value) {
 // The verb masks below mirror the GET/PUT branches of each dispatch_*_method,
 // not AlpacaDeviceAPI_v1.yaml. They include this repo's extensions: PUT on
 // filter wheel names/focusoffsets and rotator targetposition (GET-only in the
-// spec), and switch cancelasync (no path in the spec; kept only so it answers
-// NotImplemented instead of "Unknown method", #576). Narrowing a mask to
+// spec), and GET on switch cancelasync (PUT-only in the spec; the GET cancels
+// nothing and answers NotImplemented, #576). Narrowing a mask to
 // match the spec would turn a call that works today into a 400.
 enum : std::uint8_t {
     kVerbGet = 1,
@@ -1126,6 +1127,17 @@ std::string read_machine_hostname() {
     return normalize_host(buffer.data()).value_or(std::string());
 }
 
+// The ClientTransactionID a 403 echoes, by the rule of the request it refuses (issue #4021): a device request as
+// DeviceCall reads it, any other as a management request, where a non-zero query ID wins over the JSON body's.
+std::uint32_t refused_client_tx_id(const Request& request) {
+    if (request.path().rfind("/api/", 0) == 0) {
+        return DeviceCall(request, 0).client_tx_id();
+    }
+    const ManagementCall call(request, 0, ManagementCall::TransactionIdPrecedence::Query);
+    (void)call.json_body();
+    return call.client_tx_id();
+}
+
 // open-astro#392: DNS rebinding. After a rebind the browser addresses this
 // server by the attacker's name, sends it as Host (and as Origin, so the
 // Origin==Host guard below passes), and treats the server as same-origin.
@@ -1148,19 +1160,8 @@ std::optional<Response> reject_disallowed_host(const Request& request, std::uint
     std::string shown = host.substr(0, 255);
     std::replace_if(shown.begin(), shown.end(), [](unsigned char c) { return c < 0x20 || c > 0x7e; }, '?');
     util::log_debug("Refused request for Host '" + shown + "'");
-    // Same ClientTransactionID precedence as reject_cross_origin_request():
-    // the query string's, else the JSON body's (open-astro#384, #509).
-    std::uint32_t client_tx_id = 0;
-    if (request.has_query_param("ClientTransactionID")) {
-        client_tx_id = parse_client_transaction_id(request.get_query_param("ClientTransactionID"));
-    }
-    if (client_tx_id == 0 && !request.body().empty()) {
-        if (auto json_opt = parse_json(request.body())) {
-            client_tx_id = extract_client_transaction_id(*json_opt);
-        }
-    }
     AlpacaResponse alpaca_response =
-        make_error_response(client_tx_id, server_tx_id, util::ErrorCode::INVALID_VALUE,
+        make_error_response(refused_client_tx_id(request), server_tx_id, util::ErrorCode::INVALID_VALUE,
                             "Host '" + shown +
                                 "' is not allowed; open the web UI by IP address and add it under Allowed host "
                                 "names, or add it to http.allowed_hosts");
@@ -1204,25 +1205,51 @@ Router::~Router() {
     learned_sink_->router = nullptr;
 }
 
-void Router::store_learned_config(const nlohmann::json& entry, const nlohmann::json& learned,
-                                  const std::string& unique_id) {
-    const auto wanted = persisted_key(entry);
-    if (!wanted.has_value()) return;
-    const auto merge = [&](nlohmann::json& saved) {
-        // The number now names another device (a new ID, or another vendor configured there).
+namespace {
+// Writes what a registration or a connect learned over `config`: a null member removes its key.
+void merge_learned(nlohmann::json& config, const nlohmann::json& learned) {
+    for (const auto& [field, value] : learned.items()) {
+        if (value.is_null()) {
+            config.erase(field);
+        } else {
+            config[field] = value;
+        }
+    }
+}
+}  // namespace
+
+void Router::store_learned_config(const std::weak_ptr<const alpacacore::AlpacaDriver>& driver,
+                                  const nlohmann::json& entry, const nlohmann::json& learned) {
+    const std::string vendor = catalog_json::get_string(entry, "vendor");
+    const std::string device_type = catalog_json::get_string(entry, "deviceType");
+    const auto view = catalog_.describe({vendor, string_to_device_type(device_type)});
+    if (!view) return;
+    // The fields that say which unit the driver has: its selectors and what it learned. A catalog field borrows only
+    // static storage, so a copy can outlive this call.
+    std::vector<alpacacore::catalog::FieldRef> unit;
+    for (const auto& field : view->fields) {
+        if (field.role == alpacacore::catalog::Role::EnumerationIndex ||
+            field.role == alpacacore::catalog::Role::DeviceId || learned.contains(field.key)) {
+            unit.push_back(field);
+        }
+    }
+    nlohmann::json now_known = entry;
+    merge_learned(now_known, learned);
+    const auto merge = [vendor, entry, now_known, learned, unit](nlohmann::json& saved) {
         const auto now = persisted_key(saved);
-        if (!now || now->vendor != wanted->vendor) return false;
-        if (!unique_id.empty() && stored_unique_id(saved) != unique_id) return false;
-        for (const auto& [field, value] : learned.items()) {
-            if (value.is_null()) {
-                saved.erase(field);
-            } else {
-                saved[field] = value;
+        if (!now || now->vendor != vendor) return false;
+        // Issue #4033: an edit selected another unit while this driver connected.
+        for (const auto& field : unit) {
+            const nlohmann::json value = catalog_json::value_or_default(saved, field);
+            if (value != catalog_json::value_or_default(entry, field) &&
+                value != catalog_json::value_or_default(now_known, field)) {
+                return false;
             }
         }
+        merge_learned(saved, learned);
         return true;
     };
-    persisted_store_->edit_by_type_and_number(wanted->device_type, wanted->device_number, merge);
+    persisted_store_->edit_entry_of(driver, device_type, merge);
 }
 
 void Router::run_motion_watchdogs(std::chrono::steady_clock::time_point now) {
@@ -1509,7 +1536,7 @@ RouteMatch Router::parse_route(const std::string& path) {
     // Device API: /api/v1/{devicetype}/{devicenumber}/{method}
     // Static: compiling a std::regex costs far more than matching it, and this
     // runs on every device request (#646).
-    static const std::regex device_regex(R"(/api/v1/([^/]+)/(\d+)/([^/?]+))");
+    static const std::regex device_regex(R"(/api/v1/([^/]+)/([^/]+)/([^/?]+))");
     std::smatch matches;
     if (std::regex_match(path, matches, device_regex)) {
         match.device_type = matches[1].str();
@@ -1518,14 +1545,16 @@ RouteMatch Router::parse_route(const std::string& path) {
         // a digit string like "4294967296" (2^32) used to parse cleanly and
         // then wrap to 0 on the cast below, silently addressing device 0
         // instead of being rejected. Parse into an unsigned long long,
-        // require the whole digit string to be consumed, and range-check
+        // require the whole string to be digits, and range-check
         // against uint32_t's max before narrowing. A digit string that
         // overflows even a 64-bit parse (stoull throws out_of_range) is
-        // caught the same way as the range-check failure.
+        // caught the same way as the range-check failure, and so is anything
+        // but digits: stoull alone takes a sign ("-1" wraps).
+        const std::string number = matches[2].str();
         try {
-            std::size_t pos = 0;
-            unsigned long long device_number = std::stoull(matches[2].str(), &pos);
-            if (pos != matches[2].str().size() || device_number > std::numeric_limits<std::uint32_t>::max()) {
+            const unsigned long long device_number = std::stoull(number);
+            if (!std::all_of(number.begin(), number.end(), [](char c) { return c >= '0' && c <= '9'; }) ||
+                device_number > std::numeric_limits<std::uint32_t>::max()) {
                 match.device_number_invalid = true;
             } else {
                 match.device_number = static_cast<std::uint32_t>(device_number);
@@ -1567,6 +1596,12 @@ bool match_wifi_tail(const std::string& path, std::string& tail) {
 bool match_update_tail(const std::string& path, std::string& tail) {
     static const std::regex kUpdateRegex(R"(^/management/(?:v1/)?update/([a-z]+)/?$)");
     return match_tail(path, kUpdateRegex, tail);
+}
+
+// Suite install: /management/v1/suite/<status|check|install>.
+bool match_suite_tail(const std::string& path, std::string& tail) {
+    static const std::regex kSuiteRegex(R"(^/management/(?:v1/)?suite/([a-z]+)/?$)");
+    return match_tail(path, kSuiteRegex, tail);
 }
 
 // A table handler is one signature; these adapt the handlers that take less.
@@ -1658,6 +1693,11 @@ const std::vector<ManagementRoute>& Router::management_routes() {
         {"install", kWrite},
         {"channel", kWrite},
     };
+    static const ManagementSubRoute kSuiteSubs[] = {
+        {"status", kGet},
+        {"check", kWrite},
+        {"install", kWrite},
+    };
     // clang-format off
     static const std::vector<ManagementRoute> kRoutes = {
         // Root endpoint: server information (JSON API). Reads only.
@@ -1737,6 +1777,10 @@ const std::vector<ManagementRoute>& Router::management_routes() {
         {"/management/v1/update/{sub}", "/management/update/{sub}", &match_update_tail, kGet | kWrite,
          G::BeforeVerbCheck, "software update", W::MethodNotAllowed, "Unsupported HTTP method for update endpoint",
          false, &call_with_match<&Router::handle_software_update>, kUpdateSubs},
+        // check fetches from the network, install starts the helper.
+        {"/management/v1/suite/{sub}", "/management/suite/{sub}", &match_suite_tail, kGet | kWrite,
+         G::BeforeVerbCheck, "suite install", W::MethodNotAllowed, "Unsupported HTTP method for suite endpoint",
+         false, &call_with_match<&Router::handle_suite_install>, kSuiteSubs},
     };
     // clang-format on
     return kRoutes;
@@ -1757,7 +1801,7 @@ Response Router::handle_management(const Request& request, const RouteMatch& mat
     }
     if (route.guard == ManagementRoute::Guard::BeforeVerbCheck ||
         (route.guard == ManagementRoute::Guard::AfterVerbCheck && accepted)) {
-        if (auto rejected = reject_cross_origin_request(request, call.client_tx_id(), server_tx_id, route.guard_what)) {
+        if (auto rejected = reject_cross_origin_request(request, server_tx_id, route.guard_what)) {
             return *rejected;
         }
     }
@@ -1873,8 +1917,8 @@ void Router::add_clock_fields(nlohmann::json& desc) const {
     desc["ClockSynchronized"] = host_clock_.synchronized();
     desc["ClockSource"] = host_clock_.source();  // "ntp" | "client" | "rtc" | "none"
     desc["SyncSystemClockFromClients"] = host_clock_.enabled();
-    // open-astro#354: the host's IANA zone ("" when unknown) so the web UI
-    // header clock can render in the same zone as the log lines.
+    // open-astro#354: the host's IANA zone ("" when unknown) so the web UI's
+    // clock can render in the same zone as the log lines.
     desc["TimeZone"] = util::host_time_zone();
 }
 
@@ -2333,7 +2377,7 @@ Response Router::handle_device(const Request& request, const RouteMatch& match, 
         // Decision 0007 rule 2: a foreign Origin is refused with 403 before
         // the verb check, so every device PUT that would reach a driver is
         // guarded, not only a wrong verb. The guard passes every GET.
-        if (auto rejected = reject_cross_origin_request(request, client_tx_id, server_tx_id, "device method")) {
+        if (auto rejected = reject_cross_origin_request(request, server_tx_id, "device method")) {
             return *rejected;
         }
         const unsigned request_verb = request.method() == HttpMethod::GET   ? kVerbGet
@@ -3447,10 +3491,40 @@ std::vector<std::string> drop_unreadable_selectors(nlohmann::json& config,
 
 }  // namespace
 
+// One configuredevice, removedevice or updatedevice call at work on `devices` (issue #4021): a second call that names
+// one of them waits for the first to end, so the registry and the stored list change together. It is no mutex over all
+// edits, because a call can wait here for a Connect of its device, up to connect_wait_limit(): an edit of another
+// device goes on. Taken before the op mutex and every store lock, all devices in one step, so two calls cannot wait for
+// each other. Nothing that a driver destructor or a Connect waits for may take it. A caller declares the driver it
+// removes before this object, so that the destructor of the driver runs when the next edit of the device can start.
+class Router::DeviceEdit {
+public:
+    DeviceEdit(Router& router, std::set<EditedDevice> devices) : router_(router), devices_(std::move(devices)) {
+        std::unique_lock<std::mutex> lock(router_.device_edits_mutex_);
+        router_.device_edit_ended_.wait(lock, [this] {
+            return std::none_of(devices_.begin(), devices_.end(), [this](const EditedDevice& device) {
+                return router_.device_edits_.count(device) != 0;
+            });
+        });
+        router_.device_edits_.insert(devices_.begin(), devices_.end());
+    }
+    ~DeviceEdit() {
+        std::lock_guard<std::mutex> lock(router_.device_edits_mutex_);
+        for (const EditedDevice& device : devices_) router_.device_edits_.erase(device);
+        router_.device_edit_ended_.notify_all();
+    }
+    DeviceEdit(const DeviceEdit&) = delete;
+    DeviceEdit& operator=(const DeviceEdit&) = delete;
+
+private:
+    Router& router_;
+    const std::set<EditedDevice> devices_;
+};
+
 // The device a configuredevice call replaces, out of the registry while the new
 // one registers. Unless replaced() ran, it goes back as it was, connection
-// included, so a refused edit changes nothing. Its stored entry is left alone
-// until the new one is stored.
+// included, so a refused edit changes nothing: the caller's DeviceEdit keeps its
+// number free. Its stored entry is left alone until the new one is stored.
 class Router::DeviceBeingReplaced {
 public:
     DeviceBeingReplaced(Router& router, const PersistedKey& key) : router_(router), key_(key) {
@@ -3476,15 +3550,15 @@ public:
 
     const nlohmann::json* entry() const { return entry_ ? &*entry_ : nullptr; }
 
-    // The new device, with the config `now`, is registered: forgets the old one. The caller
-    // stores the new entry and saves.
-    void replaced(const nlohmann::json& now) {
+    // The new device, with the config `now`, is registered: forgets the old one and returns its driver. The caller
+    // stores the new entry and saves, and destroys the driver after its DeviceEdit has ended.
+    std::shared_ptr<alpacacore::AlpacaDriver> replaced(const nlohmann::json& now) {
         if (!PersistedConfigStore::matches(now, key_.device_type, key_.device_number)) {
             router_.persisted_store_->remove(key_.device_type, key_.device_number);
             router_.set_registration_warning(router_.string_to_device_type(key_.device_type), key_.device_number, {});
         }
         if (driver_) router_.client_ledger_->purge(driver_.get());
-        driver_.reset();
+        return std::exchange(driver_, nullptr);
     }
 
 private:
@@ -3541,6 +3615,15 @@ Response Router::handle_configure_device(const Request& request, std::uint32_t s
         }
         config.erase("replaces");
 
+        // Held from the choice of the uniqueId until the new entry is stored (issue #4021). The driver this call
+        // replaces is declared first, so it is destroyed after the hold ends: that can take long.
+        std::shared_ptr<alpacacore::AlpacaDriver> old_driver;
+        std::set<EditedDevice> edited;
+        for (const auto& key : {persisted_key(config), replaces}) {
+            if (key) edited.emplace(key->device_type, key->device_number);
+        }
+        const DeviceEdit edit(*this, std::move(edited));
+
         // Decision 0018 and open-astro#2292: the uniqueId this call keeps or mints,
         // and its slot under the entry cap, held until this call returns.
         const auto reservation = persisted_store_->reserve_unique_id(config, replaces);
@@ -3560,6 +3643,8 @@ Response Router::handle_configure_device(const Request& request, std::uint32_t s
 
         std::optional<DeviceBeingReplaced> old_device;
         if (replaces) old_device.emplace(*this, *replaces);
+        // Issue #4033: what a client wrote since this call began, for the new driver; add_or_replace() has the rest.
+        persisted_store_->apply_kept_edits(config);
 
         std::string error_message;
         nlohmann::json learned_config = nlohmann::json::object();
@@ -3583,7 +3668,7 @@ Response Router::handle_configure_device(const Request& request, std::uint32_t s
 
         nlohmann::json stored_config = config;
         stored_config.update(learned_config);
-        if (old_device) old_device->replaced(stored_config);
+        if (old_device) old_driver = old_device->replaced(stored_config);
         if (!store_secrets(stored_config)) {
             const std::string not_saved = "its secret settings are in use for this session but could NOT be saved";
             warning = warning.empty() ? not_saved : warning + "; " + not_saved;
@@ -3644,13 +3729,35 @@ Response Router::handle_remove_device(const Request& request, std::uint32_t serv
         
         auto& registry = alpacacore::management::DeviceRegistry::instance();
 
+        // No other edit of this device runs until its entry and its driver are both out (issue #4021). The driver is
+        // declared first, so its destructor, which can take long, runs after the hold ends (issue #3922).
+        std::shared_ptr<alpacacore::AlpacaDriver> device;
+        const DeviceEdit edit(*this, {{device_type_str, device_number}});
+        device = registry.get_device(device_type, device_number);
+
+        // The removed entry's unique ID names its secrets (decision 0004 rule 5), so it is read before the removal.
+        std::string removed_unique_id;
+        for (const auto& entry : persisted_store_->snapshot()) {
+            if (PersistedConfigStore::matches(entry, device_type_str, device_number)) {
+                removed_unique_id = stored_unique_id(entry);
+            }
+        }
+        const bool was_persisted = persisted_store_->remove(device_type_str, device_number);
+        if (was_persisted) {
+            persisted_store_->save();
+        }
+        if (!keep_secrets && !removed_unique_id.empty()) {
+            secret_store_->remove(removed_unique_id, device_type_str);
+        }
+        set_registration_warning(device_type, device_number, {});
+
         // Drop any per-client Connected registrations before the driver goes
         // away; a re-registered device at the same address must start clean.
         // The op mutex is held across clear + registry removal so an
         // in-flight connection op on this device can't re-register between
         // the clear and the removal (PR #161 review).
         bool was_registered = false;
-        if (auto device = registry.get_device(device_type, device_number)) {
+        if (device) {
             {
                 const auto op_mutex =
                     client_ledger_->op_mutex(device.get(), [&device] { return device_is_current(device); });
@@ -3668,27 +3775,13 @@ Response Router::handle_remove_device(const Request& request, std::uint32_t serv
             // the registering handlers refuse a device the registry no
             // longer resolves (PR #164 review).
             client_ledger_->purge(device.get());
-        } else {
-            was_registered = registry.unregister_device(device_type, device_number);
-        }
-
-        // The removed entry's unique ID names its secrets (decision 0004 rule 5), so it is read before the removal.
-        std::string removed_unique_id;
-        for (const auto& entry : persisted_store_->snapshot()) {
-            if (PersistedConfigStore::matches(entry, device_type_str, device_number)) {
-                removed_unique_id = stored_unique_id(entry);
+            // A request inside ImageArray keeps the removed camera alive: end its download (issue #3924).
+            if (auto* camera = dynamic_cast<alpacacore::CameraDriver*>(device.get())) {
+                camera->set_image_downloads_allowed(false);
             }
         }
-        bool was_persisted = persisted_store_->remove(device_type_str, device_number);
-        if (!keep_secrets && !removed_unique_id.empty()) {
-            secret_store_->remove(removed_unique_id, device_type_str);
-        }
-        set_registration_warning(device_type, device_number, {});
 
         if (was_registered || was_persisted) {
-            if (was_persisted) {
-                persisted_store_->save();
-            }
             util::log_info("Removed device: " + device_type_str + " #" + std::to_string(device_number));
             return call.ok(std::string("Device removed successfully"));
         } else {
@@ -3751,6 +3844,7 @@ Response Router::handle_update_device(const Request& request, std::uint32_t serv
             return refuse("Nothing to update: send apertureDiameter and/or focalLength (metres)");
         }
 
+        const DeviceEdit hold(*this, {{"telescope", device_number}});  // issue #4021
         auto device = alpacacore::management::DeviceRegistry::instance().get_device(alpacacore::DeviceType::Telescope,
                                                                                     device_number);
         auto* telescope = dynamic_cast<alpacacore::TelescopeDriver*>(device.get());
@@ -3769,7 +3863,7 @@ Response Router::handle_update_device(const Request& request, std::uint32_t serv
         for (const auto& [key, value] : updates) {
             fields[key] = value;
         }
-        const auto edit = persisted_store_->update_fields("telescope", device_number, fields);
+        const auto edit = persisted_store_->update_fields(device, "telescope", fields);
         if (edit.changed && !edit.saved) {
             util::log_warning("Telescope " + std::to_string(device_number) +
                               " optics are in use for this session but " + persisted_store_->not_saved_text());
@@ -3814,9 +3908,8 @@ Response Router::handle_log_level(const Request& request, std::uint32_t server_t
             return call.error(util::ErrorCode::INVALID_VALUE, "Unknown log level: " + requested_level);
         }
 
-        alpacacore::logging::set_log_level(*parsed_level);
         try {
-            util::save_runtime_log_level(*parsed_level);
+            util::change_runtime_log_level(*parsed_level);
         } catch (const std::exception& save_err) {
             // Persistence is best-effort; failure must not block the API.
             util::log_warning(std::string("Failed to persist log level: ") + log_what(save_err));
@@ -4074,14 +4167,13 @@ Response Router::handle_shutdown(const Request& request, std::uint32_t server_tx
 //
 // Returns the 403 response to send, or std::nullopt when the request may
 // proceed. `what` names the endpoint in the error message.
-// `client_tx_id` is the value the caller already parsed from the request.
 // The Alpaca convention is that ClientTransactionID echoes what the client
 // sent, and clients are allowed to match responses to requests on it; this
 // path used to hardcode 0, so the one reply whose explanation a client most
 // needs to surface ("your origin was refused") was the one reply it could not
 // attribute (issue #384).
-std::optional<Response> reject_cross_origin_request(const Request& request, std::uint32_t client_tx_id,
-                                                    std::uint32_t server_tx_id, const char* what) {
+std::optional<Response> reject_cross_origin_request(const Request& request, std::uint32_t server_tx_id,
+                                                    const char* what) {
     if (request.method() == HttpMethod::GET || !request.has_header("Origin")) {
         return std::nullopt;
     }
@@ -4093,17 +4185,8 @@ std::optional<Response> reject_cross_origin_request(const Request& request, std:
     if (!host.empty() && origin_host == host) {
         return std::nullopt;
     }
-    // Issue #509: the ID may arrive only in the JSON body, which the handlers
-    // have not read yet when they call this guard. Precedence: a non-zero
-    // query-string ID wins over the body here, whereas handle_description()
-    // and handle_log_level() let a non-zero body ID override the query one.
-    if (client_tx_id == 0 && !request.body().empty()) {
-        if (auto json_opt = parse_json(request.body())) {
-            client_tx_id = extract_client_transaction_id(*json_opt);
-        }
-    }
     AlpacaResponse alpaca_response =
-        make_error_response(client_tx_id, server_tx_id, util::ErrorCode::INVALID_VALUE,
+        make_error_response(refused_client_tx_id(request), server_tx_id, util::ErrorCode::INVALID_VALUE,
                             std::string("Cross-origin ") + what + " requests are not allowed");
     Response resp;
     resp.set_content_type("application/json");
@@ -4332,13 +4415,59 @@ void Router::set_software_update_manager(std::unique_ptr<util::SoftwareUpdateMan
     software_update_ = std::move(manager);
 }
 
+namespace {
+
+std::optional<RigBusy> rig_busy_now() {
+    return rig_busy(alpacacore::management::DeviceRegistry::instance().get_all_devices());
+}
+
+// What the rig is busy with now, for the update status and right before an install (docs/software-update.md).
+std::optional<std::string> rig_busy_text() {
+    const auto busy = rig_busy_now();
+    return busy ? std::optional<std::string>(busy->text()) : std::nullopt;
+}
+
+// The same for the suite install, with the code that a client has its own words for (docs/suite-install.md).
+std::optional<util::SuiteBlock> suite_rig_check() {
+    const auto busy = rig_busy_now();
+    if (!busy) return std::nullopt;
+    return util::SuiteBlock{busy->activity == RigBusy::Activity::Tracking ? "tracking" : "busy", busy->text()};
+}
+
+}  // namespace
+
+void Router::set_suite_install_manager(std::unique_ptr<util::SuiteInstallManager> manager) {
+    suite_install_ = std::move(manager);
+}
+
+Response Router::handle_suite_install(const Request& request, const RouteMatch& match, std::uint32_t server_tx_id) {
+    // Unauthenticated like handle_software_update(), and bounded the same way: no field of the request is read, the
+    // helper unit installs fixed packages from the host's own signed apt sources, and the polkit rule lets the
+    // service user start that unit and nothing else of it.
+    const ManagementCall call(request, server_tx_id);
+    if (!suite_install_) return call.error(util::ErrorCode::NOT_IMPLEMENTED, "Suite install not configured");
+
+    const std::string& sub = match.method_name;
+    try {
+        // The route table has refused every other verb of these three.
+        if (sub == "status") return call.ok(suite_install_->status(suite_rig_check));
+        if (sub == "check") return call.ok(suite_install_->check(suite_rig_check));
+        if (sub == "install") return call.ok(suite_install_->install(suite_rig_check));
+        return call.error(util::ErrorCode::INVALID_VALUE, "Unknown suite endpoint: " + sub);
+    } catch (const util::SoftwareUpdateError& e) {
+        return call.error(e.alpaca_error(), e.what());
+    } catch (const std::exception& e) {
+        return call.error(util::ErrorCode::DRIVER_ERROR, std::string("Suite install (internal): ") + e.what());
+    }
+}
+
 Response Router::handle_software_update(const Request& request, const RouteMatch& match, std::uint32_t server_tx_id) {
     // Unauthenticated like every other management endpoint (trusted-LAN
     // threat model, see handle_sync_time). What a caller can make happen is
     // bounded outside this process: the helper unit installs one fixed
     // package from the host's own signed apt sources, and the polkit rule
-    // lets the service user start three units and nothing else: the update
-    // unit and the two channel instances. The channel route takes no request
+    // lets the service user start four units and nothing else: the update
+    // unit, the two channel instances and the suite unit. The channel route takes no request
     // text into a unit name (a two-entry table picks it). The check is
     // read-only.
     const ManagementCall call(request, server_tx_id);
@@ -4354,13 +4483,17 @@ Response Router::handle_software_update(const Request& request, const RouteMatch
     const bool is_put = request.method() == HttpMethod::PUT || request.method() == HttpMethod::POST;
 
     try {
+        // One root helper at a time: apt would keep the second waiting and then fail it.
+        if ((sub == "install" || sub == "channel") && is_put && suite_install_ && suite_install_->running()) {
+            return fail(util::ErrorCode::INVALID_OPERATION, "Ara is being installed; try again when it has finished");
+        }
         nlohmann::json value;
         if (sub == "status" && is_get) {
             value = software_update_->status();
         } else if (sub == "check" && is_put) {
             value = software_update_->check();
         } else if (sub == "install" && is_put) {
-            value = software_update_->install();
+            value = software_update_->install(rig_busy_text);
         } else if (sub == "channel" && is_put) {
             // Body {"Channel":"stable"|"beta"}; anything else is refused
             // before the manager is reached. The unit started is picked from
@@ -4380,6 +4513,8 @@ Response Router::handle_software_update(const Request& request, const RouteMatch
         } else {
             return fail(util::ErrorCode::INVALID_VALUE, "Unknown update endpoint or method: " + sub);
         }
+        const auto busy = rig_busy_text();
+        value["RigBusy"] = busy ? nlohmann::json(*busy) : nlohmann::json(nullptr);
         return call.ok(value);
     } catch (const util::SoftwareUpdateError& e) {
         return fail(e.alpaca_error(), e.what());
@@ -4581,16 +4716,25 @@ bool Router::register_device_from_config(const nlohmann::json& raw_config, std::
             std::string unique_id = stored_unique_id(config);
             const bool new_unique_id = unique_id.empty();
             if (new_unique_id) unique_id = alpacacore::util::generate_unique_id();
+            // The driver, and its config: its entry, with all that is learned.
+            struct Registered {
+                std::weak_ptr<const alpacacore::AlpacaDriver> driver;
+                nlohmann::json config;
+            };
+            const auto registered = std::make_shared<Registered>();
+            registered->config = prepared;
             auto bound = catalog_.bind(
                 key, result.config, device_number,
                 {source == ConfigSource::Api ? alpacacore::catalog::Source::Api
                                              : alpacacore::catalog::Source::Persisted,
                  peers,
-                 [sink = learned_sink_, entry = config, unique_id](const alpacacore::catalog::DeviceConfig& learned) {
+                 [sink = learned_sink_, registered](const alpacacore::catalog::DeviceConfig& learned_at_connect) {
+                     const nlohmann::json learned = catalog_json::json_from_config(learned_at_connect);
                      std::lock_guard<std::mutex> lock(sink->mutex);
                      if (sink->router != nullptr) {
-                         sink->router->store_learned_config(entry, catalog_json::json_from_config(learned), unique_id);
+                         sink->router->store_learned_config(registered->driver, registered->config, learned);
                      }
+                     merge_learned(registered->config, learned);
                  },
                  // Decision 0023 rule 4: the listener binds the wildcard of both families, so every local and
                  // loopback address on this port is this server.
@@ -4613,8 +4757,13 @@ bool Router::register_device_from_config(const nlohmann::json& raw_config, std::
                 }
             }
             if (new_unique_id && learned_config != nullptr) (*learned_config)["uniqueId"] = unique_id;
-            bound.driver->assign_unique_id(unique_id);
-            if (registry.register_device(std::shared_ptr<alpacacore::AlpacaDriver>(std::move(bound.driver)))) {
+            // Before the driver is registered, so before a connect or a client uses it.
+            if (learned_config != nullptr) merge_learned(registered->config, *learned_config);
+            std::shared_ptr<alpacacore::AlpacaDriver> driver = std::move(bound.driver);
+            driver->assign_unique_id(unique_id);
+            registered->driver = driver;
+            persisted_store_->set_driver(driver, unique_id);
+            if (registry.register_device(std::move(driver))) {
                 util::log_info("Registered " + vendor_label(*view) + " " + device_type_str);
                 std::string joined;
                 for (const auto& text : bound.warnings) joined += (joined.empty() ? "" : " ") + text;
@@ -4794,7 +4943,8 @@ bool Router::store_secrets(const nlohmann::json& config) {
                               number->get<int>(), secrets);
 }
 
-void Router::persist_client_site(const alpacacore::AlpacaDriver& device, const char* key, double value) {
+void Router::persist_client_site(const std::shared_ptr<const alpacacore::AlpacaDriver>& device, const char* key,
+                                 double value) {
     // A NaN passes every driver's range check (both comparisons are false)
     // and parses, so the setter takes it for the session; nlohmann dumps a
     // non-finite double as null, which the next start reads as "absent" and
@@ -4804,9 +4954,7 @@ void Router::persist_client_site(const alpacacore::AlpacaDriver& device, const c
         return;
     }
     // Only the telescope routes call this, with the telescope they dispatched to.
-    const int device_number = device.get_device_number();
-    bool declined = false;
-    std::string vendor{};
+    const int device_number = device->get_device_number();
     // Typed reads (persisted_key), never value(): a malformed neighbour in
     // the list is simply not a match. The store saves a change, outside its
     // list lock; the file I/O is on a PUT setter, not on a getter or
@@ -4815,37 +4963,35 @@ void Router::persist_client_site(const alpacacore::AlpacaDriver& device, const c
     // unaffected); it runs once per changed value.
     nlohmann::json fields = nlohmann::json::object();
     fields[key] = value;
+    // The opt-out: an operator with a surveyed pier position does not
+    // want a phone's GPS, good to perhaps 5 m, overwriting it. Default
+    // on, because the value the mount is using RIGHT NOW is the one
+    // the client set, and a restart should start from the same site
+    // the last session ended on rather than an older one.
+    // Typed, not value(): a hand-edited file can carry "false" or 0
+    // here, and nlohmann's value() throws on that, which would turn
+    // every site PUT into an error. Only a boolean false is the
+    // opt-out; the API path refuses any other type at registration.
+    const auto declined = [](const nlohmann::json& entry) {
+        const auto flag = entry.find("learnSiteFromClient");
+        return flag != entry.end() && flag->is_boolean() && !flag->get<bool>();
+    };
     // An unchanged value is not re-saved: most clients re-send their site on every connect.
-    const auto edit =
-        persisted_store_->update_fields("telescope", device_number, fields, [&](const nlohmann::json& entry) {
-            if (const auto pkey = persisted_key(entry)) vendor = pkey->vendor;
-            // The opt-out: an operator with a surveyed pier position does not
-            // want a phone's GPS, good to perhaps 5 m, overwriting it. Default
-            // on, because the value the mount is using RIGHT NOW is the one
-            // the client set, and a restart should start from the same site
-            // the last session ended on rather than an older one.
-            // Typed, not value(): a hand-edited file can carry "false" or 0
-            // here, and nlohmann's value() throws on that, which would turn
-            // every site PUT into an error. Only a boolean false is the
-            // opt-out; the API path refuses any other type at registration.
-            const auto flag = entry.find("learnSiteFromClient");
-            if (flag != entry.end() && flag->is_boolean() && !flag->get<bool>()) {
-                declined = true;
-                return false;
-            }
-            return true;
-        });
-    if (declined) {
+    // By the driver: since the setter ran, an edit can give this telescope another number and ID, and another
+    // telescope can take the old ones.
+    const auto edit = persisted_store_->update_fields(
+        device, "telescope", fields, [declined](const nlohmann::json& entry) { return !declined(entry); });
+    if (edit.entry && declined(*edit.entry)) {
         util::log_debug("Telescope " + std::to_string(device_number) + ": client " + key +
                         " not persisted (learnSiteFromClient is false)");
         return;
     }
-    if (!edit.changed) {
+    if (!edit.changed || !edit.entry) {
         return;  // no persisted entry (a device registered for this process only), or same value
     }
     std::ostringstream msg;
-    msg << "Telescope " << device_number << " (" << vendor << "): client " << key << " = " << std::fixed
-        << std::setprecision(6) << value;
+    msg << "Telescope " << device_number << " (" << catalog_json::get_string(*edit.entry, "vendor") << "): client "
+        << key << " = " << std::fixed << std::setprecision(6) << value;
     if (edit.saved) {
         util::log_info(msg.str() + " persisted to " + persisted_store_->file().generic_string());
     } else {
@@ -4905,7 +5051,11 @@ void Router::load_persisted_devices() {
             } else if (!learned_config.empty()) {
                 // What the registration returned for the entry (a new UniqueID, a
                 // cleared duplicate ZWO serial) goes back into the stored entry.
-                store_learned_config(entry, learned_config, std::string());
+                if (const auto key = persisted_key(entry)) {  // a registered entry has one
+                    store_learned_config(alpacacore::management::DeviceRegistry::instance().get_device(
+                                             string_to_device_type(key->device_type), key->device_number),
+                                         entry, learned_config);
+                }
             }
         } catch (const std::exception& e) {
             util::log_error("Failed to load persisted device: " + log_what(e));

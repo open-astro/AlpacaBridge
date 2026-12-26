@@ -17,6 +17,10 @@
 #include <alpacacore/vendor/touptek/touptek_thermal_switch_driver.h>
 #include <alpacacore/version.h>
 
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+#include <alpacacore/vendor/remotealpaca/remotealpaca_switch_driver.h>
+#endif
+
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -26,6 +30,7 @@
 #include <limits>
 #include <string>
 #include <string_view>
+#include <typeinfo>
 #include <utility>
 
 #include "catch2_compat.h"
@@ -343,7 +348,7 @@ TEST_CASE("ToupTek Thermal Switch Driver - a status fault standing for the stale
     require_alpaca_error([&] { (void)driver->get_switch_value(0); }, AlpacaError::NotConnected);
     CHECK_FALSE(driver->get_connected());
     CHECK(driver->get_device_state().empty());
-    CHECK(driver->get_link_fault().find("did not answer for 30 s") != std::string::npos);
+    CHECK(driver->get_link_fault().find("gave no good status reply for 30 s") != std::string::npos);
     CHECK(fake.call_count("close_camera") == closes + 1);  // the camera may still be attached
     require_alpaca_error([&] { driver->set_switch_value(0, 1.0); }, AlpacaError::NotConnected);
     clock.advance(std::chrono::seconds(5));
@@ -488,7 +493,7 @@ TEST_CASE("ToupTek Thermal Switch Driver - a stale fault met after a relink in t
     driver->set_connected(true);
     bool relinked = false;
     int closes = 0;
-    alpacacore::vendor::touptek::set_read_gap_hook_for_testing(*driver, [&] {
+    alpacacore::vendor::touptek::seams_for_testing(*driver).read_gap.set([&] {
         if (relinked) return;  // the new session's own failed reads below pass through here too
         relinked = true;
         fake.throw_from.clear();
@@ -509,10 +514,10 @@ TEST_CASE("ToupTek Thermal Switch Driver - a stale fault met after a relink in t
     REQUIRE(relinked);
     CHECK(driver->get_connected());
     // The new session's own fault stands, but no loss reason: the refused loss left the link alone.
-    CHECK(driver->get_link_fault().find("did not answer") == std::string::npos);
+    CHECK(driver->get_link_fault().find("gave no good status reply") == std::string::npos);
     CHECK(fake.call_count("close_camera") == closes);  // the new session's open stays
     CHECK_FALSE(alpacacore::vendor::touptek::consume_link_lost_at_for_testing(*driver).has_value());
-    alpacacore::vendor::touptek::set_read_gap_hook_for_testing(*driver, nullptr);
+    alpacacore::vendor::touptek::seams_for_testing(*driver).read_gap.set(nullptr);
     fake.throw_from.clear();
     (void)driver->get_switch_value(0);
     driver->set_connected(false);
@@ -815,7 +820,7 @@ TEST_CASE("ToupTek Thermal Switch Driver - a write whose element a reconnect rep
     driver->set_connected(true);
     REQUIRE(driver->get_max_switch_value(0) == 10.0);  // the heater, resolved at its first model's maximum
     bool fired = false;
-    alpacacore::vendor::touptek::set_write_gap_hook_for_testing(*driver, [&] {
+    alpacacore::vendor::touptek::seams_for_testing(*driver).write_gap.set([&] {
         if (std::exchange(fired, true)) return;  // once
         driver->set_connected(false);
         fake.heat_max = 20;  // the camera now answers another heater range
@@ -826,6 +831,87 @@ TEST_CASE("ToupTek Thermal Switch Driver - a write whose element a reconnect rep
     CHECK(fake.call_count("put_heat") == puts);
     CHECK(driver->get_connected());
     CHECK(driver->get_max_switch_value(0) == 20.0);
-    alpacacore::vendor::touptek::set_write_gap_hook_for_testing(*driver, nullptr);
+    alpacacore::vendor::touptek::seams_for_testing(*driver).write_gap.set(nullptr);
     driver->set_connected(false);
+}
+
+// A write that passed its connected check and then loses the element list to a Disconnect is refused as NotConnected
+// and sends nothing to the SDK (the Disconnect clears the elements without the I/O lock, so it can land in that gap).
+// The write is parked in the seam after the check; the Disconnect clears the state before the write resumes.
+// Falsified by: touptek_thermal_switch_driver.cpp:341-344 (the element check block that throws NotConnected) removed
+// (the write then reaches put_heat and put_fan after the elements were cleared).
+TEST_CASE("ToupTek Thermal Switch Driver - a write that loses its elements to a Disconnect is NotConnected",
+          "[touptek][switch][unit][coverage]") {
+    for (const int id : {0, 1}) {
+        auto fake = make_fake_thermal();
+        auto driver = alpacacore::vendor::touptek::create_touptek_thermal_switch(0, 0, fake);
+        driver->set_connected(true);
+        REQUIRE(driver->get_max_switch() >= 2);
+        alpacacore::test::Latch gate;
+        alpacacore::vendor::touptek::seams_for_testing(*driver).after_connected_check.set([&] { gate.block(); });
+
+        auto writer = std::async(std::launch::async, [&] {
+            return alpacacore::test::worker_code_of([&] { driver->set_switch_value(id, 1.0); });
+        });
+        const bool parked = gate.wait_entered();  // the write holds the I/O lock, past the connected check
+        auto disconnect = std::async(std::launch::async, [&] { driver->set_connected(false); });
+        // The serial is cleared under the same mutex_ hold as the elements (Connected drops before it), so once the
+        // unique id falls back to the device number the elements are gone.
+        const bool cleared =
+            alpacacore::test::wait_until([&] { return driver->get_unique_id() == "TOUPTEK_THERMALSW_0"; });
+        gate.release();
+
+        CHECK(writer.get() == alpacacore::AlpacaError::NotConnected);
+        disconnect.get();
+        alpacacore::vendor::touptek::seams_for_testing(*driver).after_connected_check.set(nullptr);
+        REQUIRE(parked);
+        REQUIRE(cleared);
+        CHECK(fake.call_count("put_heat") == 0);
+        CHECK(fake.call_count("put_fan") == 0);
+        CHECK(fake.physical_closes == 1);
+    }
+}
+
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+TEST_CASE("ToupTek Thermal Switch Driver - the test seams refuse another vendor's driver",
+          "[touptek][switch][unit][test-seams]") {
+    alpacacore::vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 11111;
+    auto other = alpacacore::vendor::remotealpaca::create_remotealpaca_switch(0, config);
+    CHECK_THROWS_AS(alpacacore::vendor::touptek::seams_for_testing(*other), std::bad_cast);
+}
+#endif
+
+// Issue #3922. Falsified by: touptek_thermal_switch_driver.cpp set_switch_value() checking the connection before the
+// value.
+TEST_CASE("ToupTek Thermal Switch Driver - a value that is not finite is InvalidValue while disconnected",
+          "[touptek][switch][unit]") {
+    alpacacore::test::FakeToupTekSDK fake;
+    auto driver = alpacacore::vendor::touptek::create_touptek_thermal_switch(0, 0, fake);
+    require_alpaca_error([&]() { driver->set_switch_value(0, std::nan("")); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&]() { driver->set_switch_value(0, 5.0); }, alpacacore::AlpacaError::NotConnected);
+}
+
+// Issue #3922: the newer Disconnect wins, and of a lost link it still drops the reason (decision 0009 rule 5).
+// Falsified by: async_connectable.h consume_pending_disconnect() clearing pending_disconnect_ on every call.
+TEST_CASE("ToupTek Thermal Switch Driver - a Disconnect that overtakes a lost switch's Connect clears the loss (#3922)",
+          "[touptek][switch][unit][link][issue3922]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the SDK outlive the driver
+    alpacacore::test::FakeToupTekSDK fake;
+    fake.cameras.push_back(alpacacore::test::FakeToupTekSDK::default_camera("fake-cam-0", "FakeCam One"));
+    auto driver = alpacacore::vendor::touptek::create_touptek_thermal_switch(0, 0, fake, clock);
+    driver->set_connected(true);
+    fake.throw_from.insert("get_heat");
+    for (int i = 0; i < 3; ++i) {  // the third failed read latches the fault
+        CHECK_THROWS(driver->get_switch_value(0));
+    }
+    clock.advance(alpacacore::util::kLinkStalenessBound);
+    require_alpaca_error([&] { (void)driver->get_switch_value(0); }, alpacacore::AlpacaError::NotConnected);
+    REQUIRE_FALSE(driver->get_link_fault().empty());
+    const int closes = fake.call_count("close_camera");
+
+    alpacacore::test::disconnect_overtakes_connect(*driver);
+    CHECK(driver->get_link_fault().empty());
+    CHECK(fake.call_count("close_camera") == closes);
 }

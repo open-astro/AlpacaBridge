@@ -1,0 +1,2 @@
+### Added (tests)
+- **Link-loss re-check cases for the QHY CFW3, iOptron iEFW and iEAF, Gemini flat panels and WandererRotator** (AlpacaCore, issue #3808): a new test seam, `util::link_loss_recheck_gap()`, does nothing unless a test installs it. Six cases use it to hold a getter between its read of a latched link loss and its re-check under the lock while a Disconnect and a Connect run, and check that the old loss leaves the new connection alone. The seven `skipped-gap` mutation baseline entries for those re-checks are removed.

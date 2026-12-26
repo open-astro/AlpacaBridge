@@ -14,9 +14,9 @@
 
 #include <alpacacore/filterwheel_driver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 #include <alpacacore/vendor/playerone/playerone_pw_sdk.h>
 
-#include <functional>
 #include <memory>
 #include <optional>
 
@@ -44,9 +44,14 @@ std::unique_ptr<FilterWheelDriver> create_playerone_filterwheel(int device_numbe
 /// One PW is a bad_cast.
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FilterWheelDriver& driver);
 
-/// Test seam (#3253): @p hook runs in get_position() and set_position() between the connected check and the handle
-/// check, so a test can land a Disconnect in that window every run. A driver that is not a Player One PW is a
-/// bad_cast; set it while no call is in flight.
-void set_after_connected_check_for_testing(FilterWheelDriver& driver, std::function<void()> hook);
+/// Test seams of the Phoenix wheel (issue #3888). Empty in production.
+struct PlayerOneFilterWheelSeams {
+    /// In get_position() and set_position(), on the calling thread between the connected check and the handle check,
+    /// with no driver lock held, so a test can land a Disconnect in that window every run (#3253).
+    util::TestHook<void()> after_connected_check;
+};
+
+/// The seams of a wheel from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+PlayerOneFilterWheelSeams& seams_for_testing(FilterWheelDriver& driver);
 
 }  // namespace alpacacore::vendor::playerone

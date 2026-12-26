@@ -122,7 +122,9 @@ See the [Development Guide](development.md) for step-by-step implementation.
 | Jackery | SafetyMonitor (battery charge threshold), Switch (read-only power station gauges), both sharing one Bluetooth LE session (Explorer 1000 v2) | Protocol wrapper (BlueZ over the system D-Bus) | Production |
 | WeeWX | ObservingConditions | HTTP client | Production |
 | OpenWeather | ObservingConditions | HTTP client | Production |
+| Allsky camera (`allsky`) | ObservingConditions (CloudCover from the star count in the camera's published image) | HTTP client, JPEG decoder (stb_image) | In development |
 | Remote Alpaca (`remotealpaca`) | ObservingConditions, SafetyMonitor, Rotator, FilterWheel, Switch, Telescope, Focuser, CoverCalibrator, Dome and Camera of an upstream Alpaca server, served as proxied devices | Upstream Alpaca client over `util::HttpClient` | In development (fake evidence only) |
+| Rainbow Astro | Telescope (RST/MC series, LX200-style protocol over USB serial or WiFi TCP) | Protocol wrapper | In development (RST-135E validated over USB; other models and WiFi on fake evidence only) |
 | Bisque | Telescope | Script/protocol | In development |
 | gphoto (DSLR/mirrorless) | Camera (Canon, Nikon, Sony via libgphoto2) | SDK wrapper (bundled libgphoto2 built from source, system libraw) | Production |
 
@@ -158,18 +160,21 @@ AlpacaHTTP is the HTTP server layer. It translates Alpaca REST/JSON requests int
 
 ### Web management UI
 
-The web UI (`web/index.html`, `web/format.js`, `web/app.js`, `web/style.css`) provides:
+The web UI is served as static files from the `web/` directory at `http://localhost:6800/`. On screen the
+product is called **Ara Alpaca**; the package, the service, its paths and its API names are still `alpacabridge`.
+It is one page with a menu, and each menu place has an address (`#devices`, `#add`, `#wifi`, `#updates`, `#logs`, `#box`):
 
-- Device listing and status
-- Add/remove/configure devices
-- Vendor-specific configuration (connection type, port path, camera index, etc.)
-- Server info and shutdown/restart controls
+- **Devices**: each device with its state, what to do about a problem, its settings, and what is plugged in but not set up yet
+- **Add device**: type, brand and connection in steps (vendor-specific fields: connection type, port path, camera index, etc.); also the edit form
+- **This box**: clock, WiFi and hotspot, software update, rig name and location, logs, advanced settings, restart and shut down
 
-Served as static files from the `web/` directory at `http://localhost:6800/management/`.
+`web/format.js` holds the logic that needs no DOM (tested by `tests/web/`), `web/app.js` the wiring, `web/add_page.js` the
+type and brand tiles and the plugged-in list (`GET /management/v1/attacheddevices`), `web/catalog_schema.js` the form's use of the
+device catalog, `web/style.css` the colours (tokens for the default and the night theme) and the layout.
 
 ### WiFi manager and privileged operations
 
-The WiFi card (3.4.0) is backed by `src/util/wifi_manager.cpp`, which drives
+The WiFi section (3.4.0) is backed by `src/util/wifi_manager.cpp`, which drives
 NetworkManager over the system D-Bus using sd-bus (libsystemd) in-process:
 no subprocesses, no sudo. The API contract is documented in `wifi-api.md`;
 routes live under `/management/v1/wifi/` in the router.
@@ -190,7 +195,7 @@ Privileged operations use two mechanisms, both scoped tightly:
   systemd applies them at exec; `CapabilityBoundingSet` is limited to the
   same two.
 
-The Software Update card (4.2.0, `src/util/software_update.cpp`,
+**Software update** on the This box page (4.2.0, `src/util/software_update.cpp`,
 [software-update.md](software-update.md)) adds a third mechanism for the one
 thing neither of the above can do, run `apt` as root: the daemon asks systemd
 over the same sd-bus connection to start the root-owned oneshot unit
@@ -198,8 +203,15 @@ over the same sd-bus connection to start the root-owned oneshot unit
 helper script, and a second polkit rule
 (`50-alpacabridge-update.rules`) lets the service user start exactly that unit
 and the two update-channel instances (`alpacabridge-channel@stable.service`, `@beta.service`, which add or remove the beta apt source) and nothing else. The version check needs no privilege at all: it fetches the
-repository's `Packages` index with libcurl in-process. Routes live under
-`/management/v1/update/`.
+repository's `Packages` index with libcurl in-process. The unit is not started while a connected
+camera exposes or a connected mount slews, pulse-guides or tracks (`src/http/rig_busy.h`). Routes live under
+`/management/v1/update/`. The suite install (`src/util/suite_install.cpp`,
+[suite-install.md](suite-install.md)) uses the same mechanism with one more
+unit, `alpacabridge-suite.service`: for the Ara app, under `/management/v1/suite/`,
+it installs the Ara packages that the board does not have and updates all three
+parts together. When an update fails or loses its power, the old versions and
+settings come back where possible. Besides the rig check above the daemon asks Ara Server on
+`127.0.0.1:5555` whether it is busy.
 
 Every state-changing management request carries a CSRF guard (browser
 `Origin` header must match `Host`, else 403); the surface is otherwise
@@ -242,7 +254,7 @@ AlpacaBridge/
 |   |   |   +- zwo/ qhy/ ioptron/    # One directory per vendor
 |   |   |   +- synscan/ celestron/
 |   |   |   +- playerone/ svbony/ touptek/ altair/
-|   |   |   +- gemini/ wandererastro/ weewx/ openweather/ bisque/
+|   |   |   +- gemini/ wandererastro/ weewx/ openweather/ allsky/ bisque/
 |   |   |   +- gphoto/                # libgphoto2 tarball is under external/libgphoto2; libraw is a system package
 |   |   +- management/               # Device registry
 |   +- external/                      # Vendor SDKs and protocol docs
@@ -282,7 +294,7 @@ AlpacaBridge/
 ## Modules
 
 The HTTP → contract → vendor driver → SDK boundary above is being deepened into
-seven named modules, one PR-sized slice at a time ([design review #584](https://github.com/open-astro/AlpacaBridge/issues/584)).
+named modules, one PR-sized slice at a time ([design review #584](https://github.com/open-astro/AlpacaBridge/issues/584)).
 Use these names in issues, PRs and records. Domain terms are defined in
 [CONTEXT.md](../CONTEXT.md).
 
@@ -295,7 +307,9 @@ Use these names in issues, PRs and records. Domain terms are defined in
 | State snapshot | Device state measured once and served to getters and DeviceState without a device transaction | Utility landed (#998); the drivers served from it are the Adoption table of [decision 0010](decisions/0010-snapshot-served-state.md) |
 | Polled state | One value a poll-fed driver owns: the poll cadence, the fault latch, stale-to-lost and the frame served to getters, composed from the state snapshot, the link-health latch and an async operation slot | Utility landed (#1597); Astroasis and QHY focusers on it, the rest are `PolledState` rows in the Adoption table of [decision 0010](decisions/0010-snapshot-served-state.md) as they move |
 | Lost-link latch | An SDK driver's lost link as one value: the link epoch word, the loss reason and the loss stamp, latched once per outage and cleared by Connect or Disconnect in the same step (`util::LostLinkLatch`, `util/link_epoch.h`); the driver keeps its loss evidence, reason text, log line and after-loss action | Module landed ([#3308](https://github.com/open-astro/AlpacaBridge/issues/3308)); the ZWO focuser, rotator and filter wheel and the Player One camera on it; the ZWO camera and dew heater switch, the SVBONY camera and the QHY integrated wheel are next |
-| MoveAxis cap | A telescope's per-axis MoveAxis time limit: two slots, the start guard, the deadline run, the outcome handed to the driver as a value and the fail-closed stop of a refused start (`util::MoveAxisCap`, `util/move_axis_cap.h`); the driver keeps its stop hooks, ownership check and state | Module landed ([#3304](https://github.com/open-astro/AlpacaBridge/issues/3304)); all seven native mount drivers on it (Bisque, OnStep, NexStar, iOptron, SynScan, Sky-Watcher, ZWO); an optional early stop serves the iOptron altitude floor |
+| Stale-fault loss | Decision 0009 rule 2(b) for a driver with no poll: a status fault that stood for the staleness bound becomes a lost link, with one reason wording, the fault text sanitised, and one latch, log and close order (`util::stale_fault_reason`, `util::latch_lost_link`, `util::lose_link_if_fault_stale`, `util/stale_fault_loss.h`); the driver keeps its unit label and its close step | Module landed ([#3776](https://github.com/open-astro/AlpacaBridge/issues/3776)); the eight `LostLinkLatch` drivers latch through it, and the ZWO dew heater, the iOptron iEFW and iFR, the PrimaLuceLab units and the Gemini PDH take its reason wording |
+| MoveAxis cap | A telescope's per-axis MoveAxis time limit: two slots, the start guard, the deadline run, the outcome handed to the driver as a value and the fail-closed stop of a refused start (`util::MoveAxisCap`, `util/move_axis_cap.h`); the driver keeps its stop hooks, ownership check and state | Module landed ([#3304](https://github.com/open-astro/AlpacaBridge/issues/3304)); every native mount driver on it (Bisque, OnStep, NexStar, iOptron, SynScan, Sky-Watcher, ZWO, Rainbow Astro); an optional early stop serves the iOptron altitude floor |
+| Test-seam fields | A driver's test hooks and thread-factory seams as named fields of one struct, reached through one access function per driver (`util::TestHook`, `util::TestSpawn`, `util/test_seams.h`); poll control and state queries stay free functions | Landed ([#3887](https://github.com/open-astro/AlpacaBridge/issues/3887)); every driver with callback hooks or thread-factory seams is on it ([#3888](https://github.com/open-astro/AlpacaBridge/issues/3888)) |
 | SDK seams | An abstract SDK interface per vendor library with real, fake and locked adapters, so driver paths test without hardware | The seams in place are the Adoption table of [decision 0015](decisions/0015-sdk-seams.md); rules in [the testing instructions](../.github/instructions/testing.instructions.md#hardware-free-driver-tests-via-the-sdk-seam-touptek-qhy-gphoto-and-svbony-camera--extend-to-other-vendors) |
 
 ## Threading model

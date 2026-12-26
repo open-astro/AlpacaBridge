@@ -277,6 +277,10 @@ std::optional<int> whole_json_int(const nlohmann::json& value) {
     return std::nullopt;
 }
 
+nlohmann::json value_or_default(const nlohmann::json& config, const FieldRef& field) {
+    return has_value(config, field.key) ? config.at(field.key) : value_to_json(field.default_value);
+}
+
 bool has_value(const nlohmann::json& config, const char* key) {
     const auto it = config.find(key);
     return it != config.end() && !it->is_null();

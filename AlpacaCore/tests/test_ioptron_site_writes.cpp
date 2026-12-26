@@ -39,6 +39,7 @@ namespace {
 using namespace std::chrono_literals;
 namespace AlpacaError = alpacacore::AlpacaError;
 using alpacacore::test::advance_polling;
+using alpacacore::test::error_code_of;
 using alpacacore::test::require_alpaca_error;
 using alpacacore::test::wait_until;
 
@@ -101,6 +102,7 @@ TEST_CASE("iOptron goto-safety - a site write while the mount moves is refused a
         mount.set_gps(0, 40.0, -75.0);
         mount.set_position(1.0, 10.0);
         mount.set_goto_tracks_off(true);  // an accepted GOTO reads status 2 until it is stopped
+        mount.set_alt_az(30.0, 120.0);    // what an accepted SetPark stores
         alpacacore::test::FakeTaskClock clock;
         auto driver = site_driver(mount, clock);
         REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
@@ -110,7 +112,9 @@ TEST_CASE("iOptron goto-safety - a site write while the mount moves is refused a
         switch (motion) {
             case Motion::Goto:
                 REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
-                REQUIRE(wait_until([&] { return mount.count(":MS1#") >= 1; }, 10s));
+                // The fake logs :MS1# before it lands the GOTO, so wait for the landing too (#3625 main CI). The fake
+                // stores RA before Dec, so the Dec reaching the target means RA has landed as well.
+                REQUIRE(wait_until([&] { return mount.count(":MS1#") >= 1 && mount.dec_degrees() == 20.0; }, 10s));
                 break;
             case Motion::HandsetSlew:
                 mount.set_system_status(2);  // a slew the driver did not start
@@ -139,6 +143,9 @@ TEST_CASE("iOptron goto-safety - a site write while the mount moves is refused a
         CHECK(mount.dec_degrees() == dec);
         CHECK(driver->get_site_latitude() == Catch::Approx(40.0));
         CHECK(driver->get_site_longitude() == Catch::Approx(-75.0));
+        // #3921: so is SetPark, but not for a pulse, during which Slewing reads false.
+        CHECK(error_code_of([&] { driver->set_park(); }) ==
+              (motion == Motion::PulseGuide ? 0 : AlpacaError::InvalidOperation));
         mount.set_system_status(1);
         driver->abort_slew();
         driver->set_connected(false);
@@ -261,8 +268,7 @@ TEST_CASE("iOptron goto-safety - a hemisphere flip at the false zero of an unmov
     alpacacore::test::age_past_connect_grace(clock);
     driver->find_home();
     driver->abort_slew();  // the client gives up before any status 2
-    advance_polling(clock, std::chrono::milliseconds(1100));
-    REQUIRE_FALSE(driver->get_slewing());
+    REQUIRE(alpacacore::test::slewing_ends_verified(*driver, clock));
     REQUIRE_FALSE(driver->get_at_home());
     const int sent = site_commands(mount);
 

@@ -15,6 +15,7 @@
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/connection_resolver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 #include <alpacacore/vendor/onstep/onstep_protocol_wrapper.h>
 
 #include <chrono>
@@ -22,7 +23,6 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <thread>
 
 namespace alpacacore::vendor::onstep {
 
@@ -44,6 +44,9 @@ std::unique_ptr<TelescopeDriver> create_onstep_telescope_deferred(
     std::optional<double> site_latitude_deg = std::nullopt, std::optional<double> site_longitude_deg = std::nullopt,
     std::optional<double> site_elevation_m = std::nullopt, std::optional<bool> sync_time_on_connect = std::nullopt);
 
+/// Replace the resolver's whole scan. Install and clear only while no connect is running.
+void set_onstep_scan_for_testing(std::function<std::vector<OnStepPortInfo>()> scan);
+
 /// The serial scan behind create_onstep_telescope_auto(); throws when nothing answers.
 ConnectionInfo resolve_onstep_serial_auto(int mount_index);
 
@@ -55,58 +58,77 @@ std::unique_ptr<TelescopeDriver> create_onstep_telescope_auto(int device_number,
                                                               std::optional<double> site_elevation_m = std::nullopt,
                                                               std::optional<bool> sync_time_on_connect = std::nullopt);
 
-/// Test seam: runs `hook` in a Park or FindHome between releasing the driver
-/// lock and starting its background part (#1430), so a case can land a newer
-/// command in that gap. Set only while no Park or FindHome is in flight.
-/// `driver` must come from the factories above; anything else is ignored.
-void set_park_home_before_start_for_testing(TelescopeDriver& driver, std::function<void()> hook);
+/// Test seams of the OnStep telescope (issue #3887): each field is one hook point or one slot's thread factory.
+/// Empty in production.
+struct OnStepTelescopeSeams {
+    /// In a Park or FindHome, between releasing the driver locks and starting its background part (#1430), so a case
+    /// can land a newer command in that gap. No driver lock held.
+    util::TestHook<void()> park_home_before_start;
+    /// On the thread of a clean set_connected(false), with the state lock released and the close not yet sent, so a
+    /// case can read a getter while the close is in flight (decision 0016, #1449).
+    util::TestHook<void()> disconnect_before_close;
+    /// In a status poll tick, between its sample and its publish, with no driver lock held, so a case can land a client
+    /// write there.
+    util::TestHook<void()> status_poll_after_sample;
+    /// In PulseGuide, after it releases the driver locks and before the pulse-end body starts, with no driver lock
+    /// held: the gap in which an earlier pulse's body can take the operation lock.
+    util::TestHook<void()> pulse_guide_gap;
+    /// In a MoveAxis re-send tick, after its status and altitude reads and before the re-send, with the driver locks
+    /// held. When it returns true the tick ends the move there, as a cancel that landed between those reads and the
+    /// re-send would (decision 0006 rule 3, #1728). It must not call the driver.
+    util::TestHook<bool()> move_axis_resend_before_send;
+    /// In MoveAxis, under the state and operation locks, right before a move's rate command goes out (#2651), so a
+    /// case can pass the cap's deadline while a renewal is on the wire.
+    util::TestHook<void()> move_axis_send;
+    /// On the thread of a non-zero MoveAxis, with the driver locks released and its re-send body not yet started
+    /// (#3371), so a case can land a Disconnect in that window.
+    util::TestHook<void()> move_axis_resend_before_start;
+    /// On the thread of a non-zero MoveAxis, after the re-send start, with the driver locks released and the axis's cap
+    /// body not yet started (#2651), so a case can land a second MoveAxis on the axis. Release anything the hook
+    /// blocks on before clearing it.
+    util::TestHook<void()> move_axis_cap_before_start;
+    /// In a MoveAxis cap body, once its verified stop has ended with an outcome to keep (the cap's text or a stop that
+    /// did not verify) and before it takes the state lock to keep it, with no driver lock held (#2885): a case lands a
+    /// newer command there.
+    util::TestHook<void()> move_axis_cap_before_outcome;
+    /// In the AbortSlew stop check, with neither the operation lock nor the state lock held (#2698). The argument names
+    /// the point: "before_start" (the request is taken, the body not yet started; the start mutex is held, so a case
+    /// calls AbortSlew there from another thread, #4057), "body_start" (first on the body's own thread, #2960: a case
+    /// can wait for that thread to park on the clock) or "read_status" (before each status read of the body).
+    util::TestHook<void(const char*)> abort_verify;
+    /// At the start of each host clock re-sync body, with no driver lock held (#2419), so a case can land a client
+    /// command between the host clock change and the re-sync's write.
+    util::TestHook<void()> clock_resync_before_lock;
+    /// In set_connected(), before it waits for the operation lock, with only the transition lock held, so a case can
+    /// land a link loss there.
+    util::TestHook<void()> connect_before_state_lock;
+    /// As the poll's loss is about to be declared to the held link, on the poll thread with no driver lock held (or in
+    /// the relink): a case holds the poll there while a Connect runs (#3921).
+    util::TestHook<void()> poll_loss_before_declare;
+    /// As set_connected() returns, just before it releases the transition lock, which it still holds (#2419): a case
+    /// lands a host clock change there, from another thread. Runs in a destructor, so what it throws is dropped.
+    util::TestHook<void()> connected_before_transition_unlock;
 
-/// Test seam: replaces the thread factory of the driver's MoveAxis re-send
-/// slot, so a case can make a body's start fail (#1458). Call only while no
-/// start is in flight. `driver` must come from the factories above; anything
-/// else is ignored.
-void set_move_axis_resend_spawn_for_testing(TelescopeDriver& driver,
-                                            std::function<std::thread(std::function<void()>)> spawn);
+    /// The MoveAxis re-send slot (#1458).
+    util::TestSpawn move_axis_resend_spawn;
+    /// Both MoveAxis cap slots, one per axis (#2651).
+    util::TestSpawn move_axis_cap_spawn;
+    /// The Park/FindHome slot (#1430).
+    util::TestSpawn park_home_spawn;
+    /// The status poll slot, started at the end of a connect (#1895).
+    util::TestSpawn status_poll_spawn;
+    /// The connect and disconnect task (#2885). Set it before the first connect or disconnect.
+    util::TestSpawn connection_spawn;
+    /// The pulse-end measurement slot (#2885).
+    util::TestSpawn pulse_measurement_spawn;
+    /// The host clock re-sync slot (#2885).
+    util::TestSpawn clock_resync_spawn;
+};
 
-/// Test seam (issue #2651): replaces the thread factory of both MoveAxis cap slots (one per axis), so a case can make
-/// a cap body's start fail or find its thread. Call only while no start is in flight. `driver` must come from the
-/// factories above; anything else is ignored.
-void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
-                                         std::function<std::thread(std::function<void()>)> spawn);
+/// The seams of a driver from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+OnStepTelescopeSeams& seams_for_testing(TelescopeDriver& driver);
 
-/// Test seam: replaces the thread factory of the driver's Park/FindHome
-/// slot, so a case can hold a body's thread before it runs (#1430). Call only
-/// while no start is in flight. `driver` must come from the factories above;
-/// anything else is ignored.
-void set_park_home_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
-
-/// Test seam: replaces the thread factory of the driver's status poll slot, so
-/// a case can make the poll's start at the end of a connect fail (#1895). Call
-/// only while no connect is in flight. `driver` must come from the factories
-/// above; anything else is ignored.
-void set_status_poll_spawn_for_testing(TelescopeDriver& driver,
-                                       std::function<std::thread(std::function<void()>)> spawn);
-
-/// Test seam (#2885): replaces the thread factory of the driver's connect and disconnect task, so a case can hold
-/// a Connect after it is in flight and before it takes the transition lock. Set it before the first connect or
-/// disconnect. `driver` must come from the factories above; anything else is ignored.
-void set_connection_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
-
-/// Test seams (#2885): replace the thread factory of the pulse-end measurement slot and of the host clock re-sync
-/// slot, so a case can make their start fail. Call with no PulseGuide or re-sync in flight.
-void set_pulse_measurement_spawn_for_testing(TelescopeDriver& driver,
-                                             std::function<std::thread(std::function<void()>)> spawn);
-void set_clock_resync_spawn_for_testing(TelescopeDriver& driver,
-                                        std::function<std::thread(std::function<void()>)> spawn);
-
-/// Test seam: `hook` runs on the thread of a clean set_connected(false), with
-/// the driver's state lock released and the close not yet sent, so a case can
-/// read a getter while the close is in flight (decision 0016, #1449). Pass an
-/// empty function to clear it. `driver` must come from the factories above;
-/// anything else is ignored.
-void set_disconnect_before_close_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
-
-/// Test seams of the status poll (decision 0010, #1783). `driver` must come from the factories above; anything
+/// Test controls of the status poll (decision 0010, #1783). `driver` must come from the factories above; anything
 /// else is ignored (poll_status_now_for_testing returns false).
 /// Stops the poll body and joins it (true), so it parks no waiter on a fake task clock and a connect does not
 /// start it, or starts it again (false). Call with no driver call in flight on the calling thread.
@@ -122,60 +144,15 @@ bool status_poll_running_for_testing(const TelescopeDriver& driver);
 /// True once the status poll's own loss latch is set (PolledState::link_lost()): a loss the poll reported, not one
 /// only the protocol wrapper recorded, which Connected reads the same.
 bool status_poll_link_lost_for_testing(const TelescopeDriver& driver);
-/// Runs between a tick's sample and its publish, with no driver lock held, so a case can land a client write
-/// there. Pass an empty function to clear it.
-void set_status_poll_after_sample_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
 /// False once the current pulse-end body has returned, or when none was started.
 bool pulse_measurement_running_for_testing(const TelescopeDriver& driver);
-/// Runs in PulseGuide after it releases the driver locks and before the pulse-end body starts, with no driver
-/// lock held: the gap in which an earlier pulse's body can take the operation lock. Pass an empty function to
-/// clear it.
-void set_pulse_guide_gap_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
-
-/// Test seam: `hook` runs in a MoveAxis re-send tick after its status and
-/// altitude reads and before the re-send, with the driver locks held; when it
-/// returns true the tick ends the move there, as a cancel that landed between
-/// those reads and the re-send would (decision 0006 rule 3, #1728). The hook
-/// must not call the driver. Pass an empty function to clear it.
-void set_move_axis_resend_before_send_hook_for_testing(TelescopeDriver& driver, std::function<bool()> hook);
-
-/// Test seam (issue #2651): runs in MoveAxis under the driver's state and operation locks, right before a move's
-/// rate command goes out, so a case can pass the cap's deadline while a renewal is on the wire. `driver` must come
-/// from the factories above; anything else is ignored.
-void set_move_axis_send_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
-
-/// Test seam (issue #2651): runs on the thread of a non-zero MoveAxis, after the re-send start, with the driver locks
-/// released and the axis's cap body not yet started, so a case can land a second MoveAxis on the axis in that window.
-/// Pass an empty function to clear it, and release anything the hook blocks on first. `driver` must come from the
-/// factories above; anything else is ignored.
-void set_move_axis_cap_before_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
-/// Test seam (#2885): `hook` runs in a MoveAxis cap body once its verified stop has ended with an outcome to keep (the
-/// cap's text or a stop that did not verify), before the body takes the state lock to keep it, with no driver lock
-/// held: a case lands a newer command there. Pass an empty function to clear it.
-void set_move_axis_cap_before_outcome_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
-
-/// Test seam (issue #2698): runs with no driver lock held, in the AbortSlew stop check's start gap (`where` is
-/// "before_start": the request is taken, the body not yet started), first on the body's own thread ("body_start",
-/// issue #2960: a case can wait for that thread to park on the clock) and before each status read of its body
-/// ("read_status"). Pass an empty function to clear it. `driver` must come from the factories above.
-void set_abort_verify_hook_for_testing(TelescopeDriver& driver, std::function<void(const char*)> hook);
-
-/// Test seams of the host clock re-sync (open-astro#2419). `hook` runs at the start of each re-sync body, with no
-/// driver lock held, so a case can land a client command between the host clock change and the re-sync's write.
-/// Pass an empty function to clear it. `driver` must come from the factories above; anything else is ignored.
-void set_clock_resync_before_lock_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
-/// True while the current re-sync body has not returned.
+/// The same, and false once that body was told to stop, even while it is still sampling (#3371).
+bool pulse_measurement_live_for_testing(const TelescopeDriver& driver);
+/// True while the current host clock re-sync body has not returned (#2419).
 bool clock_resync_running_for_testing(const TelescopeDriver& driver);
-/// Test seam: `hook` runs in set_connected() between its pre-lock link check and the operation lock, with only the
-/// transition lock held, so a case can land a link loss the pre-lock check missed. Pass an empty function to clear it.
-void set_connect_before_state_lock_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
-/// Test seam: `hook` runs as set_connected() returns, after the rest of the call and just before it releases the
-/// transition lock, which it still holds (#2419): a case lands a host clock change there, from another thread. Pass an
-/// empty function to clear it.
-void set_connected_before_transition_unlock_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
-/// Test seam (#2885): one :GU# exchange from the calling thread without the operation lock, which the driver's
-/// exchange gate refuses. Returns the refusal's message, empty when the exchange went out. `driver` must come from the
-/// factories above.
+/// One :GU# exchange from the calling thread without the operation lock, which the driver's exchange gate refuses
+/// (#2885). Returns the refusal's message, empty when the exchange went out. `driver` must come from the factories
+/// above.
 std::string exchange_without_operation_lock_for_testing(TelescopeDriver& driver);
 
 }  // namespace alpacacore::vendor::onstep

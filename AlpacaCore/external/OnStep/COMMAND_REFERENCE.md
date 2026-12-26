@@ -1,6 +1,6 @@
 # OnStepX Command Reference
 
-For setup and operation, use the [setup guide](../COMMAND_REFERENCE.md).
+For setup and operation, use the [setup guide](../setup/connections.md#check-a-terminal-connection).
 [Technical reference index](README.md) | [All setup guides](../README.md)
 
 This reference is derived from the current command handlers in the source tree, primarily the `*.command.cpp` files plus the shared command processor in `src/libApp/commands/ProcessCmds.cpp`.
@@ -140,6 +140,12 @@ That matters because some command names are reused by different subsystems, espe
 | `:SX9B,n.n#` | `0/1` | Set pressure |
 | `:SX9C,n.n#` | `0/1` | Set humidity |
 
+Client-set weather values remain valid for 24 hours after each metric's last
+successful update, or until restart. Resend them to refresh that interval.
+Physical weather sensor readings have a separate 30-minute default timeout in
+OnStepX (`WEATHER_SENSOR_TIMEOUT`, in seconds). Setters cannot override a metric
+owned by a physical sensor.
+
 ## Time / Date / Site
 
 | Command | Reply | Description |
@@ -220,14 +226,14 @@ Available when `MOUNT_PRESENT` is enabled.
 | `:GXFF#` | `n.nnnnnn#` | Axis1 index position |
 | `:GXFG#` | `n.nnnnnn#` | Axis2 index position |
 | `:STn.n#` | `0/1` | Set tracking rate in Hz. `0` stops tracking. |
-| `:SEO#` | `0/1` | Save absolute encoder origin, or initialize mount coordinate memory at home, when supported; see [soft-limits-disabled motion safety](../STARTUP_AUTHORITY_NOTES.md#motion-safety-whenever-soft-limits-are-disabled) |
+| `:SEO#` | `0/1` | Save absolute encoder origin, or initialize mount coordinate memory at home, when supported; see [soft-limits-disabled motion safety](../operate/startup.md#motion-safety-whenever-soft-limits-are-disabled) |
 | `:SX40,n#` | `0/1` | Stage encoder axis1 angle in degrees |
 | `:SX41,n#` | `0/1` | Stage encoder axis2 angle in degrees |
 | `:SX42,1#` | `0/1` | Sync mount from staged encoder axis values |
 | `:SX43,0#` | `0/1` | Allow SWS to control sync mode |
 | `:SX44,deg1,deg2[a]#` | `0/1` | Stage and sync both encoder axes, append `a` when both SWS encoder values are absolute and trusted |
-| `:GXSGn#` | `sg,trip,badMs,armed,latched#` | Live TMCStepper StallGuard load/detection telemetry for supported axis `n`, when built in |
-| `:SXEM,n#` | `0/1` | Set mount type for next restart: 0 default, 1 GEM, 2 FORK, 3 ALTAZM |
+| `:GXSGn#` | `sg,trip,badMs,armed,latched#` | Live TMC StallGuard load/detection telemetry for supported axis `n`, when built in |
+| `:SXEM,n#` | `0/1` | Set mount type for next restart: 0 default, 1 GEM, 2 FORK, 3 ALTAZM, 5 TRACKER; TRACKER requires `MOUNT_TRACKER ON` (validated at compile time); see [Tracker mode](mount-control.md) |
 | `:SXTD,n.n#` | `0/1` | Set Dec tracking rate offset, arcsec per sidereal second |
 | `:SXTR,n.n#` | `0/1` | Set RA tracking rate offset, arcsec per sidereal second |
 | `:TS#` | none | Solar tracking rate |
@@ -441,7 +447,7 @@ operation running.
 ### Limits
 
 For a visual explanation of confusing GEM east/west pier-side limit geometry,
-see [orientation and wrapping](MOUNT_CONTROL.md#orientation-and-wrapping).
+see [orientation and wrapping](mount-control.md#orientation-and-wrapping).
 
 | Command | Reply | Description |
 | --- | --- | --- |
@@ -862,7 +868,7 @@ Locale-backed axis parameter name tokens currently used by firmware:
 ## CAN Remote-Node Variants
 
 For architecture, configuration, and current scope, see
-[CAN_NOTES.md](CONNECTIONS.md).
+[CAN peripheral setup](../setup/can-peripherals.md).
 
 The following files implement the same logical command families over packed CAN messages rather than the ASCII LX200-style transport:
 

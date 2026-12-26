@@ -487,6 +487,24 @@ TEST_CASE("CaptureSession - wait_for_signal returns at the signal, keeps an earl
     CHECK(h.session->camera_state() == CameraState::Idle);
 }
 
+// Falsified by: capture_session.h wait_for_signal() waiting an hour instead of to the deadline (the body of an event
+// that never comes stays in the wait, and the exposure's thread with it).
+TEST_CASE("CaptureSession - wait_for_signal gives up at the deadline when no signal comes", "[util][capture-session]") {
+    Harness h;
+    auto p = std::make_shared<Probe>();
+    h.session->start(1.0, [p](CaptureControl& c) {
+        p->entered = true;
+        p->wait_result = c.wait_for_signal() ? 1 : 0;
+        p->exited = true;
+    });
+    REQUIRE(wait_until([&] { return p->entered.load(); }));
+    REQUIRE(h.clock.wait_for_waiters(1, kBound));
+    h.clock.advance(1s + kMargin);  // no getter runs, so the waiting body itself finds the deadline
+    REQUIRE(wait_until([&] { return p->exited.load(); }));
+    CHECK(p->wait_result == 0);
+    CHECK(error_code_of([&] { (void)h.session->image_ready(); }) == AlpacaError::DriverException);
+}
+
 TEST_CASE("CaptureSession - start while exposing is refused and leaves the exposure running",
           "[util][capture-session]") {
     Harness h;
@@ -611,6 +629,45 @@ TEST_CASE("CaptureSession - a body reads Cancelled once cancel takes its exposur
     REQUIRE(wait_until([&] { return published->exited.load(); }));
     CHECK(published->accepted == 1);
     CHECK(published->reason == StopReason::None);
+}
+
+// Falsified by: capture_session.h start_locked() refusing after its wait on running_ > 0 alone (the new exposure
+// starts under the cancel, which then cancels it).
+TEST_CASE("CaptureSession - start refuses after kStartTimeout when a cancel is still running after its body ended",
+          "[util][capture-session]") {
+    alpacacore::test::Latch gap;
+    std::atomic<bool> returned{false};
+    Harness h;
+    h.session->set_cancel_gap_for_testing([&] { gap.block(); });
+    h.session->set_spawn_for_testing([&returned](std::function<void()> body) {
+        return std::thread([&returned, body = std::move(body)] {
+            body();
+            returned = true;
+        });
+    });
+    auto p = std::make_shared<Probe>();
+    auto sdk = h.gate();
+    h.session->start(10.0, sdk_blocked_body(p, sdk));
+    REQUIRE(wait_until([&] { return p->entered.load(); }));
+    auto cancel = std::async(std::launch::async, [&] { h.session->cancel(); });
+    const alpacacore::test::ReleaseLatchOnExit release{gap};
+    REQUIRE(gap.wait_entered());
+    sdk->open();
+    REQUIRE(wait_until([&] { return returned.load(); }));  // only the cancel keeps the session busy now
+
+    auto next = std::make_shared<Probe>();
+    auto work = std::async(std::launch::async, [&] { h.session->start(1.0, instant_body(next, 3)); });
+    REQUIRE(h.clock.wait_for_waiters(1, kBound));
+    h.clock.advance(CaptureSession::kStartTimeout);
+    REQUIRE(work.wait_for(kBound) == std::future_status::ready);
+    CHECK(error_code_of([&] { work.get(); }) == AlpacaError::InvalidOperation);
+    CHECK_FALSE(next->entered);
+
+    gap.release();
+    cancel.get();
+    CHECK_FALSE(h.session->busy());
+    CHECK(error_code_of([&] { h.session->start(1.0, instant_body(next, 4)); }) == 0);
+    CHECK(wait_until([&] { return h.session->image_ready(); }));
 }
 
 // Falsified by: capture_session.h start() waiting the kStartTimeout constant instead of the bound the session was
@@ -1133,6 +1190,12 @@ TEST_CASE("CaptureSession - lock-order storm: getters under the driver mutex rac
         };
     };
 
+    const auto wait_for_first_body = [&s] {
+        while (!s.done && s.bodies == 0) {
+            std::this_thread::yield();
+        }
+    };
+
     auto storm = std::async(std::launch::async, [&] {
         std::vector<std::thread> threads;
         for (int i = 0; i < 2; ++i) {
@@ -1167,6 +1230,8 @@ TEST_CASE("CaptureSession - lock-order storm: getters under the driver mutex rac
             });
         }
         threads.emplace_back([&] {
+            // On a loaded host every abort could else beat every body.
+            wait_for_first_body();
             for (int i = 0; !s.done; ++i) {
                 if (i % 3 == 0) {
                     h.session->abort();
@@ -1198,6 +1263,8 @@ TEST_CASE("CaptureSession - lock-order storm: getters under the driver mutex rac
             }
         });
         threads.emplace_back([&] {  // moves the watchdog and start()'s bounded wait
+            // Time moved before the first body gets in lets the watchdog end its exposure: the body then never runs.
+            wait_for_first_body();
             while (!s.done) {
                 h.clock.advance(50ms);
                 std::this_thread::yield();
@@ -1221,6 +1288,9 @@ TEST_CASE("CaptureSession - lock-order storm: getters under the driver mutex rac
             });
             if (code == 0) {
                 ++s.starts;
+                // The bounded loop does not run out on refused starts before the first body gets in. No abort and no
+                // clock step comes before that body, so nothing ends its exposure and the wait ends.
+                wait_for_first_body();
             }
         }
         s.done = true;

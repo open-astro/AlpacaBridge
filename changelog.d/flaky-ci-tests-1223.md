@@ -1,0 +1,2 @@
+### Fixed (tests)
+- **Remote Alpaca: the stress cases no longer fail under TSan on a busy runner** (AlpacaCore): since a command sends nothing once a Connect or a Disconnect has begun (#3918), eight storms of constant connects and disconnects could pass with no command landing. A case that checks a command landed now storms a connected driver with no lifecycle threads when the full storms landed none.

@@ -13,6 +13,7 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/rotator_travel.h>
 #include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/util/serial_link.h>
@@ -27,12 +28,14 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
-#include <filesystem>
+#include <functional>
+#include <future>
 #include <mutex>
 #include <optional>
-#include <set>
 #include <string>
+#include <system_error>
 #include <thread>
+#include <utility>
 
 #include "wandererastro_serial_scan.h"
 
@@ -153,7 +156,7 @@ std::optional<std::string> read_handshake_section(int fd, int timeout_ms) {
 struct HandshakeResult {
     std::string model;
     int firmware = 0;
-    double mechanical_angle = 0.0;  // degrees
+    double mechanical_angle = 0.0;  // degrees, signed, over every turn
     double backlash = 0.0;          // degrees
     bool reverse = false;
 };
@@ -163,11 +166,10 @@ struct HandshakeResult {
 //   <name>A<firmware>A<angle*1000>A<backlash>A<reverse>A
 // Returns std::nullopt if the port does not answer like a WandererRotator.
 //
-// @p resets_left bounds the out-of-range-angle recovery: an implausible angle
-// triggers one "1500002" reset + re-handshake, and if the angle is STILL out
-// of range the handshake fails cleanly instead of recursing forever (a device
-// whose reset never takes effect would otherwise hang the connect path).
-std::optional<HandshakeResult> do_handshake(int fd, int timeout_ms, int resets_left = 1) {
+// The angle is taken as it is, sign and turns included, and never reset with
+// "1500002": that count is the only record of how far the cables are twisted,
+// and the Sync offset is measured from it (issue #3912).
+std::optional<HandshakeResult> do_handshake(int fd, int timeout_ms) {
     tcflush(fd, TCIOFLUSH);
     // The controller parses the bare digit string; no terminator is sent
     // (matches the INDI reference, which only appends '\n' to config commands).
@@ -205,26 +207,10 @@ std::optional<HandshakeResult> do_handshake(int fd, int timeout_ms, int resets_l
         // (degrees * 1000) as a bare integer (the INDI convention); V2 reports
         // decimal degrees (token contains a '.'). Distinguish by the token text.
         const bool decimal_degrees = (angle->find('.') != std::string::npos);
-        const double angle_limit = decimal_degrees ? 400.0 : 400000.0;
-        if (std::fabs(raw_angle) > angle_limit) {
-            if (resets_left <= 0) {
-                // The reset already ran and the angle is still implausible —
-                // fail cleanly rather than resetting (and recursing) forever.
-                ALPACA_LOG_WARN("WandererAstro",
-                                "Rotator virtual mechanical angle still out of range after reset; handshake failed");
-                return std::nullopt;
-            }
-            // Accumulated virtual angle is implausible — reset to zero like the
-            // INDI reference, then re-handshake once for a consistent snapshot.
-            const char reset_cmd[] = "1500002\n";
-            if (!util::tty_write_all(fd, reset_cmd, sizeof(reset_cmd) - 1)) {
-                return std::nullopt;
-            }
-            ALPACA_LOG_WARN("WandererAstro", "Rotator virtual mechanical angle out of range; reset to zero");
-            std::this_thread::sleep_for(std::chrono::milliseconds(200));
-            return do_handshake(fd, timeout_ms, resets_left - 1);
+        result.mechanical_angle = decimal_degrees ? raw_angle : raw_angle / 1000.0;
+        if (!std::isfinite(raw_angle)) {
+            return std::nullopt;  // "nan" and "inf" parse as numbers
         }
-        result.mechanical_angle = decimal_degrees ? std::fabs(raw_angle) : std::fabs(raw_angle) / 1000.0;
         result.backlash = std::stod(*backlash);
         result.reverse = (std::stod(*reverse) != 0.0);
     } catch (const std::exception&) {
@@ -259,7 +245,6 @@ bool probe_rotator_port(const std::string& port_path, RotatorPortInfo& info) {
     probe.close();
 
     if (handshake.has_value() && handshake->model.rfind(kRotatorModelPrefix, 0) == 0) {
-        info.port_path = port_path;
         info.model = handshake->model;
         info.firmware_version = handshake->firmware;
         return true;
@@ -267,23 +252,8 @@ bool probe_rotator_port(const std::string& port_path, RotatorPortInfo& info) {
     return false;
 }
 
-catalog::AttachedDeviceRoots& scan_roots() {
-    static catalog::AttachedDeviceRoots roots;
-    return roots;
-}
-
 }  // namespace
 
-void set_wanderer_rotator_scan_roots_for_testing(catalog::AttachedDeviceRoots roots) {
-    scan_roots() = std::move(roots);
-}
-
-// The raw /dev/ttyUSBn fallback below has no by-id symlink name to filter
-// on, so without this check it would open EVERY serial device on the box --
-// unrelated FTDI dongles, GPS receivers, or a mount controller sharing the
-// ttyUSB namespace -- not just CH340/CH341-class rotator hardware. Filters
-// the raw fallback exactly as narrowly as the by-id loop below, and names
-// the reason for each node it skips (issue #2212).
 std::optional<std::string> detail::raw_rotator_skip_reason(const std::optional<util::UsbTtyDescriptor>& descriptor) {
     if (!descriptor) {
         return std::string("USB descriptor unreadable");
@@ -294,86 +264,15 @@ std::optional<std::string> detail::raw_rotator_skip_reason(const std::optional<u
     return "not a CH340/CH341 device (vendor " + descriptor->vendor_id + ", product \"" + descriptor->product + "\")";
 }
 
-std::vector<RotatorPortInfo> enumerate_wanderer_rotator_ports(std::size_t max_results) {
-    const catalog::AttachedDeviceRoots& roots = scan_roots();
-    std::vector<RotatorPortInfo> results;
-
-    // Resolved (canonical) paths already probed via by-id, so the raw-node
-    // pass below never re-opens a port the by-id pass already tried.
-    std::set<std::string> probed;
-
-    const std::filesystem::path& serial_by_id = roots.serial_by_id;
-    if (alpacacore::util::path_exists(serial_by_id)) {
-        for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
-            if (results.size() >= max_results) break;  // the requested match is listed
-            const std::string& name = sym.name;
-
-            // WandererRotator boards use a CH340/CH341 USB-serial adapter (vendor 1a86).
-            bool is_candidate = (name.find("USB_Serial") != std::string::npos) ||
-                                (name.find("CH340") != std::string::npos) ||
-                                (name.find("CH341") != std::string::npos) || (name.find("1a86") != std::string::npos);
-            if (!is_candidate) continue;
-
-            // error_code overload: a device unplugged after the directory scan leaves
-            // a dangling symlink; skip it instead of aborting the enumeration.
-            std::error_code ec;
-            std::string resolved = std::filesystem::canonical(sym.path, ec).string();
-            if (ec) continue;
-            probed.insert(resolved);
-
-            if (!detail::admit_serial_candidate(resolved, name, kSerialOwner, results)) continue;
-            std::string probe_msg = "Probing ";
-            probe_msg.append(resolved).append(" (").append(name).append(") for WandererRotator...");
-            ALPACA_LOG_INFO("WandererAstro", probe_msg);
-
-            RotatorPortInfo info;
-            if (probe_rotator_port(resolved, info)) {
-                info.device_id = name;
-                ALPACA_LOG_INFO("WandererAstro", "Found " + info.model + " on " + resolved + " (firmware " +
-                                                     std::to_string(info.firmware_version) + ")");
-                results.push_back(info);
-            }
+std::vector<RotatorPortInfo> enumerate_wanderer_rotator_ports(const catalog::AttachedDeviceRoots& roots) {
+    const auto matches = [](const std::string& path, const std::optional<util::UsbTtyDescriptor>& descriptor) {
+        if (const auto reason = detail::raw_rotator_skip_reason(descriptor)) {
+            ALPACA_LOG_DEBUG("WandererAstro", "WandererRotator scan skipped " + path + ": " + *reason);
+            return false;
         }
-    }
-
-    // Always also probe raw /dev/ttyUSB* nodes directly, not only when
-    // /dev/serial/by-id is absent. Generic CH340/CH341 adapters (used by
-    // this rotator, and commonly also by other devices on the same box)
-    // report identical descriptor strings with no per-device serial number,
-    // so when two such adapters are plugged in at once, udev's by-id naming
-    // collides and only ONE of them gets a symlink -- the other is silently
-    // absent from by-id even though the directory itself exists, so the loop
-    // above never sees it. Deduplicated by resolved canonical path so a port
-    // already tried via by-id isn't opened (and reset) a second time.
-    for (int i = 0; i < 10 && results.size() < max_results; ++i) {
-        std::string port = (roots.dev / ("ttyUSB" + std::to_string(i))).string();
-        if (!alpacacore::util::path_exists(port)) continue;
-
-        std::error_code ec;
-        std::string resolved = std::filesystem::canonical(port, ec).string();
-        if (ec) continue;
-        if (probed.count(resolved) != 0) continue;
-        // Every existing node the descriptor filter drops gets one DEBUG line
-        // (issue #2212), so a log tells a node that was never there from one
-        // that was skipped. Missing nodes and by-id-probed ones stay quiet.
-        if (const auto skip = detail::raw_rotator_skip_reason(
-                alpacacore::util::read_raw_tty_usb_descriptor(resolved, roots.tty_class))) {
-            ALPACA_LOG_DEBUG("WandererAstro", "WandererRotator scan skipped " + resolved + ": " + *skip);
-            continue;
-        }
-        probed.insert(resolved);
-
-        if (!detail::admit_serial_candidate(resolved, std::string(), kSerialOwner, results)) continue;
-        ALPACA_LOG_INFO("WandererAstro", "Probing " + resolved + " for WandererRotator...");
-        RotatorPortInfo info;
-        if (probe_rotator_port(resolved, info)) {
-            ALPACA_LOG_INFO("WandererAstro", "Found " + info.model + " on " + resolved + " (firmware " +
-                                                 std::to_string(info.firmware_version) + ")");
-            results.push_back(info);
-        }
-    }
-
-    return results;
+        return true;
+    };
+    return detail::scan_ports(roots, kSerialOwner, wanderer_rotator_usb_tokens(), matches, probe_rotator_port);
 }
 
 class WandererRotatorProtocolWrapper::Impl {
@@ -393,10 +292,14 @@ public:
 
         auto handshake = do_handshake(serial_link_.fd(), config_.serial_timeout_s * 1000);
         if (!handshake.has_value() || handshake->model.rfind(kRotatorModelPrefix, 0) != 0) {
-            const std::string found = handshake.has_value() ? (" (device reported '" + handshake->model + "')") : "";
             close_serial_locked();
-            throw AlpacaException("No WandererRotator detected on " + config_.serial_port + found,
-                                  AlpacaError::NotConnected);
+            const std::string message = "No WandererRotator detected on " + config_.serial_port;
+            // A complete reply naming another product proves a cached path is stale. Silence alone does not.
+            if (handshake) {
+                throw util::StaleEndpoint(message + " (device reported '" + handshake->model + "')",
+                                          AlpacaError::NotConnected);
+            }
+            throw AlpacaException(message, AlpacaError::NotConnected);
         }
         if (handshake->firmware < kRotatorMiniMinFirmware) {
             close_serial_locked();
@@ -432,6 +335,13 @@ public:
         connected_ = true;
         ALPACA_LOG_INFO("WandererAstro", "Connected to " + handshake->model + " (firmware " +
                                              std::to_string(handshake->firmware) + ") on " + config_.serial_port);
+        if (std::fabs(handshake->mechanical_angle) > kRotatorMiniTravelDegrees) {
+            char turned[32];
+            std::snprintf(turned, sizeof(turned), "%.1f", handshake->mechanical_angle);
+            ALPACA_LOG_WARN("WandererAstro", std::string("WandererRotator reports it has turned ") + turned +
+                                                 " degrees from its zero, so its cables may be twisted; the next "
+                                                 "moves turn it back");
+        }
         // A pull a getter's node check saw during this connect (issue #3481): before the session opened it latched
         // only the link, and after that its try_lock found io_mutex_ held. Either way the port is released here.
         if (serial_link_.lost()) {
@@ -443,7 +353,7 @@ public:
 
     void disconnect() {
         // Order matters (PR #148 review): mark disconnected under io_mutex_
-        // FIRST so a concurrent move_relative() — which holds io_mutex_ for its
+        // FIRST so a concurrent move_to() — which holds io_mutex_ for its
         // whole body and checks connected_ — can no longer spawn a fresh
         // monitor thread after we join. Then join WITHOUT holding io_mutex_
         // (the monitor locks it each iteration to fetch the fd, so joining
@@ -510,43 +420,64 @@ public:
         return firmware_date_;
     }
 
-    void move_relative(double delta_degrees) {
+    void move_to(double angle_degrees) {
         std::lock_guard<std::mutex> lock(io_mutex_);
         ensure_connected_locked();
+        double current = 0.0;
         {
             std::lock_guard<std::mutex> state_lock(state_mutex_);
             if (state_.moving) {
                 throw AlpacaException("WandererRotator is already moving; halt first", AlpacaError::InvalidOperation);
             }
+            current = state_.mechanical_angle;
         }
         // The previous monitor has finished (moving == false) but may not have
         // been joined yet.
         join_monitor();
+
+        const int steps = steps_to(current, angle_degrees);
+        if (steps == 0) {
+            clear_completion_missing();  // there already, or under one step away: nothing the hardware can do
+            return;
+        }
+        const double commanded = static_cast<double>(steps) / kRotatorMiniStepsPerDegree;
+
+        // The monitor thread exists before the command goes out, so a refused thread leaves the motor still. It waits
+        // here until the write has gone, and ends unread when it has not.
+        std::promise<bool> written;
+        monitor_running_.store(true);
+        try {
+            monitor_thread_ = monitor_spawn_([this, commanded, go = written.get_future().share()] {
+                if (go.get()) {
+                    monitor_move(commanded);
+                }
+            });
+        } catch (const std::system_error& error) {
+            monitor_running_.store(false);
+            throw AlpacaException(
+                std::string("WandererRotator could not start the move's monitor thread, so no move was sent: ") +
+                    error.what(),
+                AlpacaError::DriverException);
+        }
+        try {
+            tcflush(serial_link_.fd(), TCIFLUSH);  // stale completion bytes would fake an instant arrival
+            write_command_locked(std::to_string(steps + 1000000), /*terminator=*/false);
+        } catch (...) {
+            written.set_value(false);
+            stop_monitor();
+            throw;
+        }
         {
             std::lock_guard<std::mutex> state_lock(state_mutex_);
             state_.completion_missing = false;
             state_.move_fault.clear();
-        }
-
-        const int steps = static_cast<int>(delta_degrees * kRotatorMiniStepsPerDegree);
-        if (steps == 0) {
-            return;  // sub-step request — nothing the hardware can do
-        }
-        const std::string cmd = std::to_string(steps + 1000000);
-        tcflush(serial_link_.fd(), TCIFLUSH);  // stale completion bytes would fake an instant arrival
-        write_command_locked(cmd, /*terminator=*/false);
-
-        const double commanded = static_cast<double>(steps) / kRotatorMiniStepsPerDegree;
-        {
-            std::lock_guard<std::mutex> state_lock(state_mutex_);
-            move_start_angle_ = state_.mechanical_angle;
+            move_start_angle_ = current;
             move_delta_ = commanded;
             move_start_time_ = std::chrono::steady_clock::now();
             state_.moving = true;
         }
-        monitor_running_.store(true);
         monitor_reading_ = true;  // under io_mutex_, before the monitor can read the fd
-        monitor_thread_ = std::thread([this, commanded] { monitor_move(commanded); });
+        written.set_value(true);
     }
 
     // Acknowledge a missing completion report (Sync does this: the client has
@@ -574,15 +505,6 @@ public:
         write_command_locked("Stop", /*terminator=*/false);
     }
 
-    void set_reverse(bool reverse) {
-        std::lock_guard<std::mutex> lock(io_mutex_);
-        ensure_connected_locked();
-        ensure_not_moving("set reverse");
-        write_command_locked(reverse ? "1700001" : "1700000", /*terminator=*/true);
-        std::lock_guard<std::mutex> state_lock(state_mutex_);
-        state_.reverse = reverse;
-    }
-
     void set_backlash(double degrees) {
         if (degrees < 0.0 || degrees > 3.0) {
             throw AlpacaException("Backlash must be within [0, 3] degrees, got " + std::to_string(degrees),
@@ -605,7 +527,23 @@ public:
         state_.mechanical_angle = 0.0;
     }
 
+    void set_monitor_spawn(util::TestSpawn::Spawn spawn) { monitor_spawn_ = std::move(spawn); }
+
 private:
+    // The steps from the count @p current to the sky angle @p angle, inside the travel (issue #3912). 0 when the
+    // rotator is there already, whatever its count. A count outside the travel comes back a turn a move at most: a
+    // command of more than 437 degrees would spell a configuration code.
+    static int steps_to(double current, double angle) {
+        const double delta =
+            util::rotator_angle_within_travel(angle, current, -kRotatorMiniTravelDegrees, kRotatorMiniTravelDegrees)
+                .value_or(current) -
+            current;
+        if (static_cast<int>(std::remainder(delta, 360.0) * kRotatorMiniStepsPerDegree) == 0) {
+            return 0;
+        }
+        return static_cast<int>(std::fmod(delta, 360.0) * kRotatorMiniStepsPerDegree);
+    }
+
     // Caller holds io_mutex_. A loss a getter latched while a command held io_mutex_ is released by the next command
     // here (issue #3481).
     void ensure_connected_locked() {
@@ -625,7 +563,7 @@ private:
     // link_lost_ in the same critical section, so only one caller latches and
     // stamps, and a node check that races a Disconnect (session_open_ false)
     // latches nothing (issue #3481). A move in flight keeps `moving` until its
-    // monitor has released the port: move_relative() joins the monitor under
+    // monitor has released the port: move_to() joins the monitor under
     // io_mutex_ only after it sees `moving` false, so the monitor must never
     // wait for io_mutex_ after clearing it. Returns true for the call that
     // latched.
@@ -698,6 +636,7 @@ private:
     // free releases the port, and so does the next command (ensure_connected_locked). Never waits on io_mutex_, and
     // nothing here throws (try_lock, the atomics and SerialLink::close() are noexcept), so it needs no catch.
     void release_lost_port() noexcept {
+        util::link_loss_recheck_gap();
         std::unique_lock<std::mutex> lock(io_mutex_, std::try_to_lock);
         if (lock.owns_lock() && connected_ && link_lost_.load() && serial_link_) {
             release_port_locked();
@@ -776,7 +715,7 @@ private:
         // A loss a getter's node check latched (issue #3481) ends the wait too: its try_lock may have met this
         // monitor holding io_mutex_ for the fd, and the port is released at the exit below.
         while (monitor_running_.load() && !link_lost_.load() && std::chrono::steady_clock::now() < deadline) {
-            // Open for the monitor's whole life: move_relative() starts it on an open port, a write that meets a
+            // Open for the monitor's whole life: move_to() starts it on an open port, a write that meets a
             // loss leaves the close to it (monitor_reading_), and disconnect() closes only after the join.
             int fd;
             {
@@ -812,8 +751,9 @@ private:
             if (token.has_value() && !token->empty()) {
                 ALPACA_LOG_TRACE("WandererAstro", "Rotator move report token: " + *token);
                 try {
-                    (void)std::stod(*token);  // keep only numeric tokens
-                    last_token = *token;
+                    if (std::isfinite(std::stod(*token))) {  // keep only numeric tokens
+                        last_token = *token;
+                    }
                 } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): a non-numeric token is skipped
                     // non-numeric garbage on the wire — skip the token and keep
                     // listening for the real completion report.
@@ -857,13 +797,13 @@ private:
             //   - V1 (INDI convention): ABSOLUTE accumulated angle as a bare
             //     integer of (degrees * 1000).
             //   - V2: RELATIVE distance travelled in decimal degrees (the
-            //     token contains a '.'), reported as a magnitude.
+            //     token contains a '.'); the commanded direction gives the sign.
             // Distinguish by the token text, exactly like the handshake parse.
             const double value = std::stod(*last_token);
             if (last_token->find('.') != std::string::npos) {
                 state_.mechanical_angle = move_start_angle_ + std::copysign(std::fabs(value), move_delta_);
             } else {
-                state_.mechanical_angle = std::fabs(value) / 1000.0;
+                state_.mechanical_angle = value / 1000.0;
             }
         } else if (monitor_running_.load()) {
             // No report inside the budget: the classic cause is missing DC power
@@ -933,6 +873,7 @@ private:
 
     std::atomic<bool> monitor_running_{false};
     std::thread monitor_thread_;
+    util::TestSpawn::Spawn monitor_spawn_ = [](std::function<void()> body) { return std::thread(std::move(body)); };
     // True from a move's start until its monitor's exit takes io_mutex_
     // (guarded by io_mutex_): a write that meets a loss in that span leaves the
     // close to the monitor, which still reads the fd (issue #1989).
@@ -970,13 +911,15 @@ std::optional<std::string> WandererRotatorProtocolWrapper::get_firmware_date() c
     return impl_->get_firmware_date();
 }
 
-void WandererRotatorProtocolWrapper::move_relative(double delta_degrees) { impl_->move_relative(delta_degrees); }
+void WandererRotatorProtocolWrapper::move_to(double angle_degrees) { impl_->move_to(angle_degrees); }
 
 void WandererRotatorProtocolWrapper::halt() { impl_->halt(); }
 
 void WandererRotatorProtocolWrapper::clear_completion_missing() { impl_->clear_completion_missing(); }
 
-void WandererRotatorProtocolWrapper::set_reverse(bool reverse) { impl_->set_reverse(reverse); }
+void WandererRotatorProtocolWrapper::set_monitor_spawn_for_testing(util::TestSpawn::Spawn spawn) {
+    impl_->set_monitor_spawn(std::move(spawn));
+}
 
 void WandererRotatorProtocolWrapper::set_backlash(double degrees) { impl_->set_backlash(degrees); }
 

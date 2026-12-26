@@ -183,9 +183,12 @@ inline std::atomic<TtyWriteFn>& tty_write_syscall_for_testing() {
 /**
  * @brief Read up to @p len bytes from @p fd, waiting at most @p timeout_ms.
  * @return bytes read (> 0); 0 when nothing arrived in time; -1 on an error
- *         (errno set). A 0 return from read() itself (hangup, a pty whose
- *         master closed) is reported as -1 with errno EIO, so a caller's
- *         "nothing yet" path cannot spin on a dead link.
+ *         (errno set). A 0 return from read() itself after poll() reported
+ *         POLLHUP or POLLERR is reported as -1 with errno EIO, so a caller's
+ *         "nothing yet" path cannot spin on a dead link. Without a hangup, a
+ *         0 is an input flush between poll() and read() on a VMIN=0/VTIME=0
+ *         port: poll and read once more, and report EIO only if the second
+ *         read is also 0 (issue #4094).
  *
  * Use on a non-blocking fd (SerialLink keeps it so): a byte that another
  * reader took between poll() and read() then costs an EAGAIN and another
@@ -193,6 +196,7 @@ inline std::atomic<TtyWriteFn>& tty_write_syscall_for_testing() {
  */
 inline ssize_t tty_read(int fd, void* buf, std::size_t len, int timeout_ms) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms > 0 ? timeout_ms : 0);
+    bool zero_read_retried = false;
     for (;;) {
         struct pollfd pfd {};
         pfd.fd = fd;
@@ -219,8 +223,15 @@ inline ssize_t tty_read(int fd, void* buf, std::size_t len, int timeout_ms) {
         const ssize_t n = read_fn != nullptr ? read_fn(fd, buf, len) : ::read(fd, buf, len);
         if (n > 0) return n;
         if (n == 0) {
-            errno = EIO;
-            return -1;
+            // A real hangup reports POLLHUP or POLLERR with no data. An input flush between
+            // poll() and read() on a VMIN=0/VTIME=0 port reports only POLLIN, so poll once
+            // more and require a second 0 read before declaring the link dead (#4094).
+            if ((pfd.revents & (POLLHUP | POLLERR)) != 0 || zero_read_retried) {
+                errno = EIO;
+                return -1;
+            }
+            zero_read_retried = true;
+            continue;
         }
         if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
             if (detail::wait_ms_until(deadline) == 0) return 0;
@@ -360,6 +371,25 @@ using NodeStatFn = int (*)(const char* path, struct stat* buf);
 inline std::atomic<NodeStatFn>& node_stat_syscall_for_testing() {
     static std::atomic<NodeStatFn> fn{nullptr};
     return fn;
+}
+
+/**
+ * @brief Test seam for the gap between a getter's read of a latched link loss and its re-check under a lock.
+ *
+ * A wrapper's link_alive() (or a driver's Connected check) reads the loss with no lock, then takes the I/O or state
+ * lock and checks it again: a Disconnect and a Connect that finish in between own the verdict, and the old loss must
+ * not close the new connection's port. No test can stop a thread there without this (#3808). Null, the default, does
+ * nothing. A test installs one (it runs with no lock held and must not throw), and resets it to null before it ends.
+ */
+using LinkLossRecheckGapFn = void (*)();
+inline std::atomic<LinkLossRecheckGapFn>& link_loss_recheck_gap_for_testing() {
+    static std::atomic<LinkLossRecheckGapFn> fn{nullptr};
+    return fn;
+}
+
+/// Runs the link_loss_recheck_gap_for_testing() seam, if a test installed one. Call it with no lock held.
+inline void link_loss_recheck_gap() noexcept {
+    if (const LinkLossRecheckGapFn fn = link_loss_recheck_gap_for_testing().load()) fn();
 }
 
 /// 8N1, raw, no flow control, CLOCAL|CREAD, at @p baud: the shape almost every
@@ -535,17 +565,16 @@ public:
     bool note_error(int err) {
         if (!is_open()) return false;
         if (!is_serial_loss_errno(err)) return lost();
-        if (!lost_.load(std::memory_order_acquire)) {
-            {
-                std::lock_guard<std::mutex> lock(fault_mutex_);
-                if (fault_.empty() && !fault_unplugged_) fault_ = serial_link_lost_text(err);
-            }
-            lost_.store(true, std::memory_order_release);
-            if (err == EBADF) {
-                // Our own fd is unusable: a bug in this process, not a pulled cable (issue #2262).
-                ALPACA_LOG_ERROR("Serial", "The fd for " + path_ +
-                                               " is no longer valid (EBADF); a driver bug, treated as a lost link");
-            }
+        bool first = false;
+        {
+            std::lock_guard<std::mutex> lock(fault_mutex_);
+            if (fault_.empty() && !fault_unplugged_) fault_ = serial_link_lost_text(err);
+            first = !lost_.exchange(true);
+        }
+        if (first && err == EBADF) {
+            // Our own fd is unusable: a bug in this process, not a pulled cable (issue #2262).
+            ALPACA_LOG_ERROR(
+                "Serial", "The fd for " + path_ + " is no longer valid (EBADF); a driver bug, treated as a lost link");
         }
         return true;
     }

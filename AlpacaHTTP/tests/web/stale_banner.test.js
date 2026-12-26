@@ -10,11 +10,11 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
-// Issue #1764 item 5: the stale-data banner. Runs the real device status poll
-// block of app.js (from the "Light poll of the Devices listing" comment to
-// "Refresh devices") against a stub DOM, a scripted fetch and a fake clock, and
-// checks what the page shows: the banner and its text, the stale marker on the
-// status dots, and when the next poll goes out.
+// Issue #1764 item 5: the stale-data banner. Runs the real device list and
+// status poll of app.js (device_page_harness.js) against a stub page, a scripted
+// fetch and a fake clock, and checks what the page shows: the banner and its
+// text, the stale marker and the words beside the status dots, and when the
+// next poll goes out.
 //
 // Run: node --test AlpacaHTTP/tests/web/stale_banner.test.js
 
@@ -22,42 +22,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
-const vm = require('node:vm');
-
-const APP_JS = path.join(__dirname, '..', '..', 'web', 'app.js');
-const format = require('../../web/format.js');
-
-function makeClassList(el) {
-    const names = () => el.className.split(/\s+/).filter(Boolean);
-    return {
-        contains: (n) => names().includes(n),
-        add: (n) => { if (!names().includes(n)) el.className = names().concat(n).join(' '); },
-        remove: (n) => { el.className = names().filter((x) => x !== n).join(' '); },
-        toggle: (n, on) => {
-            const want = on === undefined ? !names().includes(n) : !!on;
-            if (want) el.className = names().filter((x) => x !== n).concat(n).join(' ');
-            else el.className = names().filter((x) => x !== n).join(' ');
-            return want;
-        },
-    };
-}
-
-function makeEl(id, className) {
-    const attrs = {};
-    const el = {
-        id,
-        className: className || '',
-        hidden: false,
-        textContent: '',
-        title: '',
-        dataset: {},
-        setAttribute(name, value) { attrs[name] = String(value); },
-        getAttribute(name) { return Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name] : null; },
-        removeAttribute(name) { delete attrs[name]; },
-    };
-    el.classList = makeClassList(el);
-    return el;
-}
+const { APP_JS, loadDevicePage } = require('./device_page_harness.js');
 
 // The server: 'ok' answers one connected camera, 'refuse' rejects at once (a
 // stopped server), 'hang' never answers until the request is aborted, '500' is
@@ -65,18 +30,18 @@ function makeEl(id, className) {
 // answer with a non-zero ErrorNumber.
 function makeServer(clock) {
     const server = { mode: 'ok', failedMode: 'ok', calls: [], failedCalls: [] };
-    // The /faileddevices listing: 'ok' answers no rows, 'hang' never answers
-    // until its request is aborted, then answers [] as the real function does.
-    server.failed = (signal) => {
-        server.failedCalls.push({ at: clock.now });
-        if (server.failedMode === 'ok') return Promise.resolve([]);
-        return new Promise((resolve) => {
-            if (signal) signal.addEventListener('abort', () => resolve([]));
-        });
-    };
+    const never = (signal) => new Promise((resolve, reject) => {
+        if (signal) signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+    });
     server.fetch = (url, opts) => {
-        server.calls.push({ url, at: clock.now });
         const signal = opts && opts.signal;
+        // The /faileddevices listing: 'ok' answers no rows, 'hang' never answers until its request is aborted.
+        if (url.includes('/faileddevices')) {
+            server.failedCalls.push({ at: clock.now });
+            return server.failedMode === 'hang' ? never(signal)
+                : Promise.resolve({ ok: true, json: async () => ({ ErrorNumber: 0, Value: [] }) });
+        }
+        server.calls.push({ url, at: clock.now });
         switch (server.mode) {
         case 'ok':
             return Promise.resolve({ ok: true, json: async () => ({ ErrorNumber: 0, Value: [
@@ -84,9 +49,7 @@ function makeServer(clock) {
         case 'refuse':
             return Promise.reject(new TypeError('Failed to fetch'));
         case 'hang':
-            return new Promise((resolve, reject) => {
-                if (signal) signal.addEventListener('abort', () => reject(new Error('aborted')));
-            });
+            return never(signal);
         case '500':
             // A well-formed body, so only the HTTP status makes it a failure.
             return Promise.resolve({ ok: false, status: 500, json: async () => ({ ErrorNumber: 0, Value: [] }) });
@@ -104,12 +67,7 @@ function makeServer(clock) {
 
 const flush = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
 
-function load({ hidden = false, devicesTabActive = true } = {}) {
-    const src = fs.readFileSync(APP_JS, 'utf8');
-    const start = src.indexOf('// Light poll of the Devices listing');
-    const end = src.indexOf('// Refresh devices');
-    assert.ok(start >= 0 && end > start, 'app.js no longer has the status poll block between its comments');
-
+function load({ hidden = false, ...globals } = {}) {
     const clock = { now: 0 };
     const timers = [];
     let nextId = 1;
@@ -123,51 +81,19 @@ function load({ hidden = false, devicesTabActive = true } = {}) {
         if (i >= 0) timers.splice(i, 1);
     };
 
-    const banner = makeEl('link-banner', 'link-banner');
-    banner.hidden = true;
-    const devicesTab = makeEl('devices-tab', devicesTabActive ? 'tab-content active' : 'tab-content');
-    const dot = makeEl('', 'status-dot status-connected');
-    dot.dataset.deviceType = 'Camera';
-    dot.dataset.deviceNumber = '0';
-    dot.title = 'Client connected';
-    dot.setAttribute('aria-label', 'Client connected');
-    // A row the listing no longer carries: only the stale marker's own restore reaches it.
-    const goneDot = makeEl('', 'status-dot status-idle');
-    goneDot.dataset.deviceType = 'Focuser';
-    goneDot.dataset.deviceNumber = '1';
-    goneDot.title = 'Idle, no client connected';
-    goneDot.setAttribute('aria-label', 'Idle, no client connected');
-    const byId = { 'link-banner': banner, 'devices-tab': devicesTab };
-    const document = {
-        hidden,
-        getElementById: (id) => byId[id] || null,
-        querySelectorAll: (sel) => {
-            assert.strictEqual(sel, '.status-dot');
-            return [dot, goneDot];
-        },
-    };
-
     const server = makeServer(clock);
-    const ctx = {
-        document,
-        console,
-        API_BASE: '',
+    const page = loadDevicePage({
         fetch: server.fetch,
-        // The real fetchFailedDevices answers [] on any error, an abort included.
-        fetchFailedDevices: (signal) => server.failed(signal),
-        deviceStatus: format.deviceStatus,
-        linkStatus: format.linkStatus,
-        STATUS_POLL_MS: format.STATUS_POLL_MS,
-        STATUS_POLL_TIMEOUT_MS: format.STATUS_POLL_TIMEOUT_MS,
-        AbortController,
+        hidden,
         Date: { now: () => clock.now },
         setTimeout: (fn, ms) => schedule(fn, ms, null),
         clearTimeout: cancel,
         setInterval: (fn, ms) => schedule(fn, ms, ms),
         clearInterval: cancel,
-    };
-    vm.createContext(ctx);
-    vm.runInContext(src.slice(start, end) + '\n;globalThis.__poll = { startDeviceStatusPoll };', ctx);
+        ...globals,
+    });
+    const banner = page.element('link-banner');
+    banner.hidden = true;
 
     // Run every timer due up to clock.now + ms, in time order, letting each
     // fetch settle before the next timer fires.
@@ -187,7 +113,7 @@ function load({ hidden = false, devicesTabActive = true } = {}) {
         await flush();
     }
 
-    return { poll: ctx.__poll, clock, server, banner, dot, goneDot, document, devicesTab, advance };
+    return { poll: page.app, clock, server, banner, page, advance };
 }
 
 // Advance in 100 ms steps until the banner shows; the time it took, or null.
@@ -209,7 +135,7 @@ test('a stopped server shows the banner within 10 s, with the age of the last da
     t.server.mode = 'refuse';
     const waited = await msUntilBanner(t, 10000);
     assert.ok(waited !== null && waited <= 10000, `banner after ${waited} ms`);
-    assert.match(t.banner.textContent, /^Connection to the bridge lost, retrying\. Last update \d+ s ago\.$/);
+    assert.match(t.banner.textContent, /^This box is not answering, trying again\. Last update \d+ s ago\.$/);
 });
 
 test('a hung poll is aborted after 4 s and still shows the banner within 10 s (#1764)', async () => {
@@ -220,6 +146,7 @@ test('a hung poll is aborted after 4 s and still shows the banner within 10 s (#
     t.server.mode = 'hang';
     const waited = await msUntilBanner(t, 10000);
     assert.ok(waited !== null && waited <= 10000, `banner after ${waited} ms`);
+    assert.match(t.banner.textContent, /^This box is not answering/);
     // The aborted request no longer holds the in-flight guard: the bridge comes
     // back and the next poll goes out and clears the banner.
     t.server.mode = 'ok';
@@ -254,30 +181,46 @@ for (const mode of ['500', 'bad', 'alpaca-error']) {
         t.server.mode = mode;
         await t.advance(5000);
         assert.strictEqual(t.banner.hidden, false, `no banner after a ${mode} answer`);
+        // The box did answer, so the banner must not send anyone to check the network.
+        assert.match(t.banner.textContent, /^The device list did not load, trying again\. Last update \d+ s ago\.$/);
     });
 }
 
-test('a failed poll keeps the dot and marks it stale; recovery clears the marker and the banner (#1764)', async () => {
+test('a failed poll keeps the dot, marks it stale and says what was; recovery clears it and the banner (#1764)', async () => {
     const t = load();
     t.poll.startDeviceStatusPoll();
     await t.advance(5000);
-    assert.ok(t.dot.classList.contains('status-connected'));
+    assert.match(t.page.rows()[0], /class="status-dot status-connected"[^>]*><\/span>Connected</);
+    assert.strictEqual(t.page.element('rig-status-text').textContent, 'Nothing needs attention');
     t.server.mode = 'refuse';
-    await t.advance(5000);
-    assert.ok(t.dot.classList.contains('status-connected'), 'the dot lost its last state');
-    assert.ok(t.dot.classList.contains('stale'), 'the dot is not marked stale');
-    assert.match(t.dot.getAttribute('aria-label'), /^Stale, the bridge is not answering\. Last known: Client connected$/);
-    assert.strictEqual(t.dot.title, t.dot.getAttribute('aria-label'));
-    await t.advance(5000);  // a second failure does not stack the prefix
-    assert.match(t.dot.getAttribute('aria-label'), /^Stale, the bridge is not answering\. Last known: Client connected$/);
+    for (let failures = 0; failures < 2; failures++) {  // a second failure does not stack anything
+        await t.advance(5000);
+        const row = t.page.rows()[0];
+        assert.match(row, /class="status-dot status-connected stale"/, 'the dot lost its last state or is not marked stale');
+        assert.match(row, />Was connected</, 'the words beside a stale dot claim the device is connected now');
+        assert.doesNotMatch(row, />Connected</);
+        assert.match(row, /Last known state/);
+        assert.strictEqual(t.page.element('devices-title').innerHTML, 'This box is not answering');
+        assert.strictEqual(t.page.element('rig-status-text').textContent, 'No answer from this box');
+    }
     t.server.mode = 'ok';
     await t.advance(10000);
     assert.strictEqual(t.banner.hidden, true);
-    assert.ok(!t.dot.classList.contains('stale'), 'the stale marker survived recovery');
-    assert.strictEqual(t.dot.getAttribute('aria-label'), 'Client connected');
-    assert.ok(!t.goneDot.classList.contains('stale'), 'a row the listing does not carry stayed stale');
-    assert.strictEqual(t.goneDot.getAttribute('aria-label'), 'Idle, no client connected');
-    assert.strictEqual(t.goneDot.title, 'Idle, no client connected');
+    assert.match(t.page.rows()[0], /class="status-dot status-connected"[^>]*><\/span>Connected</, 'the stale marker survived recovery');
+    assert.strictEqual(t.page.element('rig-status-text').textContent, 'Nothing needs attention');
+});
+
+test('the This box page hears once that the box went away and once that it is back', async () => {
+    const told = [];
+    const t = load({ renderBoxState: () => told.push('away'), boxAnswersAgain: () => told.push('back') });
+    t.poll.startDeviceStatusPoll();
+    await t.advance(10000);
+    assert.deepStrictEqual(told, [], 'told of an outage that was none');
+    t.server.mode = 'refuse';
+    await t.advance(5000);
+    t.server.mode = 'ok';
+    await t.advance(15000);
+    assert.deepStrictEqual(told, ['away', 'back']);
 });
 
 test('failed polls back off 5, 5, 10 and 15 s, and a good one resets to 5 s (#1764)', async () => {
@@ -299,7 +242,8 @@ test('failed polls back off 5, 5, 10 and 15 s, and a good one resets to 5 s (#17
 });
 
 test('the poll and the banner run on every tab while the page is visible (#1764)', async () => {
-    const t = load({ devicesTabActive: false });
+    const t = load();
+    t.page.element('devices-tab').className = 'tab-content';  // another tab is shown
     t.poll.startDeviceStatusPoll();
     await t.advance(5000);
     assert.strictEqual(t.server.calls.length, 1, 'no poll while another tab is shown');
@@ -343,7 +287,7 @@ test('the banner age counts up between backed-off polls (#1764)', async () => {
 });
 
 test('a good device listing counts as a bridge answer for the banner (#1764)', () => {
-    // loadDevices() runs outside the poll block this file loads, so its call is checked in the source: a Refresh
+    // loadDevices() runs outside the poll, so its call is checked in the source: a load
     // that lists the devices must clear the banner and restart the age at once, not at the next backed-off poll.
     const src = fs.readFileSync(APP_JS, 'utf8');
     const start = src.search(/^async function loadDevices\(/m);

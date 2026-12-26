@@ -1,5 +1,23 @@
 [
   {
+    "vendor": "allsky",
+    "deviceType": "observingconditions",
+    "displayName": "Allsky camera (cloud cover)",
+    "available": true,
+    "buildOption": "ALPACACORE_ENABLE_ALLSKY",
+    "fields": [
+      {"key": "imageUrl", "type": "string", "default": "", "required": true, "secret": false, "role": "Plain"},
+      {"key": "latitude", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain", "range": {"min": -90.0, "max": 90.0}},
+      {"key": "longitude", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain", "range": {"min": -180.0, "max": 180.0}},
+      {"key": "clearSkyStars", "type": "int", "default": 200, "required": false, "secret": false, "role": "Plain", "range": {"min": 10, "max": 5000}},
+      {"key": "roiCenterX", "type": "double", "default": 0.47, "required": false, "secret": false, "role": "Plain", "range": {"min": 0.0, "max": 1.0}},
+      {"key": "roiCenterY", "type": "double", "default": 0.5, "required": false, "secret": false, "role": "Plain", "range": {"min": 0.0, "max": 1.0}},
+      {"key": "roiRadius", "type": "double", "default": 0.36, "required": false, "secret": false, "role": "Plain", "range": {"min": 0.05, "max": 1.0}},
+      {"key": "pollIntervalSeconds", "type": "int", "default": 60, "required": false, "secret": false, "role": "Plain", "range": {"min": 30, "max": 3600}},
+      {"key": "timeoutSeconds", "type": "int", "default": 60, "required": false, "secret": false, "role": "Plain", "range": {"min": 5, "max": 600}}
+    ]
+  },
+  {
     "vendor": "altair",
     "deviceType": "camera",
     "displayName": "Altair Camera",
@@ -85,6 +103,25 @@
       {"key": "allowRawMotionCommands", "type": "bool", "default": false, "required": false, "secret": false, "role": "Plain", "appliesWhen": {"key": "protocol", "value": "nexstar"}},
       {"key": "moveAxisTimeLimitSeconds", "type": "int", "default": 60, "required": false, "secret": false, "role": "Plain", "range": {"min": 5, "max": 300}, "appliesWhen": {"key": "protocol", "value": "nexstar"}},
       {"key": "maxSyncOffsetDegrees", "type": "double", "default": 5.0, "required": false, "secret": false, "role": "Plain", "range": {"min": 1.0, "max": 30.0}}
+    ]
+  },
+  {
+    "vendor": "conditions",
+    "deviceType": "safetymonitor",
+    "displayName": "Conditions safety (rules over ObservingConditions devices)",
+    "available": true,
+    "buildOption": "ALPACACORE_ENABLE_CONDITIONS",
+    "fields": [
+      {"key": "weatherDevice", "type": "int", "default": 0, "required": false, "secret": false, "role": "Plain", "range": {"min": 0, "max": 999}},
+      {"key": "cloudDevice", "type": "int", "default": -1, "required": false, "secret": false, "role": "Plain", "range": {"min": -1, "max": 999}},
+      {"key": "maxCloudCover", "type": "double", "default": 50.0, "required": false, "secret": false, "role": "Plain", "range": {"min": 0.0, "max": 100.0}},
+      {"key": "maxWindSpeed", "type": "double", "default": 10.0, "required": false, "secret": false, "role": "Plain", "range": {"min": 0.0, "max": 60.0}},
+      {"key": "maxWindGust", "type": "double", "default": 15.0, "required": false, "secret": false, "role": "Plain", "range": {"min": 0.0, "max": 80.0}},
+      {"key": "maxHumidity", "type": "double", "default": 95.0, "required": false, "secret": false, "role": "Plain", "range": {"min": 0.0, "max": 100.0}},
+      {"key": "holdOffMinutes", "type": "int", "default": 15, "required": false, "secret": false, "role": "Plain", "range": {"min": 0, "max": 240}},
+      {"key": "maxWeatherAgeMinutes", "type": "int", "default": 30, "required": false, "secret": false, "role": "Plain", "range": {"min": 1, "max": 240}},
+      {"key": "maxCloudAgeMinutes", "type": "int", "default": 15, "required": false, "secret": false, "role": "Plain", "range": {"min": 1, "max": 240}},
+      {"key": "pollIntervalSeconds", "type": "int", "default": 30, "required": false, "secret": false, "role": "Plain", "range": {"min": 5, "max": 600}}
     ]
   },
   {
@@ -508,6 +545,29 @@
       {"key": "holdIhold", "type": "int", "default": 4, "required": false, "secret": false, "role": "Plain", "range": {"min": 0, "max": 16}},
       {"key": "holdIrun", "type": "int", "default": 8, "required": false, "secret": false, "role": "Plain", "range": {"min": 0, "max": 30}},
       {"key": "temperatureSource", "type": "string", "default": "external", "required": false, "secret": false, "role": "Plain", "enum": ["external", "chip"]}
+    ]
+  },
+  {
+    "vendor": "rainbowastro",
+    "deviceType": "telescope",
+    "displayName": "Rainbow Astro RST/MC mount",
+    "vendorLabel": "Rainbow Astro",
+    "available": true,
+    "buildOption": "ALPACACORE_ENABLE_RAINBOWASTRO",
+    "fields": [
+      {"key": "connectionType", "type": "string", "default": "auto", "required": false, "secret": false, "role": "Discriminator"},
+      {"key": "mountIndex", "type": "int", "default": 0, "required": false, "secret": false, "role": "EnumerationIndex"},
+      {"key": "portPath", "type": "string", "default": "", "required": false, "secret": false, "role": "PortPath", "appliesWhen": {"key": "connectionType", "value": "serial"}},
+      {"key": "host", "type": "string", "default": "192.168.5.1", "required": false, "secret": false, "role": "Host", "appliesWhen": {"key": "connectionType", "value": "network"}},
+      {"key": "tcpPort", "type": "int", "default": 7100, "required": false, "secret": false, "role": "Plain", "appliesWhen": {"key": "connectionType", "value": "network"}},
+      {"key": "model", "type": "string", "default": "RST-135", "required": false, "secret": false, "role": "Plain", "enum": ["RST-135", "RST-135E", "RST-150H", "RST-300", "RST-400", "RST-1500", "RST-2000F", "MC700GEII", "MC200GE", "MC300GE", "MC500GE", "MC700GE", "MC1300GE"]},
+      {"key": "siteElevation", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain", "range": {"min": -300.0, "max": 10000.0}},
+      {"key": "parkAltitude", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain", "range": {"min": -90.0, "max": 90.0}},
+      {"key": "parkAzimuth", "type": "double", "default": 270.0, "required": false, "secret": false, "role": "Plain", "range": {"min": 0.0, "max": 360.0}},
+      {"key": "apertureDiameter", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain"},
+      {"key": "focalLength", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain"},
+      {"key": "moveAxisTimeLimitSeconds", "type": "int", "default": 60, "required": false, "secret": false, "role": "Plain", "range": {"min": 5, "max": 300}},
+      {"key": "maxSyncOffsetDegrees", "type": "double", "default": 5.0, "required": false, "secret": false, "role": "Plain", "range": {"min": 1.0, "max": 30.0}}
     ]
   },
   {

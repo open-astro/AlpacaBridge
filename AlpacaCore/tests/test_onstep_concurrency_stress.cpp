@@ -15,7 +15,7 @@
 // follow-up). The driver connects over USB serial or over the network
 // (ConnectionType::Network, #2220; see .github/instructions/onstep.instructions.md),
 // and this suite drives it into the CONNECTED state over the network link,
-// against a loopback FakeMountServer, without real hardware. The fake (AcceptingOnStep)
+// against a loopback FakeMountServer, without real hardware. The fake (StormOnStep)
 // answers what the driver asks and accepts a GOTO, so a slew really goes out
 // (#1762). The driver has no slew or pulse-guide thread: a GOTO and a pulse
 // guide are one command each (the mount times the pulse). Its background work
@@ -46,7 +46,9 @@
 
 #include "catch2_compat.h"
 #include "concurrency_stress.h"
+#include "driver_rig.h"
 #include "fake_mount_server.h"
+#include "fake_onstep_scripted.h"
 #include "fake_pty_write.h"
 #include "onstep_controller.h"
 #include "rotator_sync_offset_test_dir.h"
@@ -65,58 +67,37 @@ alpacacore::vendor::onstep::ConnectionInfo onstep_endpoint(int port) {
     return info;
 }
 
-// An OnStepX that tracks and accepts a GOTO (:Sr#/:Sd# answer 1, :MS# 0), so
-// a slew is not refused at the target write as it was under the canned "0#"
-// fake (#1762). While a :Mn#-style move runs, :GU# shows the guide move ('g');
-// a stop ends it, unless `ignore_stops` (the mount brakes for ever), which
-// keeps a Park's background part waiting for the mount to be still. Shared by
-// the connections a reconnect opens, so the state is atomic.
-struct AcceptingOnStep {
-    std::atomic<bool> moving{false};
+// The scripted OnStepX, tracking: it accepts a GOTO (:Sr#/:Sd# answer 1, :MS# 0), so a slew is not refused at the
+// target write as it was under the canned "0#" fake (#1762). While a :Mn#-style move runs, :GU# shows the guide move
+// ('g'); a stop ends it, unless `ignore_stops` (the mount brakes for ever), which keeps a Park's background part
+// waiting for the mount to be still. It counts what the cases assert went out.
+struct StormOnStep : alpacacore::test::ScriptedOnStep {
+    static constexpr const char* kIdle = "NpEW180#";  // tracking, no GOTO
     std::atomic<bool> ignore_stops{false};
     std::atomic<int> gotos{0};  // :MS# answered "accepted"
     std::atomic<int> moves{0};  // :Mn#/:Ms#/:Me#/:Mw# (MoveAxis and its re-send)
     std::atomic<int> parks{0};  // :hP#
 
-    std::string reply(const std::string& chunk) {
-        if (chunk.rfind(":GVP", 0) == 0) return "OnStep#";
-        if (chunk.rfind(":GVN", 0) == 0) return "10.23a#";
-        if (chunk.rfind(":GXEE", 0) == 0) return "1";
-        if (chunk.rfind(":GU", 0) == 0) return moving.load() ? "NpgEW180#" : "NpEW180#";  // tracking, no GOTO
-        if (chunk.rfind(":GRa", 0) == 0) return "12:00:00.0000#";
-        if (chunk.rfind(":GDe", 0) == 0) return "+45*00:00.000#";
-        if (chunk.rfind(":GA", 0) == 0) return "+45*00:00#";
-        if (chunk.rfind(":GZ", 0) == 0) return "180*00:00#";
-        if (chunk.rfind(":Gt", 0) == 0) return "+40*30#";
-        if (chunk.rfind(":Gg", 0) == 0) return "+074*00#";
-        if (chunk.rfind(":Gh", 0) == 0) return "-10*#";
-        if (chunk.rfind(":Go", 0) == 0) return "90*#";
-        if (chunk.rfind(":GL", 0) == 0) return "10:20:30#";
-        if (chunk.rfind(":GC", 0) == 0) return "10/28/26#";
-        if (chunk.rfind(":GG", 0) == 0) return "+00:00#";
-        if (chunk.rfind(":GE", 0) == 0) return "00#";
-        if (chunk.rfind(":CM", 0) == 0) return "N/A#";
-        if (chunk.rfind(":MS", 0) == 0) {
-            ++gotos;
-            return "0";  // GOTO accepted (bare digit)
-        }
-        if (chunk.rfind(":Mg", 0) == 0) return "";  // pulse guide: no reply
-        if (chunk.rfind(":M", 0) == 0) {
-            ++moves;
-            moving = true;
-            return "";
-        }
-        if (chunk.rfind(":Q", 0) == 0) {
-            if (!ignore_stops.load()) moving = false;
-            return "";
-        }
-        if (chunk.rfind(":R", 0) == 0 || chunk.rfind(":hC", 0) == 0) return "";
-        if (chunk.rfind(":hP", 0) == 0) {
-            ++parks;
-            return "1";
-        }
-        if (chunk.rfind(":S", 0) == 0 || chunk.rfind(":h", 0) == 0) return "1";  // :Sr, :Sd, :ST, :SL, :hR ...
-        return "0#";
+    StormOnStep()
+        : ScriptedOnStep({.product = "OnStep",
+                          .version = "10.23a",
+                          .coordinate_mode = "1",
+                          .status = kIdle,
+                          .local_time = "10:20:30",
+                          .local_date = "10/28/26",
+                          .utc_offset = "+00:00"}) {
+        set_on_command([this](const std::string& command) {
+            if (command == ":MS#") {
+                ++gotos;
+            } else if (command == ":hP#") {
+                ++parks;
+            } else if (command == ":Mn#" || command == ":Ms#" || command == ":Me#" || command == ":Mw#") {
+                ++moves;
+                set_status("NpgEW180#");
+            } else if (command.rfind(":Q", 0) == 0 && !ignore_stops.load()) {
+                set_status(kIdle);
+            }
+        });
     }
 };
 
@@ -143,8 +124,8 @@ void telescope_operate(alpacacore::test::StressCallGuard& guard, AlpacaDriver& d
 }  // namespace
 
 TEST_CASE("OnStep telescope - concurrent connect/disconnect/slew/pulse stress", "[onstep][telescope][stress]") {
-    auto mount = std::make_shared<AcceptingOnStep>();
-    alpacacore::test::FakeMountServer server([mount](const std::string& chunk) { return mount->reply(chunk); });
+    auto mount = std::make_shared<StormOnStep>();
+    alpacacore::test::FakeMountServer server(alpacacore::test::onstep_responder(mount));
     REQUIRE(server.ok());
     auto driver = alpacacore::vendor::onstep::create_onstep_telescope(0, onstep_endpoint(server.port()));
     // The fake accepts a slew and a MoveAxis, so the storm runs them and not
@@ -178,9 +159,11 @@ TEST_CASE("OnStep telescope - concurrent connect/disconnect/slew/pulse stress", 
     // to be named. A real driver defect would show up as a code outside this
     // set, and guard.report() names every distinct one it saw.
     alpacacore::test::StressCallGuard guard{
-        alpacacore::AlpacaError::NotConnected,      alpacacore::AlpacaError::InvalidValue,
-        alpacacore::AlpacaError::InvalidOperation,  alpacacore::AlpacaError::ValueNotSet,
-        alpacacore::AlpacaError::NotImplemented,    alpacacore::AlpacaError::DriverException,
+        alpacacore::AlpacaError::NotConnected,
+        alpacacore::AlpacaError::InvalidValue,
+        alpacacore::AlpacaError::InvalidOperation,
+        alpacacore::AlpacaError::NotImplemented,
+        alpacacore::AlpacaError::DriverException,
         alpacacore::AlpacaError::InvalidWhileParked};  // a slew racing the storm's own Park
     alpacacore::test::run_lifecycle_stress(*driver, [&guard](AlpacaDriver& d) { telescope_operate(guard, d); });
 
@@ -214,15 +197,22 @@ TEST_CASE("OnStep telescope - destruction races an in-flight connect", "[onstep]
 // (#2223): a link it left held would still be registered after it.
 TEST_CASE("OnStep telescope - destruction mid-operation (MoveAxis re-send or Park body live)",
           "[onstep][telescope][stress]") {
-    auto mount = std::make_shared<AcceptingOnStep>();
-    alpacacore::test::FakeMountServer server([mount](const std::string& chunk) { return mount->reply(chunk); });
+    // A Park body that deadlocks holding the state lock blocks Slewing and the destructor: the case fails in 60 s
+    // instead of hanging (#3274).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    auto mount = std::make_shared<StormOnStep>();
+    alpacacore::test::FakeMountServer server(alpacacore::test::onstep_responder(mount));
     REQUIRE(server.ok());
     auto info = onstep_endpoint(server.port());
     info.response_timeout_ms = 200;
     mount->ignore_stops = true;  // a Park waits in its body for a mount that never stops
 
-    for (int i = 0; i < 10; ++i) {
-        mount->moving = false;
+    // One pass per combination of the two choices below (a Park body or only
+    // the re-send live, a disconnect in flight or not). Each pass costs about
+    // 0.6 s of bare-digit acks and blind-command slices; a destructor that
+    // leaves a body unjoined or the link held fails on the pass that reaches it.
+    for (int i = 0; i < 4; ++i) {
+        mount->set_status(StormOnStep::kIdle);
         auto driver = alpacacore::vendor::onstep::create_onstep_telescope(0, info);
         REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
         // The pulse first: since #2504 a PulseGuide during the GOTO is refused.
@@ -260,28 +250,29 @@ TEST_CASE("OnStep telescope - destruction mid-operation (MoveAxis re-send or Par
 // runs, :GU# shows the guide move until a stop arrives.
 TEST_CASE("OnStep telescope - Park and FindHome race the getters and a reconnect", "[onstep][telescope][stress]") {
     std::atomic<bool> moving{false};
-    alpacacore::test::FakeMountServer server([&moving](const std::string& chunk) {
-        if (chunk.rfind(":GVP", 0) == 0) return std::string("OnStep#");
-        if (chunk.rfind(":GVN", 0) == 0) return std::string("10.23a#");
-        if (chunk.rfind(":GXEE", 0) == 0) return std::string("1");
-        if (chunk.rfind(":GU", 0) == 0) return std::string(moving.load() ? "NpgEW180#" : "NpEW180#");
-        if (chunk.rfind(":GRa", 0) == 0) return std::string("12:00:00.0000#");
-        if (chunk.rfind(":GDe", 0) == 0) return std::string("+45*00:00.000#");
-        if (chunk.rfind(":GA", 0) == 0) return std::string("+45*00:00#");
-        if (chunk.rfind(":GZ", 0) == 0) return std::string("180*00:00#");
-        if (chunk.rfind(":GE", 0) == 0) return std::string("00#");
-        if (chunk.rfind(":Q", 0) == 0) {
-            moving = false;
-            return std::string();
-        }
-        if (chunk.rfind(":M", 0) == 0) {
-            moving = true;
-            return std::string();
-        }
-        if (chunk.rfind(":R", 0) == 0 || chunk.rfind(":hC", 0) == 0) return std::string();
-        if (chunk.rfind(":S", 0) == 0 || chunk.rfind(":h", 0) == 0) return std::string("1");
-        return std::string("0#");
-    });
+    alpacacore::test::FakeMountServer server(
+        alpacacore::test::FakeMountServer::hash_terminated([&moving](const std::string& chunk) {
+            if (chunk.rfind(":GVP", 0) == 0) return std::string("OnStep#");
+            if (chunk.rfind(":GVN", 0) == 0) return std::string("10.23a#");
+            if (chunk.rfind(":GXEE", 0) == 0) return std::string("1");
+            if (chunk.rfind(":GU", 0) == 0) return std::string(moving.load() ? "NpgEW180#" : "NpEW180#");
+            if (chunk.rfind(":GRa", 0) == 0) return std::string("12:00:00.0000#");
+            if (chunk.rfind(":GDe", 0) == 0) return std::string("+45*00:00.000#");
+            if (chunk.rfind(":GA", 0) == 0) return std::string("+45*00:00#");
+            if (chunk.rfind(":GZ", 0) == 0) return std::string("180*00:00#");
+            if (chunk.rfind(":GE", 0) == 0) return std::string("00#");
+            if (chunk.rfind(":Q", 0) == 0) {
+                moving = false;
+                return std::string();
+            }
+            if (chunk.rfind(":M", 0) == 0) {
+                moving = true;
+                return std::string();
+            }
+            if (chunk.rfind(":R", 0) == 0 || chunk.rfind(":hC", 0) == 0) return std::string();
+            if (chunk.rfind(":S", 0) == 0 || chunk.rfind(":h", 0) == 0) return std::string("1");
+            return std::string("0#");
+        }));
     REQUIRE(server.ok());
     auto info = onstep_endpoint(server.port());
     info.response_timeout_ms = 200;
@@ -294,10 +285,9 @@ TEST_CASE("OnStep telescope - Park and FindHome race the getters and a reconnect
     // once the fake has parked), and the canned fake answers some reads with what the
     // driver reports as DriverException.
     alpacacore::test::StressCallGuard guard{
-        alpacacore::AlpacaError::NotConnected,      alpacacore::AlpacaError::InvalidValue,
-        alpacacore::AlpacaError::InvalidOperation,  alpacacore::AlpacaError::ValueNotSet,
-        alpacacore::AlpacaError::NotImplemented,    alpacacore::AlpacaError::DriverException,
-        alpacacore::AlpacaError::InvalidWhileParked};
+        alpacacore::AlpacaError::NotConnected,     alpacacore::AlpacaError::InvalidValue,
+        alpacacore::AlpacaError::InvalidOperation, alpacacore::AlpacaError::NotImplemented,
+        alpacacore::AlpacaError::DriverException,  alpacacore::AlpacaError::InvalidWhileParked};
     std::atomic<bool> stop{false};
     std::vector<std::thread> readers;
     // Joins every reader on every way out.
@@ -330,11 +320,13 @@ TEST_CASE("OnStep telescope - Park and FindHome race the getters and a reconnect
             }
         });
     }
-    // Each pass costs about 4.4 s of wire time, nearly all of it the 200 ms
-    // TCP read slice each blind command waits for a stray ack (five stops in
-    // AbortSlew, Park and FindHome alike, two per MoveAxis): 60 passes made
-    // this the slowest case in the suite at 265 s. 20 passes keep every
-    // command racing the readers 20 times and four reconnects.
+    // Each blind command waits one TCP read slice for a stray ack (five stops
+    // in AbortSlew, Park and FindHome alike, two per MoveAxis). At the
+    // production 200 ms slice a pass cost about 4.4 s of wire time, and 60
+    // passes made this the slowest case in the suite at 265 s; this binary's
+    // 50 ms test slice (onstep_read_slice.h) brings a pass to about 0.7 s.
+    // 20 passes keep every command racing the readers 20 times and four
+    // reconnects.
     for (int i = 0; i < 20; ++i) {
         guard([&] { driver->move_axis(i % 2, 1.0); });
         guard([&] { driver->park(); });
@@ -399,21 +391,33 @@ TEST_CASE("OnStep wrapper - link_alive races connect and disconnect during an ad
         std::atomic<bool>& stop;
         std::thread& a;
         std::thread& b;
+        const std::filesystem::path& link;
         ~JoinBoth() {
             stop.store(true);
             if (a.joinable()) a.join();
             if (b.joinable()) b.join();
+            std::error_code ec;
+            std::filesystem::remove(link, ec);
         }
-    } join_both{stop, checker, swapper};
+    } join_both{stop, checker, swapper, link};
 
+    // Under load every racing connect can miss the swap. Replace A with B before the checker
+    // starts, so it observes a different adapter rather than the gap between remove and create.
+    REQUIRE(protocol.connect(info));
+    std::filesystem::remove(link);
+    std::filesystem::create_symlink(second.slave_path(), link);
     checker = std::thread([&]() {
         while (!stop.load()) {
             guard([&] { static_cast<void>(protocol.link_alive()); });
             guard([&] { static_cast<void>(protocol.link_lost_reason()); });
         }
     });
+    REQUIRE(alpacacore::test::wait_until([&] { return !protocol.link_lost_reason().empty(); }));
+    protocol.disconnect();
+    REQUIRE(protocol.connect(info));  // start the storm with a live link to B
+
     swapper = std::thread([&]() {
-        int step = 0;
+        int step = 1;  // back to A
         while (!stop.load()) {
             std::error_code ec;
             std::filesystem::remove(link, ec);
@@ -421,38 +425,26 @@ TEST_CASE("OnStep wrapper - link_alive races connect and disconnect during an ad
                 std::filesystem::create_symlink((step % 2 == 0 ? second : first).slave_path(), link, ec);
             }
             ++step;
+            // Pace real filesystem changes while connect and disconnect race them.
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     });
 
-    // Counted so the case fails if the storm stops reaching the paths it is
-    // for: connects that open a link, and losses recorded while one is up.
-    int connects = 0;
-    int losses = 0;
     for (int i = 0; i < 2000; ++i) {
-        guard([&] {
-            if (protocol.connect(info)) ++connects;
-        });
         guard([&] { static_cast<void>(protocol.link_alive()); });
-        guard([&] {
-            if (!protocol.link_lost_reason().empty()) ++losses;
-        });
+        guard([&] { static_cast<void>(protocol.link_lost_reason()); });
         guard([&] { protocol.disconnect(); });
+        guard([&] { static_cast<void>(protocol.connect(info)); });
     }
     stop.store(true);
     checker.join();
     swapper.join();
 
     protocol.disconnect();
-    std::error_code ec;
-    std::filesystem::remove(link, ec);
 
     INFO(guard.report());
     CHECK(guard.unexpected_count() == 0);
     CHECK(guard.total_calls() > 0);
-    INFO("connects " << connects << ", losses " << losses);
-    CHECK(connects > 0);
-    CHECK(losses > 0);
 }
 
 // The OnStepX focuser (#2223) on the controller's shared link, over the scripted controller of onstep_controller.h:

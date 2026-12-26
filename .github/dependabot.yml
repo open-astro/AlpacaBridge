@@ -1,4 +1,5 @@
-# Dependabot keeps our SHA-pinned GitHub Actions current.
+# Dependabot keeps our SHA-pinned GitHub Actions and the digest-pinned base image
+# of the suite install test container current.
 #
 # CI pins actions to immutable commit SHAs (see .github/workflows/*.yml) for
 # supply-chain safety; the cost is that a bare SHA never updates itself.
@@ -17,3 +18,15 @@ updates:
       github-actions:
         patterns:
           - "*"
+  # The base image of scripts/tests/suite_install/run.sh, pinned by digest.
+  # CI does not build it, so run that script after a bump.
+  - package-ecosystem: docker
+    directory: /scripts/tests/suite_install
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: test
+    ignore:
+      # Stay on Debian 13, the release AlpacaBridge ships for: digest updates only.
+      - dependency-name: debian
+        update-types: ["version-update:semver-major"]

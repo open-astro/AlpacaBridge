@@ -17,6 +17,10 @@
 #include <alpacacore/vendor/openweather/openweather_observingconditions_driver.h>
 #include <alpacacore/version.h>
 
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+#include <alpacacore/vendor/remotealpaca/remotealpaca_observingconditions_driver.h>
+#endif
+
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -30,6 +34,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <typeinfo>
 #include <utility>
 #include <vector>
 
@@ -138,8 +143,8 @@ TEST_CASE("OpenWeather current parsing", "[openweather]") {
 }
 
 // OpenWeather leaves out a block it has no data for: no wind, no clouds and no rain block (a dry hour) leave wind and
-// clouds unset and the rain rate 0; a rain block with only a 3 h total leaves it unset; an unreadable value is unset.
-// Falsified by: parse_openweather_current() leaving rain_rate_mmh NaN when the reply has no rain block (RainRate never
+// clouds unset and the rain rate 0; an unreadable value is unset.
+// Falsified by: precipitation_rate() answering NaN when the reply has no such block (RainRate never
 // becomes supported on a dry night).
 TEST_CASE("OpenWeather current parsing - blocks the reply leaves out", "[openweather]") {
     const auto dry = ow::parse_openweather_current(reply(""));
@@ -149,10 +154,6 @@ TEST_CASE("OpenWeather current parsing - blocks the reply leaves out", "[openwea
     CHECK(std::isnan(dry->wind_gust_ms));
     CHECK(std::isnan(dry->cloud_cover_pct));
     CHECK(dry->rain_rate_mmh == 0.0);
-
-    const auto three_hour = ow::parse_openweather_current(reply(R"("rain":{"3h":2.0},)"));
-    REQUIRE(three_hour.has_value());
-    CHECK(std::isnan(three_hour->rain_rate_mmh));
 
     const auto calm = ow::parse_openweather_current(reply(R"("wind":{"speed":0.4,"deg":null},)"));
     REQUIRE(calm.has_value());
@@ -167,6 +168,41 @@ TEST_CASE("OpenWeather current parsing - blocks the reply leaves out", "[openwea
     CHECK(std::isnan(no_dt->pressure_hpa));
     CHECK(std::isnan(no_dt->dewpoint_c));
     CHECK(std::isnan(no_dt->observed_epoch_s));
+}
+
+// #3916: RainRate is all precipitation in mm/h. Snow alone counts, sleet is rain plus snow, a 1 h figure is the rate
+// and a 3 h total is divided by 3. A block with no number leaves the rate unset, unless the other block has some
+// falling. Falsified by: parse_openweather_current() not adding the snow block (a snow-only reply reads 0).
+TEST_CASE("OpenWeather current parsing - RainRate is rain plus snow", "[openweather]") {
+    const auto rate = [](const std::string& blocks) {
+        const auto values = ow::parse_openweather_current(reply(blocks));
+        REQUIRE(values.has_value());
+        return values->rain_rate_mmh;
+    };
+    CHECK(near(rate(R"("snow":{"1h":0.6},)"), 0.6));
+    CHECK(near(rate(R"("rain":{"1h":0.8},"snow":{"1h":0.6},)"), 1.4));
+    CHECK(near(rate(R"("snow":{"3h":1.5},)"), 0.5));
+    CHECK(near(rate(R"("rain":{"3h":1.5},)"), 0.5));
+    CHECK(near(rate(R"("rain":{"1h":0.8,"3h":9.0},)"), 0.8));
+    CHECK(rate(R"("snow":{"1h":0},)") == 0.0);
+    CHECK(std::isnan(rate(R"("snow":{},)")));
+    CHECK(std::isnan(rate(R"("rain":{"1h":0},"snow":{"1h":null},)")));
+    CHECK(near(rate(R"("rain":{"1h":null},"snow":{"1h":0.6},)"), 0.6));
+    CHECK(near(rate(R"("rain":{"1h":0.8},"snow":{},)"), 0.8));
+}
+
+// #3922: ASCOM wants a WindDirection of 0 in calm air; the last vane reading or no reading at all does not matter.
+// Falsified by: parse_openweather_current() serving wind.deg whatever the speed (calm air reads 220).
+TEST_CASE("OpenWeather current parsing - the wind direction of calm air is 0", "[openweather]") {
+    for (const char* wind : {R"("wind":{"speed":0,"deg":220},)", R"("wind":{"speed":0.0},)"}) {
+        INFO(wind);
+        const auto calm = ow::parse_openweather_current(reply(wind));
+        REQUIRE(calm.has_value());
+        CHECK(calm->wind_direction_deg == 0.0);
+    }
+    const auto light = ow::parse_openweather_current(reply(R"("wind":{"speed":0.1,"deg":220},)"));
+    REQUIRE(light.has_value());
+    CHECK(near(light->wind_direction_deg, 220.0));
 }
 
 // The weather array's "main" is a string and comes before the main object, so the parser skips a key whose value is
@@ -340,7 +376,7 @@ TEST_CASE("OpenWeather ObservingConditions Driver - every member connected over 
     CHECK(driver->get_sensor_description("Temperature") == "Air temperature (OpenWeather main.temp)");
     CHECK(driver->get_sensor_description("Pressure") == "Pressure at ground level (OpenWeather main.grnd_level)");
     CHECK(driver->get_sensor_description("wind gust") == "Wind gust (OpenWeather wind.gust)");
-    CHECK(driver->get_sensor_description("RainRate") == "Rain in the last hour (OpenWeather rain.1h)");
+    CHECK(driver->get_sensor_description("RainRate") == "Rain and snow rate (OpenWeather rain and snow)");
     for (const char* unserved : {"SkyBrightness", "SkyQuality", "SkyTemperature", "StarFWHM"}) {
         INFO(unserved);
         CHECK(error_code_of([&] { (void)driver->get_sensor_description(unserved); }) == not_impl);
@@ -421,13 +457,13 @@ TEST_CASE("OpenWeather ObservingConditions Driver - an unusable observation time
     }
 }
 
-// A reply with no sensor value at all (an empty main object, a rain block with only a 3 h total) has no update time:
+// A reply with no sensor value at all (an empty main object, an empty rain block) has no update time:
 // TimeSinceLastUpdate("") is -1.
 // Falsified by: get_time_since_last_update("") returning 0 when no sensor has a time (a client takes the empty feed
 // for fresh).
 TEST_CASE("OpenWeather ObservingConditions Driver - no sensor value means no update time", "[openweather]") {
     alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
-    alpacacore::test::FakeHttpClient fake{[] { return std::string(R"({"main":{},"rain":{"3h":1.0},"dt":1})"); }};
+    alpacacore::test::FakeHttpClient fake{[] { return std::string(R"({"main":{},"rain":{},"dt":1})"); }};
     auto driver = make_driver(fake, clock);
     connect_parked(*driver, clock);
     CHECK(driver->get_time_since_last_update("") == -1.0);
@@ -467,6 +503,53 @@ TEST_CASE("OpenWeather ObservingConditions Driver - Value range validation", "[o
     CHECK(error_code_of([&] { driver->set_average_period(1.0); }) == invalid);
     CHECK(driver->get_average_period() == 0.0);
     driver->set_connected(false);
+}
+
+// #3922: ASCOM wants SensorDescription answered while disconnected. OpenWeather may leave any value out of a reply, so
+// a sensor is known from its first value: NotConnected before that, its description after a Disconnect or a loss. One
+// OpenWeather never provides is NotImplemented at any time. No answer makes a request.
+TEST_CASE("OpenWeather ObservingConditions Driver - SensorDescription answers while disconnected", "[openweather]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
+    alpacacore::test::FakeHttpClient fake{[] { return reply(R"("wind":{"speed":3.5,"deg":220},)"); }};
+    auto driver = make_driver(fake, clock);
+    const auto code = [&](const char* name) {
+        return error_code_of([&] { (void)driver->get_sensor_description(name); });
+    };
+    const auto check_never_provided = [&] {
+        for (const char* name : {"SkyBrightness", "SkyQuality", "SkyTemperature", "StarFWHM"}) {
+            INFO(name);
+            CHECK(code(name) == AlpacaError::PropertyNotImplemented);
+        }
+    };
+
+    check_never_provided();
+    CHECK(code("Temperature") == AlpacaError::NotConnected);
+    CHECK(code("WindGust") == AlpacaError::NotConnected);
+    CHECK(fake.calls() == 0);
+
+    connect_parked(*driver, clock);
+    check_never_provided();
+    CHECK(code("WindGust") == AlpacaError::PropertyNotImplemented);
+    const auto check_after = [&] {
+        REQUIRE_FALSE(driver->get_connected());
+        const int calls = fake.calls();
+        check_never_provided();
+        CHECK(driver->get_sensor_description("Temperature") == "Air temperature (OpenWeather main.temp)");
+        CHECK(driver->get_sensor_description("WindSpeed") == "Wind speed (OpenWeather wind.speed)");
+        CHECK(code("WindGust") == AlpacaError::NotConnected);
+        CHECK(code("NoSuchSensor") == AlpacaError::InvalidValue);
+        CHECK(error_code_of([&] { (void)driver->get_temperature(); }) == AlpacaError::NotConnected);
+        CHECK(fake.calls() == calls);
+    };
+    SECTION("after a Disconnect") {
+        driver->set_connected(false);
+        check_after();
+    }
+    SECTION("after a loss") {
+        fake.fail_next(1000);
+        lose_feed(clock);
+        check_after();
+    }
 }
 
 // OpenWeather's refusals reach the Connect with their reason, and no message names the key (decision 0007 rule 8):
@@ -736,7 +819,7 @@ TEST_CASE("OpenWeather ObservingConditions Driver - the feed is lost only at the
     }
 }
 
-// Decision 0009 rules 3 to 5: a lost feed reads Connected false, every member throws NotConnected with the kept fault
+// Decision 0009 rules 3 to 5: a lost feed reads Connected false, every value throws NotConnected with the kept fault
 // in the message, DeviceState is empty, the poll has ended, and the fault text stays until the next Connect or
 // Disconnect. Only the client's Connect relinks, and a sensor the reconnected feed no longer reports has no time.
 // Falsified by: lose_feed_locked() not clearing property_last_update_ (the gust keeps its pre-loss time after the
@@ -758,7 +841,6 @@ TEST_CASE("OpenWeather ObservingConditions Driver - a lost feed and the Connect 
     CHECK(fault == "scripted HTTP request failure (3 consecutive failures)");
     CHECK(error_code_of([&] { (void)driver->get_temperature(); }) == not_connected);
     CHECK(error_code_of([&] { (void)driver->get_time_since_last_update(""); }) == not_connected);
-    CHECK(error_code_of([&] { (void)driver->get_sensor_description("Temperature"); }) == not_connected);
     CHECK(alpaca_message_of([&] { (void)driver->get_temperature(); }) ==
           "OpenWeather feed lost (" + fault + "); Connect again when it answers");
     const int calls = fake.calls();
@@ -799,14 +881,15 @@ TEST_CASE("OpenWeather ObservingConditions Driver - a refused poll thread fails 
     alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
     alpacacore::test::FakeHttpClient fake{[] { return full_reply(); }};
     auto driver = make_driver(fake, clock);
-    ow::set_poll_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+    ow::seams_for_testing(*driver).poll_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
     CHECK(error_code_of([&] { driver->set_connected(true); }) == AlpacaError::DriverException);
     CHECK_FALSE(driver->get_connected());
     CHECK(clock.waiter_count() == 0);
 
-    ow::set_poll_spawn_for_testing(*driver, [](std::function<void()> body) { return std::thread(std::move(body)); });
+    ow::seams_for_testing(*driver).poll_spawn.set(
+        [](std::function<void()> body) { return std::thread(std::move(body)); });
     connect_parked(*driver, clock);
     CHECK(near(driver->get_temperature(), 10.0));
     driver->set_connected(false);
@@ -931,4 +1014,85 @@ TEST_CASE(
     fake.fail_next(0);
     connect_parked(*driver, clock);
     CHECK_FALSE(consume_link_lost_at_for_testing(*driver).has_value());  // the Connect consumed it
+}
+
+// Decision 0009 rule 5: after a loss, a Disconnect recorded against a held reconnect (Connected already false, so it
+// returns without a teardown) still ends the kept fault text; the reconnect then finds it at entry and stays down.
+TEST_CASE("OpenWeather ObservingConditions Driver - a Disconnect recorded against a reconnect ends the kept fault",
+          "[openweather]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
+    alpacacore::test::FakeHttpClient fake{[] { return full_reply(); }};
+    alpacacore::test::Latch held;  // before the driver: its task blocks on it
+    auto driver = make_driver(fake, clock);
+    connect_parked(*driver, clock);
+    fake.fail_next(1000);
+    lose_feed(clock);
+    REQUIRE_FALSE(driver->get_connected());
+    REQUIRE_FALSE(driver->get_link_fault().empty());
+
+    fake.fail_next(0);
+    const auto calls = fake.calls();
+    ow::seams_for_testing(*driver).connection_spawn.set([&held](std::function<void()> body) {
+        return std::thread([&held, body = std::move(body)] {
+            held.block();
+            body();
+        });
+    });
+    driver->connect();
+    REQUIRE(driver->get_connecting());
+    driver->set_connected(false);
+    CHECK(driver->get_link_fault().empty());
+    held.release();
+    REQUIRE(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    CHECK(fake.calls() == calls);
+}
+
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+TEST_CASE("OpenWeather ObservingConditions Driver - the test seams refuse another vendor's driver",
+          "[openweather][observingconditions][unit][test-seams]") {
+    alpacacore::vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 11111;
+    auto other = alpacacore::vendor::remotealpaca::create_remotealpaca_observingconditions(0, config);
+    CHECK_THROWS_AS(alpacacore::vendor::openweather::seams_for_testing(*other), std::bad_cast);
+}
+#endif
+
+// #3922: a Refresh whose fetch started before a poll's and ends after it serves nothing: the poll's newer reply stays,
+// and so does a fault latched since. The poll runs inside the Refresh's fetch, so the order is fixed.
+// Falsified by: openweather_observingconditions_driver.cpp commit_snapshot_locked() without its fetch_serial check (the
+// Refresh puts 10 C back over 20 C and clears the fault).
+TEST_CASE("OpenWeather ObservingConditions Driver - a slow Refresh never overwrites a newer poll", "[openweather]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
+    const auto at = [](int c) { return R"({"main":{"temp":)" + std::to_string(c) + "}}"; };
+    alpacacore::test::FakeHttpClient fake{[&] { return at(10); }};
+    auto driver = make_driver(fake, clock);
+    connect_parked(*driver, clock);
+
+    bool with_fault = false;
+    const auto slow_refresh = [&] {
+        std::atomic<bool> first{true};
+        fake.set_body_source([&] {
+            if (!first.exchange(false)) return at(20);  // the poll's fetch
+            poll_once(clock);
+            if (with_fault) {
+                fake.fail_next(3);
+                latch_fault(clock);
+            }
+            return at(10);
+        });
+        driver->refresh();
+        fake.set_body_source([&] { return at(20); });
+    };
+    slow_refresh();
+    CHECK(near(driver->get_temperature(), 20.0));
+
+    with_fault = true;
+    slow_refresh();
+    CHECK_FALSE(driver->get_link_fault().empty());
+    driver->refresh();  // one that starts now is newer than everything served
+    CHECK(driver->get_link_fault().empty());
+    driver->set_connected(false);
 }

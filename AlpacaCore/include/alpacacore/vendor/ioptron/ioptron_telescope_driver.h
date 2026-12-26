@@ -15,13 +15,13 @@
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/connection_resolver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 #include <alpacacore/vendor/ioptron/ioptron_protocol_wrapper.h>
 
 #include <functional>
 #include <memory>
 #include <optional>
 #include <string>
-#include <thread>
 
 namespace alpacacore::vendor::ioptron {
 
@@ -105,48 +105,73 @@ void set_accept_low_altitude_limit(TelescopeDriver& driver, bool accept);
 /// The setting above; false for a driver not from the factories above.
 bool accept_low_altitude_limit(const TelescopeDriver& driver);
 
-/// Test seam: replaces the thread factory of the driver's slew slot, so a case
-/// can make a body's start fail. Call only while no start is in flight.
-/// `driver` must come from the factories above; anything else is ignored.
-void set_slew_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
+/// Test seams of the iOptron telescope (issue #3888): each field is one hook point or one slot's thread factory. Empty
+/// in production.
+struct iOptronTelescopeSeams {
+    /// On a MoveAxis cap body each time it wakes, before its altitude floor check, with no driver lock held; it may
+    /// block (#2770).
+    util::TestHook<void()> jog_floor_check;
+    /// On the thread that starts an async GOTO, a Park or a FindHome, after the motion went out (or its body started)
+    /// and before the motion bound watchdog starts, with no driver lock held, so a case can land a Disconnect there
+    /// (#3371).
+    util::TestHook<void()> motion_bound_watchdog_before_start;
+    /// On the clock-sync body after its start delay, with no driver lock held; it may block or throw.
+    util::TestHook<void()> clock_sync_body;
+    /// Called with false before each ":SUT" send attempt of the clock sync, with the operation lock held, and with true
+    /// once its sends are done, with no driver lock held.
+    util::TestHook<void(bool)> clock_sync_utc;
+    /// On a host clock re-sync's body once its wait found no driver motion, before the body reads the mount clock, with
+    /// no driver lock held (#2432).
+    util::TestHook<void()> clock_sync_resync;
+    /// At the start of every set_connected(), with transition_mutex_ held and no other driver lock, so a case can hold
+    /// that call; it may block (#2432).
+    util::TestHook<void()> connected_entry;
+    /// When on_host_clock_changed() has stored a change as pending and found transition_mutex_ held, before it returns,
+    /// with no driver lock held; it may block (#2419).
+    util::TestHook<void()> host_clock_busy;
+    /// Before each attempt of the clock sync's UTC write (:SUT), before that write's exchange takes the operation lock,
+    /// with no driver lock held; it may start a GOTO (#2419).
+    util::TestHook<void()> clock_sync_before_utc_exchange;
+    /// On the stop check's body once it has verified the stop, before it restores Tracking, with no driver lock held;
+    /// it may start a motion (#4032).
+    util::TestHook<void()> stop_verified;
+    /// The last step of every set_connected(), with transition_mutex_ still held and no other driver lock; it may block
+    /// (#2419). Runs in a destructor, so what it throws is dropped.
+    util::TestHook<void()> connected_exit;
 
-/// Test seam (issue #2432): replaces the thread factory of the zero search watchdog slot, so a case can refuse or
-/// hold its body. Call only while no FindHome runs. A driver not from the factories is ignored.
-void set_zero_search_watchdog_spawn_for_testing(TelescopeDriver& driver,
-                                                std::function<std::thread(std::function<void()>)> spawn);
+    /// The async slew dispatch slot.
+    util::TestSpawn slew_spawn;
+    /// The zero search watchdog slot (#2432). Set it while no FindHome runs.
+    util::TestSpawn zero_search_watchdog_spawn;
+    /// The stop verifier's slot. Set it while no verification starts.
+    util::TestSpawn stop_verify_spawn;
+    /// The motion bound watchdog slot, the async GOTO bound (#2396).
+    util::TestSpawn motion_bound_watchdog_spawn;
+    /// Both MoveAxis cap slots, one per axis (#2651).
+    util::TestSpawn move_axis_cap_spawn;
+    /// The clock-sync slot. Set it while the slot is idle.
+    util::TestSpawn clock_sync_spawn;
+    /// The state poll slot. Set it while disconnected.
+    util::TestSpawn state_poll_spawn;
+};
 
-/// Replaces the stop verifier's thread factory. Install while no verification starts.
-void set_stop_verify_spawn_for_testing(TelescopeDriver& driver,
-                                       std::function<std::thread(std::function<void()>)> spawn);
-
-/// Test seam (issue #2396): replaces the thread factory of the motion bound watchdog slot (the async GOTO bound), so a
-/// case can find its thread. A driver not from the factories is ignored.
-void set_motion_bound_watchdog_spawn_for_testing(TelescopeDriver& driver,
-                                                 std::function<std::thread(std::function<void()>)> spawn);
-
-/// Test seam (issue #2651): replaces the thread factory of both MoveAxis cap slots (one per axis), so a case can find
-/// a cap body's thread. A driver not from the factories is ignored.
-void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
-                                         std::function<std::thread(std::function<void()>)> spawn);
-
-/// Test seam (issue #2770): `hook` runs on a MoveAxis cap body each time it wakes, before its altitude floor check,
-/// with no driver lock held (it may block). Set it before the jog starts. A driver not from the factories is ignored.
-void set_jog_floor_check_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
+/// The seams of a driver from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+iOptronTelescopeSeams& seams_for_testing(TelescopeDriver& driver);
 
 /// Test seam (issue #2396): whether the motion bound watchdog has a body running. False for a driver not from the
 /// factories.
 bool motion_bound_watchdog_running_for_testing(TelescopeDriver& driver);
 
+/// Test seams (#3371): whether the async slew dispatch runs and was not told to stop, and whether a Disconnect has told
+/// the state poll to stop, so a case can hold an exchange until the stop is in. False for a driver not from the
+/// factories.
+bool slew_dispatch_live_for_testing(TelescopeDriver& driver);
+bool state_poll_stopping_for_testing(TelescopeDriver& driver);
+
 /// Test seam (decision 0010, #2491): pauses or resumes the state poll. A paused poll keeps waiting its ticks on the
 /// task clock and probes nothing, so a case that scripts the mount's replies, or advances the clock while it counts the
 /// commands sent, does not have the poll consume them. A driver not from the factories is ignored.
 void set_state_poll_paused_for_testing(TelescopeDriver& driver, bool paused);
-
-/// Set the clock synchronization thread factory while the slot is idle.
-void set_clock_sync_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
-
-/// Set the status poll thread factory on a disconnected iOptron telescope.
-void set_state_poll_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
 
 /// Probe the operation-lock guard of an iOptron telescope with a read-only status request (decision 0016).
 void read_status_on_calling_thread_for_testing(TelescopeDriver& driver);
@@ -155,50 +180,18 @@ void read_status_on_calling_thread_for_testing(TelescopeDriver& driver);
 /// applies. A driver not from the factories is ignored.
 void poll_state_now_for_testing(TelescopeDriver& driver);
 
-/// Test seam: `hook` runs on the clock-sync body after its start delay (it may block or throw).
-/// Set it before connecting. A driver not from the factories above is ignored.
-void set_clock_sync_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
-
 /// Test seam: starts the clock-sync body again, as a connect that released the driver mutex late does.
 /// Call with no driver lock held. A driver not from the factories above is ignored.
 void start_clock_sync_for_testing(TelescopeDriver& driver);
-
-/// Test hook: called with false before each ":SUT" send attempt of the clock sync, true once its sends are done.
-void set_clock_sync_utc_hook_for_testing(TelescopeDriver& driver, std::function<void(bool)> hook);
 
 /// Test seam: the host UTC the clock sync writes with :SUT, and set_utc_date() compares a client's time to
 /// (issue #2419). Null restores system_clock. Set it before connecting. A driver not from the factories is ignored.
 void set_host_utc_source_for_testing(TelescopeDriver& driver,
                                      std::function<std::chrono::system_clock::time_point()> source);
 
-/// Test seam (issue #2432): `hook` runs on a host clock re-sync's body once its wait found no driver motion,
-/// before the body reads the mount clock, with no driver lock held. Set it before the re-sync starts. A driver
-/// not from the factories is ignored.
-void set_clock_sync_resync_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
-
-/// Test seam (issue #2432): `hook` runs at the start of every set_connected(), with transition_mutex_ held and no
-/// other driver lock, so a case can hold that call (it may block). Set it while no set_connected() runs. A driver
-/// not from the factories is ignored.
-void set_connected_entry_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
-
-/// Test seam (issue #2419): `hook` runs when on_host_clock_changed() has stored a change as pending and found
-/// transition_mutex_ held, before it returns, with no driver lock held (it may block). Set it while no host clock
-/// change is delivered. A driver not from the factories is ignored.
-void set_host_clock_busy_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
-
-/// Test seam (issue #2419): `hook` runs as the last step of every set_connected(), with transition_mutex_ still held
-/// and no other driver lock (it may block). Set it while no set_connected() runs. A driver not from the factories is
-/// ignored.
-void set_connected_exit_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
-
-/// Test seam (issue #2419): `hook` runs before each attempt of the clock sync's UTC write (:SUT), before that write's
-/// exchange takes the operation lock, with no driver lock held (it may start a GOTO). Set it while no clock-sync body
-/// runs. A driver not from the factories is ignored.
-void set_clock_sync_before_utc_exchange_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
-
-/// Test seam: whether the clock-sync slot has a body that has not returned. The body calls the UTC hook with true
-/// before it publishes the pass, so a case that waits on that hook waits on this too before a re-sync supersedes it.
-/// False for a driver not from the factories.
+/// Test seam: whether the clock-sync slot has a body that has not returned. The body calls the `clock_sync_utc` hook
+/// with true before it publishes the pass, so a case that waits on that hook waits on this too before a re-sync
+/// supersedes it. False for a driver not from the factories.
 bool clock_sync_running_for_testing(TelescopeDriver& driver);
 
 /// Test seam: the kept failure of the clock-sync slot, until its next start.

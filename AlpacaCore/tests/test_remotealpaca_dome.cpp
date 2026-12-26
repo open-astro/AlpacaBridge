@@ -34,6 +34,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <typeinfo>
 #include <variant>
 #include <vector>
 
@@ -149,7 +150,7 @@ TEST_CASE("Remote Alpaca Dome Driver - Defaults", "[remotealpaca][dome][unit]") 
 TEST_CASE("Remote Alpaca Dome Driver - Device metadata", "[remotealpaca][dome][unit]") {
     Rig rig(std::chrono::seconds(1), {}, 3);
     CHECK(rig.driver->get_device_number() == 3);
-    CHECK(rig.driver->get_description() == "Dome of the upstream Alpaca server 127.0.0.1:11111 device 0");
+    CHECK(rig.driver->get_description() == "Remote Dome on 127.0.0.1:11111 device 0");
     CHECK(rig.driver->get_driver_info() == "AlpacaCore Remote Alpaca Dome Driver");
     CHECK(rig.driver->get_driver_version() == alpacacore::kVersion);
     CHECK(rig.driver->get_interface_version() == 3);
@@ -381,6 +382,45 @@ TEST_CASE("Remote Alpaca Dome Driver - AbortSlew writes nothing: Slewing reads t
     CHECK_FALSE(d.get_slaved());
 }
 
+// An AbortSlew with no usable reply is sent again, a bounded number of times (put_stop()); an error answer and a
+// refused connection are not sent again.
+TEST_CASE("Remote Alpaca Dome Driver - an AbortSlew with no reply is sent again, then raised",
+          "[remotealpaca][dome][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& d = *rig.driver;
+    const auto abort_puts = [&] {
+        int count = 0;
+        for (const auto& request : rig.http.requests()) {
+            if (request.method == "PUT" && request.url.find("/abortslew") != std::string::npos) ++count;
+        }
+        return count;
+    };
+    SECTION("the first one is lost: the second one stops the dome") {
+        d.slew_to_azimuth(200.0);
+        REQUIRE(d.get_slewing());
+        rig.http.fail_next(1);
+        d.abort_slew();
+        CHECK(abort_puts() == 2);
+        CHECK(rig.upstream.calls("abortslew") == 1);
+    }
+    SECTION("all are lost: DriverException after three tries") {
+        d.slew_to_azimuth(200.0);
+        REQUIRE(d.get_slewing());
+        rig.http.fail_next(1000);
+        require_alpaca_error([&] { d.abort_slew(); }, AlpacaError::DriverException);
+        CHECK(abort_puts() == 3);
+        CHECK(rig.http.requests().back().timeout == std::chrono::seconds(2));
+        CHECK(d.get_connected());
+    }
+    SECTION("an error answer is a reply: it is not sent again") {
+        rig.upstream.set_put_error("abortslew", 0x401, "stop refused");
+        require_alpaca_error([&] { d.abort_slew(); }, AlpacaError::InvalidValue);
+        CHECK(abort_puts() == 1);
+        CHECK(d.get_connected());
+    }
+}
+
 TEST_CASE("Remote Alpaca Dome Driver - AbortSlew is forwarded while the link is faulted, the other commands are not",
           "[remotealpaca][dome][unit]") {
     Rig rig;
@@ -430,14 +470,14 @@ TEST_CASE("Remote Alpaca Dome Driver - an AbortSlew sent during a slew reaches t
     rig.connect();
     alpacacore::test::Latch slew_body;
     std::atomic<bool> held{false};  // only the first body (the slew's) holds
-    remote::set_command_hook_for_testing(*rig.driver, [&] {
+    remote::seams_for_testing(*rig.driver).command.set([&] {
         if (!held.exchange(true)) slew_body.block();
     });
     std::thread slewer([&] { rig.driver->slew_to_azimuth(200.0); });
     REQUIRE(slew_body.wait_entered());
     // The AbortSlew's caller finds the slew's command running and waits for it: the hook marks the moment.
     alpacacore::test::Latch abort_waits;
-    remote::set_command_waiting_hook_for_testing(*rig.driver, [&] { abort_waits.block(); });
+    remote::seams_for_testing(*rig.driver).command_waiting.set([&] { abort_waits.block(); });
     std::thread aborter([&] { rig.driver->abort_slew(); });
     CHECK(abort_waits.wait_entered());  // CHECK, not REQUIRE: the threads are joined below either way
     CHECK(rig.upstream.calls("abortslew") == 0);
@@ -460,7 +500,7 @@ TEST_CASE("Remote Alpaca Dome Driver - a command that races a Disconnect never r
         rig.connect();
         alpacacore::test::Latch slew_body;
         std::atomic<bool> held{false};  // only the first body (the slew's) holds
-        remote::set_command_hook_for_testing(*rig.driver, [&] {
+        remote::seams_for_testing(*rig.driver).command.set([&] {
             if (!held.exchange(true)) slew_body.block();
         });
         std::atomic<int> slew_code{-2};
@@ -468,13 +508,13 @@ TEST_CASE("Remote Alpaca Dome Driver - a command that races a Disconnect never r
             [&] { slew_code = alpacacore::test::worker_code_of([&] { rig.driver->slew_to_azimuth(200.0); }); });
         CHECK(slew_body.wait_entered());  // CHECK, not REQUIRE: the threads are joined below either way
         alpacacore::test::Latch open_waits;
-        remote::set_command_waiting_hook_for_testing(*rig.driver, [&] { open_waits.block(); });
+        remote::seams_for_testing(*rig.driver).command_waiting.set([&] { open_waits.block(); });
         std::atomic<int> open_code{-2};
         std::thread opener([&] { open_code = alpacacore::test::worker_code_of([&] { rig.driver->open_shutter(); }); });
         CHECK(open_waits.wait_entered());
         open_waits.release();
         alpacacore::test::Latch disconnect_began;
-        remote::set_disconnect_hook_for_testing(*rig.driver, [&] { disconnect_began.block(); });
+        remote::seams_for_testing(*rig.driver).disconnect.set([&] { disconnect_began.block(); });
         std::thread disconnecter([&] { rig.driver->set_connected(false); });
         CHECK(disconnect_began.wait_entered());
         disconnect_began.release();
@@ -483,8 +523,7 @@ TEST_CASE("Remote Alpaca Dome Driver - a command that races a Disconnect never r
         opener.join();
         disconnecter.join();
         CHECK(slew_code.load() == AlpacaError::NotConnected);
-        // Refused in its body, or by the slot the Disconnect is joining (InvalidOperation, "try again").
-        CHECK((open_code.load() == AlpacaError::NotConnected || open_code.load() == AlpacaError::InvalidOperation));
+        CHECK(open_code.load() == AlpacaError::NotConnected);
         CHECK(rig.upstream.calls("slewtoazimuth") == 0);
         CHECK(rig.upstream.calls("openshutter") == 0);
         CHECK_FALSE(rig.driver->get_connected());
@@ -493,7 +532,7 @@ TEST_CASE("Remote Alpaca Dome Driver - a command that races a Disconnect never r
         Rig rig;
         rig.connect();
         alpacacore::test::Latch disconnect_began;
-        remote::set_disconnect_hook_for_testing(*rig.driver, [&] { disconnect_began.block(); });
+        remote::seams_for_testing(*rig.driver).disconnect.set([&] { disconnect_began.block(); });
         std::thread disconnecter([&] { rig.driver->set_connected(false); });
         CHECK(disconnect_began.wait_entered());
         const int code = error_code_of([&] { rig.driver->abort_slew(); });
@@ -831,7 +870,7 @@ TEST_CASE("Remote Alpaca Dome Driver - a Disconnect while a connect task is queu
     rig.connect();
     auto& d = *rig.driver;
     std::atomic<int> teardowns{0};
-    remote::set_disconnect_hook_for_testing(d, [&] { ++teardowns; });
+    remote::seams_for_testing(d).disconnect.set([&] { ++teardowns; });
     alpacacore::test::Latch held;
     alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
                                        [&](alpacacore::logging::LogLevel, std::string_view message) {
@@ -843,14 +882,16 @@ TEST_CASE("Remote Alpaca Dome Driver - a Disconnect while a connect task is queu
         d.set_connected(false);
         const bool connected_on_return = d.get_connected();
         const int disconnects_on_return = rig.upstream.calls("disconnect");
+        const int teardowns_on_return = teardowns.load();
         held.release();
         CHECK(alpacacore::test::wait_until([&] { return !d.get_connecting(); }, kRendezvous));
         CHECK_FALSE(connected_on_return);
         CHECK(disconnects_on_return == 1);
-        CHECK(teardowns.load() == 1);
+        CHECK(teardowns_on_return == 1);
+        CHECK(rig.upstream.calls("disconnect") == 1);  // the task's tail had nothing left to disconnect
         CHECK_FALSE(d.get_connected());
     }
-    SECTION("a lost link keeps the reason it was lost") {
+    SECTION("a lost link keeps the reason it was lost until the connect task ends") {
         rig.http.refuse_next(1);
         require_alpaca_error([&] { d.slew_to_azimuth(200.0); }, AlpacaError::NotConnected);
         REQUIRE_FALSE(d.get_link_fault().empty());
@@ -858,10 +899,12 @@ TEST_CASE("Remote Alpaca Dome Driver - a Disconnect while a connect task is queu
         REQUIRE(held.wait_entered());
         d.set_connected(false);
         const std::string fault_on_return = d.get_link_fault();
+        const int teardowns_on_return = teardowns.load();
         held.release();
         CHECK(alpacacore::test::wait_until([&] { return !d.get_connecting(); }, kRendezvous));
         CHECK(fault_on_return.find("connection refused") != std::string::npos);
-        CHECK(teardowns.load() == 0);
+        CHECK(teardowns_on_return == 0);
+        CHECK(d.get_link_fault().empty());  // the Disconnect ran at the end of the task (issue #4020)
         CHECK(rig.upstream.calls("disconnect") == 0);
     }
 }
@@ -872,8 +915,6 @@ TEST_CASE("Remote Alpaca Dome Driver - a Connect consumes the Disconnect recorde
           "[remotealpaca][dome][unit]") {
     Rig rig;
     auto& d = *rig.driver;
-    std::atomic<int> teardowns{0};
-    remote::set_disconnect_hook_for_testing(d, [&] { ++teardowns; });
     alpacacore::test::Latch held;
     alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
                                        [&](alpacacore::logging::LogLevel, std::string_view message) {
@@ -899,12 +940,11 @@ TEST_CASE("Remote Alpaca Dome Driver - a Connect consumes the Disconnect recorde
         CHECK(alpacacore::test::wait_until([&] { return !d.get_connecting(); }, kRendezvous));
         CHECK(rig.upstream.calls("connect") == 0);
         CHECK(rig.upstream.calls("disconnect") == 0);
-        CHECK(teardowns.load() == 0);
         CHECK_FALSE(d.get_connected());
     }
 }
 
-// Falsified by: remotealpaca_dome_driver.cpp:187 the Disconnect's `disconnecting_` flag never cleared (every command
+// Falsified by: upstream_proxy.h:341 the DisconnectScope destructor's `fetch_sub(1)` removed (every command
 // after the next Connect is refused as a Disconnect in progress).
 TEST_CASE("Remote Alpaca Dome Driver - a command is sent after a Disconnect and the next Connect",
           "[remotealpaca][dome][unit]") {
@@ -937,7 +977,7 @@ TEST_CASE("Remote Alpaca Dome Driver - a command body held across a loss sends n
     Rig rig;
     rig.connect();
     alpacacore::test::Latch body;
-    remote::set_command_hook_for_testing(*rig.driver, [&] { body.block(); });
+    remote::seams_for_testing(*rig.driver).command.set([&] { body.block(); });
     std::atomic<int> code{-2};
     std::thread slewer([&] { code = alpacacore::test::worker_code_of([&] { rig.driver->slew_to_azimuth(200.0); }); });
     CHECK(body.wait_entered());  // CHECK, not REQUIRE: the thread is joined below either way
@@ -1014,4 +1054,52 @@ TEST_CASE("Remote Alpaca Dome Driver - the timed upstream dome still slews when 
     rig.driver->abort_slew();
     for (int step = 0; step < 4; ++step) rig.poll(std::chrono::milliseconds(500));
     CHECK_FALSE(rig.driver->get_slewing());
+}
+
+namespace {
+// No other vendor here has a Dome, so the refusal case brings one that belongs to none.
+class ForeignDome final : public alpacacore::DomeDriver {
+public:
+    int get_device_number() const override { return 0; }
+    std::string get_name() const override { return "Foreign Dome"; }
+    alpacacore::DeviceType get_device_type() const override { return alpacacore::DeviceType::Dome; }
+    std::string fallback_unique_id() const override { return "foreign-Dome"; }
+    std::string get_description() const override { return "a driver of no vendor"; }
+    std::string get_driver_info() const override { return "foreign"; }
+    std::string get_driver_version() const override { return "0"; }
+    int get_interface_version() const override { return 1; }
+    bool get_connected() const override { return false; }
+    void set_connected(bool) override {}
+    double get_altitude() const override { return 0; }
+    bool get_can_find_home() const override { return false; }
+    bool get_can_park() const override { return false; }
+    bool get_can_set_altitude() const override { return false; }
+    bool get_can_set_azimuth() const override { return false; }
+    bool get_can_set_park() const override { return false; }
+    bool get_can_set_shutter() const override { return false; }
+    bool get_can_slave() const override { return false; }
+    bool get_can_sync_azimuth() const override { return false; }
+    double get_azimuth() const override { return 0; }
+    bool get_at_home() const override { return false; }
+    bool get_at_park() const override { return false; }
+    bool get_slewing() const override { return false; }
+    int get_shutter_status() const override { return 0; }
+    bool get_slaved() const override { return false; }
+    void set_slaved(bool) override {}
+    void abort_slew() override {}
+    void close_shutter() override {}
+    void find_home() override {}
+    void open_shutter() override {}
+    void park() override {}
+    void set_park() override {}
+    void slew_to_azimuth(double) override {}
+    void slew_to_altitude(double) override {}
+    void sync_to_azimuth(double) override {}
+};
+}  // namespace
+
+TEST_CASE("Remote Alpaca Dome Driver - the test seams refuse another vendor's driver",
+          "[remotealpaca][dome][unit][test-seams]") {
+    ForeignDome other;
+    CHECK_THROWS_AS(remote::seams_for_testing(other), std::bad_cast);
 }

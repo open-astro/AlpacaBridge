@@ -141,6 +141,7 @@ public:
 
     ALPACA_ASYNC_CONNECT_FORWARDERS()
 
+    GeminiFocuserSeams& seams() { return seams_; }
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
         return link_lost_at_.consume();
     }
@@ -371,7 +372,10 @@ public:
         ensure_connected();
         // Never refused for a link fault: Halt is the safety stop and the
         // blind command costs nothing if the link is down.
+        // Held over the send and the write, as in move(): the state then shows the command that went out last (#3922).
+        std::lock_guard<std::mutex> command(command_mutex_);
         protocol_.halt();
+        seams_.halt_sent();
         state_.write([](StateFrame& frame) { frame.moving = false; });
     }
 
@@ -384,6 +388,7 @@ public:
         } else if (position > max_step) {
             position = max_step;
         }
+        std::lock_guard<std::mutex> command(command_mutex_);  // see halt()
         protocol_.move_to(position);
         // Write-through: IsMoving must read true right after a successful
         // Move, not after the next poll (decision 0010, point 3).
@@ -522,6 +527,8 @@ private:
     mutable std::mutex firmware_mutex_;
     std::string firmware_;  // captured at connect; web-UI only (guarded by firmware_mutex_)
 
+    std::mutex command_mutex_;     // halt() and move(): the command and its state write; taken before the wire's
+    GeminiFocuserSeams seams_;     // test seams; empty in production
     std::mutex transition_mutex_;  // serializes set_connected() transitions (open-astro#333)
 };
 
@@ -553,8 +560,8 @@ std::unique_ptr<FocuserDriver> create_gemini_focuser_deferred(int device_number,
     return std::make_unique<GeminiFocuserDriver>(device_number, ConnectionConfig{}, std::move(resolver));
 }
 
-ConnectionConfig resolve_gemini_focuser_by_index(int focuser_index) {
-    auto ports = enumerate_gemini_ports();
+ConnectionConfig resolve_gemini_focuser_by_index(int focuser_index, const catalog::AttachedDeviceRoots& roots) {
+    auto ports = enumerate_gemini_ports(roots);
     if (ports.empty()) {
         throw AlpacaException(util::serial_auto_detect_failed_message("Gemini/MyFocuserPro2 focuser"),
                               AlpacaError::NotConnected);
@@ -588,6 +595,10 @@ std::unique_ptr<FocuserDriver> create_gemini_focuser_by_index(int device_number,
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FocuserDriver& driver) {
     return dynamic_cast<GeminiFocuserDriver&>(driver).consume_link_lost_at_for_testing();
+}
+
+GeminiFocuserSeams& seams_for_testing(FocuserDriver& driver) {
+    return dynamic_cast<GeminiFocuserDriver&>(driver).seams();
 }
 
 } // namespace alpacacore::vendor::gemini

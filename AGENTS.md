@@ -70,7 +70,7 @@ Each line is a summary; the linked topic file holds the rule and its history.
 - `set_connected(false)` clears driver state before the SDK close; a connect guards all
   post-open init so a throw closes the handle.
 - `InvalidValue` precedes the connection check; every other member throws
-  `NotConnected` while disconnected (a SafetyMonitor's `IsSafe` reads `false` on a lost link)
+  `NotConnected` while disconnected (except `SensorDescription`, and a SafetyMonitor's `IsSafe`: `false` on a lost link)
   ([ascom-contract](.github/instructions/ascom-contract.instructions.md#ascom-exception-vocabulary-pick-the-right-one--conformu-checks-it)).
 - Telescope motion fails closed: a raw `Command*` string passes only its protocol's read list
   (`util/raw_command_policy.h`) unless the device's web-UI override is on
@@ -85,6 +85,8 @@ Each line is a summary; the linked topic file holds the rule and its history.
 - Every new driver ships the 8+1 required test cases (cases 3 and 4, and part of case 6, come from its `contract_sweep.h` entry) and a `[stress]` registration;
   every new test case is listed under `## Falsified by` in the PR body
   ([testing](.github/instructions/testing.instructions.md)).
+- A fixed mount ordering or timing bug adds its regression case to the shared mount scenarios
+  ([testing](.github/instructions/testing.instructions.md#mount-motion-scenarios-one-case-set-over-every-mount-3555)).
 - Every PR adds a `changelog.d/<branch-slug>.md` fragment and never edits
   `CHANGELOG.md` or `debian/changelog`
   ([packaging-release](.github/instructions/packaging-release.instructions.md#changelog-fragments-one-file-per-pr)).

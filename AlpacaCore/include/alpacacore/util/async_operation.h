@@ -83,6 +83,10 @@ public:
     /// time passed and the body may continue; false when it has been stopped,
     /// a stop at the deadline included.
     inline bool wait_for(std::chrono::nanoseconds d);
+    /// As wait_for(), but AsyncOperation::wake() ends it early with true. One
+    /// wake ends one wait: a wake() since the last wait_for_wake() returned
+    /// ends the next one at once, so none is lost while the body works.
+    inline bool wait_for_wake(std::chrono::nanoseconds d);
     inline StopReason stop_reason() const;
     /// The token taken at start (rule 4).
     std::uint64_t generation() const { return token_; }
@@ -106,6 +110,7 @@ struct OperationContext::Body {
     bool superseded = false;  // replaced by a start() on its own slot
     bool cancelled = false;   // reached by cancel() or cancel_all_and_join()
     bool returned = false;    // the body has returned; the thread can be joined at once
+    bool woken = false;       // wake() was called; the next wait_for_wake() takes it
 };
 
 /**
@@ -121,8 +126,8 @@ struct OperationContext::Body {
  * The slot never runs a body, a log call or a user callback while holding its
  * mutex. start() and cancel_all_and_join() must be called WITHOUT the driver
  * mutex held, since a stale body may need it to return (the Sky-Watcher
- * slew body takes it to clean up); cancel(), running(), live(), stale_count()
- * and last_failure() may be called with it held.
+ * slew body takes it to clean up); cancel(), wake(), running(), live(),
+ * stale_count() and last_failure() may be called with it held.
  *
  * Neither start() nor cancel_all_and_join() may be called from inside a body
  * of the same slot. cancel_all_and_join() from a body takes that body and
@@ -132,7 +137,7 @@ struct OperationContext::Body {
  * running: it replaces it when the stale bound has room, but with
  * kMaxStaleBodies replaced bodies already running it waits up to
  * kStaleReapTimeout for one to return and throws
- * AlpacaException(InvalidOperation) if none does. Use cancel() or
+ * AlpacaException(InvalidOperation) if none does. Use cancel_own() or
  * ctx.stop_reason() from a body instead.
  *
  * Rule 11: neither copyable nor movable; it owns a mutex and threads that
@@ -179,7 +184,8 @@ public:
         // Rule 2: join every stale body that has already returned. Joining
         // under the lock is safe: a body publishes `returned` as the last
         // thing its thread does under the lock, and after that the thread
-        // only releases the lock and exits.
+        // only releases the lock, calls clock_.task_returned(), which must
+        // not take this lock, and exits.
         reap_returned_locked();
 
         // Rule 3: at most kMaxStaleBodies replaced bodies still running. If
@@ -219,6 +225,7 @@ public:
             next = std::make_unique<OperationContext::Body>();
             OperationContext::Body* raw = next.get();
             next->thread = spawn_([this, raw, fn = std::move(body)]() mutable { run(*raw, fn); });
+            clock_.task_started(next->thread.get_id());  // before the body can run: it waits for mutex_ first
         } catch (const std::system_error& e) {
             throw AlpacaException(name_ + ": could not start a background thread: " + e.what(),
                                   AlpacaError::DriverException);
@@ -270,6 +277,27 @@ public:
         cv_.notify_all();
     }
 
+    /// cancel() for a body that ends itself: it does nothing when another start() has replaced the body of `ctx`, so
+    /// an older body never cancels a newer one (issue #4057). Never blocks on a body.
+    void cancel_own(const OperationContext& ctx) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (current_.get() != &ctx.body_) return;
+        current_->cancelled = true;
+        cv_.notify_all();
+    }
+
+    /// Ends the current body's wait_for_wake() early, or its next one when it
+    /// is not waiting; a plain wait_for() is not affected. Without a current
+    /// body it does nothing. Never blocks on a body, so it may be called with
+    /// the driver mutex held.
+    void wake() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (current_) {
+            current_->woken = true;
+        }
+        cv_.notify_all();
+    }
+
     /**
      * Rule 8, the disconnect path: marks the current body Cancelled, wakes
      * every body (current and stale) and joins every thread with no time
@@ -310,6 +338,13 @@ public:
         }
         std::lock_guard<std::mutex> lock(mutex_);
         --draining_;
+    }
+
+    /// Wait for publication without cancelling or removing the body. The caller must
+    /// exclude start() and cancel_all_and_join() and hold no lock the body still needs.
+    bool wait_for_return(std::chrono::milliseconds timeout) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        return clock_.wait_for(lock, cv_, timeout, [this] { return !current_ || current_->returned; });
     }
 
     /// True while the current body has not returned. May be called with the
@@ -397,6 +432,11 @@ private:
 
     // The thread function.
     void run(OperationContext::Body& b, std::function<void(OperationContext&)>& fn) {
+        // Destroyed last, after `returned` is set: a test clock must not settle a body that still reads as running.
+        struct TellClock {
+            TaskClock& clock;
+            ~TellClock() { clock.task_returned(); }
+        } const tell_clock{clock_};
         // Wait for start() to finish its bookkeeping (see start()).
         { std::lock_guard<std::mutex> started(mutex_); }
         std::optional<std::string> failure;
@@ -467,6 +507,14 @@ inline bool OperationContext::wait_for(std::chrono::nanoseconds d) {
     std::unique_lock<std::mutex> lock(slot_.mutex_);
     return !slot_.clock_.wait_for(lock, slot_.cv_, d,
                                   [this] { return slot_.stop_reason_locked(body_) != StopReason::None; });
+}
+
+inline bool OperationContext::wait_for_wake(std::chrono::nanoseconds d) {
+    std::unique_lock<std::mutex> lock(slot_.mutex_);
+    (void)slot_.clock_.wait_for(lock, slot_.cv_, d,
+                                [this] { return body_.woken || slot_.stop_reason_locked(body_) != StopReason::None; });
+    body_.woken = false;
+    return slot_.stop_reason_locked(body_) == StopReason::None;
 }
 
 inline StopReason OperationContext::stop_reason() const {

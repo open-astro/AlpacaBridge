@@ -274,13 +274,14 @@ TEST_CASE("Bisque UTCDate - held time reply cannot block getters or overwrite a 
     REQUIRE(entered_future.wait_for(seconds(2)) == std::future_status::ready);
     CHECK(timed([&] { CHECK(driver->get_utc_date() == original); }) < milliseconds(500));
     SECTION("abort invalidates the in-flight sample") {
+        std::atomic<bool> stopping{false};
+        bq::seams_for_testing(*driver).stopping.set([&] { stopping = true; });
         auto abort = std::async(std::launch::async, [&] { driver->abort_slew(); });
-        const auto deadline = std::chrono::steady_clock::now() + seconds(2);
-        while (driver->get_slewing() && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
-        CHECK_FALSE(driver->get_slewing());
+        CHECK(alpacacore::test::wait_until([&] { return stopping.load(); }, seconds(2)));
         release.set_value();
         poll.get();
         abort.get();
+        bq::seams_for_testing(*driver).stopping.set(nullptr);
         CHECK(driver->get_utc_date() == original);
         return;
     }
@@ -402,7 +403,7 @@ TEST_CASE("Bisque snapshot - a sync, a slew start and an abort are read back at 
     rig.driver->slew_to_coordinates_async(5.0, 10.0);
     CHECK(rig.driver->get_slewing());
     rig.driver->abort_slew();
-    CHECK_FALSE(rig.driver->get_slewing());
+    CHECK(alpacacore::test::slewing_ends_verified(*rig.driver, rig.clock));
 }
 
 TEST_CASE("Bisque snapshot - an async slew publishes the landed position at its end and clears Slewing once landed",
@@ -605,7 +606,7 @@ TEST_CASE("Bisque snapshot - writes refuse on a faulted link, send nothing and k
     refused([&] { d.slew_to_target_async(); });
     refused([&] { d.sync_to_coordinates(1.0, 1.0); });
     refused([&] { d.sync_to_target(); });
-    refused([&] { d.move_axis(0, 0.5); });
+    refused([&] { d.move_axis(0, 128 * 15.0411 / 3600.0); });
     // InvalidValue validation still comes first.
     alpacacore::test::require_alpaca_error([&] { d.set_target_declination(95.0); },
                                            alpacacore::AlpacaError::InvalidValue);
@@ -874,7 +875,7 @@ TEST_CASE("Bisque snapshot - Name, Connected and Tracking answer while a SetTrac
 namespace {
 
 // Starts `initiator` on a thread, waits until its TheSkyX command (the `exchanges`-th transaction after the call) is
-// on the wire, calls AbortSlew, then checks that Slewing is false: the abort reached TheSkyX after the command, so the
+// on the wire, calls AbortSlew, then checks that Slewing ends: the abort reached TheSkyX after the command, so the
 // mount is stopped and the driver must say so. The fake counts a transaction when the command arrives, before its
 // 300 ms latency, so the abort starts while the initiator is still inside that exchange.
 void abort_during_initiator_exchange(int exchanges,
@@ -892,7 +893,8 @@ void abort_during_initiator_exchange(int exchanges,
     REQUIRE(rig.mount.transactions.load() >= before + exchanges);
     rig.driver->abort_slew();
     worker.join();
-    CHECK_FALSE(rig.driver->get_slewing());
+    rig.mount.latency_ms = 0;
+    CHECK(alpacacore::test::slewing_ends_verified(*rig.driver, rig.clock));
 }
 
 }  // namespace
@@ -900,7 +902,7 @@ void abort_during_initiator_exchange(int exchanges,
 // Falsified by: bisque_telescope_driver.cpp, move_axis: drop initiator_mutex_ so the start exchange runs outside it.
 TEST_CASE("Bisque snapshot - AbortSlew during the MoveAxis start exchange leaves Slewing false",
           "[bisque][telescope][snapshot]") {
-    abort_during_initiator_exchange(1, [](alpacacore::TelescopeDriver& d) { d.move_axis(0, 0.5); });
+    abort_during_initiator_exchange(1, [](alpacacore::TelescopeDriver& d) { d.move_axis(0, 128 * 15.0411 / 3600.0); });
 }
 
 // Falsified by: bisque_telescope_driver.cpp, slew_to_coordinates_async: drop initiator_mutex_ so the slew command
@@ -911,7 +913,7 @@ TEST_CASE("Bisque snapshot - AbortSlew during the SlewToCoordinatesAsync exchang
 }
 
 // Falsified by: bisque_telescope_driver.cpp, wait_for_slew_complete: clear slewing_cached_ without the
-// `owns_slewing_locked(claim)` check.
+// check_waiting_slew() before it.
 TEST_CASE("Bisque snapshot - a SlewToCoordinates that completes does not clear the Slewing of a retarget",
           "[bisque][telescope][snapshot]") {
     Rig rig;
@@ -919,26 +921,22 @@ TEST_CASE("Bisque snapshot - a SlewToCoordinates that completes does not clear t
     bool retargeted = false;
     // The seam runs on the slewing thread after the completion answer and the position read, before the wait applies
     // Slewing false: the window a second client's retarget can land in.
-    bq::set_slew_complete_hook_for_testing(*rig.driver, [&] {
+    bq::seams_for_testing(*rig.driver).slew_complete.set([&] {
         if (retargeted) return;
         retargeted = true;
         rig.mount.slew_polls_needed = 100000;
         rig.driver->slew_to_coordinates_async(6.0, 11.0);
     });
     std::atomic<bool> done{false};
-    std::atomic<bool> threw{false};
+    std::atomic<int> code{0};
     std::thread worker([&] {
-        try {
-            rig.driver->slew_to_coordinates(5.0, 10.0);
-        } catch (...) {
-            threw = true;
-        }
+        code = alpacacore::test::error_code_of([&] { rig.driver->slew_to_coordinates(5.0, 10.0); });
         done = true;
     });
     step_clock_until(rig.clock, done);  // the landing gate's 500 ms sleep (#2410)
     worker.join();
-    CHECK_FALSE(threw.load());
-    bq::set_slew_complete_hook_for_testing(*rig.driver, {});
+    CHECK(code.load() == alpacacore::AlpacaError::InvalidOperation);  // #3921: the retarget took it over
+    bq::seams_for_testing(*rig.driver).slew_complete.set({});
     REQUIRE(retargeted);
     REQUIRE(rig.mount.slew_commands.load() == 2);
     REQUIRE(rig.mount.slewing.load());
@@ -1080,7 +1078,7 @@ void getters_answer_during_exchange(int exchanges, const std::function<void(alpa
 // Falsified by: bisque_telescope_driver.cpp, move_axis: hold mutex_ across protocol.start_open_loop_motion().
 TEST_CASE("Bisque snapshot - Connected and Slewing answer while the MoveAxis start exchange is slow",
           "[bisque][telescope][snapshot]") {
-    getters_answer_during_exchange(1, [](alpacacore::TelescopeDriver& d) { d.move_axis(0, 0.5); });
+    getters_answer_during_exchange(1, [](alpacacore::TelescopeDriver& d) { d.move_axis(0, 128 * 15.0411 / 3600.0); });
 }
 
 // Falsified by: bisque_telescope_driver.cpp, slew_to_coordinates_async: hold mutex_ across protocol.slew_to_ra_dec().
@@ -1139,11 +1137,13 @@ TEST_CASE("Bisque snapshot - a write between the tick's token and its publish dr
     rig.clock.advance(seconds(9));  // past the 8 s force window: the tick asks IsSlewComplete
     REQUIRE(rig.driver->get_slewing());
 
-    // AbortSlew clears Slewing and drops the tick in flight under mutex_ before its command waits for the wire.
-    tick_overtaken_by_write(rig, [&] { rig.driver->abort_slew(); }, [&] { return !rig.driver->get_slewing(); });
+    // AbortSlew ends the slew and drops the tick in flight under mutex_ before its command waits for the wire.
+    std::atomic<bool> stopping{false};
+    bq::seams_for_testing(*rig.driver).stopping.set([&] { stopping = true; });
+    tick_overtaken_by_write(rig, [&] { rig.driver->abort_slew(); }, [&] { return stopping.load(); });
+    bq::seams_for_testing(*rig.driver).stopping.set(nullptr);
 
     // The tick measured the landed position and the completed slew, and neither is visible: the frame was dropped.
-    CHECK_FALSE(rig.driver->get_slewing());
     CHECK(rig.driver->get_right_ascension() == 5.5);
     CHECK(rig.driver->get_declination() == 20.0);
 

@@ -14,9 +14,9 @@
 
 #include <alpacacore/focuser_driver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 
 #include <cstdint>
-#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -41,12 +41,21 @@ std::unique_ptr<FocuserDriver> create_celestron_focuser(int device_number, const
 std::unique_ptr<FocuserDriver> create_celestron_focuser(int device_number, const std::string& port_path,
                                                         util::TaskClock& clock);
 
+/// Where the `calibration_start` seam runs: before the Calibrate action takes the calibration command lock, or before
+/// it publishes the started calibration.
 enum class FocuserCalibrationStartStep : std::uint8_t { BeforeCommandLock, BeforePublication };
 
-/// Install before issuing calibration commands. The second step runs with the
-/// calibration command lock held after the wire exchange has released its lock.
-void set_focuser_calibration_start_hook_for_testing(FocuserDriver& driver,
-                                                    std::function<void(FocuserCalibrationStartStep)> hook);
+/// The test seams of one Celestron focuser driver, reached through seams_for_testing(); empty in production.
+struct CelestronFocuserSeams {
+    /// In the Calibrate action, at each step above. BeforeCommandLock runs with no driver lock held; BeforePublication
+    /// runs with calibration_command_mutex_ held, after the wire exchange has released its lock.
+    util::TestHook<void(FocuserCalibrationStartStep)> calibration_start;
+    /// In halt(), after the stop went out and before the driver state is written; calibration_command_mutex_ held.
+    util::TestHook<void()> halt_sent;
+};
+
+/// The seams of a driver from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+CelestronFocuserSeams& seams_for_testing(FocuserDriver& driver);
 
 /// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
 /// come from the factories above (anything else throws std::bad_cast).

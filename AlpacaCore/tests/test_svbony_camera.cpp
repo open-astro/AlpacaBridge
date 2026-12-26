@@ -11,6 +11,7 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/alpaca_defs.h>
+#include <alpacacore/catalog/device_catalog.h>
 #include <alpacacore/util/camera_frame_request.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
@@ -18,11 +19,16 @@
 #include <alpacacore/vendor/svbony/svbony_camera_driver.h>
 #include <alpacacore/version.h>
 
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+#include <alpacacore/vendor/remotealpaca/remotealpaca_camera_driver.h>
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <limits>
 #include <map>
@@ -32,9 +38,12 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <typeinfo>
 #include <utility>
 #include <vector>
 
+#include "../src/catalog/builtin_descriptors.h"
+#include "camera_disconnected_reads.h"
 #include "camera_percent_cooler_checks.h"
 #include "camera_pulse_guide_checks.h"
 #include "catch2_compat.h"
@@ -48,7 +57,7 @@ namespace {
 
 using alpacacore::test::require_alpaca_error;
 
-} // namespace
+}  // namespace
 
 TEST_CASE("SVBONY Camera Driver - Defaults", "[svbony][camera][unit]") {
     auto driver = alpacacore::vendor::svbony::create_svbony_camera(0, 0);
@@ -86,7 +95,6 @@ TEST_CASE("SVBONY Camera Driver - Disconnected state", "[svbony][camera][unit]")
     CHECK(driver->get_can_abort_exposure() == true);
     CHECK(driver->get_can_stop_exposure() == false);
     CHECK(driver->get_can_asymmetric_bin() == false);
-    CHECK(driver->get_has_shutter() == false);
 }
 
 TEST_CASE("SVBONY Camera Driver - Unsupported actions", "[svbony][camera][unit]") {
@@ -185,14 +193,12 @@ TEST_CASE("SVBONY Camera Driver - a failed connect publishes no capabilities and
     alpacacore::test::FakeSVBSDK fake;
     auto driver = alpacacore::vendor::svbony::create_svbony_camera(0, 0, fake);
     const bool fast_readout_before = driver->get_can_fast_readout();
-    const int x_size_before = driver->get_camera_x_size();
     const std::string name_before = driver->get_name();
 
     fake.fail_next("get_serial_number");
     require_alpaca_error([&] { driver->set_connected(true); }, alpacacore::AlpacaError::DriverException);
     CHECK_FALSE(driver->get_connected());
     CHECK(driver->get_can_fast_readout() == fast_readout_before);
-    CHECK(driver->get_camera_x_size() == x_size_before);
     CHECK(driver->get_name() == name_before);
     CHECK(fake.open_count() == 0);
 
@@ -236,8 +242,7 @@ TEST_CASE("SVBONY Camera Driver - Name and identity getters answer while a conne
     REQUIRE(wait_for_flag(open_entered));
 
     (void)camera->get_name();
-    (void)camera->get_sensor_name();
-    (void)camera->get_camera_x_size();
+    alpacacore::test::check_camera_static_reads_not_connected(*camera);
     (void)camera->get_can_pulse_guide();
     (void)camera->get_can_get_cooler_power();
     CHECK_FALSE(camera->get_connected());
@@ -283,7 +288,7 @@ TEST_CASE("SVBONY Camera Driver - A name refresh that overlapped a connect does 
     refresher.join();
 
     CHECK(camera->get_name() == "SVBONY Fake SVBONY Camera");
-    CHECK(camera->get_sensor_name() == "Fake SVBONY Camera");
+    CHECK(camera->get_sensor_name().empty());  // the SDK names the camera model, never the sensor part (#3911)
     camera->set_connected(false);
 }
 
@@ -318,8 +323,7 @@ TEST_CASE("SVBONY Camera Driver - Name and identity getters answer while a disco
     REQUIRE(wait_for_flag(close_entered));
 
     (void)camera->get_name();
-    (void)camera->get_sensor_name();
-    (void)camera->get_camera_x_size();
+    alpacacore::test::check_camera_static_reads_not_connected(*camera);
     CHECK_FALSE(camera->get_connected());
     require_alpaca_error([&] { (void)camera->get_gain(); }, alpacacore::AlpacaError::NotConnected);
     CHECK(enumerations_during_close.load() == 0);
@@ -587,9 +591,10 @@ TEST_CASE(
 
 TEST_CASE("SVBONY Camera Driver - an unknown SensorName is empty", "[svbony][camera][unit]") {
     alpacacore::test::FakeSVBSDK fake;
-    fake.set_camera_present(false);
     auto driver = alpacacore::vendor::svbony::create_svbony_camera(0, 0, fake);
+    driver->set_connected(true);
     CHECK(driver->get_sensor_name().empty());
+    driver->set_connected(false);
 }
 
 // ICameraV4 HeatSinkTemperature is "the current heat sink (aka ambient) temperature" and raises
@@ -908,22 +913,24 @@ TEST_CASE("SVBONY Camera Driver - a body refused at its capture start keeps the 
           "[svbony][camera][unit][fake-sdk][capture-session]") {
     alpacacore::test::FakeTaskClock clock;
     alpacacore::test::FakeSVBSDK sdk;
+    // The AbortExposure's stop works; every stop after it (the aborted body's own) waits for the next StartExposure
+    // to wait in the session, then fails. Set before the body exists and switched by `armed`: the body polls the
+    // SDK every 250 ms, so a later assignment would race its hook read.
+    std::atomic<int> stops{0};
+    std::atomic<bool> start_waiting{false};
+    std::atomic<bool> fail_stops{true};
+    std::atomic<bool> armed{false};
+    sdk.before_call = [&](const std::string& call) {
+        if (!armed || call != "stop_video_capture" || ++stops == 1 || !fail_stops.load()) return;
+        alpacacore::test::hold_until(start_waiting);
+        throw alpacacore::AlpacaException("scripted SVBONY stop failure", alpacacore::AlpacaError::DriverException);
+    };
     auto camera = svbony_camera_on_clock(sdk, clock);
     ReleaseReadOnExit release{sdk};
     sdk.block_video_data();
     camera->start_exposure(0.001, true);
     REQUIRE(sdk.wait_for_video_data(2s));
-
-    // The AbortExposure's stop works; every stop after it (the aborted body's own) waits for the next StartExposure
-    // to wait in the session, then fails.
-    std::atomic<int> stops{0};
-    std::atomic<bool> start_waiting{false};
-    std::atomic<bool> fail_stops{true};
-    sdk.before_call = [&](const std::string& call) {
-        if (call != "stop_video_capture" || ++stops == 1 || !fail_stops.load()) return;
-        alpacacore::test::hold_until(start_waiting);
-        throw alpacacore::AlpacaException("scripted SVBONY stop failure", alpacacore::AlpacaError::DriverException);
-    };
+    armed = true;
     std::thread aborter([&] { camera->abort_exposure(); });
     std::atomic<int> start_code{-1};
     std::thread starter;
@@ -1295,8 +1302,8 @@ TEST_CASE("SVBONY Camera Driver - a PulseGuide refused behind four pending pulse
 TEST_CASE("SVBONY Camera Driver - a queued pulse that succeeds after a failed one leaves no failure",
           "[svbony][camera][unit][fake-sdk][issue2735]") {
     alpacacore::test::FakeSVBSDK sdk;
+    std::atomic<bool> queued{false};  // before the camera, so the hook outlives its last use; never reset the hook
     auto camera = svbony_connected_camera(sdk);
-    std::atomic<bool> queued{false};
     sdk.before_call = [&](const std::string& call) {
         if (call != "pulse_guide" || queued.exchange(true)) return;
         camera->pulse_guide(1, 10);    // queues behind this call
@@ -1309,7 +1316,6 @@ TEST_CASE("SVBONY Camera Driver - a queued pulse that succeeds after a failed on
         raised = error_of([&] { static_cast<void>(camera->get_is_pulse_guiding()); });
         return raised.first != 0 || !camera->get_is_pulse_guiding();
     }));
-    sdk.before_call = nullptr;
     CHECK(raised.first == 0);
     CHECK(camera->get_connected());
 }
@@ -1319,8 +1325,8 @@ TEST_CASE("SVBONY Camera Driver - a queued pulse that succeeds after a failed on
 TEST_CASE("SVBONY Camera Driver - a pulse queued behind a link loss raises the loss text",
           "[svbony][camera][unit][fake-sdk][link][issue2735]") {
     alpacacore::test::FakeSVBSDK sdk;
+    std::atomic<bool> queued{false};  // before the camera, so the hook outlives its last use; never reset the hook
     auto camera = svbony_connected_camera(sdk);
-    std::atomic<bool> queued{false};
     sdk.before_call = [&](const std::string& call) {
         if (call != "pulse_guide" || queued.exchange(true)) return;
         camera->pulse_guide(1, 10);            // queues behind this call (the drain thread holds no driver lock)
@@ -1332,7 +1338,6 @@ TEST_CASE("SVBONY Camera Driver - a pulse queued behind a link loss raises the l
         raised = error_of([&] { static_cast<void>(camera->get_is_pulse_guiding()); });
         return raised.first != 0;
     }));
-    sdk.before_call = nullptr;
     CHECK(raised.first == alpacacore::AlpacaError::NotConnected);
     CHECK(raised.second == "pulse_guide: SVB_ERROR_CAMERA_REMOVED");
     CHECK(sdk.call_count("pulse_guide") == 1);
@@ -1776,20 +1781,15 @@ std::unique_ptr<alpacacore::CameraDriver> svbony_camera_after(alpacacore::test::
 
 }  // namespace
 
-TEST_CASE("SVBONY Camera Driver - with no camera the static getters answer their defaults",
+TEST_CASE("SVBONY Camera Driver - a camera that lists no bins answers MaxBinX and MaxBinY 1",
           "[svbony][camera][unit][fake-sdk]") {
     alpacacore::test::FakeSVBSDK sdk;
-    sdk.set_camera_present(false);
-    auto camera = alpacacore::vendor::svbony::create_svbony_camera(0, 0, sdk);
-    CHECK(camera->get_max_adu() == 0);
+    auto camera = svbony_camera_after(sdk, [&] { sdk.edit_camera([](auto& info) { info.supported_bins.clear(); }); });
     CHECK(camera->get_max_bin_x() == 1);
     CHECK(camera->get_max_bin_y() == 1);
-    CHECK(camera->get_sensor_type() == alpacacore::SensorType::Monochrome);
-    CHECK(camera->get_pixel_size_x() == 0.0);
-    CHECK(camera->get_pixel_size_y() == 0.0);
     CHECK(camera->get_exposure_resolution() == 0.000001);
     CHECK(camera->get_image_array_variant() == "Int32");
-    CHECK(camera->get_readout_modes() == std::vector<std::string>{"Normal"});
+    CHECK_FALSE(camera->get_has_shutter());
 }
 
 TEST_CASE("SVBONY Camera Driver - UniqueID is the serial once connected and an empty SDK version is absent",
@@ -1807,11 +1807,11 @@ TEST_CASE("SVBONY Camera Driver - an enumerate that fails at construction or on 
     alpacacore::test::FakeSVBSDK sdk;
     sdk.fail_next("enumerate_cameras");
     auto camera = alpacacore::vendor::svbony::create_svbony_camera(0, 0, sdk);
-    CHECK(camera->get_camera_x_size() == 0);  // the preload failed
+    CHECK_FALSE(camera->get_can_pulse_guide());  // the preload failed
     sdk.fail_next("enumerate_cameras");
     CHECK(camera->get_name() == "SVBONY Camera");  // the refresh failed too
     CHECK(camera->get_name() == "SVBONY Fake SVBONY Camera");
-    CHECK(camera->get_camera_x_size() == 16);
+    CHECK(camera->get_can_pulse_guide());
 }
 
 TEST_CASE("SVBONY Camera Driver - a connect tolerates failed default restore, warm-up, pixel-size and firmware calls",
@@ -2107,8 +2107,15 @@ TEST_CASE("SVBONY Camera Driver - PulseGuide on a camera without guiding support
     CHECK(code == alpacacore::AlpacaError::NotImplemented);
     CHECK(text == "Pulse guide not supported");
     require_alpaca_error([&] { camera->pulse_guide(4, 0); }, alpacacore::AlpacaError::InvalidValue);
-    CHECK_FALSE(camera->get_is_pulse_guiding());
     CHECK(sdk.call_count("pulse_guide") == 0);
+}
+
+TEST_CASE("SVBONY Camera Driver - IsPulseGuiding without a guide port is not implemented",
+          "[svbony][camera][unit][fake-sdk]") {
+    alpacacore::test::FakeSVBSDK sdk;
+    sdk.edit_camera([](auto& info) { info.supports_pulse_guide = false; });
+    auto camera = alpacacore::vendor::svbony::create_svbony_camera(0, 0, sdk);
+    alpacacore::test::check_is_pulse_guiding_without_port(*camera);
 }
 
 TEST_CASE("SVBONY Camera Driver - a pulse failure that is no AlpacaException is raised as a DriverException",
@@ -2136,14 +2143,14 @@ TEST_CASE("SVBONY Camera Driver - a PulseGuide whose drain cannot start changes 
           "[svbony][camera][unit][fake-sdk][issue2735]") {
     alpacacore::test::FakeSVBSDK sdk;
     auto camera = svbony_connected_camera(sdk);
-    alpacacore::vendor::svbony::set_pulse_spawn_for_testing(*camera, [](std::function<void()>) -> std::thread {
+    alpacacore::vendor::svbony::seams_for_testing(*camera).pulse_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
     CHECK(error_of([&] { camera->pulse_guide(0, 10); }).first == alpacacore::AlpacaError::DriverException);
     CHECK_FALSE(camera->get_is_pulse_guiding());
 
-    alpacacore::vendor::svbony::set_pulse_spawn_for_testing(
-        *camera, [](std::function<void()> fn) { return std::thread(std::move(fn)); });
+    alpacacore::vendor::svbony::seams_for_testing(*camera).pulse_spawn.set(
+        [](std::function<void()> fn) { return std::thread(std::move(fn)); });
     camera->pulse_guide(1, 10);
     REQUIRE(wait_until([&] { return !camera->get_is_pulse_guiding(); }));
     const auto pulses = sdk.pulses();
@@ -2259,6 +2266,7 @@ TEST_CASE("SVBONY Camera Driver - a loss reason with control characters reaches 
     CHECK(code == alpacacore::AlpacaError::NotConnected);
     CHECK(text == "gone??[31m");
     CHECK(camera->get_link_fault() == "gone??[31m");
+    alpacacore::test::check_camera_static_reads_not_connected(*camera);
 }
 
 // Falsified by: svbony_camera_driver.cpp:121 `opened_.load()` in the destructor reads false (the lost camera whose
@@ -2302,10 +2310,9 @@ TEST_CASE("SVBONY Camera Driver - a redundant Disconnect keeps the camera info r
           "[svbony][camera][unit][fake-sdk]") {
     alpacacore::test::FakeSVBSDK sdk;
     auto camera = alpacacore::vendor::svbony::create_svbony_camera(0, 0, sdk);
-    REQUIRE(camera->get_max_adu() == 4095);
+    REQUIRE(camera->get_can_pulse_guide());
     camera->set_connected(false);
-    CHECK(camera->get_max_adu() == 4095);
-    CHECK(camera->get_sensor_name() == "Fake SVBONY Camera");
+    CHECK(camera->get_can_pulse_guide());
     CHECK(sdk.call_count("stop_video_capture") == 0);
 }
 
@@ -2396,7 +2403,6 @@ TEST_CASE("SVBONY Camera Driver - a Disconnect clears the capabilities and the s
     CHECK_FALSE(camera->get_can_get_cooler_power());
     CHECK_FALSE(camera->get_can_fast_readout());
     CHECK_FALSE(camera->get_can_set_ccd_temperature());
-    CHECK(camera->get_readout_modes() == std::vector<std::string>{"Normal"});
     CHECK(camera->get_unique_id() == "SVBONY_0");
 }
 
@@ -2581,6 +2587,49 @@ TEST_CASE("SVBONY Camera Driver - a settings write right after a failed AbortExp
     CHECK(refused.second ==
           "SVBONY capture stop was not confirmed; retry AbortExposure or disconnect and reconnect before changing "
           "settings");
+}
+
+// Issue #3371. The body's own capture stop works, but its result lands after an AbortExposure could not confirm its
+// later stop: the newer result stands.
+// Falsified by: svbony_camera_driver.cpp record_body_capture_stop_locked() without its `capture_stop_epoch_ == seen`
+// test (the body's older result clears the unconfirmed stop and the next StartExposure is accepted)
+TEST_CASE("SVBONY Camera Driver - a body's capture stop does not clear a later AbortExposure's unconfirmed stop",
+          "[svbony][camera][unit][fake-sdk][capture-session][issue3371]") {
+    alpacacore::test::FakeSVBSDK sdk;
+    alpacacore::test::Latch body_stop;
+    std::atomic<bool> fail_abort{true};
+    std::atomic<bool> body_ended{false};
+    const auto test_thread = std::this_thread::get_id();
+    sdk.before_call = [&](const std::string& call) {
+        if (call != "stop_video_capture") return;
+        if (std::this_thread::get_id() == test_thread) {
+            if (!fail_abort) return;
+            throw alpacacore::AlpacaException("scripted SVBONY stop failure", alpacacore::AlpacaError::DriverException);
+        }
+        // Thread exit, not the stop's return, proves the body recorded its result.
+        struct ExitSignal {
+            std::atomic<bool>& flag;
+            ~ExitSignal() { flag = true; }
+        };
+        thread_local ExitSignal signal{body_ended};
+        body_stop.block();
+    };
+    auto camera = svbony_connected_camera(sdk);
+    alpacacore::test::ReleaseLatchOnExit release{body_stop};
+    camera->start_exposure(0.001, true);
+    REQUIRE(body_stop.wait_entered());
+
+    require_alpaca_error([&] { camera->abort_exposure(); }, alpacacore::AlpacaError::DriverException);
+    body_stop.release();
+    REQUIRE(wait_until([&] { return body_ended.load(); }));
+    const auto refused = error_of([&] { camera->start_exposure(0.001, true); });
+    CHECK(refused.first == alpacacore::AlpacaError::DriverException);
+    CHECK(refused.second.find("capture stop was not confirmed") != std::string::npos);
+
+    fail_abort = false;
+    camera->abort_exposure();  // retries the stop the camera could not confirm
+    camera->start_exposure(0.001, true);
+    wait_ready(*camera);
 }
 
 // Falsified by: svbony_camera_driver.cpp:984 `duration > kDefaultMaxPulseGuideMs` becomes `>=` (a pulse of exactly the
@@ -2802,6 +2851,34 @@ TEST_CASE("SVBONY Camera Driver - a camera index equal to the camera count is In
     CHECK(sdk.call_count("open_camera") == 0);
 }
 
+// The catalog factory hands the entry's cameraIndex to the driver. The fake lists one camera, so index 0 connects (a
+// constant 42 in place of the index would be refused as out of range) and index 1 is refused as out of range (a
+// constant 0 in place of the index would connect).
+//
+// Falsified by: svbony_catalog.cpp:28 `config.get(kSvbonyCameraIndex)` replaced with a constant 42 or 0 (Mull
+// cxx_replace_scalar_call_nz and _zr).
+TEST_CASE("SVBONY Camera Driver - the catalog factory passes the configured cameraIndex",
+          "[svbony][camera][unit][fake-sdk]") {
+    alpacacore::test::FakeSVBSDK sdk;
+    alpacacore::catalog::DeviceCatalog catalog;
+    alpacacore::catalog::register_svbony_schema(catalog);
+    alpacacore::catalog::register_svbony_camera_factory(catalog, sdk);
+    const alpacacore::catalog::DeviceKey key{"svbony", alpacacore::DeviceType::Camera};
+
+    alpacacore::catalog::DeviceConfig first;
+    first.set("cameraIndex", std::int64_t{0});
+    auto camera = catalog.create(key, first, 0);
+    camera->set_connected(true);
+    CHECK(camera->get_connected());
+    camera->set_connected(false);
+
+    alpacacore::catalog::DeviceConfig past_the_end;
+    past_the_end.set("cameraIndex", std::int64_t{1});
+    auto refused = catalog.create(key, past_the_end, 0);
+    require_alpaca_error([&] { refused->set_connected(true); }, alpacacore::AlpacaError::InvalidValue);
+    CHECK(sdk.call_count("open_camera") == 1);
+}
+
 // Falsified by: svbony_camera_driver.cpp:1698 `opened_.load()` in the first refresh guard replaced with false (a Name
 // read on a lost link enumerates the SDK).
 TEST_CASE("SVBONY Camera Driver - a Name read on a lost link does not enumerate",
@@ -2847,7 +2924,7 @@ TEST_CASE("SVBONY Camera Driver - a Name refresh that overlapped a connect keeps
         sdk.set_camera_name("Stale");
         hold.holds.at("enumerate_cameras").release = true;
         refresher.join();
-        CHECK(camera->get_sensor_name() == "Fake SVBONY Camera");
+        CHECK(camera->get_name() == "SVBONY Fake SVBONY Camera");
     }
     SECTION("a connect is still inside the SDK open") {
         connector = std::thread(
@@ -2856,7 +2933,7 @@ TEST_CASE("SVBONY Camera Driver - a Name refresh that overlapped a connect keeps
         sdk.set_camera_name("Stale");
         hold.holds.at("enumerate_cameras").release = true;
         refresher.join();
-        CHECK(camera->get_sensor_name() == "Fake SVBONY Camera");
+        CHECK(camera->get_name() == "SVBONY Fake SVBONY Camera");
         hold.holds.at("open_camera").release = true;
         connector.join();
         CHECK(camera->get_connected());
@@ -2875,3 +2952,14 @@ TEST_CASE("SVBONY Camera Driver - Gain and Offset take the ends of their ranges"
     camera->set_offset(0);
     CHECK(camera->get_offset() == 0);
 }
+
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+TEST_CASE("SVBONY Camera Driver - the test seams refuse another vendor's driver",
+          "[svbony][camera][unit][test-seams]") {
+    alpacacore::vendor::remotealpaca::RemoteDeviceConfig config;
+    config.host = "127.0.0.1";
+    config.port = 11111;
+    auto other = alpacacore::vendor::remotealpaca::create_remotealpaca_camera(0, config);
+    CHECK_THROWS_AS(alpacacore::vendor::svbony::seams_for_testing(*other), std::bad_cast);
+}
+#endif

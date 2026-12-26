@@ -106,9 +106,14 @@ jobs:
     needs: check
     if: needs.check.outputs.build == 'true'
     runs-on: ubuntu-24.04-arm
-    # The Release compile of AlpacaHTTP/tests/test_routing.cpp is the critical
+    # The Release compile of AlpacaHTTP/tests/test_routing.cpp was the critical
     # path: 16-20 min through 2026-11-22, 28 min on 2026-11-23, when the job
-    # hit the old 40 min bound with 4242 of 5775 tests passed (run 45176256685).
+    # hit the old 40 min bound with 4242 of 5775 tests passed (run 45176256685),
+    # 46 min on 2026-12-10 (run 48475717797), and over 69 min, cancelled at this
+    # bound, the same day (run 48612811744). At -O1 it still took 42 min, and over
+    # 69 min on 2026-12-17 (run 49954593651). #3747 built it at -O0; since #3751
+    # its main() is split into runners of about 1,000 lines in 20 files, which
+    # build at -O3 like the rest.
     timeout-minutes: 75
     steps:
       - name: Checkout
@@ -222,9 +227,9 @@ jobs:
     # Three shards, as ci.yml's build-vendors-shard: each builds the whole tree and runs every third test
     # (CTEST_SHARD, run_all_tests.sh), with its own rerun-alone verdict. One runner took 114 minutes on
     # 2026-12-07 (build 17 min, tests 81 min, rerun 15 min); the old bound was 150. A shard
-    # needs about 17 + 81 / 3 = 44 minutes plus a rerun; 90 leaves room for test_log_size_cap (836 s) and
-    # test_routing (704 s), which set the tail under ASan.
-    timeout-minutes: 90
+    # took 75 to 90 minutes on 2026-12-19 with no compiler cache (build 22, tests 55 to 58, rerun 2 to 10), and shard 3
+    # was cancelled at the old 90 in runs 50484392443 and 50545464536. test_routing (741 s) sets the tail under ASan.
+    timeout-minutes: 120
     strategy:
       # Every shard runs to the end, so one red shard does not hide another's failures.
       fail-fast: false
@@ -246,7 +251,7 @@ jobs:
             build-essential cmake ccache g++ catch2 meson pkg-config \
             libusb-1.0-0-dev libudev-dev libsystemd-dev libhidapi-dev \
             libltdl-dev libexif-dev libjpeg-dev libraw-dev \
-            nlohmann-json3-dev zlib1g-dev libcurl4-openssl-dev
+            nlohmann-json3-dev zlib1g-dev libcurl4-openssl-dev lld
 
       - name: Build libgpiod v2 from source
         # The pin is read from ci.yml, the one place it lives, so a bump cannot skew this job.
@@ -309,15 +314,17 @@ jobs:
         # As ci.yml's sanitizer step, with every vendor ON. CMake seeds the flags
         # from CXXFLAGS / LDFLAGS on a fresh configure and run_all_tests.sh wipes
         # its build tree first. -fno-sanitize-recover makes detected UB a hard failure.
-        # gold: with every vendor ON the ASan binary's text passed BFD ld's reach for its aarch64 long-branch stubs
-        # (R_AARCH64_CALL26 truncated, nightlies of 2026-12-07), as in ci.yml's coverage step (#3273).
+        # lld: with every vendor ON the ASan binary's text passed BFD ld's reach for its aarch64 long-branch stubs
+        # (R_AARCH64_CALL26 truncated, nightlies of 2026-12-07). gold linked it, but its binary's UBSan trace showed
+        # FakeIoptronSerial's constructor calling _M_get_allocator, where the code calls the std::string move
+        # constructor (#3654; not reproduced with gold 2.44 locally). lld places its own range-extension thunks.
         env:
           CMAKE_C_COMPILER_LAUNCHER: ccache
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
           CCACHE_MAXSIZE: 2G
           ALPACACORE_ENABLE_ALL_VENDORS: "ON"
           CXXFLAGS: "-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all"
-          LDFLAGS: "-fsanitize=address,undefined -fuse-ld=gold"
+          LDFLAGS: "-fsanitize=address,undefined -fuse-ld=lld"
           ASAN_OPTIONS: "abort_on_error=1:detect_leaks=1"
           LSAN_OPTIONS: "suppressions=${{ github.workspace }}/scripts/lsan_suppressions.txt"
           UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
@@ -344,12 +351,94 @@ jobs:
           path: ~/.cache/ccache
           key: ccache-nightly-sanitizers-${{ github.sha }}
 
+  mount-sequences:
+    name: Replayable mount sequences (${{ matrix.mount }}, arm64)
+    # Like fuzz-request, run even when main has not moved. This does not gate publication.
+    needs: check
+    runs-on: ubuntu-24.04-arm
+    container: debian:trixie
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mount: zwo
+            option: ZWO
+          - mount: onstep
+            option: ONSTEP
+          - mount: ioptron
+            option: IOPTRON
+          - mount: bisque
+            option: BISQUE
+          - mount: synscan
+            option: SYNSCAN
+          - mount: celestron
+            option: CELESTRON
+          - mount: skywatcher
+            option: SKYWATCHER
+          - mount: rainbowastro
+            option: RAINBOWASTRO
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git python3 g++ cmake ninja-build pkg-config catch2 \
+            libusb-1.0-0-dev libudev-dev libgpiod-dev nlohmann-json3-dev
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the mount's tests
+        env:
+          OPTION: ${{ matrix.option }}
+        run: |
+          cmake -G Ninja -S AlpacaCore -B AlpacaCore/build-nightly \
+            -DALPACACORE_ENABLE_ALL_VENDORS=OFF "-DALPACACORE_ENABLE_${OPTION}=ON" -DALPACACORE_BUILD_TESTS=ON
+          cmake --build AlpacaCore/build-nightly --target alpacacore_tests --parallel 4
+
+      - name: Run 128 fresh seeds and shrink the first failure
+        timeout-minutes: 40
+        env:
+          MOUNT: ${{ matrix.mount }}
+        run: |
+          python3 -m doctest scripts/nightly_mount_sequences.py
+          python3 scripts/nightly_mount_sequences.py AlpacaCore/build-nightly/tests/alpacacore_tests \
+            --mount "$MOUNT" --output "$RUNNER_TEMP/failure.json"
+
+      - name: Upload the seed and replay steps
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ${{ matrix.mount }}-mount-sequence
+          path: ${{ runner.temp }}/failure.json
+          if-no-files-found: warn
+          retention-days: 14
+
   fuzz-request:
-    name: Fuzz HTTP requests (arm64)
+    name: Fuzz ${{ matrix.target }} (arm64)
     # Run even when the check job finds that main has not moved.
     needs: check
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - request_parse
+          - discovery_probe
+          - celestron_aux_beacon
+          - remote_alpaca_reply
+          - skywatcher_udp_reply
+          - ioptron_reply
+          - zwo_mount_reply
+          - jackery_message
+          - celestron_frame
+          - weewx_reply
+          - openweather_reply
+          - allsky_image
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -363,27 +452,31 @@ jobs:
             clang libclang-rt-dev cmake ninja-build g++ pkg-config \
             libsystemd-dev nlohmann-json3-dev zlib1g-dev libcurl4-openssl-dev
 
-      - name: Build the instrumented request parser
+      - name: Build the instrumented parser
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
           cmake -G Ninja -S AlpacaHTTP -B AlpacaHTTP/build-fuzz \
             -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DALPACAHTTP_BUILD_FUZZERS=ON -DALPACAHTTP_BUILD_TESTS=OFF \
             -DALPACACORE_ENABLE_ALL_VENDORS=OFF -DALPACACORE_BUILD_TESTS=OFF
-          cmake --build AlpacaHTTP/build-fuzz --target fuzz_request_parse
+          cmake --build AlpacaHTTP/build-fuzz --target "fuzz_${TARGET}"
 
-      - name: Fuzz the request parser for five minutes
+      - name: Fuzz the parser for five minutes
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
-          cp -a AlpacaHTTP/fuzz/corpus/request_parse "${RUNNER_TEMP}/request-corpus"
-          mkdir -p "${RUNNER_TEMP}/request-fuzz-findings"
-          AlpacaHTTP/build-fuzz/fuzz_request_parse -max_total_time=300 -timeout=10 \
-            -artifact_prefix="${RUNNER_TEMP}/request-fuzz-findings/" "${RUNNER_TEMP}/request-corpus"
+          cp -a Alpaca*/fuzz/corpus/"${TARGET}" "${RUNNER_TEMP}/fuzz-corpus"
+          mkdir -p "${RUNNER_TEMP}/fuzz-findings"
+          "AlpacaHTTP/build-fuzz/fuzz_${TARGET}" -max_total_time=300 -timeout=10 \
+            -artifact_prefix="${RUNNER_TEMP}/fuzz-findings/" "${RUNNER_TEMP}/fuzz-corpus"
 
       - name: Upload failing inputs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: request-fuzz-findings
-          path: ${{ runner.temp }}/request-fuzz-findings/
+          name: ${{ matrix.target }}-fuzz-findings
+          path: ${{ runner.temp }}/fuzz-findings/
           if-no-files-found: ignore
           retention-days: 7
 

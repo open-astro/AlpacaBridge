@@ -28,8 +28,13 @@ namespace alpacacore::util {
 // file loads as 0, so Connect never fails on storage, and a failed save logs a
 // WARNING and returns false, so Sync can fail instead of losing the offset
 // (docs/decisions/0008).
+//
+// A driver that applies Reverse itself keeps that setting here too, as 0 or 1
+// under the device's key plus kMirrorSuffix.
 class RotatorSyncOffsetStore {
 public:
+    static constexpr const char* kMirrorSuffix = "/reverse";
+
     // Default file, relative to the working directory: config/rotator_sync_offsets.json.
     static std::string default_path();
 
@@ -56,8 +61,8 @@ public:
     // still returns the offset and leaves the legacy entry in place.
     static double load_or_adopt(const std::string& key, const std::string& legacy_key);
 
-    // Removes every GUID-shaped key (util::is_unique_id) that is not in
-    // @p live_unique_ids: the offsets of removed rotators. Driver-built legacy
+    // Removes every GUID-shaped key (util::is_unique_id), with or without
+    // kMirrorSuffix, that is not in @p live_unique_ids: the entries of removed rotators. Driver-built legacy
     // keys and kept non-GUID IDs (ZWO_UID_) are left alone. Returns how many entries went.
     static std::size_t prune_unknown_unique_ids(const std::set<std::string>& live_unique_ids);
 };

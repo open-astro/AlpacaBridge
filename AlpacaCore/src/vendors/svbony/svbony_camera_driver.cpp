@@ -107,6 +107,7 @@ public:
           roi_start_y_effective_(0),
           start_x_(0),
           start_y_(0) {
+        seams_.pulse_spawn.bind(pulse_slot_);
         preload_camera_info_locked();
     }
 
@@ -493,14 +494,18 @@ public:
     }
 
     int get_bin_x() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
         return bin_x_;
     }
 
     void set_bin_x(int bin_x) override { set_bin_locked(bin_x); }
 
     int get_bin_y() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
         return bin_y_;
     }
 
@@ -514,12 +519,16 @@ public:
     }
 
     int get_camera_x_size() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
         return camera_info_valid_ ? camera_info_.max_width : 0;
     }
 
     int get_camera_y_size() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
         return camera_info_valid_ ? camera_info_.max_height : 0;
     }
 
@@ -610,6 +619,7 @@ public:
     }
 
     double get_exposure_resolution() const override {
+        ensure_connected();
         return 0.000001;
     }
 
@@ -678,6 +688,7 @@ public:
     }
 
     bool get_has_shutter() const override {
+        ensure_connected();
         return false; // SVBONY cameras do not have mechanical shutters
     }
 
@@ -702,6 +713,7 @@ public:
     }
 
     std::string get_image_array_variant() const override {
+        ensure_connected();
         return "Int32";
     }
 
@@ -721,6 +733,9 @@ public:
         ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
         ensure_connected_locked();
+        if (!camera_info_valid_ || !camera_info_.supports_pulse_guide) {
+            throw AlpacaException("Pulse guide not supported", AlpacaError::PropertyNotImplemented);
+        }
         if (pulse_draining_.load()) {
             return true;
         }
@@ -745,19 +760,23 @@ public:
     }
 
     int get_max_adu() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
         if (!camera_info_valid_ || camera_info_.bit_depth <= 0) {
             return 0;
         }
-        if (link_.is_open() && (image_type_ == SVBImageType::Raw8 || image_type_ == SVBImageType::Y8 ||
-                                image_type_ == SVBImageType::Rgb24)) {
+        if (image_type_ == SVBImageType::Raw8 || image_type_ == SVBImageType::Y8 ||
+            image_type_ == SVBImageType::Rgb24) {
             return std::numeric_limits<std::uint8_t>::max();
         }
         return static_cast<int>((1ULL << camera_info_.bit_depth) - 1ULL);
     }
 
     int get_max_bin_x() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
         if (camera_info_.supported_bins.empty()) {
             return 1;
         }
@@ -770,14 +789,18 @@ public:
     }
 
     int get_num_x() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
         return num_x_;
     }
 
     void set_num_x(int num_x) override { set_roi_size_locked(num_x, std::nullopt); }
 
     int get_num_y() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
         return num_y_;
     }
 
@@ -819,7 +842,9 @@ public:
     }
 
     double get_pixel_size_x() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
         return camera_info_valid_ ? camera_info_.pixel_size_um : 0.0;
     }
 
@@ -828,12 +853,7 @@ public:
     }
 
     int get_readout_mode() const override {
-        ensure_connected();
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            ensure_connected_locked();
-            if (control_caps_.find(SVBControlType::FrameSpeedMode) == control_caps_.end()) return 0;
-        }
+        if (!has_frame_speed_mode()) return 0;
         return get_fast_readout() ? 1 : 0;
     }
 
@@ -852,19 +872,22 @@ public:
     }
 
     std::vector<std::string> get_readout_modes() const override {
-        if (can_get_control(SVBControlType::FrameSpeedMode)) {
+        if (has_frame_speed_mode()) {
             return {"Normal", "High Speed"};
         }
         return {"Normal"};
     }
 
+    // The SDK names the camera model, not the sensor part, and a model is not a sensor name (ICameraV4: "" if unknown).
     std::string get_sensor_name() const override {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return camera_info_valid_ ? camera_info_.name : std::string();  // unknown: "" (ICameraV4 SensorName)
+        ensure_connected();
+        return {};
     }
 
     SensorType get_sensor_type() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
         // image_type_ is Raw8 (the constructor) or a select_default_image_type() pick: Raw16, Raw8, Rgb24, Y16, Y8.
         if (!camera_info_valid_ || image_type_ == SVBImageType::Y8 || image_type_ == SVBImageType::Y16) {
             return SensorType::Monochrome;
@@ -898,14 +921,18 @@ public:
     }
 
     int get_start_x() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
         return start_x_;
     }
 
     void set_start_x(int start_x) override { set_start_pos_locked(start_x, std::nullopt); }
 
     int get_start_y() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
         return start_y_;
     }
 
@@ -1273,9 +1300,8 @@ public:
         return link_.consume_lost_at();
     }
 
-    void set_pulse_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        pulse_slot_.set_spawn_for_testing(std::move(spawn));
-    }
+    // The test seams, for seams_for_testing().
+    SvbonyCameraSeams& seams() { return seams_; }
 
 private:
     struct FrameConfig {
@@ -1294,6 +1320,7 @@ private:
     SVBSDK& sdk_;
     util::TaskClock& clock_;
     int device_number_;
+    SvbonyCameraSeams seams_;  // test seams, bound in the constructor; empty in production
     int camera_index_;
     int camera_id_;
     std::string serial_number_;
@@ -1733,6 +1760,14 @@ private:
         return control_caps_.find(type) != control_caps_.end();
     }
 
+    // ReadoutMode and ReadoutModes: NotConnected while disconnected, when the caps are empty.
+    bool has_frame_speed_mode() const {
+        ensure_connected();
+        std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected_locked();
+        return control_caps_.find(SVBControlType::FrameSpeedMode) != control_caps_.end();
+    }
+
     // Requires mutex_ held. The reference is only valid while the lock is.
     const SVBControlCaps& control_caps_or_throw_locked(SVBControlType type) const {
         auto it = control_caps_.find(type);
@@ -1985,11 +2020,7 @@ std::unique_ptr<CameraDriver> create_svbony_camera(int device_number, int camera
     return std::make_unique<SVBONYCameraDriver>(device_number, camera_index, sdk, clock);
 }
 
-void set_pulse_spawn_for_testing(CameraDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* svbony = dynamic_cast<SVBONYCameraDriver*>(&driver)) {
-        svbony->set_pulse_spawn_for_testing(std::move(spawn));
-    }
-}
+SvbonyCameraSeams& seams_for_testing(CameraDriver& driver) { return dynamic_cast<SVBONYCameraDriver&>(driver).seams(); }
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CameraDriver& driver) {
     return dynamic_cast<SVBONYCameraDriver&>(driver).consume_link_lost_at_for_testing();

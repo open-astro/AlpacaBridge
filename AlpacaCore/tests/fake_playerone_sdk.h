@@ -113,6 +113,16 @@ public:
         }
         open_count_.fetch_add(1);
     }
+    // The wrapper's check of an open another device holds: an open from before the replug is dead, and closing it is
+    // what lets the next open reach the camera.
+    void close_stale_open(int) override {
+        if (before_call) before_call("close_stale_open");
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (open_refs_ > 0 && (replugged_.load() || replugged_silently_.load())) {
+            replugged_ = false;
+            replugged_silently_ = false;
+        }
+    }
     bool camera_replugged(int) override {
         if (before_call) before_call("camera_replugged");
         return replugged_.load() || replugged_silently_.load() || left_usb_.load();
@@ -139,6 +149,8 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         if (auto* listed = find_listed_locked(camera_id)) {
             if (listed->open_refs > 0) --listed->open_refs;
+        } else if (camera_id != camera_.camera_id) {
+            return;  // no such camera: nothing closes, so open_count() and close_count() differ
         } else {
             if (downloads_in_flight_ != 0) close_during_download_.store(true);
             if (open_refs_ > 0) --open_refs_;
@@ -498,6 +510,10 @@ public:
     void set_bit_depth(int bit_depth) {
         std::lock_guard<std::mutex> lock(mutex_);
         camera_.bit_depth = bit_depth;
+    }
+    void set_sensor_model(std::string model) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        camera_.sensor_model = std::move(model);
     }
     void set_has_st4_port(bool has_port) {
         std::lock_guard<std::mutex> lock(mutex_);

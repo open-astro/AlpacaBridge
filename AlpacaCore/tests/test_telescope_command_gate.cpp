@@ -109,7 +109,7 @@ TelescopeCommandLimits limits_with(int pulse_max_ms, double rate_max, int axes) 
 
 }  // namespace
 
-TEST_CASE("Telescope command gate - PulseGuide refuses in the order argument, connected, parked, fault",
+TEST_CASE("Telescope command gate - PulseGuide refuses in the order argument, connected, parked, fault, tracking",
           "[util][command-gate]") {
     TelescopeCommandLimits limits = limits_with(9999, kInf, 2);
     limits.texts.pulse_direction = "direction";
@@ -136,7 +136,10 @@ TEST_CASE("Telescope command gate - PulseGuide refuses in the order argument, co
         {parked(), 0, 100, AlpacaError::InvalidWhileParked},
         {faulted(), 0, 100, AlpacaError::DriverException},
         {parked_and_faulted(), 0, 100, AlpacaError::InvalidWhileParked},
-        {tracking_off(), 0, 100, 0},  // PulseGuide does not need Tracking
+        {tracking_off(), 0, 100, AlpacaError::InvalidOperation},  // #3909
+        {tracking_off(), 0, 10000, AlpacaError::InvalidValue},
+        {State{true, true, false, false}, 0, 100, AlpacaError::InvalidWhileParked},
+        {State{true, false, true, false}, 0, 100, AlpacaError::DriverException},
     };
     for (const Row& row : rows) {
         RecordingChecks checks{row.state, {}};
@@ -290,7 +293,7 @@ TEST_CASE("Telescope command gate - a passing call runs each check once, in orde
     limits.pulse_guide_order = ParkedFaultOrder::FaultFirst;
     RecordingChecks pulse;
     alpacacore::util::check_pulse_guide(limits, 2, 500, pulse);
-    CHECK(pulse.calls == std::vector<std::string>{"connected", "fault", "parked"});
+    CHECK(pulse.calls == std::vector<std::string>{"connected", "fault", "parked", "tracking"});
 
     RecordingChecks move;
     CHECK_FALSE(alpacacore::util::check_move_axis(limits, 1, 0.5, move));
@@ -726,7 +729,7 @@ TEST_CASE("Telescope command gate - a family with no fault check runs the parked
     limits.slew_order = ParkedFaultOrder::NoFaultCheck;
     RecordingChecks pulse{faulted(), {}};
     alpacacore::util::check_pulse_guide(limits, 1, 100, pulse);
-    CHECK(pulse.calls == std::vector<std::string>{"connected", "parked"});
+    CHECK(pulse.calls == std::vector<std::string>{"connected", "parked", "tracking"});
     RecordingChecks move{faulted(), {}};
     CHECK_FALSE(alpacacore::util::check_move_axis(limits, 0, 1.0, move));
     CHECK(move.calls == std::vector<std::string>{"connected", "parked"});

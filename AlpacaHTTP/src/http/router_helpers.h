@@ -53,7 +53,7 @@ void wait_for_slew_end(const alpacacore::TelescopeDriver& telescope, std::chrono
 // effect beyond the driver: UTCDate steps the host clock (open-astro#401) and the three site setters rewrite
 // persisted config (#444). Returns the 403 to send, or std::nullopt when the request may proceed. Echoes
 // the client's ClientTransactionID (open-astro#384). Decision 0007 rule 2.
-std::optional<Response> reject_cross_origin_request(const Request& request, std::uint32_t client_tx_id,
-                                                    std::uint32_t server_tx_id, const char* what);
+std::optional<Response> reject_cross_origin_request(const Request& request, std::uint32_t server_tx_id,
+                                                    const char* what);
 
 }  // namespace alpacahttp

@@ -21,6 +21,7 @@
 #include <alpacacore/util/link_epoch.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/thermal_reading.h>
 #include <alpacacore/util/version_format.h>
 #include <alpacacore/vendor/touptek/touptek_camera_driver.h>
 #include <alpacacore/vendor/touptek/touptek_sdk_wrapper.h>
@@ -156,6 +157,7 @@ public:
           stream_clean_(false),
           pulse_guiding_(false),
           session_(branding_.label, clock_, kWatchdogMargin) {
+        seams_.pulse_spawn.bind(pulse_slot_);
         preload_camera_info();
     }
 
@@ -165,14 +167,12 @@ public:
         shutdown_connection();
         // The SDK stop first, then the join: the body must be gone before the camera closes (decision 0020 rule 5).
         session_.set_stopping(true);  // the broken frame wait is not kept as a failure
-        std::function<void()> gap_hook;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             closing_ = true;
             stop_unclean_stream_locked();
-            gap_hook = disconnect_gap_hook_;
         }
-        if (gap_hook) gap_hook();  // test seam: the window closing_ guards
+        seams_.disconnect_gap.run_noexcept();  // test seam: the window closing_ guards
         session_.disconnect_and_join();
         stop_thermal_poller();
         pulse_slot_.cancel_all_and_join();
@@ -274,7 +274,6 @@ public:
             // session: it raises NotConnected and runs no body. The join runs
             // without mutex_ (the body takes mutex_).
             session_.set_stopping(true);
-            std::function<void()> gap_hook;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 closing_ = true;  // set with the stop: no StartExposure parks a body after it
@@ -282,9 +281,8 @@ public:
                     format_dirty_ = true;
                     roi_dirty_ = true;
                 }
-                gap_hook = disconnect_gap_hook_;
             }
-            if (gap_hook) gap_hook();  // test seam: the window closing_ guards
+            seams_.disconnect_gap();  // test seam: the window closing_ guards
             session_.disconnect_and_join();
             // The poller takes mutex_ on every tick, so stop and join its slot
             // out here too -- before mutex_ is taken and the handle closed.
@@ -300,7 +298,7 @@ public:
         // pending disconnect by staying down. Both read the snapshot above: a Connect that found the link open
         // stays a no-op if a loss lands now, and the poller or the next call closes it (no teardown ran here).
         if (connected && consume_pending_disconnect(open)) {
-            return;
+            return;  // the task's tail runs the Disconnect, which clears closing_ and closes a lost link's handle
         }
         if (connected == open && (connected || !lost)) {
             // Connect/disconnect are idempotent (ASCOM): a redundant call while
@@ -331,6 +329,7 @@ public:
                 close_held_handle();
             }
             (void)link_.begin_connect();
+            removed_event_ = false;  // any earlier handle is closed: only this open's events count
             // Enumerate and resolve the target camera.
             auto cameras = sdk.enumerate_cameras();
             if (cameras.empty()) {
@@ -383,6 +382,8 @@ public:
             std::string hardware;
             std::string fpga;
             std::string production_date;
+            std::optional<bool> cooler_on;
+            std::optional<int> cooler_target;
             try {
                 sdk.put_trigger_mode(handle, 1);  // software trigger
 
@@ -435,17 +436,26 @@ public:
                 // Shown beside the firmware in the web UI only (issue #1997); a
                 // model that cannot answer one leaves it out, and never fails the
                 // connect over it.
-                const auto best_effort = [&](const char* what, auto read) {
+                const auto best_effort = [&](const char* what, auto read) -> decltype(read()) {
                     try {
                         return read();
                     } catch (const std::exception& e) {
                         ALPACA_LOG_DEBUG(branding_.label, std::string(what) + " failed: " + e.what());
-                        return std::string();
+                        return {};
                     }
                 };
                 hardware = best_effort("get_HwVersion", [&] { return sdk.get_hw_version(handle); });
                 fpga = best_effort("get_FpgaVersion", [&] { return sdk.get_fpga_version(handle); });
                 production_date = best_effort("get_ProductionDate", [&] { return sdk.get_production_date(handle); });
+                // What CoolerOn and SetCCDTemperature answer during an exposure (cooler_read).
+                if (info.supports_cooler) {
+                    cooler_on =
+                        best_effort("get_Option(TEC)", [&] { return std::optional(sdk.get_tec_enable(handle)); });
+                }
+                if (info.supports_tec_onoff) {
+                    cooler_target = best_effort("get_Option(TECTARGET)",
+                                                [&] { return std::optional(sdk.get_tec_target_deciC(handle)); });
+                }
 
                 sdk.start_pull_mode(handle, &ToupTekCameraDriver::on_event_static, this);
             } catch (const AlpacaException&) {
@@ -481,9 +491,13 @@ public:
                 // this only differs from the raw size on an odd-dimension sensor.
                 num_x_ = camera_info_.max_width & ~1;
                 num_y_ = camera_info_.max_height & ~1;
-                roi_dirty_ = false;
-                format_dirty_ = false;
+                // The first exposure writes both: the camera keeps the last session's binning and ROI while the
+                // thermal switch holds the shared handle open, and what a new open resets is not documented.
+                roi_dirty_ = true;
+                format_dirty_ = true;
                 reset_connection_state_locked();
+                cooler_on_.value = cooler_on;
+                cooler_target_.value = cooler_target;
                 // start_pull_mode above established a reusable stream. A client
                 // may send AbortExposure while no exposure is active (PHD2 does
                 // this when Loop stops); that must not tear this stream down.
@@ -491,6 +505,9 @@ public:
                 // The disconnect closed the session (decision 0020 rule 8).
                 session_.open();
                 link_.publish_open();
+                if (removed_event_) {
+                    note_removed_event();  // the camera left while it was being opened; the poller closes the handle
+                }
             }
             // Started with mutex_ released (never joined here -- see the top of
             // this function); its first tick primes the caches before the
@@ -509,6 +526,10 @@ public:
         // waits on readout_mutex_ (decision 0016 item 6). The exposure body is
         // already joined (disconnect_and_join() above), which also cleared the
         // image, the kept failure and LastExposure*.
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (link_.is_open()) send_held_cooler_writes_locked();
+        }
         close_held_handle();
     }
 
@@ -560,12 +581,16 @@ public:
     }
 
     int get_bin_x() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return bin_;
     }
     void set_bin_x(int bin_x) override { set_bin_locked(bin_x); }
     int get_bin_y() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return bin_;
     }
     void set_bin_y(int bin_y) override { set_bin_locked(bin_y); }
@@ -576,11 +601,15 @@ public:
     }
 
     int get_camera_x_size() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return camera_info_valid_ ? camera_info_.max_width : 0;
     }
     int get_camera_y_size() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return camera_info_valid_ ? camera_info_.max_height : 0;
     }
 
@@ -608,12 +637,15 @@ public:
     // times the FIRST DeviceState after connect, so an on-demand cache cannot
     // help. A background poller (thermal_poll_loop) refreshes the readings every
     // kThermalPollInterval; the getters serve the cached value while it is
-    // younger than kThermalCacheMaxAge and fall back to a live read otherwise.
+    // younger than kThermalCacheMaxAge and fall back to a live read otherwise
+    // (during an exposure: cache_serves_locked).
     double get_ccd_temperature() const override {
         ensure_connected();
         auto& sdk = sdk_;
-        return with_handle([&](HToupcam h) {
-            if (!cache_fresh_locked(temperature_cache_valid_, temperature_cache_time_)) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        refuse_thermal_read_while_closing_locked();
+        return with_handle_locked([&](HToupcam h) {
+            if (!cache_serves_locked(temperature_cache_valid_, temperature_cache_time_, "CCDTemperature")) {
                 read_temperature_locked(h, sdk);
             }
             return temperature_cache_c_;
@@ -623,14 +655,12 @@ public:
     bool get_cooler_on() const override {
         ensure_connected();
         require_cooler();
-        auto& sdk = sdk_;
-        return with_handle([&](HToupcam h) { return sdk.get_tec_enable(h); });
+        return cooler_read(cooler_on_, "CoolerOn", [this](HToupcam h) { return sdk_.get_tec_enable(h); });
     }
     void set_cooler_on(bool cooler_on) override {
         ensure_connected();
         require_cooler();
-        auto& sdk = sdk_;
-        with_handle([&](HToupcam h) { sdk.put_tec_enable(h, cooler_on); });
+        cooler_write(cooler_on_, cooler_on, [this](HToupcam h, bool on) { sdk_.put_tec_enable(h, on); });
     }
     double get_cooler_power() const override {
         ensure_connected();
@@ -642,11 +672,18 @@ public:
         // once per connection. A failed live read propagates (issue #3377).
         int v = 0;
         int vmax = 0;
-        with_handle([&](HToupcam h) {
-            if (!cache_fresh_locked(tec_cache_valid_, tec_cache_time_)) read_tec_voltage_locked(h, sdk);
-            v = tec_voltage_deciV_;
-            vmax = tec_voltage_max_deciV_;
-        });
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            refuse_thermal_read_while_closing_locked();
+            with_handle_locked([&](HToupcam h) {
+                if (cooler_on_.value == false) return;  // ICameraV4: zero while CoolerOn is false
+                if (!cache_serves_locked(tec_cache_valid_, tec_cache_time_, "CoolerPower")) {
+                    read_tec_voltage_locked(h, sdk);
+                }
+                v = tec_voltage_deciV_;
+                vmax = tec_voltage_max_deciV_;
+            });
+        }
         if (vmax <= 0) return 0.0;
         double pct = (static_cast<double>(v) / static_cast<double>(vmax)) * 100.0;
         if (pct < 0.0) pct = 0.0;
@@ -673,7 +710,10 @@ public:
         auto r = with_handle([&](HToupcam h) { return sdk.get_exposure_range(h); });
         return static_cast<double>(r.min_us) / 1'000'000.0;
     }
-    double get_exposure_resolution() const override { return 0.000001; }
+    double get_exposure_resolution() const override {
+        ensure_connected();
+        return 0.000001;
+    }
 
     bool get_fast_readout() const override {
         ensure_connected();
@@ -709,15 +749,14 @@ public:
         // than a pre-lock snapshot. Lock order mutex_ -> readout_mutex_ -> SDK.
         std::lock_guard<std::mutex> lock(mutex_);
         std::lock_guard<std::mutex> rlock(readout_mutex_);
-        if (!handle_) {
-            throw AlpacaException("Camera not connected", AlpacaError::NotConnected);
-        }
-        auto range = sdk.get_gain_range(handle_);
-        if (gain < range.min || gain > range.max) {
-            throw AlpacaException("Gain out of range", AlpacaError::InvalidValue);
-        }
-        ensure_not_exposing();
-        sdk.put_gain(handle_, static_cast<unsigned short>(gain));
+        with_handle_locked([&](HToupcam h) {
+            auto range = sdk.get_gain_range(h);
+            if (gain < range.min || gain > range.max) {
+                throw AlpacaException("Gain out of range", AlpacaError::InvalidValue);
+            }
+            ensure_not_exposing();
+            sdk.put_gain(h, static_cast<unsigned short>(gain));
+        });
     }
     int get_gain_max() const override {
         ensure_connected();
@@ -734,7 +773,10 @@ public:
         throw AlpacaException("Gain descriptions not supported", AlpacaError::PropertyNotImplemented);
     }
 
-    bool get_has_shutter() const override { return false; }
+    bool get_has_shutter() const override {
+        ensure_connected();
+        return false;
+    }
 
     double get_heat_sink_temperature() const override {
         ensure_connected();
@@ -752,7 +794,10 @@ public:
         }
         return *image;
     }
-    std::string get_image_array_variant() const override { return "Int32"; }
+    std::string get_image_array_variant() const override {
+        ensure_connected();
+        return "Int32";
+    }
 
     bool get_image_ready() const override {
         ensure_connected();
@@ -763,12 +808,24 @@ public:
     // A failed read is never "finished" (issue #3835): a client waiting for the pulse would move on while the camera
     // may still be pulsing. A lost link raises NotConnected with the loss reason, any other failure the SDK's error.
     bool get_is_pulse_guiding() const override {
-        ensure_connected();  // disconnected or lost: NotConnected, with the loss reason when there is one (#3831)
+        ensure_connected();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            ensure_connected();
+            if (!camera_info_valid_ || !camera_info_.supports_pulse_guide) {
+                throw AlpacaException("Pulse guide not supported", AlpacaError::PropertyNotImplemented);
+            }
+        }
         if (!pulse_guiding_.load()) return false;
         try {
-            auto& sdk = sdk_;
-            bool guiding = with_handle([&](HToupcam h) { return sdk.is_guiding(h); });
-            if (!guiding) pulse_guiding_.store(false);
+            // The flag is cleared under the mutex_ hold of the read: a PulseGuide sends its pulse under mutex_ before
+            // it sets the flag, so an answer about the pulse before never clears the flag of the next one.
+            const bool guiding = with_handle([&](HToupcam h) {
+                const bool running = sdk_.is_guiding(h);
+                if (!running) pulse_guiding_.store(false);
+                return running;
+            });
+            seams_.guiding_read();  // test seam: the next PulseGuide lands here
             return guiding;
         } catch (const std::exception& e) {
             if (util::is_link_loss(e)) throw;
@@ -790,13 +847,17 @@ public:
     }
 
     int get_max_adu() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         if (!camera_info_valid_ || camera_info_.bit_depth_max <= 0) return 0;
         return static_cast<int>((1ULL << camera_info_.bit_depth_max) - 1ULL);
     }
 
     int get_max_bin_x() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         if (camera_info_.supported_bins.empty()) return 1;
         return *std::max_element(camera_info_.supported_bins.begin(),
                                  camera_info_.supported_bins.end());
@@ -804,12 +865,16 @@ public:
     int get_max_bin_y() const override { return get_max_bin_x(); }
 
     int get_num_x() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return num_x_;
     }
     void set_num_x(int num_x) override { set_roi_size_locked(num_x, std::nullopt); }
     int get_num_y() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return num_y_;
     }
     void set_num_y(int num_y) override { set_roi_size_locked(std::nullopt, num_y); }
@@ -838,16 +903,15 @@ public:
         // offset_max_value() (which would re-take mutex_).
         std::lock_guard<std::mutex> lock(mutex_);
         std::lock_guard<std::mutex> rlock(readout_mutex_);
-        if (!handle_) {
-            throw AlpacaException("Camera not connected", AlpacaError::NotConnected);
-        }
-        ensure_blacklevel_supported_locked();  // same mutex_ hold as the write
-        const int max = sdk.get_blacklevel_max(handle_, camera_info_.bit_depth_max);
-        if (offset < 0 || offset > max) {
-            throw AlpacaException("Offset out of range", AlpacaError::InvalidValue);
-        }
-        ensure_not_exposing();
-        sdk.put_blacklevel(handle_, offset);
+        with_handle_locked([&](HToupcam h) {
+            ensure_blacklevel_supported_locked();  // same mutex_ hold as the write
+            const int max = sdk.get_blacklevel_max(h, camera_info_.bit_depth_max);
+            if (offset < 0 || offset > max) {
+                throw AlpacaException("Offset out of range", AlpacaError::InvalidValue);
+            }
+            ensure_not_exposing();
+            sdk.put_blacklevel(h, offset);
+        });
     }
     int get_offset_max() const override {
         ensure_connected();
@@ -873,11 +937,15 @@ public:
     }
 
     double get_pixel_size_x() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return camera_info_valid_ ? camera_info_.pixel_size_um_x : 0.0;
     }
     double get_pixel_size_y() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return camera_info_valid_ ? camera_info_.pixel_size_um_y : 0.0;
     }
 
@@ -885,7 +953,7 @@ public:
     // Full Well hardware modes into one flat, NINA-friendly dropdown. Each mode
     // fully specifies the state it applies on both axes, so reads round-trip to a
     // stable index. Cameras with neither capability keep the single "Normal"
-    // mode and behave exactly as before. See readout_mode_specs().
+    // mode and behave exactly as before. See readout_mode_specs_locked().
     int get_readout_mode() const override {
         ensure_connected();  // ASCOM: properties throw NotConnected when
                              // disconnected — even the single-mode early return
@@ -905,17 +973,16 @@ public:
             // w.r.t. set_readout_mode's two-step CG+HFW apply.
             std::lock_guard<std::mutex> lock(mutex_);
             std::lock_guard<std::mutex> rlock(readout_mutex_);
-            if (!handle_) {
-                throw AlpacaException("Camera not connected", AlpacaError::NotConnected);
-            }
             specs = readout_mode_specs_locked();
             const bool has_cg = camera_info_valid_ && camera_info_.supports_cg;
             const bool has_hfw = camera_info_valid_ && camera_info_.supports_high_fullwell;
             // Normal-only camera: neither axis exists, so no SDK register read is
             // issued (cur_cg/cur_hfw stay at their defaults) — the size==1 shortcut
             // below then reports mode 0 without a wasted round-trip.
-            cur_cg = has_cg ? sdk.get_cg(handle_) : 0;
-            cur_hfw = has_hfw && sdk.get_high_fullwell(handle_) != 0;
+            with_handle_locked([&](HToupcam h) {
+                cur_cg = has_cg ? sdk.get_cg(h) : 0;
+                cur_hfw = has_hfw && sdk.get_high_fullwell(h) != 0;
+            });
         }
         if (specs.size() == 1) {
             return 0;  // Only "Normal".
@@ -957,37 +1024,33 @@ public:
         }
         // Then the connection (handle_ and the link change together under mutex_),
         // so a Normal-only camera still throws NotConnected rather than succeeding.
-        if (!handle_) {
-            throw AlpacaException("Camera not connected", AlpacaError::NotConnected);
-        }
-        const auto& s = specs[static_cast<std::size_t>(mode)];
-        ensure_not_exposing();
-        // A single "Normal" mode sets neither axis: no SDK write, but the
-        // ensure_not_exposing() check above still rejects a mid-exposure change.
-        //
-        // Write order matters when LEAVING High Full Well: disable HFW before
-        // writing CG, in case the firmware treats the two as mutually exclusive
-        // and rejects OPTION_CG while OPTION_HIGH_FULLWELL is still enabled —
-        // that would throw with only half the mode applied (camera stuck in
-        // HFW). Entering HFW keeps the CG-first order for the same reason.
-        if (s.set_hfw && !s.hfw) {
-            sdk.put_high_fullwell(handle_, false);
-        }
-        if (s.set_cg) {
-            sdk.put_cg(handle_, s.cg);
-        }
-        if (s.set_hfw && s.hfw) {
-            sdk.put_high_fullwell(handle_, true);
-        }
+        with_handle_locked([&](HToupcam h) {
+            const auto& s = specs[static_cast<std::size_t>(mode)];
+            ensure_not_exposing();
+            // A single "Normal" mode sets neither axis: no SDK write, but the
+            // ensure_not_exposing() check above still rejects a mid-exposure change.
+            //
+            // Write order matters when LEAVING High Full Well: disable HFW before
+            // writing CG, in case the firmware treats the two as mutually exclusive
+            // and rejects OPTION_CG while OPTION_HIGH_FULLWELL is still enabled —
+            // that would throw with only half the mode applied (camera stuck in
+            // HFW). Entering HFW keeps the CG-first order for the same reason.
+            if (s.set_hfw && !s.hfw) {
+                sdk.put_high_fullwell(h, false);
+            }
+            if (s.set_cg) {
+                sdk.put_cg(h, s.cg);
+            }
+            if (s.set_hfw && s.hfw) {
+                sdk.put_high_fullwell(h, true);
+            }
+        });
     }
     std::vector<std::string> get_readout_modes() const override {
-        // Deliberately NO connection check: every other camera driver (ZWO, QHY,
-        // SVBONY, Player One) returns a static/cached list while disconnected,
-        // and imaging clients (NINA/APT/SGPro) read ReadoutModes during device
-        // enumeration before connecting to populate dropdowns. Disconnected, the
-        // list derives from the start-up or last-connect camera_info_ caps (or just "Normal");
-        // the index getter/setter still require a live handle.
-        const auto specs = readout_mode_specs();
+        ensure_connected();
+        std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
+        const auto specs = readout_mode_specs_locked();
         std::vector<std::string> names;
         names.reserve(specs.size());
         for (const auto& s : specs) {
@@ -996,45 +1059,51 @@ public:
         return names;
     }
 
+    // The SDK names the camera model, not the sensor part, and a model is not a sensor name (ICameraV4: "" if unknown).
     std::string get_sensor_name() const override {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (camera_info_valid_ && !camera_info_.model_name.empty()) {
-            return camera_info_.model_name;
-        }
-        return std::string();  // unknown: "" (ICameraV4 SensorName)
+        ensure_connected();
+        return {};
     }
     SensorType get_sensor_type() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         if (!camera_info_valid_ || !camera_info_.is_color) return SensorType::Monochrome;
         return SensorType::RGGB;
     }
 
     double get_set_ccd_temperature() const override {
         ensure_connected();
-        auto& sdk = sdk_;
-        int t = with_handle([&](HToupcam h) { return sdk.get_tec_target_deciC(h); });
+        require_ccd_setpoint();
+        const int t = cooler_read(cooler_target_, "SetCCDTemperature",
+                                  [this](HToupcam h) { return sdk_.get_tec_target_deciC(h); });
         return static_cast<double>(t) / 10.0;
     }
     void set_set_ccd_temperature(double temperature) override {
         util::check_ccd_setpoint(temperature);
-        // The TEC target is an int of tenths: refuse NaN and what would wrap into range rather than set another target.
+        // The TEC target is an int of tenths: refuse NaN and what would wrap into range rather than set another target,
+        // and -2730 or below, which selects the model's default target (toupcam.h, TOUPCAM_OPTION_TECTARGET).
         const double tenths = std::round(temperature * 10.0);
-        if (!(tenths >= std::numeric_limits<int>::min() && tenths <= std::numeric_limits<int>::max())) {
+        if (!(tenths > kTecTargetDefaultDeciC && tenths <= std::numeric_limits<int>::max())) {
             throw AlpacaException("CCD temperature is out of range", AlpacaError::InvalidValue);
         }
         ensure_connected();
-        const int deci = static_cast<int>(tenths);
-        auto& sdk = sdk_;
-        with_handle([&](HToupcam h) { sdk.put_tec_target_deciC(h, deci); });
+        require_ccd_setpoint();
+        cooler_write(cooler_target_, static_cast<int>(tenths),
+                     [this](HToupcam h, int deci) { sdk_.put_tec_target_deciC(h, deci); });
     }
 
     int get_start_x() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return start_x_;
     }
     void set_start_x(int start_x) override { set_start_pos_locked(start_x, std::nullopt); }
     int get_start_y() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return start_y_;
     }
     void set_start_y(int start_y) override { set_start_pos_locked(std::nullopt, start_y); }
@@ -1107,20 +1176,31 @@ public:
     // --- Background thermal poller ---------------------------------------
     // All cache fields are guarded by mutex_ (callers hold it via with_handle).
 
-    // During an exposure the last reading is served regardless of age: no
-    // thermal USB control transfer may be issued while a frame is pending
+    // The session counts a Disconnect as an exposure body until its join ends, so cache_serves_locked() would name an
+    // exposure that may not exist. Outside with_handle_locked(), which takes a NotConnected for a lost link.
+    void refuse_thermal_read_while_closing_locked() const {
+        if (closing_) link_.throw_not_connected("Camera not connected");
+    }
+
+    // True: the getter serves the cached value. False: it reads the camera.
+    // No thermal USB control transfer may be issued while a frame is pending
     // (measured with Toupcam_WaitImageV4 parked: the SDK answers E_UNEXPECTED /
-    // drops the frame, seen on the ATR585M at bin 3-4), and a 1-3 s old
-    // temperature is harmless.
+    // drops the frame, seen on the ATR585M at bin 3-4). So during an exposure
+    // the last reading is served until util::kThermalReadingLimit, and after
+    // that (or with no reading at all) the getter throws InvalidOperation
+    // instead of reading (issue #3924).
     // Freshness is tracked PER quantity (temperature vs TEC voltage): a
     // temperature-only fallback read must not mark the TEC reading fresh, or
     // DeviceState (temperature first, then CoolerPower) right after connect
-    // would serve the zero-initialised TEC values -- and keep serving them for
-    // a whole exposure, since the freshness check is bypassed while exposing.
-    bool cache_fresh_locked(bool valid, util::TaskClock::clock::time_point stamped) const {
-        if (!valid) return false;
-        if (exposure_body_running()) return true;
-        return clock_.now() - stamped < kThermalCacheMaxAge;
+    // would serve the zero-initialised TEC values.
+    bool cache_serves_locked(bool valid, util::TaskClock::clock::time_point stamped, const char* member) const {
+        std::optional<std::chrono::nanoseconds> age;
+        if (valid) age = clock_.now() - stamped;
+        if (exposure_body_running()) {
+            util::require_current_thermal_reading(age, member);
+            return true;
+        }
+        return age && *age < kThermalCacheMaxAge;
     }
 
     // Each live read stamps only its own reading, so a getter's fallback read
@@ -1160,13 +1240,14 @@ public:
             first = false;
             if (ctx.stop_reason() != util::StopReason::None) return;
             // Never touch the SDK while a frame is integrating (see
-            // cache_fresh_locked); the cache just ages until it ends.
+            // cache_serves_locked); the cache just ages until it ends.
             HToupcam lost_handle = nullptr;
             util::LostLinkLatch::Word captured = link_.load();
             try {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (!handle_) return;
                 if (exposure_body_running()) continue;
+                if (link_.is_open()) send_held_cooler_writes_locked();
                 // A StartExposure between its reservation and session_.start() has no body yet but will read handle_.
                 if (!link_.is_open() && session_.starting()) continue;
                 if (!link_.is_open()) {
@@ -1218,19 +1299,10 @@ public:
         // write cannot slip in before session_.start() has published Exposing; a second start is refused.
         util::CaptureReservation reservation;
         int active_bin = 0;
-        int active_start_x = 0;
-        int active_start_y = 0;
         int active_num_x = 0;
         int active_num_y = 0;
-        // Frame size the SDK will report for that ROI (see below): the body
-        // treats anything smaller as a malformed frame.
-        int expected_w = 0;
-        int expected_h = 0;
-        // Sensor-coordinate ROI actually programmed into the SDK (see below).
-        unsigned roi_x = 0;
-        unsigned roi_y = 0;
-        unsigned roi_w = 0;
-        unsigned roi_h = 0;
+        AxisRoi axis_x;
+        AxisRoi axis_y;
         bool dirty_format = false;
         bool dirty_roi = false;
         bool active_16bit = true;
@@ -1249,6 +1321,12 @@ public:
             }
             // Validate before refusing or stopping anything.
             validate_exposure_roi_locked();
+            // Before the trigger, so back-to-back exposures do not keep a cooler write waiting. Not while an exposure
+            // or its body holds the camera: the reservation below then refuses, or the write waits for the poller.
+            if (!session_.settings_locked()) {
+                send_held_cooler_writes_locked();
+                if (!link_.is_open()) link_.throw_not_connected("Not connected");
+            }
             reservation = session_.reserve();
             // A body the watchdog failed can still be in an SDK call: stop its stream
             // now (decision 0020 rule 5), before the snapshot, because the stop
@@ -1264,90 +1342,13 @@ public:
             // the geometry so the body's bits/pitch/buffer stay consistent.
             active_16bit = camera_info_.bit_depth_max > 8;
             active_bin = bin_;
-            active_start_x = start_x_;
-            active_start_y = start_y_;
             active_num_x = num_x_;
             active_num_y = num_y_;
             dirty_format = format_dirty_;
             dirty_roi = roi_dirty_;
 
-            // Bound the binned dimensions by the EVEN sensor size, not the raw
-            // size. Toupcam_put_Roi requires an even sensor-coordinate span, so
-            // the largest deliverable binned width is floor(even_max/bin); a
-            // client that requested floor(raw/bin) on an odd-width sensor would
-            // otherwise ask for a span that, once even-rounded, exceeds the
-            // sensor and clamps back to fewer than num columns (a black edge
-            // column). Deriving max from the even size makes that unreachable.
-            const int even_max_w = camera_info_.max_width & ~1;
-            const int even_max_h = camera_info_.max_height & ~1;
-
-            // Toupcam_put_Roi requires an even sensor-coordinate offset, width,
-            // and height, and the ROI must fit the sensor. The binned span is
-            // (num * bin); for odd bin factors that product can be odd (e.g.
-            // 3x3 → 4167), which the SDK rejects — no frame is delivered and
-            // ImageReady never sets. Round the span UP to even and the offset
-            // DOWN to even. If the +1 pad pushes the right/bottom edge past the
-            // sensor, shift the even offset left/up by the overflow (at most
-            // one sensor pixel) instead of shrinking the span. What the SDK
-            // then delivers for the span is worked out below (expected_w/h);
-            // the pixel buffer is sized from that, not from num.
-            int span_w = active_num_x * active_bin;
-            int span_h = active_num_y * active_bin;
-            span_w += (span_w & 1);
-            span_h += (span_h & 1);
-            // Defensive only: with max_w/max_h derived from the even sensor size
-            // above, ceil_even(num*bin) <= even_max, so these clamps never fire.
-            if (span_w > even_max_w) span_w = even_max_w;
-            if (span_h > even_max_h) span_h = even_max_h;
-            int roi_x_i = (active_start_x * active_bin) & ~1;
-            int roi_y_i = (active_start_y * active_bin) & ~1;
-            // Digital binning ALSO rounds the OUTPUT size down to even
-            // (toupcam.h, TOUPCAM_OPTION_BINNING: "640/3 to get 212"), so an odd
-            // NumX/NumY at bin >= 2 comes back one pixel short of num even though
-            // the sensor span above was even (#977, measured on the SC571CC and
-            // SC715C: span 2002 at bin 2 delivers 1000, not 1001). Where the
-            // sensor has the room, grow the span to the next even OUTPUT size
-            // ((num+1)*bin) at the requested origin: the SDK then delivers
-            // num+1 real pixels and the buffer stride crops the last one (see
-            // the NB below). Where it does not fit (num is the odd maximum of
-            // the axis, e.g. 4168/3 = 1389, or an edge-touching sub-frame), keep
-            // the ungrown span: the SDK delivers num-1 and frame_image
-            // fills the one missing edge row/column from its neighbour, since
-            // that pixel does not exist on the sensor. The origin is never
-            // moved by a whole binned pixel to make the grown span fit.
-            if (active_bin >= 2 && (active_num_x & 1)) {
-                const int grown = (active_num_x + 1) * active_bin;
-                if (roi_x_i + grown <= even_max_w) span_w = grown;
-            }
-            if (active_bin >= 2 && (active_num_y & 1)) {
-                const int grown = (active_num_y + 1) * active_bin;
-                if (roi_y_i + grown <= even_max_h) span_h = grown;
-            }
-            // NB: at bin 1 an odd NumX/NumY (the +1 even pad), and at bin >= 2 the
-            // grown span, make the SDK frame one pixel wider/taller than
-            // requested, so got_w/got_h from PullImageV4 can exceed
-            // active_num_x/active_num_y — this is NOT an off-by-one. The body
-            // lays the frame out at that wider stride and frame_image reads
-            // the first active_num_x columns of each row (the SDK rejects a
-            // rowPitch shorter than the delivered row with E_INVALIDARG, measured
-            // on the GPCMOS01200KPF, so the stride can never be the requested
-            // width). Reported NumX/NumY stay = active_num_x/y.
-            // What the SDK will report for this ROI: the even-padded span at bin
-            // 1, floor(span/bin) rounded down to even otherwise. The body
-            // rejects anything smaller as a malformed frame (#913); a value one
-            // below num is the documented edge fill, never a short frame.
-            expected_w = active_bin >= 2 ? (span_w / active_bin) & ~1 : span_w;
-            expected_h = active_bin >= 2 ? (span_h / active_bin) & ~1 : span_h;
-            // Only the +1 even pad of the ungrown span can push the edge past the
-            // sensor here (the grown span is applied only when it fits).
-            if (roi_x_i + span_w > even_max_w) roi_x_i = (even_max_w - span_w) & ~1;
-            if (roi_y_i + span_h > even_max_h) roi_y_i = (even_max_h - span_h) & ~1;
-            if (roi_x_i < 0) roi_x_i = 0;
-            if (roi_y_i < 0) roi_y_i = 0;
-            roi_x = static_cast<unsigned>(roi_x_i);
-            roi_y = static_cast<unsigned>(roi_y_i);
-            roi_w = static_cast<unsigned>(span_w);
-            roi_h = static_cast<unsigned>(span_h);
+            axis_x = axis_roi(start_x_, num_x_, bin_, camera_info_.max_width & ~1);
+            axis_y = axis_roi(start_y_, num_y_, bin_, camera_info_.max_height & ~1);
 
             format_dirty_ = false;
             roi_dirty_ = false;
@@ -1360,8 +1361,8 @@ public:
             generation = abort_generation_.load();
         }
 
-        auto body = [this, generation, exposure_us, active_bin, active_num_x, active_num_y, expected_w, expected_h,
-                     roi_x, roi_y, roi_w, roi_h, dirty_format, dirty_roi, active_16bit](util::CaptureControl& c) {
+        auto body = [this, generation, exposure_us, active_bin, active_num_x, active_num_y, axis_x, axis_y,
+                     dirty_format, dirty_roi, active_16bit](util::CaptureControl& c) {
             auto& sdk_local = sdk_;
             const auto cancelled = [&c] { return c.stop_reason() != util::StopReason::None; };
             // Assumes mutex_ is held. False once an abort, a disconnect or a later
@@ -1379,6 +1380,7 @@ public:
                 return false;
             };
             HToupcam handle = nullptr;
+            util::LostLinkLatch::Word captured = 0;
             {
                 // Read here, not in start_exposure: a disconnect stops this body and
                 // joins it before Toupcam_Close, so the handle stays open throughout.
@@ -1389,6 +1391,7 @@ public:
                 // under its reservation).
                 std::lock_guard<std::mutex> lock(mutex_);
                 handle = handle_;
+                captured = link_.load();
             }
             // Track which reconfigure stages actually completed, so the catch
             // re-marks ONLY the stage that failed — re-marking an
@@ -1423,7 +1426,9 @@ public:
                 }
 
                 if (dirty_roi) {
-                    sdk_local.put_roi(handle, roi_x, roi_y, roi_w, roi_h);
+                    sdk_local.put_roi(handle, static_cast<unsigned>(axis_x.origin),
+                                      static_cast<unsigned>(axis_y.origin), static_cast<unsigned>(axis_x.span),
+                                      static_cast<unsigned>(axis_y.span));
                     roi_applied = true;  // flag cleared at snapshot time
                 }
 
@@ -1443,14 +1448,14 @@ public:
 
                 // Buffer rows are stride_px wide at the sensor's byte depth (RAW8
                 // = 1 byte/pixel, >8-bit = 16-bit little-endian; M14): the frame
-                // the SDK will deliver (expected_w, one wider than num for an odd
-                // NumX) or num_x when the SDK delivers one column fewer (the edge
-                // fill). The row count is the larger of the two the same way,
+                // the SDK will deliver (axis_x.expected, wider than num for an odd
+                // NumX or StartX), or the columns asked for when the SDK delivers one
+                // fewer (the edge fill). The row count is the larger of the two the same way,
                 // plus two rows of crash-insurance: the SDK writes got_h rows
                 // before any check here can run.
                 const std::size_t bytes_per_pixel = active_16bit ? 2 : 1;
-                const int stride_px = std::max(expected_w, active_num_x);
-                const int buffer_rows = std::max(expected_h, active_num_y) + 2;
+                const int stride_px = std::max(axis_x.expected, axis_x.lead + active_num_x);
+                const int buffer_rows = std::max(axis_y.expected, axis_y.lead + active_num_y) + 2;
                 std::vector<std::uint8_t> pixel_buffer(static_cast<std::size_t>(stride_px) * bytes_per_pixel *
                                                        static_cast<std::size_t>(buffer_rows));
 
@@ -1463,8 +1468,8 @@ public:
                 // nRowPitch is the destination row stride in OUR buffer and must
                 // hold a whole delivered row — a pitch shorter than the frame's
                 // row (the requested width against a one-wider frame) is
-                // E_INVALIDARG on hardware. frame_image reads the first
-                // active_num_x columns of each stride_px-wide row.
+                // E_INVALIDARG on hardware. frame_image reads the
+                // active_num_x columns after axis_x.lead of each stride_px-wide row.
                 const bool got = c.wait_for_signal() &&
                                  sdk_local.pull_image(handle, pixel_buffer.data(), active_16bit ? 16 : 8,
                                                       stride_px * static_cast<int>(bytes_per_pixel), got_w, got_h);
@@ -1479,27 +1484,27 @@ public:
                     got_h > static_cast<unsigned>(std::numeric_limits<int>::max())) {
                     alpacacore::util::throw_invalid_camera_image("ToupTek frame dimensions exceed supported limits");
                 }
-                // The ROI math in start_exposure predicts the SDK's frame size
+                // axis_roi() predicts the SDK's frame size
                 // exactly (even-padded span, even-rounded binned output). A
                 // frame below that is malformed (#913) and must not be padded
                 // into a plausible image; a frame at it that is still one row or
                 // column short of num is the sensor-edge fill (#977).
                 if (::alpacacore::logging::get_log_level() <= ::alpacacore::logging::LogLevel::Debug) {
-                    ALPACA_LOG_DEBUG("ToupTek", "Frame " + std::to_string(got_w) + "x" + std::to_string(got_h) +
-                                                    " for ROI " + std::to_string(roi_w) + "x" + std::to_string(roi_h) +
-                                                    " at bin " + std::to_string(active_bin) + " (expected " +
-                                                    std::to_string(expected_w) + "x" + std::to_string(expected_h) +
-                                                    ", requested " + std::to_string(active_num_x) + "x" +
-                                                    std::to_string(active_num_y) + ")");
+                    ALPACA_LOG_DEBUG("ToupTek",
+                                     "Frame " + std::to_string(got_w) + "x" + std::to_string(got_h) + " for ROI " +
+                                         std::to_string(axis_x.span) + "x" + std::to_string(axis_y.span) + " at bin " +
+                                         std::to_string(active_bin) + " (expected " + std::to_string(axis_x.expected) +
+                                         "x" + std::to_string(axis_y.expected) + ", requested " +
+                                         std::to_string(active_num_x) + "x" + std::to_string(active_num_y) + ")");
                 }
-                if (got_w < static_cast<unsigned>(expected_w) || got_h < static_cast<unsigned>(expected_h)) {
+                if (got_w < static_cast<unsigned>(axis_x.expected) || got_h < static_cast<unsigned>(axis_y.expected)) {
                     alpacacore::util::throw_invalid_camera_image(
                         "ToupTek frame is smaller than the frame the ROI predicts");
                 }
 
-                auto image = std::make_shared<const ImageArray>(
-                    frame_image(pixel_buffer, active_16bit, stride_px, active_num_x, active_num_y,
-                                static_cast<int>(got_w), static_cast<int>(got_h)));
+                auto image = std::make_shared<const ImageArray>(frame_image(
+                    pixel_buffer, active_16bit, stride_px, {axis_x.lead, axis_y.lead, active_num_x, active_num_y},
+                    static_cast<int>(got_w), static_cast<int>(got_h)));
                 {
                     // An abort or a disconnect that stopped the stream discards the
                     // frame even when the read succeeded; the session drops it past
@@ -1515,6 +1520,8 @@ public:
             } catch (const std::exception& e) {
                 failure = std::current_exception();
                 failure_text = e.what();
+                // Every NotConnected here comes from the SDK: a lost link (decision 0009 rule 2a).
+                if (util::is_link_loss(e)) note_loss(captured, failure_text);
                 // Re-mark only the stage that did NOT complete, so the next
                 // exposure re-applies the failed reconfigure without needlessly
                 // restarting the stream for one that already succeeded.
@@ -1522,7 +1529,10 @@ public:
                 if (dirty_format && !format_applied) format_dirty_ = true;
                 if (dirty_roi && !roi_applied) roi_dirty_ = true;
             }
-            if (published) return;
+            if (published) {
+                seams_.frame_published();  // test seam: the body returns after the frame
+                return;
+            }
             const bool stopped_by_driver = stop_own_stream();
             if (!failure) return;
             if (stopped_by_driver || cancelled()) {
@@ -1598,14 +1608,8 @@ public:
         }
     }
 
-    void set_disconnect_gap_hook_for_testing(std::function<void()> hook) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        disconnect_gap_hook_ = std::move(hook);
-    }
-
-    void set_pulse_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        pulse_slot_.set_spawn_for_testing(std::move(spawn));
-    }
+    // The test seams, for seams_for_testing().
+    ToupTekCameraSeams& seams() { return seams_; }
 
 private:
     // Injected SDK seam (issue #104): production passes the singleton
@@ -1617,6 +1621,7 @@ private:
     ToupTekSDK& sdk_;
     util::TaskClock& clock_;
     int device_number_;
+    ToupTekCameraSeams seams_;  // test seams, bound in the constructor; empty in production
     int camera_index_;
     HToupcam handle_;
     ToupCameraInfo camera_info_;
@@ -1633,6 +1638,11 @@ private:
 
     // Connected, the loss reason and the loss stamp as one value (decision 0009, issue #3254).
     mutable util::LostLinkLatch link_;
+    // The SDK raised its disconnected event since the last Connect began (issue #3689). Store-then-load on both sides
+    // (on_event_static() stores this, then reads link_; Connect publishes link_, then reads this) needs the default
+    // seq_cst ordering on both atomics: with acquire/release each side could miss the other's store and no side
+    // would latch the loss.
+    std::atomic<bool> removed_event_{false};
     // Bumped with every stream stop (stop_unclean_stream_locked, under mutex_). The
     // exposure body compares it under mutex_ before restarting the stream, before
     // the trigger and before publishing, so an abort, a disconnect or a later
@@ -1674,10 +1684,6 @@ private:
     // would otherwise run a body that triggers on a camera being closed (decision
     // 0020 rule 5).
     bool closing_{false};
-    // Guarded by mutex_. Test seam (set_disconnect_gap_hook_for_testing): runs on the
-    // disconnecting thread after closing_ is set and before disconnect_and_join(),
-    // with no driver lock held; empty in production.
-    std::function<void()> disconnect_gap_hook_;
 
     // Thermal cache fed by thermal_poll_loop (all guarded by mutex_).
     static constexpr std::chrono::milliseconds kThermalPollInterval{1000};
@@ -1690,6 +1696,18 @@ private:
     mutable bool temperature_cache_valid_{false};
     mutable util::TaskClock::clock::time_point tec_cache_time_{};
     mutable bool tec_cache_valid_{false};
+    // One TEC option (issue #3922), guarded by mutex_. A TEC transfer during an exposure can make the SDK drop the
+    // frame (see cache_serves_locked), so CoolerOn and SetCCDTemperature then answer `value` and a write is held.
+    template <typename T>
+    struct CoolerSetting {
+        std::optional<T> value;  // the last one read from the camera or written by a client; empty when unknown
+        bool held = false;       // `value` still has to be sent
+        std::string failure;     // why a held write did not reach the camera; kept until the next write, a refused one
+                                 // too, or Connect
+    };
+    static constexpr int kTecTargetDefaultDeciC{-2730};
+    mutable CoolerSetting<bool> cooler_on_;
+    mutable CoolerSetting<int> cooler_target_;  // 0.1 degrees C
     // Poller lifecycle: one periodic body in a slot (decision 0006); disconnect
     // and the destructor cancel and join it.
     util::OperationGeneration thermal_generation_;
@@ -1723,7 +1741,10 @@ private:
             // The SDK says the camera left the bus (decision 0009 rule 2a). Only the leaf latch and the session are
             // touched here; the poller, or the next Connect or Disconnect, closes the handle.
             auto* self = static_cast<ToupTekCameraDriver*>(ctx);
-            self->note_loss(self->link_.load(), self->branding_.label + " camera disconnected (SDK event)");
+            // Set before the link is read: a Connect still opening the camera has no open link to lose yet and reads
+            // this after it publishes one, so one of the two sides always latches the loss.
+            self->removed_event_ = true;
+            self->note_removed_event();
         }
     }
 
@@ -1743,6 +1764,8 @@ private:
         }
     }
 
+    void note_removed_event() const { note_loss(link_.load(), branding_.label + " camera disconnected (SDK event)"); }
+
     // Runs fn(handle_) with mutex_ HELD across the SDK call. set_connected(false)
     // nulls handle_ under mutex_ before it closes the handle, so holding it here
     // means a concurrent disconnect cannot Toupcam_Close the handle mid-call — closing the
@@ -1751,15 +1774,22 @@ private:
     // read/write. Do NOT use it for a frame pull (Toupcam_PullImageV4) or
     // the exposure body, which must not hold mutex_ across them. Callers that also need
     // readout_mutex_ (set_gain/set_offset/get/set_readout_mode) take both locks
-    // directly instead, to stay atomic against the two-step readout-mode apply.
+    // and call with_handle_locked(), to stay atomic against the two-step readout-mode apply.
     // Trailing return type (not bare `auto`) so the type is known at the call
     // sites above this definition — a deduced `auto` return can't be used before
     // the function's definition is seen.
     template <typename Fn>
     auto with_handle(Fn&& fn) const -> decltype(fn(handle_)) {
         std::lock_guard<std::mutex> lock(mutex_);
+        return with_handle_locked(std::forward<Fn>(fn));
+    }
+
+    // with_handle() for a caller that already holds mutex_: refuses a closed or lost link, and a NotConnected from
+    // the SDK is a lost link (decision 0009 rule 2a).
+    template <typename Fn>
+    auto with_handle_locked(Fn&& fn) const -> decltype(fn(handle_)) {
         if (!handle_ || !link_.is_open()) {
-            link_.throw_not_connected("Camera handle is null");
+            link_.throw_not_connected("Camera not connected");
         }
         const auto captured = link_.load();
         try {
@@ -1796,11 +1826,6 @@ private:
         }
     }
 
-    bool supports_cooler_locked_copy() const {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return camera_info_valid_ && camera_info_.supports_cooler;
-    }
-
     // One ASCOM ReadoutMode entry. set_cg / set_hfw say whether this camera has
     // that axis (uniform across all specs for a given camera); cg / hfw are the
     // values that mode applies.
@@ -1815,10 +1840,6 @@ private:
     // Build the readout-mode list from the camera's conversion-gain (HCG/LCG/HDR)
     // and High Full Well capabilities. Order is stable so an index means the same
     // mode across get/set. Always returns at least one entry ("Normal").
-    std::vector<ReadoutModeSpec> readout_mode_specs() const {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return readout_mode_specs_locked();
-    }
     // Assumes mutex_ is held. Callers that also hold readout_mutex_ and read
     // handle_ (get/set_readout_mode) use this to derive the mode list from the
     // SAME connection snapshot as the handle, so a disconnect+reconnect to a
@@ -1873,12 +1894,71 @@ private:
         });
     }
 
+    // SetCCDTemperature is "not implemented" on a camera whose TEC takes no target (ICameraV4).
+    void require_ccd_setpoint() const {
+        if (!get_can_set_ccd_temperature()) {
+            throw AlpacaException("SetCCDTemperature not supported", AlpacaError::PropertyNotImplemented);
+        }
+    }
+
+    template <typename T, typename Read>
+    T cooler_read(CoolerSetting<T>& setting, const char* member, Read&& read) const {
+        return with_handle([&](HToupcam h) {
+            if (!setting.failure.empty()) {
+                throw AlpacaException(setting.failure, AlpacaError::DriverException);
+            }
+            if (!setting.held && !session_.settings_locked()) {
+                setting.value = read(h);
+            }
+            if (!setting.value) {
+                throw AlpacaException::asked_too_early(std::string(member) + " has not been read from the camera yet");
+            }
+            return *setting.value;
+        });
+    }
+
+    template <typename T, typename Write>
+    void cooler_write(CoolerSetting<T>& setting, T value, Write&& write) {
+        with_handle([&](HToupcam h) {
+            const bool hold = session_.settings_locked();
+            // A write the camera refuses ends an older failure too. It leaves a held value: that one is still to be
+            // sent.
+            setting.failure.clear();
+            if (!hold) write(h, value);
+            setting = {value, hold, {}};
+        });
+    }
+
+    // Sends the cooler writes held during an exposure, the target first. Requires mutex_, an open link and no frame
+    // in progress. It never throws: a removal code is a lost link, any other failure is kept for the getter.
+    void send_held_cooler_writes_locked() {
+        send_held(cooler_target_, "SetCCDTemperature", [this](int deci) { sdk_.put_tec_target_deciC(handle_, deci); });
+        send_held(cooler_on_, "CoolerOn", [this](bool on) { sdk_.put_tec_enable(handle_, on); });
+    }
+
+    template <typename T, typename Write>
+    void send_held(CoolerSetting<T>& setting, const char* member, Write&& write) {
+        if (!setting.held || !setting.value) return;
+        setting.held = false;
+        try {
+            write(*setting.value);
+        } catch (const std::exception& e) {
+            setting.value.reset();
+            setting.failure = std::string("The ") + member + " write held during the exposure failed: " + e.what();
+            // INFO: a value a client sent can cause it (decision 0007 rule 9). note_loss() warns about a lost link.
+            ALPACA_LOG_INFO(branding_.label, setting.failure);
+            if (util::is_link_loss(e)) note_loss(link_.load(), e.what());
+        }
+    }
+
     // Assumes mutex_ is held. The exposure state lives in session_, which the
     // disconnect clears (disconnect_and_join).
     void reset_connection_state_locked() {
         temperature_cache_valid_ = false;
         tec_cache_valid_ = false;
         tec_voltage_max_valid_ = false;
+        cooler_on_ = {};
+        cooler_target_ = {};
         stream_clean_ = false;
         closing_ = false;
     }
@@ -1896,7 +1976,8 @@ private:
         if (handle_) {
             try {
                 sdk_.stop(handle_);
-            } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): treated as stopped
+            } catch (const std::exception& e) {  // treated as stopped
+                if (util::is_link_loss(e)) note_loss(link_.load(), e.what());
             }
         }
         return true;
@@ -1964,16 +2045,8 @@ private:
         roi_dirty_ = true;
     }
 
-    // NOTE: the ROI origin snaps DOWN to an even sensor-coordinate boundary at
-    // exposure time (Toupcam_put_Roi requires an even offset, and on a colour
-    // sensor even alignment is mandatory to preserve the Bayer phase — an odd
-    // offset would swap the colour filter pattern and corrupt debayering). The
-    // sensor offset is start * bin, so for even bin factors every StartX is
-    // already on the grid; for odd bin factors (notably bin 1) an odd StartX
-    // resolves to the next lower even sensor column, i.e. the origin can land one
-    // pixel before the requested StartX. This snap is intentional and consistent
-    // (a guider's relative centroids are unaffected); callers needing an exact
-    // origin should align StartX/StartY to a 2-pixel boundary at bin 1.
+    // Any StartX and StartY is accepted: Toupcam_put_Roi takes even offsets only, so axis_roi() reads from the even
+    // sensor pixel before an odd one and frame_image() crops the difference.
     void set_start_pos_locked(std::optional<int> sx_opt, std::optional<int> sy_opt) {
         if (sx_opt) util::check_frame_start(*sx_opt, kRequestTexts);
         if (sy_opt) util::check_frame_start(*sy_opt, kRequestTexts);
@@ -1991,22 +2064,49 @@ private:
         roi_dirty_ = true;
     }
 
-    // Buffer holds stride_px-wide rows at 1 (RAW8) or 2 (16-bit, little-endian
-    // native) bytes per pixel — the same stride passed as PullImageV4's
-    // nRowPitch (M14); stride_px >= out_width, and the first out_width columns
-    // of each row are the image.
+    // One axis of the ROI for `num` binned pixels from `start`. The caller has checked that they fit even_max / bin,
+    // even_max being the sensor size rounded down to even (the largest span Toupcam_put_Roi takes).
+    struct AxisRoi {
+        int origin{0};    // put_Roi offset, in sensor pixels
+        int span{0};      // put_Roi size, in sensor pixels
+        int lead{0};      // delivered pixels before `start`, for frame_image() to crop
+        int expected{0};  // delivered pixels, in binned pixels
+    };
+
+    // Toupcam_put_Roi takes even offsets and sizes in sensor pixels; an odd one is refused and no frame comes. An odd
+    // start * bin is odd * odd, so the ROI starts one binned pixel earlier, which is even, and the image drops that
+    // pixel: the origin is exact and the Bayer phase stays the sensor's. An odd size is rounded up to even.
     //
-    // start_exposure() sizes the sensor-space ROI so the SDK delivers at
-    // least num pixels per axis wherever the sensor has them. The one case
-    // it cannot is an odd num at the sensor edge with bin >= 2: digital
-    // binning rounds its output down to even, and the extra row or column
-    // that would fix it is off the sensor (#977). That frame is exactly one
-    // short; the module fills the missing edge from its neighbour rather than
-    // failing every full-frame exposure at that bin. Anything shorter than that
-    // is a malformed frame (#913), and the exposure body has already checked
-    // the frame against the size the ROI math predicted.
-    static ImageArray frame_image(const std::vector<std::uint8_t>& buffer, bool is_16bit, int stride_px, int out_width,
-                                  int out_height, int actual_width, int actual_height) {
+    // Digital binning ALSO rounds the OUTPUT size down to even (toupcam.h, TOUPCAM_OPTION_BINNING: "640/3 to get
+    // 212"), so an odd count at bin >= 2 comes back one pixel short even over an even span (#977, measured on the
+    // SC571CC and SC715C: span 2002 at bin 2 delivers 1000, not 1001). Where the sensor has the room, the span grows
+    // to the next even output size and the extra pixel is cropped. Where it has not (the odd maximum of the axis, e.g.
+    // 4168 / 3 = 1389, or a sub-frame that ends at the edge), the SDK delivers one pixel fewer and frame_image()
+    // fills it from its neighbour. The origin never moves to make the grown span fit.
+    static AxisRoi axis_roi(int start, int num, int bin, int even_max) {
+        AxisRoi roi;
+        roi.lead = (start * bin) & 1;
+        roi.origin = (start - roi.lead) * bin;
+        const int count = roi.lead + num;
+        roi.span = count * bin;
+        roi.span += roi.span & 1;
+        if (bin >= 2 && (count & 1)) {
+            const int grown = (count + 1) * bin;
+            if (roi.origin + grown <= even_max) roi.span = grown;
+        }
+        roi.expected = bin >= 2 ? (roi.span / bin) & ~1 : roi.span;
+        return roi;
+    }
+
+    // Buffer holds stride_px-wide rows at 1 (RAW8) or 2 (16-bit, little-endian native) bytes per pixel, the same
+    // stride passed as PullImageV4's nRowPitch (M14). `window` is the client's frame in it: the pixels before it are
+    // axis_roi()'s lead, those after it its padding.
+    //
+    // At most one row and one column can be missing (axis_roi()); they are filled from their neighbour rather than
+    // failing every full-frame exposure at that bin. Anything shorter is a malformed frame (#913), and the exposure
+    // body has already checked the frame against the size axis_roi() predicted.
+    static ImageArray frame_image(const std::vector<std::uint8_t>& buffer, bool is_16bit, int stride_px,
+                                  const alpacacore::util::FrameWindow& window, int actual_width, int actual_height) {
         // A delivered frame wider than the pitch or taller than the buffer holds only what fits: the columns and rows
         // past that are not image the buffer carries.
         const std::size_t stride = static_cast<std::size_t>(std::max(stride_px, 0));
@@ -2018,7 +2118,6 @@ private:
         const alpacacore::util::FrameLayout layout{
             is_16bit ? alpacacore::util::FrameFormat::Mono16 : alpacacore::util::FrameFormat::Mono8, stride,
             std::min(actual_width, stride_px), std::min(actual_height, rows_held)};
-        const alpacacore::util::FrameWindow window{0, 0, out_width, out_height};
         return alpacacore::util::build_frame_image(buffer, layout, window,
                                                    alpacacore::util::FrameEdgeRule::ReplicateOne, "ToupTek");
     }
@@ -2039,20 +2138,12 @@ std::unique_ptr<CameraDriver> create_toupcam_family_camera(int device_number, in
     return std::make_unique<ToupTekCameraDriver>(device_number, camera_index, sdk, std::move(branding), clock);
 }
 
-void set_disconnect_gap_hook_for_testing(CameraDriver& driver, std::function<void()> hook) {
-    if (auto* camera = dynamic_cast<ToupTekCameraDriver*>(&driver)) {
-        camera->set_disconnect_gap_hook_for_testing(std::move(hook));
-    }
+ToupTekCameraSeams& seams_for_testing(CameraDriver& driver) {
+    return dynamic_cast<ToupTekCameraDriver&>(driver).seams();
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CameraDriver& driver) {
     return dynamic_cast<ToupTekCameraDriver&>(driver).consume_link_lost_at_for_testing();
-}
-
-void set_pulse_spawn_for_testing(CameraDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* camera = dynamic_cast<ToupTekCameraDriver*>(&driver)) {
-        camera->set_pulse_spawn_for_testing(std::move(spawn));
-    }
 }
 
 } // namespace alpacacore::vendor::touptek

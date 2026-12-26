@@ -17,7 +17,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>OpenAstro AlpacaBridge</title>
+    <title>Ara Alpaca</title>
     <link rel="icon" type="image/x-icon" href="/web/favicon.ico">
     <script>
         // Issue #1764 item 6: a stored night theme is set before the first paint, so the page never flashes
@@ -30,38 +30,112 @@
             // No storage: the default theme.
         }
     </script>
-    <link rel="stylesheet" href="/web/style.css?v=40">
+    <link rel="stylesheet" href="/web/style.css?v=41">
 </head>
 <body>
-    <div class="container">
-        <header>
-            <h1 class="title"><img src="/web/assets/oa512.png" alt="OpenAstro logo" class="logo"><span class="title-text">OpenAstro <span class="brand-name">AlpacaBridge</span></span><span id="header-version" class="version"></span><a id="header-build-badge" class="build-badge" hidden title="" href="#" target="_blank" rel="noopener"></a><span id="header-profile" class="profile-name"></span></h1>
-            <span id="server-clock" class="server-clock" title="Live server (SBC) clock in the server's own time zone (the zone its log lines use); shown in this browser's zone if the server does not report one, or UTC if the browser cannot format it">--:--:--</span>
-            <button type="button" id="theme-toggle" class="btn btn-small theme-toggle" aria-pressed="false" title="Red night theme, to keep your eyes dark-adapted">Night</button>
+    <!-- The page's icons, drawn once here and used by reference. Colours come from style.css. -->
+    <svg class="sprite" aria-hidden="true" focusable="false">
+        <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/></symbol>
+        <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+        <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M2.5 9.2a14 14 0 0 1 19 0M5.6 12.7a9.4 9.4 0 0 1 12.8 0M8.7 16.1a4.9 4.9 0 0 1 6.6 0M12 19.6h.01"/></symbol>
+        <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3.5v11M7.2 10l4.8 4.8 4.8-4.8M4.5 20h15"/></symbol>
+        <symbol id="i-file" viewBox="0 0 24 24"><path d="M6.5 3H14l4.5 4.5V21h-12zM14 3v4.5h4.5M9.5 12.5h6M9.5 16.5h6"/></symbol>
+        <symbol id="i-box" viewBox="0 0 24 24"><path d="M4.5 6h15A1.5 1.5 0 0 1 21 7.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 16.5v-9A1.5 1.5 0 0 1 4.5 6zM6.5 18v2.5M17.5 18v2.5M7 14h4M17 14h.01M7 10h10"/></symbol>
+        <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.6A8.4 8.4 0 1 1 9.6 4a6.8 6.8 0 0 0 10.4 10.6z"/></symbol>
+        <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9 5.5l6.5 6.5L9 18.5"/></symbol>
+        <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16zM13 7l4 4"/></symbol>
+        <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+        <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13M10 11v5.5M14 11v5.5"/></symbol>
+        <symbol id="i-again" viewBox="0 0 24 24"><path d="M4.6 9A8 8 0 1 1 4 12.5M4.5 4.5V9H9"/></symbol>
+        <symbol id="i-hotspot" viewBox="0 0 24 24"><path d="M12 13v8M8.6 15.4a4.8 4.8 0 1 1 6.8 0M5.6 18.4a9 9 0 1 1 12.8 0M12 12h.01"/></symbol>
+        <symbol id="i-lock" viewBox="0 0 24 24"><path d="M6 11h12v9H6zM8.5 11V7.5a3.5 3.5 0 0 1 7 0V11"/></symbol>
+        <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v8.5M17.6 6.6a8 8 0 1 1-11.2 0"/></symbol>
+        <symbol id="i-telescope" viewBox="0 0 24 24"><path d="M3.6 11.2 16.6 5l1.9 4.1L5.5 15.3zM16 3.4l3.4 7.2M12 12.3V15M12 15l-4 6M12 15l4 6"/></symbol>
+        <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4.5 7.5h3L9 5h6l1.5 2.5h3A1.5 1.5 0 0 1 21 9v8.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5V9a1.5 1.5 0 0 1 1.5-1.5zM8.6 13a3.4 3.4 0 1 0 6.8 0a3.4 3.4 0 1 0 -6.8 0"/></symbol>
+        <symbol id="i-covercalibrator" viewBox="0 0 24 24"><path d="M8 12a4 4 0 1 0 8 0a4 4 0 1 0 -8 0M12 2.8v2M12 19.2v2M2.8 12h2M19.2 12h2M5.5 5.5l1.4 1.4M17.1 17.1l1.4 1.4M5.5 18.5l1.4-1.4M17.1 6.9l1.4-1.4"/></symbol>
+        <symbol id="i-dome" viewBox="0 0 24 24"><path d="M4 14a8 8 0 0 1 16 0M4 14h16v6H4zM12 6v8"/></symbol>
+        <symbol id="i-filterwheel" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0M10.3 7a1.7 1.7 0 1 0 3.4 0a1.7 1.7 0 1 0 -3.4 0M15.05 10.45a1.7 1.7 0 1 0 3.4 0a1.7 1.7 0 1 0 -3.4 0M13.25 16.05a1.7 1.7 0 1 0 3.4 0a1.7 1.7 0 1 0 -3.4 0M7.35 16.05a1.7 1.7 0 1 0 3.4 0a1.7 1.7 0 1 0 -3.4 0M5.55 10.45a1.7 1.7 0 1 0 3.4 0a1.7 1.7 0 1 0 -3.4 0"/></symbol>
+        <symbol id="i-focuser" viewBox="0 0 24 24"><path d="M4 8.5V5.5A1.5 1.5 0 0 1 5.5 4h3M15.5 4h3A1.5 1.5 0 0 1 20 5.5v3M20 15.5v3a1.5 1.5 0 0 1-1.5 1.5h-3M8.5 20h-3A1.5 1.5 0 0 1 4 18.5v-3M8.6 12a3.4 3.4 0 1 0 6.8 0a3.4 3.4 0 1 0 -6.8 0"/></symbol>
+        <symbol id="i-observingconditions" viewBox="0 0 24 24"><path d="M7 19a4.5 4.5 0 0 1-.5-8.97 6 6 0 0 1 11.6 1.3A3.9 3.9 0 0 1 17.6 19z"/></symbol>
+        <symbol id="i-rotator" viewBox="0 0 24 24"><path d="M19.5 9A8 8 0 1 0 20 12M20 4.5V9h-4.5M9.6 12a2.4 2.4 0 1 0 4.8 0a2.4 2.4 0 1 0 -4.8 0"/></symbol>
+        <symbol id="i-safetymonitor" viewBox="0 0 24 24"><path d="M12 3l7.5 2.8v5.4c0 4.6-3.1 8-7.5 9.8-4.4-1.8-7.5-5.2-7.5-9.8V5.8zM8.8 12l2.3 2.3 4.2-4.4"/></symbol>
+        <symbol id="i-switch" viewBox="0 0 24 24"><path d="M9 3v5M15 3v5M6 8h12v3.5a6 6 0 0 1-12 0zM12 17.5V21"/></symbol>
+    </svg>
+
+    <div class="shell">
+        <header class="side">
+            <!-- The mark is the Ara constellation; the name is drawn, so no font file is needed. -->
+            <a class="brand" href="#devices" data-view="devices" aria-label="Ara Alpaca, devices">
+                <svg class="logo" viewBox="100 100 312 312" aria-hidden="true" fill="none">
+                    <defs><linearGradient id="mark-line" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="var(--mark-a)"/><stop offset="1" stop-color="var(--mark-b)"/></linearGradient></defs>
+                    <path d="M121 135 257 124 373 207 372 279 391 358 261 389 280 284 279 263 257 124" stroke="url(#mark-line)" stroke-width="10" stroke-linejoin="round"/>
+                    <g fill="var(--bg)" stroke="url(#mark-line)" stroke-width="8"><circle cx="121" cy="135" r="12"/><circle cx="373" cy="207" r="12"/><circle cx="372" cy="279" r="10"/><circle cx="391" cy="358" r="12"/><circle cx="261" cy="389" r="12"/><circle cx="280" cy="284" r="10"/><circle cx="279" cy="263" r="8"/></g>
+                    <circle cx="257" cy="124" r="16" fill="var(--mark-star)"/>
+                </svg>
+                <svg class="wordmark" viewBox="0 0 567.9 100" aria-hidden="true"><path class="wordmark-ara" d="M-0.9 75L30.3 5L46.3 5L77.6 75L60.6 75L35 13.2L41.4 13.2L15.7 75ZM14.7 60L19 47.7L55 47.7L59.4 60ZM83.8 75L83.8 21.2L98.7 21.2L98.7 36.4L96.6 32Q99 26.3 104.3 23.4Q109.6 20.4 117.2 20.4L117.2 34.8Q116.2 34.7 115.4 34.6Q114.6 34.6 113.7 34.6Q107.3 34.6 103.4 38.3Q99.4 41.9 99.4 49.6L99.4 75ZM159.9 75L159.9 64.5L158.9 62.2L158.9 43.4Q158.9 38.4 155.9 35.6Q152.8 32.8 146.5 32.8Q142.2 32.8 138.1 34.1Q133.9 35.5 131 37.8L125.4 26.9Q129.8 23.8 136 22.1Q142.2 20.4 148.6 20.4Q160.9 20.4 167.7 26.2Q174.5 32 174.5 44.3L174.5 75ZM143.5 75.8Q137.2 75.8 132.7 73.7Q128.2 71.5 125.8 67.8Q123.4 64.1 123.4 59.5Q123.4 54.7 125.8 51.1Q128.1 47.5 133.2 45.5Q138.3 43.4 146.5 43.4L160.8 43.4L160.8 52.5L148.2 52.5Q142.7 52.5 140.7 54.3Q138.6 56.1 138.6 58.8Q138.6 61.8 141 63.6Q143.3 65.3 147.4 65.3Q151.3 65.3 154.4 63.5Q157.5 61.6 158.9 58L161.3 65.2Q159.6 70.4 155.1 73.1Q150.6 75.8 143.5 75.8Z"/><path class="wordmark-alpaca" d="M208.8 75L240 5L256 5L287.3 75L270.3 75L244.7 13.2L251.1 13.2L225.4 75ZM224.4 60L228.7 47.7L264.7 47.7L269.1 60ZM293.5 75L293.5 0.8L309.1 0.8L309.1 75ZM355.4 75.8Q348.6 75.8 343.5 72.8Q338.4 69.8 335.6 63.7Q332.7 57.5 332.7 48.1Q332.7 38.6 335.4 32.5Q338.1 26.4 343.2 23.4Q348.3 20.4 355.4 20.4Q363 20.4 369.1 23.9Q375.1 27.3 378.7 33.5Q382.2 39.7 382.2 48.1Q382.2 56.6 378.7 62.8Q375.1 69 369.1 72.4Q363 75.8 355.4 75.8ZM323.6 94.4L323.6 21.2L338.5 21.2L338.5 32.2L338.2 48.2L339.2 64.1L339.2 94.4ZM352.7 63Q356.6 63 359.7 61.2Q362.7 59.4 364.6 56.1Q366.4 52.7 366.4 48.1Q366.4 43.4 364.6 40.1Q362.7 36.8 359.7 35Q356.6 33.2 352.7 33.2Q348.8 33.2 345.7 35Q342.6 36.8 340.8 40.1Q339 43.4 339 48.1Q339 52.7 340.8 56.1Q342.6 59.4 345.7 61.2Q348.8 63 352.7 63ZM425.6 75L425.6 64.5L424.6 62.2L424.6 43.4Q424.6 38.4 421.6 35.6Q418.5 32.8 412.2 32.8Q407.9 32.8 403.8 34.1Q399.6 35.5 396.7 37.8L391.1 26.9Q395.5 23.8 401.7 22.1Q407.9 20.4 414.3 20.4Q426.6 20.4 433.4 26.2Q440.2 32 440.2 44.3L440.2 75ZM409.2 75.8Q402.9 75.8 398.4 73.7Q393.9 71.5 391.5 67.8Q389.1 64.1 389.1 59.5Q389.1 54.7 391.5 51.1Q393.8 47.5 398.9 45.5Q404 43.4 412.2 43.4L426.5 43.4L426.5 52.5L413.9 52.5Q408.4 52.5 406.4 54.3Q404.3 56.1 404.3 58.8Q404.3 61.8 406.7 63.6Q409 65.3 413.1 65.3Q417 65.3 420.1 63.5Q423.2 61.6 424.6 58L427 65.2Q425.3 70.4 420.8 73.1Q416.3 75.8 409.2 75.8ZM480.3 75.8Q471.6 75.8 464.8 72.3Q458 68.7 454.2 62.4Q450.3 56.1 450.3 48.1Q450.3 40 454.2 33.8Q458 27.5 464.8 24Q471.6 20.4 480.3 20.4Q488.8 20.4 495.1 24Q501.4 27.5 504.4 34.1L492.3 40.6Q490.2 36.8 487.1 35Q483.9 33.2 480.2 33.2Q476.2 33.2 473 35Q469.8 36.8 468 40.1Q466.1 43.4 466.1 48.1Q466.1 52.8 468 56.1Q469.8 59.4 473 61.2Q476.2 63 480.2 63Q483.9 63 487.1 61.3Q490.2 59.5 492.3 55.6L504.4 62.2Q501.4 68.7 495.1 72.3Q488.8 75.8 480.3 75.8ZM546.4 75L546.4 64.5L545.4 62.2L545.4 43.4Q545.4 38.4 542.4 35.6Q539.3 32.8 533 32.8Q528.7 32.8 524.6 34.1Q520.4 35.5 517.5 37.8L511.9 26.9Q516.3 23.8 522.5 22.1Q528.7 20.4 535.1 20.4Q547.4 20.4 554.2 26.2Q561 32 561 44.3L561 75ZM530 75.8Q523.7 75.8 519.2 73.7Q514.7 71.5 512.3 67.8Q509.9 64.1 509.9 59.5Q509.9 54.7 512.3 51.1Q514.6 47.5 519.7 45.5Q524.8 43.4 533 43.4L547.3 43.4L547.3 52.5L534.7 52.5Q529.2 52.5 527.1 54.3Q525.1 56.1 525.1 58.8Q525.1 61.8 527.5 63.6Q529.8 65.3 533.9 65.3Q537.8 65.3 540.9 63.5Q544 61.6 545.4 58L547.8 65.2Q546.1 70.4 541.6 73.1Q537.1 75.8 530 75.8Z"/></svg>
+            </a>
+            <nav class="menu" aria-label="Main">
+                <a class="tab active" href="#devices" data-view="devices" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-list"/></svg><span>Devices</span><span id="menu-device-count" class="tab-count"></span></a>
+                <a class="tab" href="#add" data-view="add"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span>Add<span class="long"> device</span></span></a>
+                <a class="tab" href="#wifi" data-view="wifi"><svg class="icon" aria-hidden="true"><use href="#i-wifi"/></svg><span>WiFi</span></a>
+                <a class="tab" href="#updates" data-view="updates"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg><span>Updates</span></a>
+                <a class="tab" href="#logs" data-view="logs"><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg><span>Logs</span></a>
+                <a class="tab" href="#box" data-view="box"><svg class="icon" aria-hidden="true"><use href="#i-box"/></svg><span>This box</span></a>
+            </nav>
+            <div class="side-foot">
+                <div class="theme-toggle-box"><button type="button" id="theme-toggle" class="btn theme-toggle" aria-label="Night" aria-pressed="false" title="Red night theme, to keep your eyes dark-adapted"><svg class="icon icon-small" aria-hidden="true"><use href="#i-moon"/></svg><span>Night<span class="theme-toggle-on"> on</span></span></button></div>
+                <div class="rig">
+                    <strong id="header-profile" class="rig-name"></strong>
+                    <a id="rig-status" class="rig-status" href="#devices" data-view="devices" hidden><span id="rig-status-shape" class="status-dot" aria-hidden="true"></span><span id="rig-status-text"></span></a>
+                    <!-- Shown only while the box's clock is off or unreadable: a mount points by it. -->
+                    <a id="rig-clock" class="rig-status" href="#box" data-view="box" hidden><span class="status-dot status-error" aria-hidden="true"></span><span id="rig-clock-text"></span></a>
+                    <span id="rig-address" class="rig-line"></span>
+                    <span id="header-version" class="rig-line"></span>
+                    <span class="rig-badge"><a id="header-build-badge" class="build-badge" hidden title="" href="#" target="_blank" rel="noopener"></a></span>
+                </div>
+            </div>
         </header>
 
+        <main class="page">
         <!-- Stale-data banner (issue #1764): shown by the device status poll in app.js
              when the bridge stops answering; a polite live region. -->
         <div id="link-banner" class="link-banner" role="status" aria-live="polite" hidden></div>
 
-        <nav class="tabs" role="tablist" aria-label="Sections">
-            <button class="tab active" type="button" role="tab" id="devices-tab-button" data-tab="devices" aria-selected="true" aria-controls="devices-tab" onclick="showTab('devices')">Devices</button>
-            <button class="tab" type="button" role="tab" id="configure-tab-button" data-tab="configure" aria-selected="false" aria-controls="configure-tab" tabindex="-1" onclick="showTab('configure')">Configure</button>
-            <button class="tab" type="button" role="tab" id="server-tab-button" data-tab="server" aria-selected="false" aria-controls="server-tab" tabindex="-1" onclick="showTab('server')">Server Info</button>
-        </nav>
-
-        <!-- Devices Tab -->
-        <div id="devices-tab" class="tab-content active" role="tabpanel" aria-labelledby="devices-tab-button">
-            <h2>Configured Devices</h2>
-            <div id="devices-list" class="devices-list">
-                <div class="device-card skeleton" role="status" aria-busy="true"><span class="skeleton-line skeleton-title"></span><span class="skeleton-line"></span><span class="visually-hidden">Loading devices</span></div>
+        <!-- Devices -->
+        <section id="devices-tab" class="tab-content active" aria-labelledby="devices-title">
+            <div class="page-head">
+                <h1 id="devices-title" tabindex="-1">Loading devices</h1>
+                <a class="btn btn-primary devices-add-top" href="#add" data-view="add"><svg class="icon icon-small" aria-hidden="true"><use href="#i-plus"/></svg>Add device</a>
             </div>
-        </div>
+            <div class="devices-work">
+                <!-- Filled by drawDevices() in app.js; this is its loading state. -->
+                <div id="devices-list" class="devices-list">
+                    <div class="devices-skeleton" role="status" aria-busy="true"><span class="visually-hidden">Loading devices</span><span class="skeleton-row"></span><span class="skeleton-row"></span><span class="skeleton-row"></span></div>
+                </div>
+                <section id="plugged-in-devices" class="plugged-in" hidden></section>
+                <!-- On a phone the button is under the list, in reach of the thumb. -->
+                <a class="btn btn-primary devices-add-bottom" href="#add" data-view="add"><svg class="icon icon-small" aria-hidden="true"><use href="#i-plus"/></svg>Add a device</a>
+            </div>
+        </section>
 
-        <!-- Configure Tab -->
-        <div id="configure-tab" class="tab-content" role="tabpanel" aria-labelledby="configure-tab-button">
-            <h2 id="configure-title">Add Device</h2>
+        <!-- Add a device; also the edit form -->
+        <section id="configure-tab" class="tab-content" aria-labelledby="configure-title">
+            <div class="page-head">
+                <h1 id="configure-title" tabindex="-1">Add a device</h1>
+            </div>
+            <!-- Plugged in, not set up yet: drawn by refreshPluggedIn() in add_page.js -->
+            <section id="plugged-in-add" class="plugged-in" aria-label="Plugged in, not set up yet" hidden></section>
+            <!-- The two selects of steps 1 and 2 hold the choice; add_page.js draws tiles and
+                 brand buttons over them and keeps the two in step. -->
             <form id="device-form" class="device-form">
+                <div class="steps">
+                <section id="step-type" class="step" data-state="now" aria-labelledby="step-type-title">
+                <div class="step-head"><span class="step-number" aria-hidden="true">1</span><h2 id="step-type-title">What is it?</h2><span class="step-note"></span><button type="button" class="btn btn-small step-change" hidden>Change<span class="visually-hidden"> the type</span></button></div>
+                <div id="catalog-missing" class="catalog-missing" hidden>
+                    <p id="catalog-missing-text" role="status"></p>
+                    <button type="button" id="catalog-retry" class="btn"><svg class="icon icon-small" aria-hidden="true"><use href="#i-again"/></svg>Try again</button>
+                </div>
+                <div id="type-tiles" class="picks type-tiles" role="group" aria-labelledby="step-type-title"></div>
                 <div class="form-group">
                     <label for="device-type">Device Type:</label>
                     <select id="device-type" name="deviceType" required>
@@ -79,11 +153,11 @@
                     </select>
                 </div>
 
-                <div class="form-group">
-                    <label for="device-number">Device Number:</label>
-                    <input type="number" id="device-number" name="deviceNumber" value="0" min="0" required>
-                </div>
+                </section>
 
+                <section id="step-brand" class="step" data-state="wait" aria-labelledby="step-brand-title">
+                <div class="step-head"><span class="step-number" aria-hidden="true">2</span><h2 id="step-brand-title">Which brand?</h2><span class="step-note"></span><button type="button" class="btn btn-small step-change" hidden>Change<span class="visually-hidden"> the brand</span></button></div>
+                <div id="brand-chips" class="picks brand-chips" role="group" aria-labelledby="step-brand-title"></div>
                 <div class="form-group">
                     <label for="vendor">Vendor:</label>
                     <select id="vendor" name="vendor" required>
@@ -91,9 +165,11 @@
                         <!-- TODO: re-enable when drivers are ready
                         <option value="bisque">Bisque (Paramount / TheSkyX)</option>
                         -->
+                        <option value="allsky">Allsky camera</option>
                         <option value="altair">Altair</option>
                         <option value="astroasis">Astroasis</option>
                         <option value="celestron">Celestron</option>
+                        <option value="conditions">Conditions safety</option>
                         <option value="deepskydad">Deep Sky Dad</option>
                         <option value="gemini">Gemini</option>
                         <option value="gphoto">DSLR / Mirrorless</option>
@@ -106,6 +182,7 @@
                         <option value="onstep">OnStep</option>
                         <option value="openweather">OpenWeather</option>
                         <option value="qhy">QHY</option>
+                        <option value="rainbowastro">Rainbow Astro</option>
                         <option value="remotealpaca">Remote Alpaca</option>
                         <option value="synscan">Sky-Watcher</option>
                         <option value="skywatcher">Sky-Watcher</option>
@@ -117,6 +194,11 @@
                     </select>
                 </div>
 
+                </section>
+
+                <section id="step-connection" class="step" data-state="wait" aria-labelledby="step-connection-title">
+                <div class="step-head"><span class="step-number" aria-hidden="true">3</span><h2 id="step-connection-title">How is it connected?</h2><span class="step-note"></span></div>
+                <div class="step-body" hidden>
                 <!-- Shown when two vendors of the device type share a catalog vendorLabel; unnamed, so never submitted -->
                 <div id="sky-watcher-connection-group" class="form-group" hidden>
                     <label for="sky-watcher-connection">Connection:</label>
@@ -185,10 +267,10 @@
                     </div>
 
                     <!-- Serial Connection -->
-                    <div id="ioptron-serial-config" class="connection-config" style="display: none;">
+                    <div id="ioptron-serial-config" style="display: none;">
                         <div class="form-group">
                             <label for="ioptron-port-path">Serial Port:</label>
-                            <input type="text" id="ioptron-port-path" name="ioptronPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-save="raw" data-config-blank="default">
+                            <input type="text" id="ioptron-port-path" name="ioptronPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-save="raw" data-config-blank="default" data-needed>
                             <small>Linux: /dev/ttyUSB0</small>
                         </div>
                         <div class="form-group">
@@ -198,7 +280,7 @@
                     </div>
 
                     <!-- Network Connection -->
-                    <div id="ioptron-network-config" class="connection-config" style="display: none;">
+                    <div id="ioptron-network-config" style="display: none;">
                         <div class="form-group">
                             <label for="ioptron-host">IP Address:</label>
                             <input type="text" id="ioptron-host" name="ioptronHost" data-config-key="host" placeholder="Leave blank to auto-discover" data-config-save="trim" data-config-blank="omit">
@@ -260,7 +342,7 @@
                         Controls the iMate's on-board DC power ports over local GPIO.
                         Exposes three switches: <strong>DC3</strong> (always-on
                         pass-through, read-only), <strong>DC1</strong> and
-                        <strong>DC2</strong> (switchable). Run AlpacaBridge on the
+                        <strong>DC2</strong> (switchable). Run Ara Alpaca on the
                         iMate itself.
                     </p>
                     <div class="form-group">
@@ -280,11 +362,11 @@
                             <option value="restore">Restore the last setting</option>
                             <option value="off">Turn every port off</option>
                         </select>
-                        <small>What AlpacaBridge does to the ports when it starts. <em>Leave</em> keeps whatever the board powered on with (usually on). <em>Restore</em> puts back the value a client last set. <em>Off</em> turns every port off after a reboot; a service restart or update restores the last setting instead, so gear in use keeps its power. Connecting or disconnecting a client never changes a port.</small>
+                        <small>What Ara Alpaca does to the ports when it starts. <em>Leave</em> keeps whatever the board powered on with (usually on). <em>Restore</em> puts back the value a client last set. <em>Off</em> turns every port off after a reboot; a service restart or update restores the last setting instead, so gear in use keeps its power. Connecting or disconnecting a client never changes a port.</small>
                     </div>
                     <p style="margin: 12px 0 4px 0; color: var(--form-table-text);"><strong>DC Power Ports</strong></p>
                     <small style="color: var(--form-note-text);">Tick <em>PWM</em> on DC1/DC2 for dimmable loads &mdash; dew heaters and flat panels (exposes a 0&ndash;100&#37; slider in clients like NINA); leave it unticked for plain on/off. A flat panel needs a low frequency (~50 Hz) to dim, set above. Cameras, mounts, and other regulated gear should stay on/off. DC3 is a hardwired always-on pass-through.</small>
-                    <table class="ioptron-ports-table" style="width: 100%; margin-top: 8px; border-collapse: collapse; color: var(--form-table-text);">
+                    <table style="width: 100%; margin-top: 8px; border-collapse: collapse; color: var(--form-table-text);">
                         <thead>
                             <tr>
                                 <th style="text-align: left; padding: 4px; color: var(--form-table-text);">DC port</th>
@@ -296,12 +378,12 @@
                             <tr>
                                 <td style="padding: 4px;">DC1</td>
                                 <td style="padding: 4px;">118 (PD22)</td>
-                                <td style="padding: 4px;"><input type="checkbox" id="ioptron-port-pwm-1" name="ioptronPortPwm1" data-config-key="ports" data-config-save="manual"></td>
+                                <td style="padding: 4px;"><input type="checkbox" id="ioptron-port-pwm-1" name="ioptronPortPwm1" data-config-key="ports" data-config-save="manual" aria-label="DC1 PWM"></td>
                             </tr>
                             <tr>
                                 <td style="padding: 4px;">DC2</td>
                                 <td style="padding: 4px;">114 (PD18)</td>
-                                <td style="padding: 4px;"><input type="checkbox" id="ioptron-port-pwm-2" name="ioptronPortPwm2" data-config-key="ports" data-config-save="manual"></td>
+                                <td style="padding: 4px;"><input type="checkbox" id="ioptron-port-pwm-2" name="ioptronPortPwm2" data-config-key="ports" data-config-save="manual" aria-label="DC2 PWM"></td>
                             </tr>
                             <tr>
                                 <td style="padding: 4px;">DC3</td>
@@ -343,7 +425,7 @@
                         </select>
                     </div>
 
-                    <div id="ioptron-ieaf-auto-config" class="connection-config">
+                    <div id="ioptron-ieaf-auto-config">
                         <div class="form-group">
                             <label for="ioptron-ieaf-focuser-index">Focuser Index:</label>
                             <input type="number" id="ioptron-ieaf-focuser-index" name="ioptronIeafFocuserIndex" data-config-key="focuserIndex" value="0" min="0" data-config-save="manual">
@@ -351,7 +433,7 @@
                         </div>
                     </div>
 
-                    <div id="ioptron-ieaf-serial-config" class="connection-config" style="display: none;">
+                    <div id="ioptron-ieaf-serial-config" style="display: none;">
                         <div class="form-group">
                             <label for="ioptron-ieaf-port-path">Serial Port:</label>
                             <input type="text" id="ioptron-ieaf-port-path" name="ioptronIeafPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-save="raw" data-config-blank="default">
@@ -381,7 +463,7 @@
                         </select>
                     </div>
 
-                    <div id="ioptron-filterwheel-auto-config" class="connection-config">
+                    <div id="ioptron-filterwheel-auto-config">
                         <div class="form-group">
                             <label for="ioptron-filterwheel-index">Filter Wheel Index:</label>
                             <input type="number" id="ioptron-filterwheel-index" name="ioptronFilterwheelIndex" data-config-key="filterwheelIndex" value="0" min="0" data-config-save="manual">
@@ -389,10 +471,10 @@
                         </div>
                     </div>
 
-                    <div id="ioptron-filterwheel-serial-config" class="connection-config" style="display: none;">
+                    <div id="ioptron-filterwheel-serial-config" style="display: none;">
                         <div class="form-group">
                             <label for="ioptron-filterwheel-port-path">Serial Port:</label>
-                            <input type="text" id="ioptron-filterwheel-port-path" name="ioptronFilterwheelPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-blank="default">
+                            <input type="text" id="ioptron-filterwheel-port-path" name="ioptronFilterwheelPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-blank="default" data-needed>
                         </div>
                     </div>
 
@@ -410,7 +492,7 @@
                         <small>Pick your model to build filter dropdowns.</small>
                     </div>
                     <div id="ioptron-filterwheel-slot-list" class="filterwheel-slot-list"></div>
-                    <details class="filterwheel-advanced">
+                    <details>
                         <summary>Advanced: edit filter names as lines</summary>
                         <div class="form-group">
                             <label for="ioptron-filter-names">Filter Names (optional):</label>
@@ -455,10 +537,10 @@
                     </div>
 
                     <!-- Serial Connection -->
-                    <div id="synscan-serial-config" class="connection-config" style="display: none;">
+                    <div id="synscan-serial-config" style="display: none;">
                         <div class="form-group">
                             <label for="synscan-port-path">Serial Port:</label>
-                            <input type="text" id="synscan-port-path" name="synscanPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-save="raw" data-config-blank="default">
+                            <input type="text" id="synscan-port-path" name="synscanPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-save="raw" data-config-blank="default" data-needed>
                             <small>Linux: /dev/ttyUSB0</small>
                         </div>
                         <div class="form-group">
@@ -468,10 +550,10 @@
                     </div>
 
                     <!-- Network Connection -->
-                    <div id="synscan-network-config" class="connection-config" style="display: none;">
+                    <div id="synscan-network-config" style="display: none;">
                         <div class="form-group">
                             <label for="synscan-host">IP Address:</label>
-                            <input type="text" id="synscan-host" name="synscanHost" data-config-key="host" placeholder="192.168.1.100" data-config-save="raw" data-config-blank="default">
+                            <input type="text" id="synscan-host" name="synscanHost" data-config-key="host" placeholder="192.168.1.100" data-config-save="raw" data-config-blank="default" data-needed>
                         </div>
                         <div class="form-group">
                             <label for="synscan-tcp-port">TCP Port:</label>
@@ -520,7 +602,7 @@
                     <h3>Sky-Watcher SynLink Configuration</h3>
                     <p class="hint">
                         Controls the SynLink's two dew heater jacks (ports 11 and 12, 0-100&#37;) and reads its 12V input
-                        voltage, the temperature probe in the sensor port and the processor temperature. Run AlpacaBridge
+                        voltage, the temperature probe in the sensor port and the processor temperature. Run Ara Alpaca
                         on the SynLink itself. The four DC outputs are always on and are not switches.
                     </p>
                     <div class="form-group">
@@ -530,7 +612,7 @@
                             <option value="restore">Restore the last setting</option>
                             <option value="off">Turn both heaters off</option>
                         </select>
-                        <small>What AlpacaBridge does to the dew heaters when it starts. <em>Leave</em> keeps whatever they run at. <em>Restore</em> puts back the value a client last set. <em>Off</em> turns them off after a reboot; a service restart or update restores the last setting instead. Connecting or disconnecting a client never changes a heater.</small>
+                        <small>What Ara Alpaca does to the dew heaters when it starts. <em>Leave</em> keeps whatever they run at. <em>Restore</em> puts back the value a client last set. <em>Off</em> turns them off after a reboot; a service restart or update restores the last setting instead. Connecting or disconnecting a client never changes a heater.</small>
                     </div>
                 </div>
 
@@ -550,10 +632,10 @@
                     </div>
 
                     <!-- Serial Connection -->
-                    <div id="skywatcher-serial-config" class="connection-config" style="display: none;">
+                    <div id="skywatcher-serial-config" style="display: none;">
                         <div class="form-group">
                             <label for="skywatcher-port-path">Serial Port:</label>
-                            <input type="text" id="skywatcher-port-path" name="skywatcherPortPath" data-config-key="portPath" placeholder="/dev/ttyACM0" data-config-save="raw" data-config-blank="default">
+                            <input type="text" id="skywatcher-port-path" name="skywatcherPortPath" data-config-key="portPath" placeholder="/dev/ttyACM0" data-config-save="raw" data-config-blank="default" data-needed>
                             <small>Linux: /dev/ttyACM0 (Wave USB port) or /dev/ttyUSB0 (mount USB port / EQDIRECT cable)</small>
                         </div>
                         <div class="form-group">
@@ -567,10 +649,10 @@
                     </div>
 
                     <!-- Network Connection -->
-                    <div id="skywatcher-network-config" class="connection-config" style="display: none;">
+                    <div id="skywatcher-network-config" style="display: none;">
                         <div class="form-group">
                             <label for="skywatcher-host">IP Address:</label>
-                            <input type="text" id="skywatcher-host" name="skywatcherHost" data-config-key="host" placeholder="192.168.4.1" data-config-save="raw" data-config-blank="default">
+                            <input type="text" id="skywatcher-host" name="skywatcherHost" data-config-key="host" placeholder="192.168.4.1" data-config-save="raw" data-config-blank="default" data-needed>
                             <small>The mount's access point address is 192.168.4.1.</small>
                         </div>
                         <div class="form-group">
@@ -601,12 +683,12 @@
                     <p><small>The motor controller stores no site information, so the observing site must be set here (or by the client at connect time).</small></p>
                     <div class="form-group">
                         <label for="skywatcher-site-latitude">Site Latitude (deg):</label>
-                        <input type="number" id="skywatcher-site-latitude" name="skywatcherSiteLatitude" data-config-key="siteLatitude" min="-90" max="90" step="any" placeholder="51.477833" data-config-blank="omit">
+                        <input type="number" id="skywatcher-site-latitude" name="skywatcherSiteLatitude" data-config-key="siteLatitude" min="-90" max="90" step="any" placeholder="51.477833" data-config-blank="omit" data-needed>
                         <small>Required. Tracking direction, guide sign and pier side are all hemisphere-dependent.</small>
                     </div>
                     <div class="form-group">
                         <label for="skywatcher-site-longitude">Site Longitude (deg):</label>
-                        <input type="number" id="skywatcher-site-longitude" name="skywatcherSiteLongitude" data-config-key="siteLongitude" min="-180" max="180" step="any" placeholder="-0.001500" data-config-blank="omit">
+                        <input type="number" id="skywatcher-site-longitude" name="skywatcherSiteLongitude" data-config-key="siteLongitude" min="-180" max="180" step="any" placeholder="-0.001500" data-config-blank="omit" data-needed>
                         <small>Required. Use Alpaca convention: west negative, east positive.</small>
                     </div>
                     <div class="form-group">
@@ -698,10 +780,10 @@
                         <small>Auto-Detect scans the USB serial ports and finds the same controller as the telescope's Auto-Detect.</small>
                     </div>
 
-                    <div id="onstep-focuser-serial-config" class="connection-config" style="display: none;">
+                    <div id="onstep-focuser-serial-config" style="display: none;">
                         <div class="form-group">
                             <label for="onstep-focuser-port-path">Serial Port:</label>
-                            <input type="text" id="onstep-focuser-port-path" name="onstepFocuserPortPath" data-config-key="portPath" placeholder="/dev/ttyACM0" data-config-save="trim" data-config-blank="default">
+                            <input type="text" id="onstep-focuser-port-path" name="onstepFocuserPortPath" data-config-key="portPath" placeholder="/dev/ttyACM0" data-config-save="trim" data-config-blank="default" data-needed>
                             <small>The telescope's port.</small>
                         </div>
                         <div class="form-group">
@@ -710,10 +792,10 @@
                         </div>
                     </div>
 
-                    <div id="onstep-focuser-network-config" class="connection-config" style="display: none;">
+                    <div id="onstep-focuser-network-config" style="display: none;">
                         <div class="form-group">
                             <label for="onstep-focuser-host">IP Address:</label>
-                            <input type="text" id="onstep-focuser-host" name="onstepFocuserHost" data-config-key="host" placeholder="192.168.0.1" data-config-save="trim" data-config-blank="default">
+                            <input type="text" id="onstep-focuser-host" name="onstepFocuserHost" data-config-key="host" placeholder="192.168.0.1" data-config-save="trim" data-config-blank="default" data-needed>
                             <small>The telescope's address.</small>
                         </div>
                         <div class="form-group">
@@ -738,10 +820,10 @@
                         <small>Auto-Detect scans the USB serial ports and finds the same controller as the telescope's Auto-Detect.</small>
                     </div>
 
-                    <div id="onstep-rotator-serial-config" class="connection-config" style="display: none;">
+                    <div id="onstep-rotator-serial-config" style="display: none;">
                         <div class="form-group">
                             <label for="onstep-rotator-port-path">Serial Port:</label>
-                            <input type="text" id="onstep-rotator-port-path" name="onstepRotatorPortPath" data-config-key="portPath" placeholder="/dev/ttyACM0" data-config-save="trim" data-config-blank="default">
+                            <input type="text" id="onstep-rotator-port-path" name="onstepRotatorPortPath" data-config-key="portPath" placeholder="/dev/ttyACM0" data-config-save="trim" data-config-blank="default" data-needed>
                             <small>The telescope's port.</small>
                         </div>
                         <div class="form-group">
@@ -750,10 +832,10 @@
                         </div>
                     </div>
 
-                    <div id="onstep-rotator-network-config" class="connection-config" style="display: none;">
+                    <div id="onstep-rotator-network-config" style="display: none;">
                         <div class="form-group">
                             <label for="onstep-rotator-host">IP Address:</label>
-                            <input type="text" id="onstep-rotator-host" name="onstepRotatorHost" data-config-key="host" placeholder="192.168.0.1" data-config-save="trim" data-config-blank="default">
+                            <input type="text" id="onstep-rotator-host" name="onstepRotatorHost" data-config-key="host" placeholder="192.168.0.1" data-config-save="trim" data-config-blank="default" data-needed>
                             <small>The telescope's address.</small>
                         </div>
                         <div class="form-group">
@@ -778,10 +860,10 @@
                         <small>Auto-Detect scans the USB serial ports and finds the same controller as the telescope's Auto-Detect.</small>
                     </div>
 
-                    <div id="onstep-switch-serial-config" class="connection-config" style="display: none;">
+                    <div id="onstep-switch-serial-config" style="display: none;">
                         <div class="form-group">
                             <label for="onstep-switch-port-path">Serial Port:</label>
-                            <input type="text" id="onstep-switch-port-path" name="onstepSwitchPortPath" data-config-key="portPath" placeholder="/dev/ttyACM0" data-config-save="trim" data-config-blank="default">
+                            <input type="text" id="onstep-switch-port-path" name="onstepSwitchPortPath" data-config-key="portPath" placeholder="/dev/ttyACM0" data-config-save="trim" data-config-blank="default" data-needed>
                             <small>The telescope's port.</small>
                         </div>
                         <div class="form-group">
@@ -790,10 +872,10 @@
                         </div>
                     </div>
 
-                    <div id="onstep-switch-network-config" class="connection-config" style="display: none;">
+                    <div id="onstep-switch-network-config" style="display: none;">
                         <div class="form-group">
                             <label for="onstep-switch-host">IP Address:</label>
-                            <input type="text" id="onstep-switch-host" name="onstepSwitchHost" data-config-key="host" placeholder="192.168.0.1" data-config-save="trim" data-config-blank="default">
+                            <input type="text" id="onstep-switch-host" name="onstepSwitchHost" data-config-key="host" placeholder="192.168.0.1" data-config-save="trim" data-config-blank="default" data-needed>
                             <small>The telescope's address.</small>
                         </div>
                         <div class="form-group">
@@ -818,10 +900,10 @@
                     </div>
 
                     <!-- Serial Connection -->
-                    <div id="onstep-serial-config" class="connection-config" style="display: none;">
+                    <div id="onstep-serial-config" style="display: none;">
                         <div class="form-group">
                             <label for="onstep-port-path">Serial Port:</label>
-                            <input type="text" id="onstep-port-path" name="onstepPortPath" data-config-key="portPath" placeholder="/dev/ttyACM0" data-config-save="raw" data-config-blank="default">
+                            <input type="text" id="onstep-port-path" name="onstepPortPath" data-config-key="portPath" placeholder="/dev/ttyACM0" data-config-save="raw" data-config-blank="default" data-needed>
                             <small>Linux: /dev/ttyACM0 or /dev/ttyUSB0</small>
                         </div>
                         <div class="form-group">
@@ -831,10 +913,10 @@
                     </div>
 
                     <!-- Network Connection -->
-                    <div id="onstep-network-config" class="connection-config" style="display: none;">
+                    <div id="onstep-network-config" style="display: none;">
                         <div class="form-group">
                             <label for="onstep-host">IP Address:</label>
-                            <input type="text" id="onstep-host" name="onstepHost" data-config-key="host" placeholder="192.168.0.1" data-config-save="trim" data-config-blank="default">
+                            <input type="text" id="onstep-host" name="onstepHost" data-config-key="host" placeholder="192.168.0.1" data-config-save="trim" data-config-blank="default" data-needed>
                             <small>The controller's address on your network. It is not discovered automatically.</small>
                         </div>
                         <div class="form-group">
@@ -880,6 +962,115 @@
                   </div>
                 </div>
 
+                <!-- Rainbow Astro RST/MC Mount Configuration -->
+                <div id="rainbowastro-config" data-vendor="rainbowastro" class="vendor-config" style="display: none;">
+                  <div id="rainbowastro-telescope-config" data-device-type="telescope">
+                    <h3>Rainbow Astro Mount Configuration</h3>
+                    <small style="color: var(--form-note-text);">Set the handset to the Rainbow protocol (Menu, Communication). USB and WiFi cannot be active at the same time. The mount firmware must be 200625 or newer.</small>
+
+                    <div class="form-group">
+                        <label for="rainbowastro-model">Model:</label>
+                        <select id="rainbowastro-model" name="rainbowastroModel" data-config-key="model" data-config-blank="default">
+                            <option value="RST-135">RST-135</option>
+                            <option value="RST-135E">RST-135E</option>
+                            <option value="RST-150H">RST-150H</option>
+                            <option value="RST-300">RST-300</option>
+                            <option value="RST-400">RST-400</option>
+                            <option value="RST-1500">RST-1500</option>
+                            <option value="RST-2000F">RST-2000F</option>
+                            <option value="MC700GEII">MC700GEII</option>
+                            <option value="MC200GE">MC200GE</option>
+                            <option value="MC300GE">MC300GE</option>
+                            <option value="MC500GE">MC500GE</option>
+                            <option value="MC700GE">MC700GE</option>
+                            <option value="MC1300GE">MC1300GE</option>
+                        </select>
+                        <small>The mount does not report its model. This sets the device name and whether Find Home is offered (the RST series and the MC700GEII have a home sensor).</small>
+                    </div>
+
+                    <div class="form-group">
+                        <label for="rainbowastro-connection-type">Connection Type:</label>
+                        <select id="rainbowastro-connection-type" name="rainbowastroConnectionType" data-config-key="connectionType" required data-config-blank="default">
+                            <option value="auto">Auto-Detect</option>
+                            <option value="serial">USB Serial (Manual)</option>
+                            <option value="network">WiFi</option>
+                        </select>
+                        <small>Auto-Detect asks each FTDI USB serial port for the mount's firmware version, then tries the mount's WiFi access point (192.168.5.1). If another mount's FTDI cable is plugged in, choose USB Serial and enter the port instead.</small>
+                    </div>
+
+                    <!-- Serial Connection -->
+                    <div id="rainbowastro-serial-config" style="display: none;">
+                        <div class="form-group">
+                            <label for="rainbowastro-port-path">Serial Port:</label>
+                            <input type="text" id="rainbowastro-port-path" name="rainbowastroPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-save="trim" data-config-blank="default" data-needed>
+                            <small>Linux: /dev/ttyUSB0, or a /dev/serial/by-id/ path. The link runs at a fixed 115200 baud.</small>
+                        </div>
+                    </div>
+
+                    <!-- Network Connection -->
+                    <div id="rainbowastro-network-config" style="display: none;">
+                        <div class="form-group">
+                            <label for="rainbowastro-host">IP Address:</label>
+                            <input type="text" id="rainbowastro-host" name="rainbowastroHost" data-config-key="host" placeholder="192.168.5.1" data-config-save="trim" data-config-blank="default">
+                            <small>Join this server to the mount's WiFi access point; the mount answers on 192.168.5.1.</small>
+                        </div>
+                        <div class="form-group">
+                            <label for="rainbowastro-tcp-port">TCP Port:</label>
+                            <input type="number" id="rainbowastro-tcp-port" name="rainbowastroTcpPort" data-config-key="tcpPort" value="7100" min="1" max="65535" data-config-save="integer-or-default" data-config-blank="default">
+                            <small>Default: 7100.</small>
+                        </div>
+                    </div>
+
+                    <h4>Site</h4>
+                    <small style="color: var(--form-note-text);">The mount stores its own latitude and longitude, read at connect. It stores no elevation.</small>
+                    <div class="form-group">
+                        <label for="rainbowastro-site-elevation">Site Elevation (m):</label>
+                        <input type="number" id="rainbowastro-site-elevation" name="rainbowastroSiteElevation" data-config-key="siteElevation" min="-300" max="10000" step="any" placeholder="42" data-config-blank="omit">
+                        <small>Optional, -300 to 10000. Empty leaves it unset until a client sets it. A client's value replaces this one.</small>
+                    </div>
+
+                    <h4>Park Position</h4>
+                    <small style="color: var(--form-note-text);">The mount has no park command: Park slews to this altitude and azimuth, then stops tracking. SetPark replaces it until the server restarts.</small>
+                    <div class="form-group">
+                        <label for="rainbowastro-park-altitude">Park Altitude (degrees):</label>
+                        <input type="number" id="rainbowastro-park-altitude" name="rainbowastroParkAltitude" data-config-key="parkAltitude" min="-90" max="90" step="any" placeholder="0" data-config-blank="omit">
+                        <small>-90 to 90; empty means 0.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="rainbowastro-park-azimuth">Park Azimuth (degrees):</label>
+                        <input type="number" id="rainbowastro-park-azimuth" name="rainbowastroParkAzimuth" data-config-key="parkAzimuth" min="0" max="360" step="any" placeholder="270" data-config-blank="omit">
+                        <small>0 to 360, north through east; empty means 270 (west).</small>
+                    </div>
+
+                    <h4>Optics</h4>
+                    <div class="form-group">
+                        <label for="rainbowastro-aperture-diameter">Aperture Diameter (mm):</label>
+                        <input type="number" id="rainbowastro-aperture-diameter" name="rainbowastroApertureDiameter" data-config-key="apertureDiameter" data-config-fill="manual" min="0" step="1" placeholder="200" data-config-save="manual">
+                        <small>Optional. Some clients may ignore this value.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="rainbowastro-aperture-area">Aperture Area (m^2):</label>
+                        <input type="number" id="rainbowastro-aperture-area" name="apertureArea" min="0" step="0.000001" placeholder="0.031416" readonly>
+                        <small>Optional. Derived from the aperture diameter; shown in m&sup2; as reported over Alpaca.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="rainbowastro-focal-length">Focal Length (mm):</label>
+                        <input type="number" id="rainbowastro-focal-length" name="rainbowastroFocalLength" data-config-key="focalLength" data-config-fill="manual" min="0" step="1" placeholder="1000" data-config-save="manual">
+                        <small>Optional. Some clients may ignore this value.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="rainbowastro-move-axis-time-limit">MoveAxis time limit (s):</label>
+                        <input type="number" id="rainbowastro-move-axis-time-limit" name="rainbowastroMoveAxisTimeLimitSeconds" data-config-key="moveAxisTimeLimitSeconds" min="5" max="300" step="1" placeholder="60" data-config-blank="omit">
+                        <small>5 to 300 s; empty means 60. A MoveAxis that no new MoveAxis renews within this time is stopped by the driver.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="rainbowastro-max-sync-offset">Sync limit (degrees):</label>
+                        <input type="number" id="rainbowastro-max-sync-offset" name="rainbowastroMaxSyncOffsetDegrees" data-config-key="maxSyncOffsetDegrees" min="1" max="30" step="any" placeholder="5" data-config-blank="omit">
+                        <small>1 to 30 degrees; empty means 5. A Sync that would move the pointing farther than this is refused.</small>
+                    </div>
+                  </div>
+                </div>
+
                 <!-- Celestron NexStar Telescope Configuration -->
                 <div id="celestron-config" data-vendor="celestron" class="vendor-config" style="display: none;">
                   <div id="celestron-focuser-config" data-device-type="focuser" style="display: none;">
@@ -887,7 +1078,7 @@
                     <small style="color: var(--form-note-text);">The focus motor's own USB port, at a fixed 9600 baud (not through the mount's AUX port). An uncalibrated motor connects but cannot move until you press Calibrate on its device card (about 5 minutes); the Celestron Focuser Utility can erase the calibration when it closes.</small>
                     <div class="form-group">
                         <label for="celestron-focuser-port-path">Serial Port:</label>
-                        <input type="text" id="celestron-focuser-port-path" name="celestronFocuserPortPath" data-config-key="portPath" placeholder="/dev/serial/by-id/usb-Celestron_Celestron_Focuser_MF_v1-if00" data-config-save="trim" data-config-blank="default">
+                        <input type="text" id="celestron-focuser-port-path" name="celestronFocuserPortPath" data-config-key="portPath" placeholder="/dev/serial/by-id/usb-Celestron_Celestron_Focuser_MF_v1-if00" data-config-save="trim" data-config-blank="default" data-needed>
                         <small>Required. A /dev/serial/by-id/ path keeps working when other USB devices are plugged in.</small>
                     </div>
                   </div>
@@ -905,7 +1096,7 @@
                     <div id="celestron-dew-serial-fields" style="display: none;">
                         <div class="form-group">
                             <label for="celestron-dew-port-path">Serial Port:</label>
-                            <input type="text" id="celestron-dew-port-path" name="celestronDewPortPath" data-config-key="portPath" placeholder="/dev/serial/by-id/usb-Celestron_USB__CGX_v1-if00" data-config-save="trim" data-config-blank="default">
+                            <input type="text" id="celestron-dew-port-path" name="celestronDewPortPath" data-config-key="portPath" placeholder="/dev/serial/by-id/usb-Celestron_USB__CGX_v1-if00" data-config-save="trim" data-config-blank="default" data-needed>
                             <small>Use the controller's own USB PC port.</small>
                         </div>
                     </div>
@@ -963,10 +1154,10 @@
                     </div>
 
                     <!-- Serial Connection -->
-                    <div id="celestron-serial-config" class="connection-config" style="display: none;">
+                    <div id="celestron-serial-config" style="display: none;">
                         <div class="form-group">
                             <label for="celestron-port-path">Serial Port:</label>
-                            <input type="text" id="celestron-port-path" name="celestronPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-save="manual">
+                            <input type="text" id="celestron-port-path" name="celestronPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-save="manual" data-needed>
                             <small id="celestron-port-help">Linux: /dev/ttyUSB0. Connect to the RS-232 port on the NexStar hand control.</small>
                         </div>
                         <div class="form-group" id="celestron-baud-group">
@@ -980,12 +1171,12 @@
                         <div class="form-group">
                             <label for="celestron-cgx-site-latitude">Site Latitude (degrees):</label>
                             <input type="number" id="celestron-cgx-site-latitude" name="celestronSiteLatitude" data-config-key="siteLatitude"
-                                   min="-90" max="90" step="any" placeholder="45.0" data-config-save="manual">
+                                   min="-90" max="90" step="any" placeholder="45.0" data-config-save="manual" data-needed>
                         </div>
                         <div class="form-group">
                             <label for="celestron-cgx-site-longitude">Site Longitude (degrees east):</label>
                             <input type="number" id="celestron-cgx-site-longitude" name="celestronSiteLongitude" data-config-key="siteLongitude"
-                                   min="-180" max="180" step="any" placeholder="-75.0" data-config-save="manual">
+                                   min="-180" max="180" step="any" placeholder="-75.0" data-config-save="manual" data-needed>
                         </div>
                         <div class="form-group">
                             <label for="celestron-cgx-site-elevation">Site Elevation (meters, optional):</label>
@@ -995,10 +1186,10 @@
                     </div>
 
                     <!-- Network Connection -->
-                    <div id="celestron-network-config" class="connection-config" style="display: none;">
+                    <div id="celestron-network-config" style="display: none;">
                         <div class="form-group">
                             <label for="celestron-host">IP Address:</label>
-                            <input type="text" id="celestron-host" name="celestronHost" data-config-key="host" placeholder="192.168.1.100" data-config-save="manual">
+                            <input type="text" id="celestron-host" name="celestronHost" data-config-key="host" placeholder="192.168.1.100" data-config-save="manual" data-needed>
                         </div>
                         <div class="form-group">
                             <label for="celestron-tcp-port">TCP Port:</label>
@@ -1007,7 +1198,7 @@
                         </div>
                         <!-- CGX over WiFi: listen 5 s for the SkyPortal adapter's beacon. The select has no name, so it never reaches the submitted form; a pick fills the IP Address. -->
                         <div id="celestron-cgx-find" class="form-group" style="display: none;">
-                            <button id="celestron-cgx-find-button" class="btn btn-secondary btn-small" type="button">Find adapter</button>
+                            <button id="celestron-cgx-find-button" class="btn btn-small" type="button">Find adapter</button>
                             <select id="celestron-cgx-adapters" style="display: none;"></select>
                             <small id="celestron-cgx-find-status">Listens 5 s for the SkyPortal adapter on the networks this board has joined.</small>
                         </div>
@@ -1080,10 +1271,10 @@
                             </select>
                         </div>
 
-                        <div id="zwo-mount-serial-config" class="connection-config">
+                        <div id="zwo-mount-serial-config">
                             <div class="form-group">
                                 <label for="zwo-mount-port-path">Serial Port:</label>
-                            <input type="text" id="zwo-mount-port-path" name="zwoMountPortPath" data-config-key="portPath" placeholder="/dev/ttyACM0" data-config-save="manual">
+                            <input type="text" id="zwo-mount-port-path" name="zwoMountPortPath" data-config-key="portPath" placeholder="/dev/ttyACM0" data-config-save="manual" data-needed>
                             <small>Linux: /dev/ttyACM0</small>
                             </div>
                             <div class="form-group">
@@ -1092,10 +1283,10 @@
                             </div>
                         </div>
 
-                        <div id="zwo-mount-network-config" class="connection-config" style="display: none;">
+                        <div id="zwo-mount-network-config" style="display: none;">
                             <div class="form-group">
                                 <label for="zwo-mount-host">IP Address:</label>
-                                <input type="text" id="zwo-mount-host" name="zwoMountHost" data-config-key="host" placeholder="192.168.4.1" data-config-save="manual">
+                                <input type="text" id="zwo-mount-host" name="zwoMountHost" data-config-key="host" placeholder="192.168.4.1" data-config-save="manual" data-needed>
                             </div>
                             <div class="form-group">
                                 <label for="zwo-mount-tcp-port">TCP Port:</label>
@@ -1199,11 +1390,11 @@
                                 <option value="restore">Restore the last setting</option>
                                 <option value="off">Turn every port off</option>
                             </select>
-                            <small>What AlpacaBridge does to the ports when it starts. <em>Leave</em> keeps whatever the board powered on with (usually on). <em>Restore</em> puts back the value a client last set. <em>Off</em> turns every port off after a reboot; a service restart or update restores the last setting instead, so gear in use keeps its power. Connecting or disconnecting a client never changes a port.</small>
+                            <small>What Ara Alpaca does to the ports when it starts. <em>Leave</em> keeps whatever the board powered on with (usually on). <em>Restore</em> puts back the value a client last set. <em>Off</em> turns every port off after a reboot; a service restart or update restores the last setting instead, so gear in use keeps its power. Connecting or disconnecting a client never changes a port.</small>
                         </div>
                         <p style="margin: 12px 0 4px 0; color: var(--form-table-text);"><strong>Power Ports</strong></p>
                         <small style="color: var(--form-note-text);">Defaults match the Pi 4 ASIAIR Pro physical labels. Tick <em>PWM</em> for dew-heater / flat-panel use (exposes a 0&ndash;100&#37; slider in clients like NINA); leave it unticked for plain on/off.</small>
-                        <table class="asiair-ports-table" style="width: 100%; margin-top: 8px; border-collapse: collapse; color: var(--form-table-text);">
+                        <table style="width: 100%; margin-top: 8px; border-collapse: collapse; color: var(--form-table-text);">
                             <thead>
                                 <tr>
                                     <th style="text-align: left; padding: 4px; color: var(--form-table-text);">Channel name</th>
@@ -1213,24 +1404,24 @@
                             </thead>
                             <tbody>
                                 <tr>
-                                    <td style="padding: 4px;"><input type="text" id="asiair-port-name-0" name="asiairPortName0" data-config-key="ports" value="Port 1" style="width: 100%;" data-config-save="manual"></td>
-                                    <td style="padding: 4px;"><select id="asiair-port-gpio-0" name="asiairPortGpio0" data-config-key="ports" style="width: 60px;" data-config-save="manual"><option value="12" selected>12</option><option value="13">13</option><option value="26">26</option><option value="18">18</option></select></td>
-                                    <td style="padding: 4px;"><input type="checkbox" id="asiair-port-pwm-0" name="asiairPortPwm0" data-config-key="ports" data-config-save="manual"></td>
+                                    <td style="padding: 4px;"><input type="text" id="asiair-port-name-0" name="asiairPortName0" data-config-key="ports" value="Port 1" style="width: 100%;" data-config-save="manual" aria-label="Port 1 name"></td>
+                                    <td style="padding: 4px;"><select id="asiair-port-gpio-0" name="asiairPortGpio0" data-config-key="ports" style="width: 60px;" data-config-save="manual" aria-label="Port 1 GPIO"><option value="12" selected>12</option><option value="13">13</option><option value="26">26</option><option value="18">18</option></select></td>
+                                    <td style="padding: 4px;"><input type="checkbox" id="asiair-port-pwm-0" name="asiairPortPwm0" data-config-key="ports" data-config-save="manual" aria-label="Port 1 PWM"></td>
                                 </tr>
                                 <tr>
-                                    <td style="padding: 4px;"><input type="text" id="asiair-port-name-1" name="asiairPortName1" data-config-key="ports" value="Port 2" style="width: 100%;" data-config-save="manual"></td>
-                                    <td style="padding: 4px;"><select id="asiair-port-gpio-1" name="asiairPortGpio1" data-config-key="ports" style="width: 60px;" data-config-save="manual"><option value="12">12</option><option value="13" selected>13</option><option value="26">26</option><option value="18">18</option></select></td>
-                                    <td style="padding: 4px;"><input type="checkbox" id="asiair-port-pwm-1" name="asiairPortPwm1" data-config-key="ports" data-config-save="manual"></td>
+                                    <td style="padding: 4px;"><input type="text" id="asiair-port-name-1" name="asiairPortName1" data-config-key="ports" value="Port 2" style="width: 100%;" data-config-save="manual" aria-label="Port 2 name"></td>
+                                    <td style="padding: 4px;"><select id="asiair-port-gpio-1" name="asiairPortGpio1" data-config-key="ports" style="width: 60px;" data-config-save="manual" aria-label="Port 2 GPIO"><option value="12">12</option><option value="13" selected>13</option><option value="26">26</option><option value="18">18</option></select></td>
+                                    <td style="padding: 4px;"><input type="checkbox" id="asiair-port-pwm-1" name="asiairPortPwm1" data-config-key="ports" data-config-save="manual" aria-label="Port 2 PWM"></td>
                                 </tr>
                                 <tr>
-                                    <td style="padding: 4px;"><input type="text" id="asiair-port-name-2" name="asiairPortName2" data-config-key="ports" value="Port 3" style="width: 100%;" data-config-save="manual"></td>
-                                    <td style="padding: 4px;"><select id="asiair-port-gpio-2" name="asiairPortGpio2" data-config-key="ports" style="width: 60px;" data-config-save="manual"><option value="12">12</option><option value="13">13</option><option value="26" selected>26</option><option value="18">18</option></select></td>
-                                    <td style="padding: 4px;"><input type="checkbox" id="asiair-port-pwm-2" name="asiairPortPwm2" data-config-key="ports" data-config-save="manual"></td>
+                                    <td style="padding: 4px;"><input type="text" id="asiair-port-name-2" name="asiairPortName2" data-config-key="ports" value="Port 3" style="width: 100%;" data-config-save="manual" aria-label="Port 3 name"></td>
+                                    <td style="padding: 4px;"><select id="asiair-port-gpio-2" name="asiairPortGpio2" data-config-key="ports" style="width: 60px;" data-config-save="manual" aria-label="Port 3 GPIO"><option value="12">12</option><option value="13">13</option><option value="26" selected>26</option><option value="18">18</option></select></td>
+                                    <td style="padding: 4px;"><input type="checkbox" id="asiair-port-pwm-2" name="asiairPortPwm2" data-config-key="ports" data-config-save="manual" aria-label="Port 3 PWM"></td>
                                 </tr>
                                 <tr>
-                                    <td style="padding: 4px;"><input type="text" id="asiair-port-name-3" name="asiairPortName3" data-config-key="ports" value="Port 4" style="width: 100%;" data-config-save="manual"></td>
-                                    <td style="padding: 4px;"><select id="asiair-port-gpio-3" name="asiairPortGpio3" data-config-key="ports" style="width: 60px;" data-config-save="manual"><option value="12">12</option><option value="13">13</option><option value="26">26</option><option value="18" selected>18</option></select></td>
-                                    <td style="padding: 4px;"><input type="checkbox" id="asiair-port-pwm-3" name="asiairPortPwm3" data-config-key="ports" data-config-save="manual"></td>
+                                    <td style="padding: 4px;"><input type="text" id="asiair-port-name-3" name="asiairPortName3" data-config-key="ports" value="Port 4" style="width: 100%;" data-config-save="manual" aria-label="Port 4 name"></td>
+                                    <td style="padding: 4px;"><select id="asiair-port-gpio-3" name="asiairPortGpio3" data-config-key="ports" style="width: 60px;" data-config-save="manual" aria-label="Port 4 GPIO"><option value="12">12</option><option value="13">13</option><option value="26">26</option><option value="18" selected>18</option></select></td>
+                                    <td style="padding: 4px;"><input type="checkbox" id="asiair-port-pwm-3" name="asiairPortPwm3" data-config-key="ports" data-config-save="manual" aria-label="Port 4 PWM"></td>
                                 </tr>
                             </tbody>
                         </table>
@@ -1249,11 +1440,11 @@
                                 <option value="restore">Restore the last setting</option>
                                 <option value="off">Turn every port off</option>
                             </select>
-                            <small>What AlpacaBridge does to the ports when it starts. <em>Leave</em> keeps whatever the board powered on with (usually on). <em>Restore</em> puts back the value a client last set. <em>Off</em> turns every port off after a reboot; a service restart or update restores the last setting instead, so gear in use keeps its power. Connecting or disconnecting a client never changes a port.</small>
+                            <small>What Ara Alpaca does to the ports when it starts. <em>Leave</em> keeps whatever the board powered on with (usually on). <em>Restore</em> puts back the value a client last set. <em>Off</em> turns every port off after a reboot; a service restart or update restores the last setting instead, so gear in use keeps its power. Connecting or disconnecting a client never changes a port.</small>
                         </div>
                         <p style="margin: 12px 0 4px 0; color: var(--form-table-text);"><strong>Power Ports</strong></p>
                         <small style="color: var(--form-note-text);">The ASIAIR Plus exposes four 12V DC ports through ZWO's kernel module. The kernel index for each port is fixed (DC1=4, DC2=5, DC3=6, DC4=7) so only the channel name and PWM mode are configurable here.</small>
-                        <table class="asiair-ports-table" style="width: 100%; margin-top: 8px; border-collapse: collapse; color: var(--form-table-text);">
+                        <table style="width: 100%; margin-top: 8px; border-collapse: collapse; color: var(--form-table-text);">
                             <thead>
                                 <tr>
                                     <th style="text-align: left; padding: 4px; color: var(--form-table-text);">Channel name</th>
@@ -1262,20 +1453,20 @@
                             </thead>
                             <tbody>
                                 <tr>
-                                    <td style="padding: 4px;"><input type="text" id="asiair-plus-port-name-0" name="asiairPlusPortName0" data-config-key="ports" value="Port 1" style="width: 100%;" data-config-save="manual"></td>
-                                    <td style="padding: 4px;"><input type="checkbox" id="asiair-plus-port-pwm-0" name="asiairPlusPortPwm0" data-config-key="ports" data-config-save="manual"></td>
+                                    <td style="padding: 4px;"><input type="text" id="asiair-plus-port-name-0" name="asiairPlusPortName0" data-config-key="ports" value="Port 1" style="width: 100%;" data-config-save="manual" aria-label="Port 1 name"></td>
+                                    <td style="padding: 4px;"><input type="checkbox" id="asiair-plus-port-pwm-0" name="asiairPlusPortPwm0" data-config-key="ports" data-config-save="manual" aria-label="Port 1 PWM"></td>
                                 </tr>
                                 <tr>
-                                    <td style="padding: 4px;"><input type="text" id="asiair-plus-port-name-1" name="asiairPlusPortName1" data-config-key="ports" value="Port 2" style="width: 100%;" data-config-save="manual"></td>
-                                    <td style="padding: 4px;"><input type="checkbox" id="asiair-plus-port-pwm-1" name="asiairPlusPortPwm1" data-config-key="ports" data-config-save="manual"></td>
+                                    <td style="padding: 4px;"><input type="text" id="asiair-plus-port-name-1" name="asiairPlusPortName1" data-config-key="ports" value="Port 2" style="width: 100%;" data-config-save="manual" aria-label="Port 2 name"></td>
+                                    <td style="padding: 4px;"><input type="checkbox" id="asiair-plus-port-pwm-1" name="asiairPlusPortPwm1" data-config-key="ports" data-config-save="manual" aria-label="Port 2 PWM"></td>
                                 </tr>
                                 <tr>
-                                    <td style="padding: 4px;"><input type="text" id="asiair-plus-port-name-2" name="asiairPlusPortName2" data-config-key="ports" value="Port 3" style="width: 100%;" data-config-save="manual"></td>
-                                    <td style="padding: 4px;"><input type="checkbox" id="asiair-plus-port-pwm-2" name="asiairPlusPortPwm2" data-config-key="ports" data-config-save="manual"></td>
+                                    <td style="padding: 4px;"><input type="text" id="asiair-plus-port-name-2" name="asiairPlusPortName2" data-config-key="ports" value="Port 3" style="width: 100%;" data-config-save="manual" aria-label="Port 3 name"></td>
+                                    <td style="padding: 4px;"><input type="checkbox" id="asiair-plus-port-pwm-2" name="asiairPlusPortPwm2" data-config-key="ports" data-config-save="manual" aria-label="Port 3 PWM"></td>
                                 </tr>
                                 <tr>
-                                    <td style="padding: 4px;"><input type="text" id="asiair-plus-port-name-3" name="asiairPlusPortName3" data-config-key="ports" value="Port 4" style="width: 100%;" data-config-save="manual"></td>
-                                    <td style="padding: 4px;"><input type="checkbox" id="asiair-plus-port-pwm-3" name="asiairPlusPortPwm3" data-config-key="ports" data-config-save="manual"></td>
+                                    <td style="padding: 4px;"><input type="text" id="asiair-plus-port-name-3" name="asiairPlusPortName3" data-config-key="ports" value="Port 4" style="width: 100%;" data-config-save="manual" aria-label="Port 4 name"></td>
+                                    <td style="padding: 4px;"><input type="checkbox" id="asiair-plus-port-pwm-3" name="asiairPlusPortPwm3" data-config-key="ports" data-config-save="manual" aria-label="Port 4 PWM"></td>
                                 </tr>
                             </tbody>
                         </table>
@@ -1287,7 +1478,7 @@
                             <label for="zwo-dewheater-camera">Camera:</label>
                             <div style="display: flex; gap: 8px; align-items: center;">
                                 <select id="zwo-dewheater-camera" style="flex: 1; min-width: 0;"></select>
-                                <button id="zwo-dewheater-camera-refresh" class="btn btn-secondary btn-small" type="button">Refresh</button>
+                                <button id="zwo-dewheater-camera-refresh" class="btn btn-small" type="button">Refresh</button>
                             </div>
                             <small id="zwo-dewheater-camera-hint" role="status"></small>
                             <small>Pick the ZWO camera whose anti-dew heater this switch drives. It is saved by serial number, so it stays with that camera if the USB order changes. Cameras without a heater are listed but cannot be picked.</small>
@@ -1300,7 +1491,7 @@
                             <label for="zwo-camera-picker">Camera:</label>
                             <div style="display: flex; gap: 8px; align-items: center;">
                                 <select id="zwo-camera-picker" style="flex: 1; min-width: 0;"></select>
-                                <button id="zwo-camera-picker-refresh" class="btn btn-secondary btn-small" type="button">Refresh</button>
+                                <button id="zwo-camera-picker-refresh" class="btn btn-small" type="button">Refresh</button>
                             </div>
                             <small id="zwo-camera-picker-hint" role="status"></small>
                             <small>Pick the attached ZWO camera this entry is for. It is saved by serial number, so it stays with that camera if the USB order changes or other cameras are unplugged.</small>
@@ -1356,7 +1547,7 @@
                             <small>Pick a slot count to build filter dropdowns, or leave blank to edit manually.</small>
                         </div>
                         <div id="filterwheel-slot-list" class="filterwheel-slot-list"></div>
-                        <details class="filterwheel-advanced">
+                        <details>
                             <summary>Advanced: edit filter names as lines</summary>
                             <div class="form-group">
                                 <label for="filterwheel-names">Filter Names (optional):</label>
@@ -1415,7 +1606,7 @@
                             <label for="playerone-switch-camera">Camera:</label>
                             <div style="display: flex; gap: 8px; align-items: center;">
                                 <select id="playerone-switch-camera" style="flex: 1; min-width: 0;"></select>
-                                <button id="playerone-switch-camera-refresh" class="btn btn-secondary btn-small" type="button">Refresh</button>
+                                <button id="playerone-switch-camera-refresh" class="btn btn-small" type="button">Refresh</button>
                             </div>
                             <small id="playerone-switch-camera-hint" role="status"></small>
                             <small>Pick the cooled Player One camera whose dew heater and fan this switch controls. It is saved by serial number. The switch shares the camera connection, so it can be added alongside the camera device.</small>
@@ -1443,7 +1634,7 @@
                             <small>Pick a slot count to build filter dropdowns, or leave blank to use the filter aliases stored on the wheel.</small>
                         </div>
                         <div id="playerone-filterwheel-slot-list" class="filterwheel-slot-list"></div>
-                        <details class="filterwheel-advanced">
+                        <details>
                             <summary>Advanced: edit filter names as lines</summary>
                             <div class="form-group">
                                 <label for="playerone-filter-names">Filter Names (optional):</label>
@@ -1500,17 +1691,17 @@
                                     <option value="serial">Serial Port</option>
                                 </select>
                             </div>
-                            <div id="qhy-cfw3-auto-config" class="connection-config">
+                            <div id="qhy-cfw3-auto-config">
                                 <div class="form-group">
                                     <label for="qhy-cfw3-index">Filter Wheel Index:</label>
                                     <input type="number" id="qhy-cfw3-index" name="qhyCfw3FilterwheelIndex" data-config-key="filterwheelIndex" value="0" min="0" data-config-save="manual">
                                     <small>0-based index among detected wheels. Auto-detect opens every Silicon Labs CP210x serial adapter on the machine, which resets the device behind it, and a wheel takes about 17 seconds to home after that. Prefer an explicit serial port when other CP210x adapters are attached.</small>
                                 </div>
                             </div>
-                            <div id="qhy-cfw3-serial-config" class="connection-config" style="display: none;">
+                            <div id="qhy-cfw3-serial-config" style="display: none;">
                                 <div class="form-group">
                                     <label for="qhy-cfw3-port-path">Serial Port:</label>
-                                    <input type="text" id="qhy-cfw3-port-path" name="qhyCfw3PortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-save="raw" data-config-blank="default">
+                                    <input type="text" id="qhy-cfw3-port-path" name="qhyCfw3PortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-save="raw" data-config-blank="default" data-needed>
                                     <small>Use the /dev/serial/by-id/usb-Silicon_Labs_CP2102_... path when available. The first connect takes about 17 seconds while the wheel homes; the port then stays open, and reserved for this device, until the device is removed.</small>
                                 </div>
                             </div>
@@ -1552,7 +1743,7 @@
                             </select>
                         </div>
 
-                        <div id="qhy-focuser-auto-config" class="connection-config">
+                        <div id="qhy-focuser-auto-config">
                             <div class="form-group">
                                 <label for="qhy-focuser-index">Focuser Index:</label>
                                 <input type="number" id="qhy-focuser-index" name="qhyFocuserIndex" data-config-key="focuserIndex" value="0" min="0" data-config-save="manual">
@@ -1560,7 +1751,7 @@
                             </div>
                         </div>
 
-                        <div id="qhy-focuser-serial-config" class="connection-config" style="display: none;">
+                        <div id="qhy-focuser-serial-config" style="display: none;">
                             <div class="form-group">
                                 <label for="qhy-focuser-port-path">Serial Port:</label>
                                 <input type="text" id="qhy-focuser-port-path" name="qhyFocuserPortPath" data-config-key="portPath" placeholder="/dev/ttyACM0" data-config-save="raw" data-config-blank="default">
@@ -1644,7 +1835,7 @@
                         </select>
                     </div>
 
-                    <div id="svbony-sv241-auto-config" class="connection-config">
+                    <div id="svbony-sv241-auto-config">
                         <div class="form-group">
                             <label for="svbony-sv241-index">SV241 Index:</label>
                             <input type="number" id="svbony-sv241-index" name="svbonySv241Index" data-config-key="sv241Index" value="0" min="0" data-config-save="manual">
@@ -1652,7 +1843,7 @@
                         </div>
                     </div>
 
-                    <div id="svbony-sv241-serial-config" class="connection-config" style="display: none;">
+                    <div id="svbony-sv241-serial-config" style="display: none;">
                         <div class="form-group">
                             <label for="svbony-sv241-port-path">Serial Port:</label>
                             <input type="text" id="svbony-sv241-port-path" name="svbonySv241PortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-save="trim" data-config-blank="default">
@@ -1712,7 +1903,7 @@
                         </select>
                     </div>
 
-                    <div id="ifr-focuser-auto-config" class="connection-config">
+                    <div id="ifr-focuser-auto-config">
                         <div class="form-group">
                             <label for="ifr-focuser-index">iFR Index:</label>
                             <input type="number" id="ifr-focuser-index" name="ifrFocuserIndex" data-config-key="ifrIndex" value="0" min="0" data-config-save="manual">
@@ -1720,10 +1911,10 @@
                         </div>
                     </div>
 
-                    <div id="ifr-focuser-serial-config" class="connection-config" style="display: none;">
+                    <div id="ifr-focuser-serial-config" style="display: none;">
                         <div class="form-group">
                             <label for="ifr-focuser-port-path">Serial Port:</label>
-                            <input type="text" id="ifr-focuser-port-path" name="ifrFocuserPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-save="trim" data-config-blank="default">
+                            <input type="text" id="ifr-focuser-port-path" name="ifrFocuserPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-save="trim" data-config-blank="default" data-needed>
                             <small>Either of the iFR's two USB ports. Give the focuser and the rotator the same port.</small>
                         </div>
                     </div>
@@ -1751,7 +1942,7 @@
                         </select>
                     </div>
 
-                    <div id="ifr-rotator-auto-config" class="connection-config">
+                    <div id="ifr-rotator-auto-config">
                         <div class="form-group">
                             <label for="ifr-rotator-index">iFR Index:</label>
                             <input type="number" id="ifr-rotator-index" name="ifrRotatorIndex" data-config-key="ifrIndex" value="0" min="0" data-config-save="manual">
@@ -1759,10 +1950,10 @@
                         </div>
                     </div>
 
-                    <div id="ifr-rotator-serial-config" class="connection-config" style="display: none;">
+                    <div id="ifr-rotator-serial-config" style="display: none;">
                         <div class="form-group">
                             <label for="ifr-rotator-port-path">Serial Port:</label>
-                            <input type="text" id="ifr-rotator-port-path" name="ifrRotatorPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-save="trim" data-config-blank="default">
+                            <input type="text" id="ifr-rotator-port-path" name="ifrRotatorPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-save="trim" data-config-blank="default" data-needed>
                             <small>Either of the iFR's two USB ports. Give the focuser and the rotator the same port.</small>
                         </div>
                     </div>
@@ -1775,11 +1966,11 @@
                 <div id="jackery-config" data-vendor="jackery" class="vendor-config" style="display: none;">
                   <div id="jackery-safetymonitor-config" data-device-type="safetymonitor" style="display: none;">
                     <h3>Jackery Explorer Safety Monitor</h3>
-                    <small style="color: var(--form-note-text);">Reads unsafe when the battery charge falls below the threshold, and safe again once it climbs back above the threshold plus the hysteresis. It also reads unsafe when the Bluetooth link is lost. AlpacaBridge only reads the unit: it never switches its outputs.</small>
+                    <small style="color: var(--form-note-text);">Reads unsafe when the battery charge falls below the threshold, and safe again once it climbs back above the threshold plus the hysteresis. It also reads unsafe when the Bluetooth link is lost. Ara Alpaca only reads the unit: it never switches its outputs.</small>
 
                     <div class="form-group">
                         <label for="jackery-safetymonitor-serial">Serial Number:</label>
-                        <input type="text" id="jackery-safetymonitor-serial" name="jackerySafetyMonitorSerialNumber" data-config-key="serialNumber" placeholder="15 letters and digits" autocomplete="off" spellcheck="false" data-config-save="trim" data-config-blank="omit">
+                        <input type="text" id="jackery-safetymonitor-serial" name="jackerySafetyMonitorSerialNumber" data-config-key="serialNumber" placeholder="15 letters and digits" autocomplete="off" spellcheck="false" data-config-save="trim" data-config-blank="omit" data-needed>
                         <small>The 15-character serial on the unit's label or in the Jackery app. Use the same serial on the Safety Monitor and the Power Gauges so they share one Bluetooth link.</small>
                     </div>
                     <div class="form-group">
@@ -1796,11 +1987,11 @@
 
                   <div id="jackery-switch-config" data-device-type="switch" style="display: none;">
                     <h3>Jackery Explorer Power Gauges</h3>
-                    <small style="color: var(--form-note-text);">Six read-only gauges: battery charge, input and output power, battery temperature, and the hours to empty and to full. AlpacaBridge only reads the unit: it never switches its outputs.</small>
+                    <small style="color: var(--form-note-text);">Six read-only gauges: battery charge, input and output power, battery temperature, and the hours to empty and to full. Ara Alpaca only reads the unit: it never switches its outputs.</small>
 
                     <div class="form-group">
                         <label for="jackery-switch-serial">Serial Number:</label>
-                        <input type="text" id="jackery-switch-serial" name="jackerySwitchSerialNumber" data-config-key="serialNumber" placeholder="15 letters and digits" autocomplete="off" spellcheck="false" data-config-save="trim" data-config-blank="omit">
+                        <input type="text" id="jackery-switch-serial" name="jackerySwitchSerialNumber" data-config-key="serialNumber" placeholder="15 letters and digits" autocomplete="off" spellcheck="false" data-config-save="trim" data-config-blank="omit" data-needed>
                         <small>The 15-character serial on the unit's label or in the Jackery app. Use the same serial as this unit's Safety Monitor.</small>
                     </div>
                   </div>
@@ -1822,7 +2013,7 @@
                         </select>
                     </div>
 
-                    <div id="primalucelab-focuser-auto-config" class="connection-config">
+                    <div id="primalucelab-focuser-auto-config">
                         <div class="form-group">
                             <label for="primalucelab-focuser-index">Focuser Index:</label>
                             <input type="number" id="primalucelab-focuser-index" name="primaluceFocuserIndex" data-config-key="primaluceIndex" value="0" min="0" data-config-save="manual">
@@ -1830,7 +2021,7 @@
                         </div>
                     </div>
 
-                    <div id="primalucelab-focuser-serial-config" class="connection-config" style="display: none;">
+                    <div id="primalucelab-focuser-serial-config" style="display: none;">
                         <div class="form-group">
                             <label for="primalucelab-focuser-port-path">Serial Port:</label>
                             <input type="text" id="primalucelab-focuser-port-path" name="primaluceFocuserPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-save="trim" data-config-blank="default">
@@ -1841,7 +2032,7 @@
 
                   <div id="primalucelab-rotator-config" data-device-type="rotator" style="display: none;">
                     <h3>PrimaLuceLab ARCO Rotator Configuration</h3>
-                    <small style="color: var(--form-note-text);">The ARCO has no USB port of its own: it is reached through the ESATTO or SESTO SENSO 3 it is plugged into, so give it that focuser's port or index. Enable and calibrate the ARCO in PrimaLuceLab's software first. Sync is stored by AlpacaBridge and survives a restart; the ARCO itself is never re-zeroed.</small>
+                    <small style="color: var(--form-note-text);">The ARCO has no USB port of its own: it is reached through the ESATTO or SESTO SENSO 3 it is plugged into, so give it that focuser's port or index. Enable and calibrate the ARCO in PrimaLuceLab's software first. Sync is stored by Ara Alpaca and survives a restart; the ARCO itself is never re-zeroed.</small>
 
                     <div class="form-group">
                         <label for="primalucelab-rotator-connection-type">Connection Type:</label>
@@ -1851,7 +2042,7 @@
                         </select>
                     </div>
 
-                    <div id="primalucelab-rotator-auto-config" class="connection-config">
+                    <div id="primalucelab-rotator-auto-config">
                         <div class="form-group">
                             <label for="primalucelab-rotator-index">Focuser Index:</label>
                             <input type="number" id="primalucelab-rotator-index" name="primaluceRotatorIndex" data-config-key="primaluceIndex" value="0" min="0" data-config-save="manual">
@@ -1859,7 +2050,7 @@
                         </div>
                     </div>
 
-                    <div id="primalucelab-rotator-serial-config" class="connection-config" style="display: none;">
+                    <div id="primalucelab-rotator-serial-config" style="display: none;">
                         <div class="form-group">
                             <label for="primalucelab-rotator-port-path">Serial Port:</label>
                             <input type="text" id="primalucelab-rotator-port-path" name="primaluceRotatorPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-save="trim" data-config-blank="default">
@@ -1870,7 +2061,7 @@
 
                   <div id="primalucelab-ecco-config" data-device-type="observingconditions" style="display: none;">
                     <h3>PrimaLuceLab ECCO2 Configuration</h3>
-                    <small style="color: var(--form-note-text);">The ECCO2 environmental module on its own USB port: temperature, humidity, station pressure and the dew point computed from them. The temperatures of the three probe ports are read with the eccoprobes action. AlpacaBridge only reads the ECCO: calibrate the probes and set the LED in PrimaLuceLab's software.</small>
+                    <small style="color: var(--form-note-text);">The ECCO2 environmental module on its own USB port: temperature, humidity, station pressure and the dew point computed from them. The temperatures of the three probe ports are read with the eccoprobes action. Ara Alpaca only reads the ECCO: calibrate the probes and set the LED in PrimaLuceLab's software.</small>
 
                     <div class="form-group">
                         <label for="primalucelab-ecco-connection-type">Connection Type:</label>
@@ -1880,7 +2071,7 @@
                         </select>
                     </div>
 
-                    <div id="primalucelab-ecco-auto-config" class="connection-config">
+                    <div id="primalucelab-ecco-auto-config">
                         <div class="form-group">
                             <label for="primalucelab-ecco-index">ECCO Index:</label>
                             <input type="number" id="primalucelab-ecco-index" name="primaluceEccoIndex" data-config-key="primaluceIndex" value="0" min="0" data-config-save="manual">
@@ -1888,7 +2079,7 @@
                         </div>
                     </div>
 
-                    <div id="primalucelab-ecco-serial-config" class="connection-config" style="display: none;">
+                    <div id="primalucelab-ecco-serial-config" style="display: none;">
                         <div class="form-group">
                             <label for="primalucelab-ecco-port-path">Serial Port:</label>
                             <input type="text" id="primalucelab-ecco-port-path" name="primaluceEccoPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-save="trim" data-config-blank="default">
@@ -1917,7 +2108,7 @@
                         </select>
                     </div>
 
-                    <div id="primalucelab-alto-auto-config" class="connection-config">
+                    <div id="primalucelab-alto-auto-config">
                         <div class="form-group">
                             <label for="primalucelab-alto-index">Unit Index:</label>
                             <input type="number" id="primalucelab-alto-index" name="primaluceAltoIndex" data-config-key="primaluceIndex" value="0" min="0" data-config-save="manual">
@@ -1925,7 +2116,7 @@
                         </div>
                     </div>
 
-                    <div id="primalucelab-alto-serial-config" class="connection-config" style="display: none;">
+                    <div id="primalucelab-alto-serial-config" style="display: none;">
                         <div class="form-group">
                             <label for="primalucelab-alto-port-path">Serial Port:</label>
                             <input type="text" id="primalucelab-alto-port-path" name="primaluceAltoPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-save="trim" data-config-blank="default">
@@ -2013,7 +2204,7 @@
                                 <label for="touptek-thermal-camera">Camera:</label>
                                 <div style="display: flex; gap: 8px; align-items: center;">
                                     <select id="touptek-thermal-camera" style="flex: 1; min-width: 0;"></select>
-                                    <button id="touptek-thermal-camera-refresh" class="btn btn-secondary btn-small" type="button">Refresh</button>
+                                    <button id="touptek-thermal-camera-refresh" class="btn btn-small" type="button">Refresh</button>
                                 </div>
                                 <small id="touptek-thermal-camera-hint" role="status"></small>
                                 <small>Pick the cooled ToupTek camera whose dew heater and fan this switch controls.</small>
@@ -2026,7 +2217,7 @@
                         <p class="hint">
                             Controls the StellaVita's on-board 12V DC power ports over
                             local GPIO. Exposes four switchable ports
-                            (<strong>Port 1&ndash;4</strong>). Run AlpacaBridge on the
+                            (<strong>Port 1&ndash;4</strong>). Run Ara Alpaca on the
                             StellaVita (Raspberry Pi CM4) itself.
                         </p>
                         <div class="form-group">
@@ -2046,11 +2237,11 @@
                                 <option value="restore">Restore the last setting</option>
                                 <option value="off">Turn every port off</option>
                             </select>
-                            <small>What AlpacaBridge does to the ports when it starts. <em>Leave</em> keeps whatever the board powered on with (usually on). <em>Restore</em> puts back the value a client last set. <em>Off</em> turns every port off after a reboot; a service restart or update restores the last setting instead, so gear in use keeps its power. Connecting or disconnecting a client never changes a port.</small>
+                            <small>What Ara Alpaca does to the ports when it starts. <em>Leave</em> keeps whatever the board powered on with (usually on). <em>Restore</em> puts back the value a client last set. <em>Off</em> turns every port off after a reboot; a service restart or update restores the last setting instead, so gear in use keeps its power. Connecting or disconnecting a client never changes a port.</small>
                         </div>
                         <p style="margin: 12px 0 4px 0; color: var(--form-table-text);"><strong>DC Power Ports</strong></p>
                         <small style="color: var(--form-note-text);">Tick <em>PWM</em> on a port for dimmable loads &mdash; dew heaters and flat panels (exposes a 0&ndash;100&#37; slider in clients like NINA); leave it unticked for plain on/off. A flat panel needs a low frequency (~50 Hz) to dim, set above. Cameras, mounts, and other regulated gear should stay on/off.</small>
-                        <table class="touptek-ports-table" style="width: 100%; margin-top: 8px; border-collapse: collapse; color: var(--form-table-text);">
+                        <table style="width: 100%; margin-top: 8px; border-collapse: collapse; color: var(--form-table-text);">
                             <thead>
                                 <tr>
                                     <th style="text-align: left; padding: 4px; color: var(--form-table-text);">Port</th>
@@ -2062,22 +2253,22 @@
                                 <tr>
                                     <td style="padding: 4px;">Port 1</td>
                                     <td style="padding: 4px;">18</td>
-                                    <td style="padding: 4px;"><input type="checkbox" id="touptek-port-pwm-0" name="touptekPortPwm0" data-config-key="ports" data-config-save="manual"></td>
+                                    <td style="padding: 4px;"><input type="checkbox" id="touptek-port-pwm-0" name="touptekPortPwm0" data-config-key="ports" data-config-save="manual" aria-label="Port 1 PWM"></td>
                                 </tr>
                                 <tr>
                                     <td style="padding: 4px;">Port 2</td>
                                     <td style="padding: 4px;">10</td>
-                                    <td style="padding: 4px;"><input type="checkbox" id="touptek-port-pwm-1" name="touptekPortPwm1" data-config-key="ports" data-config-save="manual"></td>
+                                    <td style="padding: 4px;"><input type="checkbox" id="touptek-port-pwm-1" name="touptekPortPwm1" data-config-key="ports" data-config-save="manual" aria-label="Port 2 PWM"></td>
                                 </tr>
                                 <tr>
                                     <td style="padding: 4px;">Port 3</td>
                                     <td style="padding: 4px;">17</td>
-                                    <td style="padding: 4px;"><input type="checkbox" id="touptek-port-pwm-2" name="touptekPortPwm2" data-config-key="ports" data-config-save="manual"></td>
+                                    <td style="padding: 4px;"><input type="checkbox" id="touptek-port-pwm-2" name="touptekPortPwm2" data-config-key="ports" data-config-save="manual" aria-label="Port 3 PWM"></td>
                                 </tr>
                                 <tr>
                                     <td style="padding: 4px;">Port 4</td>
                                     <td style="padding: 4px;">4</td>
-                                    <td style="padding: 4px;"><input type="checkbox" id="touptek-port-pwm-3" name="touptekPortPwm3" data-config-key="ports" data-config-save="manual"></td>
+                                    <td style="padding: 4px;"><input type="checkbox" id="touptek-port-pwm-3" name="touptekPortPwm3" data-config-key="ports" data-config-save="manual" aria-label="Port 4 PWM"></td>
                                 </tr>
                             </tbody>
                         </table>
@@ -2110,7 +2301,7 @@
                             <small>Pick a slot count to build filter dropdowns, or leave blank &mdash; the driver reads the real slot count from the wheel at connect.</small>
                         </div>
                         <div id="touptek-filterwheel-slot-list" class="filterwheel-slot-list"></div>
-                        <details class="filterwheel-advanced">
+                        <details>
                             <summary>Advanced: edit filter names as lines</summary>
                             <div class="form-group">
                                 <label for="touptek-filter-names">Filter Names (optional):</label>
@@ -2122,13 +2313,64 @@
 
                 </div>
 
+                <!-- Conditions safety: rules over ObservingConditions devices of this bridge (SafetyMonitor) -->
+                <div id="conditions-config" data-vendor="conditions" data-device-type="safetymonitor" class="vendor-config" style="display: none;">
+                    <h3>Conditions safety (rules over ObservingConditions devices)</h3>
+                    <p><small>Measures nothing itself: reads rain, wind, gusts and humidity from a weather device (OpenWeather,
+                       WeeWX, ...) and the cloud cover from both that and a cloud device (an allsky camera at night); the
+                       cloudier one decides. Unsafe at once when a limit is exceeded or a reading is missing or too old, but
+                       not because an allsky camera measures no clouds by day; safe again only after the hold-off.
+                       Connecting it connects both devices.</small></p>
+                    <div class="form-group">
+                        <label for="conditions-weather-device">Weather device (ObservingConditions device number):</label>
+                        <input type="number" id="conditions-weather-device" name="conditionsWeatherDevice" data-config-key="weatherDevice" value="0" min="0" max="999" step="1" data-config-blank="default">
+                    </div>
+                    <div class="form-group">
+                        <label for="conditions-cloud-device">Cloud device (ObservingConditions device number, -1 for none):</label>
+                        <input type="number" id="conditions-cloud-device" name="conditionsCloudDevice" data-config-key="cloudDevice" value="-1" min="-1" max="999" step="1" data-config-blank="default">
+                        <small>For example the allsky camera. Leave -1 to judge clouds from the weather device only.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="conditions-max-cloud">Maximum cloud cover (%):</label>
+                        <input type="number" id="conditions-max-cloud" name="conditionsMaxCloud" data-config-key="maxCloudCover" value="50" min="0" max="100" step="1" data-config-blank="default">
+                    </div>
+                    <div class="form-group">
+                        <label for="conditions-max-wind">Maximum wind speed (m/s):</label>
+                        <input type="number" id="conditions-max-wind" name="conditionsMaxWind" data-config-key="maxWindSpeed" value="10" min="0" max="60" step="0.5" data-config-blank="default">
+                    </div>
+                    <div class="form-group">
+                        <label for="conditions-max-gust">Maximum gust (m/s):</label>
+                        <input type="number" id="conditions-max-gust" name="conditionsMaxGust" data-config-key="maxWindGust" value="15" min="0" max="80" step="0.5" data-config-blank="default">
+                    </div>
+                    <div class="form-group">
+                        <label for="conditions-max-humidity">Maximum humidity (%):</label>
+                        <input type="number" id="conditions-max-humidity" name="conditionsMaxHumidity" data-config-key="maxHumidity" value="95" min="0" max="100" step="1" data-config-blank="default">
+                    </div>
+                    <div class="form-group">
+                        <label for="conditions-hold-off">Hold-off before safe (minutes):</label>
+                        <input type="number" id="conditions-hold-off" name="conditionsHoldOff" data-config-key="holdOffMinutes" value="15" min="0" max="240" step="1" data-config-blank="default">
+                    </div>
+                    <div class="form-group">
+                        <label for="conditions-weather-age">Oldest weather reading (minutes):</label>
+                        <input type="number" id="conditions-weather-age" name="conditionsWeatherAge" data-config-key="maxWeatherAgeMinutes" value="30" min="1" max="240" step="1" data-config-blank="default">
+                    </div>
+                    <div class="form-group">
+                        <label for="conditions-cloud-age">Oldest cloud reading (minutes):</label>
+                        <input type="number" id="conditions-cloud-age" name="conditionsCloudAge" data-config-key="maxCloudAgeMinutes" value="15" min="1" max="240" step="1" data-config-blank="default">
+                    </div>
+                    <div class="form-group">
+                        <label for="conditions-poll">Check interval (seconds):</label>
+                        <input type="number" id="conditions-poll" name="conditionsPollInterval" data-config-key="pollIntervalSeconds" value="30" min="5" max="600" step="1" data-config-blank="default">
+                    </div>
+                </div>
+
                 <!-- WeeWX ObservingConditions Configuration -->
                 <div id="weewx-config" data-vendor="weewx" data-device-type="observingconditions" class="vendor-config" style="display: none;">
                     <h3>WeeWX Observing Conditions</h3>
 
                     <div class="form-group">
                         <label for="weewx-url">WeeWX JSON URL:</label>
-                        <input type="text" id="weewx-url" name="weewxUrl" data-config-key="weewxUrl" placeholder="https://example.com/conditions_dataset.json" data-config-save="raw" data-config-blank="default">
+                        <input type="text" id="weewx-url" name="weewxUrl" data-config-key="weewxUrl" placeholder="https://example.com/conditions_dataset.json" data-config-save="raw" data-config-blank="default" data-needed>
                         <small>Must be a JSON feed containing lcd_datasheet.current values.</small>
                     </div>
                     <div class="form-group">
@@ -2170,6 +2412,55 @@
                     </div>
                 </div>
 
+                <!-- Allsky camera cloud cover, ObservingConditions (issue #3761) -->
+                <div id="allsky-config" data-vendor="allsky" data-device-type="observingconditions" class="vendor-config" style="display: none;">
+                    <h3>Allsky camera (cloud cover)</h3>
+                    <p><small>Counts the stars in the allsky camera's latest published image and reports CloudCover from the
+                       stars that moved over 5 minutes. Measured only at night (sun below -6 degrees): in daylight and twilight,
+                       and until two frames 5 minutes apart have arrived, CloudCover has no value.</small></p>
+                    <div class="form-group">
+                        <label for="allsky-image-url">Image URL:</label>
+                        <input type="text" id="allsky-image-url" name="allskyImageUrl" data-config-key="imageUrl" placeholder="https://example.org/allsky/image.jpg" autocomplete="off" data-config-save="raw" data-config-blank="default">
+                        <small>The latest frame the camera publishes as a JPEG (http or https), for the Allsky software its image.jpg.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="allsky-clear-sky-stars">Stars on a clear night:</label>
+                        <input type="number" id="allsky-clear-sky-stars" name="allskyClearSkyStars" data-config-key="clearSkyStars" value="200" min="10" max="5000" step="1" data-config-blank="omit">
+                        <small>Cloud cover is 0 % at or above this count of moved stars. Read it from the log on a clear moonless night (see the allsky calibration notes).</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="allsky-roi-center-x">Sky circle centre x (fraction of the width):</label>
+                        <input type="number" id="allsky-roi-center-x" name="allskyRoiCenterX" data-config-key="roiCenterX" value="0.47" min="0" max="1" step="0.01" data-config-blank="omit">
+                    </div>
+                    <div class="form-group">
+                        <label for="allsky-roi-center-y">Sky circle centre y (fraction of the height):</label>
+                        <input type="number" id="allsky-roi-center-y" name="allskyRoiCenterY" data-config-key="roiCenterY" value="0.5" min="0" max="1" step="0.01" data-config-blank="omit">
+                    </div>
+                    <div class="form-group">
+                        <label for="allsky-roi-radius">Sky circle radius (fraction of the height):</label>
+                        <input type="number" id="allsky-roi-radius" name="allskyRoiRadius" data-config-key="roiRadius" value="0.36" min="0.05" max="1" step="0.01" data-config-blank="omit">
+                        <small>Only stars inside this circle count: keep the horizon, trees, overlay text and the dome edge outside it.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="allsky-latitude">Latitude (degrees, north positive):</label>
+                        <input type="number" id="allsky-latitude" name="allskyLatitude" data-config-key="latitude" value="0" min="-90" max="90" step="any" data-config-blank="omit">
+                    </div>
+                    <div class="form-group">
+                        <label for="allsky-longitude">Longitude (degrees, east positive):</label>
+                        <input type="number" id="allsky-longitude" name="allskyLongitude" data-config-key="longitude" value="0" min="-180" max="180" step="any" data-config-blank="omit">
+                    </div>
+                    <div class="form-group">
+                        <label for="allsky-poll-interval">Image interval (seconds):</label>
+                        <input type="number" id="allsky-poll-interval" name="allskyPollIntervalSeconds" data-config-key="pollIntervalSeconds" value="60" min="30" max="3600" data-config-blank="omit">
+                        <small>Each poll asks whether there is a new frame: an unchanged one is not downloaded again.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="allsky-timeout">Request timeout (seconds):</label>
+                        <input type="number" id="allsky-timeout" name="allskyTimeoutSeconds" data-config-key="timeoutSeconds" value="60" min="5" max="600" data-config-blank="omit">
+                        <small>How long one frame may take. A full frame is several MB: over a slow link raise this to a few minutes and the interval to 300 s or more.</small>
+                    </div>
+                </div>
+
                 <!-- Remote Alpaca: a device of another Alpaca server (the upstream), served here as a device of this server.
                      One sub-section per device type, with the same four fields (same pattern as the iFR block). -->
                 <div id="remotealpaca-config" data-vendor="remotealpaca" class="vendor-config" style="display: none;">
@@ -2178,7 +2469,7 @@
 
                     <div class="form-group">
                         <label for="remotealpaca-host">Upstream Host:</label>
-                        <input type="text" id="remotealpaca-host" name="remoteAlpacaHost" data-config-key="upstreamHost" maxlength="253" placeholder="192.168.1.20" data-config-save="trim" data-config-blank="default">
+                        <input type="text" id="remotealpaca-host" name="remoteAlpacaHost" data-config-key="upstreamHost" maxlength="253" placeholder="192.168.1.20" data-config-save="trim" data-config-blank="default" data-needed>
                         <small>The host name or IP address of the other Alpaca server, with no http:// in front. It must not be this server.</small>
                     </div>
                     <div class="form-group">
@@ -2202,7 +2493,7 @@
 
                     <div class="form-group">
                         <label for="remotealpaca-safety-host">Upstream Host:</label>
-                        <input type="text" id="remotealpaca-safety-host" name="remoteAlpacaSafetyHost" data-config-key="upstreamHost" maxlength="253" placeholder="192.168.1.20" data-config-save="trim" data-config-blank="default">
+                        <input type="text" id="remotealpaca-safety-host" name="remoteAlpacaSafetyHost" data-config-key="upstreamHost" maxlength="253" placeholder="192.168.1.20" data-config-save="trim" data-config-blank="default" data-needed>
                         <small>The host name or IP address of the other Alpaca server, with no http:// in front. It must not be this server.</small>
                     </div>
                     <div class="form-group">
@@ -2226,7 +2517,7 @@
 
                     <div class="form-group">
                         <label for="remotealpaca-focuser-host">Upstream Host:</label>
-                        <input type="text" id="remotealpaca-focuser-host" name="remoteAlpacaFocuserHost" data-config-key="upstreamHost" maxlength="253" placeholder="192.168.1.20" data-config-save="trim" data-config-blank="default">
+                        <input type="text" id="remotealpaca-focuser-host" name="remoteAlpacaFocuserHost" data-config-key="upstreamHost" maxlength="253" placeholder="192.168.1.20" data-config-save="trim" data-config-blank="default" data-needed>
                         <small>The host name or IP address of the other Alpaca server, with no http:// in front. It must not be this server.</small>
                     </div>
                     <div class="form-group">
@@ -2250,7 +2541,7 @@
 
                     <div class="form-group">
                         <label for="remotealpaca-rotator-host">Upstream Host:</label>
-                        <input type="text" id="remotealpaca-rotator-host" name="remoteAlpacaRotatorHost" data-config-key="upstreamHost" maxlength="253" placeholder="192.168.1.20" data-config-save="trim" data-config-blank="default">
+                        <input type="text" id="remotealpaca-rotator-host" name="remoteAlpacaRotatorHost" data-config-key="upstreamHost" maxlength="253" placeholder="192.168.1.20" data-config-save="trim" data-config-blank="default" data-needed>
                         <small>The host name or IP address of the other Alpaca server, with no http:// in front. It must not be this server.</small>
                     </div>
                     <div class="form-group">
@@ -2274,7 +2565,7 @@
 
                     <div class="form-group">
                         <label for="remotealpaca-filterwheel-host">Upstream Host:</label>
-                        <input type="text" id="remotealpaca-filterwheel-host" name="remoteAlpacaFilterWheelHost" data-config-key="upstreamHost" maxlength="253" placeholder="192.168.1.20" data-config-save="trim" data-config-blank="default">
+                        <input type="text" id="remotealpaca-filterwheel-host" name="remoteAlpacaFilterWheelHost" data-config-key="upstreamHost" maxlength="253" placeholder="192.168.1.20" data-config-save="trim" data-config-blank="default" data-needed>
                         <small>The host name or IP address of the other Alpaca server, with no http:// in front. It must not be this server.</small>
                     </div>
                     <div class="form-group">
@@ -2298,7 +2589,7 @@
 
                     <div class="form-group">
                         <label for="remotealpaca-switch-host">Upstream Host:</label>
-                        <input type="text" id="remotealpaca-switch-host" name="remoteAlpacaSwitchHost" data-config-key="upstreamHost" maxlength="253" placeholder="192.168.1.20" data-config-save="trim" data-config-blank="default">
+                        <input type="text" id="remotealpaca-switch-host" name="remoteAlpacaSwitchHost" data-config-key="upstreamHost" maxlength="253" placeholder="192.168.1.20" data-config-save="trim" data-config-blank="default" data-needed>
                         <small>The host name or IP address of the other Alpaca server, with no http:// in front. It must not be this server.</small>
                     </div>
                     <div class="form-group">
@@ -2322,7 +2613,7 @@
 
                     <div class="form-group">
                         <label for="remotealpaca-telescope-host">Upstream Host:</label>
-                        <input type="text" id="remotealpaca-telescope-host" name="remoteAlpacaTelescopeHost" data-config-key="upstreamHost" maxlength="253" placeholder="192.168.1.20" data-config-save="trim" data-config-blank="default">
+                        <input type="text" id="remotealpaca-telescope-host" name="remoteAlpacaTelescopeHost" data-config-key="upstreamHost" maxlength="253" placeholder="192.168.1.20" data-config-save="trim" data-config-blank="default" data-needed>
                         <small>The host name or IP address of the other Alpaca server, with no http:// in front. It must not be this server.</small>
                     </div>
                     <div class="form-group">
@@ -2346,7 +2637,7 @@
 
                     <div class="form-group">
                         <label for="remotealpaca-camera-host">Upstream Host:</label>
-                        <input type="text" id="remotealpaca-camera-host" name="remoteAlpacaCameraHost" data-config-key="upstreamHost" maxlength="253" placeholder="192.168.1.20" data-config-save="trim" data-config-blank="default">
+                        <input type="text" id="remotealpaca-camera-host" name="remoteAlpacaCameraHost" data-config-key="upstreamHost" maxlength="253" placeholder="192.168.1.20" data-config-save="trim" data-config-blank="default" data-needed>
                         <small>The host name or IP address of the other Alpaca server, with no http:// in front. It must not be this server.</small>
                     </div>
                     <div class="form-group">
@@ -2370,7 +2661,7 @@
 
                     <div class="form-group">
                         <label for="remotealpaca-dome-host">Upstream Host:</label>
-                        <input type="text" id="remotealpaca-dome-host" name="remoteAlpacaDomeHost" data-config-key="upstreamHost" maxlength="253" placeholder="192.168.1.20" data-config-save="trim" data-config-blank="default">
+                        <input type="text" id="remotealpaca-dome-host" name="remoteAlpacaDomeHost" data-config-key="upstreamHost" maxlength="253" placeholder="192.168.1.20" data-config-save="trim" data-config-blank="default" data-needed>
                         <small>The host name or IP address of the other Alpaca server, with no http:// in front. It must not be this server.</small>
                     </div>
                     <div class="form-group">
@@ -2394,7 +2685,7 @@
 
                     <div class="form-group">
                         <label for="remotealpaca-cover-host">Upstream Host:</label>
-                        <input type="text" id="remotealpaca-cover-host" name="remoteAlpacaCoverHost" data-config-key="upstreamHost" maxlength="253" placeholder="192.168.1.20" data-config-save="trim" data-config-blank="default">
+                        <input type="text" id="remotealpaca-cover-host" name="remoteAlpacaCoverHost" data-config-key="upstreamHost" maxlength="253" placeholder="192.168.1.20" data-config-save="trim" data-config-blank="default" data-needed>
                         <small>The host name or IP address of the other Alpaca server, with no http:// in front. It must not be this server.</small>
                     </div>
                     <div class="form-group">
@@ -2515,9 +2806,8 @@
 
                         <div id="gemini-flatpanel-v2-fields" style="display: none;">
                             <h3>Gemini Astro Automatic FlatPanel v2</h3>
-                            <p><small>Motorized-cover flat panel (OpenCover/CloseCover supported; HaltCover stops
-                               reporting movement rather than issuing a hardware stop, since this hardware
-                               revision has no native abort command). No vendor SDK or protocol spec exists for
+                            <p><small>Motorized-cover flat panel (OpenCover/CloseCover supported; HaltCover is not
+                               implemented, since this hardware revision has no stop command). No vendor SDK or protocol spec exists for
                                this model either - the cover/status command set is sourced from INDI's
                                open-source Rev2 adapter, ConformU-validated against real hardware (firmware 408).
                                USB serial only.</small></p>
@@ -2560,9 +2850,8 @@
                         <div id="gemini-flatpanel-pro-fields" style="display: none;">
                             <h3>Gemini Motorized Flat Panel V3</h3>
                             <p><small>Motorized-cover flat panel running the "Pro" firmware (handshake reports
-                               GeminiFlatPanelPro). OpenCover/CloseCover supported; HaltCover stops reporting
-                               movement rather than issuing a hardware stop, since this firmware has no native
-                               abort command. Command set sourced from INDI's open-source Pro adapter and confirmed
+                               GeminiFlatPanelPro). OpenCover/CloseCover supported; HaltCover is not
+                               implemented, since this firmware has no stop command. Command set sourced from INDI's open-source Pro adapter and confirmed
                                on real hardware. USB serial only.</small></p>
 
                             <div class="form-group">
@@ -2629,7 +2918,7 @@
                         <div id="gemini-pdh-serial-fields" style="display: none;">
                             <div class="form-group">
                                 <label for="gemini-pdh-port-path">Serial Port:</label>
-                                <input type="text" id="gemini-pdh-port-path" name="geminiPdhPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-blank="default">
+                                <input type="text" id="gemini-pdh-port-path" name="geminiPdhPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-blank="default" data-needed>
                                 <small>USB serial port path (e.g., /dev/ttyUSB0 on Linux).</small>
                             </div>
                             <div class="form-group">
@@ -2671,7 +2960,7 @@
                         <div id="wandererastro-serial-fields" style="display: none;">
                             <div class="form-group">
                                 <label for="wandererastro-port-path">Serial Port:</label>
-                                <input type="text" id="wandererastro-port-path" name="wandererastroPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-blank="default">
+                                <input type="text" id="wandererastro-port-path" name="wandererastroPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-blank="default" data-needed>
                                 <small>USB serial port path (e.g., /dev/ttyUSB0 on Linux).</small>
                             </div>
                             <div class="form-group">
@@ -2709,7 +2998,7 @@
                         <div id="wandererastro-rotator-serial-fields" style="display: none;">
                             <div class="form-group">
                                 <label for="wandererastro-rotator-port-path">Serial Port:</label>
-                                <input type="text" id="wandererastro-rotator-port-path" name="wandererastroRotatorPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-blank="default">
+                                <input type="text" id="wandererastro-rotator-port-path" name="wandererastroRotatorPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-blank="default" data-needed>
                                 <small>USB serial port path (e.g., /dev/ttyUSB0 on Linux).</small>
                             </div>
                             <div class="form-group">
@@ -2747,7 +3036,7 @@
                         <div id="wandererastro-filterwheel-serial-fields" style="display: none;">
                             <div class="form-group">
                                 <label for="wandererastro-filterwheel-port-path">Serial Port:</label>
-                                <input type="text" id="wandererastro-filterwheel-port-path" name="wandererastroFilterwheelPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-blank="default">
+                                <input type="text" id="wandererastro-filterwheel-port-path" name="wandererastroFilterwheelPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-blank="default" data-needed>
                                 <small>USB serial port path (e.g., /dev/ttyUSB0 on Linux).</small>
                             </div>
                             <div class="form-group">
@@ -2772,7 +3061,7 @@
                             <small>Every Wanderer filter wheel model has 8 slots. Pick 8 to build filter dropdowns.</small>
                         </div>
                         <div id="wandererastro-filterwheel-slot-list" class="filterwheel-slot-list"></div>
-                        <details class="filterwheel-advanced">
+                        <details>
                             <summary>Advanced: edit filter names as lines</summary>
                             <div class="form-group">
                                 <label for="wandererastro-filter-names">Filter Names (optional):</label>
@@ -2808,7 +3097,7 @@
                         <div id="wandererastro-box-serial-fields" style="display: none;">
                             <div class="form-group">
                                 <label for="wandererastro-box-port-path">Serial Port:</label>
-                                <input type="text" id="wandererastro-box-port-path" name="wandererastroBoxPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-blank="default">
+                                <input type="text" id="wandererastro-box-port-path" name="wandererastroBoxPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-blank="default" data-needed>
                                 <small>USB serial port path (e.g., /dev/ttyUSB0 on Linux).</small>
                             </div>
                             <div class="form-group">
@@ -2822,218 +3111,265 @@
                     </div>
                 </div>
 
-                <div class="form-actions">
-                    <button type="submit" class="btn btn-primary">Add Device</button>
-                    <button type="reset" class="btn btn-secondary">Reset</button>
+                <details class="device-number">
+                    <summary>Device number <span id="device-number-now" class="dim"></span></summary>
+                    <div class="form-group">
+                        <label for="device-number">Number</label>
+                        <input type="number" id="device-number" name="deviceNumber" value="0" min="0" required>
+                        <small>Imaging apps tell two devices of one type apart by this number. It fills itself with the next free one.</small>
+                    </div>
+                </details>
                 </div>
+                </section>
+                </div>
+
+                <aside class="check">
+                    <div class="check-inner">
+                    <section id="step-check" class="step" data-state="wait" aria-labelledby="step-check-title">
+                        <div class="step-head"><span class="step-number" aria-hidden="true">4</span><h2 id="step-check-title">Check and add</h2></div>
+                        <div class="check-device">
+                            <span class="icon-tile"><svg class="icon" aria-hidden="true"><use id="check-icon" href="#i-plus"/></svg></span>
+                            <div><strong id="check-name">Nothing chosen yet</strong><span id="check-slot" class="dim">It fills in here as you pick.</span></div>
+                        </div>
+                        <dl class="check-list">
+                            <div><dt>Type</dt><dd id="check-type"></dd></div>
+                            <div><dt>Brand</dt><dd id="check-brand"></dd></div>
+                            <div><dt>Connection</dt><dd id="check-connection"></dd></div>
+                            <div><dt>Number</dt><dd id="check-number"></dd></div>
+                        </dl>
+                        <p id="check-reason" class="check-reason" aria-live="polite">Pick a type to start.</p>
+                        <div id="form-message" class="message" role="status" style="display: none;"></div>
+                        <button type="submit" class="btn btn-primary" aria-describedby="check-reason" disabled><svg class="icon icon-small" aria-hidden="true"><use id="device-submit-icon" href="#i-plus"/></svg><span id="device-submit-text">Add device</span></button>
+                        <button type="button" id="form-quiet" class="btn" hidden>Start over</button>
+                    </section>
+                    <section class="on-rig" aria-labelledby="on-rig-title" hidden>
+                        <h2 id="on-rig-title">Already on this rig</h2>
+                        <ul id="on-rig-list"></ul>
+                    </section>
+                    </div>
+                </aside>
             </form>
+        </section>
 
-            <div id="form-message" class="message" style="display: none;"></div>
-        </div>
-
-        <!-- Server Info Tab -->
-        <div id="server-tab" class="tab-content" role="tabpanel" aria-labelledby="server-tab-button">
-            <h2>Server Information</h2>
-            <div id="server-info-section" class="section-card collapsed">
-                <div class="section-card-header">
-                    <h3>Server Info</h3>
-                    <button class="section-toggle" type="button" aria-expanded="false">
-                        <span class="section-toggle-icon" aria-hidden="true"></span>
-                        <span class="section-toggle-label">Details</span>
-                    </button>
-                </div>
-                <div class="section-card-body">
-                    <div id="server-info" class="info-box">
-                        <p class="loading">Loading server information...</p>
-                    </div>
-                    <p id="server-info-status" class="server-status"></p>
-                </div>
+        <!-- This box -->
+        <section id="server-tab" class="tab-content" aria-labelledby="server-title">
+            <div class="page-head">
+                <!-- What is known of this box in one line: renderBoxState() in app.js. -->
+                <h1 id="server-title" tabindex="-1">Checking this box</h1>
             </div>
-            <!-- Issue #1764 item 1: Shutdown sits in its own row, apart from Restart and the screen edge. -->
-            <div id="server-actions-section" class="section-card">
-                <div class="section-card-header">
-                    <h3>Server Actions</h3>
-                </div>
-                <div class="section-card-body">
-                    <div class="server-actions server-actions-card">
-                        <button class="btn btn-secondary" type="button" onclick="syncTime()">Sync Time</button>
-                        <button class="btn btn-secondary" type="button" onclick="restartServer()">Restart Server</button>
+            <div id="server-info" class="box-strip">
+                <div class="box-cell">
+                    <div>
+                        <strong id="box-rig-name" class="box-big">This box</strong>
+                        <span id="box-address" class="dim"></span>
                     </div>
-                    <div class="server-actions server-actions-danger">
-                        <button class="btn btn-danger" type="button" onclick="shutdownServer()">Shutdown Server</button>
+                </div>
+                <div class="box-cell">
+                    <div>
+                        <strong id="server-clock" class="box-big server-clock" title="The time on this box, in the box's own time zone (the zone its log lines use); in this browser's zone if the box does not report one, or UTC if the browser cannot format it">--:--</strong>
+                        <span class="box-state"><span id="server-clock-state-shape" class="status-dot status-idle" aria-hidden="true"></span><span id="server-clock-state">Reading the clock</span></span>
+                    </div>
+                    <button class="btn" type="button" onclick="syncTime()">Sync time</button>
+                </div>
+                <div class="box-cell">
+                    <div>
+                        <strong id="box-version" class="box-big">...</strong>
+                        <span class="box-state"><span id="update-summary-shape" class="status-dot status-idle" aria-hidden="true"></span><span id="update-summary">Reading the version</span></span>
                     </div>
                 </div>
             </div>
-            <div id="update-section" class="section-card collapsed">
-                <div class="section-card-header">
-                    <h3>Software Update</h3>
-                    <span id="update-summary" class="server-clock" title="Update state"></span>
-                    <button class="section-toggle" type="button" aria-expanded="false">
-                        <span class="section-toggle-icon" aria-hidden="true"></span>
-                        <span class="section-toggle-label">Details</span>
-                    </button>
-                </div>
-                <div class="section-card-body">
-                    <div class="update-row">
-                        <div class="wifi-row-label">
-                            <span>Installed version <strong id="update-installed">...</strong></span>
-                            <small id="update-status-line">Not checked yet.</small>
-                        </div>
-                        <div class="update-actions">
-                            <button id="update-check" class="btn btn-secondary" type="button" onclick="updateCheckClicked()">Check for Updates</button>
-                            <button id="update-install" class="btn btn-primary" type="button" onclick="updateInstallClicked()" hidden>Install Update</button>
-                        </div>
-                    </div>
-                    <div class="update-row">
-                        <div class="wifi-row-label">
-                            <label for="update-channel">Update channel</label>
-                            <small id="update-channel-note"></small>
-                        </div>
-                        <div class="update-actions">
-                            <select id="update-channel" class="wifi-country-select" onchange="updateChannelChanged()" disabled>
-                                <option value="stable">Stable</option>
-                                <option value="beta">Beta</option>
-                            </select>
-                        </div>
-                    </div>
-                    <p id="update-channel-line" class="wifi-substatus"></p>
-                    <p class="wifi-hint">Checks the OpenAstro repository for a newer release. Installing runs the same upgrade as <code>apt</code> and restarts the server for a few seconds, so do it between exposures.<button class="info-btn" type="button" aria-label="About software updates" data-info-title="Software Update" data-info-text="Check for Updates reads the newest AlpacaBridge version from apt.openastro.net and compares it with the running one. Install Update asks the system to upgrade the alpacabridge package through apt, exactly as 'sudo apt install --only-upgrade alpacabridge' would, so the download is signature-checked. The server restarts at the end and every connected client is disconnected for a few seconds. Nothing updates on its own.">i</button></p>
-                    <div id="update-notes" class="update-notes hidden">
-                        <div class="update-notes-header">
-                            <h4 id="update-notes-title">What's new</h4>
-                            <a id="update-release-link" href="#" target="_blank" rel="noopener" hidden>Full release notes</a>
-                        </div>
-                        <div id="update-notes-body" class="update-notes-body"></div>
-                        <p id="update-notes-missing" class="wifi-substatus" hidden></p>
-                    </div>
-                    <p id="update-installer-line" class="wifi-substatus"></p>
-                    <pre id="update-log" class="log-file-viewer-body update-log hidden"></pre>
-                    <p id="update-message" class="wifi-substatus"></p>
-                </div>
-            </div>
-            <div id="wifi-section" class="section-card collapsed">
-                <div class="section-card-header">
-                    <h3>WiFi</h3>
-                    <span id="wifi-summary" class="server-clock" title="Current WiFi state"></span>
-                    <button class="section-toggle" type="button" aria-expanded="false">
-                        <span class="section-toggle-icon" aria-hidden="true"></span>
-                        <span class="section-toggle-label">Details</span>
-                    </button>
-                </div>
-                <div class="section-card-body">
-                    <div class="wifi-row wifi-row-first">
-                        <div class="wifi-row-label">
-                            <span>WiFi</span>
-                        </div>
-                        <label class="oa-switch"><input type="checkbox" id="wifi-radio-toggle"><span class="oa-slider"></span></label>
-                    </div>
-                    <p id="wifi-status-line" class="wifi-substatus">Loading...</p>
+            <p id="server-info-error" class="message error" role="status" hidden></p>
 
-                    <div class="wifi-group-title">Personal Hotspot<button class="info-btn" type="button" aria-label="About the hotspot" data-info-title="Personal Hotspot" data-info-text="The device broadcasts its own WiFi network so you can reach this portal in the field with no router, and so WiFi-controlled gear like a mount can connect to the device. Join the hotspot from your phone or the mount's WiFi settings, then open http://172.24.1.1:6800/. While the hotspot is on, the device is not connected to any other WiFi network.">i</button></div>
-                    <div class="wifi-row">
-                        <div class="wifi-row-label">
-                            <span>Personal Hotspot</span>
-                            <small id="wifi-ap-substate"></small>
-                        </div>
-                        <label class="oa-switch"><input type="checkbox" id="wifi-ap-toggle"><span class="oa-slider"></span></label>
+            <!-- Hidden, with the menu's WiFi link, on a box without a WiFi adapter: wifiRefresh() in app.js. -->
+            <section id="wifi-section" class="box-card box-half" aria-labelledby="wifi-title">
+                <div>
+                    <div class="box-title">
+                        <svg class="icon" aria-hidden="true"><use href="#i-wifi"/></svg>
+                        <h2 id="wifi-title" tabindex="-1">WiFi</h2>
+                        <button class="info-btn" type="button" aria-label="About joining a network" data-info-title="Join a network" data-info-text="Networks this box can see right now. Press Join to use one. The box remembers networks you join and reconnects by itself. In use marks the network it is on. Joining a network turns off the hotspot (the radio does one thing at a time); a wired ethernet connection is never affected.">i</button>
+                        <label class="oa-switch"><input type="checkbox" id="wifi-radio-toggle" aria-labelledby="wifi-title"><span class="oa-slider"></span></label>
                     </div>
-                    <div id="wifi-ap-config" class="wifi-config">
-                        <div class="wifi-field">
+                    <p id="wifi-status-line" class="box-note">Loading...</p>
+                    <div id="wifi-networks" class="wifi-list"><p class="wifi-substatus">Looking for networks...</p></div>
+                    <button id="wifi-scan" class="btn" type="button" onclick="wifiScanClicked()"><svg class="icon icon-small" aria-hidden="true"><use href="#i-again"/></svg><span>Scan again</span></button>
+                    <!-- Issue #856: the radio that joins networks, stored as its permanent MAC. Shown on a board with a choice. -->
+                    <div id="wifi-adapter-field" class="box-field" hidden>
+                        <label for="wifi-adapter">Client adapter</label><button class="info-btn" type="button" aria-label="About the client adapter" data-info-title="Client adapter" data-info-text="On a board with more than one WiFi radio, pick the one that joins your networks, for example a USB adapter, while the hotspot stays where it is. The choice is the adapter's hardware address, so it survives a reboot or a different USB port. Every saved network is pinned to it. If the adapter is unplugged, the box picks one itself.">i</button>
+                        <select id="wifi-adapter" aria-describedby="wifi-adapter-note"></select>
+                        <span id="wifi-adapter-note" class="info-note">The radio that joins networks.</span>
+                    </div>
+                    <p id="wifi-message" class="box-status" role="status"></p>
+                </div>
+                <div class="box-hotspot">
+                    <div class="box-title">
+                        <svg class="icon" aria-hidden="true"><use href="#i-hotspot"/></svg>
+                        <h2 id="wifi-ap-title">Personal hotspot</h2>
+                        <button class="info-btn" type="button" aria-label="About the hotspot" data-info-title="Personal hotspot" data-info-text="The box broadcasts its own WiFi network so you can reach this page in the field with no router, and so WiFi-controlled gear like a mount can connect to the box. Join the hotspot from your phone or the mount's WiFi settings, then open http://172.24.1.1:6800/. While the hotspot is on, the box is not connected to any other WiFi network.">i</button>
+                        <label class="oa-switch"><input type="checkbox" id="wifi-ap-toggle" aria-labelledby="wifi-ap-title" aria-describedby="wifi-ap-substate"><span class="oa-slider"></span></label>
+                    </div>
+                    <p id="wifi-ap-substate" class="box-note">Loading...</p>
+                    <div id="wifi-ap-config" class="box-fields">
+                        <div class="box-field">
                             <label for="wifi-ap-ssid">Name</label>
                             <input type="text" id="wifi-ap-ssid" maxlength="32" autocomplete="off">
                         </div>
-                        <div class="wifi-field">
+                        <div class="box-field">
                             <label for="wifi-ap-pass">Password</label>
-                            <input type="password" id="wifi-ap-pass" placeholder="unchanged" maxlength="63" autocomplete="new-password">
-                            <button class="btn btn-secondary btn-small" type="button" id="wifi-ap-pass-toggle">Show</button>
-                        </div>
-                        <div class="wifi-field">
-                            <label>Band<button class="info-btn" type="button" aria-label="About WiFi bands" data-info-title="2.4 GHz vs 5 GHz" data-info-text="2.4 GHz reaches further and most WiFi mounts only support 2.4 GHz. 5 GHz is faster, best for phones and laptops nearby. The hotspot runs on one band at a time. 5 GHz requires the regulatory country to be set first, since the allowed 5 GHz channels vary by region. If 5 GHz is not shown, this board's WiFi hardware doesn't support hosting on 5 GHz.">i</button></label>
-                            <div class="wifi-segment" id="wifi-ap-band">
-                                <button type="button" data-band="bg">2.4 GHz</button>
-                                <button type="button" data-band="a">5 GHz</button>
+                            <div class="box-with-button">
+                                <input type="password" id="wifi-ap-pass" placeholder="unchanged" maxlength="63" autocomplete="new-password">
+                                <button class="btn" type="button" id="wifi-ap-pass-toggle">Show</button>
                             </div>
                         </div>
-                        <p class="wifi-hint">Changes save automatically. Anything that can drop your connection asks first.</p>
-                    </div>
-
-                    <div class="wifi-row">
-                        <div class="wifi-row-label">
-                            <span>Country</span>
-                            <small>Where this device is physically located</small>
-                            <button class="info-btn" type="button" aria-label="About regulatory country" data-info-title="Country" data-info-text="WiFi channels and power limits are regulated per country. Setting the device's real location unlocks the correct 5 GHz channels for your region, and is required before the 5 GHz hotspot can start on some boards. Remembered across reboots.">i</button>
+                        <div class="box-field">
+                            <span id="wifi-ap-band-label" class="box-label">Band</span><button class="info-btn" type="button" aria-label="About WiFi bands" data-info-title="2.4 GHz vs 5 GHz" data-info-text="2.4 GHz reaches further and most WiFi mounts only support 2.4 GHz. 5 GHz is faster, best for phones and laptops nearby. The hotspot runs on one band at a time. 5 GHz requires the regulatory country to be set first, since the allowed 5 GHz channels vary by region. If 5 GHz is not shown, this board's WiFi hardware doesn't support hosting on 5 GHz.">i</button>
+                            <div class="segments" id="wifi-ap-band" role="group" aria-labelledby="wifi-ap-band-label">
+                                <button type="button" data-band="bg" aria-pressed="false">2.4 GHz</button>
+                                <button type="button" data-band="a" aria-pressed="false">5 GHz</button>
+                            </div>
                         </div>
-                        <select id="wifi-country" class="wifi-country-select"></select>
-                    </div>
-
-                    <!-- Issue #856: the radio that joins networks, stored as its permanent MAC. -->
-                    <div class="wifi-row">
-                        <div class="wifi-row-label">
-                            <span>Client adapter</span>
-                            <small>The radio that joins networks</small>
-                            <button class="info-btn" type="button" aria-label="About the client adapter" data-info-title="Client adapter" data-info-text="On a board with more than one WiFi radio, pick the one that joins your networks, for example a USB adapter, while the hotspot stays where it is. The choice is the adapter's hardware address, so it survives a reboot or a different USB port. Every saved network is pinned to it. If the adapter is unplugged, the device picks one itself.">i</button>
+                        <div class="box-field">
+                            <label for="wifi-country">Country</label><button class="info-btn" type="button" aria-label="About regulatory country" data-info-title="Country" data-info-text="Where this box is. WiFi channels and power limits are regulated per country. Setting the box's real location unlocks the correct 5 GHz channels for your region, and is required before the 5 GHz hotspot can start on some boards. Remembered across reboots.">i</button>
+                            <select id="wifi-country"></select>
                         </div>
-                        <select id="wifi-adapter" class="wifi-country-select" aria-label="Client adapter"></select>
                     </div>
-
-                    <div class="wifi-group-title">Join a Network<button class="info-btn" type="button" aria-label="About joining a network" data-info-title="Join a Network" data-info-text="Networks the device can see right now. Tap one to join it. The device remembers networks you join and reconnects automatically. A checkmark shows the network in use. Joining a network turns off the hotspot (the radio does one thing at a time); a wired ethernet connection is never affected.">i</button></div>
-                    <div id="wifi-networks" class="wifi-list"><p class="wifi-substatus">Turn WiFi on to see nearby networks.</p></div>
-                    <div class="wifi-actions-right"><button class="btn btn-secondary btn-small" type="button" onclick="wifiScanClicked()">Scan Again</button></div>
-
-                    <p id="wifi-message" class="wifi-substatus"></p>
+                    <p class="box-hint">Changes save by themselves. Anything that can drop your connection asks first.</p>
+                    <p id="wifi-ap-message" class="box-status" role="status"></p>
                 </div>
+            </section>
+
+            <div class="box-half">
+                <section id="update-section" class="box-section" aria-labelledby="update-title">
+                    <div class="box-title">
+                        <svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>
+                        <h2 id="update-title" tabindex="-1">Software update</h2>
+                        <button class="info-btn" type="button" aria-label="About software updates" data-info-title="Software update" data-info-text="Check for updates reads the newest Ara Alpaca version from apt.openastro.net and compares it with the running one. Install update asks the system to upgrade the alpacabridge package through apt, exactly as 'sudo apt install --only-upgrade alpacabridge' would, so the download is signature-checked. The server restarts at the end and every connected client is disconnected for a few seconds. While a camera exposes or a mount slews, guides or tracks, the update is refused and this page names the device; nothing is stopped or moved for you. Nothing updates on its own.">i</button>
+                    </div>
+                    <div class="update-row">
+                        <p>Version <strong id="update-installed">...</strong> is installed. <span id="update-status-line"></span></p>
+                        <div class="box-buttons">
+                            <button id="update-install" class="btn btn-primary" type="button" onclick="updateInstallClicked()" hidden>Install update</button>
+                            <button id="update-check" class="btn" type="button" onclick="updateCheckClicked()">Check for updates</button>
+                        </div>
+                    </div>
+                    <p id="update-installer-line" class="box-status" role="status"></p>
+                    <pre id="update-log" class="update-log" tabindex="0" aria-label="Update log" hidden></pre>
+                    <p id="update-message" class="box-status" role="status"></p>
+                    <div id="update-notes" class="update-notes" hidden>
+                        <div class="update-notes-header">
+                            <h3 id="update-notes-title">What's new</h3>
+                            <a id="update-release-link" href="#" target="_blank" rel="noopener" hidden>Full release notes</a>
+                        </div>
+                        <div id="update-notes-body" class="update-notes-body"></div>
+                        <p id="update-notes-missing" class="dim" hidden></p>
+                    </div>
+                    <span id="update-channel-label" class="box-label">Channel</span>
+                    <!-- The buttons set the select, which holds the choice for the code. -->
+                    <div id="update-channel-buttons" class="segments" role="group" aria-labelledby="update-channel-label" aria-describedby="update-channel-note">
+                        <button type="button" data-channel="stable" aria-pressed="false" disabled>Stable</button>
+                        <button type="button" data-channel="beta" aria-pressed="false" disabled>Beta</button>
+                    </div>
+                    <select id="update-channel" onchange="updateChannelChanged()" disabled hidden>
+                        <option value="stable">Stable</option>
+                        <option value="beta">Beta</option>
+                    </select>
+                    <p id="update-channel-note" class="box-hint"></p>
+                    <p id="update-channel-line" class="box-status" role="status"></p>
+                    <p class="box-hint">Installing restarts the server for a few seconds, so do it between exposures. It is refused while a camera exposes or a mount slews, guides or tracks.</p>
+                    <div class="box-restart">
+                        <div>
+                            <h3>Restart server</h3>
+                            <span class="box-hint">Takes a few seconds. Do it between exposures.</span>
+                        </div>
+                        <button class="btn" type="button" onclick="restartServer()">Restart</button>
+                    </div>
+                </section>
+
+                <section id="rig-section" class="box-section" aria-labelledby="rig-title">
+                    <div class="box-title">
+                        <svg class="icon" aria-hidden="true"><use href="#i-box"/></svg>
+                        <h2 id="rig-title">Rig name and location</h2>
+                    </div>
+                    <div class="box-field">
+                        <label for="server-profile-input">Rig name</label>
+                        <div class="box-with-button">
+                            <input id="server-profile-input" type="text" autocomplete="off" placeholder="For example: Backyard Rig" data-save="server-profile-save">
+                            <button id="server-profile-save" class="btn" type="button" aria-label="Save rig name" disabled>Save</button>
+                        </div>
+                    </div>
+                    <div class="box-field">
+                        <label for="server-location-input">Location</label>
+                        <div class="box-with-button">
+                            <input id="server-location-input" type="text" autocomplete="off" aria-describedby="server-location-note" data-save="server-location-save">
+                            <button id="server-location-save" class="btn" type="button" aria-label="Save location" disabled>Save</button>
+                        </div>
+                        <span id="server-location-note" class="info-note">For example: city, state, country.</span>
+                    </div>
+                    <p id="server-info-status" class="box-status" role="status"></p>
+                </section>
             </div>
-            <div id="logging-section" class="section-card collapsed">
-                <div class="section-card-header">
-                    <h3>Logging</h3>
-                    <button class="section-toggle" type="button" aria-expanded="false">
-                        <span class="section-toggle-icon" aria-hidden="true"></span>
-                        <span class="section-toggle-label">Details</span>
-                    </button>
+
+            <section id="logging-section" class="box-section log-layout" aria-labelledby="logging-title">
+                <div class="box-title">
+                    <svg class="icon" aria-hidden="true"><use href="#i-file"/></svg>
+                    <h2 id="logging-title" tabindex="-1">Logs</h2>
+                    <button id="log-files-refresh" class="btn" type="button"><svg class="icon icon-small" aria-hidden="true"><use href="#i-again"/></svg>Refresh</button>
                 </div>
-                <div class="section-card-body">
-                    <div class="log-control">
-                        <div class="log-control-header">
+                <div class="box-field">
+                    <span id="log-level-label" class="box-label">How much to write down</span>
+                    <div id="log-level-toggles" class="segments log-levels" role="group" aria-labelledby="log-level-label" aria-describedby="log-level-status"></div>
+                    <p id="log-level-status" class="info-note" role="status">Reading the log level...</p>
+                </div>
+                <!-- One row for each file. The viewer follows the row it belongs to; on a wide screen it is drawn beside the list. -->
+                <div id="log-files-list" class="log-files-list">
+                    <section id="log-file-viewer" class="log-file-viewer" aria-labelledby="log-file-viewer-title" hidden>
+                        <div class="log-file-viewer-header">
                             <div>
-                                <p>Choose the minimum severity to include in server logs.</p>
+                                <h3 id="log-file-viewer-title"></h3>
+                                <span id="log-file-viewer-name" class="box-hint"></span>
                             </div>
+                            <button id="log-file-viewer-close" class="btn" type="button">Hide</button>
                         </div>
-                        <p id="log-level-status" class="log-status">Detecting log level...</p>
-                        <div class="log-levels">
-                            <div id="log-level-toggles" class="log-levels-grid"></div>
-                        </div>
-                        <div class="log-files">
-                            <div class="log-files-header">
-                                <div>
-                                    <h4>Stored log files</h4>
-                                    <p>Daily files saved to disk for long-term review.</p>
-                                    <p id="log-files-directory" class="log-files-directory"></p>
-                                </div>
-                                <div class="log-files-actions">
-                                    <button id="log-files-refresh" class="btn btn-secondary" type="button">Refresh</button>
-                                    <button class="btn btn-secondary" type="button" onclick="downloadAllLogs()">Download All Logs</button>
-                                    <button id="log-files-delete-all" class="btn btn-danger" type="button">Delete All Logs</button>
-                                </div>
-                            </div>
-                            <p id="log-files-status" class="log-status">Loading log files...</p>
-                            <div id="log-files-list" class="log-files-list"></div>
-                            <div id="log-file-viewer" class="log-file-viewer hidden">
-                                <div class="log-file-viewer-header">
-                                    <span id="log-file-viewer-title" class="log-file-viewer-title"></span>
-                                    <button id="log-file-viewer-close" class="btn btn-secondary" type="button">Close</button>
-                                </div>
-                                <pre id="log-file-viewer-body" class="log-file-viewer-body"></pre>
-                            </div>
-                        </div>
-                    </div>
+                        <pre id="log-file-viewer-body" class="log-file-viewer-body" tabindex="0" aria-labelledby="log-file-viewer-title"></pre>
+                    </section>
                 </div>
-            </div>
-        </div>
+                <p id="log-file-idle" class="log-file-idle dim">Press View to read a day here.</p>
+                <div class="box-buttons">
+                    <button id="log-files-older" class="btn" type="button" aria-expanded="false" aria-controls="log-files-list" hidden></button>
+                    <button class="btn" type="button" onclick="downloadAllLogs()"><svg class="icon icon-small" aria-hidden="true"><use href="#i-download"/></svg>Download all</button>
+                    <button id="log-files-delete-all" class="btn btn-danger" type="button">Delete all</button>
+                </div>
+                <div>
+                    <p id="log-files-status" class="box-status" role="status">Loading log files...</p>
+                    <p id="log-files-directory" class="box-hint"></p>
+                </div>
+            </section>
 
-        <!-- Issue #1764 item 1: only Refresh stays in the bar; the server actions are a card on Server Info. -->
-        <div class="server-actions global-actions">
-            <button id="global-refresh" class="btn btn-primary" onclick="globalRefresh()">Refresh</button>
-        </div>
+            <section id="advanced-section" class="box-section" aria-labelledby="advanced-title">
+                <div class="box-title">
+                    <svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>
+                    <h2 id="advanced-title">Advanced</h2>
+                </div>
+                <!-- Filled by renderAdvancedSettings() in app.js: an older server does not report every setting. -->
+                <div id="advanced-settings" class="advanced-settings"></div>
+                <p id="advanced-status" class="box-status" role="status"></p>
+            </section>
+
+            <!-- Issue #1764 item 1: Shut down sits alone at the end of the page, away from Restart and the screen edge. -->
+            <section id="shutdown-section" class="box-off" aria-labelledby="shutdown-title">
+                <div>
+                    <h2 id="shutdown-title">Shut down server</h2>
+                    <p class="dim">Every app loses its devices, and this page stops. The box itself stays on.</p>
+                </div>
+                <button class="btn btn-danger" type="button" onclick="shutdownServer()"><svg class="icon icon-small" aria-hidden="true"><use href="#i-power"/></svg>Shut down</button>
+            </section>
+        </section>
+        </main>
+    </div>
+
+    <!-- All that is left of the page after Shut down: shutdownServer() in app.js. -->
+    <div id="server-stopped" class="server-stopped" hidden>
+        <h1>Server shut down</h1>
+        <p>To start it again, turn this box off and on, or run <code>sudo systemctl start alpacabridge</code> on it. Then load this page again.</p>
     </div>
 
     <!-- Issue #1764: the page's own dialog and toasts, never a native alert/confirm/prompt. -->
@@ -3046,15 +3382,16 @@
                 <input id="ui-dialog-input" type="text" autocomplete="off">
             </label>
             <div class="ui-dialog-actions">
-                <button id="ui-dialog-cancel" class="btn btn-secondary" type="button">Cancel</button>
+                <button id="ui-dialog-cancel" class="btn" type="button">Cancel</button>
                 <button id="ui-dialog-confirm" class="btn btn-primary" type="submit" value="confirm">OK</button>
             </div>
         </form>
     </dialog>
     <div id="toast-region" class="toast-region"></div>
 
-    <script src="/web/format.js?v=23"></script>
+    <script src="/web/format.js?v=24"></script>
     <script src="/web/catalog_schema.js?v=3"></script>
-    <script src="/web/app.js?v=61"></script>
+    <script src="/web/add_page.js?v=1"></script>
+    <script src="/web/app.js?v=62"></script>
 </body>
 </html>

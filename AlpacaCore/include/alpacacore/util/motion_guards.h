@@ -33,6 +33,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 // The shared telescope motion guards (#2405): protocol-neutral checks that make motion fail closed, the same on every
 // mount. Every threshold is in util/motion_policy.h. A guard is a clock-free decision object (the caller passes the
@@ -188,6 +189,21 @@ struct StopVerifyHooks {
     std::function<bool()> resend_deferred = nullptr;
 };
 
+/**
+ * For the send_stop hook of a check that follows a stop its caller sent itself: true on the first call, which then
+ * sends nothing. Throws there when that stop failed (`went_out` false), so run_verified_stop() verifies nothing before
+ * a resend went out. False on each later call: the hook sends the stop. `first_call` starts true.
+ */
+inline bool caller_sent_first_stop(bool& first_call, bool went_out) {
+    if (!std::exchange(first_call, false)) {
+        return false;
+    }
+    if (!went_out) {
+        throw AlpacaException("the stop before this check was not sent", AlpacaError::DriverException);
+    }
+    return true;
+}
+
 namespace detail {
 template <typename Read>
 auto read_or_unknown(const Read& read) -> decltype(read()) {
@@ -201,30 +217,34 @@ auto read_or_unknown(const Read& read) -> decltype(read()) {
     return std::nullopt;
 }
 
-inline void send_stop_logged(const StopVerifyHooks& hooks) {
+/// False when the hook threw: the stop may not have gone out.
+inline bool send_stop_logged(const StopVerifyHooks& hooks) {
     try {
         hooks.send_stop();
+        return true;
     } catch (const std::exception& ex) {
         ALPACA_LOG_WARN("MotionGuards", std::string("stop verify: the stop failed: ") + ex.what());
     } catch (...) {
         ALPACA_LOG_WARN("MotionGuards", "stop verify: the stop failed: unknown exception");
     }
+    return false;
 }
 }  // namespace detail
 
 /**
  * Runs a verified stop inside a slot body: sends the stop, polls every kStopVerifyPollInterval through `ctx`, and
- * resends as StopVerifier asks. `clock` must be the slot's own TaskClock, the one `ctx` waits on: the poll times come
- * from `clock` and the waits from `ctx`, so two different clocks would desynchronise them. Returns true when the
- * stop is verified. Returns false, sending nothing more, as soon as the body is cancelled or superseded: the canceller
- * (AbortSlew, Disconnect) or the newer owner owns the mount from then on (decision 0006 rule 6). Throws
+ * resends as StopVerifier asks. While every send has thrown, no read verifies: an axis slower than the still tolerance
+ * reads as stopped although no stop reached it. `clock` must be the slot's own TaskClock, the one `ctx` waits on: the
+ * poll times come from `clock` and the waits from `ctx`, so two different clocks would desynchronise them. Returns true
+ * when the stop is verified. Returns false, sending nothing more, as soon as the body is cancelled or superseded: the
+ * canceller (AbortSlew, Disconnect) or the newer owner owns the mount from then on (decision 0006 rule 6). Throws
  * AlpacaException(DriverException, kStopNotVerifiedText) when the stop did not verify; the driver keeps it for Slewing.
  */
 inline bool run_verified_stop(OperationContext& ctx, TaskClock& clock, const StopVerifyHooks& hooks) {
     if (ctx.stop_reason() != StopReason::None) {
         return false;
     }
-    detail::send_stop_logged(hooks);
+    bool stop_went_out = detail::send_stop_logged(hooks);
     StopVerifier verifier(clock.now());
     while (true) {
         if (!ctx.wait_for(kStopVerifyPollInterval)) {
@@ -235,7 +255,7 @@ inline bool run_verified_stop(OperationContext& ctx, TaskClock& clock, const Sto
         if (ctx.stop_reason() != StopReason::None) {
             return false;
         }
-        switch (verifier.feed(clock.now(), status, position)) {
+        switch (verifier.feed(clock.now(), stop_went_out ? status : std::nullopt, position)) {
             case StopStep::Verified:
                 return true;
             case StopStep::Failed:
@@ -245,7 +265,7 @@ inline bool run_verified_stop(OperationContext& ctx, TaskClock& clock, const Sto
                     ALPACA_LOG_DEBUG("MotionGuards", "stop verify: a motion command waits for the wire; resend held");
                     break;
                 }
-                detail::send_stop_logged(hooks);
+                stop_went_out = detail::send_stop_logged(hooks) || stop_went_out;
                 verifier.stop_resent(clock.now());
                 break;
             case StopStep::Wait:
@@ -272,6 +292,10 @@ inline std::chrono::nanoseconds slew_time_budget(double distance_degrees,
     }
     return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::duration<double>(seconds));
 }
+
+/// How long a mount that stopped at the end of a Park or FindHome may take to report parked or home (#3907). The status
+/// can follow the end of the motion by a poll or two. Past this the mount stopped short of the position.
+constexpr auto kArrivalStatusGrace = std::chrono::seconds(3);
 
 /// The deadline of a Park (#2824): slew_time_budget() with no known rate, which is the kMaxSlewDuration cap. No mount
 /// driver knows its slew rate, so the way to the park position does not shorten it.

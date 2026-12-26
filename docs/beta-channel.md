@@ -6,43 +6,31 @@ and then promoted to stable. Day-to-day PR work on `main` does not change.
 
 ## For users: opt in to the beta
 
-**Web UI.** Open the Software Update card on the Server Info tab and set **Update channel** to
-**Beta**. One switch changes both halves: the host's apt source and the index the update check
-reads, so they cannot disagree. Then press **Check for Updates**. Setting it back to **Stable**
+**Web UI.** Open **Updates** and set the channel to **Beta**. One switch changes both halves: the host's apt source and the index the update check
+reads, so they cannot disagree. Then press **Check for updates**. Setting it back to **Stable**
 reverses both. See [software-update.md](software-update.md#update-channel) for what the switch
 runs and how it is scoped.
 
-**Headless, by hand.** On a host without the card, make both edits by hand and together: the
-update check reads only `update_packages_url`, and the install always goes through apt. With the
-apt line alone the card never offers a beta. With the URL alone it offers a beta that apt cannot
-find. The beta source plus the beta URL below shows in the card as an
-override ("set by update_packages_url"): the selector is disabled and you remove the URL line to
-hand the channel back to the card.
+**Headless, by hand.** Write the beta apt source, the same file the page's **Beta** button writes. Since
+6.0.0 the update check follows that file, so nothing else is needed. Leave `openastro.list` at `main`,
+as the README install step writes it:
 
-1. Write the beta apt source, the same file the card's Beta switch writes. Leave
-   `openastro.list` at `main`, as the README install step writes it:
+```sh
+printf '%s\n' 'Types: deb' 'URIs: https://apt.openastro.net' 'Suites: trixie' \
+    'Components: beta' 'Architectures: arm64' \
+    'Signed-By: /usr/share/keyrings/openastro-archive-keyring.gpg' \
+    | sudo tee /etc/apt/sources.list.d/alpacabridge-beta.sources
+sudo apt update
+```
 
-   ```sh
-   printf '%s\n' 'Types: deb' 'URIs: https://apt.openastro.net' 'Suites: trixie' \
-       'Components: beta' 'Architectures: arm64' \
-       'Signed-By: /usr/share/keyrings/openastro-archive-keyring.gpg' \
-       | sudo tee /etc/apt/sources.list.d/alpacabridge-beta.sources
-   sudo apt update
-   ```
+An earlier version of this page, and the 5.0.0-beta.5 release notes, said to add `beta` to the
+`openastro.list` line instead. If yours reads `trixie main beta`, change it back to `trixie main`.
+The page does not read `openastro.list`, so with `beta` there it shows Stable while apt still
+installs betas, choosing Stable changes nothing, and choosing Beta makes `apt update` warn that
+each beta target "is configured multiple times".
 
-   An earlier version of this page, and the 5.0.0-beta.5 release notes, said to add `beta` to the
-   `openastro.list` line instead. If yours reads `trixie main beta`, change it back to `trixie main`.
-   The card does not read `openastro.list`, so with `beta` there it shows Stable while apt still
-   installs betas, choosing Stable changes nothing, and choosing Beta makes `apt update` warn that
-   each beta target "is configured multiple times".
-
-2. Under `server:` in the AlpacaBridge config set (see [software-update.md](software-update.md)):
-
-   ```yaml
-   update_packages_url: https://apt.openastro.net/dists/trixie/beta/binary-arm64/Packages
-   ```
-
-The URL names `binary-arm64` on purpose: AlpacaBridge ships for arm64 only.
+An earlier version also said to set `update_packages_url` to the beta index. Remove that line: it
+disables the channel buttons on the page ("set by update_packages_url").
 
 **Without the apt line**, install one beta by hand: every beta pre-release on GitHub carries
 `alpacabridge_X.Y.Z-beta.N_arm64.deb` and its `.sha256` under Assets. Download both, check the
@@ -60,10 +48,9 @@ The same works for a nightly `.deb` and for the `alpacabridge_X.Y.Z_arm64.deb` t
 Release carries too. Each attestation, and the SBOM attached to it, is also
 listed under the repository's Actions > Attestations.
 
-**Opt out** by choosing **Stable** in the card. On a headless install, delete the beta source
-(`sudo rm /etc/apt/sources.list.d/alpacabridge-beta.sources`, then `sudo apt update`) and remove
-the beta `update_packages_url` line, so the default URL applies again. If an older opt-in left
-`trixie main beta` in `openastro.list`, change it back to `trixie main` too. apt does not downgrade on its own, so a user who leaves mid-beta stays
+**Opt out** by choosing **Stable** under **Updates** in the web UI. On a headless install, delete the beta source
+(`sudo rm /etc/apt/sources.list.d/alpacabridge-beta.sources`, then `sudo apt update`). If an older
+opt-in left a beta `update_packages_url` line, or `trixie main beta` in `openastro.list`, undo that too. apt does not downgrade on its own, so a user who leaves mid-beta stays
 on the beta build until the stable release overtakes it.
 
 Every stable release is published to both `main` and `beta`, so the beta index always holds the
@@ -191,15 +178,23 @@ passes: a failure fails the run and publishes nothing, and the previous nightly 
   each adds its `changelog.d/` fragment as usual; the fragment travels to `main` in the merge down
   and is consumed at promotion.
 - CI and CodeQL also run on pushes to `stable/**`.
-- Protection on `stable/**` is the repository ruleset "stable branch protection" (id 24766374,
-  #924), set in GitHub settings, not in this repository: pull requests only, no deletion or
-  force-push, only the merge-commit method, and `Build + test (arm64)` as the one required check,
-  with the branch required to be up to date. It differs from `main`, which lands PRs through a merge
-  queue and its own list of required checks (`ci-gates`, "Merge queue"). It does not enforce status
+- Protection on `stable/**` is two repository rulesets, set in GitHub settings, not in this
+  repository. Both allow pull requests only, no deletion or force-push, and only the merge-commit
+  method.
+  - "stable merge queue (6.0, 7.0)" (id 30092241) covers `stable/6.0` and `stable/7.0`. It has a
+    merge queue, as on `main` (`ci-gates`, "Merge queue"): a PR is tested merged with the current
+    branch in the queue, so it is never brought up to date by hand. Its required checks are both
+    builds, both sanitizers, `package-deb`, clang-format, clang-tidy, cppcheck, zizmor and Static
+    checks. It names each branch, so add a newly cut `stable/X.Y` to it, or that branch gets the
+    rules below (`/bump-release`, "New stable branch", has the steps and the check).
+  - "stable branch protection" (id 24766374, #924) covers every other `stable/**` branch: it
+    excludes by name each branch in the queue ruleset, so exclude a newly cut one here too. It has no
+    queue, `Build + test (arm64)` as the one required check, and the branch must be up to date.
+
+  Neither enforces status
   checks on branch creation, so cutting `stable/X.Y` from `main` is not blocked. Classic branch
-  protection is not enough for the merge downs: `/submit-pr --merge-down` checks that an active
-  ruleset on `refs/heads/stable/**` has the `deletion` and `non_fast_forward` rules and stops
-  without it.
+  protection is not enough for the merge downs: `/submit-pr --merge-down` checks that the active
+  rules of the stable branch include `deletion` and `non_fast_forward`, and stops without them.
 
 ## Promotion criteria
 

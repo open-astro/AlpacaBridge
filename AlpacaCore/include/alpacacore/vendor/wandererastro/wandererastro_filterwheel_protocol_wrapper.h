@@ -14,12 +14,11 @@
 
 #include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 
 #include <chrono>
-#include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -54,6 +53,9 @@ struct FilterWheelStatus {
     int position = 0;          // current slot, 1-based (1-8)
     std::string letters;       // on-device single-letter slot names (best effort)
     int device_id = 0;         // on-device ID (0-10, best effort)
+    // The frame began after the last move command. The wheel sends nothing while it moves, so until then `position` is
+    // the slot the wheel left, not where it is (issue #3912).
+    bool since_move = true;
 };
 
 /**
@@ -64,10 +66,9 @@ struct FilterWheelStatus {
  * absent, but moves do nothing.
  */
 struct FilterWheelConnectionConfig {
-    std::string serial_port;  // e.g., "/dev/ttyUSB0"; empty + auto_detect_index>=0 => enumerate at connect
+    std::string serial_port;  // e.g., "/dev/ttyUSB0"
     int baud_rate = 19200;    // Wanderer filter wheel fixed protocol baud
     int serial_timeout_s = 5;
-    int auto_detect_index = -1;  // >=0: enumerate ports at connect time and use this 0-based match
     // The frame the auto-detect scan read on serial_port, and when: it seeds the Connect while it is fresh
     // (detail::kScanFrameMaxAge), so the Connect does not wait for a second frame. Empty on a fixed port.
     std::optional<FilterWheelStatus> scan_frame;
@@ -93,20 +94,12 @@ struct FilterWheelPortInfo {
  *
  * Scans /dev/serial/by-id/ for CH340/CH341 USB-serial adapters (vendor 1a86),
  * then listens passively on each for the continuously-streamed status frame,
- * accepting a port whose model token starts with "WSFW". Falls back to
- * /dev/ttyUSB0..9 if /dev/serial/by-id is absent.
+ * accepting a port whose model token starts with "WSFW".
+ * Also checks matching raw ttyUSB and ttyACM nodes.
  *
  * @return Vector of detected Wanderer filter wheel ports
- *
- * @param max_results Stop once this many entries are listed (a Connect for match n passes n + 1): a port
- *        probed after the match only delays the Connect, and ages the frame it seeds the Connect with.
  */
-std::vector<FilterWheelPortInfo> enumerate_wanderer_filterwheel_ports(
-    std::size_t max_results = std::numeric_limits<std::size_t>::max());
-
-/// Test seam for enumerate_wanderer_filterwheel_ports(): @p roots is where the scan looks. A default-constructed
-/// value restores the real paths.
-void set_wanderer_filterwheel_scan_roots_for_testing(catalog::AttachedDeviceRoots roots);
+std::vector<FilterWheelPortInfo> enumerate_wanderer_filterwheel_ports(const catalog::AttachedDeviceRoots& roots = {});
 
 /// The USB descriptor tokens of a Wanderer filter wheel adapter: the raw-node filter of the scan above
 /// matches them, and the catalog registers them as the device's USB identity
@@ -124,7 +117,8 @@ const std::vector<std::string>& wanderer_filterwheel_usb_tokens();
  *     INDI reference driver)
  * A background reader thread keeps the most recent status frame so property
  * reads never block on the serial port; move completion is detected by the
- * caller polling get_status() until position matches the target.
+ * caller polling get_status() until a frame begun after the command reports
+ * the target.
  */
 class WandererFilterWheelProtocolWrapper {
 public:
@@ -224,6 +218,9 @@ public:
     /// link checks and the cache, with no lock held, so a test can latch a loss in that window. Set it before
     /// connect(); null clears it.
     void set_byte_hook_for_testing(std::function<void(char)> hook);
+
+    /// Test seam: the thread the reader runs on. Set it before connect().
+    void set_reader_spawn_for_testing(util::TestSpawn::Spawn spawn);
 
 private:
     class Impl;

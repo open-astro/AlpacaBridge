@@ -30,8 +30,12 @@ and rain rate come from the reply; DewPoint is computed from temperature and hum
 - **Pressure** is `main.grnd_level`, the pressure at ground level at the location: ASCOM asks for the pressure at the
   observatory, not reduced to sea level, which is what `main.pressure` is. A reply with no `grnd_level` leaves Pressure
   unset.
-- **RainRate** is `rain.1h`. OpenWeather leaves the `rain` block out while it is dry, so no block reads 0; a block with
-  only a 3 h total leaves the rate unset.
+- **RainRate** is rain plus snow (issue #3916): `rain.1h` + `snow.1h`, which OpenWeather documents as precipitation in
+  mm/h. A block with only a 3 h total (not in today's documentation) counts as that total divided by 3. OpenWeather
+  leaves a block out while there is none, so no block reads 0. A block with no number leaves the rate unset, unless
+  the other block is above 0. OpenWeather does not say whether a snow figure is melted water or depth, so while it
+  snows the number shows that something falls, not how much water.
+- **WindDirection** is 0 while the wind speed is 0, as ASCOM asks (issue #3922).
 - **CloudCover** is the model's `clouds.all`, not a measurement at the site.
 - OpenWeather omits a value it has none for (`wind.gust` on a calm day). A sensor is supported from its first value and
   stays supported (the WeeWX rule): `PropertyNotImplemented` before, `ValueNotSet` when a later reply leaves it out.
@@ -48,8 +52,8 @@ policy with the same two deltas:
   its own error and does not count; a good one clears the fault.
 - **The staleness bound is `max(util::kLinkStalenessBound, 2 x poll_interval)`**, from the latch stamp on the task
   clock. With the default 600 s poll the feed latches at the third failed poll and is lost at the fifth: `Connected`
-  false, every member `NotConnected`, the poll ends and the cached snapshot and sensor times are dropped. Only the
-  client's Connect relinks.
+  false, every member but `SensorDescription` `NotConnected`, the poll ends and the cached snapshot and sensor times are
+  dropped. Only the client's Connect relinks.
 
 Unlike WeeWX, the poll waits one interval before its first fetch: the Connect has just fetched, and a second call at
 once spends the free plan's budget (1000 calls a day) for nothing.
@@ -62,10 +66,15 @@ parsed number, so no epoch can overflow and the age is never negative.
 
 #### Served state
 
-Every sensor getter, `TimeSinceLastUpdate` and `SensorDescription` serve the last committed reply under the driver's
+Every sensor getter and `TimeSinceLastUpdate` serve the last committed reply under the driver's
 leaf `data_mutex_` and never fetch (decision 0016). A frame is never refused for its age alone: its age is what
 `TimeSinceLastUpdate` reports. While the fault is latched the getters refuse with `DriverException`; once the feed is
-lost they throw `NotConnected`.
+lost they throw `NotConnected`. A reply is dropped when the served one comes from a fetch that started later, so a slow
+`Refresh` never overwrites a newer poll (issue #3922).
+
+`SensorDescription` answers while disconnected (issue #3922), as WeeWX: a sensor OpenWeather has reported since the
+driver started keeps its description, one it has not reported is `NotConnected`, and SkyBrightness, SkyQuality,
+SkyTemperature and StarFWHM are `PropertyNotImplemented`.
 
 #### Tests
 

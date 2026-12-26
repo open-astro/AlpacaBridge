@@ -26,6 +26,10 @@
 #include <alpacacore/vendor/remotealpaca/self_loop.h>
 #include <alpacacore/version.h>
 
+#ifdef ALPACACORE_ENABLE_WANDERERASTRO
+#include <alpacacore/vendor/wandererastro/wandererastro_box_switch_driver.h>
+#endif
+
 #include <atomic>
 #include <chrono>
 #include <limits>
@@ -34,6 +38,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <typeinfo>
 #include <variant>
 #include <vector>
 
@@ -161,7 +166,7 @@ TEST_CASE("Remote Alpaca Switch Driver - Defaults", "[remotealpaca][switch][unit
 TEST_CASE("Remote Alpaca Switch Driver - Device metadata", "[remotealpaca][switch][unit]") {
     Rig rig(std::chrono::seconds(1), {}, 3);
     CHECK(rig.driver->get_device_number() == 3);
-    CHECK(rig.driver->get_description() == "Switch of the upstream Alpaca server 127.0.0.1:11111 device 0");
+    CHECK(rig.driver->get_description() == "Remote Switch on 127.0.0.1:11111 device 0");
     CHECK(rig.driver->get_driver_info() == "AlpacaCore Remote Alpaca Switch Driver");
     CHECK(rig.driver->get_driver_version() == alpacacore::kVersion);
     CHECK(rig.driver->get_interface_version() == 3);
@@ -371,6 +376,48 @@ TEST_CASE("Remote Alpaca Switch Driver - SetAsync reads StateChangeComplete fals
     CHECK(s.get_switch(0));
 }
 
+// Issue #3922: a CanAsync read that failed at Connect does not say the switch is synchronous, so the poll asks for its
+// StateChangeComplete and a SetAsync writes it through.
+TEST_CASE("Remote Alpaca Switch Driver - a switch whose CanAsync did not read reports its asynchronous change",
+          "[remotealpaca][switch][unit]") {
+    Rig rig;
+    rig.upstream.set_error_for("canasync", "1", 0x500, "busy");
+    rig.connect();
+    auto& s = *rig.driver;
+    require_alpaca_error([&] { (void)s.get_can_async(1); }, 0x500);
+    CHECK(s.get_state_change_complete(1));
+    rig.upstream.set_for("canasync", "1", "true");  // the upstream takes the write
+    s.set_async_value(1, 80.0);
+    CHECK_FALSE(s.get_state_change_complete(1));
+    rig.poll();
+    CHECK_FALSE(s.get_state_change_complete(1));
+    rig.upstream.finish_async();
+    rig.poll();
+    CHECK(s.get_state_change_complete(1));
+    CHECK(s.get_switch_value(1) == 80.0);
+}
+
+// Issue #4022: the StateChangeComplete of such a switch can answer an error too. The error is that member's answer, not
+// a failed poll: no fault latches, and the rest of the frame stays fresh.
+TEST_CASE("Remote Alpaca Switch Driver - a switch whose CanAsync and StateChangeComplete both fail serves the error",
+          "[remotealpaca][switch][unit]") {
+    Rig rig;
+    rig.upstream.set_error_for("canasync", "1", 0x500, "busy");
+    rig.upstream.set_error_for("statechangecomplete", "1", 0x400, "no StateChangeComplete");
+    rig.connect();
+    auto& s = *rig.driver;
+    for (int i = 0; i < 4; ++i) rig.poll();  // three failed polls in a row would latch the fault
+    CHECK(s.get_link_fault().empty());
+    CHECK(alpaca_error_message([&] { (void)s.get_state_change_complete(1); }, 0x400) ==
+          kPrefix + "no StateChangeComplete");
+    rig.upstream.set_for("getswitchvalue", "1", "30");
+    rig.upstream.set_for("getswitchvalue", "0", "1");
+    rig.poll();
+    CHECK(s.get_switch_value(1) == 30.0);
+    CHECK(s.get_switch(0));
+    CHECK(s.get_state_change_complete(0));
+}
+
 // Decision 0023: a member the upstream lacks is NotImplemented. An ISwitchV2 upstream has no Connect and no
 // asynchronous members: it gets Connected=true, CanAsync reads false without asking it, every change is complete, and
 // SetAsync and SetAsyncValue send nothing.
@@ -396,6 +443,126 @@ TEST_CASE("Remote Alpaca Switch Driver - an ISwitchV2 upstream has no asynchrono
     rig.driver->set_connected(false);
     CHECK(rig.upstream.calls("disconnect") == 0);
     CHECK_FALSE(rig.upstream.upstream_connected());
+}
+
+// ISwitchV3 CancelAsync: the upstream runs the change, so the driver forwards the cancel, and StateChangeComplete
+// raises OperationCancelled (0x40E) from then until the next asynchronous write.
+TEST_CASE("Remote Alpaca Switch Driver - CancelAsync is forwarded and StateChangeComplete reads it cancelled",
+          "[remotealpaca][switch][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& s = *rig.driver;
+    s.set_async_value(1, 80.0);
+    CHECK_FALSE(s.get_state_change_complete(1));
+    s.cancel_async(1);
+    CHECK(rig.upstream.calls("cancelasync") == 1);
+    // Written through: cancelled at once, before the next poll.
+    CHECK(alpaca_error_message([&] { (void)s.get_state_change_complete(1); }, AlpacaError::OperationCancelled) ==
+          "Switch 1: the asynchronous change was cancelled by CancelAsync");
+    // The poll then serves the upstream's own answer, unchanged with its host; the change stopped where it was.
+    rig.upstream.finish_async();
+    rig.poll();
+    CHECK(alpaca_error_message([&] { (void)s.get_state_change_complete(1); }, AlpacaError::OperationCancelled) ==
+          kPrefix + "Switch 1's asynchronous change was cancelled");
+    CHECK(s.get_switch_value(1) == 40.0);
+    // DeviceState omits the id whose member raises (all three of its members, SwitchDriver::get_device_state()), and
+    // keeps the others.
+    const auto state = s.get_device_state();
+    REQUIRE(state.size() == 7);
+    CHECK(state[3].name == "GetSwitch2");
+    CHECK(state[6].name == "TimeStamp");
+    // The next asynchronous write starts afresh.
+    s.set_async_value(1, 60.0);
+    CHECK_FALSE(s.get_state_change_complete(1));
+    rig.upstream.finish_async();
+    rig.poll();
+    CHECK(s.get_state_change_complete(1));
+    CHECK(s.get_switch_value(1) == 60.0);
+    // A switch that is not asynchronous: forwarded (the upstream judges it), and nothing is written through.
+    s.cancel_async(0);
+    CHECK(rig.upstream.calls("cancelasync") == 2);
+    CHECK(s.get_state_change_complete(0));
+    // The upstream's refusal passes through unchanged with its host.
+    rig.upstream.set_put_error("cancelasync", 0x500, "The heater controller did not answer");
+    CHECK(alpaca_error_message([&] { s.cancel_async(1); }, AlpacaError::DriverException) ==
+          kPrefix + "The heater controller did not answer");
+    CHECK(s.get_state_change_complete(1));
+}
+
+TEST_CASE("Remote Alpaca Switch Driver - CancelAsync refuses in the write order and sends nothing",
+          "[remotealpaca][switch][unit]") {
+    SECTION("a negative id before the connection, then NotConnected") {
+        Rig rig;
+        require_alpaca_error([&] { rig.driver->cancel_async(-1); }, AlpacaError::InvalidValue);
+        require_alpaca_error([&] { rig.driver->cancel_async(0); }, AlpacaError::NotConnected);
+        CHECK(rig.http.calls() == 0);
+    }
+    SECTION("connected: an id at or past MaxSwitch") {
+        Rig rig;
+        rig.connect();
+        require_alpaca_error([&] { rig.driver->cancel_async(3); }, AlpacaError::InvalidValue);
+        CHECK(rig.upstream.calls("cancelasync") == 0);
+    }
+    SECTION("an ISwitchV2 upstream has no CancelAsync") {
+        Rig rig;
+        rig.upstream.set("interfaceversion", "2");
+        rig.connect();
+        require_alpaca_error([&] { rig.driver->cancel_async(1); }, AlpacaError::MethodNotImplemented);
+        require_alpaca_error([&] { rig.driver->cancel_async(3); }, AlpacaError::InvalidValue);
+        CHECK(rig.upstream.calls("cancelasync") == 0);
+        CHECK(rig.driver->get_state_change_complete(1));
+    }
+    SECTION("a refused connection is a lost link at once") {
+        Rig rig;
+        rig.connect();
+        rig.http.refuse_next(1);
+        require_alpaca_error([&] { rig.driver->cancel_async(1); }, AlpacaError::NotConnected);
+        CHECK_FALSE(rig.driver->get_connected());
+        require_alpaca_error([&] { rig.driver->cancel_async(1); }, AlpacaError::NotConnected);
+    }
+}
+
+// A write-through drops the poll in flight (decision 0010). A switch with no StateChangeComplete to write must not.
+// The poll is held between its reads and its publish, in the slow-poll WARN.
+// Falsified by: remotealpaca_switch_driver.cpp cancelled_through() without its polls_complete() return
+TEST_CASE("Remote Alpaca Switch Driver - CancelAsync on a synchronous switch keeps the poll in flight",
+          "[remotealpaca][switch][unit]") {
+    alpacacore::test::Latch held;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message.find("poll period") != std::string_view::npos) held.block();
+                                       });
+    Rig rig;
+    const alpacacore::test::ReleaseLatchOnExit release{held};  // before the driver joins its poll
+    rig.connect();
+    auto& s = *rig.driver;
+    rig.upstream.set_for("getswitchvalue", "1", "55");
+    rig.upstream.set_call_hook([&] { rig.clock.advance(std::chrono::milliseconds(250)); });
+    rig.clock.advance(std::chrono::seconds(1));
+    REQUIRE(held.wait_entered());
+    rig.upstream.set_call_hook({});
+    s.cancel_async(0);
+    held.release();
+    REQUIRE(rig.clock.wait_for_woken_settled(kRendezvous));
+    CHECK(s.get_switch_value(1) == 55.0);
+}
+
+// Like a Halt, the cancel is a stop: refused only for a lost link, so a faulted link still forwards it.
+TEST_CASE("Remote Alpaca Switch Driver - CancelAsync is forwarded while the link is faulted",
+          "[remotealpaca][switch][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& s = *rig.driver;
+    s.set_async_value(1, 80.0);
+    rig.fault();
+    require_alpaca_error([&] { s.set_async_value(1, 10.0); }, AlpacaError::DriverException);
+    s.cancel_async(1);
+    CHECK(rig.upstream.calls("cancelasync") == 1);
+    // The next good poll clears the fault and serves the upstream's cancelled answer.
+    rig.poll();
+    CHECK(s.get_link_fault().empty());
+    require_alpaca_error([&] { (void)s.get_state_change_complete(1); }, AlpacaError::OperationCancelled);
+    CHECK(s.get_switch_value(1) == 40.0);
 }
 
 TEST_CASE("Remote Alpaca Switch Driver - Connect and Disconnect are forwarded to an ISwitchV3 upstream",
@@ -454,13 +621,13 @@ TEST_CASE("Remote Alpaca Switch Driver - two writes to one switch reach the upst
     rig.connect();
     alpacacore::test::Latch first_body;
     std::atomic<bool> held{false};  // only the first body holds
-    remote::set_command_hook_for_testing(*rig.driver, [&] {
+    remote::seams_for_testing(*rig.driver).command.set([&] {
         if (!held.exchange(true)) first_body.block();
     });
     std::thread first([&] { rig.driver->set_switch(0, false); });
     REQUIRE(first_body.wait_entered());
     alpacacore::test::Latch second_waits;
-    remote::set_command_waiting_hook_for_testing(*rig.driver, [&] { second_waits.block(); });
+    remote::seams_for_testing(*rig.driver).command_waiting.set([&] { second_waits.block(); });
     std::thread second([&] { rig.driver->set_switch(0, true); });
     CHECK(second_waits.wait_entered());           // CHECK, not REQUIRE: the threads are joined below either way
     CHECK(rig.upstream.calls("setswitch") == 0);  // the first is held before its PUT, and the second waits for it
@@ -468,8 +635,8 @@ TEST_CASE("Remote Alpaca Switch Driver - two writes to one switch reach the upst
     first_body.release();
     first.join();
     second.join();
-    remote::set_command_hook_for_testing(*rig.driver, {});
-    remote::set_command_waiting_hook_for_testing(*rig.driver, {});
+    remote::seams_for_testing(*rig.driver).command.set({});
+    remote::seams_for_testing(*rig.driver).command_waiting.set({});
     CHECK(rig.upstream.calls("setswitch") == 2);
     // The upstream took the later write last, and the write-through is what that write set.
     CHECK(rig.driver->get_switch(0));
@@ -1059,32 +1226,33 @@ namespace {
 
 struct RaceOutcome {
     bool inside = false;  // the write's body ran inside the Connect
-    std::string name;
     int value_reads = 0;  // GetSwitchValue calls the reconnect made
 };
 
 // A write checked while connected, queued behind another command, whose body runs during the next Connect: after the
 // Connect read the switches' limits (its last CanAsync read) and before its first frame is published. The body wins the
 // client's call lock only between two of the Connect's calls, so `inside` says whether this attempt got there.
-RaceOutcome write_during_a_connect(bool rename) {
+RaceOutcome write_during_a_connect() {
     alpacacore::test::Latch first_held;
     alpacacore::test::Latch waiting;
     std::atomic<bool> a_held{false};
     std::atomic<bool> armed{false};
+    std::atomic<bool> b_body{false};
     std::atomic<bool> b_put{false};
     std::atomic<bool> b_done{false};
     std::atomic<bool> frame_seen{false};
     std::atomic<bool> b_inside{false};
     Rig rig;
-    const char* put = rename ? "/setswitchname" : "/setswitchvalue";
     rig.http.set_responder([&](const alpacacore::test::FakeHttpClient::Request& request) {
         if (armed.load()) {
             const bool get = request.method == "GET";
             if (get && request.url.find("/canasync?") != std::string::npos &&
                 request.url.find("Id=2") != std::string::npos) {
                 waiting.release();  // the Connect's last read of the limits: the write queues its body
+                // Its body thread runs; the pause then lets it reach the client's call lock.
+                static_cast<void>(alpacacore::test::wait_until([&] { return b_body.load(); }, kRendezvous));
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
-            } else if (!get && request.url.find(put) != std::string::npos) {
+            } else if (!get && request.url.find("/cancelasync") != std::string::npos) {
                 b_put = true;
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));  // the Connect stores its limits
             } else if (get && request.url.find("/getswitchvalue?") != std::string::npos && b_put.load() &&
@@ -1097,19 +1265,19 @@ RaceOutcome write_during_a_connect(bool rename) {
     });
     rig.connect();
     auto& s = *rig.driver;
-    remote::set_command_hook_for_testing(s, [&] {
-        if (!a_held.exchange(true)) first_held.block();
+    remote::seams_for_testing(s).command.set([&] {
+        if (!a_held.exchange(true)) {
+            first_held.block();
+        } else {
+            b_body = true;
+        }
     });
-    remote::set_command_waiting_hook_for_testing(s, [&] { waiting.block(); });
+    remote::seams_for_testing(s).command_waiting.set([&] { waiting.block(); });
     std::thread a([&] { s.set_switch(0, false); });  // holds the command order
     REQUIRE(first_held.wait_entered());
     std::thread b([&] {
         try {
-            if (rename) {
-                s.set_switch_name(0, "New");
-            } else {
-                s.set_switch_value(0, 0.5);
-            }
+            s.cancel_async(1);             // a stop: the one command still sent after a Disconnect
         } catch (const std::exception&) {  // the attempt is judged on what the Connect serves
         }
         b_done = true;
@@ -1125,32 +1293,31 @@ RaceOutcome write_during_a_connect(bool rename) {
     armed = false;
     RaceOutcome outcome;
     outcome.inside = b_inside.load();
-    outcome.name = s.get_switch_name(0);
     outcome.value_reads = rig.upstream.calls("getswitchvalue") - reads;
     return outcome;
 }
 
 }  // namespace
 
-// Falsified by: remotealpaca_switch_driver.cpp:340 set_switch_name's `get_connected()` replaced with true (a rename
-// whose caller passed its checks before a Disconnect overwrites the name the next Connect read) and :435
-// write_through's `get_connected()` replaced with true (such a write bumps the snapshot's epoch, drops the Connect's
-// first frame, and the Connect samples again).
+// Falsified by: remotealpaca_switch_driver.cpp:435 write_through's `get_connected()` replaced with true (a CancelAsync
+// whose caller passed its checks before a Disconnect bumps the snapshot's epoch, drops the Connect's first frame, and
+// the Connect samples again).
 TEST_CASE("Remote Alpaca Switch Driver - a write checked before a Disconnect changes nothing of the next Connect",
           "[remotealpaca][switch][unit]") {
-    for (const bool rename : {true, false}) {
-        INFO("write: " << (rename ? "a rename" : "a SetSwitchValue"));
-        bool inside = false;
-        for (int attempt = 0; attempt < 100 && !inside; ++attempt) {
-            const RaceOutcome outcome = write_during_a_connect(rename);
-            if (!outcome.inside) continue;
-            inside = true;
-            if (rename) {
-                CHECK(outcome.name == "Power");  // the name the Connect read
-            } else {
-                CHECK(outcome.value_reads == 3);  // one frame of three switches
-            }
-        }
-        CHECK(inside);
+    bool inside = false;
+    for (int attempt = 0; attempt < 100 && !inside; ++attempt) {
+        const RaceOutcome outcome = write_during_a_connect();
+        if (!outcome.inside) continue;
+        inside = true;
+        CHECK(outcome.value_reads == 3);  // one frame of three switches
     }
+    CHECK(inside);
 }
+
+#ifdef ALPACACORE_ENABLE_WANDERERASTRO
+TEST_CASE("Remote Alpaca Switch Driver - the test seams refuse another vendor's driver",
+          "[remotealpaca][switch][unit][test-seams]") {
+    auto other = alpacacore::vendor::wandererastro::create_wandererastro_box_switch(0, "/dev/null");
+    CHECK_THROWS_AS(alpacacore::vendor::remotealpaca::seams_for_testing(*other), std::bad_cast);
+}
+#endif

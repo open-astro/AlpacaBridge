@@ -598,6 +598,48 @@ TEST_CASE("QHY C API wrapper - an exposure arms, reports what is left, downloads
     CHECK_FALSE(sdk().get_single_frame("QHY5III678M-1", buffer.data(), w, h, bpp, channels));  // cancelled
 }
 
+// Issue #3910: a call nobody wants any more once it owns the camera is not made.
+TEST_CASE("QHY C API wrapper - a frame read or a guide pulse no longer wanted is never started",
+          "[qhy][qhy-c-api][issue3910]") {
+    fq::reset();
+    auto& camera = add_camera("QHY5III678M-6", "QHY5III678M");
+    camera.frame = {1, 2};
+    camera.frame_w = 1;
+    camera.frame_h = 1;
+    camera.frame_bpp = 16;
+    camera.frame_channels = 1;
+    Open open("QHY5III678M-6");
+    sdk().init_camera("QHY5III678M-6");
+    std::vector<std::uint8_t> buffer(sdk().get_mem_length("QHY5III678M-6"), 0);
+    std::uint32_t w = 0;
+    std::uint32_t h = 0;
+    std::uint32_t bpp = 0;
+    std::uint32_t channels = 0;
+    REQUIRE_FALSE(sdk().start_single_frame("QHY5III678M-6"));
+    CHECK_FALSE(sdk().get_single_frame("QHY5III678M-6", buffer.data(), w, h, bpp, channels, [] { return false; }));
+    CHECK(camera.exposing);  // still armed: no read took the frame
+    CHECK(sdk().get_single_frame("QHY5III678M-6", buffer.data(), w, h, bpp, channels, [] { return true; }));
+
+    CHECK_FALSE(sdk().guide("QHY5III678M-6", guide::NORTH, 100, [] { return false; }));
+    CHECK(camera.guides.empty());
+    CHECK(sdk().guide("QHY5III678M-6", guide::NORTH, 100, [] { return true; }));
+    CHECK(camera.guides.size() == 1);
+}
+
+TEST_CASE("QHY C API wrapper - the frame timeout reaches the SDK, and a refused one is no error",
+          "[qhy][qhy-c-api][issue3910]") {
+    fq::reset();
+    auto& camera = add_camera("QHY5III678M-7", "QHY5III678M");
+    Open open("QHY5III678M-7");
+    sdk().set_single_frame_timeout("QHY5III678M-7", 90'000);
+    CHECK(camera.single_frame_timeout_ms == 90'000);
+    fq::qhy().script("SetQHYCCDSingleFrameTimeOut", {kError});
+    CHECK_NOTHROW(sdk().set_single_frame_timeout("QHY5III678M-7", 100'000));
+    CHECK(camera.single_frame_timeout_ms == 90'000);
+    fq::qhy().script("SetQHYCCDSingleFrameTimeOut", {kDeviceLost});
+    CHECK(error_code_of([] { sdk().set_single_frame_timeout("QHY5III678M-7", 100'000); }) == AlpacaError::NotConnected);
+}
+
 // Issue #3254: the removal code reaches the camera driver as NotConnected from the exposure calls too; a plain failure
 // of the frame read stays the bool the driver turns into its own failure.
 TEST_CASE("QHY C API wrapper - the removal code on an exposure call is NotConnected", "[qhy][qhy-c-api][issue3254]") {
@@ -846,6 +888,108 @@ TEST_CASE("QHY C API wrapper - a wheel call on a camera that left USB is refused
         fs::remove_all(device);
         CHECK(sdk().camera_left_usb("QHYminiCam8M-3"));
         CHECK(failure_of([] { (void)sdk().get_cfw_position("QHYminiCam8M-3"); }).first == AlpacaError::NotConnected);
+    }
+    fq::reset();
+}
+
+// ---- Calls on two cameras at once (issue #3922) ----------------------------------------------------------------
+
+// Connecting one camera held the wrapper's handle-map lock across OpenQHYCCD and SetQHYCCDStreamMode, so AbortExposure
+// and every SDK call on another camera waited for it; the scans, the model lookup and the last close did the same.
+// Falsified by: qhy_sdk_wrapper.cpp: any one of the five holding `mutex` across its SDK call.
+TEST_CASE("QHY C API wrapper - an open, a scan or a close of one camera does not delay another camera (#3922)",
+          "[qhy][qhy-c-api][issue3922]") {
+    const std::string id = "QHY600M-12";
+    const std::string other = "QHY268M-12";
+    std::string model;
+    const std::vector<std::pair<std::string, std::function<void()>>> calls = {
+        {"ScanQHYCCD", [&] { (void)sdk().enumerate_cameras(); }},
+        {"ScanQHYCCD", [&] { (void)sdk().is_camera_listed(id); }},
+        {"GetQHYCCDModel", [&] { (void)sdk().get_camera_model(id, model); }},
+        {"OpenQHYCCD", [&] { sdk().open_camera(id); }},
+        {"CloseQHYCCD", [&] { sdk().close_camera(id); }},
+        {"SetQHYCCDStreamMode", [&] { sdk().open_camera(id); }},
+        {"CloseQHYCCD", [&] { sdk().close_camera(id); }},
+    };
+    fq::reset();
+    add_camera(id, "QHY600M");
+    auto& second = add_camera(other, "QHY268M");
+    second.params[CONTROL_GAIN] = 30.0;
+    const Open open(other);
+    int cancels = 0;
+    for (std::size_t i = 0; i < calls.size(); ++i) {
+        INFO("call " << i << ", " << calls[i].first);
+        std::future<double> work;
+        bool prompt = false;
+        // The SDK call waits here until the other camera's calls have returned, so the two are ordered.
+        fq::qhy().during = [&](const std::string& fn) {
+            if (fn != calls[i].first || work.valid()) return;
+            work = std::async(std::launch::async, [&] {
+                sdk().cancel_exposure(other);
+                return sdk().get_param(other, CONTROL_GAIN);
+            });
+            prompt = work.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+        };
+        calls[i].second();
+        REQUIRE(work.valid());
+        CHECK(work.get() == 30.0);
+        fq::qhy().during = nullptr;
+        CHECK(prompt);
+        CHECK(second.cancels == ++cancels);
+    }
+}
+
+// The other half: the SDK's camera table is still used by one of them at a time, as before. Not for a close that a
+// running call on the same handle defers: it runs without the lock, also as before.
+// Falsified by: qhy_sdk_wrapper.cpp: any one of the five not taking `table_mutex`.
+TEST_CASE("QHY C API wrapper - an open, a scan, a model lookup and a close never overlap in the SDK (#3922)",
+          "[qhy][qhy-c-api][issue3922]") {
+    const std::string id = "QHY600M-13";     // closed when a row starts
+    const std::string other = "QHY268M-13";  // open when a row starts
+    std::string model;
+    const std::function<void()> scan = [] { (void)sdk().enumerate_cameras(); };
+    const std::function<void()> listed = [&] { (void)sdk().is_camera_listed(id); };
+    const std::function<void()> lookup = [&] { (void)sdk().get_camera_model(id, model); };
+    const std::function<void()> open = [&] { sdk().open_camera(id); };
+    const std::function<void()> close = [&] { sdk().close_camera(other); };
+    const std::function<void()> reopen = [&] { sdk().open_camera(other); };
+    struct Row {
+        std::string first_fn;
+        std::function<void()> first;
+        std::function<void()> second;
+        std::size_t opens;  // OpenQHYCCD calls of the row
+    };
+    const std::vector<Row> rows = {
+        {"OpenQHYCCD", open, scan, 1},   {"OpenQHYCCD", open, listed, 1},   {"OpenQHYCCD", open, lookup, 1},
+        {"OpenQHYCCD", open, close, 1},  {"OpenQHYCCD", open, open, 1},  // the second open shares the handle
+        {"ScanQHYCCD", scan, open, 1},   {"ScanQHYCCD", listed, open, 1},   {"GetQHYCCDModel", lookup, open, 1},
+        {"CloseQHYCCD", close, scan, 0}, {"CloseQHYCCD", close, reopen, 1},  // on a new handle, after the close
+    };
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        INFO("row " << i);
+        fq::reset();
+        add_camera(id, "QHY600M");
+        add_camera(other, "QHY268M");
+        sdk().open_camera(other);
+        fq::qhy().calls.clear();
+        std::future<void> second;
+        std::atomic<bool> first_inside{false};
+        std::atomic<bool> overlapped{false};
+        fq::qhy().during = [&](const std::string& fn) {
+            if (first_inside) overlapped = true;
+            if (fn != rows[i].first_fn || second.valid()) return;
+            first_inside = true;
+            second = std::async(std::launch::async, rows[i].second);
+            (void)second.wait_for(std::chrono::milliseconds(50));  // time for a call that does not wait to show
+            first_inside = false;
+        };
+        rows[i].first();
+        REQUIRE(second.valid());
+        CHECK_NOTHROW(second.get());
+        fq::qhy().during = nullptr;
+        CHECK_FALSE(overlapped);
+        CHECK(fq::qhy().count("OpenQHYCCD") == rows[i].opens);
+        for (const auto& camera : {id, id, other}) sdk().close_camera(camera);
     }
     fq::reset();
 }

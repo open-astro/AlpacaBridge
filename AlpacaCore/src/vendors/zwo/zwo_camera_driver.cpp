@@ -88,15 +88,13 @@ public:
     // Issue #358: hand the connect-failure reason to the router.
     ALPACA_EXPOSE_CONNECT_ERROR()
 
-    ZWOCameraDriver(int device_number, ZwoCameraBinding binding, ZWOSDK& sdk, util::TaskClock& clock,
-                    ZwoCameraTestHooks hooks = {})
+    ZWOCameraDriver(int device_number, ZwoCameraBinding binding, ZWOSDK& sdk, util::TaskClock& clock)
         : AsyncConnectable("ZWO"),
           device_number_(device_number),
           binding_(std::move(binding)),
           camera_id_(binding_.identity.camera_id),
           sdk_(sdk),
           clock_(clock),
-          test_hooks_(std::move(hooks)),
           serial_number_(),
           camera_info_(),
           camera_info_valid_(false),
@@ -112,16 +110,19 @@ public:
           start_x_(0),
           start_y_(0),
           pulse_guiding_(false),
-          pulse_guiding_end_(util::TaskClock::clock::time_point{}),
           dev_(*this) {
-        if (test_hooks_.pulse_spawn) pulse_slot_.set_spawn_for_testing(test_hooks_.pulse_spawn);
+        seams_.pulse_spawn.bind(pulse_slot_);
         preload_camera_info_locked();
     }
+
+    // The test seams, for seams_for_testing().
+    ZwoCameraSeams& seams() { return seams_; }
 
     ~ZWOCameraDriver() override {
         // Blocks new connection tasks, then joins the in-flight one — MUST be
         // first, before members the task touches are destroyed (base contract).
         shutdown_connection();
+        stop_pulse_timer();  // before the SDK stop, which holds this camera's calls back for up to 3.18 s
         // The SDK stop first, then the join: the exposure body is gone before the camera closes (decision 0020 rule 5).
         // A stop on a camera that is not open is refused by on_link() without touching the SDK.
         stop_sdk_exposure(current_camera_id());
@@ -133,7 +134,7 @@ public:
                 ALPACA_LOG_WARN("ZWO", "Error during destruction: " + std::string(e.what()));
             }
         }
-        stop_pulse_timer();  // a lost link skipped the Disconnect above
+        finish_pulses();  // a lost link skipped the Disconnect above
     }
 
     int get_device_number() const override { return device_number_; }
@@ -210,7 +211,7 @@ public:
             // clears the loss text (decision 0009 rule 5) but keeps the loss stamp (Alternative E), and the next
             // Connect releases what the loss left.
             if (!connected) {
-                stop_pulse_timer();  // the timer a loss cancelled
+                finish_pulses();  // the timer a loss cancelled
                 link_.begin_disconnect();
             }
             return;
@@ -228,6 +229,9 @@ public:
         }
 
         if (!connected) {
+            // A pulse in flight ends now, its turn-off sent on the open the close below drops (async_operation.h
+            // Rule 8). Before the SDK stop: ASIStopExposure holds this camera's calls back for up to 3.18 s.
+            stop_pulse_timer();
             // Decision 0020 rules 5 and 6: stop the SDK exposure, then join the body, both before mutex_ is taken and
             // before the close. A body in ASIGetDataAfterExp is joined when that call returns (no timeout, but it
             // copies a frame the SDK already holds: 8 to 10 ms for an 18 MB frame on the rig, #2721), and one an
@@ -258,9 +262,9 @@ public:
             } clear_in_flight{connect_in_flight_};
 
             // Before the open below, so no turn-off from the old link outlives it.
-            stop_pulse_timer();
+            finish_pulses();
             release_open();  // an open left from a lost link: the table retired it, so this only forgets it
-            if (test_hooks_.on_relink) test_hooks_.on_relink(lost_at);
+            seams_.on_relink(lost_at);
             const int resolved_id = resolve_camera_id();
             const auto opened = sdk_.open_camera_link(resolved_id);
             open_id_.store(resolved_id);
@@ -356,10 +360,13 @@ public:
         camera_id_.reset();
         reset_exposure_state_locked();
         lock.unlock();
-        // A pulse in flight ends now, its turn-off sent on the open the close below drops (async_operation.h Rule 8).
-        stop_pulse_timer();
+        // A pulse that started since the stop above, and every turn-off the camera refused so far.
+        const std::string still_on = finish_pulses();
         if (close_id.has_value()) {
             release_open();
+        }
+        if (!still_on.empty()) {
+            throw AlpacaException(still_on, AlpacaError::DriverException);
         }
     }
 
@@ -382,14 +389,18 @@ public:
     }
 
     int get_bin_x() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return bin_x_;
     }
 
     void set_bin_x(int bin_x) override { set_bin_locked(bin_x); }
 
     int get_bin_y() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return bin_y_;
     }
 
@@ -403,12 +414,16 @@ public:
     }
 
     int get_camera_x_size() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return camera_info_valid_ ? camera_info_.max_width : 0;
     }
 
     int get_camera_y_size() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return camera_info_valid_ ? camera_info_.max_height : 0;
     }
 
@@ -491,7 +506,10 @@ public:
         return static_cast<double>(caps.min_value) / 1'000'000.0;
     }
 
-    double get_exposure_resolution() const override { return 0.000001; }
+    double get_exposure_resolution() const override {
+        ensure_connected();
+        return 0.000001;
+    }
 
     bool get_fast_readout() const override {
         ensure_connected();
@@ -545,7 +563,9 @@ public:
     }
 
     bool get_has_shutter() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return camera_info_valid_ && camera_info_.has_shutter;
     }
 
@@ -571,7 +591,10 @@ public:
         return *image;
     }
 
-    std::string get_image_array_variant() const override { return "Int32"; }
+    std::string get_image_array_variant() const override {
+        ensure_connected();
+        return "Int32";
+    }
 
     bool get_image_ready() const override {
         ensure_connected();
@@ -585,19 +608,16 @@ public:
 
     bool get_is_pulse_guiding() const override {
         ensure_connected();
-        if (!pulse_guiding_.load()) {
-            return false;
-        }
-        // Expiry check and clear under ONE mutex_ hold: an unlocked
-        // store(false) after the check could overwrite a concurrent
-        // pulse_guide's fresh flag/end-time write and falsely report
-        // "not guiding" mid-pulse (PR #119 round 4).
         std::lock_guard<std::mutex> lock(mutex_);
-        if (clock_.now() >= pulse_guiding_end_) {
-            pulse_guiding_.store(false);
-            return false;
+        ensure_connected();
+        if (!camera_info_valid_ || !camera_info_.has_st4_port) {
+            throw AlpacaException("Pulse guide not supported", AlpacaError::PropertyNotImplemented);
         }
-        return true;
+        // Only a turn-off the camera took ends a pulse: past its deadline the output may still be on (#3910).
+        if (!pulse_failure_.empty()) {
+            throw AlpacaException(pulse_failure_, AlpacaError::DriverException);
+        }
+        return pulse_guiding_;
     }
 
     double get_last_exposure_duration() const override {
@@ -615,7 +635,9 @@ public:
     }
 
     int get_max_adu() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         if (!camera_info_valid_ || camera_info_.bit_depth <= 0) {
             return 0;
         }
@@ -623,7 +645,9 @@ public:
     }
 
     int get_max_bin_x() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         if (camera_info_.supported_bins.empty()) {
             return 1;
         }
@@ -633,14 +657,18 @@ public:
     int get_max_bin_y() const override { return get_max_bin_x(); }
 
     int get_num_x() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return num_x_;
     }
 
     void set_num_x(int num_x) override { set_roi_size_locked(num_x, std::nullopt); }
 
     int get_num_y() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return num_y_;
     }
 
@@ -679,14 +707,16 @@ public:
     }
 
     double get_pixel_size_x() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return camera_info_valid_ ? camera_info_.pixel_size_um : 0.0;
     }
 
     double get_pixel_size_y() const override { return get_pixel_size_x(); }
 
     int get_readout_mode() const override {
-        if (!can_get_control(ZWOControlType::HighSpeedMode)) {
+        if (!has_high_speed_mode()) {
             return 0;
         }
         return get_fast_readout() ? 1 : 0;
@@ -694,8 +724,8 @@ public:
 
     void set_readout_mode(int mode) override {
         if (!can_get_control(ZWOControlType::HighSpeedMode)) {
+            ensure_connected();  // the caps are empty while disconnected (#1919)
             if (mode != 0) {
-                ensure_connected();  // the caps are empty while disconnected (#1919)
                 throw AlpacaException("Readout mode not supported", AlpacaError::NotImplemented);
             }
             return;
@@ -707,19 +737,22 @@ public:
     }
 
     std::vector<std::string> get_readout_modes() const override {
-        if (can_get_control(ZWOControlType::HighSpeedMode)) {
+        if (has_high_speed_mode()) {
             return {"Normal", "High Speed"};
         }
         return {"Normal"};
     }
 
+    // The SDK names the camera model, not the sensor part, and a model is not a sensor name (ICameraV4: "" if unknown).
     std::string get_sensor_name() const override {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return camera_info_valid_ ? camera_info_.name : std::string();  // unknown: "" (ICameraV4 SensorName)
+        ensure_connected();
+        return {};
     }
 
     SensorType get_sensor_type() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         if (!camera_info_valid_ || !camera_info_.is_color) {
             return SensorType::Monochrome;
         }
@@ -739,14 +772,18 @@ public:
     }
 
     int get_start_x() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return start_x_;
     }
 
     void set_start_x(int start_x) override { set_start_pos_locked(start_x, std::nullopt); }
 
     int get_start_y() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
         return start_y_;
     }
 
@@ -794,7 +831,12 @@ public:
             // body goes out before this pulse starts, or the body sees itself superseded and leaves it to the new one.
             // The bump then the flags under the driver mutex_, as the rule says.
             std::lock_guard<std::mutex> plock(pulse_mutex_);
+            const auto refused = first_refused_off();
+            if (refused != pending_offs_.end()) {  // fail closed: no new pulse while an output is stuck on
+                throw AlpacaException(refused->error, AlpacaError::InvalidOperation);
+            }
             std::uint64_t pulse_link = 0;
+            const auto pulse_word = link_.load();
             const int pulse_camera_id = with_camera([&](int id) {
                 dev_.pulse_guide_on(id, guide_direction);
                 pulse_link = open_link_.load();
@@ -802,22 +844,20 @@ public:
             });
             std::lock_guard<std::mutex> lock(mutex_);
             pulse_generation_.bump();
-            pending_offs_.push_back(
-                {clock_.now() + std::chrono::milliseconds(duration), pulse_camera_id, pulse_link, guide_direction});
-            // End timestamp BEFORE the flag: a reader that observes the flag as
-            // true must never see a stale end time from the previous pulse (or
-            // epoch), or the self-clearing getter would clear this pulse
-            // immediately. Pre-existing ordering, swept in the PR #119 round-2
-            // fix alongside the Player One instance.
-            pulse_guiding_end_ = latest_pending_deadline();
-            pulse_guiding_.store(true);
+            pending_offs_.push_back({clock_.now() + std::chrono::milliseconds(duration),
+                                     pulse_camera_id,
+                                     pulse_link,
+                                     pulse_word,
+                                     guide_direction,
+                                     {}});
+            pulse_guiding_ = true;
         }
         // The new body supersedes the running one (decision 0006 rule 2) and takes over its pending turn-offs, so a
         // pulse on another axis still ends at its own time.
         try {
             pulse_slot_.start([this](util::OperationContext& ctx) { run_pulse_timer(ctx); });
         } catch (...) {
-            end_pulses(util::TaskClock::clock::time_point::max(), nullptr);  // no timer will end them
+            end_pulses_with_retries();  // no timer will end them
             throw;
         }
     }
@@ -1176,7 +1216,7 @@ private:
     std::optional<int> camera_id_;
     ZWOSDK& sdk_;
     util::TaskClock& clock_;
-    const ZwoCameraTestHooks test_hooks_;
+    ZwoCameraSeams seams_;  // test seams, bound in the constructor; empty in production
     std::string serial_number_;
     ZWOCameraInfo camera_info_;
     bool camera_info_valid_;
@@ -1275,19 +1315,24 @@ private:
     std::atomic<bool> format_needs_restore_{false};
     bool sdk_running_{false};  // the body triggered an SDK exposure nothing has stopped yet
 
-    // Cleared by the timer after the last pending turn-off, so a fire-and-forget client that never polls
-    // IsPulseGuiding does not leave it latched true (round 9); the getter also self-clears at pulse_guiding_end_, the
-    // last pending deadline. Both written under mutex_.
-    mutable std::atomic<bool> pulse_guiding_;
-    util::TaskClock::clock::time_point pulse_guiding_end_;
+    // True from a pulse's start until the camera took the last pending turn-off. Under mutex_, as pulse_failure_.
+    bool pulse_guiding_;
+    // Why a guide output could not be turned off; empty when none is stuck on. IsPulseGuiding raises it.
+    std::string pulse_failure_;
     // A started pulse's turn-off: sent at `deadline` on the open it was started on, so it never reaches a camera
-    // reopened since (decision 0009 rule 3).
+    // reopened since (decision 0009 rule 3). It stays pending until the camera takes it or is gone (#3910).
     struct PendingOff {
         util::TaskClock::clock::time_point deadline;
         int camera_id;
         std::uint64_t link;
+        util::LostLinkLatch::Word word;  // the connection it belongs to, for note_loss()
         ZWOGuideDirection direction;
+        std::string error;  // the last refused turn-off; empty before one
     };
+    // A refused turn-off is sent again this much later, for as long as the camera is connected; a Disconnect and a
+    // PulseGuide whose timer did not start send it kPulseOffAttempts times.
+    static constexpr std::chrono::milliseconds kPulseOffRetry{250};
+    static constexpr int kPulseOffAttempts = 3;
     // Serialises pulse_guide() with stop_pulse_timer(). Lock order: transition_mutex_, pulse_lifecycle_mutex_,
     // pulse_mutex_, mutex_; the timer body takes pulse_mutex_, then mutex_ for the flag.
     std::mutex pulse_lifecycle_mutex_;
@@ -1323,43 +1368,110 @@ private:
         }
     }
 
-    // IsPulseGuiding's end time: the last deadline of all pending pulses, so a short pulse on one axis never ends the
-    // reported state of a longer one on the other. Caller holds pulse_mutex_.
-    util::TaskClock::clock::time_point latest_pending_deadline() const {
-        util::TaskClock::clock::time_point latest{};
-        for (const auto& off : pending_offs_) {
-            latest = std::max(latest, off.deadline);
-        }
-        return latest;
+    // Caller holds pulse_mutex_.
+    std::vector<PendingOff>::const_iterator first_refused_off() const {
+        return std::find_if(pending_offs_.begin(), pending_offs_.end(),
+                            [](const PendingOff& off) { return !off.error.empty(); });
     }
 
-    // Sends the turn-off of every pending pulse due by `due_by`, on its own link, and clears the flag once no pulse is
-    // pending. From a body, only while the body is not superseded (decision 0006 rule 6). Takes pulse_mutex_, then
-    // mutex_ for the flag.
+    // Publishes what IsPulseGuiding answers from the pending turn-offs. Caller holds pulse_mutex_.
+    void publish_pulse_state() {
+        const auto refused = first_refused_off();
+        std::lock_guard<std::mutex> lock(mutex_);
+        pulse_guiding_ = !pending_offs_.empty();
+        pulse_failure_ = refused == pending_offs_.end() ? std::string() : refused->error;
+    }
+
+    // Sends the turn-off of every pending pulse due by `due_by`, on its own link, once. From a body, only while the
+    // body is not superseded (decision 0006 rule 6). Takes pulse_mutex_, then mutex_ for the published state.
     void end_pulses(util::TaskClock::clock::time_point due_by, const util::OperationContext* ctx) {
         std::lock_guard<std::mutex> plock(pulse_mutex_);
         if (ctx != nullptr && ctx->stop_reason() == util::StopReason::Superseded) {
             return;
         }
-        auto due = std::stable_partition(pending_offs_.begin(), pending_offs_.end(),
-                                         [&](const PendingOff& off) { return off.deadline > due_by; });
-        std::vector<PendingOff> offs(std::make_move_iterator(due), std::make_move_iterator(pending_offs_.end()));
-        pending_offs_.erase(due, pending_offs_.end());
-        std::stable_sort(offs.begin(), offs.end(),
+        std::stable_sort(pending_offs_.begin(), pending_offs_.end(),
                          [](const PendingOff& a, const PendingOff& b) { return a.deadline < b.deadline; });
-        for (const auto& off : offs) {
-            try {
-                // A stale link is refused by the table without touching the camera.
-                sdk_.with_link(off.camera_id, off.link, [&] { sdk_.pulse_guide_off(off.camera_id, off.direction); });
-            } catch (const std::exception& e) {
-                ALPACA_LOG_WARN("ZWO", "pulse guide off failed: " + printable(e.what()));
+        for (auto off = pending_offs_.begin(); off != pending_offs_.end();) {
+            off = off->deadline <= due_by && turn_off(*off) ? pending_offs_.erase(off) : std::next(off);
+        }
+        publish_pulse_state();
+    }
+
+    // True when the pulse is over: the camera took the turn-off, or is gone (it has no output left to stop). Else the
+    // error is kept and the turn-off is due again after kPulseOffRetry. Caller holds pulse_mutex_.
+    bool turn_off(PendingOff& off) {
+        const std::string output = std::string("ST4 guide output ") + direction_name(off.direction);
+        try {
+            // A stale link is refused by the table without touching the camera.
+            sdk_.with_link(off.camera_id, off.link, [&] { sdk_.pulse_guide_off(off.camera_id, off.direction); });
+        } catch (const std::exception& e) {
+            if (util::is_link_loss(e)) {
+                ALPACA_LOG_WARN("ZWO", output + " not turned off, the camera is gone: " + printable(e.what()));
+                note_loss(off.word, e);
+                return true;
             }
+            if (off.error.empty()) {
+                ALPACA_LOG_WARN("ZWO", output + " could not be turned off, trying again: " + printable(e.what()));
+            }
+            off.error = output + " could not be turned off and may still be on: " + e.what();
+            off.deadline = clock_.now() + kPulseOffRetry;
+            return false;
         }
-        if (pending_offs_.empty()) {
-            std::lock_guard<std::mutex> lock(mutex_);
-            pulse_guiding_.store(false);
-            pulse_guiding_end_ = {};
+        if (!off.error.empty()) {
+            ALPACA_LOG_INFO("ZWO", output + " turned off after a refused turn-off");
         }
+        return true;
+    }
+
+    static const char* direction_name(ZWOGuideDirection direction) {
+        switch (direction) {
+            case ZWOGuideDirection::North:
+                return "North";
+            case ZWOGuideDirection::South:
+                return "South";
+            case ZWOGuideDirection::East:
+                return "East";
+            case ZWOGuideDirection::West:
+                break;
+        }
+        return "West";
+    }
+
+    // Ends every pending pulse now with no timer body running, up to kPulseOffAttempts turn-offs each. True when none
+    // is left.
+    bool end_pulses_with_retries() {
+        for (int attempt = 1;; ++attempt) {
+            end_pulses(util::TaskClock::clock::time_point::max(), nullptr);
+            {
+                std::lock_guard<std::mutex> plock(pulse_mutex_);
+                if (pending_offs_.empty()) {
+                    return true;
+                }
+            }
+            if (attempt == kPulseOffAttempts) {
+                return false;
+            }
+            clock_.sleep_for(kPulseOffRetry);
+        }
+    }
+
+    // The last step before the open is dropped: joins the timer and ends every pending pulse. An output the camera
+    // still does not turn off is logged, forgotten (its link goes away) and returned as the error text, else "".
+    std::string finish_pulses() {
+        stop_pulse_timer();
+        if (end_pulses_with_retries()) {
+            return {};
+        }
+        std::lock_guard<std::mutex> plock(pulse_mutex_);
+        std::string text;
+        for (const auto& off : pending_offs_) {
+            text += off.error + "; ";
+        }
+        text += "unplug the ST4 guide cable or the camera's USB cable";
+        pending_offs_.clear();
+        publish_pulse_state();
+        ALPACA_LOG_ERROR("ZWO", printable(text));
+        return text;
     }
 
     // async_operation.h Rule 8: cancels and joins the timer, which sends every pending turn-off first. Called without
@@ -1421,7 +1533,7 @@ private:
         // May run with mutex_ held, so cancel only (async_operation.h Rule 7); the next Disconnect, Connect or the
         // destructor joins the timer. Neither the slot nor the test callback may run under a leaf lock.
         pulse_slot_.cancel();
-        if (test_hooks_.after_loss_cancel) test_hooks_.after_loss_cancel();
+        seams_.after_loss_cancel();
         ALPACA_LOG_WARN("ZWO", label + " lost (" + printable(e.what()) + ")");
     }
 
@@ -1516,8 +1628,8 @@ private:
         last_download_ns_.store(kNoDownload);
         // A disconnect racing an in-flight pulse must not leave
         // IsPulseGuiding=true for a freshly reconnected client.
-        pulse_guiding_.store(false);
-        pulse_guiding_end_ = {};
+        pulse_guiding_ = false;
+        pulse_failure_.clear();
     }
 
     // Whether the frame fits (#2261): the shared sensor check, then the ZWO alignment (width%8, height%2 after
@@ -1802,6 +1914,14 @@ private:
         return control_caps_.find(type) != control_caps_.end();
     }
 
+    // ReadoutMode and ReadoutModes: NotConnected while disconnected, when the caps are empty.
+    bool has_high_speed_mode() const {
+        ensure_connected();
+        std::lock_guard<std::mutex> lock(mutex_);
+        ensure_connected();
+        return control_caps_.find(ZWOControlType::HighSpeedMode) != control_caps_.end();
+    }
+
     // Requires mutex_ held. The reference is only valid while the lock is.
     const ZWOControlCaps& control_caps_or_throw_locked(ZWOControlType type) const {
         auto it = control_caps_.find(type);
@@ -2004,13 +2124,7 @@ std::unique_ptr<CameraDriver> create_zwo_camera(int device_number, int camera_id
     return create_zwo_camera_bound(device_number, binding, sdk, clock);
 }
 
-std::unique_ptr<CameraDriver> create_zwo_camera(int device_number, int camera_id, ZWOSDK& sdk, util::TaskClock& clock,
-                                                ZwoCameraTestHooks hooks) {
-    ZwoCameraBinding binding;
-    binding.identity.camera_id = camera_id;
-    binding.unique_id = generate_zwo_unique_id();
-    return std::make_unique<ZWOCameraDriver>(device_number, std::move(binding), sdk, clock, std::move(hooks));
-}
+ZwoCameraSeams& seams_for_testing(CameraDriver& driver) { return dynamic_cast<ZWOCameraDriver&>(driver).seams(); }
 
 std::unique_ptr<CameraDriver> create_zwo_camera_by_index(int device_number, int camera_index) {
     ZwoCameraBinding binding;

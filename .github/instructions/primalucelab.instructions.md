@@ -10,8 +10,9 @@ two ASCOM devices, `primalucelab_focuser_driver.cpp` (`MOT1`) and `primalucelab_
 ONE serial session (`primalucelab_protocol_wrapper.cpp`), the iOptron iFR shape ([iOptron](ioptron.instructions.md),
 "iFR focuser-rotator"). The ARCO has no USB port of its own: it is reached only through the focuser it is plugged
 into. Catalog vendor `primalucelab`, both devices with the same three fields (`connectionType`, `portPath`,
-`primaluceIndex`, 0 to INT_MAX). Each port opens under its own lock (`PrimaLuceLink::acquire()`), so a unit in its
-handshake never holds up a Connect on another port. The session is request/response with no poll, so an idle pull
+`primaluceIndex`, 0 to INT_MAX). `PrimaLuceLink::acquire()` goes through a
+`util::SharedLinkRegistry` (#3922), as the iFR does: a unit in its handshake never holds up a Connect on another port,
+and a Connect that arrives while the last holder is still closing the port waits for that close. The session is request/response with no poll, so an idle pull
 fails no exchange: since #3481 `link_alive()` also asks the link's `note_unplugged()` (the node gone, no I/O), and
 `Connected` reads false at once for both devices with the port released when the I/O lock is free.
 
@@ -37,11 +38,21 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
 - **Answers to `set`/`cmd`**: a `done` anywhere under `res.<verb>.<node>` is accepted, an `ERROR` there or an
   `Error:` reply refused, anything else `Silent`. A Silent `GOTO` or `MOVE_ABS` is not an error: the move is watched
   through the status frame (where the `done` of a nested command sits is unconfirmed on the rig).
+  A write that the port did not take is not `Silent`: the command throws `NotWritten` (a `DriverException`), and a move
+  puts back the motion it was to replace, as for a refusal (#3922). The ALTO's `HaltCover` counts it as a failed try.
 - **Connect checks, the vendor driver's**: `MODNAME` names the family (`ESATTO*`, `*SENSO3`; anything else, a SESTO
   SENSO 2 or a GIOTTO included, is refused); `SWVERS.SWAPP` below 3.05.21 (ESATTO) or 1.00.00 (SESTO SENSO 3) is
   refused, packed `a*10000+b*100+c`, with 10901..10998 accepted as prototypes; `LEDBLINKSTATUS` containing
   `calrestart_` is refused ("needs calibration"). The focuser also refuses a `CAL_MAXPOS` of 0. Every refusal names
   what to do in PrimaLuceLab's software. Nothing is written to the unit at connect.
+- **One initiator at a time, and Halt cancels** (#3922, the iFR rotator's shape, #3913): `initiator_mutex_` is held over
+  a whole `move()` of the focuser, and over a whole Sync, a Reverse change and the read and send of every move of the
+  ARCO. Lock order: `transition_mutex_`, `initiator_mutex_`, a status cache, the session's I/O lock, `mutex_`. Halt,
+  the getters and `set_connected()` never take it. A Halt or a Disconnect cancels a move that was not sent yet:
+  `motion_generation_` is read when the move is called (before the 250 ms quiet wait) and checked under the I/O lock
+  right before `GOTO` and right before each `MOVE_ABS`, and the move fails with `InvalidOperation` (`NotConnected`
+  while disconnected); the client must send it again. A move the unit refuses puts back the motion it was to replace,
+  so an earlier move is still watched for a miss.
 - **Focuser**: `MaxStep` and `MaxIncrement` are `CAL_MAXPOS`. Moves are `GOTO` (the vendor driver's command),
   clamped to `0..MaxStep` by the driver (#2028). A unit that refuses `GOTO` gets INDI's `MOVE_ABS {"STEP":n}` once,
   and `MOVE_ABS` for the rest of the session when it takes it (`PrimaLuceLink::focuser_goto()`). Moving is `BUSY == 1 or MST != "stop"`: INDI saw
@@ -52,17 +63,31 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
   else the motor's `NTC_T`, cached 2 s. Calibration, backlash, temperature compensation and the LED dimmer are never
   sent. A move that follows an arrival the driver saw goes out no sooner than 250 ms after it: a SESTO SENSO 3 SC
   ran a `GOTO` sent 14 ms after arriving at its final-approach creep speed (#3600).
+  **After `MOT_STOP` an ESATTO (3.05.28) keeps every position key stale** (`ABS_POS_STEP`, `POSITION_STEP`, alone or
+  with `STATUS`): off the real stop by up to 6713 steps on an ESATTO 2, and on the start value after a short move.
+  One get of `ABS_POS` once the motor reads stopped makes all of them read the real stop (fork rig 2026-12-19, #3599;
+  an `ABS_POS` read while `MST` is still `dec` left `ABS_POS_STEP` one `CAL_BKLASH` short). So after a Halt of a move
+  the first stopped frame sends that get (its value unused: on a SESTO SENSO 3 `ABS_POS` is in encoder units), and
+  IsMoving stays true until stopped frames show one position for 500 ms (5 s at most). `Position` is `POSITION_STEP`;
+  the SESTO SENSO 3 and SC report the same in both keys.
+  A move that stops more than 10 steps from its target (`kMissSteps`; 0.34 microns on an ESATTO), or never starts, is a
+  failed move once the 1.5 s settle window ends: IsMoving raises `DriverException` until the next Move, Halt or
+  reconnect (#3913). A smaller miss is logged only. How close a good move lands is not measured on a rig.
 - **ARCO**: the refusal for a disabled ARCO port (`ARCO` 0) is the rotator's; INDI enables it, this driver does not.
   `POSITION_DEG` is the ARCO's own frame, -180..+180, positive counter-clockwise from behind; `MechanicalPosition` is
   it wrapped to 0..360. **The ARCO's frame is never moved**: `SYNC_POS` is not sent (Sync is a decision 0008 offset
   in `config/rotator_sync_offsets.json`, so the travel limit the frame defines stays where PrimaLuceLab's calibration
   put it), and neither is `REVERSE` (INDI: the native reverse "has some bugs"); Reverse mirrors the angle in the
-  driver and is kept across a reconnect, not a restart. A move is sent as the frame angle inside -180..+180, so it
+  driver, `MechanicalPosition` included
+  ([ascom-contract](ascom-contract.instructions.md#rotator-reverse-and-mechanicalposition-all-rotator-drivers)),
+  and is kept across a reconnect, not a restart. A move is sent as the frame angle inside -180..+180, so it
   never turns through the stop. `StepSize` is 1 arcsec (the product page).
 - **ARCO moves**: the ARCO answers `MOVE_ABS {"DEG":d}` with `{"MOT2":{"DEG":"done"}}`, one level short of the
   request; the transport's late-reply filter takes a reply that leaves out a level as this request's (#3598). IsMoving is held for 2 s after `MOVE_ABS` until a frame shows the motor running or at the target
   (INDI's start grace), and a move that stops more than 0.01 deg off target reads moving for up to 3 s more while it
-  settles (INDI's settle window); past that the driver logs how far off it stopped and reports it stopped.
+  settles (INDI's settle window); past that, or when the motor never started, the move has failed and IsMoving raises
+  `DriverException` until the next move, Halt or reconnect (#3913). The arrival is judged in the ARCO's own frame, against
+  the angle that was sent, so a Sync, a Reverse change or a `TargetPosition` write during a move does not make it miss.
   Halt keeps `TargetPosition` (the halted move's target) and opens no settle window.
 - **Auto-detect**: the ESATTO's USB-UART bridge is a Silicon Labs CP210x (the vendor package ships its driver); the
   scan takes CP210x and PrimaLuceLab-named by-id links and raw `ttyUSB*`/`ttyACM*` nodes and probes each with
@@ -71,10 +96,11 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
   rule 3), so the focuser and the ARCO of one unit both take `primaluceIndex` 0. The SESTO SENSO 3's USB bridge is
   unconfirmed.
 - **Fake**: `tests/fake_primalucelab.h` advances a moving motor on the driver's first read of each frame (the
-  focuser's `ABS_POS_STEP`, the ARCO's `POSITION_DEG`), so the position and `STATUS` of one frame agree, as on a
-  unit. Knobs reproduce the markers, `ERR:` lines, braking, a delayed start and an ARCO that stops short.
+  focuser's `POSITION_STEP`, the ARCO's `POSITION_DEG`), so the position and `STATUS` of one frame agree, as on a
+  unit. Knobs reproduce the markers, `ERR:` lines, braking, a delayed start, an ARCO that stops short and an ESATTO
+  whose first stopped frame after `MOT_STOP` is stale (`set_halt_stale()`).
 - **Test executables**: the driver, link and JSON cases (`test_primalucelab_focuser.cpp`, `_rotator.cpp`, `_link.cpp`,
-  `_json.cpp`) build into their own `alpacacore_primalucelab_tests`, which links only `alpacacore` and
+  `_json.cpp`, `_units.cpp`) build into their own `alpacacore_primalucelab_tests`, which links only `alpacacore` and
   `alpacacore_primalucelab`. In `alpacacore_tests` they pushed the all-vendors coverage build past the +/-128 MiB reach
   of an arm64 direct call (`relocation truncated to fit: R_AARCH64_CALL26`). The `[stress]` registration and the
   builtin-catalog case (`test_primalucelab_catalog.cpp`) stay in `alpacacore_tests`: the TSan job runs
@@ -95,9 +121,19 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
   probe whose `St` bits are not clear. Fake: `tests/fake_primalucelab_ecco.h`; cases: `test_primalucelab_ecco.cpp`
   (in `alpacacore_primalucelab_tests`).
 - **Request handling** (`primalucelab_transport.{h,cpp}`, private): the framing, the marker and `ERR:` handling, the
-  400 ms get retry, the two-key status get, the command answers and the concurrent port scan, shared by the focuser
+  400 ms get retry, the two-key status get, and the command answers, shared by the focuser
   session, the ALTO link and the GIOTTO link. Each user passes its own names (owner, device, noun), so every error
   and log line names the device it is about. A change there is a change to every device: run every test file.
+- **Unit link and holder** (`primalucelab_unit.{h,cpp}`, private, ALTO and GIOTTO only): `UnitLink` is the port, the
+  connect handshake (three `MODNAME` tries, the device's model check, a mandatory read when it has one, then `SWVERS` and `SN`), and the
+  link's health; `UnitHolder` is the driver half: resolve and connect, the identity, the 500 ms poll (`PolledState`),
+  the fault and loss answers, and the loss stamp. Both are members, not bases (decision 0013 section 5). Each driver
+  keeps its own commands, `set_connected()`, teardown and lock order, and declares the holder last, so the poll joins
+  first. The focuser and the ARCO share a session with other checks and stay on `PrimaLuceSessionHolder`. The fakes
+  share `tests/fake_primalucelab_unit.h`; the cases both devices must pass are in `test_primalucelab_units.cpp`, run
+  once over each, so a change here is tested on both.
+- **Serial scans** use `primalucelab_scan.h` for the focuser, ALTO, GIOTTO and ECCO. Each supplies its own
+  probe and owner. A connected sibling carries an empty model and retains its position.
 - **ALTO** (`primalucelab_alto_{link,driver}.cpp`): protocol summary, sources and what is unconfirmed in
   `AlpacaCore/external/PrimaLuceLab/ALTO-protocol.md` (INDI `alto.cpp` and the ALTO manual; no vendor driver read).
   A CoverCalibrator with a cover and no calibrator: the calibrator members check the connection, then answer
@@ -110,16 +146,27 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
   `PrimaLuceLab ALTO` (decision 0017 rule 4): the focuser scan skips a connected ALTO's port instead of counting it as
   its sibling, and the ALTO scan counts it without a probe. A `MODNAME` without `ALTO` is refused. Fake:
   `tests/fake_primalucelab_alto.h` (moves advance on the `POSITION` read, or run until `finish_move()`); cases in
-  `test_primalucelab_alto.cpp`, in `alpacacore_primalucelab_tests`.
+  `test_primalucelab_alto.cpp` (the shared ones in `test_primalucelab_units.cpp`), in `alpacacore_primalucelab_tests`.
   - Served state per getter ([decision 0010](../../docs/decisions/0010-snapshot-served-state.md) rule 6). The poll
     reads `MOT1` `POSITION` and `STATUS` every 500 ms, and a frame is stale once it is older than 1 s (two poll
     periods); stale alone never refuses. Three failed polls in a row latch a fault; the next good poll clears it. A
     fault that stands for `util::kLinkStalenessBound`, or a port gone at once, loses the link, and its loss time is
     stamped once and consumed by the next Connect
     ([decision 0009](../../docs/decisions/0009-link-loss-and-relink-policy.md) rule 3).
-  - `CoverState` (and `CoverMoving`, which is `CoverState == Moving`): a stale frame is served as the last motor
-    reading. During a commanded move only a frame measured after the command can end it, so a stale frame keeps
-    `Moving` (the 120 s bound still applies). A latched fault reads `Unknown`; a lost link throws `NotConnected`.
+  - `CoverState`: a stale frame is served as the last motor reading. During a commanded move only a frame measured
+    after the command can end it, so a stale frame keeps `Moving` (the 120 s bound still applies). A latched fault
+    reads `Unknown`; a lost link throws `NotConnected`.
+  - `CoverMoving`: true exactly while `CoverState` is `Moving`. A failed move and a latched fault throw
+    `DriverException`; a lost link `NotConnected`.
+  - `HaltCover` ([decision 0030](../../docs/decisions/0030-cover-move-truth.md)): sent on a faulted link too; a `MOT_STOP` with
+    no answer, or one that the port did not take, is sent up to three times, then throws `DriverException` with the
+    move still reported; a refusal throws at once. Each try waits at most 2 s for the port to take the command
+    (`SerialLink::write_all()`), then at most 1 s for the answer, under `command_mutex_` only. An accepted stop sets the frame's `halted`, which reads
+    `Unknown` instead of `Moving` while the motor runs down; the poll drops it at the first stopped frame, so a later
+    move from outside reads `Moving`.
+  - A Disconnect waits for a command that holds `command_mutex_`, so a Connect right after it finds the port free. An
+    `OpenCover` or `CloseCover` (and a GIOTTO light command) that takes the lock after the Disconnect sends nothing
+    and throws `NotConnected`.
   - `CalibratorState`, `CalibratorChanging`, `Brightness` and `MaxBrightness` are static (no calibrator) and read no
     frame.
 - **GIOTTO** (`primalucelab_giotto_{link,driver}.cpp`): protocol summary, sources and what is unconfirmed in
@@ -132,11 +179,14 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
   The panel fades about 0.5 s after a light-on or a level change (rig, GIOTTO 150): `NotReady` from `CalibratorOn`
   until a poll reads `LIGHT_STATUS` other than `fading`, 5 s at most (`kFadeLimit`). A negative level is
   `InvalidValue` before the connection check, one above `MaxBrightness` after it. A refused set throws
-  `DriverException`; an unanswered one is no error (INDI's `LIGHT` set reads no reply), and the next poll reads the
-  panel. Disconnect leaves the light as it is. The GIOTTO link claims its port under its own owner name `PrimaLuceLab
+  `DriverException`; an unanswered one is no error at once (INDI's `LIGHT` set reads no reply): `CalibratorOn` then reads
+  `NotReady`, and the first poll asked after the command checks `LIGHT` and `BRIGHTNESS`, which read the new values
+  from the start of a fade (rig). A panel that shows something else never got the command: `CalibratorState` reads
+  `Error` and `CalibratorChanging` throws until the next command or a reconnect. A change after that poll is an
+  outside one. Disconnect leaves the light as it is. The GIOTTO link claims its port under its own owner name `PrimaLuceLab
   GIOTTO` (decision 0017 rule 4): the ALTO and focuser scans skip a connected GIOTTO's port, and the GIOTTO scan
   counts it without a probe. Fake: `tests/fake_primalucelab_giotto.h` (errors as `Error:` lines, as the rig's GIOTTO
-  writes); cases in `test_primalucelab_giotto.cpp`, in `alpacacore_primalucelab_tests`.
+  writes); cases in `test_primalucelab_giotto.cpp` (the shared ones in `test_primalucelab_units.cpp`), in `alpacacore_primalucelab_tests`.
   - Served state per getter ([decision 0010](../../docs/decisions/0010-snapshot-served-state.md) rule 6). The poll
     reads `LIGHT` with `BRIGHTNESS` (one get), then `LIGHT_STATUS`, every 500 ms, and a frame is stale once it is older than 1 s (two poll periods);
     stale alone never refuses. A `CalibratorOn` or `CalibratorOff` the unit took writes its result into the frame at
@@ -144,11 +194,12 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
     A fault that stands for `util::kLinkStalenessBound`, or a port gone at once, loses the link, and its loss time is
     stamped once and consumed by the next Connect
     ([decision 0009](../../docs/decisions/0009-link-loss-and-relink-policy.md) rule 3).
-  - `CalibratorState`: `Off` while the frame's `LIGHT` is 0; while lit, `NotReady` while the frame is fading (a
+  - `CalibratorState`: `Error` after an unanswered command the panel does not show; `Off` while the frame's `LIGHT` is 0; while lit, `NotReady` while the frame is fading (a
     `CalibratorOn` writes a fading frame when the unit reports `LIGHT_STATUS`; the fade's start is kept across polls
     and ends at `kFadeLimit`), else `Ready`. A stale frame is served as the last reading. A latched fault reads
     `Unknown`; a lost link throws `NotConnected`.
-  - `CalibratorChanging`: true exactly while `CalibratorState` is `NotReady`; false on a latched fault.
+  - `CalibratorChanging`: true exactly while `CalibratorState` is `NotReady`; a latched fault throws
+    `DriverException`, a lost link `NotConnected`.
   - `Brightness`: the frame's `BRIGHTNESS` while lit, 0 while dark (ICoverCalibratorV2); a stale frame is served as
     the last reading. A latched fault throws `DriverException`; a lost link `NotConnected`.
   - `MaxBrightness` is read once at connect, and `CoverState` (`NotPresent`) and `CoverMoving` are static; none reads

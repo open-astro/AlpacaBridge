@@ -38,21 +38,25 @@
 //   protocol has no refusal reply).
 // - One position pair answers both the equatorial (e/E) and the Alt-Az (z/Z) reads, and a landed Alt-Az GOTO (b/B)
 //   moves that same pair. The handset keeps two frames related by the site and the time.
-// - The position does not track the sky: it changes only on a landed GOTO, a miss_gotos landing or set_position().
+// - The position does not track the sky: it changes only on a landed GOTO, a miss_gotos landing, set_position() or
+//   with sky_drift_arcsec_per_s.
 //   A Sync (s/S) is acknowledged and changes nothing; on the handset it re-labels the position.
 // - A GOTO enables tracking on the handset if it was stopped (protocol v3.3, "GOTO Commands" note); here the tracking
-//   mode changes only on a T write or an RA variable-rate move.
+//   mode changes only on a T write or an RA variable-rate move, unless sky_drift_arcsec_per_s is set.
 // - Fixed-rate moves (P chr(2) ... 36/37) and Dec variable-rate moves are acknowledged and move nothing; an RA
 //   variable-rate move replaces tracking (mode 0) but does not end a GOTO in flight, which only M does.
 // - The pointing state (p) is a knob (pointing_state), not derived from the position and the meridian.
-// - The clock (h) always answers 12:00:00 on 1 Jan 2026, UTC, and an H write does not change it.
+// - The clock (h) stands still at clock_time, and an H write does not change it.
 // - The site (w) always answers 0/0; a W write does not change it.
-// - J (alignment), the motor-controller version passthrough (P ... 254) and the slow-GOTO / set-position passthroughs
-//   (P chr(4) ... 23 / 4) are not modelled: they get no reply. The driver under test does not send them.
+// - The alignment (J) is a knob (aligned), not derived from a star alignment or a Sync.
+// - The motor-controller version passthrough (P ... 254) and the slow-GOTO / set-position passthroughs
+//   (P chr(4) ... 23 / 4) are acknowledged with a bare "#" like every other passthrough. The driver under test does not
+//   send them.
 
 #include <alpacacore/util/task_clock.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -67,16 +71,21 @@
 #include <utility>
 #include <vector>
 
+#include "connect_hold_gate.h"
 #include "fake_mount_motion_model.h"
 #include "fake_mount_server.h"
 #include "nexstar_hc_wire.h"
 
 namespace alpacacore::test {
 
-// The handset clock and site as a connect reads them, eight binary bytes and "#" each: 12:00:00 on 1 Jan 2026 (UTC, no
-// DST) and 0/0. A fake that answers `h` or `w` with anything shorter makes the read wait out the whole response
-// timeout, which is most of a slow test binary's time (#3274).
-inline std::string synscan_time_reply() { return std::string("\x0c\x00\x00\x01\x01\x1a\x00\x00", 8) + "#"; }
+// The handset clock and site as a connect reads them, eight binary bytes and "#" each: by default 12:00:00 on 1 Jan
+// 2026 (UTC, no DST) and 0/0. A fake that answers `h` or `w` with anything shorter makes the read wait out the whole
+// response timeout, which is most of a slow test binary's time (#3274).
+inline constexpr std::chrono::sys_seconds kSynScanClock =
+    std::chrono::sys_days{std::chrono::year{2026} / 1 / 1} + std::chrono::hours{12};
+inline std::string synscan_time_reply(std::chrono::sys_seconds at = kSynScanClock) {
+    return hc_wire::time_bytes(at) + "#";
+}
 inline std::string synscan_site_reply() { return std::string(8, '\0') + "#"; }
 
 /// Whether a GOTO moves the position the handset reports. No default: each test file states the scenario it runs.
@@ -143,6 +152,12 @@ public:
     std::atomic<unsigned char> model_id{50};
     /// The `p` reply ('E' or 'W', protocol v3.3 "Get Mount Pointing State"); 'E' is a northern mount, not flipped.
     std::atomic<char> pointing_state{'E'};
+    /// The `h` reply. ConformU mode answers from the model's clock instead.
+    std::atomic<std::chrono::sys_seconds> clock_time{kSynScanClock};
+    /// The `J` reply: the handset holds a star alignment, so a host clock re-sync leaves its clock alone.
+    std::atomic<bool> aligned{true};
+    /// J answers ASCII '1' / '0', not chr(1) / chr(0).
+    std::atomic<bool> j_ascii{false};
     /// A GOTO moves the reported position (SynScanGotoLanding::OnTarget). A case may change it mid-run.
     std::atomic<bool> land_on_goto{false};
 
@@ -167,6 +182,9 @@ public:
     /// The same for Dec: each `e` read moves it this many counts (the RA stays put unless drift_counts is set).
     std::atomic<int> drift_dec_counts{0};
     std::atomic<int> drift_reads{0};
+    /// Non-zero: an Alt-Az mount that tracks. A GOTO starts tracking, and from its end until the next `T` write the
+    /// azimuth (z, Z) moves by this rate.
+    std::atomic<double> sky_drift_arcsec_per_s{0.0};
     /// The next N precise GOTOs land kMissCounts RA counts past their aim.
     std::atomic<int> miss_gotos{0};
     /// A GOTO that lands ends this fraction of the way from the held position to its aim: a limit stopped it (#2763).
@@ -210,6 +228,16 @@ public:
     std::atomic<Clock::rep> gate_h_entered{0};
     /// The w site read goes unanswered, so the driver has no site unless config or a client supplies one.
     std::atomic<bool> no_location{false};
+    /// While set, a w site read blocks on w_latch before it is answered. Once per handset: after w_latch.release() it
+    /// no longer holds.
+    std::atomic<bool> w_hold{false};
+    Latch w_latch;
+    /// The next p read blocks on p_latch before it is answered. Once per handset: after p_latch.release() it no longer
+    /// holds.
+    std::atomic<bool> p_hold{false};
+    Latch p_latch;
+    /// J answers a byte that is neither aligned nor not aligned.
+    std::atomic<bool> j_garbled{false};
     /// The command log records the status poll's reads (e, t) as well as every other logged prefix. A case that
     /// counts the whole log across a status poll turns it off.
     std::atomic<bool> log_status_reads{true};
@@ -218,6 +246,8 @@ public:
 
     /// Every command received, answered or not.
     std::atomic<int> requests{0};
+    /// The commands received that start with @p first_byte, answered or not, logged or not.
+    std::atomic<int>& received(char first_byte) { return received_[static_cast<unsigned char>(first_byte)]; }
     /// GOTOs accepted (answered).
     std::atomic<int> goto_count{0};
     /// True from an accepted GOTO until the next M.
@@ -304,6 +334,19 @@ private:
         return {};
     }
 
+    // The position with what sky_drift_arcsec_per_s added since the GOTO ended. mutex_ held.
+    std::string drifted_position() const {
+        const double rate = sky_drift_arcsec_per_s.load();
+        if (rate == 0.0 || tracking_mode.load() == 0) return position_;
+        const auto landed = Clock::time_point(Clock::duration(goto_started_.load())) + kGotoDuration;
+        const double seconds = std::max(0.0, std::chrono::duration<double>(clock_.now() - landed).count());
+        const auto counts = static_cast<std::uint32_t>(std::lround(rate * seconds / 1296000.0 * 4294967296.0));
+        char azimuth[9];
+        std::snprintf(azimuth, sizeof azimuth, "%08X",
+                      static_cast<unsigned>(std::stoul(position_.substr(0, 8), nullptr, 16)) + counts);
+        return azimuth + position_.substr(8);
+    }
+
     void land(const std::string& chunk) {
         std::string aim = aim_of(chunk);
         if (aim.empty()) return;
@@ -333,6 +376,7 @@ private:
 
     std::string answer(const std::string& chunk) {
         requests.fetch_add(1);
+        received(chunk[0]).fetch_add(1);
         {
             std::function<void(const std::string&)> hook;
             {
@@ -343,6 +387,9 @@ private:
         }
         if (silent.load() || chunk.empty()) return "";
         record(chunk);
+        // Before the reply is chosen, so both modes hold.
+        if (chunk[0] == 'w' && w_hold.load()) w_latch.block();
+        if (chunk[0] == 'p' && p_hold.exchange(false)) p_latch.block();
         if (motion_) {
             if (auto reply = answer_modelled(chunk)) return *reply;
         }
@@ -353,6 +400,8 @@ private:
                 return "042A00#";
             case 'm':  // model: chr(model) & "#"
                 return std::string(1, static_cast<char>(model_id.load())) + "#";
+            case 'J':  // alignment complete: chr(1) or chr(0) & "#"
+                return j_garbled.load() ? "?#" : hc_wire::alignment_reply(aligned.load(), j_ascii.load());
             case 'p':  // pointing state: "E" or "W" & "#"
                 return std::string(1, pointing_state.load()) + "#";
             case 'e':
@@ -379,7 +428,7 @@ private:
                     return moving;
                 }
                 std::lock_guard<std::mutex> lock(mutex_);
-                return position_;
+                return chunk[0] == 'z' || chunk[0] == 'Z' ? drifted_position() : position_;
             }
             case 'r':
             case 'R':
@@ -401,6 +450,7 @@ private:
                     }
                 }
                 goto_started_.store(clock_.now().time_since_epoch().count());
+                if (sky_drift_arcsec_per_s.load() != 0.0) tracking_mode.store(1);
                 goto_seen.store(true);
                 goto_count.fetch_add(1);
                 return "#";
@@ -422,7 +472,10 @@ private:
                     return "#";
                 }
                 goto_seen.store(false);
-                if (motion_) motion_->stop();
+                if (motion_) {
+                    motion_->stop();
+                    ra_variable_move_.store(false);
+                }
                 return "#";
             case 't':  // tracking mode: chr(mode) & "#"
                 if (reject_tracking_read.load()) return "";
@@ -438,8 +491,20 @@ private:
                     return "";
                 }
                 if (hold_tracking_write.exchange(false)) park_tracking_write();
-                if (chunk.size() > 1) tracking_mode.store(static_cast<unsigned char>(chunk[1]));
-                if (motion_ && chunk.size() > 1) motion_->set_tracking(chunk[1] != 0);
+                if (chunk.size() > 1) {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    position_ = drifted_position();
+                    tracking_mode.store(static_cast<unsigned char>(chunk[1]));
+                    goto_started_.store((clock_.now() - kGotoDuration).time_since_epoch().count());
+                }
+                if (motion_ && chunk.size() > 1) {
+                    // A tracking mode takes the RA motor over from a
+                    // variable-rate move: it ends a pulse on its own (measured,
+                    // synscan.instructions.md "Pulse guiding").
+                    if (chunk[1] != 0 && ra_variable_move_.exchange(false))
+                        motion_->move_axis(FakeMountMotionModel::Axis::Ra, 0.0);
+                    motion_->set_tracking(chunk[1] != 0);
+                }
                 return "#";
             case 'P':  // passthrough: "P" & chr(len) & chr(dev) & chr(op) & ...
                 // A variable-rate move on the RA motor is the motor's own speed and replaces tracking on the handset,
@@ -452,8 +517,8 @@ private:
             case 'S':
                 hold_for(gate_s_ms, &gate_s_entered, nullptr);
                 return "#";
-            case 'h':  // time: eight binary bytes & "#": 12:00:00 on 1 Jan 2026, UTC, no DST
-                return synscan_time_reply();
+            case 'h':  // time: eight binary bytes & "#", UTC, no DST
+                return synscan_time_reply(clock_time.load());
             case 'H':  // set time: "#"
                 hold_for(gate_h_ms, &gate_h_entered, nullptr);
                 return "#";
@@ -477,6 +542,7 @@ private:
         if (!hc_wire::parse_aim(chunk, ra_degrees, dec_degrees)) return;
         if (tracking_mode.load() == 0) tracking_mode.store(2);
         motion_->set_tracking(true);
+        ra_variable_move_.store(false);  // the GOTO takes the RA motor over
         (void)motion_->goto_radec(ra_degrees / 15.0, dec_degrees);
     }
 
@@ -495,6 +561,7 @@ private:
             const double west_sign = motion_->site_latitude_degrees() < 0.0 ? -1.0 : 1.0;
             tracking_mode.store(0);
             motion_->set_tracking(false);
+            ra_variable_move_.store(true);
             motion_->move_axis(Axis::Ra, -west_sign * positive);  // positive motor = west on a northern site
         } else if (dev == 17) {
             const bool pier_flipped = motion_->pier_side() == 1;  // OTA west of the pier, pointing state 'E'
@@ -510,6 +577,7 @@ private:
         const double deg_per_s =
             hc_wire::kFixedRateSidereal[rate] * FakeMountMotionModel::kSiderealDegPerSec * (code == 36 ? 1.0 : -1.0);
         if (dev == 16) {
+            ra_variable_move_.store(false);
             motion_->move_axis(Axis::Ra, -deg_per_s);  // positive motor = west
         } else if (dev == 17) {
             motion_->move_axis(Axis::Dec, deg_per_s);
@@ -567,7 +635,9 @@ private:
     util::TaskClock& clock_;
     std::unique_ptr<FakeMountMotionModel> motion_;  // ConformU mode only
     std::atomic<std::int64_t> clock_offset_s_{0};   // handset clock less the model's, set by H
+    std::atomic<bool> ra_variable_move_{false};     // ConformU mode: the RA motor runs a variable-rate move
     std::atomic<Clock::rep> goto_started_{0};
+    std::array<std::atomic<int>, 256> received_{};
     std::mutex mutex_;  // position_, gotos_
     std::string position_;
     std::vector<std::string> gotos_;

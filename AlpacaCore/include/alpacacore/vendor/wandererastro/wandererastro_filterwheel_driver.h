@@ -12,8 +12,10 @@
 
 #pragma once
 
+#include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/filterwheel_driver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 
 #include <memory>
 #include <optional>
@@ -46,13 +48,29 @@ std::unique_ptr<FilterWheelDriver> create_wandererastro_filterwheel(
  *
  * @param device_number Alpaca device number
  * @param filterwheel_index 0-based index into the list of detected wheels
+ * @param roots Device and sysfs roots for serial discovery
  * @return Unique pointer to filter wheel driver
  */
-std::unique_ptr<FilterWheelDriver> create_wandererastro_filterwheel_by_index(int device_number,
-                                                                             int filterwheel_index = 0);
+std::unique_ptr<FilterWheelDriver> create_wandererastro_filterwheel_by_index(
+    int device_number, int filterwheel_index = 0, const catalog::AttachedDeviceRoots& roots = {});
 
 /// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
 /// come from the factories above (anything else throws std::bad_cast).
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FilterWheelDriver& driver);
+
+/// Test seams of the WandererAstro SFW wheel (issue #3888). Empty in production.
+struct WandererFilterWheelSeams {
+    /// In a Position write, on the calling thread between its link check and its status read, with no driver lock
+    /// held, so a case can make the link fault in that window (#3371).
+    util::TestHook<void()> move_link_checked;
+    /// The thread a connect or disconnect task runs on. A spawn that holds the task before it runs lets a case queue a
+    /// Disconnect against a Connect still in flight. Set it before the first connect or disconnect.
+    util::TestSpawn connection_spawn;
+    /// The thread the wheel's reader runs on, so a case can refuse it. Set it before the first connect.
+    util::TestSpawn reader_spawn;
+};
+
+/// The seams of a driver from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+WandererFilterWheelSeams& seams_for_testing(FilterWheelDriver& driver);
 
 }  // namespace alpacacore::vendor::wandererastro

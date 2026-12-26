@@ -1,0 +1,3 @@
+### Fixed (tests)
+
+- **OnStep tests check four gaps the weekly mutation run found** (AlpacaCore, issue #3546). The auto-detect probe drops boot output queued before the port opened. A TrackingRate change keeps the zeroed rate offsets when their read-back times out. A MoveAxis cap stop frees its axis for a pulse while the other axis jogs. A site read that loses the link is not logged as a failed site read. The OnStep mutation baseline now matches the current source: entries whose line was deleted, whose mutant is no longer emitted or is now killed are gone, and moved entries follow their lines.

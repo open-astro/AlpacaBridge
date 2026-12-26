@@ -30,15 +30,18 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -58,8 +61,10 @@ public:
             pending += chunk;
             std::string response;
             for (auto end = pending.find('#'); end != std::string::npos; end = pending.find('#')) {
-                response += respond(pending.substr(0, end + 1));
+                const std::string command = pending.substr(0, end + 1);
                 pending.erase(0, end + 1);
+                expect_more(pending.find('#') != std::string::npos);
+                response += respond(command);
             }
             return response;
         };
@@ -69,7 +74,8 @@ public:
     explicit FakeMountServer(Responder responder = default_responder(), std::uint32_t bind_ipv4 = INADDR_LOOPBACK,
                              std::uint16_t bind_port = 0)
         : responder_(std::move(responder)) {
-        listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+        // Non-blocking: accept_loop() calls accept() with conn_mutex_ held, so accept() must never wait for a client.
+        listen_fd_ = ::socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
         if (listen_fd_ < 0) {
             return;
         }
@@ -95,16 +101,15 @@ public:
     ~FakeMountServer() {
         stop_.store(true);
         if (listen_fd_ >= 0) {
-            // shutdown() unblocks the accept(); close() alone is not portable
-            // for that.
-            ::shutdown(listen_fd_, SHUT_RDWR);
-            ::close(listen_fd_);
+            ::shutdown(listen_fd_, SHUT_RDWR);  // ends the accept thread's poll()
         }
         if (accept_thread_.joinable()) {
             accept_thread_.join();
         }
-        // Unblock every handler recv() first: the vendor protocol wrappers
-        // are process-lifetime singletons, so a still-connected wrapper can
+        if (listen_fd_ >= 0) {
+            ::close(listen_fd_);  // after the join: another thread can get the number at once
+        }
+        // Unblock every handler recv() first: a still-connected wrapper can
         // legitimately outlive the test that owns this server — without the
         // shutdown() the matching handler would block in recv() forever and
         // the join below would hang.
@@ -137,6 +142,55 @@ public:
     /// Non-empty replies written to a socket so far.
     std::uint64_t replies_sent() const { return replies_sent_.load(); }
     unsigned accepted_connections() const { return accepted_connections_.load(); }
+
+    /// Waits (real time, at most `bound`) until the responder has taken every byte a client sent so far. A client's
+    /// call that ends on a command with no reply returns while the bytes are still on their way, so a fake that logs
+    /// its commands calls this before it reads the log. It returns true at once on a responder's own thread.
+    bool wait_received(std::chrono::milliseconds bound = std::chrono::seconds(2)) const {
+        if (delivery_ != nullptr) return true;
+        const auto deadline = std::chrono::steady_clock::now() + bound;
+        while (!all_received()) {
+            if (std::chrono::steady_clock::now() >= deadline) return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return true;
+    }
+
+    /// For a responder: the chunk it was given counts as taken from here on (it is logged, or its log entry waits on
+    /// purpose), so wait_received() does not wait for a reply the fake holds. A responder that does not call it has
+    /// taken the chunk when it returns. No effect while expect_more() says that the chunk holds another command.
+    static void note_taken() {
+        if (delivery_ != nullptr && !delivery_->more) delivery_->take();
+    }
+
+    /// For a responder that splits a chunk into commands: true before each command but the chunk's last one.
+    static void expect_more(bool more) {
+        if (delivery_ != nullptr) delivery_->more = more;
+    }
+
+    /// For a fake that does not own its server: it finds the server from the chunks it answers. The responder calls
+    /// note() for each command, and a read of the fake's log calls wait_received() first.
+    class Source {
+    public:
+        void note() {
+            if (delivery_ == nullptr) return;  // not called through a server
+            std::lock_guard<std::mutex> lock(mutex_);
+            server_ = delivery_->server().self_;
+        }
+        /// FakeMountServer::wait_received() of the server that gave the last command; returns at once with no server.
+        void wait_received() const {
+            std::shared_ptr<const FakeMountServer> server;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                server = server_.lock();
+            }
+            if (server) static_cast<void>(server->wait_received());
+        }
+
+    private:
+        mutable std::mutex mutex_;
+        std::weak_ptr<const FakeMountServer> server_;
+    };
 
     /// Sends bytes to every live connection unprompted (a mount that keeps talking).
     void push(const std::string& bytes) {
@@ -201,8 +255,10 @@ public:
 
     /// The controller hangs up mid-exchange: the next chunk that starts with `prefix` is taken and
     /// not answered, and its connection closes before replying. Use a reset for an abrupt link loss or a FIN
-    /// for an orderly shutdown. Once; the listener stays up.
+    /// for an orderly shutdown. Once; the listener stays up. Waits first until the responder has every byte sent so
+    /// far, so a blind command still on its way does not share the chunk of the next one.
     void hang_up_on(const std::string& prefix, bool reset = true) {
+        static_cast<void>(wait_received());
         std::lock_guard<std::mutex> lock(conn_mutex_);
         hang_up_prefix_ = prefix;
         reset_on_hang_up_ = reset;
@@ -230,19 +286,74 @@ public:
     }
 
 private:
+    // One chunk between the socket and the responder's log.
+    class Delivery {
+    public:
+        explicit Delivery(FakeMountServer& server) : server_(server) { delivery_ = this; }
+        ~Delivery() {
+            take();
+            delivery_ = nullptr;
+        }
+        Delivery(const Delivery&) = delete;
+        Delivery& operator=(const Delivery&) = delete;
+        const FakeMountServer& server() const { return server_; }
+        void take() {
+            if (taken_) return;
+            taken_ = true;
+            std::lock_guard<std::mutex> lock(server_.conn_mutex_);
+            --server_.untaken_chunks_;
+        }
+        bool more = false;  // expect_more()
+
+    private:
+        FakeMountServer& server_;
+        bool taken_ = false;
+    };
+
+    static bool readable(int fd) {
+        struct pollfd pfd {};
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        return ::poll(&pfd, 1, 0) > 0;
+    }
+
+    bool all_received() const {
+        std::lock_guard<std::mutex> lock(conn_mutex_);
+        if (untaken_chunks_ != 0 || (listen_fd_ >= 0 && readable(listen_fd_))) return false;
+        return std::all_of(conn_fds_.begin(), conn_fds_.end(), [](int fd) {
+            int unread = 0;
+            return ::ioctl(fd, FIONREAD, &unread) != 0 || unread == 0;
+        });
+    }
+
+    // Reads the next chunk; the read and the count of untaken chunks are one step for all_received().
+    ssize_t receive(int fd, char* buf, std::size_t size) {
+        while (true) {
+            struct pollfd pfd {};
+            pfd.fd = fd;
+            pfd.events = POLLIN;
+            if (::poll(&pfd, 1, -1) < 0 && errno != EINTR) return -1;
+            std::lock_guard<std::mutex> lock(conn_mutex_);
+            const ssize_t n = ::recv(fd, buf, size, MSG_DONTWAIT);
+            if (n > 0) ++untaken_chunks_;
+            if (n >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) return n;
+        }
+    }
+
     void accept_loop() {
         while (!stop_.load()) {
+            struct pollfd pfd {};
+            pfd.fd = listen_fd_;
+            pfd.events = POLLIN;
+            if (::poll(&pfd, 1, -1) <= 0) continue;  // a signal ended the wait
+            // Accepted and listed in one step: all_received() finds a new connection in the queue or in the list.
+            std::lock_guard<std::mutex> lock(conn_mutex_);
+            if (stop_.load()) return;
             const int fd = ::accept(listen_fd_, nullptr, nullptr);
-            if (fd < 0) {
-                if (stop_.load()) {
-                    return;
-                }
-                continue;
-            }
+            if (fd < 0) continue;
             int one = 1;
             ++accepted_connections_;
             ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-            std::lock_guard<std::mutex> lock(conn_mutex_);
             conn_fds_.push_back(fd);
             conn_threads_.emplace_back([this, fd]() { serve(fd); });
         }
@@ -251,10 +362,11 @@ private:
     void serve(int fd) {
         char buf[1024];
         while (!stop_.load()) {
-            const ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
+            const ssize_t n = receive(fd, buf, sizeof(buf));
             if (n <= 0) {
                 break;  // peer disconnected (the storm churns connections)
             }
+            Delivery delivery(*this);
             const std::string chunk(buf, static_cast<std::size_t>(n));
             bool hang_up = false;
             bool reset = false;
@@ -274,6 +386,7 @@ private:
                 break;
             }
             const std::string reply = responder_(chunk);
+            delivery.take();
             if (!reply.empty()) {
                 static_cast<void>(::send(fd, reply.data(), reply.size(), MSG_NOSIGNAL));
                 replies_sent_.fetch_add(1);
@@ -289,13 +402,17 @@ private:
     }
 
     Responder responder_;
+    // Owns nothing: it tells a Source that this server is gone.
+    const std::shared_ptr<const FakeMountServer> self_{this, [](const FakeMountServer*) {}};
     int listen_fd_ = -1;
     int port_ = 0;
     std::atomic<bool> stop_{false};
     std::atomic<std::uint64_t> replies_sent_{0};
     std::atomic<unsigned> accepted_connections_{0};
     std::thread accept_thread_;
-    std::mutex conn_mutex_;
+    mutable std::mutex conn_mutex_;
+    int untaken_chunks_ = 0;  // under conn_mutex_: read from a socket, not yet logged by the responder
+    static inline thread_local Delivery* delivery_ = nullptr;  // the chunk this handler thread is on
     std::vector<int> conn_fds_;
     std::vector<std::thread> conn_threads_;
     std::string hang_up_prefix_;    // under conn_mutex_

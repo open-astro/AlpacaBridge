@@ -12,11 +12,12 @@
 
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
-#include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/util/serial_read.h>
+#include <alpacacore/util/serial_scan.h>
+#include <alpacacore/util/single_link.h>
 #include <alpacacore/util/tcp_connect.h>
 #include <alpacacore/util/units.h>
 #include <alpacacore/vendor/ioptron/ioptron_protocol_wrapper.h>
@@ -40,10 +41,10 @@
 #include <cmath>
 #include <cstring>
 #include <ctime>
-#include <filesystem>
 #include <iomanip>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <thread>
 #include <unordered_set>
@@ -208,17 +209,6 @@ uint32_t get_interface_gateway(const std::string& iface_name, const std::string&
     return 0;
 }
 
-// The raw /dev/ttyUSBn fallback below has no by-id symlink name to filter
-// on, so without this check it would open EVERY serial device on the box --
-// unrelated FTDI dongles, GPS receivers, or a mount controller sharing the
-// ttyUSB namespace -- not just iOptron-shaped USB-serial hardware. Filters
-// the raw fallback exactly as narrowly as the by-id loop below.
-bool raw_port_looks_like_ioptron_candidate(const std::string& port_path, const std::filesystem::path& tty_class) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class);
-    if (!descriptor) return false;
-    return alpacacore::util::usb_tty_descriptor_matches(*descriptor, ioptron_mount_usb_tokens());
-}
-
 } // anonymous namespace
 
 void ioptron_subnets_from_interfaces(const struct ifaddrs* list, std::vector<iOptronScanSubnet>& subnets) {
@@ -324,30 +314,6 @@ std::string model_code_to_name(const std::string& code) {
 }
 
 namespace {
-// A port another connected device holds is never opened. One the connected
-// iOptron mount holds keeps its place in the list (no probe, model unknown),
-// so a mount index stays stable; a connect that picks it is refused by the
-// link claim, which names the holder. Returns true when the caller must not
-// probe @p resolved.
-bool skip_or_count_held_port(const std::string& resolved, const std::string& name,
-                             std::vector<iOptronPortInfo>& results) {
-    switch (util::serial_candidate_use(resolved, kSerialOwner)) {
-        case util::SerialCandidateUse::HeldByOther:
-            ALPACA_LOG_DEBUG("iOptron", "Mount scan skipped " + resolved + ": another connected device holds it");
-            return true;
-        case util::SerialCandidateUse::HeldBySibling:
-            ALPACA_LOG_INFO("iOptron",
-                            "Counted " + resolved + " without probing: the connected iOptron mount holds it");
-            results.push_back({resolved, name, ""});
-            return true;
-        case util::SerialCandidateUse::Free:
-            break;
-    }
-    return false;
-}
-}  // namespace
-
-namespace {
 iOptronScanHooks& scan_hooks() {
     static iOptronScanHooks hooks;
     return hooks;
@@ -368,89 +334,22 @@ std::string probe_ioptron_network_host(const std::string& host, int tcp_port) {
 
 std::vector<iOptronPortInfo> enumerate_ioptron_ports(const catalog::AttachedDeviceRoots& roots) {
     if (const auto& enumerate = scan_hooks().enumerate_ports) return enumerate();
+    const auto raw = [](const std::string&, const auto& descriptor) {
+        return descriptor && util::usb_tty_descriptor_matches(*descriptor, ioptron_mount_usb_tokens());
+    };
+    const auto probe = [](const std::string& path) -> std::optional<std::string> {
+        auto code = probe_ioptron_port(path);
+        if (code.empty()) return std::nullopt;
+        const auto model = model_code_to_name(code);
+        ALPACA_LOG_DEBUG("iOptron", "Found iOptron mount on " + path + " (model " + code +
+                                        (model.empty() ? "" : " / " + model) + ")");
+        return code;
+    };
     std::vector<iOptronPortInfo> results;
-
-    // Resolved (canonical) paths already probed via by-id, so the raw-node
-    // pass below never re-opens a port the by-id pass already tried.
-    std::unordered_set<std::string> probed;
-
-    if (alpacacore::util::path_exists(roots.serial_by_id)) {
-        for (const auto& sym : alpacacore::util::list_serial_by_id(roots.serial_by_id)) {
-            const std::string& name = sym.name;
-
-            bool is_candidate =
-                (name.find("Prolific") != std::string::npos) || (name.find("PL2303") != std::string::npos) ||
-                (name.find("067b") != std::string::npos) || (name.find("FTDI") != std::string::npos) ||
-                (name.find("CP210") != std::string::npos) || (name.find("Silicon_Labs") != std::string::npos) ||
-                (name.find("USB_Serial") != std::string::npos) || (name.find("USB-Serial") != std::string::npos);
-            if (!is_candidate) continue;
-
-            // error_code overload: a device unplugged after the directory scan
-            // leaves a dangling symlink; skip it instead of aborting the
-            // enumeration.
-            std::error_code canon_ec;
-            std::string resolved = std::filesystem::canonical(sym.path, canon_ec).string();
-            if (canon_ec) continue;
-            probed.insert(resolved);
-            if (skip_or_count_held_port(resolved, name, results)) continue;
-            std::string probe_message = "Probing ";
-            probe_message.append(resolved).append(" (").append(name).append(")...");
-            ALPACA_LOG_INFO("iOptron", probe_message);
-
-            std::string code = probe_ioptron_port(resolved);
-            if (!code.empty()) {
-                std::string model = model_code_to_name(code);
-                std::string found_message = "Found iOptron mount on ";
-                found_message.append(resolved)
-                    .append(" (model ")
-                    .append(code)
-                    .append(model.empty() ? "" : " / " + model)
-                    .append(")");
-                ALPACA_LOG_INFO("iOptron", found_message);
-                results.push_back({resolved, name, code});
-            }
-        }
+    for (auto& port : util::scan_serial_ports<std::string>(
+             roots, {kSerialOwner, ioptron_mount_usb_tokens(), raw, kSerialOwner, probe, "iOptron"})) {
+        results.push_back({std::move(port.path), std::move(port.by_id_name), std::move(port.info).value_or("")});
     }
-
-    // Always also probe raw /dev/ttyUSB* nodes directly, not only when
-    // /dev/serial/by-id is absent. Generic Prolific/FTDI/CP210x adapters
-    // (used by iOptron's serial cable, and commonly also by other devices on
-    // the same box) can report identical descriptor strings with no
-    // per-device serial number, so when two such adapters are plugged in at
-    // once, udev's by-id naming collides and only ONE of them gets a symlink
-    // -- the other is silently absent from by-id even though the directory
-    // itself exists, so the loop above never sees it. Deduplicated by
-    // resolved canonical path so a port already tried via by-id isn't opened
-    // a second time.
-    for (int i = 0; i < 10; ++i) {
-        const std::filesystem::path port = roots.dev / ("ttyUSB" + std::to_string(i));
-        if (!alpacacore::util::path_exists(port)) continue;
-
-        std::error_code canon_ec;
-        std::string resolved = std::filesystem::canonical(port, canon_ec).string();
-        if (canon_ec) continue;
-        if (probed.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_ioptron_candidate(resolved, roots.tty_class)) continue;
-        probed.insert(resolved);
-        if (skip_or_count_held_port(resolved, "", results)) continue;
-
-        std::string probe_message = "Probing ";
-        probe_message.append(resolved).append("...");
-        ALPACA_LOG_INFO("iOptron", probe_message);
-        std::string code = probe_ioptron_port(resolved);
-        if (!code.empty()) {
-            std::string model = model_code_to_name(code);
-            std::string found_message = "Found iOptron mount on ";
-            found_message.append(resolved)
-                .append(" (model ")
-                .append(code)
-                .append(model.empty() ? "" : " / " + model)
-                .append(")");
-            ALPACA_LOG_INFO("iOptron", found_message);
-            results.push_back({resolved, "", code});
-        }
-    }
-
     return results;
 }
 
@@ -524,7 +423,9 @@ std::vector<iOptronNetworkHostInfo> enumerate_ioptron_network_hosts() {
                 pfds[i].events = POLLOUT;
                 pfds[i].revents = 0;
             }
-            poll(pfds.data(), static_cast<nfds_t>(pfds.size()), KNOWN_ADDR_TIMEOUT_MS);
+            util::poll_until(pfds.data(), pfds.size(),
+                             std::chrono::steady_clock::now() +
+                                 hooks.connect_wait.value_or(std::chrono::milliseconds(KNOWN_ADDR_TIMEOUT_MS)));
 
             for (std::size_t i = 0; i < pending.size(); ++i) {
                 bool connected = false;
@@ -667,7 +568,9 @@ std::vector<iOptronNetworkHostInfo> enumerate_ioptron_network_hosts() {
                 pfds[i].revents = 0;
             }
 
-            poll(pfds.data(), static_cast<nfds_t>(pfds.size()), CONNECT_TIMEOUT_MS);
+            util::poll_until(pfds.data(), pfds.size(),
+                             std::chrono::steady_clock::now() +
+                                 hooks.connect_wait.value_or(std::chrono::milliseconds(CONNECT_TIMEOUT_MS)));
 
             for (std::size_t i = 0; i < pending.size(); ++i) {
                 bool connected = false;
@@ -752,12 +655,42 @@ int64_t parse_int64_field(const std::string& text, const char* context) {
     }
 }
 
+// Helper: Convert iOptron format (0.01 arc-seconds) to RA hours
+double ioptron_format_to_ra(int64_t value) {
+    double ra_arcsec = static_cast<double>(value) / 100.0;
+    double ra_degrees = ra_arcsec / 3600.0;
+    return units::deg_to_hours(ra_degrees);
+}
+
+// Helper: Convert iOptron format (0.01 arc-seconds) to Dec degrees
+double ioptron_format_to_dec(int64_t value) {
+    double dec_arcsec = static_cast<double>(value) / 100.0;
+    return dec_arcsec / 3600.0;
+}
+
+// Helper: Parse signed integer from string
+int64_t parse_signed_int(const std::string& str) {
+    if (str.empty()) return 0;
+    bool negative = (str[0] == '-');
+    size_t start = (str[0] == '-' || str[0] == '+') ? 1 : 0;
+    return (negative ? -1 : 1) * parse_int64_field(str.substr(start), "signed field");
+}
+
 } // namespace
 
 // PIMPL implementation class
 class iOptronProtocolWrapper::Impl {
 public:
-    Impl() : connected_(false), connection_type_(ConnectionType::Serial) { socket_fd_ = -1; }
+    // One iOptron mount per bridge.
+    static util::SingleLink<iOptronProtocolWrapper>& the_link() {
+        static util::SingleLink<iOptronProtocolWrapper> link;
+        return link;
+    }
+
+    explicit Impl(iOptronProtocolWrapper& owner)
+        : owner_(owner), connected_(false), connection_type_(ConnectionType::Serial) {
+        socket_fd_ = -1;
+    }
 
     ~Impl() {
         disconnect();
@@ -780,19 +713,16 @@ public:
             }
             ALPACA_LOG_INFO("iOptron", "Network connection - host: [" + info.host + "], port: " + std::to_string(info.tcp_port));
         }
-        
+
+        std::lock_guard<std::mutex> one_connect(the_link().connect_mutex());
         std::lock_guard<std::mutex> lock(mutex_);
         ALPACA_LOG_INFO("iOptron", "Got mutex lock");
-        
-        if (connected_) {
-            // The protocol wrapper is a per-vendor singleton: a second device
-            // connecting through it would silently steal/tear down the first
-            // device's connection. Refuse instead.
-            throw AlpacaException(
-                "Only one iOptron mount per bridge: the shared iOptron "
-                "protocol wrapper is already connected");
+
+        // Before this wrapper's own state is touched: a refused Connect leaves the loss it still reports.
+        if (the_link().holder() != nullptr) {
+            throw AlpacaException("Only one iOptron mount per bridge: another iOptron mount is connected");
         }
-        
+
         ALPACA_LOG_INFO("iOptron", "Connection type: " + std::string(info.type == ConnectionType::Serial ? "Serial" : "Network"));
         last_connect_error_.clear();
         connection_type_ = info.type;
@@ -817,6 +747,7 @@ public:
         
         if (success) {
             connected_ = true;
+            the_link().hold(&owner_);
             reply_overdue_ = false;
             link_lost_.store(false);
             std::string conn_type = (info.type == ConnectionType::Serial ? "Serial" : "Network");
@@ -845,7 +776,7 @@ public:
 
     bool link_alive() const noexcept { return !link_lost_.load(); }
 
-    void set_send_fault(std::function<int(const std::string&)> hook) {
+    static void set_send_fault(std::function<int(const std::string&)> hook) {
         std::lock_guard<std::mutex> lock(send_fault_mutex_);
         send_fault_ = std::move(hook);
     }
@@ -876,6 +807,7 @@ public:
         } else {
             disconnect_network();
         }
+        the_link().release(&owner_);
 
         ALPACA_LOG_INFO("iOptron", "Disconnected from mount");
     }
@@ -1145,7 +1077,7 @@ private:
         return util::send_all(socket_fd_, data.c_str(), data.length(), MSG_NOSIGNAL);
     }
 
-    int send_fault_for(const std::string& data) const {
+    static int send_fault_for(const std::string& data) {
         std::function<int(const std::string&)> hook;
         {
             std::lock_guard<std::mutex> lock(send_fault_mutex_);
@@ -1280,28 +1212,7 @@ public:
         double dec_arcsec = dec_degrees * 3600.0;
         return static_cast<int64_t>(std::round(dec_arcsec * 100.0));
     }
-    
-    // Helper: Convert iOptron format (0.01 arc-seconds) to RA hours
-    double ioptron_format_to_ra(int64_t value) {
-        double ra_arcsec = value / 100.0;
-        double ra_degrees = ra_arcsec / 3600.0;
-        return units::deg_to_hours(ra_degrees);
-    }
-    
-    // Helper: Convert iOptron format (0.01 arc-seconds) to Dec degrees
-    double ioptron_format_to_dec(int64_t value) {
-        double dec_arcsec = value / 100.0;
-        return dec_arcsec / 3600.0;
-    }
-    
-    // Helper: Parse signed integer from string
-    int64_t parse_signed_int(const std::string& str) {
-        if (str.empty()) return 0;
-        bool negative = (str[0] == '-');
-        size_t start = (str[0] == '-' || str[0] == '+') ? 1 : 0;
-        return (negative ? -1 : 1) * parse_int64_field(str.substr(start), "signed field");
-    }
-    
+
     // Helper: Format signed integer to string with sign
     std::string format_signed_int(int64_t value, int width) {
         std::ostringstream oss;
@@ -1317,6 +1228,7 @@ public:
 
 private:
     mutable std::mutex mutex_;
+    iOptronProtocolWrapper& owner_;
     bool connected_;
     // Set when a reply timed out, cleared by the next send_command(), which drains the late reply first. Under mutex_.
     bool reply_overdue_ = false;
@@ -1326,9 +1238,10 @@ private:
     // getter never waits on the wire.
     mutable std::mutex fault_mutex_;
     std::string fault_;
-    // set_send_fault_for_testing() (#2753); empty in production. Its own leaf mutex, never held across the hook.
-    mutable std::mutex send_fault_mutex_;
-    std::function<int(const std::string&)> send_fault_;
+    // set_send_fault_for_testing() (#2753), for every wrapper; empty in production. Its own leaf mutex, never held
+    // across the hook.
+    static inline std::mutex send_fault_mutex_;
+    static inline std::function<int(const std::string&)> send_fault_;
     ConnectionType connection_type_;
     ConnectionInfo connection_info_;
 
@@ -1337,17 +1250,11 @@ private:
     std::string last_connect_error_;  // operator-facing reason the last connect failed (guarded by mutex_)
 };
 
-// Singleton instance
-iOptronProtocolWrapper& iOptronProtocolWrapper::instance() {
-    static iOptronProtocolWrapper wrapper;
-    return wrapper;
-}
+iOptronProtocolWrapper* iOptronProtocolWrapper::link_holder_for_testing() noexcept { return Impl::the_link().holder(); }
 
 // Public interface implementation
 // Constructor must initialize pimpl_
-iOptronProtocolWrapper::iOptronProtocolWrapper() 
-    : pimpl_(std::make_unique<Impl>()) {
-}
+iOptronProtocolWrapper::iOptronProtocolWrapper() : pimpl_(std::make_unique<Impl>(*this)) {}
 
 iOptronProtocolWrapper::~iOptronProtocolWrapper() = default;
 
@@ -1370,7 +1277,7 @@ bool iOptronProtocolWrapper::link_alive() const noexcept { return pimpl_->link_a
 std::string iOptronProtocolWrapper::link_fault() const { return pimpl_->link_fault(); }
 
 void iOptronProtocolWrapper::set_send_fault_for_testing(std::function<int(const std::string& command)> hook) {
-    pimpl_->set_send_fault(std::move(hook));
+    Impl::set_send_fault(std::move(hook));
 }
 
 void iOptronProtocolWrapper::lose_link(const std::string& reason) { pimpl_->lose_link(reason); }
@@ -1407,10 +1314,10 @@ MountInfo iOptronProtocolWrapper::get_mount_info() {
     }
 }
 
-Position iOptronProtocolWrapper::get_position() {
-    std::string response = send_command(":GEP");
+Position iOptronProtocolWrapper::get_position() { return detail::parse_position(send_command(":GEP")); }
 
-    response = strip_status_prefix(std::move(response));
+Position detail::parse_position(const std::string& reply) {
+    const std::string response = strip_status_prefix(reply);
 
     // Exactly sign + 17 digits + pier digit + pointing digit. A reply of any other shape is not a :GEP# reply (a
     // late :GLS# reply is 23 characters and also starts with a sign); parsed anyway, its fields moved the reported
@@ -1430,8 +1337,8 @@ Position iOptronProtocolWrapper::get_position() {
     
     std::string dec_str = response.substr(0, 9);  // Sign + 8 digits
     std::string ra_str = response.substr(9, 9);   // 9 digits
-    
-    int64_t dec_value = pimpl_->parse_signed_int(dec_str);
+
+    int64_t dec_value = parse_signed_int(dec_str);
     int64_t ra_value = parse_int64_field(ra_str, ":GEP RA");
     // 0.01 arcsec of a 360 degree circle.
     if (ra_value >= 129600000) {
@@ -1439,19 +1346,19 @@ Position iOptronProtocolWrapper::get_position() {
     }
 
     Position pos;
-    pos.dec_degrees = pimpl_->ioptron_format_to_dec(dec_value);
-    pos.ra_hours = pimpl_->ioptron_format_to_ra(ra_value);
+    pos.dec_degrees = ioptron_format_to_dec(dec_value);
+    pos.ra_hours = ioptron_format_to_ra(ra_value);
     pos.side_of_pier = response[18] - '0';
     pos.pointing_state = response[19] - '0';
     
     return pos;
 }
 
-AltAz iOptronProtocolWrapper::get_alt_az() {
-    std::string response = send_command(":GAC");
+AltAz iOptronProtocolWrapper::get_alt_az() { return detail::parse_alt_az(send_command(":GAC")); }
 
-    response = strip_status_prefix(std::move(response));
-    
+AltAz detail::parse_alt_az(const std::string& reply) {
+    const std::string response = strip_status_prefix(reply);
+
     if (response.length() < 17) {
         throw AlpacaException("Invalid Alt/Az response from mount");
     }
@@ -1462,22 +1369,22 @@ AltAz iOptronProtocolWrapper::get_alt_az() {
     
     std::string alt_str = response.substr(0, 9);  // Sign + 8 digits
     std::string az_str = response.substr(9, 9);   // 9 digits
-    
-    int64_t alt_value = pimpl_->parse_signed_int(alt_str);
+
+    int64_t alt_value = parse_signed_int(alt_str);
     int64_t az_value = parse_int64_field(az_str, ":GAC azimuth");
 
     AltAz altaz;
-    altaz.altitude_degrees = pimpl_->ioptron_format_to_dec(alt_value);
-    altaz.azimuth_degrees = pimpl_->ioptron_format_to_dec(az_value);
-    
+    altaz.altitude_degrees = ioptron_format_to_dec(alt_value);
+    altaz.azimuth_degrees = ioptron_format_to_dec(az_value);
+
     return altaz;
 }
 
-MountStatus iOptronProtocolWrapper::get_status() {
-    std::string response = send_command(":GLS");
+MountStatus iOptronProtocolWrapper::get_status() { return detail::parse_status(send_command(":GLS")); }
 
-    response = strip_status_prefix(std::move(response));
-    
+MountStatus detail::parse_status(const std::string& reply) {
+    const std::string response = strip_status_prefix(reply);
+
     if (response.length() < 23) {
         throw AlpacaException("Invalid status response from mount");
     }
@@ -1503,8 +1410,10 @@ MountStatus iOptronProtocolWrapper::get_status() {
     return status;
 }
 
-SiteInfo iOptronProtocolWrapper::get_site_location() {
-    std::string gls_response = strip_status_prefix(send_command(":GLS"));
+SiteInfo iOptronProtocolWrapper::get_site_location() { return detail::parse_site_location(send_command(":GLS")); }
+
+SiteInfo detail::parse_site_location(const std::string& reply) {
+    const std::string gls_response = strip_status_prefix(reply);
 
     if (gls_response.length() < 23) {
         throw AlpacaException("Invalid site info response from mount");
@@ -1514,8 +1423,8 @@ SiteInfo iOptronProtocolWrapper::get_site_location() {
 
     // Parse longitude (first 8 digits after sign)
     std::string lon_str = gls_response.substr(0, 9);
-    int64_t lon_value = pimpl_->parse_signed_int(lon_str);
-    site.longitude_degrees = pimpl_->ioptron_format_to_dec(lon_value);
+    int64_t lon_value = parse_signed_int(lon_str);
+    site.longitude_degrees = ioptron_format_to_dec(lon_value);
 
     // Parse latitude (next 8 digits, but stored as lat + 90 degrees)
     std::string lat_str = gls_response.substr(9, 8);
@@ -1535,30 +1444,30 @@ SiteInfo iOptronProtocolWrapper::get_site_location() {
 
 SiteInfo iOptronProtocolWrapper::get_site_info() {
     SiteInfo site = get_site_location();
-    apply_gut_site_fields(site, strip_status_prefix(send_command(":GUT")));
+    detail::apply_gut_site_fields(site, strip_status_prefix(send_command(":GUT")));
     return site;
 }
 
 SiteInfo iOptronProtocolWrapper::get_site_info(const std::string& gut_reply) {
     SiteInfo site = get_site_location();
-    apply_gut_site_fields(site, gut_reply);
+    detail::apply_gut_site_fields(site, gut_reply);
     return site;
 }
 
 // Timezone and DST from a :GUT# reply (status prefix stripped). Only the first 17 characters must be there: the
 // UTC field after them is parse_utc_time()'s to judge, so an unusable UTC still leaves usable site fields.
-void iOptronProtocolWrapper::apply_gut_site_fields(SiteInfo& site, const std::string& gut_response) {
+void detail::apply_gut_site_fields(SiteInfo& site, const std::string& gut_response) {
     if (gut_response.length() < 17) {
         throw AlpacaException("Invalid site info response from mount");
     }
     std::string tz_str = gut_response.substr(0, 4);  // Sign + 3 digits
-    site.timezone_offset_minutes = static_cast<int>(pimpl_->parse_signed_int(tz_str));
+    site.timezone_offset_minutes = static_cast<int>(parse_signed_int(tz_str));
     site.dst_observed = (gut_response[4] == '1');
 }
 
-AltAz iOptronProtocolWrapper::get_park_position() {
-    std::string response = send_command(":GPC");
-    
+AltAz iOptronProtocolWrapper::get_park_position() { return detail::parse_park_position(send_command(":GPC")); }
+
+AltAz detail::parse_park_position(const std::string& response) {
     if (response.length() < 17) {
         throw AlpacaException("Invalid park position response from mount");
     }
@@ -1574,9 +1483,9 @@ AltAz iOptronProtocolWrapper::get_park_position() {
     int64_t az_value = parse_int64_field(az_str, ":GPC azimuth");
 
     AltAz park;
-    park.altitude_degrees = pimpl_->ioptron_format_to_dec(alt_value);
-    park.azimuth_degrees = pimpl_->ioptron_format_to_dec(az_value);
-    
+    park.altitude_degrees = ioptron_format_to_dec(alt_value);
+    park.azimuth_degrees = ioptron_format_to_dec(az_value);
+
     return park;
 }
 
@@ -1847,7 +1756,10 @@ void iOptronProtocolWrapper::set_custom_tracking_rate(double rate_multiplier) {
 
 // Guiding rate commands
 std::pair<double, double> iOptronProtocolWrapper::get_guide_rates() {
-    const std::string response = send_command(":AG");
+    return detail::parse_guide_rates(send_command(":AG"));
+}
+
+std::pair<double, double> detail::parse_guide_rates(const std::string& response) {
     if (response.size() != 4 || response.find_first_not_of("0123456789") != std::string::npos) {
         throw AlpacaException("Invalid guide rate response");
     }
@@ -1870,9 +1782,10 @@ std::pair<double, double> iOptronProtocolWrapper::get_guide_rates() {
     #endif
 }
 
-int iOptronProtocolWrapper::get_altitude_limit() {
+int iOptronProtocolWrapper::get_altitude_limit() { return detail::parse_altitude_limit(send_command(":GAL")); }
+
+int detail::parse_altitude_limit(const std::string& response) {
     // "snn" once the '#' is stripped (RS-232 v3.10 :GAL#). Anything else is no limit at all, never 0 (issue #2766).
-    const std::string response = send_command(":GAL");
     const auto digit = [](char c) { return c >= '0' && c <= '9'; };
     if (response.size() != 3 || (response[0] != '+' && response[0] != '-') || !digit(response[1]) ||
         !digit(response[2])) {

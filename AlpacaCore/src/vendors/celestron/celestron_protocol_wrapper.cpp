@@ -13,11 +13,12 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/nexstar_frame.h>
-#include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/util/serial_read.h>
+#include <alpacacore/util/serial_scan.h>
+#include <alpacacore/util/single_link.h>
 #include <alpacacore/util/tcp_connect.h>
 #include <alpacacore/vendor/celestron/celestron_protocol_wrapper.h>
 #include <arpa/inet.h>
@@ -35,12 +36,11 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
-#include <filesystem>
 #include <functional>
 #include <iomanip>
 #include <limits>
 #include <mutex>
-#include <set>
+#include <optional>
 #include <thread>
 #include <utility>
 
@@ -64,8 +64,8 @@ constexpr const char* kSerialOwner = "Celestron mount";
 void configure_nexstar_line(struct termios& tty, speed_t speed) { util::make_raw_8n1(tty, speed); }
 
 // Probe a serial port for a NexStar hand controller using the echo command (Kx).
-// Returns HC firmware version string (e.g. "5.35") on success, empty on failure.
-std::string probe_nexstar_port(const std::string& port_path) {
+// Returns HC firmware version string (e.g. "5.35") on success, nullopt on failure.
+std::optional<std::string> probe_nexstar_port(const std::string& port_path) {
     // Probe claim, held for exactly this function: a connected device's port
     // is refused before it is opened, another scan's probe is waited for.
     std::string error;
@@ -74,7 +74,7 @@ std::string probe_nexstar_port(const std::string& port_path) {
         [](struct termios& tty) { configure_nexstar_line(tty, B9600); }, &error);
     if (!link) {
         ALPACA_LOG_DEBUG("Celestron", "Skipping " + port_path + ": " + error);
-        return "";
+        return std::nullopt;
     }
     const int fd = link.fd();
     tcflush(fd, TCIOFLUSH);
@@ -82,7 +82,7 @@ std::string probe_nexstar_port(const std::string& port_path) {
     // Probe with NexStar echo command: "K" + chr(0x42) -> should return chr(0x42) + "#". The probe reads and writes
     // through its link (util::SerialLink, #2262); it judges only the bytes it got, as before.
     if (!link.write_all(std::string{'K', 0x42})) {
-        return "";
+        return std::nullopt;
     }
 
     // Read response: expect chr(0x42) + '#' within 3 s. The reply is binary, so
@@ -95,13 +95,13 @@ std::string probe_nexstar_port(const std::string& port_path) {
     const auto echo = util::read_until(link, spec, std::chrono::steady_clock::now() + std::chrono::seconds(3));
 
     if (echo.bytes.size() < 2 || echo.bytes[0] != 0x42 || echo.bytes[1] != '#') {
-        return "";
+        return std::nullopt;
     }
 
     // Echo confirmed — now query firmware version with "V" command
     tcflush(fd, TCIOFLUSH);
     if (!link.write_all(std::string("V"))) {
-        return "";
+        return std::nullopt;
     }
 
     // Binary: chr(major) chr(minor) '#'. A version byte can be 0x23 (firmware 5.35), so the read counts three bytes
@@ -123,126 +123,24 @@ std::string probe_nexstar_port(const std::string& port_path) {
     return "unknown";
 }
 
-// The raw /dev/ttyUSBn fallback below has no by-id symlink name to filter
-// on, so without this check it would open EVERY serial device on the box --
-// unrelated FTDI dongles, GPS receivers, or another mount controller sharing
-// the ttyUSB namespace -- not just Celestron-shaped USB-serial hardware.
-// Filters the raw fallback exactly as narrowly as the by-id loop below.
-bool raw_port_looks_like_celestron_candidate(const std::string& port_path, const std::filesystem::path& tty_class_dir) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class_dir);
-    if (!descriptor) return false;
-    return alpacacore::util::usb_tty_descriptor_matches(*descriptor, celestron_usb_tokens());
-}
+}  // namespace
 
-// Issue #1202: whether the scan may probe @p resolved. A port another
-// connected device holds is never opened. One a connected Celestron mount
-// holds is listed at its scan position without being probed (firmware
-// unknown), so a mount index stays stable; a driver that then picks it is
-// refused by its link claim, which names the holder.
-bool celestron_candidate_free(const std::string& resolved, const std::string& name,
-                              std::vector<CelestronPortInfo>& results) {
-    switch (alpacacore::util::serial_candidate_use(resolved, kSerialOwner)) {
-        case alpacacore::util::SerialCandidateUse::HeldByOther:
-            ALPACA_LOG_DEBUG("Celestron", "Skipping " + resolved + ": held by another connected device");
-            return false;
-        case alpacacore::util::SerialCandidateUse::HeldBySibling:
-            ALPACA_LOG_DEBUG("Celestron", "Listing " + resolved + " unprobed: a connected Celestron mount holds it");
-            results.push_back({resolved, name, ""});
-            return false;
-        case alpacacore::util::SerialCandidateUse::Free:
-            break;
-    }
-    return true;
-}
-
-CelestronScanHooks& scan_hooks() {
-    static CelestronScanHooks hooks;
-    return hooks;
-}
-
-} // anonymous namespace
-
-void set_celestron_scan_hooks_for_testing(CelestronScanHooks hooks) { scan_hooks() = std::move(hooks); }
-
-std::vector<CelestronPortInfo> enumerate_celestron_ports() {
-    const catalog::AttachedDeviceRoots& roots = scan_hooks().roots;
-    std::vector<CelestronPortInfo> results;
-
-    // Resolved (canonical) paths already probed via by-id, so the raw-node
-    // pass below never re-opens a port the by-id pass already tried.
-    std::set<std::string> probed;
-
-    const std::filesystem::path& serial_by_id = roots.serial_by_id;
-    if (alpacacore::util::path_exists(serial_by_id)) {
-        for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
-            const std::string& name = sym.name;
-
-            // Celestron NexStar mounts use Prolific PL2303 USB-serial adapters.
-            // Also accept FTDI and CP210x which are used by some third-party cables.
-            bool is_candidate =
-                (name.find("Prolific") != std::string::npos) || (name.find("PL2303") != std::string::npos) ||
-                (name.find("067b") != std::string::npos) || (name.find("FTDI") != std::string::npos) ||
-                (name.find("CP210") != std::string::npos) || (name.find("USB_Serial") != std::string::npos) ||
-                (name.find("USB-Serial") != std::string::npos);
-            if (!is_candidate) continue;
-
-            // error_code overload: a device unplugged after the directory scan
-            // leaves a dangling symlink; skip it instead of aborting the
-            // enumeration.
-            std::error_code canon_ec;
-            std::string resolved = std::filesystem::canonical(sym.path, canon_ec).string();
-            if (canon_ec) continue;
-            probed.insert(resolved);
-            if (!celestron_candidate_free(resolved, name, results)) continue;
-            std::string message = "Probing ";
-            message.append(resolved).append(" (").append(name).append(")...");
-            ALPACA_LOG_INFO("Celestron", message);
-
-            std::string fw = probe_nexstar_port(resolved);
-            if (!fw.empty()) {
-                message = "Found NexStar mount on ";
-                message.append(resolved).append(" (HC firmware ").append(fw).append(")");
-                ALPACA_LOG_INFO("Celestron", message);
-                results.push_back({resolved, name, fw});
-            }
+std::vector<CelestronPortInfo> enumerate_celestron_ports(const catalog::AttachedDeviceRoots& roots) {
+    const auto matches = [](const std::string&, const auto& descriptor) {
+        return descriptor && util::usb_tty_descriptor_matches(*descriptor, celestron_usb_tokens());
+    };
+    std::vector<CelestronPortInfo> ports;
+    for (auto& port :
+         util::scan_serial_ports<std::string>(roots, {kSerialOwner, celestron_usb_tokens(), matches,
+                                                      "Celestron NexStar mount", probe_nexstar_port, "Celestron"})) {
+        if (port.info) {
+            std::string message = "Found NexStar mount on ";
+            message.append(port.path).append(" (HC firmware ").append(*port.info).append(")");
+            ALPACA_LOG_DEBUG("Celestron", message);
         }
+        ports.push_back({std::move(port.path), std::move(port.by_id_name), std::move(port.info).value_or("")});
     }
-
-    // Always also probe raw /dev/ttyUSB* nodes directly, not only when
-    // /dev/serial/by-id is absent. Generic Prolific/FTDI/CP210x adapters
-    // (used by Celestron's serial cable, and commonly also by other devices
-    // on the same box) can report identical descriptor strings with no
-    // per-device serial number, so when two such adapters are plugged in at
-    // once, udev's by-id naming collides and only ONE of them gets a symlink
-    // -- the other is silently absent from by-id even though the directory
-    // itself exists, so the loop above never sees it. Deduplicated by
-    // resolved canonical path so a port already tried via by-id isn't opened
-    // a second time.
-    for (int i = 0; i < 10; ++i) {
-        std::string port = (roots.dev / ("ttyUSB" + std::to_string(i))).string();
-        if (!alpacacore::util::path_exists(port)) continue;
-
-        std::error_code canon_ec;
-        std::string resolved = std::filesystem::canonical(port, canon_ec).string();
-        if (canon_ec) continue;
-        if (probed.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_celestron_candidate(resolved, roots.tty_class)) continue;
-        probed.insert(resolved);
-        if (!celestron_candidate_free(resolved, "", results)) continue;
-
-        std::string message = "Probing ";
-        message.append(resolved).append("...");
-        ALPACA_LOG_INFO("Celestron", message);
-        std::string fw = probe_nexstar_port(resolved);
-        if (!fw.empty()) {
-            message = "Found NexStar mount on ";
-            message.append(resolved).append(" (HC firmware ").append(fw).append(")");
-            ALPACA_LOG_INFO("Celestron", message);
-            results.push_back({resolved, "", fw});
-        }
-    }
-
-    return results;
+    return ports;
 }
 
 namespace {
@@ -287,7 +185,16 @@ std::string model_id_to_name(int model_id) {
 
 class CelestronProtocolWrapper::Impl {
 public:
-    Impl() : connected_(false), connection_type_(ConnectionType::Serial) { socket_fd_ = -1; }
+    // One Celestron mount per bridge.
+    static util::SingleLink<CelestronProtocolWrapper>& the_link() {
+        static util::SingleLink<CelestronProtocolWrapper> link;
+        return link;
+    }
+
+    explicit Impl(CelestronProtocolWrapper& owner)
+        : owner_(owner), connected_(false), connection_type_(ConnectionType::Serial) {
+        socket_fd_ = -1;
+    }
 
     ~Impl() {
         disconnect();
@@ -303,21 +210,19 @@ public:
             return false;
         }
 
+        std::lock_guard<std::mutex> one_connect(the_link().connect_mutex());
         std::lock_guard<std::mutex> lock(mutex_);
 
-        if (connected_) {
-            // The protocol wrapper is a per-vendor singleton: a second device
-            // connecting through it would silently steal/tear down the first
-            // device's connection. Refuse instead.
-            throw AlpacaException(
-                "Only one Celestron mount per bridge: the shared Celestron "
-                "protocol wrapper is already connected");
+        // Before this wrapper's own state is touched: a refused Connect leaves the loss it still reports.
+        if (the_link().holder() != nullptr) {
+            throw AlpacaException("Only one Celestron mount per bridge: another Celestron mount is connected");
         }
 
         connection_type_ = info.type;
         connection_info_ = info;
         last_connect_error_.clear();
         link_lost_.store(false);
+        reply_overdue_ = false;
         set_fault("");
         // A connect starts with a clear verdict on the link too; a new port opened below brings its own clear one.
         link_.clear_loss();
@@ -330,6 +235,7 @@ public:
         }
 
         connected_ = success;
+        if (success) the_link().hold(&owner_);
         return success;
     }
 
@@ -355,6 +261,7 @@ public:
         } else {
             disconnect_network();
         }
+        the_link().release(&owner_);
     }
 
     bool is_connected() const {
@@ -389,16 +296,61 @@ public:
             throw AlpacaException("Not connected to Celestron mount");
         }
 
+        int timeout_ms = timeout_ms_override;
+        if (timeout_ms <= 0) {
+            timeout_ms = connection_info_.response_timeout_ms;
+        }
+        discard_input_locked();
+        // A stop goes out at once and reads its own reply; the next other command makes the echo check.
+        if (reply_overdue_ && !util::is_stop_command(command)) {
+            resync_locked(timeout_ms);
+        }
         if (!write_data(command)) {
             fail_link_if_gone_locked(errno);
             throw AlpacaException("Failed to send command to Celestron mount");
         }
 
-        int timeout_ms = timeout_ms_override;
-        if (timeout_ms <= 0) {
-            timeout_ms = connection_info_.response_timeout_ms;
+        const bool still_overdue = std::exchange(reply_overdue_, true);  // stays so when the read throws
+        std::string response = read_response(require_hash_terminator, timeout_ms, binary_bytes);
+        reply_overdue_ = still_overdue;  // a stop's answer does not settle an earlier command's
+        return response;
+    }
+
+    // A byte that is already here answers no command still to come: a reply sent twice, or one that came after its
+    // command gave up (#3710). Read errors are left for the exchange itself to report.
+    void discard_input_locked() {
+        if (connection_type_ == ConnectionType::Serial) {
+            (void)::tcflush(link_.fd(), TCIFLUSH);
+            return;
         }
-        return read_response(require_hash_terminator, timeout_ms, binary_bytes);
+        char stale[256];
+        while (::recv(socket_fd_, stale, sizeof(stale), MSG_DONTWAIT) > 0) {
+        }
+    }
+
+    // After a reply timeout the owed reply may still come, and replies carry no command name (#3710). One echo settles
+    // it: what comes before this echo's byte is stale. The byte changes each time, as an earlier echo may be owed too.
+    // No hex position, status or mode reply ends with it; a late binary reply (location, motor position) rarely can.
+    // A silent hand controller throws the timeout of the command that asked, and the next command tries again.
+    void resync_locked(int timeout_ms) {
+        echo_byte_ = echo_byte_ == 'z' ? 'g' : static_cast<char>(echo_byte_ + 1);
+        if (!write_data(std::string{'K', echo_byte_})) {
+            fail_link_if_gone_locked(errno);
+            throw AlpacaException("Failed to send command to Celestron mount");
+        }
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+        while (true) {
+            const auto left =
+                std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+            if (left.count() <= 0) {
+                throw AlpacaException("Timeout waiting for Celestron response");
+            }
+            const std::string token = read_response(true, static_cast<int>(left.count()));
+            if (!token.empty() && token.back() == echo_byte_) {  // a cut stale reply may stand in front of it
+                reply_overdue_ = false;
+                return;
+            }
+        }
     }
 
     void send_command_blind(const std::string& command) {
@@ -406,6 +358,7 @@ public:
         if (!connected_) {
             throw AlpacaException("Not connected to Celestron mount");
         }
+        discard_input_locked();
         if (!write_data(command)) {
             fail_link_if_gone_locked(errno);
             throw AlpacaException("Failed to send command to Celestron mount");
@@ -982,6 +935,7 @@ public:
         for (const int axis : {0, 1}) {
             if (!(axis == 0 ? ra : dec)) continue;
             for (const auto& command : util::axis_stop_commands(axis)) {
+                discard_input_locked();
                 if (!write_data(command)) {
                     fail_link_if_gone_locked(errno);
                     throw AlpacaException("Failed to send command to Celestron mount");
@@ -1402,6 +1356,7 @@ private:
 
 private:
     mutable std::mutex mutex_;
+    CelestronProtocolWrapper& owner_;
     bool connected_;
     std::atomic<bool> link_lost_{false};  // set by fail_link_locked(), cleared by the next connect()
     // The loss reason for the driver's get_link_fault() (decision 0009 rule 5), cleared by the next connect(). Its own
@@ -1410,6 +1365,10 @@ private:
     std::string fault_;
     ConnectionType connection_type_;
     ConnectionInfo connection_info_;
+    // The last command's reply never came or came broken: the next command but a stop resynchronises first (#3710).
+    // Cleared by a matched echo and the next connect(). Under mutex_.
+    bool reply_overdue_ = false;
+    char echo_byte_ = 'z';
 
     // The serial port, and the errno verdict on it (util::SerialLink, #2262); this wrapper keeps no serial errno
     // list. It still publishes its own link_lost_ and fault text, which the driver reads: the vendor text ("Celestron
@@ -1419,12 +1378,11 @@ private:
     std::string last_connect_error_;
 };
 
-CelestronProtocolWrapper::CelestronProtocolWrapper() : pimpl_(std::make_unique<Impl>()) {}
+CelestronProtocolWrapper::CelestronProtocolWrapper() : pimpl_(std::make_unique<Impl>(*this)) {}
 CelestronProtocolWrapper::~CelestronProtocolWrapper() = default;
 
-CelestronProtocolWrapper& CelestronProtocolWrapper::instance() {
-    static CelestronProtocolWrapper wrapper;
-    return wrapper;
+CelestronProtocolWrapper* CelestronProtocolWrapper::link_holder_for_testing() noexcept {
+    return Impl::the_link().holder();
 }
 
 bool CelestronProtocolWrapper::connect(const ConnectionInfo& info, const std::atomic<bool>* cancel) {

@@ -23,16 +23,20 @@
 // helper's state mutex (the leaf of the driver's own locks; a driver's own fields read under with_connected() or
 // with_state() live under it too), then the module's snapshot and health mutexes. No upstream call runs under the
 // state mutex.
-// The command order mutex stands apart from that chain: only a command's caller takes it, holding no other lock, across
+// The command order mutex (a util::FifoMutex: commands go in the order their callers asked) stands apart from that
+// chain: only a command's caller takes it, holding no other lock, across
 // run_command(), and under it takes only the slot's and the outcome's own mutexes. No command body, poll, Connect or
 // Disconnect takes it, so the join of the slot by a Connect or a Disconnect always ends the body a waiting caller waits
 // for. A driver's own slot body may be a caller (the Telescope's MoveAxis cap sends its stop as a command); the driver
-// joins that slot before the Connect or Disconnect joins this one.
+// joins that slot before the Connect or Disconnect joins this one. The slot gate, taken after the order mutex, is held
+// across that join and across a start; no command body takes it.
 
 #include <alpacacore/alpaca_errors.h>
 #include <alpacacore/util/async_operation.h>
+#include <alpacacore/util/device_description.h>
 #include <alpacacore/util/device_name.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/fifo_mutex.h>
 #include <alpacacore/util/http_client.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
@@ -99,6 +103,23 @@ auto answer_of(Fn&& call) -> Answer<decltype(call())> {
         throw;
     } catch (const AlpacaException& e) {
         return {std::nullopt, e.error_code(), e.what()};
+    }
+}
+
+// A Camera's or Telescope's pulse guiding where the CanPulseGuide the Connect read is false: ICameraV4 and ITelescopeV4
+// have both members not implemented then, whatever the upstream would answer. A CanPulseGuide that did not read says
+// nothing about the device, so the upstream is asked.
+inline bool cannot_pulse_guide(const Answer<bool>& can_pulse_guide) { return can_pulse_guide.value == false; }
+
+inline Answer<bool> no_is_pulse_guiding() {
+    return {std::nullopt, AlpacaError::PropertyNotImplemented,
+            "IsPulseGuiding is not implemented: the upstream's CanPulseGuide is false"};
+}
+
+inline void refuse_missing_pulse_guide(const Answer<bool>& can_pulse_guide) {
+    if (cannot_pulse_guide(can_pulse_guide)) {
+        throw AlpacaException("PulseGuide is not implemented: the upstream's CanPulseGuide is false",
+                              AlpacaError::MethodNotImplemented);
     }
 }
 
@@ -272,8 +293,9 @@ public:
     // the only relink of a lost link. Call under the driver's transition_mutex_.
     void connect(const std::function<std::function<void()>()>& reads) {
         state_.stop_and_join();  // a lost link's poll has returned or is returning; join it so a fresh one starts
+        session_.fetch_add(1);   // first: a command that waits from before this Connect sends nothing (checked_put())
         // A command body from before (an AveragePeriod write-through) must not land on this Connect's frame.
-        command_op_.cancel_all_and_join();
+        join_commands();
         // A loss a getter latched while the poll waited its tick never ran on_lost(): without this, reset() would clear
         // the latch and the link read connected before this Connect has a frame.
         connected_.store(false);
@@ -333,10 +355,29 @@ public:
         }
     }
 
+    // While one lives, checked_put() refuses every command. disconnect() makes its own; a driver that has work before
+    // it (the Telescope's jog stops) makes one first and holds it past disconnect(). Under the driver's
+    // transition_mutex_.
+    class DisconnectScope {
+    public:
+        explicit DisconnectScope(UpstreamProxy& proxy) : proxy_(proxy) {
+            if (proxy_.disconnecting_.fetch_add(1) == 0 && proxy_.disconnect_hook_) proxy_.disconnect_hook_();
+        }
+        ~DisconnectScope() { proxy_.disconnecting_.fetch_sub(1); }
+        DisconnectScope(const DisconnectScope&) = delete;
+        DisconnectScope& operator=(const DisconnectScope&) = delete;
+
+    private:
+        UpstreamProxy& proxy_;
+    };
+
+    bool disconnecting() const { return disconnecting_.load() != 0; }
+
     // Disconnect, forwarded unless the link was lost. Call under the driver's transition_mutex_.
     void disconnect() {
+        const DisconnectScope scope(*this);
         state_.stop_and_join();
-        command_op_.cancel_all_and_join();
+        join_commands();
         bool lost = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -356,9 +397,20 @@ public:
         }
     }
 
+    // The PUT of every command that is not a stop, in its body: NotConnected, and nothing sent, once a Disconnect has
+    // begun, or when the link went or a Connect began since the command's caller entered run_command(). So a command
+    // queued behind another never reaches the upstream after the Disconnect that followed it. A stop (Halt, HaltCover,
+    // AbortSlew, AbortExposure, StopExposure, CancelAsync, MoveAxis(axis, 0)) goes out through client() or put_stop()
+    // instead: it is always safe.
+    void checked_put(const std::string& member, const RemoteParams& params = {}) {
+        require_sendable();
+        client_.put(member, params);
+    }
+
     // A stop that is sent again when it gets no usable reply, at most `tries` times in all; then the last try's error.
-    // An upstream error is an answer, and a refused connection is a lost link: neither is sent again. For the stops
-    // that nothing repeats later: HaltCover and the Telescope destructor's jog stops.
+    // An upstream error is an answer, and a refused connection is a lost link: neither is sent again. Used for
+    // HaltCover (decision 0030 rule 2), the Focuser's and Rotator's Halt, the Dome's AbortSlew, and the Telescope
+    // destructor's jog stops.
     void put_stop(const std::string& member, const RemoteParams& params = {}, int tries = kStopTries) {
         for (;; --tries) {
             try {
@@ -370,6 +422,15 @@ public:
                 if (tries <= 1) throw;
             }
         }
+    }
+
+    // checked_put()'s check, for a body that must do something between the check and its call.
+    void require_sendable() const {
+        if (disconnecting() || body_session_.load() != session_.load()) {
+            throw AlpacaException("Device not connected: a Disconnect came after this command",
+                                  AlpacaError::NotConnected);
+        }
+        require_connected();  // after a Disconnect or a loss; the text says which
     }
 
     // A command runs as a body in its own slot (decision 0023, decision 0006 rule 1); the caller waits for the body's
@@ -386,13 +447,15 @@ public:
             bool done = false;
             std::exception_ptr error;
         };
-        std::unique_lock<std::mutex> order(command_order_mutex_, std::try_to_lock);
+        const std::uint64_t session = session_.load();
+        std::unique_lock<util::FifoMutex> order(command_order_mutex_, std::try_to_lock);
         if (!order.owns_lock()) {
             if (command_waiting_hook_) command_waiting_hook_();  // test seam: this caller waits for an earlier command
             order.lock();
         }
         auto outcome = std::make_shared<Outcome>();
-        command_op_.start([this, outcome, body = std::move(body)](util::OperationContext& ctx) {
+        start_command([this, outcome, session, body = std::move(body)](util::OperationContext& ctx) {
+            body_session_.store(session);
             std::exception_ptr error;
             try {
                 try {
@@ -431,7 +494,7 @@ public:
 
     // Test seams: the thread factory of the poll slot and of the command slot, so a case can make a start fail. Set
     // while no start is in flight.
-    void set_poll_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+    void set_poll_spawn_for_testing(std::function<std::thread(std::function<void()>)>&& spawn) {
         state_.set_spawn_for_testing(std::move(spawn));
     }
     void set_command_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
@@ -445,8 +508,24 @@ public:
     // waits for it, with no lock held.
     void set_command_waiting_hook(std::function<void()> hook) { command_waiting_hook_ = std::move(hook); }
 
+    // Set while no Disconnect runs; a Disconnect calls it once every command but a stop is refused, before it joins
+    // anything, with the driver's transition_mutex_ held and no other driver lock.
+    void set_disconnect_hook(std::function<void()> hook) { disconnect_hook_ = std::move(hook); }
+
 private:
-    std::string default_description() const { return type_name_ + " of the upstream Alpaca server " + label_; }
+    // The slot refuses a start while it is being joined (issue #1713). Both take the gate, so a stop that arrives
+    // during a Connect's or a Disconnect's join waits for it, bounded as the join is by the running body's calls, and
+    // then goes out.
+    void join_commands() {
+        std::lock_guard<std::mutex> gate(slot_gate_);
+        command_op_.cancel_all_and_join();
+    }
+    void start_command(std::function<void(util::OperationContext&)> body) {
+        std::lock_guard<std::mutex> gate(slot_gate_);
+        command_op_.start(std::move(body));
+    }
+
+    std::string default_description() const { return util::describe_device("Remote " + type_name_, {" on " + label_}); }
 
     [[noreturn]] void throw_not_connected() const {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -510,9 +589,8 @@ private:
 
     // The poll's probe, on the poll thread with no driver lock held (decision 0016 rule 1): one measurement, which the
     // module publishes. A call with no usable reply throws (a failed exchange for the module's latch); a refused
-    // connection is a lost link at once. A link a command lost is not called again: the cycle ends the poll.
-    std::optional<Frame> probe() {
-        if (state_.link_lost()) return std::nullopt;
+    // connection is a lost link at once. The module never calls it on a lost link.
+    Frame probe() {
         try {
             return sample_();
         } catch (const RemoteConnectRefused& e) {
@@ -578,7 +656,14 @@ private:
     std::function<void()> command_waiting_hook_;  // test seam: set_command_waiting_hook()
     // Held by a command's caller across run_command(), so commands reach the upstream in caller order (see the lock
     // order at the top). No other lock is held when it is taken.
-    std::mutex command_order_mutex_;
+    util::FifoMutex command_order_mutex_;
+    std::mutex slot_gate_;                   // join_commands() against start_command()
+    std::function<void()> disconnect_hook_;  // test seam: set_disconnect_hook()
+    std::atomic<int> disconnecting_{0};      // DisconnectScopes alive
+    // Counts the Connects. body_session_ is the count when the running command's caller entered run_command(); the slot
+    // runs one body at a time, because each caller holds the order mutex until its body has ended.
+    std::atomic<std::uint64_t> session_{0};
+    std::atomic<std::uint64_t> body_session_{0};
     // Under the driver's transition_mutex_: the upstream was told Connect and not yet Disconnect, and its
     // InterfaceVersion then.
     bool forwarded_connect_ = false;

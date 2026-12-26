@@ -919,18 +919,30 @@ TEST_CASE("ZWO EAF Focuser Driver - A fault standing past the staleness bound lo
     CHECK(eaf.driver->get_connected());  // nothing loses it until a read fails
     CHECK(eaf.sdk.close_calls == 0);
 
+    // The last position is its own INFO line (#3776): record it beside the captured warnings. Declared before the
+    // capture, so both outlive the sink that uses them.
+    std::string last_position_line;
+    alpacacore::logging::LogSink warn_sink;
     WarnCapture capture;
+    warn_sink = alpacacore::logging::get_log_sink();
+    alpacacore::logging::set_log_sink([&](alpacacore::logging::LogLevel level, std::string_view component,
+                                          std::string_view message) {
+        if (level == alpacacore::logging::LogLevel::Info && message.find("last position") != std::string_view::npos) {
+            last_position_line = std::string(message);
+        }
+        warn_sink(level, component, message);
+    });
     const auto lost_at = eaf.clock.now();
     require_alpaca_error([&] { (void)eaf.driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
     CHECK_FALSE(eaf.driver->get_connected());
     CHECK(eaf.driver->get_device_state().empty());
     CHECK(eaf.sdk.close_calls == 1);  // the unit is still attached: the driver closed its open
     const std::string reason = eaf.driver->get_link_fault();
-    CHECK(reason.rfind("ZWO EAF EAF-SN-1 did not answer for 30 s", 0) == 0);
+    CHECK(reason.rfind("ZWO EAF EAF-SN-1 gave no good status reply for 30 s", 0) == 0);
     CHECK(reason.find("consecutive failures") != std::string::npos);
     REQUIRE(capture.messages.size() == 1);
     CHECK(capture.messages[0].find("EAF-SN-1") != std::string::npos);
-    CHECK(capture.messages[0].find("500") != std::string::npos);  // last position
+    CHECK(last_position_line.find("EAF-SN-1 last position 500") != std::string::npos);
 
     require_alpaca_error([&] { (void)eaf.driver->get_is_moving(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&] { eaf.driver->move(100); }, alpacacore::AlpacaError::NotConnected);
@@ -1110,9 +1122,9 @@ TEST_CASE("ZWO EAF Focuser Driver - Firmware answers while a status read is in f
 }
 
 // The configureddevices listing reads Firmware through DeviceRegistry's driver and AlpacaDriver::get_device_firmware()
-// only (router.cpp emits the key when the hook has a value; test_routing.cpp pins that), so the registered ZWO focuser
-// supplies the listed value with no router change.
-// Falsified by: zwo_focuser_driver.cpp not overriding get_device_firmware() (the registry's driver reports nullopt).
+// only (router.cpp emits the key when the hook has a value; test_routing_configureddevices_and_static_files.cpp pins
+// that), so the registered ZWO focuser supplies the listed value with no router change. Falsified by:
+// zwo_focuser_driver.cpp not overriding get_device_firmware() (the registry's driver reports nullopt).
 TEST_CASE("ZWO EAF Focuser Driver - The registered driver supplies the listing's Firmware value",
           "[zwo][focuser][unit][fake-sdk]") {
     FakeEAFSDK sdk;
@@ -1340,7 +1352,7 @@ TEST_CASE("ZWO EAF Focuser Driver - a close that fails at a staleness loss still
     require_alpaca_error([&] { (void)eaf.driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
     CHECK_FALSE(eaf.driver->get_connected());
     CHECK(eaf.sdk.close_calls == 1);
-    CHECK(logged(capture, "EAF close at a lost link failed"));
+    CHECK(logged(capture, "Close at a lost link failed"));
 }
 
 TEST_CASE("ZWO EAF Focuser Driver - a Connect scan skips a unit that will not open", "[zwo][focuser][unit][fake-sdk]") {
@@ -1419,4 +1431,29 @@ TEST_CASE("ZWO EAF Focuser Driver - a Disconnect racing a staleness loss is not 
     const bool default_refusal = refusal == "Focuser not connected";
     CHECK(reason_cleared);
     CHECK(default_refusal);
+}
+
+// #3922: the frame is younger than its lifetime and from before the command, so it must not answer after one whose
+// reply was lost.
+TEST_CASE("ZWO EAF Focuser Driver - a Move or a Halt whose reply is lost drops the cached frame",
+          "[zwo][focuser][unit][fake-sdk]") {
+    Eaf eaf;
+    eaf.sdk.motion_clock = &eaf.clock;
+    eaf.driver->set_connected(true);
+    SECTION("Move") {
+        REQUIRE_FALSE(eaf.driver->get_is_moving());
+        eaf.sdk.lose_command_reply = true;
+        require_alpaca_error([&] { eaf.driver->move(1500); }, alpacacore::AlpacaError::DriverException);
+        CHECK(eaf.driver->get_is_moving());
+        eaf.clock.advance(std::chrono::seconds(3));
+        CHECK_FALSE(eaf.driver->get_is_moving());
+        CHECK(eaf.driver->get_position() == 1500);
+    }
+    SECTION("Halt") {
+        eaf.sdk.moving = true;
+        REQUIRE(eaf.driver->get_is_moving());
+        eaf.sdk.lose_command_reply = true;
+        require_alpaca_error([&] { eaf.driver->halt(); }, alpacacore::AlpacaError::DriverException);
+        CHECK_FALSE(eaf.driver->get_is_moving());
+    }
 }

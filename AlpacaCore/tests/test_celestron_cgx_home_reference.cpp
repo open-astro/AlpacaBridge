@@ -42,6 +42,7 @@
 namespace {
 using namespace std::chrono_literals;
 namespace AlpacaError = alpacacore::AlpacaError;
+using alpacacore::test::error_code_of;
 using alpacacore::test::require_alpaca_error;
 namespace cgx = alpacacore::vendor::celestron;
 
@@ -81,18 +82,10 @@ struct HomeRig {
         alpacacore::test::set_cgx_connected(*driver, clock, true);
     }
 
-    // Waits up to `real` for `done`, advancing the clock `step` whenever the driver waits on it.
+    // step_until(), where each step waits up to `real` for the driver to wait on the clock again.
     bool drive(const std::function<bool()>& done, std::chrono::milliseconds step = 20ms,
                std::chrono::seconds real = 5s) {
-        const auto deadline = std::chrono::steady_clock::now() + real;
-        while (!done()) {
-            if (std::chrono::steady_clock::now() >= deadline) return false;
-            if (clock.wait_for_waiters(1, 1ms)) {
-                clock.advance(step);
-                if (!clock.wait_for_woken_settled(2s)) return false;
-            }
-        }
-        return true;
+        return alpacacore::test::step_until(clock, done, {.step = step, .limit = 10min, .rendezvous = real});
     }
     // Runs a command that may wait on the clock; true when it threw an AlpacaException.
     bool call(const std::function<void()>& command) {
@@ -127,13 +120,7 @@ struct HomeRig {
         mount.complete_axis_slew(kDec);
         REQUIRE(drive([&] { return idle(); }));
     }
-    bool idle() const {
-        try {
-            return !driver->get_slewing();
-        } catch (const alpacacore::AlpacaException&) {
-            return true;  // a failed motion raises through Slewing once it ended
-        }
-    }
+    bool idle() const { return alpacacore::test::cgx_motion_ended(*driver); }
     double ra_at_hour_angle(double hour_angle) const {
         return std::fmod(driver->get_sidereal_time() - hour_angle + 48.0, 24.0);
     }
@@ -385,8 +372,14 @@ TEST_CASE("Celestron CGX home reference - a GOTO below the horizon is refused on
     for (const double hour_angle : {0.5, -0.5}) {
         INFO("HA " << hour_angle << " h, Dec -70");
         const auto before = ledger();
-        CHECK(refuses([&] { rig.driver->slew_to_coordinates_async(rig.ra_at_hour_angle(hour_angle), -70.0); },
-                      AlpacaError::InvalidValue));
+        // A valid target past a limit of the mount is InvalidOperation; one outside its own range stays InvalidValue.
+        const double ra = rig.ra_at_hour_angle(hour_angle);
+        CHECK(error_code_of([&] { rig.driver->slew_to_coordinates_async(ra, -70.0); }) ==
+              AlpacaError::InvalidOperation);
+        rig.driver->set_target_right_ascension(ra);
+        rig.driver->set_target_declination(-70.0);
+        CHECK(error_code_of([&] { rig.driver->slew_to_target_async(); }) == AlpacaError::InvalidOperation);
+        CHECK(error_code_of([&] { rig.driver->slew_to_coordinates_async(ra, -90.1); }) == AlpacaError::InvalidValue);
         CHECK(ledger() == before);
         CHECK(rig.driver->get_tracking());
         CHECK_FALSE(rig.driver->get_slewing());
@@ -403,4 +396,8 @@ TEST_CASE("Celestron CGX home reference - a GOTO below the horizon is refused on
         CHECK(rig.count(kDec, 0x02) > gotos);
         CHECK(std::abs(rig.driver->get_declination() - dec) < 1e-3);
     }
+    const double ra = rig.ra_at_hour_angle(0.5);
+    alpacacore::test::set_cgx_connected(*rig.driver, rig.clock, false);  // the connection is checked before the limit
+    CHECK(error_code_of([&] { rig.driver->slew_to_coordinates_async(ra, -70.0); }) == AlpacaError::NotConnected);
+    CHECK(error_code_of([&] { rig.driver->slew_to_coordinates_async(ra, -90.1); }) == AlpacaError::InvalidValue);
 }

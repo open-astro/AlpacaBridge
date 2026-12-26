@@ -106,12 +106,23 @@ struct OnStepXController {
     // Command prefix -> reply, checked before every other reply; under mutex.
     std::map<std::string, std::string> reply_overrides;
 
+    FakeMountServer::Source source;
+
+    // The function a FakeMountServer hands each received chunk to: reply() and the log see one command per call.
+    FakeMountServer::Responder responder() {
+        return FakeMountServer::hash_terminated([this](const std::string& command) { return reply(command); });
+    }
+
+    // commands() and count() first wait until the controller has every command the driver sent: the driver does not
+    // wait for a command with no reply (:Q#, :F1Q#, :rQ#), so on a busy host it goes on before the controller reads it.
     int count(const std::string& prefix) {
+        source.wait_received();
         std::lock_guard<std::mutex> lock(mutex);
         return static_cast<int>(
             std::count_if(log.begin(), log.end(), [&](const std::string& c) { return c.rfind(prefix, 0) == 0; }));
     }
     std::vector<std::string> commands() {
+        source.wait_received();
         std::lock_guard<std::mutex> lock(mutex);
         return log;
     }
@@ -223,6 +234,7 @@ struct OnStepXController {
     std::string reply(const std::string& chunk) {
         bool focuser = false;
         std::string out;
+        source.note();
         {
             std::lock_guard<std::mutex> lock(mutex);
             log.push_back(chunk);
@@ -255,6 +267,7 @@ struct OnStepXController {
             }
         }
         if (focuser && focuser_latency_ms.load() > 0 && !out.empty()) {
+            FakeMountServer::note_taken();
             std::this_thread::sleep_for(milliseconds(focuser_latency_ms.load()));
         }
         return out;
@@ -273,7 +286,9 @@ struct OnStepXController {
         if (c.rfind(":GG", 0) == 0) return "+00:00#";
         if (c.rfind(":Gt", 0) == 0) return "+40*30#";
         if (c.rfind(":Gg", 0) == 0) return "+074*00#";
-        if (c.rfind(":Q", 0) == 0 || c.rfind(":M", 0) == 0 || c.rfind(":R", 0) == 0 || c.rfind(":T", 0) == 0) {
+        if (c == ":Te#") return "1";  // numeric, unlike the rate commands (Mount.command.cpp:436 and :455, af1d26bf)
+        if (c.rfind(":Q", 0) == 0 || c.rfind(":M", 0) == 0 || c.rfind(":R", 0) == 0 || c.rfind(":T", 0) == 0 ||
+            c == ":hC#") {
             return "";
         }
         if (c.rfind(":S", 0) == 0 || c.rfind(":h", 0) == 0) return "1";

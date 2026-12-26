@@ -379,6 +379,32 @@ TEST_CASE("FakeTaskClock - wait_for_waiter_thread waits for the named thread and
     late.join();
 }
 
+TEST_CASE("FakeTaskClock - wait_for_started_tasks waits for the bodies started since the snapshot",
+          "[util][taskclock][unit]") {
+    FakeTaskClock fake;
+    TaskClock& clock = fake;
+    const auto starts = fake.task_start_count();
+    std::promise<void> release;
+    auto released = release.get_future();
+    std::thread body([&clock, &released] {
+        released.wait();
+        clock.sleep_for(1s);
+    });
+    clock.task_started(body.get_id());  // as util::AsyncOperation::start() does
+    // Another thread's new wait raises wait_count(), but the started body does not wait yet.
+    const auto waits = fake.wait_count();
+    Sleeper other(clock, 1h, &fake);
+    CHECK(fake.wait_for_wait_count(waits + 1, kBound));
+    CHECK_FALSE(fake.wait_for_started_tasks(starts, 1, 50ms));
+    release.set_value();
+    CHECK(fake.wait_for_started_tasks(starts, 1, kBound));
+    CHECK_FALSE(fake.wait_for_started_tasks(starts, 2, 50ms));  // only one body was started
+    CHECK_FALSE(fake.wait_for_started_tasks(fake.task_start_count(), 1, 50ms));
+    CHECK(fake.wait_for_waiter_thread(body.get_id(), kBound));  // so the step below reaches it
+    fake.advance(1s);
+    body.join();
+}
+
 TEST_CASE("TaskClock fake - wait_count grows per registration and advance reports the waiters it woke",
           "[util][taskclock][unit]") {
     // open-astro#743: wait_count() is the cumulative registration count;
@@ -510,6 +536,24 @@ TEST_CASE("TaskClock fake - wait_for_woken_settled waits until each woken thread
         CHECK(fake.wait_for_woken_settled(kBound));
         CHECK(fake.wait_for_waiters(1, kBound));
         fake.advance(100ms);
+        task.join();
+    }
+
+    SECTION("a woken body that returns on a clock not tracking task starts is settled only at its thread's exit") {
+        // A test's spawn hook may run more on the thread after the body, as the iOptron relink case does (#3772).
+        std::promise<void> returned;
+        std::thread task([&] {
+            wait_once();
+            clock.task_returned();
+            returned.set_value();
+            between.wait();
+        });
+        REQUIRE(fake.wait_for_waiters(1, kBound));
+        CHECK(fake.advance(100ms) == 1);
+        returned.get_future().wait();
+        CHECK_FALSE(fake.wait_for_woken_settled(50ms));
+        release.set_value();
+        CHECK(fake.wait_for_woken_settled(kBound));
         task.join();
     }
 

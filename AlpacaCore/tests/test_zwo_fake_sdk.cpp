@@ -29,6 +29,7 @@
 #include <utility>
 #include <vector>
 
+#include "camera_pulse_guide_checks.h"
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_task_clock.h"
@@ -207,15 +208,15 @@ TEST_CASE("ZWO connect and setter frame-format writes and the USB Limit write ru
     }
 }
 
-TEST_CASE("ZWO ASI camera - a saved ID preloads readable geometry before the camera connects", "[zwo][camera][unit]") {
+TEST_CASE("ZWO ASI camera - a saved ID preloads the camera capabilities before it connects", "[zwo][camera][unit]") {
     FakeZWOSDK sdk;
     // This fake can answer GetCameraPropertyByID only on an already open device.
     const int id = sdk.camera.camera_id;
     const auto held = sdk.open_camera_link(id);
     auto camera = create_zwo_camera(7, id, sdk);
     CHECK_FALSE(camera->get_connected());
-    CHECK(camera->get_camera_x_size() == sdk.camera.max_width);
-    CHECK(camera->get_camera_y_size() == sdk.camera.max_height);
+    CHECK(camera->get_can_pulse_guide());  // false without the camera's properties
+    CHECK(error_code_of([&] { (void)camera->get_camera_x_size(); }) == AlpacaError::NotConnected);
     CHECK(sdk.call_count("open_camera") == 1);
     sdk.close_camera_link(id, held.link);
 }
@@ -1715,10 +1716,10 @@ TEST_CASE("ZWO fake SDK - disconnect waits for the lazy download before close", 
     const bool stop_seen = sdk.call_count("stop_exposure") > 0;
     std::this_thread::sleep_for(std::chrono::milliseconds(20));  // the Disconnect now waits for the body's transfer
     const bool close_waited = !disconnected.load() && sdk.open_count() == 1 && sdk.call_count("close_camera") == 0;
-    std::atomic<int> cached_bin{-1};
+    std::atomic<int> bin_error{0};
     std::atomic<bool> cached_getter_done{false};
     std::thread cached_getter([&] {
-        cached_bin.store(camera->get_bin_x());
+        bin_error.store(worker_code_of([&] { (void)camera->get_bin_x(); }));
         cached_getter_done.store(true);
     });
     const auto getter_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
@@ -1734,7 +1735,7 @@ TEST_CASE("ZWO fake SDK - disconnect waits for the lazy download before close", 
     CHECK(stop_seen);
     CHECK(close_waited);
     CHECK(cached_getter_unblocked);
-    CHECK(cached_bin.load() == 1);
+    CHECK(bin_error.load() == AlpacaError::NotConnected);
     CHECK(error_code_of([&] { static_cast<void>(camera->get_image_array()); }) == AlpacaError::NotConnected);
     CHECK_FALSE(sdk.closed_during_download());
     CHECK(sdk.open_count() == 0);
@@ -1984,7 +1985,6 @@ TEST_CASE("ZWO fake SDK - the construction preload ignores another camera at the
     // Close before the first Name read, so only the preload could have cached a model.
     sdk.close_camera_link(sdk.camera.camera_id, held.link);
     CHECK(camera->get_name() == "ZWO ASI432MM");
-    CHECK(camera->get_sensor_name().empty());
 }
 
 // ---- The exposure runs in a util::CaptureSession body (decision 0020, issue #1981) ----
@@ -2420,6 +2420,13 @@ TEST_CASE("ZWO ASI camera - gain and offset use independent camera registers", "
     CHECK(value == 275);
     REQUIRE(sdk.raw_get_control_value(sdk.camera.camera_id, FakeZWOSDK::ControlType::Offset, value, automatic));
     CHECK(value == 18);
+}
+
+TEST_CASE("ZWO ASI camera - IsPulseGuiding without a guide port is not implemented", "[zwo][camera][unit]") {
+    FakeZWOSDK sdk;
+    sdk.camera.has_st4_port = false;
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk);
+    alpacacore::test::check_is_pulse_guiding_without_port(*camera);
 }
 
 TEST_CASE("ZWO ASI camera - invalid guide pulses are refused before checking the camera link or ST4 port",

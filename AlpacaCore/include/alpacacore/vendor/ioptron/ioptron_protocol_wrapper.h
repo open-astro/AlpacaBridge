@@ -67,7 +67,8 @@ std::string probe_ioptron_network_host(const std::string& host, int tcp_port);
 /// The rest set the environment the real network sweep reads, so a case runs it over loopback:
 /// @p known_addresses replaces the iOptron default addresses of its first phase, @p probe_ports the two
 /// TCP ports it probes (8899, 4030), @p local_subnets the host's IPv4 interfaces (getifaddrs) and
-/// @p route_table the routing table it reads each interface's gateway from (/proc/net/route).
+/// @p route_table the routing table it reads each interface's gateway from (/proc/net/route), and @p connect_wait how
+/// long each of its two phases waits for the pending connects (2.5 s, then 1.2 s).
 struct iOptronScanSubnet {
     std::uint32_t base = 0;  // host byte order
     std::uint32_t mask = 0;
@@ -82,6 +83,7 @@ struct iOptronScanHooks {
     std::optional<std::vector<int>> probe_ports;
     std::function<std::vector<iOptronScanSubnet>()> local_subnets;
     std::string route_table;
+    std::optional<std::chrono::milliseconds> connect_wait;
 };
 void set_ioptron_scan_hooks_for_testing(iOptronScanHooks hooks);
 
@@ -196,10 +198,17 @@ struct SiteInfo {
  */
 class iOptronProtocolWrapper {
 public:
-    /**
-     * @brief Get singleton instance.
-     */
-    static iOptronProtocolWrapper& instance();
+    /// Each driver owns its wrapper: the port, the loss latch and the lock are this object's own, so no call of one
+    /// configured entry reaches or closes another entry's mount (#3906). connect() refuses while another wrapper has
+    /// the vendor's one link per bridge (util::SingleLink).
+    iOptronProtocolWrapper();
+    /// Disconnects.
+    ~iOptronProtocolWrapper();
+    iOptronProtocolWrapper(const iOptronProtocolWrapper&) = delete;
+    iOptronProtocolWrapper& operator=(const iOptronProtocolWrapper&) = delete;
+
+    /// The connected wrapper, or null: a case reaches the wrapper of the driver under test through it.
+    static iOptronProtocolWrapper* link_holder_for_testing() noexcept;
 
     /**
      * @brief Connect to the mount.
@@ -245,13 +254,13 @@ public:
     std::string link_fault() const;
 
     /**
-     * @brief Test seam (#2753): over TCP, @p hook sees each command before it is sent and returns 0 to send it or an
-     *        errno to fail that send with, nothing written and the socket left up, as a send timeout or EHOSTUNREACH
-     *        fails on a live link. A hangup errno (EPIPE, ECONNRESET, ...) loses the link as in production. An empty
-     *        function clears it. The hook runs under the wrapper's exchange lock and must not call the wrapper. No
+     * @brief Test seam (#2753): over TCP, @p hook sees each command of every wrapper before it is sent and returns 0 to
+     * send it or an errno to fail that send with, nothing written and the socket left up, as a send timeout or
+     * EHOSTUNREACH fails on a live link. A hangup errno (EPIPE, ECONNRESET, ...) loses the link as in production. An
+     * empty function clears it. The hook runs under the wrapper's exchange lock and must not call the wrapper. No
      *        effect over serial.
      */
-    void set_send_fault_for_testing(std::function<int(const std::string& command)> hook);
+    static void set_send_fault_for_testing(std::function<int(const std::string& command)> hook);
 
     /**
      * @brief Lose the link for @p reason (decision 0009 rule 2b, a fault the driver has seen stand past the
@@ -595,16 +604,25 @@ public:
     void flush_input();
 
 private:
-    iOptronProtocolWrapper();
-    ~iOptronProtocolWrapper();
-    iOptronProtocolWrapper(const iOptronProtocolWrapper&) = delete;
-    iOptronProtocolWrapper& operator=(const iOptronProtocolWrapper&) = delete;
-
-    void apply_gut_site_fields(SiteInfo& site, const std::string& gut_response);
-
     // PIMPL pattern - hides platform-specific implementation
     class Impl;
     std::unique_ptr<Impl> pimpl_;
 };
+
+// The reply parsing, apart from the link, for the fuzz target. Each throws AlpacaException when the reply is not
+// usable. The :GEP#, :GAC# and :GLS# forms drop a status prefix themselves; parse_utc_time() above is the :GUT# time.
+namespace detail {
+
+Position parse_position(const std::string& reply);                         // :GEP#
+AltAz parse_alt_az(const std::string& reply);                              // :GAC#
+MountStatus parse_status(const std::string& reply);                        // :GLS#
+SiteInfo parse_site_location(const std::string& reply);                    // :GLS#
+AltAz parse_park_position(const std::string& response);                    // :GPC#
+std::pair<double, double> parse_guide_rates(const std::string& response);  // :AG#
+int parse_altitude_limit(const std::string& response);                     // :GAL#
+// Timezone and DST from a :GUT# reply without its status prefix, into `site`.
+void apply_gut_site_fields(SiteInfo& site, const std::string& gut_response);
+
+}  // namespace detail
 
 } // namespace alpacacore::vendor::ioptron

@@ -1,7 +1,7 @@
 # WiFi Management API
 
 Stable HTTP/JSON contract for controlling the SBC's WiFi, as shipped in
-AlpacaBridge 3.4.0. This is the interface the web portal's WiFi card uses and
+AlpacaBridge 3.4.0. This is the interface the web portal's WiFi section uses and
 the one client apps (e.g. OpenAstro Ara) should build against. Design
 background and per-board validation live in `wifi-manager-design.md`.
 
@@ -21,7 +21,7 @@ guard: see "Cross-origin protection" below.
 ## Endpoints
 
 A verb a known sub-path does not take (a `PUT` on `status`, a `GET` on `connect`) is answered HTTP 405 with
-`Allow` and `ErrorNumber` 1036 (`InvalidOperation`), after the cross-origin guard below; an unknown sub-path is
+`Allow` and `ErrorNumber` 1035 (`InvalidOperation`), after the cross-origin guard below; an unknown sub-path is
 HTTP 200 with `ErrorNumber` 1025 and "Unknown wifi endpoint or method: <sub>".
 
 ### GET /management/v1/wifi/status
@@ -42,14 +42,14 @@ The one call a client needs for its WiFi UI state.
   "PreferredMac": "",
   "WirelessEnabled": true,
   "State": "connected",
-  "ConnectionId": "OpenAstro-AP",
+  "ConnectionId": "HomeNet",
   "ConnectionUuid": "639bae67-...",
   "ApActive": true,
-  "Ssid": "OpenAstro-65CD",
-  "SsidHex": "4f70656e417374726f2d36354344",
-  "FrequencyMhz": 5180,
+  "Ssid": "HomeNet",
+  "SsidHex": "486f6d654e6574",
+  "FrequencyMhz": 5200,
   "SignalPercent": 62,
-  "Ip4Address": "172.24.1.1",
+  "Ip4Address": "192.168.1.50",
   "Capabilities": { "Freq2GHz": true, "Freq5GHz": true, "Ap": true },
   "ScanSees5GHz": true,
   "Country": "US"
@@ -61,8 +61,13 @@ The one call a client needs for its WiFi UI state.
 - `ApActive` is the authoritative "hotspot vs client" flag. Do NOT infer it
   by comparing `ConnectionId` to a well-known name; renamed hotspot profiles
   are supported.
-- `Ssid`/`FrequencyMhz`/`SignalPercent` describe the current association
-  (own AP when `ApActive`, joined network otherwise); absent when idle.
+- `State`, `ConnectionId`, `ConnectionUuid`, `Ssid`, `SsidHex`, `FrequencyMhz`,
+  `SignalPercent` and `Ip4Address` describe `Device`, the client adapter. On a
+  board with a separate hotspot interface (`ApDevice` differs from `Device`)
+  they never describe the hotspot, also when `ApActive` is `true`; read the
+  hotspot from `GET /management/v1/wifi/ap`. On a board with one adapter they
+  describe the hotspot while it runs. The connection and SSID fields are absent
+  when `Device` is idle.
 - `SsidHex` is the lowercase hexadecimal encoding of the exact SSID bytes.
   `Ssid` is display text and invalid UTF-8 bytes appear as U+FFFD; use
   `SsidHex` for identity and round-tripping.
@@ -131,6 +136,9 @@ represent arbitrary invalid UTF-8 bytes.
   never be silently converted to open — delete and re-add instead.
 - Passphrase must be 8–63 chars when present; SSID is 1–32 bytes.
 - Updating matches by SSID (client profiles only).
+- `Autoconnect` and `Priority` are not kept when you omit them: an update without
+  them saves `true` and `0`. Send the current values from `GET` to keep them. A
+  value of the wrong JSON type is treated as omitted.
 - A new profile uses a safe `Id` as described above. An update keeps the existing
   profile `Id`.
 
@@ -165,6 +173,9 @@ DHCP on the fleet-wide subnet `172.24.1.0/24`; the portal is always at
 - Creates or updates the hotspot profile and immediately activates
   (`Enabled: true`) or deactivates (`Enabled: false`) it. `Enabled` also
   sets autoconnect, so an enabled hotspot returns after reboot.
+- Only the passphrase is kept when you omit it. An omitted `Band`, `Channel` or
+  `Enabled` is set to `"a"`, `0` or `true`, whatever the profile had. Send the
+  current values from `GET` to keep them. `Ssid` or `SsidHex` is always required.
 - `Band`: `"a"` = 5 GHz, `"bg"` = 2.4 GHz; an omitted `Band` means `"a"`.
   5 GHz is refused until the regulatory country is set (`PUT /management/v1/wifi/country`), so
   set the country first or send `"Band": "bg"`. `Channel: 0` lets
@@ -248,7 +259,9 @@ handler accepts both and the guard covers both), and both
 `DELETE /management/v1/logfiles` (all files) and
 `DELETE /management/v1/logfiles/<name>` (one file), and since 4.2.0 the
 software-update endpoints `POST /management/v1/update/check`,
-`POST /management/v1/update/install` and `POST /management/v1/update/channel` ([software-update.md](software-update.md)).
+`POST /management/v1/update/install` and `POST /management/v1/update/channel` ([software-update.md](software-update.md)),
+and the suite-install endpoints `POST /management/v1/suite/check` and
+`POST /management/v1/suite/install` ([suite-install.md](suite-install.md)).
 The rejection message names the endpoint.
 
 The guard compares the request's `Origin` against the request's own `Host`,
@@ -308,7 +321,7 @@ client address. `GET /management/v1/description` reports the state:
 `ClockSynchronized` (kernel-disciplined), `ClockSource` (`ntp` | `client` |
 `rtc` | `none`), `SyncSystemClockFromClients` and `TimeZone` (the host's IANA
 zone name, e.g. `America/Denver`, or `""` when it cannot be determined; the web
-UI header clock renders in it); `PUT` `SyncSystemClockFromClients` as a boolean to
+UI's clock renders in it); `PUT` `SyncSystemClockFromClients` as a boolean to
 opt out (persisted as `sync_system_clock_from_clients` under `server:` in the
 config file). A telescope connecting while the clock is `none` always logs a
 WARN. On an `rtc` host the line is an INFO only while something can still
@@ -382,10 +395,10 @@ If a body holds several spellings of one field, the first in the order listed
 is used. Values are checked before anything is applied or saved. Errors:
 
 - A value of the wrong type (`AllowedHosts` not a string, `HostCheckEnabled` not
-  a boolean or string): HTTP 200, `ErrorNumber` 1025, `Invalid value for
+  a boolean or string): HTTP 400, `ErrorNumber` 1025, `Invalid value for
   <name>`. A string that is not one of the four accepted for
-  `HostCheckEnabled`: `ErrorNumber` 1025, `Invalid value for parameter:
-  <name>`.
+  `HostCheckEnabled`: HTTP 400, `ErrorNumber` 1025, `Invalid value for
+  parameter: <name>`.
 - A `DiscoveryPort` that is not an integer from 1 to 65535: HTTP 400,
   `ErrorNumber` 1025, `DiscoveryPort must be an integer from 1 to 65535`.
 - More than 64 entries in `AllowedHosts`: HTTP 400, `ErrorNumber` 1025,
@@ -404,7 +417,7 @@ is used. Values are checked before anything is applied or saved. Errors:
   Nothing is changed. Use the server's IP address or add the name in the same
   request.
 - A body with none of `Location`, `ProfileName`, `SyncSystemClockFromClients`,
-  `HostCheckEnabled`, `AllowedHosts` or `DiscoveryPort`: `ErrorNumber` 1026 (`ValueNotSet`).
+  `HostCheckEnabled`, `AllowedHosts` or `DiscoveryPort`: HTTP 400, `ErrorNumber` 1026 (`ValueNotSet`).
 - The config file cannot be written: `ErrorNumber` 1280 (`DriverException`),
   `Failed to persist server settings: <reason>`; the running settings are not
   changed.

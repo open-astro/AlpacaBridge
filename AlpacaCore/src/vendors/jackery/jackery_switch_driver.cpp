@@ -55,7 +55,7 @@ namespace alpacacore::vendor::jackery {
 namespace {
 
 constexpr const char* kLogTag = "Jackery switch";
-constexpr const char* kDescriptionLead = "Jackery Explorer power station gauges over Bluetooth LE, serial ";
+constexpr const char* kDescriptionLead = "Jackery power station, serial ";
 
 // What a gauge reads from the status JSON, and how.
 enum class Source : std::uint8_t {
@@ -141,7 +141,10 @@ public:
           session_(std::move(link), clock),
           state_(
               clock_, state_poll_generation_, detail::poll_config<Frame>(kLogTag), [this] { return probe(); },
-              [this] { lose_shared_link(); }) {}
+              [this] { lose_shared_link(); }) {
+        seams_.connection_spawn.bind_sink(
+            [this](util::TestSpawn::Spawn spawn) { set_connection_spawn_for_testing(std::move(spawn)); });
+    }
 
     ~JackerySwitchDriver() override {
         // Blocks new connection tasks, then joins the in-flight one: first, before members the task touches die.
@@ -201,12 +204,7 @@ public:
         std::lock_guard<std::mutex> transition(transition_mutex_);
         if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) return;
         const bool live = connected_.load() && session_.alive() && !state_.link_lost();
-        if (connected && consume_pending_disconnect(live)) {
-            // A newer Disconnect wins. Over a lost link Connected already reads false, but a session is still held:
-            // tear it down, or LinkFault would keep the loss text and the hold would stay (decision 0009 rule 4).
-            if (connected_.load() || session_.current()) teardown();
-            return;
-        }
+        if (connected && consume_pending_disconnect(live)) return;
         // A connect is a no-op only on a live link; a lost one relinks (decision 0009 rule 4). A disconnect is a no-op
         // only when nothing is held.
         if (connected ? live : !connected_.load() && !session_.current()) return;
@@ -264,6 +262,9 @@ public:
         if (!std::isfinite(value)) {
             throw AlpacaException("Switch value must be a finite number", AlpacaError::InvalidValue);
         }
+        if (value < gauge(id).min || value > gauge(id).max) {
+            throw AlpacaException("Switch value out of range", AlpacaError::InvalidValue);
+        }
         refuse_write(id);
     }
 
@@ -302,9 +303,8 @@ public:
     // Test seams (jackery_switch_driver.h).
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at() { return session_.consume_link_lost_at(); }
     void set_poll_paused(bool paused) { state_.pause_for_testing(paused); }
-    void set_connection_spawn(std::function<std::thread(std::function<void()>)> spawn) {
-        set_connection_spawn_for_testing(std::move(spawn));
-    }
+    // The test seams, for seams_for_testing().
+    JackerySwitchSeams& seams() { return seams_; }
 
 private:
     // One poll: each gauge's value (nullopt when the unit did not send it) and the unit's fault code.
@@ -413,11 +413,11 @@ private:
 
     void clear_connect_state() { clamp_logged_.store(false); }
 
-    // "; unit reports fault code N" while the last frame carries a fault code, else empty.
+    // "; fault code N" while the last frame carries a fault code, else empty.
     std::string fault_code_note() const {
         const auto reading = state_.read();
         if (!reading || reading->value.error_code == 0) return {};
-        return "; unit reports fault code " + std::to_string(reading->value.error_code);
+        return "; fault code " + std::to_string(reading->value.error_code);
     }
 
     std::string first_poll_fault() const {
@@ -468,6 +468,7 @@ private:
 
     util::TaskClock& clock_;
     const int device_number_;
+    JackerySwitchSeams seams_;  // test seams, bound in the constructor; empty in production
     std::atomic<bool> connected_{false};
     std::atomic<bool> identified_{false};    // a Connect has identified the unit: the Name carries the model
     std::atomic<bool> clamp_logged_{false};  // one DEBUG line per connect for a reading outside its range
@@ -504,8 +505,8 @@ void set_poll_paused_for_testing(SwitchDriver& driver, bool paused) {
     dynamic_cast<JackerySwitchDriver&>(driver).set_poll_paused(paused);
 }
 
-void set_connection_spawn_for_testing(SwitchDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
-    dynamic_cast<JackerySwitchDriver&>(driver).set_connection_spawn(std::move(spawn));
+JackerySwitchSeams& seams_for_testing(SwitchDriver& driver) {
+    return dynamic_cast<JackerySwitchDriver&>(driver).seams();
 }
 
 }  // namespace alpacacore::vendor::jackery

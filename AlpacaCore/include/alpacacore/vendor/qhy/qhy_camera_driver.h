@@ -14,6 +14,7 @@
 
 #include <alpacacore/camera_driver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 #include <alpacacore/vendor/qhy/qhy_sdk_wrapper.h>
 
 #include <chrono>
@@ -22,7 +23,6 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <thread>
 
 namespace alpacacore::vendor::qhy {
 
@@ -94,32 +94,28 @@ std::unique_ptr<CameraDriver> create_qhy_camera(int device_number, const std::st
                                                 std::chrono::seconds watchdog_margin = std::chrono::seconds(60),
                                                 util::TaskClock& clock = util::default_task_clock());
 
-/**
- * @brief Test-only seam (#2431): runs `hook` inside a disconnect, after it has stopped the exposure (or ended a
- * start still reserved) and released the state lock, and before it closes the capture session and joins the body.
- *
- * No SDK call runs there, so FakeQHYSDK::before_call cannot hold it open. The hook runs on the disconnecting thread
- * with only `transition_mutex_` held, so a StartExposure (which never takes that lock) can finish in the window. It
- * must not call back into the driver's connect or disconnect, and a hook that blocks must be released before the
- * driver is destroyed. Empty by default; an empty `hook` clears it. A driver that is not a QHY camera is ignored.
- */
-void set_disconnect_stop_hook_for_testing(CameraDriver& driver, std::function<void()> hook);
+/// Test seams of the QHY camera (issue #3887): each field is one hook point or one slot's thread factory. Empty in
+/// production.
+struct QhyCameraSeams {
+    /// Inside a disconnect, after it has stopped the exposure (or ended a start still reserved) and released the state
+    /// lock, and before it closes the capture session and joins the body (#2431). No SDK call runs there, so
+    /// FakeQHYSDK::before_call cannot hold it open. Only `transition_mutex_` is held, so a StartExposure (which never
+    /// takes that lock) can finish in the window. It must not call back into the driver's connect or disconnect, and a
+    /// hook that blocks must be released before the driver is destroyed.
+    util::TestHook<void()> disconnect_stop;
+    /// In ReadoutMode's setter, after its range check under the state lock and before it takes the configuration I/O
+    /// lock, with no driver lock held, so a case can disconnect and reconnect in that window (#2887).
+    util::TestHook<void()> readout_mode_io_wait;
 
-/**
- * @brief Test-only seams (#2887): replace how the PulseGuide slot, or the 1 s poll's slot (the telemetry of a cooled
- * camera, the USB check of an uncooled one, #3897), starts its body thread
- * (util::AsyncOperation::set_spawn_for_testing()), so a case can refuse the thread. Call before the first PulseGuide,
- * or before the connect that starts the poll. A driver that is not a QHY camera is ignored.
- */
-void set_pulse_spawn_for_testing(CameraDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
-void set_telemetry_spawn_for_testing(CameraDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
+    /// The PulseGuide slot (#2887). Set it before the first PulseGuide.
+    util::TestSpawn pulse_spawn;
+    /// The slot of the 1 s poll (#2887): the telemetry of a cooled camera, the USB check of an uncooled one (#3897).
+    /// Set it before the connect that starts the poll.
+    util::TestSpawn telemetry_spawn;
+};
 
-/**
- * @brief Test-only seam (#2887): ReadoutMode's setter runs `hook` after its range check under the state lock and
- * before it takes the configuration I/O lock, with no driver lock held, so a case can disconnect and reconnect in
- * that window. Empty by default. A driver that is not a QHY camera is ignored.
- */
-void set_readout_mode_io_wait_hook_for_testing(CameraDriver& driver, std::function<void()> hook);
+/// The seams of a driver from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+QhyCameraSeams& seams_for_testing(CameraDriver& driver);
 
 /// Test seam (issue #3254): reads and clears the loss stamp (decision 0009 rule 3) of a driver from the factories.
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CameraDriver& driver);
