@@ -7470,22 +7470,28 @@ TEST_CASE("Bisque owed stop - a disconnect before the next stop of a slew leaves
 }
 
 TEST_CASE("Bisque owed stop - a slew that ended or that TheSkyX replaced leaves no stop to the next connect (#4012)",
-          "[bisque][telescope][goto-safety][taskclock][link-lost]") {
+          "[bisque][telescope][goto-safety][park][findhome][taskclock][link-lost]") {
     OwedSlewStop rig;
-    const bool replaced = GENERATE(false, true);
-    CAPTURE(replaced);
-    if (replaced) {
-        REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(6.5, 25.0));
-    } else {
+    rig.mount.park_polls_needed = 100000;
+    rig.mount.find_home_ms = 600000;
+    SECTION("the stop 10 s later verified") {
         rig.clock.advance(std::chrono::seconds(11));
         poll_now(*rig.driver);
-        REQUIRE(fails_with(rig, "the driver stopped the mount"));  // the stop 10 s later verified
+        REQUIRE(fails_with(rig, "the driver stopped the mount"));
+        CHECK_FALSE(rig.mount.slewing.load());
+    }
+    SECTION("a slew") { REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(6.5, 25.0)); }
+    SECTION("a Park") { REQUIRE_NOTHROW(rig.driver->park()); }
+    SECTION("a FindHome") {
+        const auto waits = rig.clock.wait_count();
+        REQUIRE_NOTHROW(rig.driver->find_home());
+        REQUIRE(rig.clock.wait_for_wait_count(waits + 1, std::chrono::seconds(5)));  // the body has noted the send
+        REQUIRE(rig.mount.find_home_commands.load() == 1);
     }
     const int aborts = rig.mount.abort_commands.load();
     rig.driver->set_connected(false);
     rig.connect();
     CHECK(rig.mount.abort_commands.load() == aborts);
-    CHECK(rig.mount.slewing.load() == replaced);
 }
 
 TEST_CASE("Bisque owed stop - a session that ends while a Park or FindHome deadline stop verifies leaves it (#4012)",
@@ -7568,6 +7574,45 @@ TEST_CASE("Bisque owed stop - a slew TheSkyX refuses keeps the stop of the slew 
         REQUIRE_NOTHROW(disconnected.get());
         check_connect_sends_first(rig, {"Abort"});
     }
+}
+
+TEST_CASE("Bisque owed stop - a slew that lands after a failed AbortSlew leaves no stop to the next connect (#4012)",
+          "[bisque][telescope][goto-safety][taskclock][link-lost]") {
+    ClockedBisque rig;
+    rig.mount.slew_polls_needed = 100000;
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(6.0, 25.0));
+    rig.clock.advance(std::chrono::seconds(20));
+    rig.mount.fail_abort = true;
+    CHECK_THROWS(rig.driver->abort_slew());
+    rig.mount.fail_abort = false;
+    REQUIRE_NOTHROW(rig.driver->move_axis(0, 0.0));  // clears the stored failure; the slew runs on
+    rig.mount.ra_hours = 6.0;
+    rig.mount.dec_degrees = 25.0;
+    rig.mount.slew_polls_needed = 0;
+    for (int i = 0; i < 3; ++i) {
+        poll_now(*rig.driver);
+        rig.clock.advance(std::chrono::seconds(1));
+    }
+    REQUIRE_FALSE(rig.driver->get_slewing());
+    const int aborts = rig.mount.abort_commands.load();
+    rig.driver->set_connected(false);
+    rig.connect();
+    CHECK(rig.mount.abort_commands.load() == aborts);
+}
+
+TEST_CASE("Bisque owed stop - a slew TheSkyX refuses keeps the stop of the FindHome before it (#4012)",
+          "[bisque][telescope][findhome][goto-safety][taskclock][link-lost]") {
+    ClockedBisque rig;
+    rig.mount.find_home_ms = 600000;
+    REQUIRE_NOTHROW(rig.driver->find_home());
+    REQUIRE(wait_real([&] { return rig.mount.find_home_commands.load() == 1; }));
+    REQUIRE(rig.clock.wait_for_waiters(1, std::chrono::seconds(5)));  // the body has noted the send
+    rig.mount.fail_abort = true;
+    CHECK_THROWS(rig.driver->abort_slew());
+    rig.mount.reject_slew = true;
+    CHECK_THROWS(rig.driver->slew_to_coordinates_async(14.0, -30.0));
+    rig.driver->set_connected(false);
+    check_connect_sends_first(rig, {"Abort"});
 }
 
 TEST_CASE("Bisque refused retarget - the slew in flight lands on its own target, with no error (#4012)",

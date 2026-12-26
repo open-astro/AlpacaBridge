@@ -2555,7 +2555,7 @@ private:
     // mount may be moving, so Slewing keeps reporting it. Under mutex_.
     void retry_failed_slew_stop_locked(const std::string& reason) {
         slewing_cached_ = true;
-        arm_owed_slew_stop_locked(kFailedStopRetry, reason);
+        arm_slew_stop_locked(kFailedStopRetry, reason);  // still owed (slew_stop_owed_)
     }
 
     // ── The slew stop (#2410, #2699) ──────────────────────────────────────────────────────────────────────────────
@@ -3007,7 +3007,6 @@ private:
         end_locked();
         drop_poll_in_flight_locked();
         if (stop_failure.empty()) {
-            slew_stop_owed_ = false;
             motion_error_ = timed_out + "; the driver stopped the mount";
             if (info_on_success) {
                 ALPACA_LOG_INFO("Bisque", motion_error_);
