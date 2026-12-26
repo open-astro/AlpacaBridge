@@ -2608,6 +2608,29 @@ TEST_CASE("Celestron FindHome - the failure stops still go out when Park cannot 
     driver->set_connected(false);
 }
 
+// #4029: the stop that the poll sends for a failed FindHome gets no answer, and the client disconnects.
+TEST_CASE("Celestron FindHome - a failure stop that the mount never answered is sent by the next Connect (#4029)",
+          "[celestron][telescope][snapshot][iolock]") {
+    FakeTaskClock clock;
+    auto st = std::make_shared<SnapshotMount>();
+    alpacacore::test::FakeMountServer server([st](const std::string& c) { return snapshot_reply(*st, c); });
+    REQUIRE(server.ok());
+    auto driver = snapshot_driver(server, clock);
+    REQUIRE(driver->get_connected());
+    cel::set_status_poll_paused_for_testing(*driver, true);
+    driver->find_home();
+    st->level_mute = true;
+    st->m_mute = true;
+    for (int i = 0; i < 3; ++i) (void)cel::poll_status_now_for_testing(*driver);  // the third failure sends the stop
+    REQUIRE(st->m_count.load() == 1);
+    driver->set_connected(false);
+    st->level_mute = false;
+    st->m_mute = false;
+    driver->set_connected(true);
+    CHECK(st->m_count.load() == 2);
+    driver->set_connected(false);
+}
+
 // A connect whose post-open init throws (the time write goes unanswered) closes the link again and leaves
 // Connected false, so a retry opens it afresh.
 TEST_CASE("Celestron connect - a failed time write closes the link and leaves Connected false",

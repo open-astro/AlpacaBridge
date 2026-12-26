@@ -5710,6 +5710,96 @@ TEST_CASE("OnStep Telescope Driver - a configured 2 degree sync bound refuses 2.
     rig.driver->set_connected(false);
 }
 
+// #4029: a stop that no check has verified when the client disconnects is sent first by the next Connect. The clock
+// stands after the AbortSlew unless the case steps it, so its check cannot verify the stop.
+TEST_CASE("OnStep Telescope Driver - the next Connect sends a stop that was not verified (#4029)",
+          "[onstep][telescope][unit][goto-safety]") {
+    enum class Then : std::uint8_t { Disconnect, Ignored, Verified, Polled, Goto, Park, Parked, Home, AtHome };
+    const auto then = GENERATE(Then::Disconnect, Then::Ignored, Then::Verified, Then::Polled, Then::Goto, Then::Park,
+                               Then::Parked, Then::Home, Then::AtHome);
+    CAPTURE(then);
+    BoundedOnStep rig;
+    auto& driver = *rig.driver;
+    rig.mount->set_status("pEW180#");  // a GOTO, of another client too
+    rig.poll_after(std::chrono::seconds(1));
+    REQUIRE(rig.start_and_wait_parked([&] { driver.abort_slew(); }));
+    REQUIRE(rig.mount->count(":Q#") == 1);
+    if (then != Then::Disconnect && then != Then::Ignored) rig.mount->set_status("NpEW180#");
+    if (then == Then::Verified) alpacacore::vendor::onstep::set_status_poll_paused_for_testing(driver, true);
+    if (then == Then::Ignored) {
+        rig.run_stop_check();
+    } else if (then == Then::Verified) {  // with no poll, which would end the record too
+        for (int step = 0; step < 20; ++step) {
+            rig.clock.advance(std::chrono::milliseconds(250));
+            (void)rig.clock.wait_for_woken_settled(std::chrono::seconds(5));
+        }
+    } else if (then == Then::Polled) {  // the MoveAxis ends the check with no verdict
+        REQUIRE_NOTHROW(driver.move_axis(1, 1.0));
+        REQUIRE_NOTHROW(driver.move_axis(1, 0.0));
+        for (int n = 0; n < 4; ++n) rig.poll_after(std::chrono::seconds(1));
+    } else if (then == Then::Goto) {
+        REQUIRE_NOTHROW(driver.slew_to_coordinates_async(12.0, 45.0));
+    } else if (then == Then::Park || then == Then::Parked) {
+        if (then == Then::Parked) rig.mount->set_status("nPEW180#");
+        REQUIRE_NOTHROW(driver.park());
+    } else if (then == Then::Home || then == Then::AtHome) {
+        if (then == Then::AtHome) rig.mount->set_status("NpHEW180#");
+        REQUIRE_NOTHROW(driver.find_home());
+    }
+    driver.set_connected(false);
+    const auto stops = rig.mount->count(":Q#");
+    REQUIRE(stops == (then == Then::Ignored ? 3 : 1));
+    driver.set_connected(true);
+    CHECK(rig.mount->count(":Q#") == stops + (then == Then::Disconnect || then == Then::Ignored ? 1 : 0));
+}
+
+TEST_CASE("OnStep Telescope Driver - the stop of a mount at rest is not sent again by the next Connect (#4029)",
+          "[onstep][telescope][unit][goto-safety]") {
+    const bool then_moves = GENERATE(false, true);
+    CAPTURE(then_moves);
+    BoundedOnStep rig;
+    REQUIRE(rig.start_and_wait_parked([&] { rig.driver->abort_slew(); }));
+    if (then_moves) {  // the check finds the mount slewing: its own resend is owed
+        rig.mount->set_status("pEW180#");
+        rig.run_stop_check();
+    }
+    rig.driver->set_connected(false);
+    const auto stops = rig.mount->count(":Q#");
+    REQUIRE(stops == (then_moves ? 3 : 1));
+    rig.driver->set_connected(true);
+    CHECK(rig.mount->count(":Q#") == stops + (then_moves ? 1 : 0));
+}
+
+// #1289 item 5, #4029: the next Connect repeats a stop that no check verified, but only the stop of a Park ends a Park.
+TEST_CASE("OnStep Telescope Driver - a stop owed for a GOTO leaves a Park running, and that of a Park does not (#4029)",
+          "[onstep][telescope][unit][goto-safety]") {
+    enum class Stopped : std::uint8_t { Goto, Park, ParkThenGoto };
+    const auto stopped = GENERATE(Stopped::Goto, Stopped::Park, Stopped::ParkThenGoto);
+    CAPTURE(stopped);
+    BoundedOnStep rig;
+    auto& driver = *rig.driver;
+    if (stopped != Stopped::Goto) {
+        REQUIRE_NOTHROW(driver.park());
+        REQUIRE(rig.start_and_wait_parked([&] { driver.abort_slew(); }));
+        if (stopped == Stopped::ParkThenGoto) rig.run_stop_check();  // that stop is verified
+    }
+    if (stopped != Stopped::Park) {
+        rig.mount->set_status("pEW180#");
+        rig.poll_after(std::chrono::seconds(1));
+        REQUIRE_NOTHROW(driver.abort_slew());
+    }
+    driver.set_connected(false);
+    rig.mount->set_status("nIEW180#");  // it parks
+    const auto stops = rig.mount->count(":Q#");
+    driver.set_connected(true);
+    CHECK(rig.mount->count(":Q#") == stops + (stopped == Stopped::Park ? 1 : 0));
+    if (stopped == Stopped::Park) return;
+    driver.set_connected(false);
+    rig.mount->set_status("pEW180#");  // a GOTO of another client
+    driver.set_connected(true);
+    CHECK(rig.mount->count(":Q#") == stops);  // the stop is not owed any more
+}
+
 // #2406: AbortSlew during a home search (:GU# 'h', a guide move with home sensors) is checked like any other stop.
 TEST_CASE("OnStep Telescope Driver - an AbortSlew during a home search is checked",
           "[onstep][telescope][unit][goto-safety]") {
