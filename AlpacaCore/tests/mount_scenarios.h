@@ -951,6 +951,7 @@ private:
                  m.poll();
                  m.poll();
                  m.miss_stops(true);
+                 const double target = m.state().dec_degrees < -60 ? -50 : -75;  // of the slew below
                  m.other_client_slews();  // no poll reads it before the AbortSlew
                  m.call([&] { m.driver().abort_slew(); });
                  int step = 0;
@@ -959,6 +960,7 @@ private:
                  m.miss_stops(false);
                  REQUIRE(m.state().slewing);
                  require_connect_stops(m);
+                 REQUIRE(std::abs(m.state().dec_degrees - target) > 1);  // stopped on the way, not landed
              }},
             {Scenario::LostRenewalKeepsCap, "A second MoveAxis whose stop is lost leaves the axis bounded (#3921)",
              [](MountSequence& m, const ScenarioTable&) {

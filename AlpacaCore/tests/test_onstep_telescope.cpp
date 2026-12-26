@@ -5874,12 +5874,13 @@ TEST_CASE("OnStep Telescope Driver - a stop owed for another motion leaves a Par
         Goto,            // by an AbortSlew
         GotoBeforePark,  // by the client's own Park, whose reply is lost with the link
         VerifiedPark,    // the check verified the stop, and the link is lost after that
+        GotoAfterPark,   // the check verified the stop of a Park, and a later AbortSlew stops a GOTO
         Park,
         ParkTwice,  // two AbortSlews, and nothing has read the mount between them
         ForeignPark
     };
     const auto stopped = GENERATE(Stopped::Jog, Stopped::Goto, Stopped::GotoBeforePark, Stopped::VerifiedPark,
-                                  Stopped::Park, Stopped::ParkTwice, Stopped::ForeignPark);
+                                  Stopped::GotoAfterPark, Stopped::Park, Stopped::ParkTwice, Stopped::ForeignPark);
     CAPTURE(stopped);
     const bool repeats = stopped == Stopped::Park || stopped == Stopped::ParkTwice || stopped == Stopped::ForeignPark;
     BoundedOnStep rig;
@@ -5899,12 +5900,18 @@ TEST_CASE("OnStep Telescope Driver - a stop owed for another motion leaves a Par
         if (stopped == Stopped::GotoBeforePark) {
             rig.server.hang_up_on(":hP");
             (void)alpacacore::test::error_code_of([&] { driver.park(); });
-        } else if (stopped == Stopped::VerifiedPark) {
+        } else if (stopped == Stopped::VerifiedPark || stopped == Stopped::GotoAfterPark) {
             REQUIRE(rig.start_and_wait_parked([&] { driver.abort_slew(); }));
             rig.run_stop_check();
             REQUIRE_FALSE(driver.get_slewing());
-            REQUIRE(rig.server.drop_connections());
-            REQUIRE(alpacacore::test::wait_until([&] { return !driver.get_connected(); }));
+            if (stopped == Stopped::GotoAfterPark) {
+                rig.mount->set_status("pEW180#");
+                rig.poll_after(std::chrono::seconds(1));
+                REQUIRE_NOTHROW(driver.abort_slew());
+            } else {
+                REQUIRE(rig.server.drop_connections());
+                REQUIRE(alpacacore::test::wait_until([&] { return !driver.get_connected(); }));
+            }
         } else {
             REQUIRE_NOTHROW(driver.abort_slew());
             if (stopped == Stopped::ParkTwice) REQUIRE_NOTHROW(driver.abort_slew());

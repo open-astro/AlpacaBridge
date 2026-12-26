@@ -5616,6 +5616,8 @@ TEST_CASE("SynScan async - a Disconnect during the check of a refused start's st
 // #4029: the next Connect would stop a GOTO that another client started since.
 TEST_CASE("SynScan AbortSlew - a stop that fails with the mount at rest is not sent by the next Connect (#4029)",
           "[synscan][telescope][goto-safety]") {
+    const bool sent_again = GENERATE(false, true);
+    CAPTURE(sent_again);
     alpacacore::test::FakeTaskClock clock;
     auto st = make_handset(clock);
     alpacacore::test::FakeMountServer server(st->responder());
@@ -5626,10 +5628,16 @@ TEST_CASE("SynScan AbortSlew - a stop that fails with the mount at rest is not s
             EHOSTUNREACH, [](const std::string& command) { return command.rfind('M', 0) == 0; });
         fault.arm();
         REQUIRE(alpacacore::test::error_code_of([&] { driver->abort_slew(); }) != 0);
+        if (!sent_again) driver->set_connected(false);
+    }
+    if (sent_again) {
+        alpacacore::test::call_stepping(clock, [&] { driver->abort_slew(); });
         driver->set_connected(false);
     }
+    const int stops = st->command_count('M');
+    CHECK(stops == (sent_again ? 1 : 0));
     alpacacore::test::call_stepping(clock, [&] { driver->set_connected(true); });
-    CHECK(st->command_count('M') == 0);
+    CHECK(st->command_count('M') == stops);
     driver->set_connected(false);
 }
 
