@@ -16,7 +16,9 @@ Before=openastro-guider.service openastroara-server.service
 [Service]
 Type=oneshot
 # The helper deletes the file when it is done, also when it could not put
-# everything back. A helper that is killed starts again, but not for ever.
-ExecStart=/bin/sh -c 'for try in 1 2 3; do [ ! -e /var/lib/alpacabridge-suite/put-back ] || /usr/bin/systemctl start alpacabridge-suite.service; done'
+# everything back. A helper that is killed starts again, but not for ever. One
+# that ends well and leaves the file was kept out by another package tool: then
+# the next start of the computer, or a person who presses again, goes on.
+ExecStart=/bin/sh -c 'for try in 1 2 3; do [ ! -e /var/lib/alpacabridge-suite/put-back ] || /usr/bin/systemctl start alpacabridge-suite.service && break; done'
 TimeoutStartSec=infinity
 SyslogIdentifier=alpacabridge-suite

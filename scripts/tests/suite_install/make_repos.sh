@@ -29,7 +29,17 @@ printf '%s\n' '#!/bin/sh' 'echo "$*" >>/t/events' >/usr/bin/event
 # shellcheck disable=SC2016 # expanded by the script
 printf '%s\n' '#!/bin/sh' '[ "$(cat /t/hold 2>/dev/null)" = "$1" ] && [ ! -e /t/held ] || exit 0' \
     'touch /t/held' 'sleep infinity || true' >/usr/bin/hold
-chmod 755 /usr/bin/event /usr/bin/hold
+# package-tool <seconds>: another package tool that works for so long, so nobody else gets a lock.
+cat >/usr/bin/package-tool <<'PY'
+#!/usr/bin/python3
+import fcntl, sys, time
+files = "/var/lib/apt/lists/lock", "/var/cache/apt/archives/lock", "/var/lib/dpkg/lock-frontend", "/var/lib/dpkg/lock"
+locks = [open(file, "w") for file in files]
+for lock in locks:
+    fcntl.lockf(lock, fcntl.LOCK_EX)
+time.sleep(float(sys.argv[1]))
+PY
+chmod 755 /usr/bin/event /usr/bin/hold /usr/bin/package-tool
 
 # --- packages: package <repo> <name> <version> [<daemon code or ''> [<control line>...]]
 # PREINST, FIRST_IN_POSTINST: more lines for its scripts.

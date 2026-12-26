@@ -304,14 +304,9 @@ case_no_openastro_source() {
   check "result" result_is internal
   check "nothing changed" nothing_changed
 }
+another_package_tool_works() { sh_box "package-tool $1 >/dev/null 2>&1 & sleep 0.5"; } # for so many seconds
 case_another_apt_is_working() {
-  sh_box "cat >/t/hold.py; python3 /t/hold.py & sleep 1" <<'PY'
-import fcntl, time
-locks = [open(p, "w") for p in ("/var/lib/apt/lists/lock", "/var/lib/dpkg/lock-frontend", "/var/cache/apt/archives/lock")]
-for lock in locks:
-    fcntl.lockf(lock, fcntl.LOCK_EX)
-time.sleep(8)
-PY
+  another_package_tool_works 8
   suite_start
   check "result" result_is success
   check "it waited" log_has "another package tool is working, waiting (1)"
@@ -348,6 +343,32 @@ case_a_cut_off_package_waits_for_free_space() {
   check "result" result_is not_enough_space
   check "dpkg did not go on" still_cut_off
   check "nothing changed" nothing_changed
+}
+case_a_cut_off_package_waits_for_another_package_tool() {
+  cut_off_package
+  another_package_tool_works 8
+  suite_start
+  check "result" result_is success
+  check "it waited, and asked the rig again before dpkg went on" log_order_is "=== AlpacaBridge says" "dpkg: error: dpkg frontend lock was locked by" \
+    "=== AlpacaBridge says" "Setting up other-package" "=== STEP: download"
+  check "all three parts run" all_installed
+}
+case_a_cut_off_package_and_a_package_tool_that_does_not_end() {
+  cut_off_package
+  another_package_tool_works 100
+  suite_start
+  check "result" result_is other_update_running
+  check "it stopped at check" step_is check
+  check "dpkg did not go on" still_cut_off
+  check "nothing changed" nothing_changed
+}
+case_dpkg_was_cut_off_when_every_package_was_done() {
+  # dpkg had written its last note and not yet taken it into its list: no package is unfinished, and apt does nothing.
+  sh_box "awk -v RS= '\$2 == \"alpacabridge\"' /var/lib/dpkg/status >/var/lib/dpkg/updates/0000"
+  check "no package is unfinished" sh_box "[ -z \"\$(dpkg --audit)\" ]"
+  suite_start
+  check "result" result_is success
+  check "all three parts run" all_installed
 }
 wait_for_slow_script() { sh_box "for i in \$(seq 600); do [ -e /t/once ] && break; sleep 0.1; done"; }
 case_stopped_during_the_install() {
@@ -400,7 +421,7 @@ for name in "${cases[@]}"; do
   # As debian/rules installs them; test_suite_install compares the two.
   sh_box "for i in \$(seq 100); do systemctl is-active -q fake-download-server alpacabridge 2>/dev/null && break; sleep 0.1; done
     install -D -m 755 /repo/debian/alpacabridge-suite-install /usr/libexec/alpacabridge/suite-install
-    sed -i 's/^HEALTH_WAIT=90$/HEALTH_WAIT=8/; s/^SERVER_WAIT=30$/SERVER_WAIT=10/; s/^DPKG_LOCK_WAIT=300$/DPKG_LOCK_WAIT=30/' /usr/libexec/alpacabridge/suite-install
+    sed -i 's/^HEALTH_WAIT=90$/HEALTH_WAIT=8/; s/^SERVER_WAIT=30$/SERVER_WAIT=10/; s/^DPKG_LOCK_WAIT=300$/DPKG_LOCK_WAIT=12/' /usr/libexec/alpacabridge/suite-install
     install -m 644 /repo/debian/alpacabridge-suite.service /repo/debian/alpacabridge-suite-repair.service /usr/lib/systemd/system/
     mkdir -p /usr/lib/systemd/system/multi-user.target.wants
     ln -s ../alpacabridge-suite-repair.service /usr/lib/systemd/system/multi-user.target.wants/ && systemctl daemon-reload"

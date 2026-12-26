@@ -887,8 +887,8 @@ int main() {
         EXPECT(unit.find("\nStateDirectory=" + journal.parent_path().filename().string() + "\n") != std::string::npos);
         EXPECT(repair.find("\nConditionPathExists=" + journal.string() + "\n") != std::string::npos);
         // The repair starts the same unit, before the two parts that must not run until it is over, and after a kill.
-        EXPECT(repair.find("/usr/bin/systemctl start " + std::string(alpacahttp::util::kSuiteInstallerUnit) + ";") !=
-               std::string::npos);
+        EXPECT(repair.find("/usr/bin/systemctl start " + std::string(alpacahttp::util::kSuiteInstallerUnit) +
+                           " && break;") != std::string::npos);
         EXPECT(repair.find("\nBefore=openastro-guider.service openastroara-server.service\n") != std::string::npos);
         EXPECT(unit.find("\nOnFailure=alpacabridge-suite-repair.service\n") != std::string::npos);
         // The marker lines, as the daemon reads them.

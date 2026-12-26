@@ -479,6 +479,39 @@ case_update_settings_cannot_go_back() {
   check "the archives are still kept" sh_box "[ -e /var/lib/alpacabridge-suite/settings-not-restored/_var_lib_openastro-guider.tar ]"
 }
 
+# --- another package tool holds dpkg's lock on the way back ---------------------------
+goes_back_while_another_package_tool_works() { # for so many seconds
+  repo server-dead
+  hold_tool systemctl 'systemctl stop alpacabridge.service' after
+  suite_start --no-block
+  check "it is on the way back" wait_for_the_hold
+  another_package_tool_works "$1"
+  sh_box "pkill -x sleep"
+  suite_wait
+  check "dpkg was locked" log_has "was locked by"
+}
+# The run is not over: no result, and what the next start needs is there. What can run does.
+the_way_back_waits() {
+  check "no result line" sh_box "! grep -q RESULT ${LOG}"
+  check "the next start can go on" sh_box "cd /var/lib/alpacabridge-suite && [ -e put-back ] && [ \"\$(ls old | wc -l)\" = 3 ]"
+  check "one try, not one after the other" sh_box "sleep 2; ! systemctl is-active -q alpacabridge-suite-repair && [ \"\$(grep -c 'PUT BACK: running' ${LOG})\" = 1 ]"
+}
+case_update_another_package_tool_works_on_the_way_back() {
+  goes_back_while_another_package_tool_works 8
+  check "result" result_is start_failed
+  check "the way back is told" put_back_is "done"
+  check "the old set is back and runs" old_set_is_back
+  check "nothing is left" state_is_tidy
+}
+case_update_a_package_tool_that_does_not_end_on_the_way_back() {
+  goes_back_while_another_package_tool_works 100
+  the_way_back_waits
+  check "what can run does" sh_box "systemctl is-active -q alpacabridge && systemctl is-active -q openastro-guider"
+  sh_box "pkill -f package-tool"
+  suite_start
+  went_back
+}
+
 # --- a power cut at each step -------------------------------------------------------
 case_update_cut_at_check() {
   repo changing
@@ -584,6 +617,17 @@ case_update_cut_again_during_the_repair() {
   docker start "${BOX}" >/dev/null
   check "it came to the settings" wait_for_the_hold
   check "nobody can use the rig yet" sh_box "! systemctl is-active -q openastroara-server openastro-guider"
+  power_cut
+  went_back_after_the_cut
+}
+case_update_cut_and_a_package_tool_at_the_next_start() {
+  repo changing
+  sh_box "printf '[Unit]\nDefaultDependencies=no\nBefore=alpacabridge-suite-repair.service\nConditionPathExists=/t/package-tool\n[Service]\nExecStart=/usr/bin/package-tool 100\n[Install]\nWantedBy=sysinit.target\n' \
+    >/etc/systemd/system/package-tool.service; systemctl enable package-tool.service 2>/dev/null; touch /t/package-tool"
+  cut_at alpacabridge-7.2.0-postinst
+  the_way_back_waits
+  check "all three run" all_run
+  sh_box "rm /t/package-tool"
   power_cut
   went_back_after_the_cut
 }

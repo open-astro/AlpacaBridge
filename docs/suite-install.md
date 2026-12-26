@@ -88,10 +88,15 @@ helper never stops the mount, an exposure or a plan.
 **Packages that were left half configured.** Until dpkg has finished them, apt
 does nothing at all, not even a download, whatever package it is. So this is the
 one thing that changes the board before step 4. It runs after the free space and
-the rig were checked, and only when `dpkg --audit` finds such a package. It
-is `dpkg --configure -a`: it finishes every package that dpkg was working on,
-which can be another one than the three, also a kernel, and it can restart
-services.
+the rig were checked, and only when there is such a package, or when dpkg was cut
+off before it wrote its own list. It is `dpkg --configure -a`: it finishes every
+package that dpkg was working on, which can be another one than the three, also
+a kernel, and it can restart services.
+
+**Another package tool is at work.** In step 1 and on the way back, the helper
+waits up to five minutes for dpkg's lock, because dpkg itself does not wait. In
+step 1 it asks the rig again before each try, and a run that never gets the lock
+ends with `other_update_running`. For the way back, see below.
 
 The Debian package lists are refreshed only when the parts cannot be installed
 with the lists the board has (a new image has none, and old lists name files
@@ -152,6 +157,12 @@ The old packages come from the download server, or from apt's own cache. When
 there is no old package of a part, the update goes on without it. The other
 parts go back all the same, and the way back then counts as failed.
 
+When another package tool holds dpkg's lock for more than five minutes, the way
+back is not over. The services are started as they are, and the transcript gets
+no `RESULT` line. The file `put-back`, the old packages and the settings stay, so
+the next run goes on: a client starts it again, or the board starts. Settings
+that somebody changes until then are lost, because the saved ones still come back.
+
 ### A power cut
 
 The helper writes the file `/var/lib/alpacabridge-suite/put-back` right before
@@ -160,7 +171,7 @@ every start of the helper goes back and does nothing else.
 `alpacabridge-suite-repair.service` starts the helper when the board starts and
 the file is there. Ara Guider and Ara Server wait for it, so nobody uses the rig
 before the old versions are back. It needs no network. The same unit runs when
-the helper itself was killed or stopped.
+the helper itself was killed or stopped, up to three times.
 
 Before the first change nothing has to go back, and no file is written: a board
 that loses its power then starts with the old versions as they were.
@@ -190,8 +201,9 @@ the run was cut off (`interrupted`). When systemd says that the unit failed, two
 more reasons are possible: `not_enough_space` when the log's disk has less than
 200 MB free, since a full disk takes no result line either, and `internal` when
 the transcript is empty. While the file `put-back` is there, the daemon says
-that the way back runs. When the unit has not started after a minute, it says
-that the update failed, and a client can start it again.
+that the way back runs. When the unit does not run for a minute, it says that the
+update failed and that the old versions are not back, and a client can start it
+again.
 
 ## API
 
