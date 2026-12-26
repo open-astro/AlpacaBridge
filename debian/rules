@@ -214,12 +214,18 @@ override_dh_auto_install:
 	  $(STAGING)/usr/libexec/alpacabridge/set-update-channel
 	install -D -m 644 $(CURDIR)/debian/alpacabridge-channel@.service \
 	  $(STAGING)/usr/lib/systemd/system/alpacabridge-channel@.service
-	# Suite install helper (docs/suite-install.md): the missing Ara parts; also
-	# kept out of the snippets.
+	# Suite install helper (docs/suite-install.md): installs and updates the
+	# three parts; also kept out of the snippets. The repair unit does nothing
+	# unless an update was cut off, so it is always on, by a link in the package.
 	install -D -m 755 $(CURDIR)/debian/alpacabridge-suite-install \
 	  $(STAGING)/usr/libexec/alpacabridge/suite-install
 	install -D -m 644 $(CURDIR)/debian/alpacabridge-suite.service \
 	  $(STAGING)/usr/lib/systemd/system/alpacabridge-suite.service
+	install -D -m 644 $(CURDIR)/debian/alpacabridge-suite-repair.service \
+	  $(STAGING)/usr/lib/systemd/system/alpacabridge-suite-repair.service
+	install -d $(STAGING)/usr/lib/systemd/system/multi-user.target.wants
+	ln -sf ../alpacabridge-suite-repair.service \
+	  $(STAGING)/usr/lib/systemd/system/multi-user.target.wants/alpacabridge-suite-repair.service
 	install -D -m 644 $(CURDIR)/debian/alpacabridge-update.polkit-rules \
 	  $(STAGING)/usr/share/polkit-1/rules.d/50-alpacabridge-update.rules
 
@@ -251,7 +257,7 @@ override_dh_auto_clean:
 # `deb-systemd-invoke restart alpacabridge-update.service` -- from inside the
 # apt run that unit is executing (docs/software-update.md). The channel
 # helper template (alpacabridge-channel@.service) and the suite unit
-# (alpacabridge-suite.service) are left out the same way.
+# (alpacabridge-suite.service) with its repair unit are left out the same way.
 override_dh_installsystemd:
 	dh_installsystemd alpacabridge.service
 

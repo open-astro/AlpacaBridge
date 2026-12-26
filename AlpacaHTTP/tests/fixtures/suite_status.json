@@ -1,15 +1,17 @@
 {
   "missing": {
-    "ContractVersion": 1,
+    "ContractVersion": 2,
     "Packages": [
-      {"Name": "alpacabridge", "Title": "AlpacaBridge", "InstalledVersion": "7.1.0", "LatestVersion": "7.1.0"},
-      {"Name": "openastroara-server", "Title": "Ara Server", "InstalledVersion": null, "LatestVersion": "0.9.0"},
-      {"Name": "openastro-guider", "Title": "Ara Guider", "InstalledVersion": null, "LatestVersion": "3.1.0"}
+      {"Name": "alpacabridge", "Title": "AlpacaBridge", "InstalledVersion": "7.1.0", "LatestVersion": "7.1.0", "UpdateAvailable": false},
+      {"Name": "openastroara-server", "Title": "Ara Server", "InstalledVersion": null, "LatestVersion": "0.9.0", "UpdateAvailable": false},
+      {"Name": "openastro-guider", "Title": "Ara Guider", "InstalledVersion": null, "LatestVersion": "3.1.0", "UpdateAvailable": false}
     ],
     "Missing": ["openastroara-server", "openastro-guider"],
+    "UpdateAvailable": false,
     "CheckedAt": 1790535600,
     "CheckInProgress": false,
     "CheckError": null,
+    "CheckErrorCode": null,
     "CanInstall": true,
     "BlockedCode": null,
     "BlockedText": null,
@@ -18,46 +20,138 @@
       "Step": null,
       "StepIndex": 0,
       "StepCount": 6,
+      "StartedAt": null,
+      "PutBack": null,
+      "FailureCode": null,
+      "Detail": "",
+      "Log": ""
+    }
+  },
+  "update_available": {
+    "ContractVersion": 2,
+    "Packages": [
+      {"Name": "alpacabridge", "Title": "AlpacaBridge", "InstalledVersion": "7.1.0", "LatestVersion": "7.2.0", "UpdateAvailable": true},
+      {"Name": "openastroara-server", "Title": "Ara Server", "InstalledVersion": "0.9.0", "LatestVersion": "0.9.1", "UpdateAvailable": true},
+      {"Name": "openastro-guider", "Title": "Ara Guider", "InstalledVersion": "3.1.0", "LatestVersion": "3.1.0", "UpdateAvailable": false}
+    ],
+    "Missing": [],
+    "UpdateAvailable": true,
+    "CheckedAt": 1798215600,
+    "CheckInProgress": false,
+    "CheckError": null,
+    "CheckErrorCode": null,
+    "CanInstall": true,
+    "BlockedCode": null,
+    "BlockedText": null,
+    "Installer": {
+      "State": "idle",
+      "Step": null,
+      "StepIndex": 0,
+      "StepCount": 6,
+      "StartedAt": null,
+      "PutBack": null,
+      "FailureCode": null,
+      "Detail": "",
+      "Log": ""
+    }
+  },
+  "up_to_date": {
+    "ContractVersion": 2,
+    "Packages": [
+      {"Name": "alpacabridge", "Title": "AlpacaBridge", "InstalledVersion": "7.2.0", "LatestVersion": "7.2.0", "UpdateAvailable": false},
+      {"Name": "openastroara-server", "Title": "Ara Server", "InstalledVersion": "0.9.1", "LatestVersion": "0.9.1", "UpdateAvailable": false},
+      {"Name": "openastro-guider", "Title": "Ara Guider", "InstalledVersion": "3.1.0", "LatestVersion": "3.1.0", "UpdateAvailable": false}
+    ],
+    "Missing": [],
+    "UpdateAvailable": false,
+    "CheckedAt": 1798215600,
+    "CheckInProgress": false,
+    "CheckError": null,
+    "CheckErrorCode": null,
+    "CanInstall": false,
+    "BlockedCode": "nothing_missing",
+    "BlockedText": "Everything is installed.",
+    "Installer": {
+      "State": "idle",
+      "Step": null,
+      "StepIndex": 0,
+      "StepCount": 6,
+      "StartedAt": null,
+      "PutBack": null,
       "FailureCode": null,
       "Detail": "",
       "Log": ""
     }
   },
   "running": {
-    "ContractVersion": 1,
+    "ContractVersion": 2,
     "Packages": [
-      {"Name": "alpacabridge", "Title": "AlpacaBridge", "InstalledVersion": "7.1.0", "LatestVersion": "7.1.0"},
-      {"Name": "openastroara-server", "Title": "Ara Server", "InstalledVersion": null, "LatestVersion": "0.9.0"},
-      {"Name": "openastro-guider", "Title": "Ara Guider", "InstalledVersion": null, "LatestVersion": "3.1.0"}
+      {"Name": "alpacabridge", "Title": "AlpacaBridge", "InstalledVersion": "7.2.0", "LatestVersion": null, "UpdateAvailable": false},
+      {"Name": "openastroara-server", "Title": "Ara Server", "InstalledVersion": "0.9.0", "LatestVersion": null, "UpdateAvailable": false},
+      {"Name": "openastro-guider", "Title": "Ara Guider", "InstalledVersion": "3.1.0", "LatestVersion": null, "UpdateAvailable": false}
     ],
-    "Missing": ["openastroara-server", "openastro-guider"],
-    "CheckedAt": 1790535600,
+    "Missing": [],
+    "UpdateAvailable": false,
+    "CheckedAt": null,
     "CheckInProgress": false,
     "CheckError": null,
+    "CheckErrorCode": null,
     "CanInstall": false,
     "BlockedCode": "other_update_running",
     "BlockedText": "The installation is already running.",
     "Installer": {
       "State": "running",
-      "Step": "download",
-      "StepIndex": 2,
+      "Step": "install",
+      "StepIndex": 4,
       "StepCount": 6,
+      "StartedAt": 1798216568,
+      "PutBack": null,
       "FailureCode": null,
-      "Detail": "Downloading.",
-      "Log": "=== STEP: check 2026-12-25T16:36:10Z\n=== STEP: download 2026-12-25T16:36:11Z\n"
+      "Detail": "Installing.",
+      "Log": "=== AlpacaBridge suite install started 2026-12-25T16:36:08Z\n=== STEP: check 2026-12-25T16:36:08Z\n=== STEP: download 2026-12-25T16:36:15Z\n=== STEP: prepare 2026-12-25T16:37:40Z\n=== STEP: install 2026-12-25T16:37:52Z\n"
     }
   },
-  "failed": {
-    "ContractVersion": 1,
+  "succeeded": {
+    "ContractVersion": 2,
     "Packages": [
-      {"Name": "alpacabridge", "Title": "AlpacaBridge", "InstalledVersion": "7.1.0", "LatestVersion": "7.1.0"},
-      {"Name": "openastroara-server", "Title": "Ara Server", "InstalledVersion": "0.9.0", "LatestVersion": "0.9.0"},
-      {"Name": "openastro-guider", "Title": "Ara Guider", "InstalledVersion": "3.1.0", "LatestVersion": "3.1.0"}
+      {"Name": "alpacabridge", "Title": "AlpacaBridge", "InstalledVersion": "7.2.0", "LatestVersion": null, "UpdateAvailable": false},
+      {"Name": "openastroara-server", "Title": "Ara Server", "InstalledVersion": "0.9.1", "LatestVersion": null, "UpdateAvailable": false},
+      {"Name": "openastro-guider", "Title": "Ara Guider", "InstalledVersion": "3.1.0", "LatestVersion": null, "UpdateAvailable": false}
     ],
     "Missing": [],
-    "CheckedAt": 1790535600,
+    "UpdateAvailable": false,
+    "CheckedAt": null,
     "CheckInProgress": false,
     "CheckError": null,
+    "CheckErrorCode": null,
+    "CanInstall": false,
+    "BlockedCode": "nothing_missing",
+    "BlockedText": "Everything is installed.",
+    "Installer": {
+      "State": "succeeded",
+      "Step": "verify",
+      "StepIndex": 6,
+      "StepCount": 6,
+      "StartedAt": 1798216568,
+      "PutBack": null,
+      "FailureCode": null,
+      "Detail": "Installed: AlpacaBridge 7.2.0, Ara Server 0.9.1",
+      "Log": "=== STEP: verify 2026-12-25T16:39:30Z\n=== RESULT: success 2026-12-25T16:39:41Z Installed: AlpacaBridge 7.2.0, Ara Server 0.9.1\n"
+    }
+  },
+  "put_back": {
+    "ContractVersion": 2,
+    "Packages": [
+      {"Name": "alpacabridge", "Title": "AlpacaBridge", "InstalledVersion": "7.2.0", "LatestVersion": "7.2.0", "UpdateAvailable": false},
+      {"Name": "openastroara-server", "Title": "Ara Server", "InstalledVersion": "0.9.0", "LatestVersion": "0.9.1", "UpdateAvailable": true},
+      {"Name": "openastro-guider", "Title": "Ara Guider", "InstalledVersion": "3.1.0", "LatestVersion": "3.1.0", "UpdateAvailable": false}
+    ],
+    "Missing": [],
+    "UpdateAvailable": true,
+    "CheckedAt": 1798215600,
+    "CheckInProgress": false,
+    "CheckError": null,
+    "CheckErrorCode": null,
     "CanInstall": true,
     "BlockedCode": null,
     "BlockedText": null,
@@ -66,6 +160,64 @@
       "Step": "verify",
       "StepIndex": 6,
       "StepCount": 6,
+      "StartedAt": 1798216568,
+      "PutBack": "done",
+      "FailureCode": "start_failed",
+      "Detail": "Ara Server is installed but does not answer. The old version is back.",
+      "Log": "=== STEP: verify 2026-12-25T16:38:20Z\n=== PUT BACK: running 2026-12-25T16:39:51Z\n=== PUT BACK: done 2026-12-25T16:40:35Z\n=== RESULT: failure 2026-12-25T16:40:35Z code=start_failed Ara Server is installed but does not answer. The old version is back.\n"
+    }
+  },
+  "blocked": {
+    "ContractVersion": 2,
+    "Packages": [
+      {"Name": "alpacabridge", "Title": "AlpacaBridge", "InstalledVersion": "7.1.0", "LatestVersion": "7.2.0", "UpdateAvailable": true},
+      {"Name": "openastroara-server", "Title": "Ara Server", "InstalledVersion": "0.9.0", "LatestVersion": "0.9.1", "UpdateAvailable": true},
+      {"Name": "openastro-guider", "Title": "Ara Guider", "InstalledVersion": "3.1.0", "LatestVersion": "3.1.0", "UpdateAvailable": false}
+    ],
+    "Missing": [],
+    "UpdateAvailable": true,
+    "CheckedAt": 1798215600,
+    "CheckInProgress": false,
+    "CheckError": null,
+    "CheckErrorCode": null,
+    "CanInstall": false,
+    "BlockedCode": "tracking",
+    "BlockedText": "EQ6-R is tracking. Stop tracking or disconnect it, then try again.",
+    "Installer": {
+      "State": "idle",
+      "Step": null,
+      "StepIndex": 0,
+      "StepCount": 6,
+      "StartedAt": null,
+      "PutBack": null,
+      "FailureCode": null,
+      "Detail": "",
+      "Log": ""
+    }
+  },
+  "failed": {
+    "ContractVersion": 2,
+    "Packages": [
+      {"Name": "alpacabridge", "Title": "AlpacaBridge", "InstalledVersion": "7.1.0", "LatestVersion": "7.1.0", "UpdateAvailable": false},
+      {"Name": "openastroara-server", "Title": "Ara Server", "InstalledVersion": "0.9.0", "LatestVersion": "0.9.0", "UpdateAvailable": false},
+      {"Name": "openastro-guider", "Title": "Ara Guider", "InstalledVersion": "3.1.0", "LatestVersion": "3.1.0", "UpdateAvailable": false}
+    ],
+    "Missing": [],
+    "UpdateAvailable": false,
+    "CheckedAt": 1790535600,
+    "CheckInProgress": false,
+    "CheckError": null,
+    "CheckErrorCode": null,
+    "CanInstall": true,
+    "BlockedCode": null,
+    "BlockedText": null,
+    "Installer": {
+      "State": "failed",
+      "Step": "verify",
+      "StepIndex": 6,
+      "StepCount": 6,
+      "StartedAt": 1798216568,
+      "PutBack": null,
       "FailureCode": "start_failed",
       "Detail": "Ara Server is installed but does not answer.",
       "Log": "=== STEP: verify 2026-12-25T16:39:00Z\n=== RESULT: failure 2026-12-25T16:39:07Z code=start_failed Ara Server is installed but does not answer.\n"

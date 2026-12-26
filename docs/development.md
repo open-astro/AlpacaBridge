@@ -794,7 +794,7 @@ The Debian package is built from the `debian/` directory. It installs:
 - Configuration under `/etc/alpacabridge`
 - Systemd unit `alpacabridge.service` running as the `alpacabridge` system user
 - The software-update helper: root-owned oneshot unit `alpacabridge-update.service`, its script `/usr/libexec/alpacabridge/software-update`, and the polkit rule `/usr/share/polkit-1/rules.d/50-alpacabridge-update.rules` that lets the service user start that one unit and the two `alpacabridge-channel@stable`/`@beta` update-channel units (helper `/usr/libexec/alpacabridge/set-update-channel`; see [software-update.md](software-update.md)). `debian/rules` passes only `alpacabridge.service` to `dh_installsystemd` so the helper never gets enable/start/restart snippets.
-- The suite-install helper: root-owned oneshot unit `alpacabridge-suite.service` and its script `/usr/libexec/alpacabridge/suite-install`, which installs the missing Ara packages. The same polkit rule names the unit, and it is kept out of the snippets the same way ([suite-install.md](suite-install.md)).
+- The suite-install helper: root-owned oneshot unit `alpacabridge-suite.service` and its script `/usr/libexec/alpacabridge/suite-install`, which installs the missing Ara packages and updates the installed ones. The same polkit rule names the unit, and it is kept out of the snippets the same way ([suite-install.md](suite-install.md)). Its repair unit, `alpacabridge-suite-repair.service`, starts with the board, by a link in the package, and does nothing when no update was cut off.
 
 ### Sanitized build for a rig session
 

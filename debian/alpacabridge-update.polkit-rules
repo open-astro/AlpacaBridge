@@ -2,7 +2,7 @@
 // update unit for the web UI's "Install Update" button
 // (/management/v1/update/install), the two update channel units for its
 // Stable/Beta switch (/management/v1/update/channel; docs/software-update.md)
-// and the suite unit that installs the missing Ara parts
+// and the suite unit that installs and updates the Ara parts
 // (/management/v1/suite/install; docs/suite-install.md).
 // systemctl and the daemon's own sd-bus call both ask systemd over D-Bus, and
 // systemd asks polkit; this rule answers. The daemon's unit runs with
