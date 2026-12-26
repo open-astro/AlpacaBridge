@@ -59,7 +59,8 @@ jobs:
     runs-on: ubuntu-24.04-arm
     # Estimated at about 40 minutes for WeeWX on the runner's 4 cores (16
     # minutes on 10 x86_64 workers); the bound leaves room for slow runners
-    # and mutants that hit Mull's 30 s timeout. Measure it on the first run.
+    # and mutants that hang (Mull ends each at ten times the baseline's run
+    # time). Measure it on the first run.
     # SVBONY: its binary runs about 60 s and it has 680 mutants, estimated at
     # about 3 hours on 4 cores (47 minutes on 20 x86_64 workers).
     # ToupTek: its binary runs about 68 s and it has 1137 mutants (285 minutes on
