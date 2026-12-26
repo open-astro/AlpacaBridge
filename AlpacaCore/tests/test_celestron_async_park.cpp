@@ -2102,7 +2102,8 @@ struct AltAzParkRig {
     void park_to_settle_time() {
         driver->set_slew_settle_time(60);
         driver->park();
-        REQUIRE(step_until([&] { return st->command_count('T') > 0 && !driver->get_tracking(); }, 250ms));
+        const int stops = st->command_count('T');
+        REQUIRE(step_until([&] { return st->command_count('T') > stops && !driver->get_tracking(); }, 250ms));
         REQUIRE_FALSE(driver->get_at_park());
     }
 };
@@ -2128,6 +2129,7 @@ TEST_CASE("Celestron Park at Az 0, Alt 0 - a long slew ends with a GOTO to the t
     CAPTURE(latitude);
     AltAzParkRig rig;
     rig.driver->set_site_latitude(latitude);
+    rig.driver->set_slew_settle_time(60);
     rig.st->goto_never_ends.store(true);
     rig.driver->park();
     REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
@@ -2135,8 +2137,8 @@ TEST_CASE("Celestron Park at Az 0, Alt 0 - a long slew ends with a GOTO to the t
     const auto sent = rig.clock.now();
     REQUIRE(rig.step_until([&] { return rig.clock.now() - sent >= 120s; }));
     rig.st->goto_never_ends.store(false);
-    REQUIRE(rig.step_until([&] { return rig.driver->get_at_park(); }, 250ms));
-
+    // The third stop of tracking is the one after the settle time.
+    REQUIRE(rig.step_until([&] { return rig.st->command_count('T') == 2; }, 250ms));
     CHECK(rig.st->goto_count.load() == 2);
     const auto [ra, dec] = celestron_goto_ra_dec(rig.st->goto_text());
     // 120 s of the sky, and the seconds of the landing.
@@ -2146,6 +2148,13 @@ TEST_CASE("Celestron Park at Az 0, Alt 0 - a long slew ends with a GOTO to the t
     CHECK(dec == Catch::Approx(first_dec).margin(0.01));
     check_park_goto(*rig.driver, rig.st->goto_text(), latitude > 0.0 ? 12.0 : 0.0, latitude > 0.0 ? 50.0 : 60.0);
     CHECK_FALSE(rig.driver->get_tracking());
+    if (latitude > 0.0) {
+        REQUIRE(rig.step_until([&] { return rig.driver->get_at_park(); }));
+        CHECK(rig.st->goto_count.load() == 2);
+    } else {
+        rig.driver->abort_slew();  // both arrivals stopped tracking; the mode is that of the first
+        CHECK(rig.driver->get_tracking());
+    }
 }
 
 TEST_CASE("Celestron Park at Az 0, Alt 0 - a mount that did not reach the GOTO target gets no second GOTO (#4114)",
@@ -2183,6 +2192,7 @@ TEST_CASE("Celestron Park at Az 0, Alt 0 - AbortSlew leaves tracking off after T
     if (unpark) {
         rig.driver->unpark();
         CHECK_FALSE(rig.driver->get_tracking());
+        rig.park_to_settle_time();  // the next Park finds tracking off
     } else {
         rig.driver->set_tracking(false);
     }
