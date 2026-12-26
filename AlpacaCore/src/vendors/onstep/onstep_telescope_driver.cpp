@@ -1714,7 +1714,7 @@ public:
         check_not_parked_locked(who);
         refuse_while_faulted_locked(who);
         if (!tracking_as_served_locked()) {
-            throw AlpacaException(std::string(who) + " requires Tracking to be true", AlpacaError::InvalidOperation);
+            throw AlpacaException(tracking_required_text_locked(who), AlpacaError::InvalidOperation);
         }
         refuse_while_goto_running_locked(who);  // reads :GU# now
         const int current = frame_status_locked().side_of_pier;

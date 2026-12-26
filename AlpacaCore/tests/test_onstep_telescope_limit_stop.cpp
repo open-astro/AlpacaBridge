@@ -641,7 +641,7 @@ TEST_CASE("OnStep limit stop - a synchronous slew whose stop-code position read 
 // Tracking refusal names it too. Tracking=true is not refused: OnStepX may keep tracking with a switch open. OnStep 4.x
 // latches its codes, so none of this applies there.
 // Falsified by: limit_switch_open_locked() returning false (the refusal and the suffix), or without its onstepx_ test
-// (the OnStep 4.x section).
+// (the OnStep 4.x section), or set_side_of_pier() throwing a text of its own (the flip section).
 TEST_CASE("OnStep limit switch open - PulseGuide and a slew name the switch, Tracking=true is not refused",
           "[onstep][telescope][snapshot][limit-stop]") {
     Rig rig;
@@ -684,6 +684,21 @@ TEST_CASE("OnStep limit switch open - PulseGuide and a slew name the switch, Tra
         CHECK(contains(message, "requires Tracking to be true"));
         CHECK_FALSE(contains(message, "limit switch"));
     }
+    SECTION("a flip refused for Tracking names the switch; with error 0 it names only Tracking") {
+        Rig flip(false);
+        set_pier(flip, "B");
+        connect_paused(flip);
+        place(flip, kThirdOfAnHour, "nNpEW183#");
+        auto [code, message] = thrown_by([&] { flip.driver->set_side_of_pier(0); });
+        CHECK(code == alpacacore::AlpacaError::InvalidOperation);
+        CHECK(contains(message, "SideOfPier requires Tracking to be true"));
+        CHECK(contains(message, "general error 3, at a limit switch"));
+        show(flip, "nNpEW180#");
+        message = thrown_by([&] { flip.driver->set_side_of_pier(0); }).second;
+        CHECK(contains(message, "SideOfPier requires Tracking to be true"));
+        CHECK_FALSE(contains(message, "limit switch"));
+        CHECK(flip.mount->count(":MN") == 0);
+    }
     SECTION("OnStep 4.x: a latched code 3 refuses nothing, so :Te# can clear it") {
         Rig old;
         old.mount->hash_acks = true;
@@ -700,7 +715,8 @@ TEST_CASE("OnStep limit switch open - PulseGuide and a slew name the switch, Tra
 // failure of a GOTO that ends short keeps the first stop code any status showed; one that landed stays landed.
 // Falsified by: note_motion_end_locked() not recording goto_first_stop_code_ (or judge_landing_locked() not appending
 // it), or recording it on OnStep 4.x (the 4.x section), or recording it from a frame that shows no GOTO running before
-// the GOTO was seen running (the code left from before the GOTO), or recording only code 3 (the horizon section).
+// the GOTO was seen running (the code left from before the GOTO), or recording only code 3 (the horizon section), or
+// judge_landing_locked() appending it only for an end frame with code 0 (the code 8 section).
 TEST_CASE("OnStep limit switch open - a GOTO that ends short names the stop code a status showed",
           "[onstep][telescope][snapshot][limit-stop]") {
     Rig rig;
@@ -721,6 +737,14 @@ TEST_CASE("OnStep limit switch open - a GOTO that ends short names the stop code
         const auto message = thrown_by([&] { (void)rig.driver->get_slewing(); }).second;
         CHECK(contains(message, "arcsec from its target"));
         CHECK(contains(message, "general error 2"));
+    }
+    SECTION("an end frame with a code that is no limit stop (8) still names the stop seen while it ran") {
+        goto_started(rig);
+        show(rig, "npEW183#");
+        show(rig, "nNpEW188#");
+        const auto message = thrown_by([&] { (void)rig.driver->get_slewing(); }).second;
+        CHECK(contains(message, "arcsec from its target"));
+        CHECK(contains(message, "general error 3, at a limit switch"));
     }
     SECTION("a code left from before the GOTO, read before the mount starts, is not named") {
         connect_rates(rig);
