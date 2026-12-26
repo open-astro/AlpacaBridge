@@ -978,11 +978,13 @@ struct LostStopRig {
     std::shared_ptr<FakeCelestronHandset> st = make_handset(clock);
     std::atomic<bool> lose_goto_reply{false};
     std::atomic<bool> refuse_goto{false};  // with the state's reject_goto: not the plain '#' of a taken GOTO
+    std::atomic<int> lost_stops{0};        // the GOTO cancels that got no answer
     alpacacore::test::FakeMountServer server;
     std::unique_ptr<alpacacore::TelescopeDriver> driver;
 
     LostStopRig()
         : server([this, answer = st->responder()](const std::string& chunk) {
+              if (chunk == "M" && st->reject_stop.load()) lost_stops.fetch_add(1);
               std::string reply = answer(chunk);
               const bool go_to = !chunk.empty() && (chunk[0] == 'R' || chunk[0] == 'r');
               if (go_to && lose_goto_reply.load()) return std::string();
@@ -3640,6 +3642,28 @@ TEST_CASE("Celestron async - a Disconnect during the stop of a deadline leaves t
     driver->set_connected(false);
 }
 
+// #4029: the mount took the GOTO, and lost its reply and the driver's stop. The Disconnect comes during that stop.
+TEST_CASE("Celestron async - a Disconnect during a failure stop that is lost leaves the stop to the next Connect (#4029)",
+          "[celestron][telescope][async][goto-safety]") {
+    const bool park = GENERATE(false, true);
+    CAPTURE(park);
+    LostStopRig rig;
+    rig.lose_goto_reply = true;
+    rig.st->reject_stop.store(true);
+    if (park) {
+        rig.start_park();
+    } else {
+        rig.start_goto();
+    }
+    REQUIRE(wait_until([&] { return rig.lost_stops.load() > 0; }, 5s));
+    rig.driver->set_connected(false);
+    rig.lose_goto_reply = false;
+    rig.st->reject_stop.store(false);
+    REQUIRE(rig.st->cancel_goto_count.load() == 0);
+    REQUIRE(alpacacore::test::settle_connected(*rig.driver, true, 10s));
+    CHECK(rig.st->cancel_goto_count.load() == 1);
+}
+
 // #4029: the mount may have taken a GOTO whose reply was lost, so the stop from before it is not for that GOTO. The
 // Disconnect takes the mount from the body, which then sends no stop of its own.
 TEST_CASE("Celestron async - a GOTO whose reply was lost gets no older stop from the next Connect (#4029)",
@@ -3659,9 +3683,15 @@ TEST_CASE("Celestron async - a GOTO whose reply was lost gets no older stop from
 // #4029: a refused GOTO ends the check of the AbortSlew before it with no verdict. The mount is at rest all the same.
 TEST_CASE("Celestron async - polls after a refused GOTO end the stop that the mount obeyed (#4029)",
           "[celestron][telescope][async][goto-safety]") {
+    const bool first_stop_lost = GENERATE(false, true);  // then the answered stops after it set the time of the record
+    CAPTURE(first_stop_lost);
     LostStopRig rig;
     rig.start_goto();
-    REQUIRE_NOTHROW(rig.driver->abort_slew());  // no check verifies it: the clock stands
+    if (first_stop_lost) {
+        rig.with_stops_lost([&] { rig.driver->abort_slew(); });
+    } else {
+        REQUIRE_NOTHROW(rig.driver->abort_slew());  // no check verifies it: the clock stands
+    }
     rig.st->reject_goto.store(true);
     rig.refuse_goto = true;
     REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(no_flip_ra_hours(), 30.0));

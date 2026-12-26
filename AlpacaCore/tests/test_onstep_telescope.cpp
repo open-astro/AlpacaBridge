@@ -5929,6 +5929,51 @@ TEST_CASE("OnStep Telescope Driver - a stop owed for another motion leaves a Par
     CHECK(rig.mount->count(":Q#") == stops);  // the stop is not owed any more
 }
 
+// #1289 item 5, #4029: the stop of the client's Park was verified, so a stop owed later is not for a Park.
+TEST_CASE("OnStep Telescope Driver - a verified AbortSlew of a Park lets the Park of another client run (#4029)",
+          "[onstep][telescope][unit][goto-safety]") {
+    enum class Later : std::uint8_t { JogStopFails, GotoUnanswered, RelinkStop };
+    const auto later = GENERATE(Later::JogStopFails, Later::GotoUnanswered, Later::RelinkStop);
+    CAPTURE(later);
+    BoundedOnStep rig;
+    auto& driver = *rig.driver;
+    REQUIRE_NOTHROW(driver.park());
+    REQUIRE(rig.start_and_wait_parked([&] { driver.abort_slew(); }));
+    rig.run_stop_check();
+    REQUIRE_FALSE(driver.get_slewing());
+    rig.mount->set_status("NpEW180#");
+    driver.set_connected(false);
+    driver.set_connected(true);
+    REQUIRE(rig.mount->count(":Q#") == 1);  // that stop is not owed
+
+    OnStepStopFault fault;
+    if (later == Later::JogStopFails) {
+        REQUIRE_NOTHROW(driver.move_axis(0, 1.0));
+        fault.on = true;
+    } else if (later == Later::GotoUnanswered) {
+        rig.mount->set_on_command([&rig](const std::string& received) {
+            if (received.rfind(":MS", 0) == 0) rig.mount->mute = true;
+        });
+        REQUIRE_THROWS_AS(driver.slew_to_coordinates_async(2.0, 20.0), alpacacore::AlpacaException);
+        REQUIRE(rig.mount->count(":Q#") == 2);  // the driver's own stop
+    } else {
+        rig.mount->set_status("pEW180#");  // a GOTO
+        rig.poll_after(std::chrono::seconds(1));
+        REQUIRE(rig.server.drop_connections());
+        REQUIRE(alpacacore::test::wait_until([&] { return !driver.get_connected(); }));
+        driver.set_connected(true);
+        REQUIRE(rig.mount->count(":Q#") == 2);  // not verified: the clock stands
+    }
+    driver.set_connected(false);
+    fault.on = false;
+    rig.mount->mute = false;
+    rig.mount->set_on_command({});
+    rig.mount->set_status("nIEW180#");  // the Park of another client
+    const auto stops = rig.mount->count(":Q#");
+    driver.set_connected(true);
+    CHECK(rig.mount->count(":Q#") == stops);
+}
+
 // #4029: the mount took the Park or FindHome and gave no answer to it. The stop of the Park before is not for that one.
 TEST_CASE(
     "OnStep Telescope Driver - a Park or FindHome with no answer gets no older stop from the next Connect (#4029)",

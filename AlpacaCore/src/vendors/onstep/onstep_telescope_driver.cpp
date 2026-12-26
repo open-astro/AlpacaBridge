@@ -2468,16 +2468,23 @@ public:
     void stop_jogs_before_close_locked() {
         std::string error;
         bool jogging = false;
+        bool stop_ignored = false;
         for (int axis = 0; axis < 2 && error.empty(); ++axis) {
             if (!manual_axis_slewing_[axis]) continue;
             jogging = true;
-            if (move_axis_cap_.stop_begun(axis)) relink_stop_.owe();
+            stop_ignored = stop_ignored || move_axis_cap_.stop_begun(axis);
             error = stop_axis_locked(axis);
         }
         if (jogging && error.empty()) error = polled_.fault();
-        if (error.empty()) return;
-        ALPACA_LOG_WARN("OnStep", "Disconnect: stopping MoveAxis failed: " + error);
-        relink_stop_.owe();
+        if (!error.empty()) ALPACA_LOG_WARN("OnStep", "Disconnect: stopping MoveAxis failed: " + error);
+        if (stop_ignored || !error.empty()) owe_stop_locked();
+    }
+
+    // relink_stop_ (#4029): `sent_at` as in util::RelinkMotionStop::owe(). A record that has ended takes its Park with
+    // it: only abort_slew() says that the new one is for a Park.
+    void owe_stop_locked(std::optional<util::MotionTime> sent_at = std::nullopt) const {
+        if (!relink_stop_.stop_owed()) owed_stop_is_for_park_ = false;
+        relink_stop_.owe(sent_at);
     }
 
     // The stops this driver sends, from AbortSlew, MoveAxis(axis, 0) (stop_axis_locked()), the stops before
@@ -2519,7 +2526,7 @@ public:
             const bool last = --left == 0;
             try_stop("axis stop", [&protocol, dir, last]() { protocol.move_axis_stop(dir, last); });
         }
-        if (abort_goto && owed) relink_stop_.owe(stop_error.empty() ? std::optional(clock_.now()) : std::nullopt);
+        if (abort_goto && owed) owe_stop_locked(stop_error.empty() ? std::optional(clock_.now()) : std::nullopt);
         return stop_error;
     }
 
@@ -2622,12 +2629,12 @@ public:
         const MountStatus status = frame_status_locked();
         const bool owed = started || shows_motion(status);  // #4029: nothing for a mount at rest
         const bool parking = status.is_parking || (slew_claim_ && slew_claim_->kind == MotionKind::Park);
-        owed_stop_is_for_park_ = parking || (owed_stop_is_for_park_ && relink_stop_.stop_owed());
         cancel_motion_locked(util::MotionOwner::kBothAxes);  // also ends a Park or FindHome still finishing (#1430)
         watched_motion_ = watched_slew;
         begin_motion_command_locked();
         // Every stop on its own, so one lost command cannot skip the others (#781).
         const std::string stop_error = send_stops_locked(true, {0, 1, 2, 3}, nullptr, owed);
+        if (parking) owed_stop_is_for_park_ = true;
         if (!stop_error.empty()) {
             // The mount may still be moving: leave Slewing as it was, but
             // stop re-sending a MoveAxis the client asked to end.
@@ -6050,8 +6057,9 @@ private:
     // rely on. Polls of a mount at rest or an accepted GOTO, Park or FindHome end it, a Disconnect does not: the next
     // Connect sends the stops first (#4029). Under mutex_.
     mutable util::RelinkMotionStop relink_stop_;
-    // #4029: relink_stop_ stands for the AbortSlew of a Park, so the next Connect stops a mount that reads as parking.
-    bool owed_stop_is_for_park_ = false;
+    // #4029: the stop owed in relink_stop_ is the AbortSlew of a Park, so the next Connect stops a mount that reads as
+    // parking. Has no meaning while no stop is owed (owe_stop_locked()). Under mutex_.
+    mutable bool owed_stop_is_for_park_ = false;
 
     bool does_refraction_ = false;
     // From :GXEE# at connect on OnStepX; empty when unknown or disconnected.

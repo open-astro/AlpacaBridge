@@ -1046,6 +1046,31 @@ TEST_CASE("Rainbow Astro Telescope Driver - each :Q# that ends a motion is owed 
     CHECK(rig.mount.count(":Q#") == 2);
 }
 
+// The AbortSlew comes when the Park has just verified its own stop of the GOTO, and that AbortSlew cannot be sent.
+TEST_CASE("Rainbow Astro Telescope Driver - a verified stop leaves the stop of a newer AbortSlew owed (#4029)",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.mount.set_tracking(true);
+    rig.mount.set_position(std::fmod(rig.mount.motion().lst_hours() + 23.0, 24.0), -50.0);
+    REQUIRE(connect_paused_error(rig).empty());
+    start_motion(rig, Motion::Goto);
+    std::atomic<bool> aborted{false};
+    rainbow::seams_for_testing(d).motion.set([&](const char* where) {
+        if (std::string_view(where) != "driver_stop_verified" || aborted.load()) return;
+        const FailingSends failing(":Q#", 1);
+        aborted = throws([&] { d.abort_slew(); });
+    });
+    d.park();
+    REQUIRE(step_parked(rig, [&] { return aborted.load(); }, 250ms));
+    d.set_connected(false);
+    rainbow::seams_for_testing(d).motion.set({});
+    REQUIRE(rig.mount.count(":Q#") == 1);
+    rig.call_stepping([&] { d.set_connected(true); });
+    CHECK(rig.mount.count(":Q#") == 2);
+}
+
 // The mount goes on with a jog that is slower than the still tolerance, so the polls read it as at rest.
 TEST_CASE("Rainbow Astro Telescope Driver - a :Q# that could not be sent is sent by the next Connect (#4029)",
           "[rainbowastro][telescope][unit]") {
@@ -2396,7 +2421,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - a Park that an AbortSlew ends before
 
 // Falsified by: rainbowastro_telescope_driver.cpp refuse_while_goto_locked() not refusing while the frame reports the
 // mount's own GOTO (:CL1# with no driver GOTO): the driver's GOTO would go out over it.
-// Also: run_pre_stop() going on past a pre-stop an AbortSlew ended (the park_after_pre_stop hook would run).
+// Also: run_pre_stop() going on past a pre-stop an AbortSlew ended (the driver_stop_verified hook would run).
 TEST_CASE(
     "Rainbow Astro Telescope Driver - a GOTO given elsewhere refuses a GOTO and FindHome, and Park stops it first",
     "[rainbowastro][telescope][unit]") {
@@ -2427,7 +2452,7 @@ TEST_CASE(
     SECTION("an AbortSlew during the Park's pre-stop ends the Park before its slew") {
         std::atomic<bool> after_pre_stop{false};  // run_pre_stop() returned true: the Park went on past its stop
         rainbow::seams_for_testing(d).motion.set([&after_pre_stop](const char* where) {
-            if (std::string_view(where) == "park_after_pre_stop") after_pre_stop = true;
+            if (std::string_view(where) == "driver_stop_verified") after_pre_stop = true;
         });
         d.park();
         REQUIRE(rig.sent(":Q#"));                        // the pre-stop

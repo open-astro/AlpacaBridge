@@ -680,22 +680,24 @@ private:
              [make](MountSequence&, const ScenarioTable&) {
                  // No MoveAxis 0: most drivers take its answer for the stop and check nothing.
                  for (const std::string& stop : std::vector<std::string>{"AbortSlew", "time limit"}) {
-                     for (bool check_ends : {false, true}) {
-                         CAPTURE(stop, check_ends);
-                         const auto m = make();
-                         m->connect();
-                         m->driver().set_move_axis_time_limit(std::chrono::seconds(5));
-                         m->jog(1);
-                         m->miss_stops(true);
-                         end_jog(*m, stop, 1);
-                         if (check_ends) {
-                             REQUIRE(m->until(
-                                 [&] { return error_code_of([&] { (void)m->driver().get_slewing(); }) != 0; }));
+                     for (int axis : {0, 1}) {
+                         for (bool check_ends : {false, true}) {
+                             CAPTURE(stop, axis, check_ends);
+                             const auto m = make();
+                             m->connect();
+                             m->driver().set_move_axis_time_limit(std::chrono::seconds(5));
+                             m->jog(axis);
+                             m->miss_stops(true);
+                             end_jog(*m, stop, axis);
+                             if (check_ends) {
+                                 REQUIRE(m->until(
+                                     [&] { return error_code_of([&] { (void)m->driver().get_slewing(); }) != 0; }));
+                             }
+                             (void)error_code_of([&] { m->call([&] { m->driver().set_connected(false); }); });
+                             m->miss_stops(false);
+                             REQUIRE(m->state().axis_moving[axis]);
+                             require_connect_stops(*m);
                          }
-                         (void)error_code_of([&] { m->call([&] { m->driver().set_connected(false); }); });
-                         m->miss_stops(false);
-                         REQUIRE(m->state().axis_moving[1]);
-                         require_connect_stops(*m);
                      }
                  }
              }},

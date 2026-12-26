@@ -3104,6 +3104,7 @@ private:
     // A verified stop the driver's own :Q# made: an MME read within kExpectedMmeWindow from now is still its own. A
     // stop that a newer owner of the mount sent meanwhile stays owed.
     void note_driver_stop_verified(const util::OperationContext& ctx, const util::MotionClaim& claim) {
+        seams_.motion("driver_stop_verified");
         StateLock lock(lock_gate_, StateLock::Mode::State);
         if (owns_motion_locked(claim, ctx)) relink_stop_.stop_sent();
         if (expected_mme_ > 0) {
@@ -3538,7 +3539,6 @@ private:
             return false;
         }
         note_driver_stop_verified(ctx, claim);
-        seams_.motion("park_after_pre_stop");
         return true;
     }
 
