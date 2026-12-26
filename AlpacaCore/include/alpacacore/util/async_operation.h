@@ -137,7 +137,7 @@ struct OperationContext::Body {
  * running: it replaces it when the stale bound has room, but with
  * kMaxStaleBodies replaced bodies already running it waits up to
  * kStaleReapTimeout for one to return and throws
- * AlpacaException(InvalidOperation) if none does. Use cancel() or
+ * AlpacaException(InvalidOperation) if none does. Use cancel_own() or
  * ctx.stop_reason() from a body instead.
  *
  * Rule 11: neither copyable nor movable; it owns a mutex and threads that
@@ -274,6 +274,15 @@ public:
         if (current_) {
             current_->cancelled = true;
         }
+        cv_.notify_all();
+    }
+
+    /// cancel() for a body that ends itself: it does nothing when another start() has replaced the body of `ctx`, so
+    /// an older body never cancels a newer one (issue #4057). Never blocks on a body.
+    void cancel_own(const OperationContext& ctx) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (current_.get() != &ctx.body_) return;
+        current_->cancelled = true;
         cv_.notify_all();
     }
 

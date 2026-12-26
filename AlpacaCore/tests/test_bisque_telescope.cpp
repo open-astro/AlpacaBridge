@@ -8510,6 +8510,33 @@ TEST_CASE("Bisque owed stop - after a MoveAxis cap the check verifies an Abort()
     CHECK(rig.mount.abort_commands.load() == 1);
 }
 
+// The cap's body starts the check that waited for its jog with no initiator lock held, so a client's whole AbortSlew,
+// with the start of its own check, can run first. The older check must not take the place of the newer one, which alone
+// ends the record that refuses PulseGuide.
+TEST_CASE("Bisque owed stop - an AbortSlew before a MoveAxis cap starts the owed check keeps its own check (#4057)",
+          "[bisque][telescope][unit][goto-safety][moveaxis][pulseguiding][taskclock][issue4057]") {
+    ClockedBisque rig;
+    rig.mount.slew_polls_needed = 100000;
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
+    rig.abort();
+    rig.mount.slew_polls_needed = 0;
+    rig.move(0, kJogRate);  // the check of the Abort() waits for the end of this jog
+    std::atomic<bool> stopped{false};
+    std::atomic<int> stop_code{-1};
+    auto& seam = alpacacore::vendor::bisque::seams_for_testing(*rig.driver).abort_verify;
+    seam.set([&](const char* where) {
+        if (std::string_view(where) != "before_start" || stopped.exchange(true)) return;  // the client's own check
+        stop_code = alpacacore::test::worker_code_of([&] { rig.driver->abort_slew(); });
+    });
+    rig.advance_caps(std::chrono::seconds(61));  // the cap's stop verifies, and its body starts the owed check
+    seam.set({});
+    REQUIRE(stop_code.load() == 0);
+    CHECK(rig.mount.move_stops.load() == 1);
+    CHECK(rig.mount.abort_commands.load() == 2);
+    CHECK(guides_again(rig));
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
 TEST_CASE("Bisque owed stop - a cap leaves the owed Abort() to a MoveAxis the client started since (#4012)",
           "[bisque][telescope][goto-safety][moveaxis][taskclock]") {
     const bool worked = GENERATE(true, false);  // the first Abort(), so the cap's stop verifies too
