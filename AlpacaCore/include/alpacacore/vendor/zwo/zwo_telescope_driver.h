@@ -66,7 +66,8 @@ struct ZwoTelescopeSeams {
     util::TestHook<void()> time_sampled;
     /// The stop check (#2966) calls it with "before_start" once its request is taken and before its body starts, with
     /// stop_verify_start_mutex_ held (and transition_mutex_ when a Connect starts it), and with "read_status" before
-    /// each status read of its body, with no driver lock held. A Disconnect calls it with "disconnecting" once
+    /// each status read of its body, or "verified" when the stop is verified and that is not noted yet, with no driver
+    /// lock held. A Disconnect calls it with "disconnecting" once
     /// Connected reads false and before it resets any other state, with transition_mutex_ held. The thread that stops
     /// the telemetry poll calls it with "poll_stop" between its request and its join (#3371): a Connect or the
     /// destructor with transition_mutex_ held, the disconnect teardown body with no driver lock of its own. "poll_stop"

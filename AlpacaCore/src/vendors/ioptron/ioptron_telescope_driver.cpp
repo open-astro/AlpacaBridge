@@ -3147,9 +3147,7 @@ private:
         if (!frame.status_known) {
             return;  // the seed's status read failed: nothing to settle
         }
-        if (frame.position_known) {
-            relink_stop_.note_poll(reports_motion(frame.status), {frame.ra_hours, frame.dec_degrees}, sampled_at);
-        }
+        relink_stop_.note_poll(reports_motion(frame.status), {frame.ra_hours, frame.dec_degrees}, sampled_at);
         ingest_status_locked(frame.status, sampled_at);
         check_zero_search_started_locked(frame.status, sampled_at);
         // A GOTO the driver no longer follows (it landed, a MoveAxis took over, the next slew was refused, a stop was

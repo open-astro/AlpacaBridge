@@ -4203,6 +4203,7 @@ private:
         const util::StopVerifyHooks hooks{std::cref(send_stop), std::cref(read_status), std::cref(read_position)};
         try {
             if (util::run_verified_stop(ctx, clock_, hooks)) {
+                seams_.stop_verify("verified");  // test seam, no lock held
                 stop_reached_mount(/*verified=*/true);
                 ALPACA_LOG_DEBUG("ZWO", "The stop is verified");
             }

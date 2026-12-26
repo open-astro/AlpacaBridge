@@ -5749,13 +5749,14 @@ TEST_CASE("OnStep Telescope Driver - an async GOTO that ends far from its target
 }
 
 namespace {
-// Fails the write of each stop command while `on`, with the link left up (a send timeout), and counts them.
+// Fails the write of each stop command that starts with `prefix` while `on`, with the link left up (a send timeout),
+// and counts them.
 struct OnStepStopFault {
     std::atomic<bool> on{false};
     std::atomic<int> failed{0};
-    OnStepStopFault() {
-        alpacacore::vendor::onstep::detail::set_send_fault_for_testing([this](const std::string& command) {
-            if (!on.load() || command.rfind(":Q", 0) != 0) return 0;
+    explicit OnStepStopFault(std::string prefix = ":Q") {
+        alpacacore::vendor::onstep::detail::set_send_fault_for_testing([this, prefix](const std::string& command) {
+            if (!on.load() || command.rfind(prefix, 0) != 0) return 0;
             ++failed;
             return EHOSTUNREACH;
         });
@@ -5927,6 +5928,33 @@ TEST_CASE("OnStep Telescope Driver - a stop owed for another motion leaves a Par
     rig.mount->set_status("nEW180#");  // a GOTO of another client
     driver.set_connected(true);
     CHECK(rig.mount->count(":Q#") == stops);  // the stop is not owed any more
+}
+
+// #4029: the client starts a MoveAxis and aborts it while the check of the stop before is about to note its verdict.
+TEST_CASE("OnStep Telescope Driver - a verified stop leaves the stop of a newer AbortSlew owed (#4029)",
+          "[onstep][telescope][unit][goto-safety]") {
+    OnStepStopFault fault(":Q#");
+    BoundedOnStep rig;
+    auto& driver = *rig.driver;
+    rig.mount->set_status("pEW180#");  // a GOTO
+    rig.poll_after(std::chrono::seconds(1));
+    std::atomic<bool> aborted{false};
+    rig.set_case_hook([&](const char* where) {
+        if (std::string(where) != "verified" || aborted.load()) return;
+        const int moved = alpacacore::test::error_code_of([&] { driver.move_axis(0, 1.0); });
+        fault.on = true;
+        aborted = moved == 0 && alpacacore::test::error_code_of([&] { driver.abort_slew(); }) != 0;
+    });
+    REQUIRE(rig.start_and_wait_parked([&] { driver.abort_slew(); }));
+    rig.mount->set_status("NpEW180#");
+    rig.run_stop_check();
+    REQUIRE(aborted.load());
+    driver.set_connected(false);
+    rig.set_case_hook({});
+    fault.on = false;
+    REQUIRE(rig.mount->count(":Q#") == 1);
+    driver.set_connected(true);
+    CHECK(rig.mount->count(":Q#") == 2);
 }
 
 // #1289 item 5, #4029: the stop of the client's Park was verified, so a stop owed later is not for a Park.

@@ -2468,16 +2468,16 @@ public:
     void stop_jogs_before_close_locked() {
         std::string error;
         bool jogging = false;
-        bool stop_ignored = false;
         for (int axis = 0; axis < 2 && error.empty(); ++axis) {
             if (!manual_axis_slewing_[axis]) continue;
             jogging = true;
-            stop_ignored = stop_ignored || move_axis_cap_.stop_begun(axis);
+            if (move_axis_cap_.stop_begun(axis)) owe_stop_locked();
             error = stop_axis_locked(axis);
         }
         if (jogging && error.empty()) error = polled_.fault();
-        if (!error.empty()) ALPACA_LOG_WARN("OnStep", "Disconnect: stopping MoveAxis failed: " + error);
-        if (stop_ignored || !error.empty()) owe_stop_locked();
+        if (error.empty()) return;
+        ALPACA_LOG_WARN("OnStep", "Disconnect: stopping MoveAxis failed: " + error);
+        owe_stop_locked();
     }
 
     // relink_stop_ (#4029): `sent_at` as in util::RelinkMotionStop::owe(). A record that has ended takes its Park with
@@ -5249,10 +5249,7 @@ private:
             if (stopped()) {
                 return;
             }
-            if (frame.equatorial_known) {
-                relink_stop_.note_poll(shows_motion(frame.status), {frame.ra_hours, frame.dec_degrees},
-                                       frame.sampled_at);
-            }
+            relink_stop_.note_poll(shows_motion(frame.status), {frame.ra_hours, frame.dec_degrees}, frame.sampled_at);
             try {
                 finish_slew_if_ended_locked(frame);
                 check_motion_bounds_locked(frame.status);
@@ -5540,6 +5537,7 @@ private:
                             return util::PositionReading{{position.ra_hours, position.dec_degrees}, clock_.now()};
                         }})) {
                 ALPACA_LOG_DEBUG("OnStep", "AbortSlew: the stop is verified");
+                seams_.abort_verify("verified");
                 StateLock lock(lock_gate_, StateLock::Mode::State);
                 if (owns_locked()) relink_stop_.stop_sent();
             }
