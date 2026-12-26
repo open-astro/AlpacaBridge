@@ -3660,8 +3660,8 @@ private:
     // - A home ends with no GOTO, no 'h' and no 'g'. At home ('H') succeeded. A home that ran as a GOTO and ended
     //   elsewhere failed. A home with switches ('h' or 'g' without a GOTO) is left to the bound: after the switches
     //   OnStepX moves the axes on to the sense offset (up to 180 degrees, Home.cpp guideDone(), Home.command.cpp :hC1),
-    //   with nothing in :GU# before 10.30f ('h' from 10.30f, get_slewing_locked()), and OnStep 4.x has an idle moment
-    //   between its fast and slow search (Home.ino FH_IDLE).
+    //   with nothing in :GU# before upstream 76a6e0a8 (first released in 10.30f; 'h' from then on,
+    //   get_slewing_locked()), and OnStep 4.x has an idle moment between its fast and slow search (Home.ino FH_IDLE).
     //   So is a home not yet seen running. The exception is an OnStepX switch home that ends with a limit switch
     //   code (general error 3, kGeneralErrorLimitSense): OnStepX writes the limit codes as they stand (Limits.cpp
     //   poll(): `error.limitSense.axisN.min/max = axisN.motionErrorSensed()` every pass, errorCode()), so code 3 in the
@@ -3671,14 +3671,14 @@ private:
     //   position, so a good home can end with 'H' and, say, code 2. OnStep 4.x latches its codes (until :Te#, an
     //   unpark, a home reset or a reboot), so there a code says nothing about this home: left to the bound. 'H' with
     //   code 3 standing after a switch home fails too, though it shows at home. A failed switch home re-zeroes the axes
-    //   at home where a limit switch stopped them on OnStepX before upstream 76a6e0a8 (10.30f, "Correct homing
-    //   lifecycle and coordinate trust": Home.cpp guideDone(false) calls reset(isRequestWithReset), so a limit-stopped
-    //   home shows 'H'; 10.30e and earlier, the 10.23a HM-17). From 10.30f a failed switch home leaves the axes where
-    //   they stopped and keeps only `failed` (10.30h guideDone() does not reset(); `H` needs isHome(), the trusted
-    //   coordinates at home), so 'H' is not shown there. Either way code 3, still standing, is open now (not latched),
-    //   so a switch home that ends with 'H' and code 3 did not reach home on its own. A GOTO home ending 'H' with a
-    //   code stays reached, and so does OnStep 4.x (latched codes). A failure with no limit code (the search limit, a
-    //   handset abort) shows nothing and stays with the bound.
+    //   at home where a limit switch stopped them on OnStepX before upstream 76a6e0a8 (first released in 10.30f,
+    //   "Correct homing lifecycle and coordinate trust": Home.cpp guideDone(false) calls reset(isRequestWithReset), so
+    //   a limit-stopped home shows 'H'; released 10.30e and earlier, the 10.23a HM-17). From 76a6e0a8 a failed switch
+    //   home leaves the axes where they stopped and keeps only `failed` (10.30h guideDone() does not reset(); `H` needs
+    //   isHome(), the trusted coordinates at home), so 'H' is not shown there. Either way code 3, still standing, is
+    //   open now (not latched), so a switch home that ends with 'H' and code 3 did not reach home on its own. A GOTO
+    //   home ending 'H' with a code stays reached, and so does OnStep 4.x (latched codes). A failure with no limit code
+    //   (the search limit, a handset abort) shows nothing and stays with the bound.
     // Every status read reaches here: the poll's before its restore decision, and the control paths' through
     // note_status_read_locked(). `position` is where the mount was read with the status (the poll's frame); without
     // it a slew that needs it reads :GRa#/:GDe# now (every caller holds the operation lock), and if that fails the
@@ -4536,11 +4536,11 @@ private:
         }
         // A home on the switches shows 'h' with no GOTO ('N'), so is_slewing is false for its whole search: Slewing
         // follows 'h', for a FindHome from this driver or from a hand controller or another program alike. After the
-        // switches OnStepX moves the axes on to the sense offset. From 10.30f (upstream 76a6e0a8) that move keeps
-        // HS_HOMING, so 'h' shows until 'H' (10.30h Home.cpp guideDone() and poll(); hardware, DIY OnStepX 10.30h at
-        // 0.2 s polling: no frame without 'h' before 'H'). 10.30e and earlier set HS_NONE before that move (10.30e
-        // Home.cpp guideDone()), so it shows nothing in :GU# and Slewing reads false for it. A failed home with no
-        // limit code reads Slewing false at once, not true until the bound.
+        // switches OnStepX moves the axes on to the sense offset. From upstream 76a6e0a8 (first released in 10.30f)
+        // that move keeps HS_HOMING, so 'h' shows until 'H' (10.30h Home.cpp guideDone() and poll(); hardware, DIY
+        // OnStepX 10.30h at 0.2 s polling: no frame without 'h' before 'H'). Before that commit (released 10.30e and
+        // earlier) guideDone() sets HS_NONE before that move (10.30e Home.cpp), so it shows nothing in :GU# and Slewing
+        // reads false for it. A failed home with no limit code reads Slewing false at once, not true until the bound.
         return status.is_homing;
     }
 

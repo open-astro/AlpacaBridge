@@ -101,8 +101,9 @@ TEST_CASE("OnStep park watch - a park ended without parking or never ended fails
 }
 
 // Item 6 (#2296): a home that ran as a GOTO and ends away from home fails AtHome; one that never ends fails at the
-// bound. A home with switches is left to the bound: after the switches OnStepX 10.30e and earlier move on to the sense
-// offset with no sign in :GU# (Home.cpp guideDone()), and a home is not judged before a status shows it running.
+// bound. A home with switches and no limit-switch code is left to the bound: after the switches OnStepX before upstream
+// 76a6e0a8 (released 10.30e and earlier) moves on to the sense offset with no sign in :GU# (Home.cpp guideDone()), and
+// a home is not judged before a status shows it running.
 TEST_CASE("OnStep home watch - a home ended away from home or never ended fails AtHome, a switch home reaches home",
           "[onstep][telescope][snapshot][limit-stop]") {
     Rig rig;
@@ -465,11 +466,11 @@ TEST_CASE("OnStep home watch - a reconnect reads the flags again", "[onstep][tel
 
 // A home on the switches shows 'N' (no GOTO) and 'h' for the whole search (hardware, DIY OnStepX 10.30h:
 // "nNphgvEo180"), so Slewing, which follows the GOTO, read false after the first second. While the FindHome this driver
-// started is watched or one from a hand controller, Slewing follows 'h' through the search. OnStepX 10.30f and later
-// keep 'h' through the move to the sense offset; 10.30e and earlier show nothing for it, so Slewing reads false
-// there (the frame below). Falsified by:
-// get_slewing_locked() dropping the "status.is_homing" term (the search reads not slewing, in both sections), or
-// adding the old watched-home term back (the sense-offset frame and the failed home with no code read slewing).
+// started is watched or one from a hand controller, Slewing follows 'h' through the search. OnStepX from upstream
+// 76a6e0a8 (first released in 10.30f) keeps 'h' through the move to the sense offset; before it nothing shows for it,
+// so Slewing reads false there (the frame below). Falsified by: get_slewing_locked() dropping the "status.is_homing"
+// term (the search reads not slewing, in both sections), or adding the old watched-home term back (the sense-offset
+// frame and the failed home with no code read slewing).
 TEST_CASE("OnStep home watch - Slewing follows 'h' through a switch home",
           "[onstep][telescope][snapshot][limit-stop]") {
     Rig rig;
@@ -482,7 +483,7 @@ TEST_CASE("OnStep home watch - Slewing follows 'h' through a switch home",
         CHECK(rig.driver->get_slewing());
         elapse(rig, seconds(60));
         CHECK(rig.driver->get_slewing());
-        show(rig, "nNpEW180#");  // the move to the sense offset on OnStepX 10.30e and earlier: nothing in :GU#
+        show(rig, "nNpEW180#");  // the move to the sense offset on OnStepX before 76a6e0a8: nothing in :GU#
         CHECK_FALSE(rig.driver->get_slewing());
         show(rig, "nNpHEo180#");
         CHECK_FALSE(rig.driver->get_slewing());
@@ -499,15 +500,15 @@ TEST_CASE("OnStep home watch - Slewing follows 'h' through a switch home",
 // Bug b: a switch home stopped by a limit switch ended with ":GU# nNpvET1:3" and no 'h' or 'H'; it stayed unfailed
 // until the bound. OnStepX writes the limit codes as they stand (Limits.cpp poll()), so code 3 (ERR_LIMIT_SENSE) is a
 // switch holding now and the home fails at once. OnStep 4.x latches its codes: left to the bound. A switch home ending
-// 'H' with code 3 standing fails on OnStepX (OnStepX before 76a6e0a8, 10.30f, re-zeroes a limit-stopped home, so it
-// shows 'H'); a GOTO home or 4.x with 'H' and a code stays reached. Only code 3 is a switch: software limits are
-// suspended only while a home guides (Limits.cpp ~l.355), so 'H' with the horizon code 2 is a good home, and a switch
-// home with no 'H' and code 2 waits for the bound. Falsified by: note_motion_end_locked() dropping the "switch_limit"
-// arm for a watched switch home (the OnStepX section reads no failure), or dropping its "onstepx_" (the 4.x section
-// fails at once); dropping "!switch_limit" on is_at_home (the 'H' with a limit code section reads home); dropping its
-// "watched.saw_switch_home" (the GOTO home 'H' section fails); dropping its "onstepx_" (the 4.x 'H' section fails);
-// dropping its code test (the 'H' with no code section fails); testing "reason != nullptr" in place of code 3 in
-// "switch_limit" (the two code 2 sections fail).
+// 'H' with code 3 standing fails on OnStepX (OnStepX before 76a6e0a8, first released in 10.30f, re-zeroes a
+// limit-stopped home, so it shows 'H'); a GOTO home or 4.x with 'H' and a code stays reached. Only code 3 is a switch:
+// software limits are suspended only while a home guides (Limits.cpp ~l.355), so 'H' with the horizon code 2 is a good
+// home, and a switch home with no 'H' and code 2 waits for the bound. Falsified by: note_motion_end_locked() dropping
+// the "switch_limit" arm for a watched switch home (the OnStepX section reads no failure), or dropping its "onstepx_"
+// (the 4.x section fails at once); dropping "!switch_limit" on is_at_home (the 'H' with a limit code section reads
+// home); dropping its "watched.saw_switch_home" (the GOTO home 'H' section fails); dropping its "onstepx_" (the 4.x 'H'
+// section fails); dropping its code test (the 'H' with no code section fails); testing "reason != nullptr" in place of
+// code 3 in "switch_limit" (the two code 2 sections fail).
 TEST_CASE(
     "OnStep home watch - an OnStepX switch home that ends at a limit switch fails at once, 4.x waits for the bound",
     "[onstep][telescope][snapshot][limit-stop]") {
