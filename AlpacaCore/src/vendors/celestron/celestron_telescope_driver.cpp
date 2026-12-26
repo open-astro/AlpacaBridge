@@ -130,6 +130,9 @@ constexpr const char* kPulseRefusedText =
     "PulseGuide is not allowed while a slew, park or home is running; a failed stop keeps Slewing true, and with it "
     "this refusal, until the mount is stopped";
 constexpr const char* kPulseOnJogRefusedText = "PulseGuide is not allowed on an axis MoveAxis is moving";
+// #3904: what a silent hand controller's replies to the MoveAxis stop may add to a Disconnect.
+constexpr auto kDisconnectStopBudget = std::chrono::milliseconds(1000);
+
 constexpr auto kPulseGuideHoldGrace = std::chrono::milliseconds(200);
 constexpr auto kPulseGuideCorrectionGrace = std::chrono::milliseconds(5000);
 
@@ -233,6 +236,7 @@ public:
         // The slot bodies may take mutex_ while exiting, so join them with the state lock free.
         std::lock_guard<std::mutex> resync_gate(clock_resync_gate_mutex_);
         cancel_async_tasks();
+        if (connected_) stop_jogs_before_close();
         if (connected_.exchange(false)) {
             CelestronProtocolWrapper::instance().disconnect();  // noexcept; idle siblings do not own the wrapper
         }
@@ -350,6 +354,7 @@ public:
         if (connected == connected_.load()) {
             return;
         }
+        if (!connected) stop_jogs_before_close();
         {
             std::lock_guard<std::mutex> lock(mutex_);
             motion_owner_.cancel(util::MotionOwner::kBothAxes);
@@ -2938,6 +2943,27 @@ private:
         } relock{lock};
         lock.unlock();
         return fn();
+    }
+
+    // #3904: a MoveAxis has no end of its own, so a Disconnect and the destructor stop it before the close, with the
+    // rate 0 of each jogging axis: a GOTO runs on. With mutex_ free, after the bodies are joined and every initiator is
+    // kept out. A stop the mount did not answer within kDisconnectStopBudget is owed by the next Connect.
+    void stop_jogs_before_close() {
+        bool ra = false;
+        bool dec = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            ra = manual_axis_slewing_[0];
+            dec = manual_axis_slewing_[1];
+        }
+        if (!ra && !dec) return;
+        try {
+            CelestronProtocolWrapper::instance().stop_axes_before_close(ra, dec, kDisconnectStopBudget);
+        } catch (const std::exception& e) {
+            ALPACA_LOG_WARN("Celestron", std::string("Disconnect: stopping MoveAxis failed: ") + e.what());
+            std::lock_guard<std::mutex> lock(mutex_);
+            relink_stop_.note_link_lost(true);
+        }
     }
 
     // The disconnect's state half, also the first half of a relink: the driver stops answering as connected before

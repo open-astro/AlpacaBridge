@@ -108,6 +108,14 @@ void refused_slot_start_stops_mount(const std::function<void(alpacacore::Telesco
     CHECK_FALSE(rig.driver->get_at_park());
 }
 
+// The rate-0 frames that the handset took for `axis`.
+int axis_stops(Rig& rig, int axis) {
+    const auto log = rig.st->command_snapshot();
+    return static_cast<int>(std::count_if(log.begin(), log.end(), [axis](const std::string& c) {
+        return c.size() >= 6 && c[0] == 'P' && c[2] == 16 + axis && c[4] == 0 && c[5] == 0;
+    }));
+}
+
 // A refused start that replaced nothing must put back every field the
 // initiator's locked block wrote, not only Slewing: a MoveAxis in motion stays
 // reported as Slewing, and no stop is sent because the axis is still driven.
@@ -125,6 +133,18 @@ void refused_start_keeps_move_axis(const std::function<void(alpacacore::Telescop
     CHECK(rig.st->command_count('P') == passthrough_before);
     CHECK(rig.driver->get_slewing());  // axis 0 is still driven
 }
+
+struct BeforeReply {
+    Rig& rig;
+    BeforeReply(Rig& r, std::function<void(const std::string&)> hook) : rig(r) { set(std::move(hook)); }
+    ~BeforeReply() { set({}); }
+    BeforeReply(const BeforeReply&) = delete;
+    BeforeReply& operator=(const BeforeReply&) = delete;
+    void set(std::function<void(const std::string&)> hook) const {
+        const std::lock_guard<std::mutex> lock(rig.st->before_reply_mutex);
+        rig.st->before_reply = std::move(hook);
+    }
+};
 
 }  // namespace
 
@@ -405,4 +425,68 @@ TEST_CASE("SynScan slot - a refused goto start does not revive a pulse estimate 
     require_alpaca_error([&] { driver.slew_to_coordinates_async(5.5, 20.0); },
                          alpacacore::AlpacaError::DriverException);
     CHECK(driver.get_declination() == mount_dec);
+}
+
+// A MoveAxis has no end of its own, so the Disconnect stops it. A GOTO ends by itself and runs on.
+TEST_CASE("SynScan slot - a Disconnect stops a running MoveAxis and leaves a GOTO alone (#4014)",
+          "[synscan][telescope][slot][goto-safety]") {
+    Rig rig;
+    rig.driver->set_tracking(true);
+    SECTION("MoveAxis on RA: that axis is stopped and tracking is given back") {
+        rig.driver->move_axis(0, 0.5);
+        const int ra_stops = axis_stops(rig, 0);
+        const int dec_stops = axis_stops(rig, 1);
+        REQUIRE(rig.st->tracking_mode.load() == 0);
+        rig.driver->set_connected(false);
+        CHECK(axis_stops(rig, 0) > ra_stops);
+        CHECK(axis_stops(rig, 1) == dec_stops);
+        CHECK(rig.st->tracking_mode.load() != 0);
+    }
+    SECTION("GOTO") {
+        rig.st->goto_never_ends.store(true);
+        rig.driver->slew_to_coordinates_async(5.5, 20.0);
+        REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
+        const int cancels = rig.st->command_count('M');
+        const int passthroughs = rig.st->command_count('P');
+        rig.driver->set_connected(false);
+        CHECK(rig.st->command_count('M') == cancels);
+        CHECK(rig.st->command_count('P') == passthroughs);
+    }
+}
+
+TEST_CASE("SynScan slot - a Disconnect that cannot send the MoveAxis stop owes it to the next Connect (#4014)",
+          "[synscan][telescope][slot][goto-safety][send-fault]") {
+    using SendFault = alpacacore::test::SendFaultGuard<alpacacore::vendor::synscan::SynScanProtocolWrapper>;
+    SendFault fault(EHOSTUNREACH, [](const std::string& c) { return !c.empty() && c[0] == 'P'; });
+    Rig rig;
+    rig.driver->move_axis(1, 0.5);
+    const int stops = axis_stops(rig, 1);
+    fault.arm();
+    rig.driver->set_connected(false);
+    fault.disarm();
+    CHECK(fault.failed() > 0);
+    CHECK(axis_stops(rig, 1) == stops);
+    alpacacore::test::call_stepping(rig.clock, [&] { rig.driver->set_connected(true); });
+    CHECK(axis_stops(rig, 1) > stops);
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
+// A handset that is busy with an interrupted body's commands can miss one. The echo that does not come back says so.
+TEST_CASE("SynScan slot - a Disconnect whose echo is lost sends the MoveAxis stop again (#4014)",
+          "[synscan][telescope][async][slot][goto-safety]") {
+    Rig rig;
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*rig.driver, true);
+    rig.driver->move_axis(1, 0.5);
+    const int stops = axis_stops(rig, 1);
+    std::atomic<int> echoes{0};
+    {
+        const BeforeReply hook(rig, [&](const std::string& c) { rig.st->silent = c[0] == 'K' && ++echoes == 1; });
+        rig.driver->set_connected(false);
+    }
+    rig.st->silent = false;
+    CHECK(echoes.load() == 2);
+    CHECK(axis_stops(rig, 1) > stops);
+    const int cancels = rig.st->command_count('M');
+    alpacacore::test::call_stepping(rig.clock, [&] { rig.driver->set_connected(true); });
+    CHECK(rig.st->command_count('M') == cancels);  // nothing owed
 }

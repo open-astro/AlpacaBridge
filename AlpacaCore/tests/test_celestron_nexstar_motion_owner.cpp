@@ -68,7 +68,9 @@ struct NexstarRig {
         REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
         cel::set_status_poll_paused_for_testing(*driver, true);  // the poll sends nothing of its own
     }
-    ~NexstarRig() { driver->set_connected(false); }
+    ~NexstarRig() {
+        if (driver) driver->set_connected(false);
+    }
 };
 
 // Steps the fake clock `span` in 250 ms steps, each settled.
@@ -385,4 +387,50 @@ TEST_CASE("Celestron motion owner - the cap of a jog that took one axis from a G
     CHECK(rig.st->cancel_goto_count.load() > cancels);
     CHECK(zero_rate_stops(*rig.st, 1) > dec_stops);
     rig.driver->abort_slew();
+}
+
+// A MoveAxis has no end of its own, so the Disconnect stops it. A GOTO ends by itself and runs on.
+TEST_CASE("Celestron motion owner - a Disconnect or a removal stops a running MoveAxis and leaves a GOTO alone (#4014)",
+          "[celestron][telescope][motion-owner][goto-safety]") {
+    const bool removed = GENERATE(false, true);
+    CAPTURE(removed);
+    NexstarRig rig;
+    const auto end_session = [&] {
+        if (removed) {
+            rig.driver.reset();
+        } else {
+            rig.driver->set_connected(false);
+        }
+    };
+    SECTION("MoveAxis") {
+        rig.driver->move_axis(1, 0.5);
+        const int ra_stops = zero_rate_stops(*rig.st, 0);
+        const int dec_stops = zero_rate_stops(*rig.st, 1);
+        end_session();
+        CHECK(zero_rate_stops(*rig.st, 0) == ra_stops);
+        CHECK(zero_rate_stops(*rig.st, 1) > dec_stops);
+    }
+    SECTION("GOTO") {
+        rig.st->goto_never_ends.store(true);
+        rig.driver->slew_to_coordinates_async(5.5, 20.0);
+        REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
+        const int passthroughs = rig.st->command_count('P');
+        end_session();
+        CHECK(rig.st->cancel_goto_count.load() == 0);
+        CHECK(rig.st->command_count('P') == passthroughs);
+    }
+}
+
+TEST_CASE(
+    "Celestron motion owner - a Disconnect whose MoveAxis stop is not answered owes it to the next Connect (#4014)",
+    "[celestron][telescope][motion-owner][goto-safety]") {
+    NexstarRig rig(300);
+    rig.driver->move_axis(1, 0.5);
+    const int stops = zero_rate_stops(*rig.st, 1);
+    rig.st->silent.store(true);
+    rig.driver->set_connected(false);
+    rig.st->silent.store(false);
+    CHECK(zero_rate_stops(*rig.st, 1) == stops);
+    rig.driver->set_connected(true);
+    CHECK(zero_rate_stops(*rig.st, 1) > stops);
 }

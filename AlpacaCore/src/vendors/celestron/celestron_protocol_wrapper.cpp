@@ -974,6 +974,32 @@ public:
         send_variable(direction_code, scaled_rate);
     }
 
+    void stop_axes_before_close(bool ra, bool dec, std::chrono::milliseconds budget) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!connected_) throw AlpacaException("Not connected to Celestron mount", AlpacaError::NotConnected);
+        const auto deadline = std::chrono::steady_clock::now() + budget;
+        bool answering = true;
+        for (const int axis : {0, 1}) {
+            if (!(axis == 0 ? ra : dec)) continue;
+            for (const auto& command : util::axis_stop_commands(axis)) {
+                if (!write_data(command)) {
+                    fail_link_if_gone_locked(errno);
+                    throw AlpacaException("Failed to send command to Celestron mount");
+                }
+                if (!answering) continue;
+                const auto left =
+                    std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+                try {
+                    (void)read_response(true, static_cast<int>(std::max<std::int64_t>(left.count(), 0)));
+                } catch (const AlpacaException&) {
+                    if (link_lost_.load()) throw;
+                    answering = false;
+                }
+            }
+        }
+        if (!answering) throw AlpacaException("Timeout waiting for Celestron response");
+    }
+
     std::pair<uint32_t, uint32_t> get_ra_dec_raw(bool precise) {
         // NexStar: "E" for standard, "e" for precise
         const char* cmd = precise ? "e" : "E";
@@ -1507,6 +1533,10 @@ void CelestronProtocolWrapper::move_axis_fixed_rate(int axis, int rate) {
 
 void CelestronProtocolWrapper::move_axis_variable_rate(int axis, double rate_deg_per_sec) {
     pimpl_->move_axis_variable_rate(axis, rate_deg_per_sec);
+}
+
+void CelestronProtocolWrapper::stop_axes_before_close(bool ra, bool dec, std::chrono::milliseconds budget) {
+    pimpl_->stop_axes_before_close(ra, dec, budget);
 }
 
 std::pair<uint32_t, uint32_t> CelestronProtocolWrapper::get_ra_dec_raw(bool precise) {

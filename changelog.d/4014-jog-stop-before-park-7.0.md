@@ -1,0 +1,3 @@
+### Changed
+
+- **SynScan and Celestron NexStar telescopes: a Disconnect stops a running MoveAxis** (AlpacaCore, issue #3904, the part of #3945 that #4014 needs): a client that disconnected during a MoveAxis, and a device removed in the web UI, left the axis turning with no time limit left to stop it. The driver now sends the stop of each moving axis before it closes the link. An accepted GOTO still runs on. The stop has a short time limit, so a mount that does not answer cannot hold up the Disconnect; the next Connect then stops the mount first. The other mounts of #3904 are unchanged. Not tested on hardware.

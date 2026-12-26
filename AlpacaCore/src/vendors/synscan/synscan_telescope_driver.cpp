@@ -202,6 +202,9 @@ constexpr double kNudgeMaxSeconds = 8.0;
 constexpr int kMaxLandingRounds = 3;
 // #2412: how long a 16-bit (V3) GOTO may take to come to rest after the handset reports it done.
 constexpr auto kLandingSettleBudget = std::chrono::seconds(10);
+
+// #3904: what a silent handset's replies to the MoveAxis stop may add to a Disconnect.
+constexpr auto kDisconnectStopBudget = std::chrono::milliseconds(500);
 constexpr auto kPulseGuideCompletionDelay = std::chrono::milliseconds(1000);
 constexpr auto kPulseGuidePositionGrace = std::chrono::milliseconds(3000);
 
@@ -443,8 +446,8 @@ public:
         const bool relink = connected && connected_.load() && link_lost();
         if (connected_.load() && link_lost()) {
             // #2412 (#2396 AB-9): before the teardown clears the motion flags, on a Connect or a Disconnect over the
-            // lost link. A Disconnect over a live link records nothing: the client left the motion on a link it could
-            // still command.
+            // lost link. A Disconnect over a live link records only a MoveAxis stop the handset did not answer
+            // (stop_jogs_before_close(), #3904): a GOTO the client left running goes on.
             std::lock_guard<std::mutex> lock(mutex_);
             if (slew_.running() || slewing_by_driver_state_locked()) {
                 relink_stop_.note_link_lost(true);
@@ -491,6 +494,7 @@ public:
             return;
         }
         if (!connected) {
+            stop_jogs_before_close();
             teardown_session();
             return;
         }
@@ -2724,6 +2728,31 @@ private:
         client_disagreement_warned_ = false;
         last_site_info_attempt_ = util::TaskClock::clock::time_point::min();
         park_poll_failures_ = 0;
+    }
+
+    // #3904: a MoveAxis has no end of its own, so a Disconnect (and the destructor, through it) stops it before the
+    // close as MoveAxis(axis, 0) does, RA's tracking mode restored included: a GOTO runs on. With mutex_ free, after
+    // the bodies are joined and under initiator_mutex_. The wrapper sends it although the interrupt is on. A stop the
+    // handset did not answer within kDisconnectStopBudget is owed by the next Connect, over a lost link too.
+    void stop_jogs_before_close() {
+        bool ra = false;
+        bool dec = false;
+        int mode = 0;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            ra = manual_axis_slewing_[0];
+            dec = manual_axis_slewing_[1];
+            mode = tracking_mode_valid_ ? tracking_mode_cached_ : 0;
+        }
+        if (!ra && !dec) return;
+        try {
+            SynScanProtocolWrapper::instance().stop_axes_before_close(ra, dec, ra ? mode : 0, kDisconnectStopBudget);
+        } catch (const std::exception& e) {
+            ALPACA_LOG_WARN("SynScan", std::string("Disconnect: stopping MoveAxis failed: ") + e.what());
+            std::lock_guard<std::mutex> lock(mutex_);
+            relink_stop_.note_link_lost(true);
+            relink_tracking_mode_ = mode;
+        }
     }
 
     // The disconnect body, also the first half of a relink: the poll and the bodies are already joined. State is
