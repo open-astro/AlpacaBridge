@@ -359,10 +359,12 @@ public:
         host_clock_gate_.drop_owed();
 
         if (!connected) {
-            connected_.store(false);
+            const bool was_connected = connected_.exchange(false);
             caches_ready_.store(false);
+            std::string fault;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
+                fault = health_.fault();
                 snapshot_.reset();
                 health_.reset();
                 loss_reason_.clear();
@@ -372,6 +374,7 @@ public:
             }
             poll_stop_.store(true);
             protocol_.cancel_pending_io();
+            if (was_connected) stop_jogs_before_close(fault);
             // open-astro#720: fence before teardown, so a pending GOTO setup
             // cannot send ":MS" after Connected=false returns. Disconnect is a
             // stop path, so it also reaps the body (decision 0006 rule 3).
@@ -386,8 +389,8 @@ public:
             // The teardown runs in its own slot, never detached: the destructor
             // (and the next connect) reaps it, so it can never touch a destroyed
             // driver (C2). Reap the previous teardown first, so two never run
-            // at once. A disconnect sends no stop: an accepted GOTO keeps
-            // running after Connected=false.
+            // at once. A disconnect stops a MoveAxis only (above): an accepted
+            // GOTO keeps running after Connected=false.
             teardown_slot_.cancel_all_and_join();
             // The body ignores its stop reason: the wipe and the close always run.
             teardown_slot_.start([this](util::OperationContext&) {
@@ -2304,6 +2307,13 @@ public:
         // started last is always the one that holds goto_claim_. Only slew initiators take it; no body, fence, getter,
         // connect or disconnect does, so holding it across start() cannot block a stale body.
         std::lock_guard<std::mutex> initiator_lock(initiator_mutex_);
+        // #3904: a jog is stopped before the first GOTO exchange, because the GOTO may be refused or never sent.
+        try {
+            clear_jog_for_initiator();
+        } catch (...) {
+            poll_pause_.store(false);
+            throw;
+        }
         std::uint64_t claim = 0;
         bool setup_was_pending = false;
         bool goto_was_active = false;
@@ -2323,10 +2333,6 @@ public:
             setup_was_pending = goto_setup_pending_;
             goto_was_active = goto_active_;
             hold_before = slew_hold_;
-            manual_axis_slewing_[0] = false;
-            manual_axis_slewing_[1] = false;
-            manual_axis_tracking_restore_[0] = std::nullopt;
-            manual_axis_tracking_restore_[1] = std::nullopt;
             slew_hold_.arm(clock_.now(), std::chrono::seconds(5));
             goto_active_ = true;
             goto_setup_pending_ = true;
@@ -3972,28 +3978,78 @@ private:
         }
     }
 
-    // #2408: Park and FindHome take over from a jog the client left running, as SlewAsync and AbortSlew do, so the
+    // #2408: SlewAsync, Park and FindHome take over from a jog the client left running, as AbortSlew does, so the
     // MoveAxis dead-man and refuse_while_moving() no longer act on it. The jogging axes get their directional stops
     // first (no ":Q", which would also stop what the command starts next), so the command does not start under a jog.
-    // Under initiator_mutex_.
+    // #3904: a stop that throws refuses the command and leaves the jog its flags, so a Disconnect stops the axis, and
+    // a new cap: the claim ended the old one, and the jog may still run. Under initiator_mutex_, without mutex_.
     void clear_jog_for_initiator() {
         std::array<bool, 2> jogging{};
         {
             std::lock_guard<std::mutex> lock(mutex_);
             jogging = manual_axis_slewing_;
-            manual_axis_slewing_[0] = false;
-            manual_axis_slewing_[1] = false;
-            manual_axis_tracking_restore_[0] = std::nullopt;
-            manual_axis_tracking_restore_[1] = std::nullopt;
         }
-        if (jogging[0]) {
-            protocol_.stop_move_east();
-            protocol_.stop_move_west();
+        try {
+            if (jogging[0]) {
+                protocol_.stop_move_east();
+                protocol_.stop_move_west();
+            }
+            if (jogging[1]) {
+                protocol_.stop_move_north();
+                protocol_.stop_move_south();
+            }
+        } catch (...) {
+            for (int axis = 0; axis < 2; ++axis) {
+                if (jogging[axis]) restart_cap(axis);
+            }
+            throw;
         }
-        if (jogging[1]) {
-            protocol_.stop_move_north();
-            protocol_.stop_move_south();
+        std::lock_guard<std::mutex> lock(mutex_);
+        manual_axis_slewing_[0] = false;
+        manual_axis_slewing_[1] = false;
+        manual_axis_tracking_restore_[0] = std::nullopt;
+        manual_axis_tracking_restore_[1] = std::nullopt;
+    }
+
+    void restart_cap(int axis) {
+        util::MoveAxisCap::Ticket cap;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            cap = move_axis_cap_.arm(axis, move_axis_time_limit());
         }
+        move_axis_cap_.start(cap, move_axis_cap_body(axis));
+    }
+
+    // #3904: a MoveAxis has no end of its own, so a Disconnect (and the destructor, through it) stops it, with what
+    // MoveAxis(axis, 0) sends: the directional stops, ":Q" unless an accepted GOTO, a Park or a FindHome runs, and
+    // ":Te" when the jog found Tracking on (a MoveAxis still in its call has not saved that yet: it gets the stops
+    // only). Called after cancel_pending_io(), so a MoveAxis still at its send is refused by the wrapper and one
+    // already sent is counted in jog_pending_ here. A stop that failed, or one sent to a mount whose telemetry is
+    // failing (`fault`; the commands are blind), is owed by the next Connect.
+    void stop_jogs_before_close(std::string fault) {
+        std::vector<std::string> stops;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            const auto jogging = [this](int axis) { return manual_axis_slewing_[axis] || jog_pending_[axis] != 0; };
+            if (jogging(0)) stops.insert(stops.end(), {":Qe", ":Qw"});
+            if (jogging(1)) stops.insert(stops.end(), {":Qn", ":Qs"});
+            if (stops.empty()) return;
+            if (!own_goto_in_flight_locked() && !park_command_active_ && !home_command_active_) {
+                stops.emplace_back(":Q");
+                if (manual_axis_tracking_restore_[0].value_or(false) ||
+                    manual_axis_tracking_restore_[1].value_or(false))
+                    stops.emplace_back(":Te");
+            }
+        }
+        try {
+            protocol_.send_final_stops(stops);
+        } catch (const std::exception& e) {
+            fault = e.what();
+        }
+        if (fault.empty()) return;
+        ALPACA_LOG_WARN("ZWO", "Disconnect: stopping MoveAxis failed: " + fault);
+        std::lock_guard<std::mutex> lock(mutex_);
+        relink_stop_.note_link_lost(true);
     }
 
     void fence_goto() {

@@ -8639,3 +8639,80 @@ TEST_CASE("iOptron SlewToAltAz - after a Sync the GOTO it sends carries the Sync
     CHECK(synced.first == Catch::Approx(alpacacore::util::wrap_hours(sky.first - 0.3)).margin(1e-3));
     CHECK(synced.second == Catch::Approx(sky.second - 0.5).margin(1e-3));
 }
+
+// #3904: the Disconnect sends the stop of the jogging axis alone; ":Q#" would end a GOTO too. A device removal and a
+// service shutdown reach the driver only through its destructor.
+TEST_CASE("iOptron telescope - a Disconnect during a MoveAxis sends that axis's stop and no :Q# (#3904)",
+          "[ioptron][telescope][unit][fake][moveaxis][goto-safety]") {
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    const int axis = GENERATE(0, 1);
+    const bool destroyed = GENERATE(false, true);
+    CAPTURE(axis, destroyed);
+    driver->move_axis(axis, driver->get_axis_rate_range(axis).first);
+    if (destroyed) {
+        driver.reset();
+    } else {
+        driver->set_connected(false);
+        CHECK_FALSE(driver->get_connected());
+    }
+    CHECK(wait_until([&] { return mount.count(axis == 0 ? ":qR#" : ":qD#") == 1; }));
+    if (!destroyed) {
+        driver->set_connected(true);  // the stop went out, so nothing is owed
+        driver->set_connected(false);
+    }
+    CHECK(mount.count(axis == 0 ? ":qR#" : ":qD#") == 1);
+    CHECK(mount.count(axis == 0 ? ":qD#" : ":qR#") == 0);
+    CHECK(mount.count(":Q#") == 0);
+}
+
+TEST_CASE("iOptron telescope - a Disconnect that cannot stop the MoveAxis owes the stop to the next Connect (#3904)",
+          "[ioptron][telescope][unit][fake][moveaxis][goto-safety]") {
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    driver->move_axis(0, driver->get_axis_rate_range(0).first);
+    driver->move_axis(1, driver->get_axis_rate_range(1).first);
+    SECTION("the send fails") {
+        alpacacore::test::SendFaultGuard<io::iOptronProtocolWrapper> fault(
+            EHOSTUNREACH, [](const std::string& cmd) { return cmd.starts_with(":q"); });
+        fault.arm();
+        REQUIRE_NOTHROW(driver->set_connected(false));
+        CHECK(fault.failed() == 1);  // a stalled link costs one write timeout, not one per axis
+    }
+    SECTION("the mount has stopped answering the poll") {
+        // The stops are blind, so nothing says that a mount in this state heard them.
+        mount.set_fail_reads(true);
+        for (int i = 0; i < 40 && driver->get_link_fault().empty(); ++i) poll_ticks(clock, 1);
+        REQUIRE_FALSE(driver->get_link_fault().empty());
+        REQUIRE(driver->get_connected());
+        REQUIRE_NOTHROW(driver->set_connected(false));
+        CHECK(wait_until([&] { return mount.count(":qR#") == 1 && mount.count(":qD#") == 1; }));
+        mount.set_fail_reads(false);
+    }
+    REQUIRE_FALSE(driver->get_connected());
+    REQUIRE(mount.count(":Q#") == 0);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(mount.count(":Q#") == 1);
+    driver->set_connected(false);
+}
+
+TEST_CASE("iOptron telescope - a Disconnect leaves an accepted GOTO running (#3904)",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    driver->slew_to_coordinates_async(12.0, 20.0);
+    REQUIRE(wait_for_goto_dispatch(mount));
+    driver->set_connected(false);
+    driver->set_connected(true);  // the fake has read everything the Disconnect sent once it answers the Connect
+    CHECK(mount.count(":Q#") == 0);
+    CHECK(mount.count(":qR#") == 0);
+    CHECK(mount.count(":qD#") == 0);
+    driver->set_connected(false);
+}

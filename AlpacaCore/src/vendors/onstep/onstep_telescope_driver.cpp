@@ -1188,6 +1188,7 @@ public:
         } else {
             // Decision 0016, item 4: Connected goes false under mutex_ BEFORE the close, which runs through
             // Wire with mutex_ released; a getter during the close reads NotConnected, not a closing link.
+            const bool jog_stopped = stop_jogs_before_close_locked();
             published_connected_ = false;
             connected_ = false;
             reset_session_state_locked();
@@ -1195,6 +1196,11 @@ public:
                 run_disconnect_before_close_hook();
                 release_link();
             });
+            // #3904: the stop the next Connect owes, in the loss stamp stop_motion_after_link_loss_locked() acts on.
+            if (!jog_stopped && !carried_lost_at_) {
+                carried_lost_at_ = clock_.now();
+                carried_alive_at_.reset();
+            }
         }
     }
 
@@ -2288,6 +2294,23 @@ public:
         manual_axis_resend_[axis] = false;
         // Direction codes: 0=North(Dec+), 1=South(Dec-), 2=East(RA+), 3=West(RA-).
         return send_stops_locked(false, {axis == 0 ? 2 : 0, axis == 0 ? 3 : 1});
+    }
+
+    // #3904: a MoveAxis has no end of its own (the firmware's time limit apart), so a Disconnect (and the destructor,
+    // through it) stops it before it lets go of the link, with the per-axis stops: a GOTO runs on. False when a stop
+    // failed, or went to a mount whose poll is failing (the commands are blind): the next Connect owes it.
+    bool stop_jogs_before_close_locked() {
+        std::string error;
+        bool jogging = false;
+        for (int axis = 0; axis < 2 && error.empty(); ++axis) {
+            if (!manual_axis_slewing_[axis]) continue;
+            jogging = true;
+            error = stop_axis_locked(axis);
+        }
+        if (jogging && error.empty()) error = polled_.fault();
+        if (error.empty()) return true;
+        ALPACA_LOG_WARN("OnStep", "Disconnect: stopping MoveAxis failed: " + error);
+        return false;
     }
 
     // The stops this driver sends, from AbortSlew, MoveAxis(axis, 0) (stop_axis_locked()), the stops before

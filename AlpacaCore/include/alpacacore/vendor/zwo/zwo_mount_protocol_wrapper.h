@@ -153,6 +153,9 @@ public:
     bool is_connected() const;
     bool link_lost() const;
     void cancel_pending_io();
+    /// The last commands before disconnect() (#3904), sent after cancel_pending_io(), which every other exchange obeys:
+    /// each of @p commands blind, with a 40 ms drain. Throws at the first failed write, or when the link is lost.
+    void send_final_stops(const std::vector<std::string>& commands);
     void try_disconnect();
     /// Why the last connect() returned false, written for the operator (a port
     /// another device holds, a failed open); empty when no reason is known.
