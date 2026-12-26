@@ -652,6 +652,43 @@ TEST_CASE("AsyncOperation - replaced sees superseded, aborted sees cancelled", "
     }
 }
 
+// Issue #4057: a body that lost its claim ends itself. The slot may hold a newer body by then, which must run on.
+TEST_CASE("AsyncOperation - cancel_own ends the calling body and never the one that replaced it",
+          "[util][async_operation][unit][issue4057]") {
+    Harness h;
+    auto older = probe();
+    auto gate = h.gate();
+    REQUIRE(h.start_within([older, gate, &h](OperationContext& ctx) {
+        older->entered = true;
+        gate->wait();
+        h.op->cancel_own(ctx);
+        older->wait_result = ctx.wait_for(1h) ? 1 : 0;
+        older->reason = ctx.stop_reason();
+        older->exited = true;
+    }));
+    REQUIRE(wait_until([&] { return older->entered.load(); }));
+
+    SECTION("the current body ends at its next wait") {
+        gate->open();
+        REQUIRE(wait_until([&] { return older->exited.load(); }));
+        CHECK(older->wait_result == 0);
+        CHECK(older->reason.load() == StopReason::Cancelled);
+    }
+
+    SECTION("a replaced body leaves the newer one running") {
+        auto newer = probe();
+        REQUIRE(h.start_within(waiting_body(newer, 100ms)));
+        REQUIRE(h.clock.wait_for_waiters(1, kBound));
+        gate->open();
+        REQUIRE(wait_until([&] { return older->exited.load(); }));
+        CHECK(older->reason.load() == StopReason::Superseded);
+        h.clock.advance(100ms);
+        REQUIRE(wait_until([&] { return newer->exited.load(); }));
+        CHECK(newer->wait_result == 1);  // its full time passed: nothing cancelled it
+        CHECK(newer->reason.load() == StopReason::None);
+    }
+}
+
 // #2586: live() is running() minus a body told to stop. A cancelled or
 // superseded body still winding down is running() but not live(), so a driver
 // can tell a live operation from one that only has to return.

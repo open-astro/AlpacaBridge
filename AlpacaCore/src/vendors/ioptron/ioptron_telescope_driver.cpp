@@ -4206,7 +4206,7 @@ private:
                 motion_owner_.stop_reason(claim) == util::StopReason::None) {
                 return true;
             }
-            stop_verify_.cancel();  // ends the body at its next check; never blocks
+            stop_verify_.cancel_own(ctx);  // ends this body at its next check, never a newer stop's (#4057)
             return false;
         };
         bool first_call = true;
@@ -5464,9 +5464,11 @@ private:
     // stop check sends the value, or the command that ends the check, and a status at rest with no check ends it.
     enum class TrackingRestore : std::uint8_t { None, AbortOnly, Jog, StopCheck };
     mutable TrackingRestore tracking_restore_ = TrackingRestore::None;
+    // Orders a newer stop check's start after an older one's (issue #4057). Lock order: this, then mutex_. No stop
+    // check body and no holder of mutex_ takes it.
+    mutable std::mutex stop_verify_start_mutex_;
     // Issue #2760: a stop that went out asked for a check (request_stop_verify_locked()); the flag is read without a
     // lock, the observed claim under mutex_.
-    mutable std::mutex stop_verify_start_mutex_;  // orders a newer stop check's start after an older one's (issue #4057)
     mutable std::atomic<bool> stop_verify_pending_{false};
     mutable util::MotionClaim stop_verify_claim_{};
     mutable bool stop_verify_went_out_ = true;  // under mutex_; false: the stop to check could not be sent (#3905)
