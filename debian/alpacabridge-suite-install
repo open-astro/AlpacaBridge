@@ -19,14 +19,15 @@
 # When one of the others cannot be finished, nothing is installed.
 #
 # What an earlier installation left of Ara Server or Ara Guider, when dpkg does
-# not call that part installed, is removed right before the new one goes in.
+# not call that part installed, is removed before apt installs anything.
 #
 # When an installed part gets a new version, its old package and the settings
 # of all parts are kept in $STATE first, and $STATE/put-back says that the
 # update is under way. When it fails, put_back() brings the old packages and
 # settings back. While $STATE/put-back is there, every start of this helper goes
 # back and does nothing else, and alpacabridge-suite-repair.service starts it
-# after a power cut, before Ara Guider and Ara Server start.
+# after a power cut, before Ara Guider and Ara Server start. The one exception is
+# a way back that another package tool kept out: see go_on_later().
 #
 # The transcript goes to /var/log/alpacabridge-update/suite.log, the unit's own
 # LogsDirectory= (root:root 0755), for the reason update.log does: never a
@@ -602,6 +603,24 @@ start_stopped() {
     stopped=()
 }
 
+# all_answer: starts every part, one after the other, and waits for each. "$lost"
+# gets those that have to answer and do not. One that did not before the run
+# either, and did not change, does not have to: "$trouble" tells of it.
+lost=()
+trouble=""
+all_answer() {
+    local package
+    systemctl daemon-reload
+    for package in "${ORDER[@]}"; do
+        has_a_service "$package" || continue
+        start_service "$package"
+        wait_for "$package" && continue
+        trouble="$(title "$package") is installed but does not answer."
+        if [ "${kind[$package]}" = updated ] || [ "${answered[$package]}" = answered ]; then lost+=("$package"); fi
+    done
+    [ "${#lost[@]}" -eq 0 ]
+}
+
 # --- the settings ----------------------------------------------------------
 
 # settings_of <package...>: "<directory> <entries in it that are no settings>".
@@ -716,11 +735,13 @@ restore_settings() {
 # $JOURNAL: written right before the first installed part changes, gone when the
 # run is over. The helper that reads it after a power cut can be the new one, so
 # its format stays: "started <time>", then for each part
-# "<package> <updated|kept|new> <version before, or -> <answered|silent>", and
-# "going-back" once the way back has begun.
+# "<package> <updated|kept|new> <version before, or -> <answered|silent>".
+# "going-back": the way back has begun, so any part may be the old one already.
+# "locked-out <code> <text>": it was kept out, and this is why the update failed.
 started=""
 declare -A before=() kind=() answered=()
 going_back=""
+locked_out=""
 write_journal() {
     local package
     {
@@ -739,6 +760,7 @@ read_journal() {
         case "$name" in
             started) started="$first" ;;
             going-back) going_back=1 ;;
+            locked-out) locked_out="$first $second $third" ;;
             *)
                 kind[$name]="$first"
                 before[$name]="$second"
@@ -747,6 +769,8 @@ read_journal() {
         esac
     done <"$JOURNAL"
 }
+# comes_back <package>: it has an old version that the way back brings.
+comes_back() { [ "${kind[$1]:-}" = updated ]; }
 is_back() { installed "$1" && [ "$(installed_version "$1")" = "${before[$1]}" ]; }
 
 # dpkg without apt, which would want the package lists. The services wait: the
@@ -757,26 +781,62 @@ dpkg_offline() { SYSTEMD_OFFLINE=1 run_dpkg --force-downgrade "$@"; }
 # before the run always, whatever dpkg says about its package now.
 has_a_service() { [ "${kind[$1]}" != new ] || installed "$1"; }
 
+# go_on_later <code> <text>: the way back was kept out, and something does not
+# work. The next start of this helper goes on: when a person presses again, or
+# when the computer starts. The journal, the old packages and the settings stay
+# for it. What nobody has touched since is not put back then, so a part that did
+# not change keeps what a person does with it until then: its saved settings go now.
+# It is no failure for systemd, because OnFailure= would try again at once.
+go_on_later() {
+    local package directory
+    echo "=== another package tool did not finish, so the next start goes on with this"
+    {
+        grep -v -E '^(going-back|locked-out)' "$JOURNAL"
+        [ -z "$going_back" ] || echo going-back
+        echo "locked-out $1 $2"
+    } >"$JOURNAL.part"
+    # Without that line the next start takes this for a power cut, and that needs a transcript without a result.
+    if ! grep -q '^locked-out ' "$JOURNAL.part" || ! sync "$JOURNAL.part" || ! mv "$JOURNAL.part" "$JOURNAL"; then exit 0; fi
+    sync "$STATE"
+    if [ -z "$going_back" ]; then
+        for package in "${PACKAGES[@]}"; do
+            if comes_back "$package" && ! is_back "$package"; then continue; fi
+            while read -r directory _; do rm -f "$(archive_of "$directory")"; done < <(settings_of "$package")
+        done
+    fi
+    trap '' TERM INT HUP
+    mark "PUT BACK: failed $(stamp)"
+    mark "RESULT: failure $(stamp) code=$1 $2 $(not_back)"
+    exit 0
+}
+# not_back: what the result says of the parts in "$lost".
+not_back() {
+    local package names=""
+    for package in "${PACKAGES[@]}"; do
+        ! in_list "$package" "${lost[@]}" || names+="${names:+, }$(title "$package")"
+    done
+    echo "The old version could not be put back completely: $names."
+}
+
 # put_back <code> <text>: ends a run that was updating installed parts. All of
 # them get their old version back, AlpacaBridge too, and the settings with them;
 # Ara Server and Ara Guider only ever as a pair. A part that was missing stays.
 put_back() {
-    local package debs=() bad="" back=() bridge="" locked="" kept
+    local package debs=() back=() changed="" bridge="" locked="" unsaved="" kept
     # A stop during the way back leaves the journal, so the next start goes on.
     trap on_signal TERM INT HUP
     read_journal
     for package in "${ORDER[@]}"; do
-        [ "${kind[$package]:-}" != updated ] || back+=("$package")
+        ! comes_back "$package" || back+=("$package")
     done
     if [ -z "$going_back" ]; then
-        for package in "${back[@]}"; do is_back "$package" || bad=1; done
-        if [ -z "$bad" ]; then
+        for package in "${back[@]}"; do is_back "$package" || changed=1; done
+        if [ -z "$changed" ]; then
             echo "=== nothing has to go back"
-            for package in "${ORDER[@]}"; do ! installed "$package" || start_service "$package"; done
+            for package in "${ORDER[@]}"; do ! has_a_service "$package" || start_service "$package"; done
             finish failure "code=$1 $2"
             exit 1
         fi
-        bad=""
     fi
 
     mark "PUT BACK: running $(stamp)"
@@ -792,7 +852,6 @@ put_back() {
     fi
     systemctl stop openastroara-server.service
     systemctl stop openastro-guider.service
-    [ -z "$bridge" ] || systemctl stop alpacabridge.service
     for package in "${back[@]}"; do
         if is_back "$package"; then
             continue
@@ -802,23 +861,26 @@ put_back() {
             echo "=== there is no old package of $package"
         fi
     done
-    [ "${#debs[@]}" -eq 0 ] || while_locked dpkg_offline --unpack "${debs[@]}" || [ "$?" != 2 ] || locked=1
-    [ -n "$locked" ] || while_locked dpkg_offline --configure -a || [ "$?" != 2 ] || locked=1
-    if [ -n "$locked" ]; then
-        # The way back is not over, so there is no result, and the journal, the old
-        # packages and the settings stay: the next start of this helper goes on.
-        # Until then the parts run as they are. It is no failure for systemd,
-        # because OnFailure= would stop them again at once.
-        echo "=== another package tool did not finish, so the next start goes on with this"
-        systemctl daemon-reload
-        for package in "${ORDER[@]}"; do ! has_a_service "$package" || start_service "$package"; done
-        exit 0
+    if [ "${#debs[@]}" -gt 0 ]; then
+        while_locked dpkg_offline --install "${debs[@]}"
+        if [ "$?" = 2 ]; then locked=1; else going_back=1; fi
     fi
-    for package in "${PACKAGES[@]}"; do
-        if [ "$package" = alpacabridge ] && [ -z "$bridge" ]; then continue; fi
-        restore_settings "$package" || bad=settings
-    done
-    if [ "$bad" = settings ]; then
+    # Something that an old version needs may be waiting too.
+    if [ -z "$locked" ] && dpkg_was_cut_off; then
+        while_locked dpkg_offline --configure -a
+        if [ "$?" = 2 ]; then
+            for package in "${back[@]}"; do is_back "$package" || locked=1; done
+        fi
+    fi
+    if [ -z "$locked" ]; then
+        # Not before: until here it can say how far the way back is.
+        [ -z "$bridge" ] || systemctl stop alpacabridge.service
+        for package in "${PACKAGES[@]}"; do
+            if [ "$package" = alpacabridge ] && [ -z "$bridge" ]; then continue; fi
+            restore_settings "$package" || { unsaved=1; lost+=("$package"); }
+        done
+    fi
+    if [ -n "$unsaved" ]; then
         # The next update replaces the others. Links take no room, and each run
         # has its own. Without the colons, which tar takes for another computer.
         kept="$STATE/settings-not-restored-${started//:/}"
@@ -826,23 +888,18 @@ put_back() {
         [ -e "$kept" ] || cp -al "$STATE/settings" "$kept"
     fi
 
-    systemctl daemon-reload
-    for package in "${ORDER[@]}"; do
-        has_a_service "$package" || continue
-        start_service "$package"
-        # One that did not answer before the update either and did not change does not have to now.
-        if ! wait_for "$package" && { [ "${kind[$package]}" = updated ] || [ "${answered[$package]}" = answered ]; }; then
-            bad=1
-        fi
-    done
-    for package in "${back[@]}"; do is_back "$package" || bad=1; done
+    # Kept out before anything went back, and every part works: then it stays so,
+    # and nobody loses what is done with the rig from now on.
+    ! all_answer || [ -n "$going_back" ] || locked=""
+    for package in "${back[@]}"; do is_back "$package" || lost+=("$package"); done
+    [ -z "$locked" ] || go_on_later "$1" "$2"
     trap '' TERM INT HUP
-    if [ -z "$bad" ]; then
+    if [ "${#lost[@]}" -eq 0 ]; then
         mark "PUT BACK: done $(stamp)"
         finish failure "code=$1 $2 The old version is back."
     else
         mark "PUT BACK: failed $(stamp)"
-        finish failure "code=$1 $2 The old version could not be put back completely."
+        finish failure "code=$1 $2 $(not_back)"
     fi
     exit 1
 }
@@ -852,7 +909,9 @@ put_back() {
 # there (some images keep /var/log in memory).
 if [ -e "$JOURNAL" ]; then
     read_journal
-    if ! grep -q -x -F -e "=== AlpacaBridge suite install started $started" "$LOG" 2>/dev/null; then
+    # One that was locked out has given its result, so this is a new run.
+    [ -z "$locked_out" ] || started="$(stamp)"
+    if [ -n "$locked_out" ] || ! grep -q -x -F -e "=== AlpacaBridge suite install started $started" "$LOG" 2>/dev/null; then
         printf '%s\n' "=== AlpacaBridge suite install started $started" "=== STEP: install $started" >"$LOG"
         chmod 0644 "$LOG"
     fi
@@ -865,7 +924,17 @@ if [ -e "$JOURNAL" ]; then
         exit 0
     fi
     START=(start --job-mode=ignore-dependencies)
-    put_back interrupted "The update was cut off."
+    [ -n "$locked_out" ] || put_back interrupted "The update was cut off."
+    # Somebody may have repaired it since. Then nothing goes back.
+    if [ -z "$going_back" ] && all_answer; then
+        trap '' TERM INT HUP
+        rm -f "$JOURNAL"
+        [ -z "$trouble" ] || fail start_failed "$trouble"
+        finish success "Everything is installed and running."
+        exit 0
+    fi
+    lost=()
+    put_back "${locked_out%% *}" "${locked_out#* }"
 fi
 
 # The directory is the unit's LogsDirectory=; no mkdir here, so a run outside
@@ -954,7 +1023,6 @@ for package in "${ORDER[@]}"; do
 done
 
 waited=()
-trouble=""
 # must_answer <package>: starts it and waits. A part that was here before, gets
 # no new version and did not answer before either is no reason to stop: the run
 # goes on, and says so at its end.

@@ -113,8 +113,8 @@ cut_when() { # cut_when <tool> <pattern> [after]
   check "it came to $1 $2" wait_for_the_hold
   power_cut
 }
-went_back() {
-  check "result" result_is interrupted
+went_back() { # went_back [code]
+  check "result" result_is "${1:-interrupted}"
   check "the way back is told" put_back_is "done"
   check "the old set is back and runs" old_set_is_back
   check "nothing is left" state_is_tidy
@@ -582,7 +582,7 @@ case_update_settings_cannot_go_back() {
     check "the settings that are there were left alone" sh_box "[ -s /var/lib/openastroara/openastroara.db ]"
   done
   # The next update does not replace them.
-  sh_box "rm /usr/local/bin/systemctl; touch /t/repos/update/dists/trixie/*"
+  sh_box "touch -d '+3 min' /t/repos/update/dists/trixie/*"
   repo update
   suite_start
   check "the next update" result_is success
@@ -591,22 +591,26 @@ case_update_settings_cannot_go_back() {
 }
 
 # --- another package tool holds dpkg's lock on the way back ---------------------------
+wait_for_the_lock_out() { sh_box "for i in \$(seq 900); do grep -q 'was locked by' ${LOG} && exit 0; sleep 0.1; done; echo '    dpkg was never locked'; exit 1"; }
 goes_back_while_another_package_tool_works() { # for so many seconds
   repo server-dead
-  hold_tool systemctl 'systemctl stop alpacabridge.service' after
+  lock_before dpkg '*--force-downgrade*' "$1"
   suite_start --no-block
-  check "it is on the way back" wait_for_the_hold
-  another_package_tool_works "$1"
-  sh_box "pkill -x sleep"
+  check "dpkg was locked" wait_for_the_lock_out
+  # The way in for every device, which asks how the update goes.
+  check "AlpacaBridge answers while it waits" sh_box "python3 -c 'import urllib.request; urllib.request.urlopen(\"http://127.0.0.1:6800/management/apiversions\", timeout=5)'"
   suite_wait
-  check "dpkg was locked" log_has "was locked by"
 }
-# The run is not over: no result, and what the next start needs is there. What can run does.
-the_way_back_waits() {
-  check "no result line" sh_box "! grep -q RESULT ${LOG}"
-  check "the next start can go on" sh_box "cd /var/lib/alpacabridge-suite && [ -e put-back ] && [ \"\$(ls old | wc -l)\" = 3 ]"
+# The way back failed for now, and what the next start needs is there. What can run does.
+the_way_back_waits() { # the_way_back_waits <code>
+  check "result" result_is "$1"
+  check "the way back is told" put_back_is failed
+  check "the next start can go on" sh_box "cd /var/lib/alpacabridge-suite && [ -e put-back ] && [ \"\$(ls old | wc -l)\" -ge 2 ]"
   check "one try, not one after the other" sh_box "sleep 2; ! systemctl is-active -q alpacabridge-suite-repair && [ \"\$(grep -c 'PUT BACK: running' ${LOG})\" = 1 ]"
 }
+# What somebody does with a rig that runs after that.
+work_with_the_rig() { sh_box "cd /var/lib/openastroara && echo tonight | tee sequences/tonight.json profile.json >>openastroara.db"; }
+the_work_is_there() { sh_box "cd /var/lib/openastroara && grep -q tonight sequences/tonight.json && grep -q tonight profile.json && grep -q tonight openastroara.db"; }
 case_update_another_package_tool_works_on_the_way_back() {
   goes_back_while_another_package_tool_works 8
   check "result" result_is start_failed
@@ -616,11 +620,63 @@ case_update_another_package_tool_works_on_the_way_back() {
 }
 case_update_a_package_tool_that_does_not_end_on_the_way_back() {
   goes_back_while_another_package_tool_works 100
-  the_way_back_waits
+  the_way_back_waits start_failed
   check "what can run does" sh_box "systemctl is-active -q alpacabridge && systemctl is-active -q openastro-guider"
   sh_box "pkill -f package-tool"
   suite_start
-  went_back
+  went_back start_failed
+}
+case_update_a_package_tool_that_does_not_end_and_every_part_runs() {
+  repo update
+  # From Ara Guider's turn on, so neither the update nor the way back gets the lock.
+  lock_before apt-get '*openastro-guider=3.1.1*--no-download*' 100
+  suite_start
+  check "result" result_is other_update_running
+  check "the way back is told" put_back_is failed
+  check "it names the part" log_has "RESULT: .* could not be put back completely: AlpacaBridge.$"
+  mixed_set_stays() {
+    check "the versions" versions_are 7.2.0 3.1.0 0.9.0
+    check "all three run" all_run
+    check "the run is over" state_is_tidy
+  }
+  mixed_set_stays
+  work_with_the_rig
+  power_cut
+  mixed_set_stays
+  check "the work since is there" the_work_is_there
+  suite_start
+  check "the second press" result_is success
+  check "the new versions" versions_are 7.2.0 3.1.1 0.9.1
+  check "the work is still there" the_work_is_there
+}
+case_update_a_silent_part_and_a_package_tool_that_does_not_end() {
+  repo guider-dead
+  lock_before dpkg '*--force-downgrade*' 100
+  suite_start
+  the_way_back_waits start_failed
+  check "the two others run" sh_box "systemctl is-active -q alpacabridge && systemctl is-active -q openastroara-server"
+  work_with_the_rig
+  power_cut
+  check "the next start goes back" result_is start_failed
+  check "the way back is told" put_back_is "done"
+  check "the old versions" versions_are 7.1.0 3.1.0 0.9.0
+  check "all three run" all_run
+  check "the settings of AlpacaBridge are back" sh_box "[ ! -e /var/lib/alpacabridge/added ]"
+  check "Ara Server did not change, so the work since is there" the_work_is_there
+  check "nothing is left" state_is_tidy
+}
+case_update_repaired_by_hand_after_the_way_back_was_locked_out() {
+  repo server-dead
+  lock_before dpkg '*--force-downgrade*' 100
+  suite_start
+  the_way_back_waits start_failed
+  sh_box "pkill -f '[p]ackage-tool'; sleep 0.5; dpkg -i /t/repos/update/pool/openastroara-server_0.9.1_*.deb >/dev/null 2>&1"
+  work_with_the_rig
+  power_cut
+  check "the versions stay" versions_are 7.2.0 3.1.1 0.9.1
+  check "all three run" all_run
+  check "the work since is there" the_work_is_there
+  check "nothing is left" state_is_tidy
 }
 
 # --- a power cut at each step -------------------------------------------------------
@@ -698,7 +754,7 @@ case_update_cut_after_the_result() {
 }
 case_update_cut_on_the_way_back_at_the_packages() {
   repo server-dead
-  cut_when dpkg '*--configure -a'
+  cut_at alpacabridge-7.1.0-postinst
   went_back_after_the_cut
 }
 case_update_cut_on_the_way_back_at_the_settings() {
@@ -731,15 +787,29 @@ case_update_cut_again_during_the_repair() {
   power_cut
   went_back_after_the_cut
 }
-case_update_cut_and_a_package_tool_at_the_next_start() {
-  repo changing
+package_tool_at_the_next_start() {
   sh_box "printf '[Unit]\nDefaultDependencies=no\nBefore=alpacabridge-suite-repair.service\nConditionPathExists=/t/package-tool\n[Service]\nExecStart=/usr/bin/package-tool 100\n[Install]\nWantedBy=sysinit.target\n' \
     >/etc/systemd/system/package-tool.service; systemctl enable package-tool.service 2>/dev/null; touch /t/package-tool"
+}
+case_update_cut_and_a_package_tool_at_the_next_start() {
+  repo changing
+  package_tool_at_the_next_start
   cut_at alpacabridge-7.2.0-postinst
-  the_way_back_waits
+  check "result" result_is interrupted
+  check "the way back is told" put_back_is failed
   check "all three run" all_run
+  check "the run is over" state_is_tidy
   sh_box "rm /t/package-tool"
+  work_with_the_rig
   power_cut
+  check "nothing goes back later" the_work_is_there
+  check "all three run after the next start" all_run
+}
+case_update_cut_at_the_settings_and_a_package_tool_at_the_next_start() {
+  # The old packages are in already, so nobody has to wait for dpkg.
+  repo server-dead
+  package_tool_at_the_next_start
+  cut_when mv '*/openastroara.db'
   went_back_after_the_cut
 }
 case_update_a_new_server_cut_while_it_is_unpacked() {
@@ -757,6 +827,15 @@ case_update_a_new_server_cut_while_it_is_unpacked() {
   check "the new versions" versions_are 7.2.0 3.1.1 0.9.1
   check "all three run" all_run
   check "Ara Server came last again" order_is "power cut" "start alpacabridge 7.1.0" "start alpacabridge 7.2.0" "unpack openastroara-server 0.9.1"
+}
+case_update_a_new_server_cut_while_it_is_configured() {
+  sh_box "systemctl stop openastroara-server; dpkg --purge openastroara-server >/dev/null 2>&1"
+  repo changing
+  cut_at openastroara-server-0.9.1-postinst
+  check "result" result_is interrupted
+  check "the way back is told" put_back_is "done"
+  check "the old ones are back, and the new one is set up" versions_are 7.1.0 3.1.0 0.9.1
+  check "all three run" all_run
 }
 case_update_after_a_part_that_could_not_be_set_up() {
   sh_box "systemctl stop openastro-guider; dpkg --purge openastro-guider >/dev/null 2>&1"
