@@ -6014,9 +6014,11 @@ private:
     // failed (#3806). Slewing raises it as DriverException until the
     // next motion command, AbortSlew or connect (an async failure keeps its error, ascom-contract). Under mutex_.
     mutable std::string bound_error_;
-    // #2698: a stop asked for its check (request_abort_verify_locked()); read without a lock by
+    // start_pending_abort_verify() holds it from the read of the request across abort_verify_.start(), so an older
+    // start never replaces a newer check (#4057). Taken before mutex_; no body, getter or other lock holder takes it.
+    mutable std::mutex abort_verify_start_mutex_;
+    // #2698: a stop asked for its check (request_abort_verify_locked()); read without a driver lock by
     // start_pending_abort_verify(), taken under mutex_.
-    mutable std::mutex abort_verify_start_mutex_;  // orders a newer stop check's start after an older one's (#4057)
     mutable std::atomic<bool> abort_verify_pending_{false};
     mutable bool abort_verify_stops_went_out_ =
         true;  // false: a stop to check could not be sent (#3905). Under mutex_.
