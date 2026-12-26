@@ -419,7 +419,7 @@ for name in "${cases[@]}"; do
   BOX="$(docker run -d --privileged --cgroupns=private --network none --tmpfs /run --tmpfs /tmp "${options[@]}" \
     --add-host apt.openastro.net:127.0.0.1 --add-host deb.debian.org:127.0.0.1 -v "${ROOT}:/repo:ro" "${IMAGE}:${host}")"
   # As debian/rules installs them; test_suite_install compares the two.
-  sh_box "for i in \$(seq 100); do systemctl is-active -q fake-download-server alpacabridge 2>/dev/null && break; sleep 0.1; done
+  sh_box "for i in \$(seq 100); do systemctl is-active -q fake-download-server 2>/dev/null && systemctl is-active -q alpacabridge && break; sleep 0.1; done
     install -D -m 755 /repo/debian/alpacabridge-suite-install /usr/libexec/alpacabridge/suite-install
     sed -i 's/^HEALTH_WAIT=90$/HEALTH_WAIT=8/; s/^SERVER_WAIT=30$/SERVER_WAIT=10/; s/^DPKG_LOCK_WAIT=300$/DPKG_LOCK_WAIT=12/' /usr/libexec/alpacabridge/suite-install
     install -m 644 /repo/debian/alpacabridge-suite.service /repo/debian/alpacabridge-suite-repair.service /usr/lib/systemd/system/

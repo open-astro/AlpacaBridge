@@ -28,7 +28,7 @@ settings() {
 settings_before=""
 pids_before=""
 remember_the_host() {
-  sh_box "for i in \$(seq 100); do systemctl is-active -q openastro-guider openastroara-server && break; sleep 0.1; done; sleep 1; rm -f /t/events"
+  sh_box "for i in \$(seq 100); do systemctl is-active -q openastro-guider && systemctl is-active -q openastroara-server && break; sleep 0.1; done; sleep 1; rm -f /t/events"
   settings_before="$(settings)"
   pids_before="$(main_pids)"
 }
