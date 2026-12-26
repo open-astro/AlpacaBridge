@@ -19,7 +19,8 @@
 # When one of the others cannot be finished, nothing is installed.
 #
 # What an earlier installation left of Ara Server or Ara Guider, when dpkg does
-# not call that part installed, is removed before apt installs anything.
+# not call that part installed, is removed before apt installs anything. When it
+# worked all the same, it is one of the old versions that an update can bring back.
 #
 # When an installed part gets a new version, its old package and the settings
 # of all parts are kept in $STATE first, and $STATE/put-back says that the
@@ -436,7 +437,7 @@ check_space() {
     local versions package directory excluded need=0
     mapfile -t versions < <(awk '/^Inst /{for (i = 3; i <= NF; ++i) if ($i ~ /^\(/) {print $2 "=" substr($i, 2); break}}' <<<"$PLAN")
     [ "${#versions[@]}" -gt 0 ] || return 0
-    for package in "${updates[@]}"; do
+    for package in "${old[@]}"; do
         ! served "$package" | grep -q -x -F -e "${before[$package]}" || versions+=("$package=${before[$package]}")
     done
     if [ "${#updates[@]}" -gt 0 ]; then
@@ -769,9 +770,15 @@ read_journal() {
         esac
     done <"$JOURNAL"
 }
-# comes_back <package>: it has an old version that the way back brings.
-comes_back() { [ "${kind[$1]:-}" = updated ]; }
-is_back() { installed "$1" && [ "$(installed_version "$1")" = "${before[$1]}" ]; }
+# comes_back <package>: it has an old version that the way back brings: it was
+# updated, or it worked before the run although dpkg did not call it installed.
+comes_back() { [ "${kind[$1]:-}" = updated ] || { [ "${kind[$1]:-}" = new ] && [ "${answered[$1]:-}" = answered ]; }; }
+present() { [[ "$(package_state "$1")" =~ ^(installed|triggers-.*|half-configured|unpacked)$ ]]; }
+present_version() { dpkg-query -W -f='${Version}' "$1" 2>/dev/null; }
+# is_back <package>: it has that version, and dpkg calls it installed when it did before.
+is_back() {
+    if [ "${kind[$1]}" = new ]; then present "$1"; else installed "$1"; fi && [ "$(present_version "$1")" = "${before[$1]}" ]
+}
 
 # dpkg without apt, which would want the package lists. The services wait: the
 # scripts of the packages start nothing (SYSTEMD_OFFLINE).
@@ -779,7 +786,7 @@ dpkg_offline() { SYSTEMD_OFFLINE=1 run_dpkg --force-downgrade "$@"; }
 
 # Whether the service of this part is started on the way back: one that was here
 # before the run always, whatever dpkg says about its package now.
-has_a_service() { [ "${kind[$1]}" != new ] || installed "$1"; }
+has_a_service() { [ "${kind[$1]}" != new ] || installed "$1" || { comes_back "$1" && present "$1"; }; }
 
 # go_on_later <code> <text>: the way back was kept out, and something does not
 # work. The next start of this helper goes on: when a person presses again, or
@@ -968,7 +975,10 @@ for package in "${PACKAGES[@]}"; do
     if [ -z "${before[$package]}" ]; then
         missing+=("$package")
         kind[$package]=new
-        ! is_leftover "$package" || leftovers+=("$package")
+        if is_leftover "$package"; then
+            leftovers+=("$package")
+            ! healthy "$package" || answered[$package]=answered
+        fi
         continue
     fi
     kind[$package]=kept
@@ -1021,6 +1031,12 @@ work=()
 for package in "${ORDER[@]}"; do
     [ -z "${target[$package]:-}" ] || work+=("$package")
 done
+# The parts that the way back brings back, when there is one.
+old=()
+if [ "${#updates[@]}" -gt 0 ]; then
+    for package in "${PACKAGES[@]}"; do ! comes_back "$package" || old+=("$package"); done
+    for package in "${leftovers[@]}"; do before[$package]="$(present_version "$package")"; done
+fi
 
 waited=()
 # must_answer <package>: starts it and waits. A part that was here before, gets
@@ -1062,7 +1078,7 @@ apt_install() {
     fail apt_refused "The package manager could not install the new parts."
 }
 
-# The installed version of a part, for the way back: from the download server,
+# The version of a part that is here now, for the way back: from the download server,
 # or from apt's own cache. Without one the update goes on, there is no way back
 # for this part then.
 keep_old_package() {
@@ -1106,7 +1122,7 @@ if [ "${#work[@]}" -gt 0 ]; then
         name_all "${work[@]}"
         fetch "$DOWNLOAD_LIMIT" "${INSTALL[@]}" --no-remove --download-only || fail_network
     fi
-    for package in "${updates[@]}"; do keep_old_package "$package"; done
+    for package in "${old[@]}"; do keep_old_package "$package"; done
 
     # --- prepare ---------------------------------------------------------------
     # The rig may have started to work during the download: ask once more, right
@@ -1123,9 +1139,9 @@ if [ "${#work[@]}" -gt 0 ]; then
 
     # --- install ---------------------------------------------------------------
     step install
+    [ "${#updates[@]}" -eq 0 ] || write_journal
     remove_leftovers
     if [ "${#updates[@]}" -gt 0 ]; then
-        write_journal
         # One after the other, and each must answer before the next one is touched.
         for package in "${ORDER[@]}"; do
             ! in_list "$package" "${work[@]}" || apt_install "$package"

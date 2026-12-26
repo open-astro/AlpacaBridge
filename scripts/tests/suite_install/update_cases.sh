@@ -383,6 +383,27 @@ case_update_a_half_installed_part_that_runs() {
   check "the new version" versions_are 7.1.0 3.1.0 0.9.1
   check "it is what runs" order_is "stop openastroara-server 0.9.0" "start openastroara-server 0.9.1"
 }
+half_configured_guider() { # half_configured_guider [version]: its script fails, and it runs all the same
+  sh_box "dpkg-deb -R /t/repos/base/pool/openastro-guider_*.deb /t/half && sed -i 's/^Version: .*/Version: ${1:-3.1.0}/' /t/half/DEBIAN/control &&
+    printf '#!/bin/sh\nexit 1\n' >/t/half/DEBIAN/postinst && dpkg-deb --build /t/half /t/half.deb; dpkg -i /t/half.deb; systemctl start openastro-guider" >/dev/null 2>&1
+  check "dpkg does not call it installed" sh_box "[ \"\$(dpkg-query -W -f='\${db:Status-Status}' openastro-guider)\" = half-configured ]"
+  remember_the_host
+}
+case_update_a_half_configured_part_goes_back_too() {
+  half_configured_guider
+  goes_back bridge-dead start_failed
+}
+case_update_a_half_configured_part_without_an_old_package() {
+  half_configured_guider '3.1.0~~own'
+  repo bridge-dead
+  suite_start
+  check "result" result_is start_failed
+  check "the way back is told" put_back_is failed
+  check "it names the part" log_has "RESULT: .* could not be put back completely: Ara Guider.$"
+  check "the two others are back" sh_box "[ \"\$(dpkg-query -W -f='\${Version} ' alpacabridge openastroara-server)\" = '7.1.0 0.9.0 ' ] &&
+    systemctl is-active -q alpacabridge && systemctl is-active -q openastroara-server"
+}
+
 # --- the way back -----------------------------------------------------------------
 goes_back() { # goes_back <repo> <code>
   repo "$1"
