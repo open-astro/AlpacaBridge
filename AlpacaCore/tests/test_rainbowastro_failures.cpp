@@ -1046,7 +1046,8 @@ TEST_CASE("Rainbow Astro Telescope Driver - each :Q# that ends a motion is owed 
     CHECK(rig.mount.count(":Q#") == 2);
 }
 
-// The AbortSlew comes when the Park has just verified its own stop of the GOTO, and that AbortSlew cannot be sent.
+// The Park has just verified its stop of the GOTO when the client ends the Park, starts a MoveAxis and aborts that.
+// The last AbortSlew cannot be sent.
 TEST_CASE("Rainbow Astro Telescope Driver - a verified stop leaves the stop of a newer AbortSlew owed (#4029)",
           "[rainbowastro][telescope][unit]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
@@ -1059,16 +1060,20 @@ TEST_CASE("Rainbow Astro Telescope Driver - a verified stop leaves the stop of a
     std::atomic<bool> aborted{false};
     rainbow::seams_for_testing(d).motion.set([&](const char* where) {
         if (std::string_view(where) != "driver_stop_verified" || aborted.load()) return;
+        const bool moved = !throws([&] {
+            d.abort_slew();
+            d.move_axis(1, 4 * kSidereal);
+        });
         const FailingSends failing(":Q#", 1);
-        aborted = throws([&] { d.abort_slew(); });
+        aborted = moved && throws([&] { d.abort_slew(); });
     });
     d.park();
     REQUIRE(step_parked(rig, [&] { return aborted.load(); }, 250ms));
     d.set_connected(false);
     rainbow::seams_for_testing(d).motion.set({});
-    REQUIRE(rig.mount.count(":Q#") == 1);
+    REQUIRE(rig.mount.count(":Q#") == 2);
     rig.call_stepping([&] { d.set_connected(true); });
-    CHECK(rig.mount.count(":Q#") == 2);
+    CHECK(rig.mount.count(":Q#") == 3);
 }
 
 // The mount goes on with a jog that is slower than the still tolerance, so the polls read it as at rest.

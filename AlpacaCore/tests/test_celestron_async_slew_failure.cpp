@@ -3643,8 +3643,9 @@ TEST_CASE("Celestron async - a Disconnect during the stop of a deadline leaves t
 }
 
 // #4029: the mount took the GOTO, and lost its reply and the driver's stop. The Disconnect comes during that stop.
-TEST_CASE("Celestron async - a Disconnect during a failure stop that is lost leaves the stop to the next Connect (#4029)",
-          "[celestron][telescope][async][goto-safety]") {
+TEST_CASE(
+    "Celestron async - a Disconnect during a failure stop that is lost leaves the stop to the next Connect (#4029)",
+    "[celestron][telescope][async][goto-safety]") {
     const bool park = GENERATE(false, true);
     CAPTURE(park);
     LostStopRig rig;
