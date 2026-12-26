@@ -105,10 +105,10 @@ passes: a failure fails the run and publishes nothing, and the previous nightly 
    stable `vX.Y.Z` removes every `vX.Y.Z-beta.*` release (`scripts/release_prune.py`). Tags are
    never deleted, and stable releases, `nightly-build` and the betas of another X.Y.Z are not
    touched. Pruning is off until that variable is set.
-3. **Fix.** A bug found in beta that the previous stable release did not have is fixed by a PR
-   against `stable/X.Y` (see "Rules for the stable branch"); it is not fixed on `main` first and
-   cherry-picked. A defect that release also had, or a fix for code the branch does not have,
-   goes to `main` as usual.
+3. **Fix.** A bug that the previous stable release did not have, or a `P1` or `P2` bug of any age
+   that the branch has, is fixed by a PR against `stable/X.Y` (see "Rules for the stable branch").
+   It reaches `main` through the merge down; it is not fixed on `main` first and ported. An older
+   `P3` to `P5` bug, or a fix for code the branch does not have, goes to `main` as usual.
 4. **Re-beta and merge down.** Each batch of fixes becomes the next beta tag. After every beta
    tag, one PR merges `stable/X.Y` into `main` with the merge-commit method (never squash). Its
    head is a short-lived `merge-down/X.Y-to-main` branch cut from `stable/X.Y`, never the stable
@@ -146,14 +146,19 @@ passes: a failure fails the run and publishes nothing, and the previous nightly 
 - Bug and stability fixes only: crashes, hangs, races, wrong ASCOM behaviour, packaging and
   install failures, and docs fixes for the release itself. No features, no refactors, no new
   drivers. Every fix is also subject to the admission test in the next two bullets.
-- A PR targets `stable/X.Y` only when it fixes a defect or regression introduced after the
-  previous stable release (the last stable tag before `X.Y.0`; `v4.2.0` for `stable/5.0`), so that
-  release did not have the defect. Everything else targets `main`: a defect the previous stable
-  release also had (a crash or an issue on the `X.Y.0 promotion` milestone included), and every
-  feature, refactor, new driver, test, tooling or docs change. "Fixes a real bug" is not
-  sufficient: a long-standing defect is a `main` fix that ships in the next minor. Packaging,
-  install and release-docs fixes from the bullet above qualify only when the problem is new since
-  the previous stable release; they need no hardware run.
+- A PR targets `stable/X.Y` when the branch has the defect and one of these is true (owner decision,
+  2026-12-27):
+  - The defect was introduced after the previous stable release (the last stable tag before `X.Y.0`;
+    `v4.2.0` for `stable/5.0`).
+  - The issue is `P1` or `P2`, whatever the age of the defect.
+
+  Everything else targets `main`: an older defect of `P3` to `P5`, and every feature, refactor, new
+  driver, test, tooling or docs change. Packaging, install and release-docs fixes from the bullet
+  above pass the same test; they need no hardware run.
+- Decide the branch before the work starts, from the code of the branch and the priority label that
+  the issue has at that time. A fix with no issue takes the priority that `docs/agents/issue-tracker.md`
+  gives it. A label that changes later does not move the work. A fix that is already on `main` can get to the branch only as a second PR, which must be
+  written, tested and reviewed again.
 - Some driver changes go to `main` even when the fix meets that test, because each one
   invalidates the hardware validation the beta exists to accumulate and pushes promotion out
   instead of bringing it in: a new SDK seam or a new fake, a change to a capability flag a client
@@ -162,10 +167,10 @@ passes: a failure fails the run and publishes nothing, and the previous nightly 
   test cases over an existing fake are not a new fake: a stable fix carries them as usual,
   including the fake-SDK test `.github/instructions/testing.instructions.md` asks for with a connect-path fix. One case overrides
   this list: a maintainer may admit a fix that meets the test above but hits one of these
-  exclusions, by name in an issue on the `X.Y.0 promotion` milestone. That is a deliberate
-  decision, not a criterion a contributor can meet by filing an issue, and it never admits a
-  defect the previous stable release also had. The question to ask of every stable fix PR is
-  whether the defect was introduced after the previous stable release; if not, it targets `main`.
+  exclusions, by name in an issue on the `X.Y.0 promotion` milestone, before the work starts. That is
+  a deliberate decision, not a criterion a contributor can meet by filing an issue. The questions to
+  ask of every stable fix PR are whether the branch has the defect, and whether the defect is new
+  since the previous stable release or `P1` or `P2`; if not, it targets `main`.
   A PR that misses the bar is retargeted with `gh pr edit --base main` before review, not
   reviewed on the branch.
 - Fixes land on the stable branch and reach `main` through the merge down. No cherry-picks.
