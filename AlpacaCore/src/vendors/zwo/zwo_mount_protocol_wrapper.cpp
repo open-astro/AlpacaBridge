@@ -672,6 +672,30 @@ public:
         yield_cv_.notify_all();
     }
 
+    void send_final_stops(const std::vector<std::string>& commands) {
+        std::lock_guard<std::mutex> lock(mutex_);  // the exchange in flight sees closing_ within one read slice
+        if (!connected_ || link_lost_.load()) {
+            throw AlpacaException("ZWO mount transport lost", AlpacaError::NotConnected);
+        }
+        for (const auto& command : commands) {
+            if (!write_data(frame_command(command))) {
+                note_transport_error();
+                throw AlpacaException("Failed to send command to ZWO mount");
+            }
+            ALPACA_LOG_TRACE("ZWO", "CMD " + command + " (final)");
+            // Read here, since read_response() stops at closing_: an unread reply would make the close reset the
+            // socket and could take the stop with it.
+            util::ReadSpec spec;
+            spec.max_len = kMaxReplyLen;
+            spec.stop = util::ReadSpec::Stop::TerminatorOrIdleGap;
+            spec.idle_gap = std::chrono::milliseconds(kIdleBreakMs);
+            const auto reply = read_reply(spec, std::chrono::steady_clock::now() + std::chrono::milliseconds(40));
+            if (reply.outcome == util::ReadOutcome::LinkDead) {
+                throw AlpacaException("ZWO mount transport lost", AlpacaError::NotConnected);
+            }
+        }
+    }
+
     void try_disconnect() {
         std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
         if (lock.owns_lock())
@@ -1214,6 +1238,9 @@ ZWOMountProtocolWrapper::BackgroundIoScope::~BackgroundIoScope() { t_background_
 
 bool ZWOMountProtocolWrapper::link_lost() const { return pimpl_->link_lost(); }
 void ZWOMountProtocolWrapper::cancel_pending_io() { pimpl_->cancel_pending_io(); }
+void ZWOMountProtocolWrapper::send_final_stops(const std::vector<std::string>& commands) {
+    pimpl_->send_final_stops(commands);
+}
 void ZWOMountProtocolWrapper::try_disconnect() { pimpl_->try_disconnect(); }
 
 bool ZWOMountProtocolWrapper::connect(const ConnectionInfo& info, const std::atomic<bool>* cancel) {

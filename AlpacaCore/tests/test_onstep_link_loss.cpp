@@ -2695,3 +2695,74 @@ TEST_CASE("OnStep auto-detect - the mount index picks a found port, and a scan t
     CHECK(mount.commands().size() > probes);
     CHECK_FALSE(driver->get_connected());
 }
+
+// #3904: the Disconnect sends the stops of the jogging axis alone; ":Q#" would end a GOTO too. A device removal and a
+// service shutdown reach the driver only through its destructor.
+TEST_CASE("OnStep telescope - a Disconnect during a MoveAxis sends that axis's stops and no :Q# (#3904)",
+          "[onstep][serial][connected][moveaxis][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeOnStepSerialMount mount;
+    PortLink link(mount.slave_path());
+    auto driver = alpacacore::vendor::onstep::create_onstep_telescope(0, quick_serial_info(link), clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    pause_poll(*driver);
+    const int axis = GENERATE(0, 1);
+    const bool destroyed = GENERATE(false, true);
+    CAPTURE(axis, destroyed);
+    driver->move_axis(axis, 1.0);
+    REQUIRE_FALSE(mount.received_any_stop());
+    if (destroyed) {
+        driver.reset();
+    } else {
+        driver->set_connected(false);
+        CHECK_FALSE(driver->get_connected());
+        driver->set_connected(true);  // the stops went out, so nothing is owed
+        driver->set_connected(false);
+    }
+    const auto stops_ra = [&] { return mount.received(":Qe#") && mount.received(":Qw#"); };
+    const auto stops_dec = [&] { return mount.received(":Qn#") && mount.received(":Qs#"); };
+    CHECK(alpacacore::test::wait_until([&] { return axis == 0 ? stops_ra() : stops_dec(); }));
+    CHECK_FALSE((axis == 0 ? stops_dec() : stops_ra()));
+    CHECK_FALSE(mount.received(":Q#"));
+}
+
+// The link itself is up, so no loss is stamped, and the blind stops went to a mount that hears nothing.
+TEST_CASE("OnStep telescope - a Disconnect during a MoveAxis of a silent mount owes the next Connect the stop (#3904)",
+          "[onstep][serial][connected][moveaxis][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeOnStepSerialMount mount;
+    PortLink link(mount.slave_path());
+    auto driver = alpacacore::vendor::onstep::create_onstep_telescope(0, quick_serial_info(link), clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    pause_poll(*driver);
+    driver->move_axis(0, 1.0);
+    latch_fault(*driver, mount);
+    driver->set_connected(false);
+    CHECK_FALSE(mount.received(":Q#"));
+    mount.mute(false);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(mount.received(":Q#"));
+    driver->set_connected(false);
+}
+
+TEST_CASE("OnStep telescope - a Disconnect leaves an accepted GOTO running (#3904)",
+          "[onstep][serial][connected][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeOnStepSerialMount mount;
+    mount.set_reply(":GU#", "NpEo190#");  // tracking, idle
+    PortLink link(mount.slave_path());
+    auto driver = alpacacore::vendor::onstep::create_onstep_telescope(0, quick_serial_info(link), clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    pause_poll(*driver);
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(2.0, 20.0));
+    REQUIRE(mount.received(":MS#"));
+    driver->set_connected(false);
+    driver->set_connected(true);  // the fake has read everything the Disconnect sent once it answers the Connect
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(mount.received_any_stop());
+    driver->set_connected(false);
+}

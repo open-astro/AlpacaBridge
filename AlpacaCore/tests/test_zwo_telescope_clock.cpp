@@ -17,7 +17,9 @@
 
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/serial_io.h>
 #include <alpacacore/vendor/zwo/zwo_telescope_driver.h>
+#include <sys/socket.h>
 
 #include <algorithm>
 #include <atomic>
@@ -2298,4 +2300,196 @@ TEST_CASE("ZWO telescope - a guide read from before the next pulse cannot publis
     REQUIRE(rig.mount.wait_for_count(":Mg", 2, kReal));
     CHECK(rig.driver->get_is_pulse_guiding());
     CHECK(rig.driver->get_declination() == Catch::Approx(45.0));
+}
+
+namespace {
+
+// Sends the ":Q#" of a stop, then cuts the TCP link behind it, so the read that follows meets the end of the link.
+class LinkCutBehindStop {
+public:
+    LinkCutBehindStop() : previous_(alpacacore::util::send_syscall_for_testing().exchange(send)) {}
+    ~LinkCutBehindStop() { alpacacore::util::send_syscall_for_testing().store(previous_); }
+    LinkCutBehindStop(const LinkCutBehindStop&) = delete;
+    LinkCutBehindStop& operator=(const LinkCutBehindStop&) = delete;
+
+private:
+    static ssize_t send(int fd, const void* data, std::size_t size, int flags) {
+        const ssize_t sent = ::send(fd, data, size, flags);
+        if (std::string_view(static_cast<const char*>(data), size) == ":Q#") ::shutdown(fd, SHUT_RDWR);
+        return sent;
+    }
+    alpacacore::util::SendFn previous_;
+};
+
+// A disconnected mount hears its last commands on the fake's own thread, so the case waits for them.
+bool comes_to_rest(FakeZwoMount& mount) {
+    const auto deadline = std::chrono::steady_clock::now() + kReal;
+    while (mount.jogging()) {
+        if (std::chrono::steady_clock::now() >= deadline) return false;
+        std::this_thread::sleep_for(2ms);
+    }
+    return true;
+}
+
+// The next Connect sends the ":Q" a Disconnect owes.
+bool connect_sends_stop(Rig& rig) {
+    const int before = rig.mount.count(":Q");
+    rig.connect();
+    return rig.mount.count(":Q") > before;
+}
+
+}  // namespace
+
+// A device removal and a service shutdown reach the driver only through its destructor.
+TEST_CASE("ZWO telescope - a Disconnect during a MoveAxis stops the axis and gives Tracking back (#3904)",
+          "[zwo][telescope][unit][clock][moveaxis][goto-safety]") {
+    Rig rig;
+    rig.mount.set_tracking(true);
+    rig.connect();
+    REQUIRE(rig.driver->get_tracking());
+    const int axis = GENERATE(0, 1);
+    const bool destroyed = GENERATE(false, true);
+    CAPTURE(axis, destroyed);
+    rig.driver->move_axis(axis, 1.0);
+    REQUIRE(rig.mount.jogging());
+    if (destroyed) {
+        rig.driver.reset();
+    } else {
+        rig.driver->set_connected(false);
+        CHECK_FALSE(rig.driver->get_connected());
+    }
+    CHECK(comes_to_rest(rig.mount));
+    CHECK(rig.mount.count(axis == 0 ? ":Qe" : ":Qn") == 1);
+    CHECK(rig.mount.count(axis == 0 ? ":Qw" : ":Qs") == 1);
+    CHECK(rig.mount.wait_for_count(":Te", 1, kReal));
+    if (destroyed) return;
+    const int stops = rig.mount.count(":Q");
+    rig.connect();
+    CHECK(rig.mount.count(":Q") == stops);  // the stops went out, so nothing is owed
+}
+
+TEST_CASE("ZWO telescope - a Disconnect stops a MoveAxis whose call has not returned yet (#3904)",
+          "[zwo][telescope][unit][clock][moveaxis][goto-safety]") {
+    Rig rig;
+    alpacacore::test::Latch latch;
+    alpacacore::vendor::zwo::set_initiator_hook_for_testing(*rig.driver, [&](std::string_view step) {
+        if (step == "MoveAxis sent") latch.block();
+    });
+    rig.connect();
+    auto& jog = rig.call([&] { rig.driver->move_axis(0, 1.0); });
+    REQUIRE(latch.wait_entered());
+    REQUIRE(rig.mount.wait_for_count(":Me", 1, kReal));
+    rig.driver->set_connected(false);
+    CHECK(comes_to_rest(rig.mount));
+    latch.release();
+    REQUIRE(ready(jog, kReal));
+}
+
+TEST_CASE("ZWO telescope - a Disconnect that cannot stop the MoveAxis owes the stop to the next Connect (#3904)",
+          "[zwo][telescope][unit][clock][moveaxis][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    rig.driver->set_tracking(false);  // no ":Te" follows, so ":Q" is the last stop
+    rig.driver->move_axis(0, 1.0);
+    SECTION("the send fails") {
+        const alpacacore::test::FailedZwoSend failed(":Qe#");
+        REQUIRE_NOTHROW(rig.driver->set_connected(false));
+    }
+    SECTION("the link is gone and the poll has not seen it") {
+        REQUIRE(rig.mount.drop_link());
+        REQUIRE_NOTHROW(rig.driver->set_connected(false));
+    }
+    SECTION("the link dies behind the last stop") {
+        // The stops are blind: when the link ends right behind the last one, nothing says that the mount got it.
+        const LinkCutBehindStop cut;
+        REQUIRE_NOTHROW(rig.driver->set_connected(false));
+    }
+    SECTION("the mount has stopped answering the poll") {
+        rig.mount.set_ignore_axis_stops(true);
+        rig.mount.ignore_stops(1);
+        rig.mount.override_reply(":GU", "e1");
+        for (int i = 0; i < 12 && rig.driver->get_link_fault().empty(); ++i) rig.advance(250ms);
+        REQUIRE_FALSE(rig.driver->get_link_fault().empty());
+        REQUIRE(rig.driver->get_connected());
+        REQUIRE_NOTHROW(rig.driver->set_connected(false));
+        REQUIRE(rig.mount.wait_for_count(":Q", 3, kReal));  // ":Qe", ":Qw" and ":Q", all missed
+        rig.mount.override_reply(":GU", "", 0);
+    }
+    REQUIRE_FALSE(rig.driver->get_connected());
+    CHECK(connect_sends_stop(rig));
+    CHECK(comes_to_rest(rig.mount));
+}
+
+TEST_CASE("ZWO telescope - a Disconnect leaves an accepted GOTO running (#3904)",
+          "[zwo][telescope][unit][clock][goto-safety]") {
+    Rig rig;
+    rig.mount.set_tracking(true);
+    rig.connect();
+    const bool after_jog = GENERATE(false, true);
+    CAPTURE(after_jog);
+    if (after_jog) rig.driver->move_axis(0, 1.0);
+    rig.driver->slew_to_coordinates_async(6.0, 20.0);
+    REQUIRE(rig.mount.wait_for_count(":MS", 1, kReal));
+    rig.await_poll_resumed();
+    rig.driver->set_connected(false);
+    rig.connect();  // the fake has read everything the Disconnect sent once it answers the Connect
+    CHECK(rig.mount.count(":Q") == 0);
+    CHECK(rig.mount.slewing());
+}
+
+// #4014 on ZWO: SlewAsync used to drop the jog's flags at its claim, although only its ":MS" replaces the jog.
+TEST_CASE("ZWO telescope - a Disconnect before a GOTO is sent stops the MoveAxis it was to replace (#3904)",
+          "[zwo][telescope][unit][clock][moveaxis][goto-safety]") {
+    Rig rig;
+    alpacacore::test::Latch latch;
+    alpacacore::vendor::zwo::set_goto_send_hook_for_testing(*rig.driver, [&](std::string_view command) {
+        if (command == ":Sr") latch.block();
+    });
+    rig.mount.set_tracking(true);
+    rig.connect();
+    rig.driver->move_axis(1, 1.0);
+    rig.driver->slew_to_coordinates_async(6.0, 20.0);
+    REQUIRE(latch.wait_entered());
+    auto& disconnect = rig.call([&] { rig.driver->set_connected(false); });
+    CHECK(comes_to_rest(rig.mount));
+    latch.release();
+    REQUIRE(ready(disconnect, kReal));
+    CHECK(rig.mount.count(":MS") == 0);
+    CHECK_FALSE(rig.mount.jogging());
+}
+
+// The mount refused the GOTO, so the jog it was to replace runs on.
+TEST_CASE("ZWO telescope - a GOTO the mount refuses leaves its MoveAxis to the Disconnect (#3904)",
+          "[zwo][telescope][unit][clock][moveaxis][goto-safety]") {
+    Rig rig;
+    rig.mount.set_tracking(true);
+    rig.connect();
+    rig.driver->move_axis(0, 1.0);
+    rig.mount.reject_goto("e5");
+    rig.driver->slew_to_coordinates_async(6.0, 20.0);
+    REQUIRE(rig.mount.wait_for_count(":MS", 1, kReal));
+    rig.await_poll_resumed();
+    REQUIRE(rig.mount.jogging());
+    rig.driver->set_connected(false);
+    CHECK(comes_to_rest(rig.mount));
+}
+
+// #4014 on ZWO: Park and FindHome used to drop the jog's flags before they sent its stop.
+TEST_CASE("ZWO telescope - a Park or FindHome that cannot stop the MoveAxis leaves it to the Disconnect (#3904)",
+          "[zwo][telescope][unit][clock][moveaxis][goto-safety]") {
+    Rig rig;
+    rig.mount.set_tracking(true);
+    rig.connect();
+    const bool home = GENERATE(false, true);
+    CAPTURE(home);
+    rig.driver->move_axis(0, 1.0);
+    {
+        const alpacacore::test::FailedZwoSend failed(":Qe#");
+        CHECK_THROWS_AS(home ? rig.driver->find_home() : rig.driver->park(), AlpacaException);
+    }
+    REQUIRE(rig.mount.jogging());
+    CHECK(rig.mount.count(home ? ":hC" : ":hP") == 0);
+    CHECK(rig.driver->get_slewing());
+    rig.driver->set_connected(false);
+    CHECK(comes_to_rest(rig.mount));
 }
