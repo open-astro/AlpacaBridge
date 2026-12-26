@@ -9426,6 +9426,9 @@ TEST_CASE("Bisque FindHome - a home that ends while a MoveAxis waits leaves no e
         const WhileCommandWaits home_ends([&] {
             CHECK(advance_until(
                 rig.clock, [&] { return motion_failed(*rig.driver); }, 40, std::chrono::milliseconds(250)));
+            if (rate == 0.0) return;
+            // The home is over, but the MoveAxis on the wire still owns its axis.
+            require_alpaca_error([&] { rig.driver->pulse_guide(0, 100); }, alpacacore::AlpacaError::InvalidOperation);
         });
         REQUIRE_NOTHROW(rig.driver->move_axis(1, rate));
         CHECK(rig.driver->get_slewing() == (rate != 0.0));

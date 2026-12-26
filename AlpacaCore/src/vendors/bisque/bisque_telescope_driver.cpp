@@ -3398,7 +3398,7 @@ private:
         util::StopVerifyHooks hooks;
         // The slew stop may run beside a Park or FindHome that an AbortSlew did not stop (#4049): its Abort() ends it.
         const bool slew_stop = deadline.until() != util::HoldWindow::mono::min();
-        hooks.send_stop = [&] {
+        const auto send_stop = [&] {
             std::lock_guard<std::mutex> ilock(initiator_mutex_);  // order: initiator_mutex_, the wrapper, mutex_
             {
                 std::lock_guard<std::mutex> lock(mutex_);
@@ -3410,6 +3410,7 @@ private:
                 BisqueProtocolWrapper::instance().abort();
             }
         };
+        hooks.send_stop = [&send_stop] { send_stop(); };
         hooks.read_status = [this]() -> std::optional<util::MotionStatusReading> {
             const bool moving = !BisqueProtocolWrapper::instance().is_slew_complete();
             return util::MotionStatusReading{moving, clock_.now()};
