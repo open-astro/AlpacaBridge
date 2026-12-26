@@ -967,7 +967,10 @@ TEST_CASE("Celestron motion owner - the cap of a jog stops the GOTO again when t
     if (ignored == 1) {
         CHECK(rig.st->cancel_goto_count == 2);
         CHECK(text.find("the driver stopped it") != std::string::npos);
-        CHECK_NOTHROW(rig.driver->pulse_guide(jogged == 0 ? 0 : 2, 100));  // read as still, so the GOTO is over
+        // Read as still, so the GOTO is over. A pulse waits only for the check that starts tracking again (#4068).
+        CHECK(alpacacore::test::step_until(rig.clock, [&] {
+            return alpacacore::test::error_code_of([&] { rig.driver->pulse_guide(jogged == 0 ? 0 : 2, 100); }) == 0;
+        }));
     } else {
         CHECK(rig.st->cancel_goto_count == 3);
         CHECK(text.find("the stop failed") != std::string::npos);
@@ -1159,8 +1162,8 @@ TEST_CASE("Celestron motion owner - a GOTO or FindHome that was stopped blocks n
             stop();
             break;
     }
-    // The stop is not checked yet. After a home search, a pulse on the axis of the MoveAxis would end that check too.
-    if (end == End::Abort || end == End::AbortResent || (end == End::AbortAfterJog && home)) {
+    // The stop is not checked yet. A pulse would end that check, also one on the axis of the MoveAxis (#4068).
+    if (end == End::Abort || end == End::AbortResent || end == End::AbortAfterJog) {
         CHECK(pulse_code(first_axis) == alpacacore::AlpacaError::InvalidOperation);
     }
     CHECK(alpacacore::test::step_until(rig.clock, [&] {
@@ -1169,7 +1172,7 @@ TEST_CASE("Celestron motion owner - a GOTO or FindHome that was stopped blocks n
         return pulse_code(1 - first_axis) == 0 && first == 0;
     }));
     seams.failure_stop.set(nullptr);
-    if (body_stops && home) CHECK(code_before_check == alpacacore::AlpacaError::InvalidOperation);
+    if (body_stops) CHECK(code_before_check == alpacacore::AlpacaError::InvalidOperation);
 }
 
 // The body of a failed slew or Park starts its check with no initiator lock, so a client's whole stop, with the start
@@ -1208,7 +1211,7 @@ TEST_CASE(
     (park ? kPark : kSlewAsync)(driver);
     REQUIRE(body.wait_entered());
     if (lose_jog_stop) {
-        rig.lose_cancels = home ? 1 : 2;  // after a GOTO, only a failure stop that is lost too gets a check
+        rig.lose_cancels = home ? 1 : 2;  // after a GOTO, the failure stop is lost too
     } else {
         rig.st->aligned = false;
     }

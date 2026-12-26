@@ -1032,6 +1032,8 @@ TEST_CASE("Celestron host clock - a blocking SlewToCoordinates that times out ho
         rig.clock, returned, {.step = std::chrono::seconds(1), .limit = std::chrono::seconds(200)});
     alpacacore::test::join_or_abort(slewing, returned, rig.clock, std::chrono::seconds(1));
     REQUIRE(finished);
+    // The poll has been paused for 120 s. The check behind the stop starts tracking again (#4068) from a fresh frame.
+    REQUIRE(cel::poll_status_now_for_testing(*rig.driver));
     // #2699: the timeout's stop is verified on its own slot, and the re-sync waits for it. The stop's cancel (M) ended
     // the GOTO; let the check finish, however late its body starts: only the paused poll is then on the clock.
     REQUIRE(rig.advance_until(
