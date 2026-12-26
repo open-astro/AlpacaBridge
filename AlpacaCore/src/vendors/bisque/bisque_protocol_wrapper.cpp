@@ -28,10 +28,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 
 namespace alpacacore::vendor::bisque {
 
@@ -230,13 +232,13 @@ public:
         return clock::time_point(duration_cast<clock::duration>(milliseconds(millis)));
     }
 
-    void slew_to_ra_dec(double ra_hours, double dec_degrees) {
+    void slew_to_ra_dec(double ra_hours, double dec_degrees, std::uint64_t session) {
         char body[256];
         std::snprintf(body, sizeof(body),
                       "sky6RASCOMTele.Asynchronous = true;"
                       "sky6RASCOMTele.SlewToRaDec(%g, %g,'');",
                       ra_hours, dec_degrees);
-        send_ok_command_internal(body, 0);
+        send_ok_command_internal(body, 0, session);
     }
 
     bool is_slew_complete() {
@@ -260,27 +262,26 @@ public:
         return completion != 0;
     }
 
-    void sync_to_coordinates(double ra_hours, double dec_degrees) {
+    void sync_to_coordinates(double ra_hours, double dec_degrees, std::uint64_t session) {
         char body[256];
         std::snprintf(body, sizeof(body),
                       "sky6RASCOMTele.Sync(%g, %g,'');",
                       ra_hours, dec_degrees);
-        send_ok_command_internal(body, 0);
+        send_ok_command_internal(body, 0, session);
     }
 
     void abort() {
         send_ok_command_internal("sky6RASCOMTele.Abort();", 0);
     }
 
-    void park() {
+    void park(std::uint64_t session) {
         send_ok_command_internal(
             "sky6RASCOMTele.Asynchronous = true;"
-            "sky6RASCOMTele.ParkAndDoNotDisconnect();", 0);
+            "sky6RASCOMTele.ParkAndDoNotDisconnect();",
+            0, session);
     }
 
-    void unpark() {
-        send_ok_command_internal("sky6RASCOMTele.Unpark();", 0);
-    }
+    void unpark(std::uint64_t session) { send_ok_command_internal("sky6RASCOMTele.Unpark();", 0, session); }
 
     bool is_parked() {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -301,16 +302,16 @@ public:
         throw AlpacaException("Failed to parse IsParked from TheSkyX: " + value);
     }
 
-    void set_park_position() {
-        send_ok_command_internal("sky6RASCOMTele.SetParkPosition();", 0);
+    void set_park_position(std::uint64_t session) {
+        send_ok_command_internal("sky6RASCOMTele.SetParkPosition();", 0, session);
     }
 
-    void set_tracking(bool on, bool ignore_rates, double ra_rate, double dec_rate) {
+    void set_tracking(bool on, bool ignore_rates, double ra_rate, double dec_rate, std::uint64_t session) {
         char body[256];
         std::snprintf(body, sizeof(body),
                       "sky6RASCOMTele.SetTracking(%d, %d, %g, %g);",
                       on ? 1 : 0, ignore_rates ? 1 : 0, ra_rate, dec_rate);
-        send_ok_command_internal(body, 0);
+        send_ok_command_internal(body, 0, session);
     }
 
     bool is_tracking() {
@@ -333,14 +334,14 @@ public:
         return rate > 0.0;
     }
 
-    void find_home() {
+    void find_home(std::uint64_t session) {
         // Asynchronous send, as park(): the caller polls IsSlewComplete, so no exchange holds the link for the whole
         // home and the status poll keeps publishing frames (decision 0010 rule 7).
         // TODO: confirm on a Paramount that IsSlewComplete reports a FindHome started with Asynchronous = true.
         send_ok_command_internal(
             "sky6RASCOMTele.Asynchronous = true;"
             "sky6RASCOMTele.FindHome();",
-            0);
+            0, session);
     }
 
     int get_pier_side() {
@@ -364,19 +365,19 @@ public:
         return pier_side;
     }
 
-    void start_open_loop_motion(int direction, int rate) {
+    void start_open_loop_motion(int direction, int rate, std::uint64_t session) {
         char body[128];
         std::snprintf(body, sizeof(body),
                       "sky6RASCOMTele.DoCommand(9,'%d|%d');",
                       direction, rate);
-        send_ok_command_internal(body, 0);
+        send_ok_command_internal(body, 0, session);
     }
 
     void stop_open_loop_motion() {
         send_ok_command_internal("sky6RASCOMTele.DoCommand(10,'');", 0);
     }
 
-    void guide(double ra_arcsec, double dec_arcsec, int timeout_ms) {
+    void guide(double ra_arcsec, double dec_arcsec, int timeout_ms, std::uint64_t session) {
         char body[256];
         // The driver owns the asynchronous operation state on a worker thread.
         // Keep DirectGuide synchronous here so return means the displacement
@@ -385,7 +386,7 @@ public:
                       "sky6DirectGuide.lAsynchronous = 0;"
                       "sky6DirectGuide.MoveTelescope(%g, %g);",
                       ra_arcsec, dec_arcsec);
-        send_ok_command_internal(body, timeout_ms);
+        send_ok_command_internal(body, timeout_ms, session);
     }
 
     std::string send_command(const std::string& js_body, int timeout_ms) {
@@ -405,6 +406,11 @@ public:
 
     void send_ok_command(const std::string& js_body, int timeout_ms) {
         send_ok_command_internal(js_body, timeout_ms);
+    }
+
+    void set_before_command_hook_for_testing(std::function<void()> hook) {
+        std::lock_guard<std::mutex> lock(test_hook_mutex_);
+        before_command_hook_ = std::move(hook);
     }
 
 private:
@@ -528,9 +534,15 @@ private:
         throw AlpacaException("TheSkyX error: " + response);
     }
 
-    void send_ok_command_internal(const std::string& js_body, int timeout_ms) {
+    // `session`: the only session the command may go out in; 0 is any (#4049).
+    void send_ok_command_internal(const std::string& js_body, int timeout_ms, std::uint64_t session = 0) {
+        run_before_command_hook();
         std::lock_guard<std::mutex> lock(mutex_);
         check_connected_locked();
+        if (session != 0 && session != this->session()) {
+            throw AlpacaException("The connection to TheSkyX ended before the command was sent",
+                                  AlpacaError::NotConnected);
+        }
 
         std::string cmd =
             "/* Java Script */"
@@ -549,6 +561,18 @@ private:
             throw TheSkyXRefusal(std::string(kRefusalPrefix) + response);
         }
     }
+
+    void run_before_command_hook() {
+        std::function<void()> hook;
+        {
+            std::lock_guard<std::mutex> lock(test_hook_mutex_);
+            hook = before_command_hook_;
+        }
+        if (hook) hook();
+    }
+
+    std::mutex test_hook_mutex_;                 // leaf; never held while the hook runs
+    std::function<void()> before_command_hook_;  // guarded by test_hook_mutex_
 
     mutable std::mutex mutex_;
     int socket_fd_ = -1;
@@ -590,22 +614,35 @@ bool BisqueProtocolWrapper::handshake() { return pimpl_->handshake(); }
 Position BisqueProtocolWrapper::get_ra_dec() { return pimpl_->get_ra_dec(); }
 AltAz BisqueProtocolWrapper::get_alt_az() { return pimpl_->get_alt_az(); }
 std::chrono::system_clock::time_point BisqueProtocolWrapper::get_utc_date() { return pimpl_->get_utc_date(); }
-void BisqueProtocolWrapper::slew_to_ra_dec(double ra, double dec) { pimpl_->slew_to_ra_dec(ra, dec); }
+void BisqueProtocolWrapper::slew_to_ra_dec(double ra, double dec, std::uint64_t session) {
+    pimpl_->slew_to_ra_dec(ra, dec, session);
+}
 bool BisqueProtocolWrapper::is_slew_complete() { return pimpl_->is_slew_complete(); }
-void BisqueProtocolWrapper::sync_to_coordinates(double ra, double dec) { pimpl_->sync_to_coordinates(ra, dec); }
+void BisqueProtocolWrapper::sync_to_coordinates(double ra, double dec, std::uint64_t session) {
+    pimpl_->sync_to_coordinates(ra, dec, session);
+}
 void BisqueProtocolWrapper::abort() { pimpl_->abort(); }
-void BisqueProtocolWrapper::park() { pimpl_->park(); }
-void BisqueProtocolWrapper::unpark() { pimpl_->unpark(); }
+void BisqueProtocolWrapper::park(std::uint64_t session) { pimpl_->park(session); }
+void BisqueProtocolWrapper::unpark(std::uint64_t session) { pimpl_->unpark(session); }
 bool BisqueProtocolWrapper::is_parked() { return pimpl_->is_parked(); }
-void BisqueProtocolWrapper::set_park_position() { pimpl_->set_park_position(); }
-void BisqueProtocolWrapper::set_tracking(bool on, bool ign, double ra, double dec) { pimpl_->set_tracking(on, ign, ra, dec); }
+void BisqueProtocolWrapper::set_park_position(std::uint64_t session) { pimpl_->set_park_position(session); }
+void BisqueProtocolWrapper::set_tracking(bool on, bool ign, double ra, double dec, std::uint64_t session) {
+    pimpl_->set_tracking(on, ign, ra, dec, session);
+}
 bool BisqueProtocolWrapper::is_tracking() { return pimpl_->is_tracking(); }
-void BisqueProtocolWrapper::find_home() { pimpl_->find_home(); }
+void BisqueProtocolWrapper::find_home(std::uint64_t session) { pimpl_->find_home(session); }
 int BisqueProtocolWrapper::get_pier_side() { return pimpl_->get_pier_side(); }
-void BisqueProtocolWrapper::start_open_loop_motion(int dir, int rate) { pimpl_->start_open_loop_motion(dir, rate); }
+void BisqueProtocolWrapper::start_open_loop_motion(int dir, int rate, std::uint64_t session) {
+    pimpl_->start_open_loop_motion(dir, rate, session);
+}
 void BisqueProtocolWrapper::stop_open_loop_motion() { pimpl_->stop_open_loop_motion(); }
-void BisqueProtocolWrapper::guide(double ra, double dec, int timeout_ms) { pimpl_->guide(ra, dec, timeout_ms); }
+void BisqueProtocolWrapper::guide(double ra, double dec, int timeout_ms, std::uint64_t session) {
+    pimpl_->guide(ra, dec, timeout_ms, session);
+}
 std::string BisqueProtocolWrapper::send_command(const std::string& js, int t) { return pimpl_->send_command(js, t); }
 void BisqueProtocolWrapper::send_ok_command(const std::string& js, int t) { pimpl_->send_ok_command(js, t); }
+void BisqueProtocolWrapper::set_before_command_hook_for_testing(std::function<void()> hook) {
+    pimpl_->set_before_command_hook_for_testing(std::move(hook));
+}
 
 } // namespace alpacacore::vendor::bisque
