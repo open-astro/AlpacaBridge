@@ -454,19 +454,23 @@ number_or() {
         *) echo "$2" ;;
     esac
 }
+# unit_setting <service> <name>: a value that the unit, or a file that somebody added to it, sets in the environment.
+unit_setting() { systemctl show --value -p Environment "$1.service" | tr ' ' '\n' | sed -n "s/^\"\{0,1\}$2=//p" | tail -n 1; }
 # The port AlpacaBridge listens on: its environment, its config file, or the default.
 bridge_port() {
     local port
-    port="$(systemctl show --value -p Environment alpacabridge.service | tr ' ' '\n' | sed -n 's/^ALPACAHTTP_PORT=//p' | tail -n 1)"
+    port="$(unit_setting alpacabridge ALPACAHTTP_PORT)"
     # shellcheck disable=SC2016 # an awk program
     [ -n "$port" ] || port="$(timeout 5 awk '/^[^ #]/{http = /^http:/} http && /^ +port:/{print $2; exit}' \
         /var/lib/alpacabridge/config/default.yaml 2>/dev/null)"
     number_or 6800 "$port"
 }
-# server_setting <name>: a value of the file that sets Ara Server's environment.
+# server_setting <name>: a value of Ara Server's environment, from the file that its unit reads, or from the unit.
 server_setting() {
-    sed -n "s/^[[:space:]]*$1=[\"']\{0,1\}\([^\"']*\).*/\1/p" /etc/openastroara/server.env 2>/dev/null |
-        tail -n 1 | sed 's/[[:space:]]*$//'
+    local value
+    value="$(sed -n "s/^[[:space:]]*$1=[\"']\{0,1\}\([^\"']*\).*/\1/p" /etc/openastroara/server.env 2>/dev/null |
+        tail -n 1 | sed 's/[[:space:]]*$//')"
+    echo "${value:-$(unit_setting openastroara-server "$1")}"
 }
 server_port() { number_or 5555 "$(server_setting OPENASTROARA_PORT)"; }
 
@@ -647,11 +651,37 @@ save_settings() {
     done < <(settings_of "${PACKAGES[@]}")
 }
 
+# put_tree <from> <to> <entries of it that stay>: everything in <to> goes, also
+# what the new version added, and what is in <from> is moved there. A disk that
+# is mounted somewhere in <to> stays as it is. MOUNTS: every mounted directory, one a line.
+put_tree() {
+    local from="$1" to="$2" stay="$3" real entry rc=0
+    real="$(realpath "$to")"
+    # The slash is for a directory that is a link to another disk.
+    while IFS= read -r -d '' entry; do
+        if in_list "$entry" "$stay" || [[ "$MOUNTS" == *$'\n'"$real/$entry"$'\n'* ]]; then
+            :
+        elif [[ "$MOUNTS" == *$'\n'"$real/$entry/"* ]]; then
+            # A disk somewhere below: the files beside it go back.
+            [ ! -d "$from/$entry" ] || put_tree "$from/$entry" "$to/$entry" "" || rc=1
+        else
+            rm -rf --one-file-system "${to:?}/$entry" || rc=1
+            continue
+        fi
+        rm -rf "${from:?}/$entry"
+    done < <(find "$to/" -mindepth 1 -maxdepth 1 -printf '%f\0')
+    while IFS= read -r -d '' entry; do
+        mv -T "$from/$entry" "$to/$entry" || rc=1
+    done < <(find "$from" -mindepth 1 -maxdepth 1 -printf '%f\0')
+    return "$rc"
+}
+
 # restore_settings <package>: puts them back as they were, whoever owns them. A
 # whole copy is unpacked first, in a directory of root alone, so a full disk
 # costs nothing that is there. A cut-off run does it again from the archive.
 restore_settings() {
-    local directory excluded archive entry rc=0 staging="$STATE/staging/files"
+    local directory excluded archive rc=0 staging="$STATE/staging/files"
+    MOUNTS=$'\n'"$(findmnt -nlo TARGET)"$'\n'
     while read -r directory excluded; do
         archive="$(archive_of "$directory")"
         [ -e "$archive" ] || continue
@@ -663,16 +693,8 @@ restore_settings() {
             rc=1
             continue
         fi
-        # Everything goes, also what the new version added: a database must not
-        # meet the write-ahead log (-wal, -shm) of another version. The slash is
-        # for a directory that is a link to another disk.
-        while IFS= read -r -d '' entry; do
-            in_list "$entry" "$excluded" || mountpoint -q "$directory/$entry" ||
-                rm -rf --one-file-system "${directory:?}/$entry" || rc=1
-        done < <(find "$directory/" -mindepth 1 -maxdepth 1 -printf '%f\0')
-        while IFS= read -r -d '' entry; do
-            mountpoint -q "$directory/$entry" || mv -T "$staging/$entry" "$directory/$entry" || rc=1
-        done < <(find "$staging" -mindepth 1 -maxdepth 1 -printf '%f\0')
+        # Everything goes: a database must not meet the write-ahead log (-wal, -shm) of another version.
+        put_tree "$staging" "$directory" "$excluded" || rc=1
         sync -f "$directory" || rc=1
     done < <(settings_of "$1")
     rm -rf "$STATE/staging"

@@ -19,8 +19,9 @@ all_run() { running alpacabridge && running openastro-guider && running openastr
 main_pids() { box systemctl show --value -p MainPID alpacabridge.service openastro-guider.service openastroara-server.service; }
 
 # Every file that is a setting: owner, mode, time, content; and every directory and link with its owner and mode.
+# Not what is on another disk that is mounted in there.
 settings() {
-  sh_box "cd / && find var/lib/alpacabridge etc/openastroara var/lib/openastroara var/lib/openastro-guider \
+  sh_box "cd / && find var/lib/alpacabridge etc/openastroara var/lib/openastroara var/lib/openastro-guider -xdev \
       \( -path var/lib/openastroara/frames -o -path var/lib/openastroara/logs -o -path var/lib/openastro-guider/PHD2 \) -prune -o \
       \( -type f -printf '%p %M %U:%G %T@ ' -exec sha256sum {} \; -o ! -type f -printf '%p %M %U:%G %l\n' \) | sort"
 }
@@ -318,6 +319,14 @@ case_update_settings_in_another_place() {
   suite_start
   check "result" result_is internal
   check "nothing changed" untouched
+  # The other way to set it: somebody edited the service.
+  sh_box "sed -i /PROFILE_DIR/d /etc/openastroara/server.env; mkdir -p /etc/systemd/system/openastroara-server.service.d
+    printf '[Service]\nEnvironment=\"OPENASTROARA_PROFILE_DIR=/srv/my ara\" X=1\n' >/etc/systemd/system/openastroara-server.service.d/x.conf
+    systemctl daemon-reload; systemctl restart openastroara-server"
+  remember_the_host
+  suite_start
+  check "result with a drop-in" result_is internal
+  check "nothing changed with a drop-in" untouched
 }
 case_update_a_foreign_package_cannot_be_set_up() {
   sh_box "dpkg -i /t/repos/local/pool/broken-package_*.deb >/dev/null 2>&1 || true"
@@ -460,6 +469,15 @@ case_update_settings_on_another_disk() {
   goes_back server-dead start_failed
   check "the settings on the other disk are back" sh_box "cd /srv/disk/ara && [ -s /t/before ] &&
     find . -path ./frames -prune -o -path ./logs -prune -o -type f -printf '%p %M %U ' -exec sha256sum {} \; | sort | diff /t/before -"
+}
+case_update_disks_in_the_settings() {
+  # One in the directory itself, with another one in it, and one deeper, beside files that go back.
+  sh_box "cd /var/lib/openastroara && mkdir -p disk store/usb && echo old >store/notes.txt && chown -R openastroara: store && chmod 750 store &&
+    mount -t tmpfs tmpfs disk && mkdir disk/inner && mount -t tmpfs tmpfs disk/inner && mount -t tmpfs tmpfs store/usb &&
+    echo mine | tee disk/frame disk/inner/frame >store/usb/frame"
+  remember_the_host
+  goes_back server-dead start_failed
+  check "nobody emptied the disks" sh_box "cd /var/lib/openastroara && for d in disk disk/inner store/usb; do mountpoint -q \$d && grep -q mine \$d/frame || exit 1; done"
 }
 broken_guider() {
   sh_box "echo 'raise SystemExit(1)' >/usr/share/openastro-guider/daemon.py; systemctl restart openastro-guider.service; sleep 1"

@@ -139,8 +139,13 @@ cut left half written is never used. The archives of the last update stay until
 the next one replaces them, so they do not pile up. The packages are
 deleted at the end of every run.
 
-When `OPENASTROARA_PROFILE_DIR` in `/etc/openastroara/server.env` names another
-directory, an update stops before the download: its settings would not be saved.
+When `OPENASTROARA_PROFILE_DIR` names another directory, an update stops before
+the download: its settings would not be saved. The helper finds it in
+`/etc/openastroara/server.env` and in the `Environment=` lines of
+`openastroara-server.service`, also of a drop-in.
+
+What is on another disk that is mounted somewhere in these directories is not
+saved, and it stays as it is on the way back.
 
 ### The way back
 
