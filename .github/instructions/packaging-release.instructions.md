@@ -89,19 +89,19 @@ Failing this check means guiding will fail at runtime, no matter how green the A
 
 Development stays on `main`; a release is not cut from `main` alone. `/bump-release` cuts
 `stable/X.Y` from `main`, tags betas `vX.Y.Z-beta.N` on it (`VERSION` `X.Y.Z~betaN`, the Debian
-spelling; `release.yml` maps the tag through `scripts/release_tag.py`), promotes the same branch
-to `vX.Y.Z`, and every beta tag and the promotion are merged back into `main` with a merge commit
-(never squash). A merge down keeps the receiving branch's `VERSION` and README badge, so `main` never
-carries a beta `VERSION`; only a stable release newer than `main`'s comes across. The stable branch
-takes bug and stability fixes only, landed on the branch (PR with `--base stable/X.Y`), never
-cherry-picked; a fix is admitted only when it repairs a defect or regression introduced after the
-previous stable release (the last stable tag before `X.Y.0`), which therefore did not have it: a
-defect that release also had, a feature, a refactor, a new driver, a test, tooling or docs change
-targets `main`, whatever its severity or milestone, and so does a fix that adds a new SDK seam or
-fake, a client-visible capability-flag change, an exposure or slew state-machine rewrite, or a
-driver change that needs a fresh ConformU run, unless the maintainer admits that fix by name on the
-promotion milestone; `stable/X.Y` retires when the next release is promoted, not when its branch
-is cut.
+spelling; `release.yml` maps the tag through `scripts/release_tag.py`), promotes the same branch to
+`vX.Y.Z`, and every beta tag and the promotion are merged back into `main` with a merge commit
+(never squash). A merge down keeps the receiving branch's `VERSION` and README badge, so `main`
+never carries a beta `VERSION`; only a stable release newer than `main`'s comes across. The stable
+branch takes bug and stability fixes only, landed on the branch (PR with `--base stable/X.Y`), never
+cherry-picked or ported from `main`. A fix is admitted when the branch has the defect, and the
+defect was introduced after the previous stable release (the last stable tag before `X.Y.0`) or is
+`P1` or `P2`, whatever its age. An older `P3` to `P5` defect, a feature, a refactor, a new driver, a
+test, tooling or docs change targets `main`, and so does a fix that adds a new SDK seam or fake, a
+client-visible capability-flag change, an exposure or slew state-machine rewrite, or a driver change
+that needs a fresh ConformU run, unless the maintainer admits that fix by name on the promotion
+milestone. Decide the branch before the work starts. `stable/X.Y` retires when the next release is
+promoted, not when its branch is cut.
 Cutting, tagging, promoting and the merge-down PR stay with the upstream maintainer and
 diegopereiran. Branch model, promotion criteria, opt-in steps and the three version spellings:
 [docs/beta-channel.md](../../docs/beta-channel.md).
