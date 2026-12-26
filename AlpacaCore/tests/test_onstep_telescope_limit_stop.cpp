@@ -637,7 +637,7 @@ TEST_CASE("OnStep limit stop - a synchronous slew whose stop-code position read 
 }
 
 // OnStepX writes :GU# general error 3 only while a limit switch is open (Limits.cpp poll()). A PulseGuide is refused
-// naming the switch (Guide::validate() refuses guide-rate moves on limits.isError(), Guide.cpp ~398-407), a slew's
+// naming the switch (Axis::poll() sets a sensing axis's base rate to 0, Axis.cpp ~659-661), a slew's
 // Tracking refusal names it too. Tracking=true is not refused: OnStepX may keep tracking with a switch open. OnStep 4.x
 // latches its codes, so none of this applies there.
 // Falsified by: limit_switch_open_locked() returning false (the refusal and the suffix), or without its onstepx_ test
