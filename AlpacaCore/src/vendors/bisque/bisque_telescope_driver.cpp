@@ -2580,12 +2580,21 @@ private:
         abort_verify_.cancel();
     }
 
+    bool newest_locked(const AbortVerifyRequest& request) const {
+        return connected_ && session_ == request.session && abort_verify_epoch_ == request.epoch;
+    }
+
+    // Call without mutex_ held.
+    bool newest(const AbortVerifyRequest& request) const {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return newest_locked(request);
+    }
+
     // Starts the stop check AbortSlew asked for. Call with no driver lock held. A start the slot refuses is logged:
-    // the stop went out, and the check is the safety net on top of it.
+    // the stop went out, and the check is the safety net on top of it. The caller holds no initiator lock, so a newer
+    // stop can start its own check first: abort_verify_start_mutex_ keeps this older start from taking its place
+    // (#4057).
     void start_pending_abort_verify() noexcept {
-        // Held across the pending read and abort_verify_.start() so a newer stop's start cannot run first and then
-        // be replaced by this older one (issue #4057).
-        const std::lock_guard<std::mutex> start_lock(abort_verify_start_mutex_);
         AbortVerifyRequest request;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -2595,6 +2604,8 @@ private:
         }
         try {
             seams_.abort_verify("before_start");
+            const std::lock_guard<std::mutex> start_lock(abort_verify_start_mutex_);
+            if (!newest(request)) return;  // a newer stop, motion or session owns the mount, and starts its own check
             abort_verify_.start([this, request](util::OperationContext& ctx) { run_abort_verify(ctx, request); });
         } catch (const std::exception& ex) {
             fail_abort_verify_start(request, ex.what());
@@ -2607,7 +2618,7 @@ private:
     // cleared come back and Slewing raises it. The check is no longer owed, so PulseGuide is not held (#2966).
     void fail_abort_verify_start(const AbortVerifyRequest& request, const std::string& what) noexcept {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!connected_ || session_ != request.session || abort_verify_epoch_ != request.epoch) return;
+        if (!newest_locked(request)) return;
         fail_stop_check_locked(request, "The stop is not verified, the stop check did not start: " + what);
     }
 
@@ -2628,10 +2639,7 @@ private:
     // stop, and sends nothing once it does not (decision 0006 rule 6); a stop goes out under initiator_mutex_. A body
     // that owns nothing never cancels the slot: cancel() would reach a newer body.
     void run_abort_verify(util::OperationContext& ctx, const AbortVerifyRequest& request) {
-        const auto owns_locked = [&] {
-            return connected_ && session_ == request.session && abort_verify_epoch_ == request.epoch &&
-                   ctx.stop_reason() == util::StopReason::None;
-        };
+        const auto owns_locked = [&] { return newest_locked(request) && ctx.stop_reason() == util::StopReason::None; };
         const auto owns = [&] {
             std::lock_guard<std::mutex> lock(mutex_);
             return owns_locked();
@@ -3362,7 +3370,10 @@ private:
     // #2966: the AbortSlew stop check (run_abort_verify()). AbortSlew notes its request under mutex_ and the check
     // starts once the locks are released; the next motion TheSkyX takes and a connect move the epoch on and cancel it
     // (end_abort_verify_locked()). Joined with no driver lock held, by every disconnect and relink.
-    std::mutex abort_verify_start_mutex_;  // orders a newer stop check's start after an older one's (issue #4057)
+    // start_pending_abort_verify() holds it from the check that its request is the newest across abort_verify_.start(),
+    // so an older start never supersedes a newer check (#4057). Taken before mutex_; no check body and no holder of
+    // mutex_ takes it.
+    std::mutex abort_verify_start_mutex_;
     std::optional<AbortVerifyRequest> abort_verify_pending_;  // under mutex_
     // The stop that is not verified yet: AbortSlew's from before its Abort() goes out (#3907, #4012), then the request
     // of the check that has not ended (pending, running, or held back while a jog runs), so a second AbortSlew takes it
