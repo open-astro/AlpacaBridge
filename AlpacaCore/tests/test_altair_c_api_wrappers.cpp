@@ -26,6 +26,7 @@
 namespace {
 
 namespace cases = alpacacore::test::toupcam_family_cases;
+namespace fake = alpacacore::test::fake_toupcam_c;
 using alpacacore::vendor::altair::AltairSDKWrapper;
 using alpacacore::vendor::touptek::ToupTekSDK;
 
@@ -47,6 +48,16 @@ TEST_CASE("Altaircam C API - every SDK error code reaches the client with its na
 TEST_CASE("Altaircam C API - enumeration converts every field and keeps cameras, focusers and wheels apart",
           "[altair][altair-c-api]") {
     cases::enumeration_converts_every_field<AltaircamBrand>();
+}
+
+// ToupTek's CAA bit is the 40 GigE interface bit in altaircam.h, so such a unit is still a camera here (#4119).
+TEST_CASE("Altaircam C API - a 40 GigE unit is listed as a camera", "[altair][altair-c-api]") {
+    fake::reset();
+    cases::add_unit("Altair 40GigE", "id-40g", ALTAIRCAM_FLAG_40GIGE);
+
+    const auto cameras = AltaircamBrand::sdk().enumerate_cameras();
+    REQUIRE(cameras.size() == 1);
+    CHECK(cameras[0].id == "id-40g");
 }
 
 TEST_CASE("Altaircam C API - unterminated names, ids and serial numbers are read to their array size",

@@ -38,6 +38,9 @@ struct ToupcamApi {
 #define TOUPCAM_CONSTANT(name) static constexpr auto name = TOUPCAM_##name;
     ALPACACORE_TOUPCAM_FAMILY_CONSTANTS(TOUPCAM_CONSTANT)
 #undef TOUPCAM_CONSTANT
+
+    // Units EnumV2 lists that are not cameras.
+    static constexpr auto kAccessoryFlags = TOUPCAM_FLAG_FILTERWHEEL | TOUPCAM_FLAG_AUTOFOCUSER | TOUPCAM_FLAG_CAA;
 };
 
 static_assert(TOUPCAM_EVENT_IMAGE == kToupEventImage);
