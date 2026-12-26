@@ -5963,8 +5963,12 @@ TEST_CASE("OnStep Telescope Driver - an AbortSlew during a home search is checke
     }
 }
 
-// OnStep's FindHome is :hC#, a slew to the stored home; the driver cannot see optional OnStepX home sensors.
-TEST_CASE("OnStep Telescope Driver - findhomeissensorsearch is false", "[onstep][telescope][unit][findhome-sensor]") {
+// OnStep's FindHome is :hC#. The driver cannot read whether OnStepX was built with home switches, so until a status
+// shows a switch home it reports a slew to the stored home (the cases that see one are in
+// test_onstep_telescope_park_home_watch.cpp). Falsified by: onstep_telescope_driver.cpp action() answering
+// `sensor_search` true (the action reads a sensor search before any home).
+TEST_CASE("OnStep Telescope Driver - findhomeissensorsearch is false before a switch home is seen",
+          "[onstep][telescope][unit][findhome-sensor]") {
     auto mount = std::make_shared<ParkHomeFake>();
     alpacacore::test::FakeMountServer server([mount](const std::string& chunk) { return mount->reply(chunk); });
     REQUIRE(server.ok());

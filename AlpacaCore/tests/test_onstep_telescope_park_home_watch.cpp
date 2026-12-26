@@ -584,7 +584,7 @@ TEST_CASE(
         connect_rates(rig, "4.24s");
         show(rig, "NpEW180#");
         rig.driver->find_home();
-        show(rig, "nNphgEW180#");
+        show(rig, "nNpgEW180#");  // OnStep 4.x has no 'h': its home with switches shows 'g'
         show(rig, "nNpHEo183#");
         CHECK(rig.driver->get_at_home());
     }
@@ -592,7 +592,7 @@ TEST_CASE(
         connect_rates(rig, "4.24s");
         show(rig, "NpEW180#");
         rig.driver->find_home();
-        show(rig, "nNphgEW180#");
+        show(rig, "nNpgEW180#");  // OnStep 4.x has no 'h': its home with switches shows 'g'
         show(rig, "nNpEW183#");
         CHECK_NOTHROW(rig.driver->get_at_home());
         CHECK_FALSE(rig.driver->get_slewing());
