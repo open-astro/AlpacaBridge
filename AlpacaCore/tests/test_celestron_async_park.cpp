@@ -2069,6 +2069,155 @@ TEST_CASE("Celestron Park without SetPark - a second Park after a slew elsewhere
     driver->set_connected(false);
 }
 
+namespace {
+
+// #4114: a CPC (Alt-Az) at latitude 40 that tracks, whose UTCDate runs on the fake clock, so the sky turns with it.
+struct AltAzParkRig {
+    alpacacore::test::FakeTaskClock clock;
+    std::shared_ptr<FakeCelestronHandset> st = make_gem_handset(clock, '0');
+    std::unique_ptr<alpacacore::test::FakeMountServer> server;
+    std::unique_ptr<alpacacore::TelescopeDriver> driver;
+
+    explicit AltAzParkRig(bool tracks = true) {
+        st->model_id.store(FakeCelestronHandset::kCpcModel);
+        st->tracking_on.store(tracks);
+        st->tracking_follows_writes.store(true);
+        server = std::make_unique<alpacacore::test::FakeMountServer>(st->responder());
+        REQUIRE(server->ok());
+        driver = make_driver(server->port(), clock);
+        REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+        driver->set_site_latitude(40.0);
+        driver->set_utc_date(std::chrono::system_clock::now());
+        REQUIRE(driver->get_tracking() == tracks);
+    }
+    ~AltAzParkRig() { driver->set_connected(false); }
+
+    AltAzParkRig(const AltAzParkRig&) = delete;
+    AltAzParkRig& operator=(const AltAzParkRig&) = delete;
+
+    bool step_until(const std::function<bool()>& pred, std::chrono::milliseconds step = 1s) {
+        return advance_until(clock, pred, 2, step);
+    }
+    // Parks with a settle time of 60 s and steps to the tracking stop on arrival.
+    void park_to_settle_time() {
+        driver->set_slew_settle_time(60);
+        driver->park();
+        REQUIRE(step_until([&] { return st->command_count('T') > 0 && !driver->get_tracking(); }, 250ms));
+        REQUIRE_FALSE(driver->get_at_park());
+    }
+};
+
+}  // namespace
+
+TEST_CASE("Celestron Park at Az 0, Alt 0 - tracking stops on arrival, before the settle time (#4114)",
+          "[celestron][telescope][park]") {
+    AltAzParkRig rig;
+    rig.park_to_settle_time();
+    const auto arrived = rig.clock.now();
+    CHECK_FALSE(rig.st->tracking_on.load());
+    CHECK(rig.driver->get_slewing());
+    REQUIRE(rig.step_until([&] { return rig.driver->get_at_park(); }));
+    CHECK(rig.clock.now() - arrived >= 59s);
+    CHECK(rig.st->goto_count.load() == 1);
+    CHECK_FALSE(rig.driver->get_tracking());
+}
+
+TEST_CASE("Celestron Park at Az 0, Alt 0 - a long slew ends with a GOTO to the target at its arrival (#4114)",
+          "[celestron][telescope][park]") {
+    const double latitude = GENERATE(40.0, -30.0);
+    CAPTURE(latitude);
+    AltAzParkRig rig;
+    rig.driver->set_site_latitude(latitude);
+    rig.st->goto_never_ends.store(true);
+    rig.driver->park();
+    REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
+    const auto [first_ra, first_dec] = celestron_goto_ra_dec(rig.st->goto_text());
+    const auto sent = rig.clock.now();
+    REQUIRE(rig.step_until([&] { return rig.clock.now() - sent >= 120s; }));
+    rig.st->goto_never_ends.store(false);
+    REQUIRE(rig.step_until([&] { return rig.driver->get_at_park(); }, 250ms));
+
+    CHECK(rig.st->goto_count.load() == 2);
+    const auto [ra, dec] = celestron_goto_ra_dec(rig.st->goto_text());
+    // 120 s of the sky, and the seconds of the landing.
+    const double moved_hours = alpacacore::util::shortest_ra_delta_hours(ra, first_ra);
+    CHECK(moved_hours * 3600.0 >= 120.0);
+    CHECK(moved_hours * 3600.0 < 140.0);
+    CHECK(dec == Catch::Approx(first_dec).margin(0.01));
+    check_park_goto(*rig.driver, rig.st->goto_text(), latitude > 0.0 ? 12.0 : 0.0, latitude > 0.0 ? 50.0 : 60.0);
+    CHECK_FALSE(rig.driver->get_tracking());
+}
+
+TEST_CASE("Celestron Park at Az 0, Alt 0 - a mount that did not reach the GOTO target gets no second GOTO (#4114)",
+          "[celestron][telescope][park]") {
+    AltAzParkRig rig;
+    rig.st->miss_landing.store(true);
+    rig.driver->park();
+    std::string text;
+    REQUIRE(rig.step_until([&] { return read_slewing_error(*rig.driver, &text); }, 250ms));
+    CHECK(text.find("the mount did not reach it; the GOTO was not repeated") != std::string::npos);
+    CHECK(rig.st->goto_count.load() == 1);
+    CHECK_FALSE(rig.driver->get_at_park());
+}
+
+TEST_CASE("Celestron Park at Az 0, Alt 0 - AbortSlew in the settle time gives back the tracking (#4114)",
+          "[celestron][telescope][park]") {
+    const bool tracks = GENERATE(true, false);
+    CAPTURE(tracks);
+    AltAzParkRig rig(tracks);
+    rig.park_to_settle_time();
+    rig.driver->abort_slew();
+    CHECK(rig.driver->get_tracking() == tracks);
+    CHECK(rig.st->tracking_on.load() == tracks);
+    CHECK(abort_verified(rig.clock, *rig.driver));
+    CHECK_FALSE(rig.driver->get_slewing());
+    CHECK_FALSE(rig.driver->get_at_park());
+}
+
+TEST_CASE("Celestron Park at Az 0, Alt 0 - AbortSlew leaves tracking off after Tracking=false or Unpark (#4114)",
+          "[celestron][telescope][park]") {
+    const bool unpark = GENERATE(true, false);
+    CAPTURE(unpark);
+    AltAzParkRig rig;
+    rig.park_to_settle_time();
+    if (unpark) {
+        rig.driver->unpark();
+        CHECK_FALSE(rig.driver->get_tracking());
+    } else {
+        rig.driver->set_tracking(false);
+    }
+    rig.driver->abort_slew();
+    CHECK_FALSE(rig.driver->get_tracking());
+    CHECK_FALSE(rig.st->tracking_on.load());
+}
+
+TEST_CASE("Celestron Park at Az 0, Alt 0 - AbortSlew reports a tracking command with no answer (#4114)",
+          "[celestron][telescope][park]") {
+    AltAzParkRig rig;
+    rig.park_to_settle_time();
+    rig.st->reject_next_tracking_write.store(true);
+    alpacacore::test::require_alpaca_error([&] { rig.driver->abort_slew(); }, alpacacore::AlpacaError::DriverException);
+    CHECK_FALSE(rig.driver->get_tracking());
+    CHECK(abort_verified(rig.clock, *rig.driver));
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
+TEST_CASE("Celestron Park after SetPark - an Alt-Az mount tracks its RA and Dec until the settle time ends (#4114)",
+          "[celestron][telescope][park]") {
+    AltAzParkRig rig;
+    rig.driver->set_park();
+    rig.driver->set_slew_settle_time(60);
+    rig.driver->park();
+    const int reads = rig.st->position_reads.load();
+    const auto sent = rig.clock.now();
+    REQUIRE(rig.step_until([&] { return rig.clock.now() - sent >= 30s; }));
+    CHECK(rig.st->position_reads.load() > reads);
+    CHECK(rig.st->tracking_on.load());
+    REQUIRE(rig.step_until([&] { return rig.driver->get_at_park(); }));
+    CHECK(rig.st->goto_count.load() == 1);
+    CHECK_FALSE(rig.st->tracking_on.load());
+}
+
 TEST_CASE("Celestron Park after SetPark - Park goes to the SetPark position, not the default",
           "[celestron][telescope][park]") {
     alpacacore::test::FakeTaskClock clock;
