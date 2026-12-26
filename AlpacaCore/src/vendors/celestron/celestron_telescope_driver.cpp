@@ -3052,7 +3052,7 @@ private:
             ra = manual_axis_slewing_[0];
             dec = manual_axis_slewing_[1];
             // #4029: the stop of the time limit is not verified yet, or a failure stop still waits for its turn.
-            if ((ra && move_axis_cap_.stop_begun(0)) || (dec && move_axis_cap_.stop_begun(1)) ||
+            if (move_axis_cap_.stop_begun(0) || move_axis_cap_.stop_begun(1) ||
                 (pending_stop_ && !lost_locked(pending_stop_->claim))) {
                 relink_stop_.owe();
             }

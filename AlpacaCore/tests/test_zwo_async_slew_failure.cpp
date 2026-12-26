@@ -31,6 +31,7 @@
 #include <cstdint>
 #include <functional>
 #include <future>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <semaphore>
@@ -3359,24 +3360,25 @@ TEST_CASE("ZWO goto-safety - a verified stop leaves the stop of a newer AbortSle
     Rig rig;
     rig.connect();
     start_held_goto(rig);
-    alpacacore::test::SendFaultGuard<alpacacore::vendor::zwo::ZWOMountProtocolWrapper> fault(
-        EHOSTUNREACH, [](const std::string& command) { return command.rfind(":Q#", 0) == 0; });
     std::atomic<bool> aborted{false};
     alpacacore::vendor::zwo::seams_for_testing(*rig.driver).stop_verify.set([&](std::string_view where) {
         if (where != "verified" || aborted.load()) return;
-        const int moved = alpacacore::test::error_code_of([&] { rig.driver->move_axis(0, 1.0); });
-        fault.arm();
-        aborted = moved == 0 && alpacacore::test::error_code_of([&] { rig.driver->abort_slew(); }) != 0;
+        rig.mount.ignore_stops(std::numeric_limits<int>::max());
+        aborted = alpacacore::test::error_code_of([&] {
+                      rig.driver->move_axis(0, 1.0);
+                      rig.driver->abort_slew();
+                  }) == 0;
     });
     REQUIRE_NOTHROW(rig.driver->abort_slew());
     for (int step = 0; step < 40 && !aborted; ++step) run_stop_check(rig, 250ms);
     REQUIRE(aborted);
     REQUIRE_NOTHROW(rig.driver->set_connected(false));
     alpacacore::vendor::zwo::seams_for_testing(*rig.driver).stop_verify.set({});
-    REQUIRE(count_exact(rig.mount, ":Q") == 1);
-    fault.disarm();
+    rig.mount.ignore_stops(0);
+    const int stops = count_exact(rig.mount, ":Q");
+    REQUIRE(stops >= 2);
     rig.connect();
-    CHECK(count_exact(rig.mount, ":Q") == 2);
+    CHECK(count_exact(rig.mount, ":Q") == stops + 1);
 }
 
 TEST_CASE("ZWO goto-safety - a stop that cannot be sent is still owed to a GOTO",

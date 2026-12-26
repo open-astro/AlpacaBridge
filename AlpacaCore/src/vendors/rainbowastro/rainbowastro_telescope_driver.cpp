@@ -2411,7 +2411,7 @@ public:
             ++expected_mme_;  // the MME this :Q# makes a running GoTo send is the driver's own (B.4)
         }
         const SendResult sent =
-            motion_active_locked() || relink_stop_.stop_owed()
+            motion_active_locked()
                 ? stop_motion_wire_locked()
                 : wire().call([](RainbowAstroProtocolWrapper& protocol) { return protocol.stop_all(); });
         if (!sent.ok()) {

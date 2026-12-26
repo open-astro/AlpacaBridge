@@ -2456,8 +2456,10 @@ TEST_CASE("Celestron FindHome - the failure stops are skipped when a new goto to
 // stay pending and go out on a later poll tick, once the sync is done.
 TEST_CASE("Celestron FindHome - the failure stops still go out when a sync held the initiator lock",
           "[celestron][telescope][snapshot][iolock]") {
-    enum class Next { Poll, Reconnect, AbortThenRefusedPark };
-    const auto next = GENERATE(Next::Poll, Next::Reconnect, Next::AbortThenRefusedPark);
+    enum class Next { Poll, Reconnect, GotoThenReconnect, AbortThenRefusedPark };
+    const auto next = GENERATE(Next::Poll, Next::Reconnect, Next::GotoThenReconnect, Next::AbortThenRefusedPark);
+    const bool reconnects = next == Next::Reconnect || next == Next::GotoThenReconnect;
+    CAPTURE(next);
     FakeTaskClock clock;
     auto st = std::make_shared<SnapshotMount>();
     alpacacore::test::FakeMountServer server([st](const std::string& c) { return snapshot_reply(*st, c); });
@@ -2488,16 +2490,27 @@ TEST_CASE("Celestron FindHome - the failure stops still go out when a sync held 
         }
     });
     (void)cel::poll_status_now_for_testing(*driver);  // third failure: the lock is busy, the stop stays pending
+    if (next == Next::GotoThenReconnect) {            // a good poll ends the link fault, and finds the lock busy again
+        syncer.join();
+        syncer = {};
+        st->level_mute = false;
+        CHECK(cel::poll_status_now_for_testing(*driver));
+    }
     cel::nexstar_seams_for_testing(*driver).failure_stop.set(nullptr);
     REQUIRE(syncer.joinable());
     syncer.join();
+    REQUIRE(st->m_count.load() == 0);
     std::atomic<int> attempts{0};
-    if (next == Next::Reconnect) {
+    if (reconnects) {
+        if (next == Next::GotoThenReconnect) {  // the pending stop is not for this GOTO
+            REQUIRE_NOTHROW(driver->slew_to_coordinates_async(1.5, 20.0));
+            REQUIRE(snapshot_wait_for([&] { return st->goto_last.load() > 0; }));
+        }
         driver->set_connected(false);
         st->level_mute = false;
         const int stops = st->m_count.load();
         driver->set_connected(true);
-        CHECK(st->m_count.load() == stops + 1);  // the pending stop is owed (#4029)
+        CHECK(st->m_count.load() == stops + (next == Next::Reconnect ? 1 : 0));  // the pending stop is owed (#4029)
     }
     if (next == Next::AbortThenRefusedPark) {
         // Abort took the axes, so a failed Park start must not revive the deferred stop from FindHome.
@@ -2518,7 +2531,7 @@ TEST_CASE("Celestron FindHome - the failure stops still go out when a sync held 
         (void)cel::poll_status_now_for_testing(*driver);
     }
     cel::nexstar_seams_for_testing(*driver).failure_stop.set(nullptr);
-    CHECK(attempts.load() == (next == Next::Reconnect ? 0 : 1));
+    CHECK(attempts.load() == (reconnects ? 0 : 1));
     CHECK(st->m_count.load() - stops_before == (next == Next::Poll ? 1 : 0));
     driver->set_connected(false);
 }
