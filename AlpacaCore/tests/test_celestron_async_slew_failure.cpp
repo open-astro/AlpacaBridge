@@ -977,14 +977,16 @@ struct LostStopRig {
     alpacacore::test::FakeTaskClock clock;
     std::shared_ptr<FakeCelestronHandset> st = make_handset(clock);
     std::atomic<bool> lose_goto_reply{false};
+    std::atomic<bool> refuse_goto{false};  // with the state's reject_goto: not the plain '#' of a taken GOTO
     alpacacore::test::FakeMountServer server;
     std::unique_ptr<alpacacore::TelescopeDriver> driver;
 
     LostStopRig()
         : server([this, answer = st->responder()](const std::string& chunk) {
               std::string reply = answer(chunk);
-              const bool lost = lose_goto_reply.load() && !chunk.empty() && (chunk[0] == 'R' || chunk[0] == 'r');
-              return lost ? std::string() : reply;
+              const bool go_to = !chunk.empty() && (chunk[0] == 'R' || chunk[0] == 'r');
+              if (go_to && lose_goto_reply.load()) return std::string();
+              return go_to && refuse_goto.load() ? std::string("1#") : reply;
           }) {
         st->goto_never_ends.store(true);
         st->hold_home.store(true);
@@ -3652,6 +3654,23 @@ TEST_CASE("Celestron async - a GOTO whose reply was lost gets no older stop from
     if (rig.st->cancel_goto_count.load() != 1) return;  // a slow host: the body gave up first and sent its own stop
     REQUIRE(alpacacore::test::settle_connected(*rig.driver, true, 10s));
     CHECK(rig.st->cancel_goto_count.load() == 1);
+}
+
+// #4029: a refused GOTO ends the check of the AbortSlew before it with no verdict. The mount is at rest all the same.
+TEST_CASE("Celestron async - polls after a refused GOTO end the stop that the mount obeyed (#4029)",
+          "[celestron][telescope][async][goto-safety]") {
+    LostStopRig rig;
+    rig.start_goto();
+    REQUIRE_NOTHROW(rig.driver->abort_slew());  // no check verifies it: the clock stands
+    rig.st->reject_goto.store(true);
+    rig.refuse_goto = true;
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(no_flip_ra_hours(), 30.0));
+    REQUIRE(wait_until([&] { return read_slewing(*rig.driver) == SlewingRead::Threw; }, 5s));
+    (void)advance_until(rig.clock, [] { return false; }, 10s);
+    const int stops = rig.st->cancel_goto_count.load();
+    rig.driver->set_connected(false);
+    REQUIRE(alpacacore::test::settle_connected(*rig.driver, true, 10s));
+    CHECK(rig.st->cancel_goto_count.load() == stops);
 }
 
 TEST_CASE("Celestron sync slew - a 120 s deadline stop the mount ignores raises the not-verified text",
