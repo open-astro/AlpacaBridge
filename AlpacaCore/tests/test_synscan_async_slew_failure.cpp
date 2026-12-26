@@ -3322,7 +3322,8 @@ TEST_CASE("SynScan MoveAxis - a bound failure does not outlive a reconnect", "[s
 TEST_CASE("SynScan - site, time and Sync writes are refused while the mount moves",
           "[synscan][telescope][goto-safety]") {
     const bool goto_motion = GENERATE(false, true);
-    alpacacore::test::CountedBodies slew_bodies;  // AbortSlew's stop check publishes Slewing false before it ends (#4039)
+    // AbortSlew's stop check publishes Slewing false before it ends (#4039).
+    alpacacore::test::CountedBodies slew_bodies;
     MoveAxisBoundRig rig;
     sc_bound::seams_for_testing(*rig.driver).slew_spawn.set(slew_bodies.factory());
     if (goto_motion) {
