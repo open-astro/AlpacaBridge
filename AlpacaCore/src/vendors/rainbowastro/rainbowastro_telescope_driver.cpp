@@ -3907,20 +3907,13 @@ private:
     // start the slot refuses is logged: the stop went out, the check is the safety net.
     void start_stop_check(const StopCheck& check) noexcept {
         seams_.motion("abort_before_verify");
-        // Held across the ownership check and stop_slot_.start() so a newer stop's start cannot run first and then
-        // be replaced by this older one (issue #4057).
+        // Held across the epoch check and stop_slot_.start(), so an older check never takes the place of a newer one
+        // (issue #4057). Only a newer epoch skips the start: a MoveAxis(axis, 0) on an idle axis takes the axis but
+        // starts no check, so the hold armed for this one stays.
         const std::lock_guard<std::mutex> start_lock(stop_check_start_mutex_);
         {
             StateLock lock(lock_gate_, StateLock::Mode::State);
-            const bool owns = connected_.load() && published_connected_.load() && link_alive() &&
-                              stop_epoch_ == check.epoch &&
-                              motion_owner_.stop_reason(check.observed) == util::StopReason::None;
-            if (!owns) {
-                if (stop_epoch_ == check.epoch) {
-                    stop_hold_.clear();
-                }
-                return;
-            }
+            if (stop_epoch_ != check.epoch) return;
         }
         try {
             stop_slot_.start([this, check](util::OperationContext& ctx) { run_stop_check(ctx, check); });

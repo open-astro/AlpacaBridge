@@ -1723,6 +1723,87 @@ TEST_CASE("Rainbow Astro Telescope Driver - the stop check after AbortSlew", "[r
     }
 }
 
+namespace {
+
+// Steps the clock until `done`, at most `limit`, also when no thread waits on it (step_until() gives up there): a stop
+// check that was lost leaves only the hold's window to pass.
+bool run_until(Rig& rig, const std::function<bool()>& done, std::chrono::seconds limit = 10s) {
+    const auto end = rig.clock.now() + limit;
+    while (!done() && rig.clock.now() < end) {
+        rig.slots.wait_parked(rig.clock);
+        rig.run_for(250ms);
+    }
+    return done();
+}
+
+}  // namespace
+
+// Unpark and MoveAxis(axis, 0) start their stop check with no driver lock held, so a client's whole AbortSlew, the
+// start of its own check included, can run first. The older check must not take the place of the newer one: the mount
+// here ignores the stops and drops Tracking, and only the newer check sends :Q# again and turns Tracking back on.
+TEST_CASE("Rainbow Astro Telescope Driver - an AbortSlew before an older stop check starts keeps its own check (#4057)",
+          "[rainbowastro][telescope][unit][goto-safety][issue4057]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    const bool unpark = GENERATE(true, false);  // else MoveAxis(axis, 0) over a GOTO
+    CAPTURE(unpark);
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.mount.set_tracking(true);
+    rig.mount.set_global_stop_drops_tracking(true);
+    rig.mount.set_position(std::fmod(rig.mount.motion().lst_hours() + 22.0, 24.0), -50.0);
+    REQUIRE(connect_paused_error(rig).empty());
+    start_motion(rig, unpark ? Motion::Park : Motion::Goto);
+    REQUIRE(step_parked(rig, [&] { return rig.mount.count(unpark ? ":MA#" : ":MS#") == 1; }));
+    rig.mount.set_cl_override(true);
+    const int stops = rig.mount.count(":Q#");
+    std::atomic<bool> aborted{false};
+    rainbow::seams_for_testing(d).motion.set([&](const char* where) {
+        // On the caller's thread, with no driver lock held: the older check is armed, its slot not started.
+        if (std::string_view(where) == "abort_before_verify" && !aborted.exchange(true)) d.abort_slew();
+    });
+    unpark ? d.unpark() : d.move_axis(0, 0.0);
+    rainbow::seams_for_testing(d).motion.set({});
+    REQUIRE(aborted.load());
+    REQUIRE(rig.sent_exactly(":Q#", stops + 2));  // the caller's and the AbortSlew's
+    CHECK(d.get_slewing());
+
+    // The AbortSlew's check sends :Q# again, and Slewing stays true while the mount still reports motion.
+    CHECK(run_until(rig, [&] { return rig.mount.count(":Q#") > stops + 2; }));
+    CHECK(d.get_slewing());
+    rig.mount.set_cl_override(std::nullopt);
+    REQUIRE(run_until(rig, [&] { return !d.get_slewing(); }));
+    CHECK(d.get_tracking());
+    CHECK(rig.mount.tracking());
+    CHECK(rig.mount.protocol_violations().empty());
+}
+
+// A MoveAxis(axis, 0) on an idle axis arms no check of its own, so it leaves the hold of a stop check that has not
+// started: Slewing stays true while nothing has read that the mount stands still.
+TEST_CASE("Rainbow Astro Telescope Driver - a MoveAxis stop before the stop check starts keeps Slewing true (#4057)",
+          "[rainbowastro][telescope][unit][goto-safety][issue4057]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.mount.set_tracking(true);
+    REQUIRE(connect_paused_error(rig).empty());
+    start_motion(rig, Motion::Goto);
+    REQUIRE(step_parked(rig, [&] { return rig.mount.count(":MS#") == 1; }));
+    rig.mount.set_cl_override(true);
+    std::atomic<bool> stopped{false};
+    rainbow::seams_for_testing(d).motion.set([&](const char* where) {
+        // On the AbortSlew caller's thread, with no driver lock held: the check is armed, its slot not started.
+        if (std::string_view(where) == "abort_before_verify" && !stopped.exchange(true)) d.move_axis(1, 0.0);
+    });
+    d.abort_slew();
+    rainbow::seams_for_testing(d).motion.set({});
+    REQUIRE(stopped.load());
+    CHECK(d.get_slewing());
+    CHECK(error_code_of([&] { d.set_park(); }) == AlpacaError::InvalidOperation);
+    rig.mount.set_cl_override(std::nullopt);
+    REQUIRE(run_until(rig, [&] { return !d.get_slewing(); }));
+    CHECK(rig.mount.protocol_violations().empty());
+}
+
 // ── The relink stop and the preset restore at the next Connect ──────────────────────────────────────────────────
 
 namespace {
