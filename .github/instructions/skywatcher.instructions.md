@@ -183,7 +183,9 @@ datagrams before each send so replies cannot get off-by-one.
   RA, sends `:K` and waits with the lock released while `tracking_` still reads true. A new claim ends that wait with
   "superseded" and leaves Tracking on. So the duty worker (burst start, the stop of a burst that lost RA, its exit
   stop), the pulse task, the MoveAxis stop body and the post-slew rate check read `tracking_effectively_on_locked()` or
-  `tracking_off_pending_`, never `tracking_` alone. In a test, make a duty-cycled RA with `RightAscensionRate` 0.99, not
+  `tracking_off_pending_`, never `tracking_` alone. The duty worker also leaves RA to a `Tracking=true` or a restore that
+  waits for it (`tracking_write_waits_locked()`, which counts `tracking_on_pending_` too), or that start fails with
+  "superseded" and Tracking stays off (#4048). In a test, make a duty-cycled RA with `RightAscensionRate` 0.99, not
   with the rate that cancels the drive: arm64 Release fuses the multiply and add and leaves about 1e-19 deg/s (duty
   bursts), where other builds get exactly zero (no bursts).
   A duty worker that ends inside that wait leaves its RA burst in `ra_burst_left_`; the next worker takes it over and
@@ -191,7 +193,10 @@ datagrams before each send so replies cannot get off-by-one.
 - **A `Tracking=false` also holds inside the wait of a `Tracking=true` or a restore (#4048).** `start_tracking_locked()`
   writes `tracking_` in the lock hold in which its wait for RA ended, and `dec_offset_running_` before its wait for Dec,
   never later. While it waits for RA, `tracking_` may read false, so `tracking_on_pending_` keeps a `Tracking=false` from
-  being a no-op. During a Park or FindHome that has both axes, `Tracking=false` sends nothing: both end with Tracking off.
+  being a no-op. The inverse holds too: a `Tracking=true` is no no-op while a `Tracking=false` waits for RA
+  (`tracking_off_pending_`), and that one writes `tracking_` false before its wait for Dec, so a `Tracking=true` or a
+  `DeclinationRate` write in that wait is not undone and starts nothing by mistake. A `Tracking=true` whose Dec offset the
+  board refuses stops RA again: RA never runs on with Tracking off. During a Park or FindHome that has both axes, `Tracking=false` sends nothing: both end with Tracking off.
   On a faulted link the stop still goes out (#2068).
 - **A Tracking write or restore leaves Dec to a MoveAxis, from the MoveAxis's claim on (#4048).** It asks
   `jog_has_axis_locked()` after its wait for RA, and so do a duty burst that would start and the exit stop of a duty
