@@ -963,8 +963,8 @@ TEST_CASE("ToupTek camera - a sub-frame at an odd StartX or StartY starts at the
         int bin, start_x, start_y, num_x, num_y;
     };
     const Frame f = GENERATE(Frame{1, 5, 7, 4, 4}, Frame{1, 5, 8, 3, 3}, Frame{1, 4, 7, 4, 3}, Frame{1, 11, 13, 5, 5},
-                             Frame{2, 5, 7, 4, 3}, Frame{3, 5, 7, 4, 3}, Frame{3, 4, 9, 3, 4},
-                             Frame{1, 1919, 1079, 1, 1}, Frame{1, 1, 1, 1919, 1079});
+                             Frame{2, 5, 7, 4, 3}, Frame{3, 5, 7, 4, 3}, Frame{3, 4, 9, 3, 4}, Frame{1, 159, 119, 1, 1},
+                             Frame{1, 1, 1, 159, 119});
     CAPTURE(f.bin, f.start_x, f.start_y, f.num_x, f.num_y);
     const bool sixteen_bit = GENERATE(true, false);
     CAPTURE(sixteen_bit);
@@ -976,6 +976,9 @@ TEST_CASE("ToupTek camera - a sub-frame at an odd StartX or StartY starts at the
     fake.cameras[0].supported_bins = {1, 2, 3};
     fake.deliver_frame = true;
     fake.sensor_pixel = pixel;
+    // A small sensor: the near-full frame of a 1920 x 1080 one takes the fake most of a minute in a sanitizer build.
+    fake.cameras[0].max_width = 160;
+    fake.cameras[0].max_height = 120;
     if (!sixteen_bit) {
         fake.cameras[0].bit_depth_max = 8;
         fake.raw_format = {0x59595959, 8};
@@ -992,8 +995,8 @@ TEST_CASE("ToupTek camera - a sub-frame at an odd StartX or StartY starts at the
 
     const auto roi = fake.last_roi();
     CHECK((roi.start_x | roi.start_y | roi.width | roi.height) % 2U == 0U);  // what Toupcam_put_Roi takes
-    CHECK(roi.start_x + roi.width <= 1920U);
-    CHECK(roi.start_y + roi.height <= 1080U);
+    CHECK(roi.start_x + roi.width <= 160U);
+    CHECK(roi.start_y + roi.height <= 120U);
     std::vector<std::int32_t> expected;
     for (int row = 0; row < f.num_y; ++row) {
         for (int col = 0; col < f.num_x; ++col) {
@@ -1004,7 +1007,7 @@ TEST_CASE("ToupTek camera - a sub-frame at an odd StartX or StartY starts at the
     const auto image = driver->get_image_array();
     CHECK(image.width == f.num_x);
     CHECK(image.height == f.num_y);
-    CHECK((image.data == expected));  // not decomposed: a full frame would print two million values
+    CHECK((image.data == expected));  // not decomposed: a full frame would print some 19,000 values
     CHECK(driver->get_start_x() == f.start_x);
     CHECK(driver->get_start_y() == f.start_y);
     driver->set_connected(false);

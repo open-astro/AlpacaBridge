@@ -17,6 +17,7 @@
 #include <alpacacore/util/usb_replug.h>
 #include <alpacacore/vendor/playerone/playerone_sdk_wrapper.h>
 
+#include <filesystem>
 #include <map>
 #include <mutex>
 #include <sstream>
@@ -152,12 +153,13 @@ public:
         bool open{false};
         bool initialized{false};
         // The Player One USB devices on the bus at the POAOpenCamera, with their device numbers (#3688):
-        // camera_replugged() compares them. Taken at each POAOpenCamera.
+        // camera_replugged() and camera_left_usb() compare them. Taken at each POAOpenCamera.
         util::UsbDevnumSnapshot usb{};
     };
 
     std::mutex mutex_;
     std::map<int, CameraUsage> usage_;
+    std::filesystem::path sysfs_root_{"/sys"};  // where the snapshots read sysfs; under mutex_
 };
 
 PlayerOneSDKWrapper::PlayerOneSDKWrapper()
@@ -201,7 +203,7 @@ void PlayerOneSDKWrapper::open_camera(int camera_id) {
     if (!usage.open) {
         throw_on_error(POAOpenCamera(camera_id), "POAOpenCamera", AlpacaError::InvalidValue);
         usage.open = true;
-        usage.usb = util::UsbDevnumSnapshot::take("/sys", "a0a0");  // Player One's USB vendor ID (#3688)
+        usage.usb = util::UsbDevnumSnapshot::take(pimpl_->sysfs_root_, "a0a0");  // Player One's USB vendor ID (#3688)
     }
     ++usage.open_count;
 }
@@ -229,6 +231,17 @@ void PlayerOneSDKWrapper::close_stale_open(int camera_id) {
     POACloseCamera(camera_id);
     it->second.open = false;
     it->second.initialized = false;
+}
+
+bool PlayerOneSDKWrapper::camera_left_usb(int camera_id) {
+    std::lock_guard<std::mutex> lock(pimpl_->mutex_);
+    const auto it = pimpl_->usage_.find(camera_id);
+    return it != pimpl_->usage_.end() && it->second.open && it->second.usb.all_changed();
+}
+
+void PlayerOneSDKWrapper::set_sysfs_root_for_testing(const std::filesystem::path& root) {
+    std::lock_guard<std::mutex> lock(pimpl_->mutex_);
+    pimpl_->sysfs_root_ = root;
 }
 
 void PlayerOneSDKWrapper::init_camera(int camera_id) {

@@ -222,6 +222,8 @@ datagrams before each send so replies cannot get off-by-one.
   In a test, make a duty-cycled RA with `RightAscensionRate` 0.99, not
   with the rate that cancels the drive: arm64 Release fuses the multiply and add and leaves about 1e-19 deg/s (duty
   bursts), where other builds get exactly zero (no bursts).
+  A duty worker that ends inside that wait leaves its RA burst in `ra_burst_left_`; the next worker takes it over and
+  stops RA if the setter's stop did not land, also while a Dec jog blocks new bursts (#4070).
 - **The last Tracking write decides Tracking, also across a wait (#4048).** `set_tracking_locked()` is the one place
   that starts or stops the drive. It writes `tracking_` in the lock hold in which its wait for RA ended with the claim still
   held, and `dec_offset_running_` in the same way for Dec, never later. A `Tracking=false` is no no-op while a
@@ -418,6 +420,13 @@ datagrams before each send so replies cannot get off-by-one.
   burst start) stays refused with the fault text and sends nothing. `run_limit_guard()` keeps a failed stop owed (not on
   `NotConnected`) and resends it on each later guard tick (a tick with a sample too) while that axis or tracking still runs, until a
   stop is acked or the link is lost. Tests: `[stop-while-faulted]` in `test_skywatcher_link_loss.cpp`.
+- **A board restart is found from the poll, not only after a link fault** (open-astro#4009). A power cut shorter than
+  the three failed exchanges that latch a fault leaves no recovery to check, so `adopt_frame_locked()` also asks for
+  `check_board_survived_recovery_locked()` when a frame reads the `:f` initialization bit cleared after the session has
+  read it set. The probes decide, so one bad reply latches nothing, and a board that never reports the bit connects
+  without a fault. An EQM-35 Pro that had restarted answered `:J1` with `!4` (not initialized) and still turned RA, so
+  `start_speed_motion_locked()` sends `:K` after a `:J` that failed, and `Tracking=false` with tracking already off
+  sends `:K1` when the last poll read RA turning at a speed with no command that owns it.
 - **Locks: getters never wait on the wire** ([decision 0016](../../docs/decisions/0016-getters-never-wait-on-device-io.md),
   #1530). Order: `transition_mutex_` (`set_connected()` against `set_connected()`; no getter takes it) -> `duty_transition_mutex_` (`start_duty_worker()` against `stop_duty_worker()`, held across the duty join; no slot body takes it) -> `io_mutex_`
   (the operation lock) -> `mutex_` (the state lock, a leaf) -> the protocol wrapper's own lock. Every member that

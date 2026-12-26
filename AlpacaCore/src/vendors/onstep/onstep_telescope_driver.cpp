@@ -15,6 +15,7 @@
 #include <alpacacore/util/async_operation.h>
 #include <alpacacore/util/auto_detect.h>
 #include <alpacacore/util/client_utc_warning.h>
+#include <alpacacore/util/command_unanswered.h>
 #include <alpacacore/util/connection_resolver.h>
 #include <alpacacore/util/device_name.h>
 #include <alpacacore/util/error_handling.h>
@@ -424,6 +425,11 @@ bool same_status(const MountStatus& a, const MountStatus& b) {
            a.is_pulse_guide_active == b.is_pulse_guide_active && a.side_of_pier == b.side_of_pier;
 }
 
+// The :GU# general error a limit switch raises (OnStepX Limits.cpp errorCode(): ERR_LIMIT_SENSE, from
+// error.limitSense.axisN.min/max). The only stop code that comes from a switch: the software limits are suspended only
+// while a home guides (Limits.cpp poll(), GU_HOME_GUIDE), so the others can stand at a good home.
+constexpr int kGeneralErrorLimitSense = 3;
+
 // The motion a kept error or a watch belongs to (#2296): AtPark raises only a park's, AtHome only a home's.
 enum class MotionKind : std::uint8_t { Slew, Park, Home };
 
@@ -437,7 +443,7 @@ const char* limit_stop_reason(int code) {
             return "on a motor or driver fault";
         case 2:
             return "at the horizon limit";
-        case 3:
+        case kGeneralErrorLimitSense:
             return "at a limit switch";
         case 4:
             return "at the Dec axis limit";
@@ -1182,7 +1188,7 @@ public:
             if (pending_site_elevation_.has_value()) {
                 site_elevation_m_ = pending_site_elevation_.value();
             }
-            // A failed time sync (the mount refused :SL#/:SC#/:SG#, or did not
+            // A failed time sync (the mount refused :SG#/:SL#/:SC#, or did not
             // answer) leaves the mount on its own clock, which the read below
             // then seeds UTCDate from. The connect still succeeds, as for the
             // site writes above (#1754).
@@ -1270,7 +1276,7 @@ public:
         } else {
             // Decision 0016, item 4: Connected goes false under mutex_ BEFORE the close, which runs through
             // Wire with mutex_ released; a getter during the close reads NotConnected, not a closing link.
-            const bool jog_stopped = stop_jogs_before_close_locked();
+            stop_jogs_before_close_locked();
             published_connected_ = false;
             connected_ = false;
             reset_session_state_locked();
@@ -1278,11 +1284,6 @@ public:
                 seams_.disconnect_before_close();
                 release_link();
             });
-            // #3904: the stop the next Connect owes, in the loss stamp stop_motion_after_link_loss_locked() acts on.
-            if (!jog_stopped && !carried_lost_at_) {
-                carried_lost_at_ = clock_.now();
-                carried_alive_at_.reset();
-            }
         }
     }
 
@@ -1294,11 +1295,16 @@ public:
     std::string action(std::string_view action_name, std::string_view action_parameters) override {
         (void)action_parameters;
         if (util::is_findhome_sensor_search_action(action_name)) {
-            // FindHome sends :hC#, a slew to the home position the controller stores. OnStepX can be built with
-            // home sensors, but the driver cannot read that build option, so it reports false.
+            // FindHome sends :hC#. OnStepX can be built with home switches, but the driver cannot read that build
+            // option: until a status this connection read has shown a home search on the switches ('h' with no GOTO,
+            // or 'g' with no GOTO during a FindHome this driver watches, note_motion_end_locked()) it reports a slew
+            // to the stored home, and a sensor search after. A relink clears it (reset_session_state_locked()).
             if (!get_connected()) throw AlpacaException("Not connected to OnStep mount", AlpacaError::NotConnected);
-            const bool sensor_search = false;
-            return util::format_findhome_sensor_search(sensor_search, util::kFindHomeGotoStoredHome, "");
+            StateLock lock(lock_gate_, StateLock::Mode::State);
+            check_connected();
+            const bool sensor_search = switch_home_seen_;
+            return util::format_findhome_sensor_search(
+                sensor_search, sensor_search ? util::kFindHomeSwitchSearch : util::kFindHomeGotoStoredHome, "");
         }
         if (util::is_motion_safety_action(action_name)) {
             // #2819: SideOfPier is OnStepX's own :GU# letter or the hour-angle model, never encoders the driver
@@ -2111,8 +2117,9 @@ public:
         begin_motion_command_locked();
         refresh_status_locked();  // a control-path read, written through (decision 0010)
         if (const MountStatus status = frame_status_locked(); status.is_at_home || status.is_homing) {
-            motion_error_.reset();  // a new command: an earlier failure is not this call's
-            return;                 // there, or on its way
+            motion_error_.reset();     // a new command: an earlier failure is not this call's
+            relink_stop_.stop_sent();  // nor an earlier stop (#4029)
+            return;                    // there, or on its way
         }
         read_home_geometry_locked();
         start_park_or_home_locked(lock, "FindHome", true);
@@ -2125,8 +2132,9 @@ public:
         begin_motion_command_locked();
         refresh_status_locked();  // a control-path read, written through (decision 0010)
         if (const MountStatus status = frame_status_locked(); status.is_parked || status.is_parking) {
-            motion_error_.reset();  // a new command: an earlier failure is not this call's
-            return;                 // ASCOM: Park() on an already-parked mount is a no-op; one already parking too.
+            motion_error_.reset();     // a new command: an earlier failure is not this call's
+            relink_stop_.stop_sent();  // nor an earlier stop (#4029)
+            return;                    // ASCOM: Park() on an already-parked mount is a no-op; one already parking too.
         }
         start_park_or_home_locked(lock, "Park", false);
     }
@@ -2276,6 +2284,13 @@ public:
 
     // The sync itself, after the caller's checks (SyncToCoordinates, SyncToTarget, SyncToAltAz).
     void sync_to_mount_locked(double ra, double dec, const char* who, TargetWrites targets) {
+        // #4050: a GOTO that arrived is judged on the next status tick (judge_landing_locked()). A Sync before that
+        // would move the position away from the target it is judged against. Only a Sync does: a new GOTO replaces
+        // that target.
+        if (goto_target_ && goto_seen_slewing_) {
+            throw AlpacaException(std::string(who) + " is not allowed while a GOTO is running",
+                                  AlpacaError::InvalidOperation);
+        }
         refuse_while_goto_running_locked(who);
         alt_az_correction_.reset();
         // The #2406 Decisions (2026-11-24): an OnStep mount has no reference at power-up, so the first sync
@@ -2464,20 +2479,29 @@ public:
     }
 
     // #3904: a MoveAxis has no end of its own (the firmware's time limit apart), so a Disconnect (and the destructor,
-    // through it) stops it before it lets go of the link, with the per-axis stops: a GOTO runs on. False when a stop
-    // failed, or went to a mount whose poll is failing (the commands are blind): the next Connect owes it.
-    bool stop_jogs_before_close_locked() {
+    // through it) stops it before it lets go of the link, with the per-axis stops: a GOTO runs on. The next Connect
+    // owes a stop that failed, or that went to a mount whose poll is failing (the commands are blind), and the stop of
+    // a cap that is not verified, since the mount ignored one (#4029).
+    void stop_jogs_before_close_locked() {
         std::string error;
         bool jogging = false;
         for (int axis = 0; axis < 2 && error.empty(); ++axis) {
             if (!manual_axis_slewing_[axis]) continue;
             jogging = true;
+            if (move_axis_cap_.stop_begun(axis)) owe_stop_locked();
             error = stop_axis_locked(axis);
         }
         if (jogging && error.empty()) error = polled_.fault();
-        if (error.empty()) return true;
+        if (error.empty()) return;
         ALPACA_LOG_WARN("OnStep", "Disconnect: stopping MoveAxis failed: " + error);
-        return false;
+        owe_stop_locked();
+    }
+
+    // relink_stop_ (#4029): `sent_at` as in util::RelinkMotionStop::owe(). A record that has ended takes its Park with
+    // it: only abort_slew() says that the new one is for a Park.
+    void owe_stop_locked(std::optional<util::MotionTime> sent_at = std::nullopt) const {
+        if (!relink_stop_.stop_owed()) owed_stop_is_for_park_ = false;
+        relink_stop_.owe(sent_at);
     }
 
     // The stops this driver sends, from AbortSlew, MoveAxis(axis, 0) (stop_axis_locked()), the stops before
@@ -2486,10 +2510,11 @@ public:
     // so one lost command cannot skip the others (#781). They go through Wire: the operation lock keeps
     // them together, and mutex_ is free while they are on the wire (decision 0016, #1449). Returns the
     // first error, empty when every stop went out; `on_failure`, when set, also sees each failure with the
-    // command it was.
+    // command it was. A :Q# is owed until its check verifies it, sent or not (relink_stop_, #4029), but not with
+    // `owed` false: the AbortSlew of a mount at rest.
     std::string send_stops_locked(bool abort_goto, std::initializer_list<int> directions,
                                   const std::function<void(const char*, const std::string&)>& on_failure = nullptr,
-                                  std::string stop_error = {}) const {
+                                  bool owed = true, std::string stop_error = {}) const {
         const Wire protocol = wire();
         const auto try_stop = [&](const char* what, const std::function<void()>& stop) {
             std::string error;
@@ -2518,6 +2543,7 @@ public:
             const bool last = --left == 0;
             try_stop("axis stop", [&protocol, dir, last]() { protocol.move_axis_stop(dir, last); });
         }
+        if (abort_goto && owed) owe_stop_locked(stop_error.empty() ? std::optional(clock_.now()) : std::nullopt);
         return stop_error;
     }
 
@@ -2616,11 +2642,16 @@ public:
                 driver->motion_error_.reset();
             }
         } drop_watch{this};
+        const bool started = manual_axis_slewing_[0] || manual_axis_slewing_[1] || slew_hold_.active(clock_.now());
+        const MountStatus status = frame_status_locked();
+        const bool owed = started || shows_motion(status);  // #4029: nothing for a mount at rest
+        const bool parking = status.is_parking || (slew_claim_ && slew_claim_->kind == MotionKind::Park);
         cancel_motion_locked(util::MotionOwner::kBothAxes);  // also ends a Park or FindHome still finishing (#1430)
         watched_motion_ = watched_slew;
         begin_motion_command_locked();
         // Every stop on its own, so one lost command cannot skip the others (#781).
-        const std::string stop_error = send_stops_locked(true, {0, 1, 2, 3});
+        const std::string stop_error = send_stops_locked(true, {0, 1, 2, 3}, nullptr, owed);
+        if (parking) owed_stop_is_for_park_ = true;
         if (!stop_error.empty()) {
             // The mount may still be moving: leave Slewing as it was, but
             // stop re-sending a MoveAxis the client asked to end.
@@ -2630,7 +2661,7 @@ public:
         }
         // #3907: a :GU# from before the stops may be from before the motion too, so it does not show what they left
         // moving.
-        if (manual_axis_slewing_[0] || manual_axis_slewing_[1] || slew_hold_.active(clock_.now())) {
+        if (started) {
             status_read_since_move_ = false;
         }
         slew_hold_.clear();
@@ -3230,14 +3261,19 @@ private:
         const Wire protocol = wire();
         // :hP# or :hC#, then :GE#, with no sibling device's exchange between them: it would replace the code (#2223).
         const auto sequence = protocol.hold_sequence();
-        if (home) {
-            protocol.find_home();
-            code = last_command_error_locked(who).value_or(kCeNone);
-        } else {
-            if (protocol.park()) {
-                return ParkHomeTry::Taken;
+        try {
+            if (home) {
+                protocol.find_home();
+                code = last_command_error_locked(who).value_or(kCeNone);
+            } else {
+                if (protocol.park()) {
+                    return ParkHomeTry::Taken;
+                }
+                code = last_command_error_locked(who).value_or(-1);
             }
-            code = last_command_error_locked(who).value_or(-1);
+        } catch (const util::CommandUnanswered&) {
+            relink_stop_.stop_sent();  // #4029: the mount may have taken it, and a stop from before is not for it
+            throw;
         }
         if (code == kCeNone || code == kCeTrue) {
             return ParkHomeTry::Taken;  // for a park: the reply was lost or garbled, but the mount took it
@@ -3295,8 +3331,9 @@ private:
                 alpaca != nullptr && alpaca->error_code() == AlpacaError::NotConnected) {
                 throw;  // the link is gone: NotConnected, as for any other call
             }
-            throw AlpacaException(std::string(who) + ": the mount did not answer after the command (" + ex.what() + ")",
-                                  AlpacaError::DriverException);
+            throw util::CommandUnanswered(
+                AlpacaException(std::string(who) + ": the mount did not answer after the command (" + ex.what() + ")",
+                                AlpacaError::DriverException));
         }
         return std::nullopt;
     }
@@ -3322,15 +3359,19 @@ private:
     // and kept for the session; FindHome reads it only as the fallback when the connect read left it unknown. Both
     // answer a bare '0'/'1' with no '#', so each read waits out its timeout: over Wi-Fi through the Smart Web Server
     // the two took 0.43 s and 0.32 s, which put the first FindHome at 1.19 s against ConformU's 1 s target. Neither
-    // firmware reports 'H' after such a home (OnStep 4.x
-    // MoveTo.ino sets atHome only without a tangent arm; OnStepX Home::request() moves the axis with no home state, and
-    // guideDone() keeps its coordinate), so that home is not watched. A '1' from either is enough; otherwise both
-    // must answer '0' (a firmware identified as 4.x is not asked :GXEG#; one whose version did not read is). A read
-    // that throws, or a reply that is neither digit (a bare read that times out returns what arrived, possibly
-    // nothing), leaves it unknown: that home is watched, as before, and the next FindHome reads the flags again. The
-    // caller holds the operation lock (the connect and FindHome both do); the reads drop mutex_. The value is written
-    // here and by reset_session_state_locked(), whose callers (a connect, a disconnect, a failed connect) all hold the
-    // operation lock too, so nothing writes it while the reads run and it needs no re-check after them.
+    // firmware promises 'H' after such a home. OnStep 4.x MoveTo.ino sets atHome only without a tangent arm. OnStepX
+    // 10.30h shows 'h' with 'N' while it centres (Home.cpp request() sets state = HS_HOMING for the autoGoto of the
+    // sector gear or tangent arm, ~l.137-175, and poll() ~l.334 waits for it "without a goto state"), and 'H'
+    // afterwards only if mount.isHome() holds (Mount.h:85, Status.command.cpp:48): trusted coordinates within tolerance
+    // of the home position, while the centring targets axisN.getIndexPosition() (Home.cpp ~l.151, ~l.159), so 'H' is
+    // possible, not promised. That home is not watched: a watch could wait for an 'H' that never comes until its bound.
+    // A '1' from either is enough; otherwise both must answer '0' (a firmware identified as 4.x is not asked :GXEG#;
+    // one whose version did not read is). A read that throws, or a reply that is neither digit (a bare read that times
+    // out returns what arrived, possibly nothing), leaves it unknown: that home is watched, as before, and the next
+    // FindHome reads the flags again. The caller holds the operation lock (the connect and FindHome both do); the reads
+    // drop mutex_. The value is written here and by reset_session_state_locked(), whose callers (a connect, a
+    // disconnect, a failed connect) all hold the operation lock too, so nothing writes it while the reads run and it
+    // needs no re-check after them.
     void read_home_geometry_locked() {
         if (home_moves_one_axis_) {
             return;
@@ -3363,6 +3404,7 @@ private:
 
     // The mount took the park or home: it now moves to it with tracking off.
     void finish_park_or_home_locked(bool home) {
+        relink_stop_.stop_sent();       // #4029: a stop from before it is not for this motion
         tracking_before_slew_ = false;  // never restart tracking afterwards (#1218)
         untrack_after_slew_ = false;    // the park or home ends with tracking off itself
         alt_az_correction_.reset();
@@ -3645,12 +3687,26 @@ private:
     //   An end with no sign that the park ran is left to the bound: both firmwares show 'I' from the :hP# answer.
     // - A home ends with no GOTO, no 'h' and no 'g'. At home ('H') succeeded. A home that ran as a GOTO and ended
     //   elsewhere failed. A home with switches ('h' or 'g' without a GOTO) is left to the bound: after the switches
-    //   OnStepX moves the axes on to the sense offset (up to 180 degrees, Home.cpp guideDone(), Home.command.cpp :hC1)
-    //   with nothing in :GU#, and OnStep 4.x has an idle moment between its fast and slow search (Home.ino FH_IDLE).
-    //   So is a home not yet seen running.
-    //   An OnStepX switch home that fails (a stop, or its 600 s search limit) re-zeroes the axes at home where it
-    //   stopped (Home.cpp guideDone(false) -> reset()), so it shows 'H' and reads as reached: nothing the mount sends
-    //   tells it apart.
+    //   OnStepX moves the axes on to the sense offset (up to 180 degrees, Home.cpp guideDone(), Home.command.cpp :hC1),
+    //   with nothing in :GU# before upstream 76a6e0a8 (first released in 10.30f; 'h' from then on,
+    //   get_slewing_locked()), and OnStep 4.x has an idle moment between its fast and slow search (Home.ino FH_IDLE).
+    //   So is a home not yet seen running. The exception is an OnStepX switch home that ends with a limit switch
+    //   code (general error 3, kGeneralErrorLimitSense): OnStepX writes the limit codes as they stand (Limits.cpp
+    //   poll(): `error.limitSense.axisN.min/max = axisN.motionErrorSensed()` every pass, errorCode()), so code 3 in the
+    //   end frame is a switch holding now, not an older stop, and the home failed at once (the same text as a GOTO
+    //   home's). Any other code stays as before: OnStepX suspends its software limits only while a home guides
+    //   (Limits.cpp ~l.355, GU_HOME_GUIDE), and then works out the horizon, overhead and meridian codes from the live
+    //   position, so a good home can end with 'H' and, say, code 2. OnStep 4.x latches its codes (until :Te#, an
+    //   unpark, a home reset or a reboot), so there a code says nothing about this home: left to the bound. 'H' with
+    //   code 3 standing after a switch home fails too, though it shows at home. A failed switch home re-zeroes the axes
+    //   at home where a limit switch stopped them on OnStepX before upstream 76a6e0a8 (first released in 10.30f,
+    //   "Correct homing lifecycle and coordinate trust": Home.cpp guideDone(false) calls reset(isRequestWithReset), so
+    //   a limit-stopped home shows 'H'; released 10.30e and earlier, the 10.23a HM-17). From 76a6e0a8 a failed switch
+    //   home leaves the axes where they stopped and keeps only `failed` (10.30h guideDone() does not reset(); `H` needs
+    //   isHome(), the trusted coordinates at home), so 'H' is not shown there. Either way code 3, still standing, is
+    //   open now (not latched), so a switch home that ends with 'H' and code 3 did not reach home on its own. A GOTO
+    //   home ending 'H' with a code stays reached, and so does OnStep 4.x (latched codes). A failure with no limit code
+    //   (the search limit, a handset abort) shows nothing and stays with the bound.
     // Every status read reaches here: the poll's before its restore decision, and the control paths' through
     // note_status_read_locked(). `position` is where the mount was read with the status (the poll's frame); without
     // it a slew that needs it reads :GRa#/:GDe# now (every caller holds the operation lock), and if that fails the
@@ -3672,6 +3728,15 @@ private:
             warned_stop_code_ = 0;
             warned_stop_keys_.clear();
         }
+        // findhomeissensorsearch: an 'h' with no GOTO is a home search on the switches, from a FindHome of this
+        // driver or of a hand controller. 'g' with no GOTO is also a plain MoveAxis or pulse guide, so on a frame
+        // with no watched home only 'h' counts; the watched home below also takes 'g' (it shows 'g' for a home).
+        // Not on a tangent-arm or sector-gear mount: OnStepX 10.30h centres that axis with state = HS_HOMING and no
+        // goTo state (Home.cpp ~l.137-175, poll() ~l.334), so it shows 'h' with 'N' and searches no switch. A mount
+        // whose flags were not read (nullopt) is not counted either: the action claims a sensor search only on
+        // evidence, and the next FindHome reads the flags again.
+        const bool switches_home = home_moves_one_axis_ == false;
+        switch_home_seen_ = switch_home_seen_ || (switches_home && !status.is_slewing && status.is_homing);
         expire_watched_motion_locked();
         if (!watched_motion_) {
             return;
@@ -3686,6 +3751,7 @@ private:
         if (status.is_slewing || (park && status.is_parking) || switch_home) {
             watched.saw_motion = true;
             watched.saw_switch_home = watched.saw_switch_home || switch_home;
+            switch_home_seen_ = switch_home_seen_ || (switches_home && switch_home);
             return;  // still running
         }
         const char* reason = limit_stop_reason(status.general_error);
@@ -3702,9 +3768,14 @@ private:
             return;
         }
         if (home) {
-            if (status.is_at_home) {
+            // Only a limit switch (code 3) fails an OnStepX switch home; any other code is left as it was.
+            const bool switch_limit =
+                onstepx_ && watched.saw_switch_home && status.general_error == kGeneralErrorLimitSense;
+            if (status.is_at_home && !switch_limit) {
                 watched_motion_.reset();
-            } else if (!watched.saw_switch_home && (reason != nullptr || watched.saw_motion)) {
+            } else if (status.is_at_home) {
+                fail_watched_motion_locked("the mount ended the home on a limit stop" + code, stop_code);
+            } else if (!watched.saw_switch_home ? (reason != nullptr || watched.saw_motion) : switch_limit) {
                 fail_watched_motion_locked("the mount ended the home without reaching home" + code, stop_code);
             }
             return;
@@ -3909,6 +3980,7 @@ private:
         park_home_bound_ = kParkHomeBoundFloor;
         goto_bound_ = kGotoBoundFloor;
         home_moves_one_axis_.reset();
+        switch_home_seen_ = false;
         warned_stop_code_ = 0;
         warned_stop_keys_.clear();
         polled_.reset();  // decision 0010: also drops a poll tick in flight, the fault and the loss latch
@@ -3935,36 +4007,44 @@ private:
     // open-astro#521, #2406: OnStepX keeps running a GOTO while the serial link is out (on the HM-17 a GOTO pulled
     // mid-slew stopped only when this sent the stops, #1241), and a MoveAxis for up to about 10 s before the
     // firmware ends it by itself (#1098). Nobody was in control of that motion, however short the outage, so the
-    // connect that follows a loss stops it with the same commands AbortSlew sends, before anything else. No recorded
-    // loss (e.g. a fresh start) stops nothing: no stamp is not evidence that anything ran unattended. The outage,
+    // connect that follows a loss stops it with the same commands AbortSlew sends, before anything else. So does the
+    // connect after a session that left a stop unverified (relink_stop_, #4029). No recorded loss and no such stop
+    // (e.g. a fresh start) stops nothing: no stamp is not evidence that anything ran unattended. The outage,
     // from the last time the link was seen alive (an auto-detect re-scan counts), is only logged. Tracking is kept.
     // The first stop error, empty when every stop went out; nullopt when it left the motion running (no loss, a park).
     std::optional<std::string> stop_motion_after_link_loss_locked() {
         // The loss stamps of the link this driver last let go of (release_link()), read and cleared: no I/O.
         const auto lost_at = std::exchange(carried_lost_at_, std::nullopt);
         const auto alive_at = std::exchange(carried_alive_at_, std::nullopt);
-        if (!lost_at) {
+        const bool stop_owed = relink_stop_.stop_owed();
+        if (!lost_at && !stop_owed) {
             return std::nullopt;
         }
-        // The wrapper stamped both times on clock_ (set at connect).
-        const auto outage = clock_.now() - (alive_at ? *alive_at : *lost_at);
-        char seconds[32];
-        std::snprintf(seconds, sizeof(seconds), "%.1f", std::chrono::duration<double>(outage).count());
+        std::string why = "The last session ended with a stop that was not verified";
+        if (lost_at) {
+            // The wrapper stamped both times on clock_ (set at connect).
+            const auto outage = clock_.now() - (alive_at ? *alive_at : *lost_at);
+            char seconds[32];
+            std::snprintf(seconds, sizeof(seconds), "%.1f", std::chrono::duration<double>(outage).count());
+            why = std::string("The link to the mount was last seen alive ") + seconds + " s ago";
+        }
         // A park still running is left to finish (#1289 item 5): :Q# would
         // abort it and leave the mount unparked where it stopped (OnStepX
         // Park::requestAborted()). A status that cannot be read stops anyway.
-        try {
-            if (wire().get_status().is_parking) {
-                ALPACA_LOG_INFO("OnStep", std::string("The link to the mount was last seen alive ") + seconds +
-                                              " s ago; the mount is parking, so the park is left to finish");
-                return std::nullopt;
+        // Not the park that the client stopped (#4029): that stop is repeated.
+        if (!stop_owed || !owed_stop_is_for_park_) {
+            try {
+                if (wire().get_status().is_parking) {
+                    ALPACA_LOG_INFO("OnStep", why + "; the mount is parking, so the park is left to finish");
+                    relink_stop_.stop_sent();
+                    return std::nullopt;
+                }
+            } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): an unread status stops anyway
+                // unknown state: stop, as before
             }
-        } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): an unread status stops anyway
-            // unknown state: stop, as before
         }
         ALPACA_LOG_WARN("OnStep",
-                        std::string("The link to the mount was last seen alive ") + seconds +
-                            " s ago; stopping any slew or MoveAxis that ran unattended (open-astro#521, #2406)");
+                        why + "; stopping any slew or MoveAxis that runs unattended (open-astro#521, #2406, #4029)");
         // Each stop on its own, as AbortSlew does (#781): a failed :Q# must
         // not skip the per-axis stops that end a MoveAxis.
         return send_stops_locked(true, {0, 1, 2, 3}, [](const char* what, const std::string& error) {
@@ -4465,6 +4545,7 @@ private:
         // The correction follows a :ST0# the mount took: tracking is off and nothing is owed (the frame is older).
         tracking_before_slew_ = correction ? false : frame_status_locked().is_tracking;
         untrack_after_slew_ = correction ? false : !tracking_before_slew_;
+        relink_stop_.stop_sent();                        // #4029: a stop from before it is not for this GOTO
         watch_motion_locked(MotionKind::Slew, context);  // #2296: before the write-through, from the status read
         if (correction && watched_motion_) {
             watched_motion_->fixed_hour_angle = true;
@@ -4527,7 +4608,17 @@ private:
         const MountStatus status = served_status_locked();
         // A MoveAxis is a guide move, which is_slewing does not show. One that a reconnect's or AbortSlew's stops have
         // not verifiably ended still counts, and so does one no :GU# since the stops has answered for (#3348, #3907).
-        return status.is_slewing || (stop_unverified_ && (!status_read_since_move_ || shows_motion(status)));
+        if (status.is_slewing || (relink_stop_.stop_owed() && (!status_read_since_move_ || shows_motion(status)))) {
+            return true;
+        }
+        // A home on the switches shows 'h' with no GOTO ('N'), so is_slewing is false for its whole search: Slewing
+        // follows 'h', for a FindHome from this driver or from a hand controller or another program alike. After the
+        // switches OnStepX moves the axes on to the sense offset. From upstream 76a6e0a8 (first released in 10.30f)
+        // that move keeps HS_HOMING, so 'h' shows until 'H' (10.30h Home.cpp guideDone() and poll(); hardware, DIY
+        // OnStepX 10.30h at 0.2 s polling: no frame without 'h' before 'H'). Before that commit (released 10.30e and
+        // earlier) guideDone() sets HS_NONE before that move (10.30e Home.cpp), so it shows nothing in :GU# and Slewing
+        // reads false for it. A failed home with no limit code reads Slewing false at once, not true until the bound.
+        return status.is_homing;
     }
 
     static bool shows_motion(const MountStatus& status) {
@@ -5260,6 +5351,7 @@ private:
             if (stopped()) {
                 return;
             }
+            relink_stop_.note_poll(shows_motion(frame.status), {frame.ra_hours, frame.dec_degrees}, frame.sampled_at);
             try {
                 finish_slew_if_ended_locked(frame);
                 check_motion_bounds_locked(frame.status);
@@ -5456,16 +5548,14 @@ private:
     // out (#3905).
     void request_abort_verify_locked(bool stops_went_out = true) const {
         abort_verify_stops_went_out_ = stops_went_out;
-        stop_unverified_ = true;
         abort_verify_pending_.store(true);
     }
 
     // Every motion command (and a connect) ends the check of an older stop (begin_motion_command_locked()): the epoch
     // a body owns moves on, so a body started late, or one cancelled while it waited for the lock, owns nothing.
-    // cancel() never blocks, so mutex_ may be held (rule 10).
+    // cancel() never blocks, so mutex_ may be held (rule 10). The stop stays unverified (relink_stop_).
     void end_abort_verify_locked() const {
         abort_verify_pending_.store(false);
-        stop_unverified_ = false;
         ++abort_verify_epoch_;
         abort_verify_.cancel();
     }
@@ -5473,6 +5563,9 @@ private:
     // Starts the stop check a locked stop asked for. Call with no driver lock held. A start the slot refuses is
     // logged: the stops went out, and the check is the safety net on top of them.
     void start_pending_abort_verify() const noexcept {
+        // Held across the pending read and abort_verify_.start() so a newer stop's start cannot run first and then
+        // be replaced by this older one (issue #4057).
+        const std::lock_guard<std::mutex> start_lock(abort_verify_start_mutex_);
         if (!abort_verify_pending_.load()) return;
         try {
             std::uint64_t epoch = 0;
@@ -5516,6 +5609,7 @@ private:
                    abort_verify_epoch_ == epoch;
         };
         bool first_call = true;
+        bool seen_moving = false;
         const auto log_resend_failure = [](const char* what, const std::string& error) {
             ALPACA_LOG_ERROR("OnStep", std::string("AbortSlew re-send failed (") + what + "): " + error);
         };
@@ -5532,7 +5626,8 @@ private:
                                 ALPACA_LOG_WARN("OnStep",
                                                 "AbortSlew: the stop is not verified; sending the stops again");
                                 const std::string stop_error =
-                                    send_stops_locked(true, {0, 1, 2, 3}, log_resend_failure);
+                                    send_stops_locked(true, {0, 1, 2, 3}, log_resend_failure,
+                                                      relink_stop_.stop_owed() || seen_moving);  // #4029
                                 if (!stop_error.empty()) {
                                     throw AlpacaException(stop_error, AlpacaError::DriverException);
                                 }
@@ -5542,6 +5637,7 @@ private:
                             StateLock lock(lock_gate_);
                             if (!owns_locked()) return std::nullopt;
                             const bool moving = shows_motion(wire().get_status());
+                            seen_moving = seen_moving || moving;
                             return util::MotionStatusReading{moving, clock_.now()};
                         },
                         .read_position = [&]() -> std::optional<util::PositionReading> {
@@ -5551,8 +5647,9 @@ private:
                             return util::PositionReading{{position.ra_hours, position.dec_degrees}, clock_.now()};
                         }})) {
                 ALPACA_LOG_DEBUG("OnStep", "AbortSlew: the stop is verified");
+                seams_.abort_verify("verified");
                 StateLock lock(lock_gate_, StateLock::Mode::State);
-                if (owns_locked()) stop_unverified_ = false;
+                if (owns_locked()) relink_stop_.stop_sent();
             }
         } catch (const AlpacaException& ex) {
             StateLock lock(lock_gate_, StateLock::Mode::State);
@@ -5758,7 +5855,7 @@ private:
         alpacacore::util::ClientUtcWarning::warn_once("OnStep", client_minus_host, client_disagreement_warned_);
     }
 
-    // The :SL#/:SC#/:SG# write of `utc`, with the operation lock held. Publishes nothing.
+    // The :SG#/:SL#/:SC# write of `utc`, with the operation lock held. Publishes nothing.
     void send_mount_time_locked(std::chrono::system_clock::time_point utc) const {
         std::time_t utc_time_t = std::chrono::system_clock::to_time_t(utc);
 
@@ -6060,15 +6157,23 @@ private:
     // failed (#3806). Slewing raises it as DriverException until the
     // next motion command, AbortSlew or connect (an async failure keeps its error, ascom-contract). Under mutex_.
     mutable std::string bound_error_;
-    // #2698: a stop asked for its check (request_abort_verify_locked()); read without a lock by
+    // start_pending_abort_verify() holds it from the read of the request across abort_verify_.start(), so an older
+    // start never replaces a newer check (#4057). Taken before mutex_; no body, getter or other lock holder takes it.
+    mutable std::mutex abort_verify_start_mutex_;
+    // #2698: a stop asked for its check (request_abort_verify_locked()); read without a driver lock by
     // start_pending_abort_verify(), taken under mutex_.
     mutable std::atomic<bool> abort_verify_pending_{false};
     mutable bool abort_verify_stops_went_out_ =
         true;  // false: a stop to check could not be sent (#3905). Under mutex_.
     // #2698: the motion epoch a stop check owns; every motion command and a connect move it on. Under mutex_.
     mutable std::uint64_t abort_verify_epoch_ = 0;
-    // Stops went out and their check has not verified them (#3348, #3907). Under mutex_.
-    mutable bool stop_unverified_ = false;
+    // A stop is owed: a :Q# that no check has verified (#3348, #3907), or a MoveAxis stop that the Disconnect could not
+    // rely on. Polls of a mount at rest or an accepted GOTO, Park or FindHome end it, a Disconnect does not: the next
+    // Connect sends the stops first (#4029). Under mutex_.
+    mutable util::RelinkMotionStop relink_stop_;
+    // #4029: the stop owed in relink_stop_ is the AbortSlew of a Park, so the next Connect stops a mount that reads as
+    // parking. Has no meaning while no stop is owed (owe_stop_locked()). Under mutex_.
+    mutable bool owed_stop_is_for_park_ = false;
 
     bool does_refraction_ = false;
     // From :GXEE# at connect on OnStepX; empty when unknown or disconnected.
@@ -6174,6 +6279,10 @@ private:
     // FindHome past its 1 s target), and unknown after a connect that could not read it until a FindHome that sends a
     // home reads both flags. Under mutex_.
     std::optional<bool> home_moves_one_axis_;
+    // A status this connection read has shown a switch home running ('h' with no GOTO, or 'g' with no GOTO in a watched
+    // FindHome; note_motion_end_locked()), for findhomeissensorsearch. Cleared with the session
+    // (reset_session_state_locked()). Under mutex_.
+    mutable bool switch_home_seen_ = false;
     // The standing stop code and the keys already logged at WARN with it (log_motion_stop_locked(), decision 0007 rule
     // 9): a repeat of one of those keys while the code stands is logged at INFO. Under mutex_.
     mutable int warned_stop_code_ = 0;

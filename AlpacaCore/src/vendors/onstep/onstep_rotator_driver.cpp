@@ -379,8 +379,8 @@ private:
                                   AlpacaError::InvalidValue);
         }
         const auto link = live_link();
-        bool accepted = false;
-        int code = -1;
+        std::optional<bool> accepted;
+        std::optional<int> code;
         {
             // The derotation check, the goto and the :GE# that says why it was refused, with no other device's
             // exchange between them (#2223).
@@ -396,12 +396,15 @@ private:
                     AlpacaError::InvalidOperation);
             }
             accepted = link->rotator_goto(*destination);
-            if (!accepted) {
-                code = link->get_last_command_error().value_or(-1);
+            if (!accepted.value_or(false)) {
+                code = link->get_last_command_error();
             }
         }
-        if (!accepted && code != 0 && code != 25) {
-            throw AlpacaException("Move refused by the controller (" + describe_rotator_error(code) + ")",
+        // Neither the goto nor its :GE# was answered: the controller may have taken the goto (#3922). The state is
+        // written as for an accepted one, and the next poll reads the firmware's own motion flag.
+        const bool unanswered = !accepted.has_value() && !code.has_value();
+        if (!accepted.value_or(false) && !unanswered && code != 0 && code != 25) {
+            throw AlpacaException("Move refused by the controller (" + describe_rotator_error(code.value_or(-1)) + ")",
                                   AlpacaError::InvalidOperation);
         }
         {
@@ -417,6 +420,10 @@ private:
             f.moving = f.moving || f.commanded || std::fabs(f.angle - to) > kSameAngleDegrees;
             f.commanded = true;
         });
+        if (unanswered) {
+            throw AlpacaException("The OnStepX rotator did not answer the move; it may be moving",
+                                  AlpacaError::DriverException);
+        }
     }
 
     // The connect body. Caller holds transition_mutex_ and io_mutex_; no poll runs.

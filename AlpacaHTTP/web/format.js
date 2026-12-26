@@ -28,11 +28,11 @@
 // with no browser stub. Keep it that way -- a helper that reaches for
 // `document` belongs in app.js.
 
-// open-astro#354: the header clock rendered toISOString(), which is UTC by
+// open-astro#354: the page's clock rendered toISOString(), which is UTC by
 // definition, while the server's own log lines are written through
 // localtime_r() (logging_adapter.cpp, logging.cpp). The two disagreed about
 // which zone they were in with nothing on screen saying so, and correlating a
-// header reading against a log line meant knowing the host's offset and doing
+// clock reading against a log line meant knowing the host's offset and doing
 // the arithmetic by eye.
 //
 // This renders the same instant in the SERVER's zone when the description
@@ -171,7 +171,7 @@ function formatServerClock(date, timeZone) {
         const suffix = ` (${zone})`;
         // Pad the hour rather than trusting hour: '2-digit': some ICU
         // versions hand back a single digit for 0-9 once hourCycle forces a
-        // non-default cycle, which makes the header jitter by a character on
+        // non-default cycle, which makes the clock jitter by a character on
         // the hour. The other fields are unaffected, but pad them the same
         // way so one rule covers the line.
         const pad = (value) => String(value).padStart(2, '0');
@@ -184,7 +184,7 @@ function formatServerClock(date, timeZone) {
     }
 }
 
-// Decides what the header build badge shows for a /management/v1/buildinfo
+// Decides what the menu's build badge shows for a /management/v1/buildinfo
 // payload: null to hide it, else {label, title, href} (href '' when there is
 // nowhere to link). Pure, and here rather than in app.js because this is the
 // one rule in the feature that has already been wrong once in review --
@@ -233,7 +233,7 @@ function buildBadgeLabel(info) {
     };
 }
 
-// Software update card (docs/software-update.md): the one-line summary of a
+// Software update on This box (docs/software-update.md): the one-line summary of a
 // /management/v1/update/status payload. Pure so node can pin every shape,
 // including the one that matters most: a dev build NEWER than the repository
 // must read as up to date, not as an available "update" backwards.
@@ -280,7 +280,7 @@ function installerStateText(installer) {
     }
 }
 
-// Channel selector of the Software Update card (docs/software-update.md).
+// The update channel buttons on This box (docs/software-update.md).
 // `status` is the /management/v1/update/status payload. The selector shows the
 // host's effective channel and is disabled, with the reason, while
 // update_packages_url pins the check (ChannelOverridden) or a switch/install
@@ -308,7 +308,7 @@ function channelDowngradeNotice(choice, installedVersion) {
     const installed = String(installedVersion || '');
     if (choice !== 'stable' || installed.indexOf('~') < 0) return '';
     return 'You stay on ' + installed + ' until the stable release overtakes it. ' +
-           'The update card then offers stable releases only.';
+           'This page then offers stable releases only.';
 }
 
 // The channel helper half of the payload; '' when there is nothing to say.
@@ -329,7 +329,7 @@ function channelSwitchText(channelSwitch, startedHere) {
     }
 }
 
-// Release notes for the Software Update card (docs/software-update.md).
+// Release notes for Software update on This box (docs/software-update.md).
 //
 // docs/releases/X.Y.Z.md is written in a small Markdown subset: "#"/"##"
 // headings, "-" bullets, paragraphs, **bold**, `code`, [links](https://...)
@@ -337,7 +337,7 @@ function channelSwitchText(channelSwitch, startedHere) {
 // Everything is HTML-escaped BEFORE any tag is produced, tags come only
 // from the parsed structure, and a link is emitted only for an http(s)
 // target, so notes fetched from the network can never inject markup. The
-// leading "# AlpacaBridge X.Y.Z" title is dropped: the card names the
+// leading "# AlpacaBridge X.Y.Z" title is dropped: the page names the
 // version itself.
 function escapeNotesHtml(text) {
     return String(text)
@@ -594,6 +594,219 @@ function deviceStatus(device) {
     return { state: 'error', text: 'Status unavailable' };
 }
 
+// How many devices are in each state. A quiet device (connected, no recent
+// request) counts as idle: no app is using it.
+function deviceSummary(devices) {
+    const summary = { total: devices.length, connected: 0, idle: 0, attention: 0 };
+    for (const device of devices) {
+        const state = deviceStatus(device).state;
+        summary[state === 'connected' ? 'connected' : state === 'error' ? 'attention' : 'idle'] += 1;
+    }
+    return summary;
+}
+
+const needAttention = count => count + (count === 1 ? ' needs attention' : ' need attention');
+
+// The headline of the Devices page: `text`, then `attention` in the danger
+// colour. `phase` is 'loading' (no answer yet), 'lost' (the box does not
+// answer now), 'refused' (it answers without a list) or 'ready'. The counts
+// show only when they are known.
+function devicesHeadline(summary, phase) {
+    if (phase === 'loading') return { text: 'Loading devices', attention: '' };
+    if (phase === 'lost') return { text: 'This box is not answering', attention: '' };
+    if (phase === 'refused') return { text: 'The device list did not load', attention: '' };
+    const { total, connected, idle, attention } = summary;
+    if (total === 0) return { text: 'No devices yet', attention: '' };
+    if (total > 1 && connected === total) return { text: 'All ' + total + ' connected', attention: '' };
+    if (total > 1 && idle === total) return { text: 'All ' + total + ' idle', attention: '' };
+    const parts = [];
+    if (connected > 0) parts.push(connected + ' connected');
+    if (idle > 0) parts.push(idle + ' idle');
+    return { text: parts.join(', ') + (parts.length > 0 && attention > 0 ? ', ' : ''),
+             attention: attention > 0 ? needAttention(attention) : '' };
+}
+
+// The rig's state line in the menu: the shape (a .status-dot state) and words.
+function rigStatusLine(summary, phase) {
+    if (phase === 'lost') return { state: 'error', text: 'No answer from this box' };
+    if (phase === 'refused') return { state: 'error', text: 'Device list did not load' };
+    const { total, connected, attention } = summary;
+    if (total === 0) return { state: 'idle', text: 'No devices yet' };
+    if (attention > 0) {
+        return { state: 'error', text: attention + ' of ' + total + (attention === 1 ? ' needs' : ' need') + ' attention' };
+    }
+    return { state: connected > 0 ? 'connected' : 'idle', text: 'Nothing needs attention' };
+}
+
+// The words of one device: `word` beside its shape, `line` under it. An older
+// server that sends no ActiveClients gets no line about apps. `stale` is true
+// while the box does not answer: the words then say what was, not what is.
+const STATE_WORDS = { connected: 'Connected', quiet: 'Idle', idle: 'Idle', error: 'Problem' };
+const STALE_STATE_WORDS = { connected: 'Was connected', quiet: 'Was idle', idle: 'Was idle', error: 'Had a problem' };
+
+function deviceWords(device, stale) {
+    const status = deviceStatus(device);
+    if (stale) return { state: status.state, word: STALE_STATE_WORDS[status.state], line: 'Last known state' };
+    const apps = (device || {}).ActiveClients;
+    let line = '';
+    if (typeof apps === 'number') {
+        // The server counts every app of the last 10 minutes; one that came back after a crash counts twice.
+        if (status.state === 'connected') line = apps === 1 ? '1 app using it' : apps + ' apps in the last 10 minutes';
+        if (status.state === 'quiet') line = status.text.replace('client request', 'app request');
+        if (status.state === 'idle') line = 'No app connected';
+    }
+    return { state: status.state, word: STATE_WORDS[status.state], line };
+}
+
+// What a problem card says went wrong: `title` in large text, `more` below it.
+// The driver's own words are kept, since they are what a bug report needs.
+function problemText(device) {
+    const d = device || {};
+    const fault = d.LinkFault ? String(d.LinkFault) : '';
+    if (d.LoadError === true) return { title: 'This device did not load.', more: '' };
+    if (d.LastConnectError) {
+        return { title: String(d.LastConnectError), more: fault ? 'It also stopped answering: ' + fault : '' };
+    }
+    if (fault) return { title: 'This device stopped answering.', more: fault };
+    return { title: 'The state of this device could not be read.', more: '' };
+}
+
+// The kind of a failed connect, read from the text the driver threw. First
+// match wins, so a text that names two things ("No X answered on /dev/ttyUSB0;
+// check that no other program has its port open") lands on what happened, not
+// on the hint. tests/web/device_page.test.js runs real driver texts through it.
+const CONNECT_ERROR_KINDS = [
+    ['depends', /^Conditions safety: .* did not connect/i],
+    ['scanning', /still probing it/i],
+    ['port-shared', /\bin use by\b|already claimed by|held by another|belongs to another device entry/i],
+    ['one-only', /only one .* per bridge/i],
+    ['setting', /\b(?:is|are) required\b|\brequires portPath\b|\bset portPath, or\b|no (?:serial port|adapter host)[^.;]* (?:is set|to open)|port path is set/i],
+    ['firmware', /firmware .*\b(?:older|needs)\b|\brequires .*firmware/i],
+    ['calibration', /calibrat/i],
+    ['board', /\bGPIO|gpiochip|libgpiod|SynLink/i],
+    ['permission', /permission denied|not permitted|access denied|ERROR_ACCESS/i],
+    ['busy', /resource busy|another program|exclusive/i],
+    ['wrong-device', /\bis not an? |another iOptron product|reported model code|reports model|device reported|mount identity|that answered '|unknown model|(?:invalid|unexpected|malformed|unparseable|non-hex)\b.*\b(?:reply|response|frame|version)/i],
+    ['name', /host not found|host name|name or service not known/i],
+    ['refused', /connection refused/i],
+    ['login', /API key|HTTP 40[13]\b/i],
+    ['limit', /HTTP 429/i],
+    ['web', /HTTP [45]\d\d/i],
+    ['bluetooth', /bluetooth|BlueZ/i],
+    ['missing', /\bno\b[^.;]*\b(?:found|detected)\b|not found|not (?:attached|connected|enumerated)|no such (?:file|device)|no longer|unplugged|removed|(?:gone|went) away|is gone/i],
+    ['silent', /time(?:d )?out|\bno\b.*\b(?:answer|answered|reply|response|route)\b|did not (?:answer|reply|respond|report)|unreachable|still connecting|sent no|link lost|compromised|handshake/i],
+];
+
+// How this box reaches a device, from its saved settings: 'cable' (USB or
+// serial), 'network', 'internet' (a web service) or 'bluetooth'.
+function deviceReach(device) {
+    const config = (device && (device.Config || device.config)) || {};
+    const vendor = String((device && device.Vendor) || config.vendor || '').toLowerCase();
+    if (vendor === 'jackery') return 'bluetooth';
+    if (vendor === 'openweather') return 'internet';
+    if (config.connectionType) return config.connectionType === 'network' ? 'network' : 'cable';
+    return ['host', 'upstreamHost', 'weewxUrl', 'imageUrl'].some(key => config[key]) ? 'network' : 'cable';
+}
+
+const CONNECT_AGAIN = 'Connect again from your imaging app.';
+
+// The steps for each kind that needs no more than the kind to answer.
+const PROBLEM_STEPS = {
+    load: ['Open the logs: they say why it did not load.',
+        'Press Show details, then Edit, and check its settings.', 'If you no longer use it, delete it there.'],
+    unavailable: ['Open the logs: they say why.', 'Disconnect and connect it again in your imaging app.'],
+    depends: ['This monitor reads another device on this page. Fix that one first.', CONNECT_AGAIN],
+    scanning: ['Wait a few seconds: this box is still looking for devices on that port.', CONNECT_AGAIN],
+    'port-shared': ['Two devices on this page use the same port or address.',
+        'Give each its own: press Show details, then Edit.', CONNECT_AGAIN],
+    'one-only': ['Only one mount of this kind can be connected. Disconnect the other one first.', CONNECT_AGAIN],
+    setting: ['A setting is missing. Press Show details, then Edit, and fill it in.', CONNECT_AGAIN],
+    firmware: ['Update the device with the software of its maker.', CONNECT_AGAIN],
+    calibration: ['Calibrate the device with the software of its maker.', CONNECT_AGAIN],
+    board: ['These ports are part of one model of box. Check that its settings name this box.',
+        'Open the logs for the exact reason.'],
+    permission: ['Unplug the device, wait a few seconds and plug it in again.', CONNECT_AGAIN,
+        'Still refused? Restart from the This box page and try once more.'],
+    busy: ['Close any other program on this box that uses the device.', CONNECT_AGAIN,
+        'Still in use? Restart from the This box page and try once more.'],
+    'wrong-device': ['Another kind of device may be answering. Check the port or address in its settings.',
+        'Check that its brand and type are right too.', CONNECT_AGAIN],
+    name: ['Check the address in its settings for a typing error.', 'Try its IP address instead of its name.', CONNECT_AGAIN],
+    refused: ['Check that the device, or the program that serves it, is running.',
+        'Check the address and the port number in its settings.', CONNECT_AGAIN],
+    login: ['Check the key or password in its settings.', CONNECT_AGAIN],
+    limit: ['The service was asked too often. In its settings, raise the time between checks.',
+        'Wait a while, then connect again from your imaging app.'],
+    web: ['The web service answered with an error. Check the address in its settings.', CONNECT_AGAIN],
+    bluetooth: ['Check that Bluetooth is on in this box.', 'Switch the device on and bring it close.', CONNECT_AGAIN],
+};
+
+// The first thing to check when a device is not there or does not answer.
+const REACH_STEPS = {
+    cable: 'Push its cable in firmly at both ends, and check its power.',
+    network: 'Check that it is switched on and on the same network as this box.',
+    internet: 'Check that this box is on the internet.',
+    bluetooth: 'Check that it is switched on and close to this box.',
+    either: 'Check its power, then its cable or its WiFi.',
+};
+
+// What to do about a device in error: its `kind` and two or three short steps.
+// Only advice that holds for every device of that kind; a text the table does
+// not know gets the general steps.
+function problemHelp(device) {
+    const d = device || {};
+    const config = d.Config || d.config || {};
+    const text = d.LastConnectError ? String(d.LastConnectError) : '';
+    let reach = deviceReach(d);
+    // Auto-detect of a mount looks on USB and on the network in one go.
+    if (reach === 'cable' && /wi-?fi|network/i.test(text)) reach = 'either';
+
+    let kind = 'general';
+    if (d.LoadError === true) kind = 'load';
+    else if (text) kind = (CONNECT_ERROR_KINDS.find(([, pattern]) => pattern.test(text)) || ['general'])[0];
+    else kind = d.LinkFault ? 'link' : 'unavailable';
+    if (Object.hasOwn(PROBLEM_STEPS, kind)) return { kind, steps: PROBLEM_STEPS[kind] };
+
+    const steps = [REACH_STEPS[reach]];
+    if (kind === 'link') {
+        steps.push('If it stays like this, disconnect and connect it again in your imaging app.');
+        return { kind, steps };
+    }
+    // The settings can name one port, address or unit: another one is "not found" even while it is plugged in.
+    if (kind !== 'general' && reach === 'network') {
+        steps.push('Check the address in its settings.');
+    } else if (kind !== 'general' && config.connectionType === 'serial') {
+        steps.push('Check the serial port in its settings: it can change when you plug the cable in elsewhere.');
+    } else if (kind === 'missing' && /\b(?:id|index|attached)\b/i.test(text)) {
+        steps.push('Is it another unit now? Press Show details, then Edit, and pick it.');
+    }
+    steps.push(CONNECT_AGAIN);
+    if (kind === 'general') steps.push('If it fails again, open the logs and look for its name.');
+    return { kind, steps };
+}
+
+// A form label as a row label: "Serial Port:" becomes "Serial port". Names and
+// abbreviations (TCP, iFR, WeeWX) keep their capitals.
+function settingLabel(text) {
+    return String(text).replace(/\s*\(optional\)/i, '').replace(/:\s*$/, '').trim()
+        .replace(/(\s)([A-Z])(?=[a-z]+\b)/g, (match, space, letter) => space + letter.toLowerCase());
+}
+
+// The iMate's power ports in the order of its saved list, as
+// default_imate_powerbox_config() in ioptron_switch_driver.cpp has them.
+const IMATE_PORT_NAMES = ['DC3 (always on)', 'DC1', 'DC2'];
+
+// A saved list as one line. A power port reads "Dew heater (GPIO 13, PWM)"; one
+// without a name goes by the one in `names` for its place, or by the place.
+function listSettingText(list, names = []) {
+    return list.map((item, index) => {
+        if (!item || typeof item !== 'object') return String(item);
+        const extra = Object.keys(item).filter(key => key !== 'name' && item[key] !== false && item[key] !== null && item[key] !== '')
+            .map(key => (['gpio', 'pwm'].includes(key) ? key.toUpperCase() : key) + (item[key] === true ? '' : ' ' + item[key]));
+        return (item.name || names[index] || 'Port ' + (index + 1)) + (extra.length > 0 ? ' (' + extra.join(', ') + ')' : '');
+    }).join(', ');
+}
+
 // The stale-data banner (issue #1764 item 5). `failures` is the count of
 // consecutive failed device status polls (refused, timed out, non-OK, not JSON
 // or a non-zero ErrorNumber), `lastGoodAt` the browser time (ms) of the last
@@ -603,15 +816,16 @@ function deviceStatus(device) {
 // before the next poll backs off 5, 5, 10, then 15 s (the cap) after 1, 2, 3
 // and 4 or more failures; a good poll resets it to 5 s. With the 4 s request
 // timeout a stopped server shows the banner within 10 s: a refused poll fails
-// at most 5 s after the stop, a hung one at most 9 s.
+// at most 5 s after the stop, a hung one at most 9 s. `answered` is true when the
+// last poll failed on what the box answered, not for want of an answer.
 const STATUS_POLL_MS = 5000;
 const STATUS_POLL_TIMEOUT_MS = 4000;
 const STATUS_POLL_BACKOFF_MS = [5000, 5000, 10000, 15000];
 
-function linkStatus(failures, lastGoodAt, now) {
+function linkStatus(failures, lastGoodAt, now, answered = false) {
     if (!(failures > 0)) return { banner: false, stale: false, text: '', nextDelayMs: STATUS_POLL_MS };
     const step = Math.min(failures, STATUS_POLL_BACKOFF_MS.length) - 1;
-    let text = 'Connection to the bridge lost, retrying. ';
+    let text = (answered ? 'The device list did not load' : 'This box is not answering') + ', trying again. ';
     if (typeof lastGoodAt === 'number' && Number.isFinite(lastGoodAt)) {
         text += 'Last update ' + Math.max(0, Math.floor((now - lastGoodAt) / 1000)) + ' s ago.';
     } else {
@@ -880,8 +1094,8 @@ function configureWarning(value) {
         ? value.slice(CONFIGURE_WARNING_PREFIX.length) : '';
 }
 
-// Saved-config keys the device card's settings list leaves out: the card shows
-// them in its own rows (type, number, vendor, and the Unique ID row for the
+// Saved-config keys the settings list of a device leaves out: its details show
+// them in rows of their own (type, number, vendor, and the Unique ID row for the
 // stored ID in `uniqueId`, decision 0018) or derives them (aperture area
 // and focal length).
 const HIDDEN_DEVICE_SETTING_KEYS = new Set(['vendor', 'deviceType', 'deviceNumber', 'uniqueId',
@@ -979,24 +1193,354 @@ function calibrationActionBody(actionName, clientTransactionId) {
 // router.cpp; tests/web/field_use.test.js keeps the two in step).
 const WEB_UI_CLIENT_HEADER = { name: 'X-AlpacaBridge-Client', value: 'web-ui' };
 
-// Issue #1764: on a narrow screen (480 px and below) the header clock drops its
-// seconds, so it stays on the title row. `text` is formatServerClock() output;
-// any other text (the '--:--:--' placeholder, 'clock error') is returned as is.
-function headerClockText(text, narrow) {
-    if (!narrow || typeof text !== 'string') return text;
-    return text.replace(/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}):\d{2}(?= )/, '$1');
+// ---- This box page: what its headline and its strip say ----
+
+// A box clock this far from this device's is called off. Up to 1 s of the
+// difference is rounding: synctime answers in whole seconds.
+const CLOCK_DRIFT_MS = 2000;
+
+// The date, time and zone of formatServerClock() output. The seconds are left
+// out: the page shows a clock, not a stopwatch. Any other text has no time.
+function clockFace(text) {
+    const m = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}):\d{2} \((.+)\)$/.exec(String(text || ''));
+    return m ? { date: m[1], time: m[2], zone: m[3] } : { date: '', time: '--:--', zone: '' };
 }
 
-// Issue #1764: the tab a key moves to in the role="tablist" bar (the WAI-ARIA
-// tabs pattern): ArrowLeft/ArrowRight wrap, Home and End go to the ends.
-// Returns null for any other key, so the caller leaves the event alone.
-function nextTabIndex(current, key, count) {
-    if (!Number.isInteger(count) || count <= 0) return null;
-    if (key === 'ArrowRight') return (current + 1) % count;
-    if (key === 'ArrowLeft') return (current - 1 + count) % count;
-    if (key === 'Home') return 0;
-    if (key === 'End') return count - 1;
-    return null;
+const capitalized = (text) => text[0].toUpperCase() + text.slice(1);
+
+// "3 min behind this device", or '' when the two clocks agree or the box's is
+// not known. The offset is the box's time minus this device's.
+function clockDriftText(offsetMs) {
+    if (!Number.isFinite(offsetMs) || Math.abs(offsetMs) <= CLOCK_DRIFT_MS) return '';
+    const s = Math.round(Math.abs(offsetMs) / 1000);
+    const amount = s < 120 ? s + ' s'
+        : s < 7200 ? Math.round(s / 60) + ' min'
+        : s < 172800 ? Math.round(s / 3600) + ' h'
+        : Math.round(s / 86400) + ' days';
+    return amount + (offsetMs < 0 ? ' behind' : ' ahead of') + ' this device';
+}
+
+// The clock's shape, its words for the strip and its words for the headline.
+// `desc` is the description payload (ClockSource, #289/#292), null when it could
+// not be read. "client" covers an app's UTCDate and the Sync time button: the
+// server reports both the same way.
+function boxClockState(desc, offsetMs, errorText) {
+    if (errorText) {
+        return { shape: 'error', text: 'This box has no valid time. Press Sync time.', headline: 'clock error' };
+    }
+    const source = (desc && desc.ClockSource) || '';
+    const synchronized = !!desc && (desc.ClockSynchronized === true || source === 'ntp');
+    const drift = clockDriftText(offsetMs);
+    if (drift) {
+        return { shape: 'error', headline: 'clock ' + drift,
+                 text: capitalized(drift) + '. ' +
+                     (synchronized ? 'The box follows internet time (NTP), so check the clock of this device.'
+                                   : 'Press Sync time.') };
+    }
+    if (synchronized) return { shape: 'connected', text: 'Synchronized (NTP)', headline: 'clock in sync' };
+    if (source === 'client') {
+        return { shape: 'connected', text: 'Set by an app or by Sync time (no NTP)', headline: 'clock set by an app or by hand' };
+    }
+    if (source === 'rtc') {
+        // No promise that an app will correct it: the server may have been refused that already.
+        return { shape: 'idle', text: 'From the clock chip in this box (no NTP). Nothing has checked it.', headline: 'clock not checked' };
+    }
+    if (source === 'none') {
+        const byApp = desc.SyncSystemClockFromClients !== false;
+        return { shape: 'idle', headline: 'clock not checked',
+                 text: 'Nothing has set this clock yet. Press Sync time' +
+                     (byApp ? ', or connect a mount from an app such as NINA.' : '.') };
+    }
+    // An older server does not say where its time comes from.
+    return Number.isFinite(offsetMs)
+        ? { shape: 'connected', text: 'Same time as this device', headline: 'clock matches this device' }
+        : { shape: 'idle', text: 'Clock state unknown', headline: '' };
+}
+
+// A result older than this no longer says that the box is up to date: nothing checks by itself.
+const UPDATE_CHECK_FRESH_MS = 7 * 86400 * 1000;
+
+// The same for an update/status payload. updateStatusText() has the full
+// sentence; `now` is the box's time in ms, the clock CheckedAt was read from.
+function boxUpdateState(status, now) {
+    const source = status || {};
+    if ((source.Installer || {}).State === 'running') return { shape: 'idle', text: 'Installing an update', headline: 'installing an update' };
+    if (source.CheckEnabled === false) return { shape: 'idle', text: 'Update check is off', headline: 'update check off' };
+    if (source.CheckInProgress) return { shape: 'idle', text: 'Checking for updates', headline: 'checking for updates' };
+    if (source.CheckError) return { shape: 'error', text: 'Update check failed', headline: 'update check failed' };
+    if (!source.LatestVersion) return { shape: 'idle', text: 'Updates not checked yet', headline: 'updates not checked' };
+    if (source.UpdateAvailable) {
+        const ready = 'version ' + source.LatestVersion + ' is ready';
+        return { shape: 'idle', text: capitalized(ready), headline: ready };
+    }
+    if (Number.isFinite(source.CheckedAt) && now - source.CheckedAt * 1000 > UPDATE_CHECK_FRESH_MS) {
+        return { shape: 'idle', text: 'Updates not checked lately', headline: 'updates not checked lately' };
+    }
+    return { shape: 'connected', text: 'Up to date', headline: 'up to date' };
+}
+
+// True when the device is joined to a network as a client. On dual-interface
+// boards (DeviceCount > 1, e.g. OPi 4 Pro ap0 + wlan0) the hotspot and a
+// client join run concurrently, and status.Ssid reports the client side, so
+// ApActive must not mask it. On single-radio boards an active hotspot means
+// status.Ssid is the hotspot's own name, not a joined network.
+function wifiClientConnected(status) {
+    return !!(status.Ssid && status.State === 'connected' && (!status.ApActive || status.DeviceCount > 1));
+}
+
+// The headline's words for a wifi/status payload. "On WiFi", never "online":
+// nothing here asks whether that network reaches the internet. '' without a
+// WiFi adapter, since the server cannot tell how the box is connected instead.
+function boxWifiHeadline(status) {
+    if (!status || !status.Available) return '';
+    if (!status.WirelessEnabled) return 'WiFi off';
+    if (wifiClientConnected(status)) return 'on WiFi';
+    if (status.ApActive) return 'on its own hotspot';
+    return status.State === 'connecting' ? 'joining WiFi' : 'not on WiFi';
+}
+
+// The page's headline from the update, WiFi and clock words: undefined for one
+// that is still loading, '' for one with nothing to say. `answered` is false
+// when the box did not even describe itself.
+function boxHeadline(parts, answered) {
+    if (parts.includes(undefined)) return 'Checking this box';
+    const text = parts.filter(Boolean).join(', ');
+    if (text) return capitalized(text);
+    return answered ? 'This box' : 'This box is not answering';
+}
+
+// How strong a network is, in a word; the bars beside it are drawn from it.
+function wifiSignalWord(percent) {
+    return percent >= 66 ? 'strong' : percent >= 33 ? 'medium' : 'weak';
+}
+
+// The name of a log file's day as the box counts days (`today` is its date,
+// '' when not known): "Today", "Yesterday", "23 December". A day's older parts
+// end in ".1.log", ".2.log" and so on; another name is shown as it is.
+function logFileDay(name, today) {
+    const m = /^alpacabridge-(\d{4})-(\d{2})-(\d{2})(?:\.(\d+))?\.log$/.exec(String(name));
+    if (!m) return String(name);
+    const date = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+    const age = today ? Math.round((Date.parse(today + 'T00:00:00Z') - date.getTime()) / 86400000) : NaN;
+    const day = age === 0 ? 'Today'
+        : age === 1 ? 'Yesterday'
+        : new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long', timeZone: 'UTC',
+                                             ...(today.slice(0, 4) === m[1] ? {} : { year: 'numeric' }) }).format(date);
+    return m[4] ? day + ', older part ' + m[4] : day;
+}
+
+// What follows a file's size: a part of a day covers only some of its hours, so
+// it says when it ends (`written` is clockFace() of its last write).
+function logFilePartEnd(name, written) {
+    return written.zone && /\.\d+\.log$/.test(String(name)) ? ', until ' + written.time : '';
+}
+
+// What each log level writes, least first: the order of the buttons.
+const LOG_LEVELS = [
+    { level: 'CRITICAL', name: 'Critical', note: 'Only failures that stop the server.' },
+    { level: 'ERROR', name: 'Error', note: 'Errors only.' },
+    { level: 'WARNING', name: 'Warning', note: 'Errors and warnings.' },
+    { level: 'INFO', name: 'Info', note: 'Errors, warnings and what the devices do.' },
+    { level: 'DEBUG', name: 'Debug', note: 'Also the details that help to find a problem.' },
+    { level: 'TRACE', name: 'Trace', note: 'Every command to every device. Files grow fast, so turn it down again after a test.' },
+];
+
+// The levels to offer, in that order. A server that does not list its levels gets all of them.
+function logLevelChoices(supported) {
+    const names = Array.isArray(supported) ? supported.map(l => String(l).trim().toUpperCase()) : null;
+    return names ? LOG_LEVELS.filter(l => names.includes(l.level)) : LOG_LEVELS;
+}
+
+// The menu's places. Each has its own address (#wifi); WiFi, Updates and Logs
+// are sections of the This box page, whose panel is still named "server".
+const MENU_VIEWS = {
+    devices: { tab: 'devices', section: '' },
+    add: { tab: 'configure', section: '' },
+    wifi: { tab: 'server', section: 'wifi-section' },
+    updates: { tab: 'server', section: 'update-section' },
+    logs: { tab: 'server', section: 'logging-section' },
+    box: { tab: 'server', section: '' },
+};
+
+// The place a name or an address ('logs', '#logs') means, or null for none.
+function menuView(name) {
+    const key = String(name || '').replace(/^#/, '');
+    return Object.hasOwn(MENU_VIEWS, key) ? MENU_VIEWS[key] : null;
+}
+
+// The name of the place that shows this panel and section.
+function menuViewName(tab, section) {
+    return Object.keys(MENU_VIEWS).find(key => MENU_VIEWS[key].tab === tab && MENU_VIEWS[key].section === (section || ''))
+        || 'devices';
+}
+
+// What each ASCOM device type is called on the page. `name` goes with a number
+// ("Mount 0"), `tile` and `hint` label its tile on the Add page. The icon is
+// the #i-<type> symbol of index.html. The ASCOM name itself is shown in the
+// device's details, since that is the word an imaging app uses.
+const DEVICE_TYPE_INFO = {
+    camera: { name: 'Camera', tile: 'Camera', hint: '' },
+    covercalibrator: { name: 'Cover', tile: 'Cover calibrator', hint: 'Flat panels' },
+    dome: { name: 'Dome', tile: 'Dome', hint: '' },
+    filterwheel: { name: 'Filter wheel', tile: 'Filter wheel', hint: '' },
+    focuser: { name: 'Focuser', tile: 'Focuser', hint: '' },
+    telescope: { name: 'Mount', tile: 'Mount', hint: '' },
+    observingconditions: { name: 'Weather', tile: 'Observing conditions', hint: 'Weather' },
+    rotator: { name: 'Rotator', tile: 'Rotator', hint: '' },
+    safetymonitor: { name: 'Safety monitor', tile: 'Safety monitor', hint: '' },
+    switch: { name: 'Power ports', tile: 'Switch', hint: 'Power ports' },
+};
+
+// The entry for a type in any spelling ("FilterWheel", "filterwheel"). An
+// unknown type shows its own name and the generic device icon.
+function deviceTypeInfo(type) {
+    const key = String(type || '').toLowerCase();
+    if (Object.hasOwn(DEVICE_TYPE_INFO, key)) return { icon: 'i-' + key, ...DEVICE_TYPE_INFO[key] };
+    const name = String(type || 'Device');
+    return { icon: 'i-box', name, tile: name, hint: '' };
+}
+
+// ---- the Add a device page (web/add_page.js draws it) ----
+
+// The word for a type inside a sentence or after a brand ("a Gemini power box").
+const DEVICE_NOUNS = { observingconditions: 'weather sensor', switch: 'power box' };
+
+function deviceNoun(type) {
+    const key = String(type || '').toLowerCase();
+    return Object.hasOwn(DEVICE_NOUNS, key) ? DEVICE_NOUNS[key] : deviceTypeInfo(type).name.toLowerCase();
+}
+
+// "a, b or c".
+function orList(words) {
+    return words.length < 2 ? words.join('') : words.slice(0, -1).join(', ') + ' or ' + words[words.length - 1];
+}
+
+// What the box sees on USB that no saved device uses yet, from the Value of GET
+// /management/v1/attacheddevices ({Devices: [{Kind, Name, Port, Node, Configured,
+// Candidates: [{Vendor, DeviceType, Config}]}]}). `brands` maps a vendor key to
+// its name on the page and `variants` tells apart two vendors that share a name
+// (the two Sky-Watcher drivers); offered(vendor, type) says whether this build
+// has the driver. One entry per device, in the server's order:
+//   name     what to call it: a camera or HID device names itself; a serial port
+//            carries only its chip's name, so it is named after its one candidate,
+//            or not at all when it has several
+//   what     the line under it
+//   raw      the server's own name and port, for a tooltip
+//   choices  what it can be added as: [{label, vendor, deviceType, config}], by label
+function pluggedInEntries(value, { brands, variants, offered }) {
+    const devices = value && Array.isArray(value.Devices) ? value.Devices : [];
+    const entries = [];
+    for (const device of devices) {
+        if (!device || device.Configured !== false || !Array.isArray(device.Candidates)) continue;
+        const candidates = device.Candidates.map(c => ({
+            vendor: String((c && c.Vendor) || ''), deviceType: String((c && c.DeviceType) || '').toLowerCase(),
+            config: (c && c.Config) || {},
+        })).filter(c => offered(c.vendor, c.deviceType));
+        if (candidates.length === 0) continue;
+        const brandOf = c => brands[c.vendor] || c.vendor;
+        const nameOf = c => brandOf(c) + ' ' + deviceNoun(c.deviceType);
+        const choices = candidates.map(c => {
+            const twins = candidates.filter(o => nameOf(o) === nameOf(c)).length > 1;
+            return { ...c, label: nameOf(c) + (twins && variants[c.vendor] ? ', ' + variants[c.vendor] : '') };
+        }).sort((a, b) => a.label.localeCompare(b.label, 'en', { sensitivity: 'base' }));
+        const port = String(device.Node || device.Port || '');
+        const own = String(device.Name || '');
+        const place = device.Kind === 'serial' && port ? ' (' + port + ')' : '';
+        const raw = [own, String(device.Port || '')].filter(Boolean).join(', ');
+        if (choices.length > 1) {
+            entries.push({ name: 'Unknown USB device', what: couldBeText(choices.map(nameOf)) + place, icon: 'i-box', raw, choices });
+            continue;
+        }
+        const brand = brandOf(choices[0]);
+        const named = device.Kind !== 'serial' && own !== '';
+        const name = !named ? choices[0].label
+            : own.toLowerCase().startsWith(brand.toLowerCase()) ? own : brand + ' ' + own;
+        const info = deviceTypeInfo(choices[0].deviceType);
+        entries.push({ name, what: info.name + ', on USB' + place, icon: info.icon, raw, choices });
+    }
+    return entries;
+}
+
+// A USB serial chip that many brands use fits several of them; a list longer
+// than four helps nobody.
+const COULD_BE_MAX = 4;
+
+function couldBeText(names) {
+    const words = [...new Set(names)].map(name => (/^[aeiou]/i.test(name) ? 'an ' : 'a ') + name);
+    return words.length > COULD_BE_MAX ? 'Many brands use this USB chip' : 'Could be ' + orList(words);
+}
+
+// Where the Add form stands, from what its type and brand selects hold. Each
+// step is 'wait', 'now' or 'done'; `why` is what a waiting step says, `reason`
+// the line above the button, and `ready` whether the button works. `unpicked`
+// is true while the brand's own picker (which camera) is still empty, and
+// `missing` names the first empty field that the server refuses empty.
+function addFormSteps({ type, vendor, editing = false, unpicked = false, missing = '' }) {
+    if (!type) {
+        return { type: 'now', brand: 'wait', connection: 'wait', check: 'wait',
+            why: 'Pick a type first.', reason: 'Pick a type to start.', ready: false };
+    }
+    if (!vendor) {
+        return { type: 'done', brand: 'now', connection: 'wait', check: 'wait',
+            why: 'Pick a brand first.', reason: 'Pick the brand next.', ready: false };
+    }
+    return { type: 'done', brand: 'done', connection: 'now', check: 'now', why: '',
+        reason: unpicked ? 'Choose the camera in step 3.' : missing ? 'Fill in the ' + missing + ' in step 3.'
+            : editing ? 'Ready to save.' : 'Ready to add.', ready: true };
+}
+
+// A form label inside a sentence: "Site Latitude (deg):" becomes "site latitude".
+function fieldWords(label) {
+    return settingLabel(String(label).replace(/\s*\([^)]*\)/g, '')).replace(/^[A-Z](?=[a-z]*\b)/, letter => letter.toLowerCase());
+}
+
+// What the device being set up is called before it has a name of its own. A
+// weather source, a safety monitor or a dome goes by its brand ("WeeWX").
+function newDeviceTitle(type, brand) {
+    if (!type) return 'Nothing chosen yet';
+    if (!brand) return deviceTypeInfo(type).name;
+    return ['observingconditions', 'safetymonitor', 'dome'].includes(String(type).toLowerCase())
+        ? brand : brand + ' ' + deviceTypeInfo(type).name.toLowerCase();
+}
+
+// The Connection line of the summary, from the fields the brand's block shows:
+// [{key, role, value}], with the role its catalog entry gives it. `picked` is
+// the label of the block's camera picker ('' while nothing is picked), or null
+// when it has none. '' when the device has no connection of its own to show.
+function connectionText(fields, picked) {
+    const byKey = key => fields.find(f => f.key === key);
+    const byRole = role => fields.find(f => f.role === role);
+    const value = field => (field ? String(field.value ?? '').trim() : '');
+    const join = (...parts) => parts.filter(Boolean).join(', ');
+    if (picked !== null && picked !== undefined) return picked === '' ? 'Not chosen yet' : join('USB', picked);
+    const type = value(byKey('connectionType'));
+    if (type === 'auto') return 'Auto-detect';
+    const host = byRole('Host');
+    if (type === 'network' || (type === '' && host)) {
+        const port = value(byKey('tcpPort') || byKey('udpPort') || byKey('upstreamPort'));
+        return join('Network/WiFi', value(host) && value(host) + (port ? ':' + port : ''));
+    }
+    const path = value(byRole('PortPath'));
+    if (type === 'serial') return join('Serial/USB', path);
+    const url = byRole('Url') || byKey('imageUrl');
+    if (url) return join('Web address', webHost(value(url)));
+    if (byRole('Secret')) return 'Internet';
+    const index = byRole('EnumerationIndex');
+    const id = value(byRole('DeviceId'));
+    if (path) return join('USB', path);
+    if (index) return join('USB', id ? 'ID ' + id : 'index ' + (value(index) || '0'));
+    if (byRole('DeviceId')) return id ? 'Serial number ' + id : 'Serial number not filled in yet';
+    if (byRole('PortPath')) return 'USB';
+    return byKey('ports') || byKey('powerOnState') ? 'Built into this box' : '';
+}
+
+// The host of a web address: the rest can hold a password or a key.
+function webHost(text) {
+    try {
+        return new URL(text).host;
+    } catch (e) {
+        return '';
+    }
 }
 
 function zwoUsbBandwidth(value) {
@@ -1088,7 +1632,8 @@ if (typeof module !== 'undefined' && module.exports) {
                        channelSelectorState, channelDowngradeNotice, channelSwitchText,
                         HOST_CHECK_ALWAYS_ALLOWED, hostCheckSettings, discoveryPortSetting, settingsSaveError,
                         wifiSsidKey, wifiSsidLabel, wifiAdapterOptions, asiairDuplicateGpioError, asiairRepeatedGpioPort,
-                        normalizeAlignmentMode, deviceStatus, linkStatus, STATUS_POLL_MS, STATUS_POLL_TIMEOUT_MS,
+                        normalizeAlignmentMode, deviceStatus, deviceSummary, devicesHeadline, rigStatusLine, deviceWords,
+                        problemText, problemHelp, deviceReach, settingLabel, listSettingText, IMATE_PORT_NAMES, linkStatus, STATUS_POLL_MS, STATUS_POLL_TIMEOUT_MS,
                         formatSiteCoordinate,
                         thermalCameraOptions, thermalCameraSelection, thermalCameraHint,
                         zwoCameraOptions, zwoCameraSelection, zwoCameraHint, configureWarning,
@@ -1097,7 +1642,10 @@ if (typeof module !== 'undefined' && module.exports) {
                        mayAbortCalibration, mayAbortFromStatus, keepPollingCalibration, calibrationStatusClass,
                        mayStartCalibration, calibrationStatusText, calibrationHint,
                         calibrationConfirmText, calibrationActionBody, zwoUsbBandwidth,
-                        HOST_CHECK_LOCKOUT_NOTE, CLIENT_REQUEST_FRESH_MS, WEB_UI_CLIENT_HEADER, headerClockText,
-                        nextTabIndex, CGX_SKYPORTAL_DEFAULT_HOST, cgxConnectionType, skyPortalAdapterOptions,
+                        HOST_CHECK_LOCKOUT_NOTE, CLIENT_REQUEST_FRESH_MS, WEB_UI_CLIENT_HEADER,
+                        CLOCK_DRIFT_MS, clockFace, clockDriftText, boxClockState, UPDATE_CHECK_FRESH_MS, boxUpdateState,
+                        wifiClientConnected, boxWifiHeadline, boxHeadline, wifiSignalWord, logFileDay, logFilePartEnd, LOG_LEVELS, logLevelChoices,
+                        MENU_VIEWS, menuView, menuViewName, DEVICE_TYPE_INFO, deviceTypeInfo, deviceNoun, pluggedInEntries,
+                        couldBeText, addFormSteps, fieldWords, newDeviceTitle, connectionText, CGX_SKYPORTAL_DEFAULT_HOST, cgxConnectionType, skyPortalAdapterOptions,
                         THEME_STORAGE_KEY, setNightTheme };
 }

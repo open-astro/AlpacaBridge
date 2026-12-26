@@ -280,6 +280,59 @@ TEST_CASE("OnStep Focuser Driver - a Move back to the last polled position reads
     CHECK_FALSE(driver->get_is_moving());
 }
 
+// #3922: neither the goto nor its :GE# was answered, so nothing says the controller refused it. The next poll reads the
+// firmware's motion flag, which ends the state.
+TEST_CASE("OnStep Focuser Driver - a Move whose replies are lost reads moving until the next poll",
+          "[onstep][focuser][unit]") {
+    Controller controller;
+    auto driver = controller.focuser();
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    onstep::set_onstep_focuser_poll_paused_for_testing(*driver, true);
+    {
+        std::lock_guard<std::mutex> lock(controller.state->mutex);
+        // None, one that is neither 1 nor 0, or one longer than the wrapper reads.
+        controller.state->goto_reply = GENERATE(std::string(), std::string("?"), std::string(2000, 'x'));
+        controller.state->ge_code.clear();
+    }
+    const auto [error, message] = alpacacore::test::thrown_by([&] { driver->move(11000); });
+    CHECK(error == AlpacaError::DriverException);
+    CHECK(message == "The OnStepX focuser did not answer the move; it may be moving");
+    CHECK(controller.state->count(":F1s11100#") == 1);
+    CHECK(driver->get_is_moving());
+    SECTION("the controller had taken it") {
+        std::unique_lock<std::mutex> lock(controller.state->mutex);
+        controller.state->target = 11100;
+        controller.state->moving = true;
+        lock.unlock();
+        onstep::poll_onstep_focuser_now_for_testing(*driver);
+        CHECK(driver->get_is_moving());
+        onstep::poll_onstep_focuser_now_for_testing(*driver);
+        CHECK(driver->get_position() == 11000);
+    }
+    SECTION("the controller had not taken it") { onstep::poll_onstep_focuser_now_for_testing(*driver); }
+    CHECK_FALSE(driver->get_is_moving());
+    driver->set_connected(false);
+}
+
+// A '0' is a refusal, also when the :GE# that names its reason is lost (#3922).
+TEST_CASE("OnStep Focuser Driver - a refused move whose reason is lost does not read moving",
+          "[onstep][focuser][unit]") {
+    Controller controller;
+    auto driver = controller.focuser();
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    onstep::set_onstep_focuser_poll_paused_for_testing(*driver, true);
+    {
+        std::lock_guard<std::mutex> lock(controller.state->mutex);
+        controller.state->goto_reply = "0";
+        controller.state->ge_code.clear();
+    }
+    require_alpaca_error([&] { driver->move(11000); }, AlpacaError::InvalidOperation);
+    CHECK_FALSE(driver->get_is_moving());
+    driver->set_connected(false);
+}
+
 // A Move the controller refuses ('0') throws InvalidOperation with the :GE# reason, read right after it.
 // Falsified by: onstep_focuser_driver.cpp move() ignoring focuser_goto()'s false.
 TEST_CASE("OnStep Focuser Driver - a refused move reports the controller's reason", "[onstep][focuser][unit]") {

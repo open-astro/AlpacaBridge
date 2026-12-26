@@ -81,6 +81,10 @@ public:
         record("camera_replugged", camera_id);
         return false;
     }
+    bool camera_left_usb(int camera_id) override {
+        record("camera_left_usb", camera_id);
+        return false;
+    }
     PlayerOneCameraInfo get_camera_properties_by_id(int camera_id) override {
         record("get_camera_properties_by_id", camera_id);
         return {};
@@ -1598,6 +1602,7 @@ TEST_CASE("FakePlayerOneSDK-style recording SDK behind LockedPlayerOneSDK - forw
     sdk.init_camera(23);
     sdk.close_camera(23);
     sdk.camera_replugged(23);
+    sdk.camera_left_usb(23);
     sdk.get_camera_properties_by_id(23);
     sdk.probe_config_caps(23);
     sdk.get_config_int(23, 1);
@@ -1640,6 +1645,7 @@ TEST_CASE("FakePlayerOneSDK-style recording SDK behind LockedPlayerOneSDK - forw
                                                "init_camera",
                                                "close_camera",
                                                "camera_replugged",
+                                               "camera_left_usb",
                                                "get_camera_properties_by_id",
                                                "probe_config_caps",
                                                "get_config_int",
@@ -4053,6 +4059,74 @@ TEST_CASE("Player One Camera Driver - an exposure that never readies after a sil
     sdk.set_replugged_silently(false);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
+    driver->set_connected(false);
+}
+
+// Issue #3897: the rig's silent replug with no exposure to find it. Gain and Offset reads on the old open answer
+// success, so the camera read Connected with stale values for ever. Each device call now asks first whether the camera
+// left USB.
+// Falsified by: playerone_camera_driver.cpp on_camera_locked() losing its left_usb_reason() step.
+TEST_CASE("Player One Camera Driver - a call the old open would answer finds a silent replug (#3897)",
+          "[playerone][camera][unit][link][issue3897]") {
+    struct Row {
+        const char* name;
+        const char* sdk_call;
+        std::function<void(alpacacore::CameraDriver&)> call;
+    };
+    const std::vector<Row> rows = {
+        {"Gain read", "get_config_int", [](alpacacore::CameraDriver& d) { (void)d.get_gain(); }},
+        {"Offset read", "get_config_int", [](alpacacore::CameraDriver& d) { (void)d.get_offset(); }},
+        {"Gain write", "set_config_int", [](alpacacore::CameraDriver& d) { d.set_gain(10); }},
+        {"Offset write", "set_config_int", [](alpacacore::CameraDriver& d) { d.set_offset(2); }},
+    };
+    for (const auto& row : rows) {
+        INFO(row.name);
+        alpacacore::test::FakePlayerOneSDK sdk;
+        alpacacore::test::FakeTaskClock clock;
+        auto driver = make_clocked_driver(sdk, clock);
+        CHECK_NOTHROW(row.call(*driver));
+
+        sdk.set_left_usb(true);
+        int reached = 0;
+        sdk.before_call = [&](const std::string& fn) { reached += fn == row.sdk_call ? 1 : 0; };
+        const std::string reason = not_connected_text([&] { row.call(*driver); });
+        sdk.before_call = nullptr;
+        CHECK(reason.find("left USB since it was connected") != std::string::npos);
+        CHECK(reached == 0);  // refused before the SDK
+        CHECK_FALSE(driver->get_connected());
+        CHECK(driver->get_link_fault() == reason);
+        CHECK(driver->get_device_state().empty());
+        CHECK(sdk.close_count() == 1);  // the dead open is closed at the loss
+
+        sdk.set_left_usb(false);
+        driver->set_connected(true);  // only the client's Connect relinks
+        REQUIRE(driver->get_connected());
+        CHECK_NOTHROW(row.call(*driver));
+        driver->set_connected(false);
+        CHECK(sdk.open_count() == sdk.close_count());
+    }
+}
+
+// Another Player One device's replug (a guide camera, a Phoenix wheel) and a check that fails are no evidence against
+// a camera whose calls still answer.
+// Falsified by: left_usb_reason() asking camera_replugged() instead of camera_left_usb(), or reading a throwing check
+// as a pull.
+TEST_CASE("Player One Camera Driver - a working camera keeps the link without certain evidence (#3897)",
+          "[playerone][camera][unit][link][issue3897]") {
+    alpacacore::test::FakePlayerOneSDK sdk;
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = make_clocked_driver(sdk, clock);
+    SECTION("another device was replugged") { sdk.set_replugged_silently(true); }
+    SECTION("the check fails") {
+        sdk.before_call = [](const std::string& fn) {
+            if (fn == "camera_left_usb") throw std::runtime_error("scripted USB check failure");
+        };
+    }
+    CHECK_NOTHROW((void)driver->get_gain());
+    CHECK_NOTHROW((void)driver->get_offset());
+    CHECK(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    sdk.before_call = nullptr;
     driver->set_connected(false);
 }
 

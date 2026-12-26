@@ -1,15 +1,18 @@
 // Allow the alpacabridge service user to start the root-owned software
 // update unit for the web UI's "Install Update" button
-// (/management/v1/update/install) and the two update channel units for its
-// Stable/Beta switch (/management/v1/update/channel); docs/software-update.md.
+// (/management/v1/update/install), the two update channel units for its
+// Stable/Beta switch (/management/v1/update/channel; docs/software-update.md)
+// and the suite unit that installs and updates the Ara parts
+// (/management/v1/suite/install; docs/suite-install.md).
 // systemctl and the daemon's own sd-bus call both ask systemd over D-Bus, and
 // systemd asks polkit; this rule answers. The daemon's unit runs with
 // NoNewPrivileges=true, so sudo/setuid cannot be used for this.
 //
-// Scoped to exactly three units and one verb, each by string equality (no
+// Scoped to exactly four units and one verb, each by string equality (no
 // prefix, regex or indexOf match, so alpacabridge-channel@evil.service and
 // every other instance stay refused): alpacabridge-update.service,
-// alpacabridge-channel@stable.service and alpacabridge-channel@beta.service.
+// alpacabridge-channel@stable.service, alpacabridge-channel@beta.service and
+// alpacabridge-suite.service.
 // Stop, restart, mask, edit and every other unit stay NOT_HANDLED, which falls
 // through to the default (admin authentication, i.e. denied for a service
 // user). Same shape as 50-alpacabridge-wifi.rules.
@@ -23,7 +26,8 @@ polkit.addRule(function(action, subject) {
     var unit = action.lookup("unit");
     if (unit !== "alpacabridge-update.service" &&
         unit !== "alpacabridge-channel@stable.service" &&
-        unit !== "alpacabridge-channel@beta.service") {
+        unit !== "alpacabridge-channel@beta.service" &&
+        unit !== "alpacabridge-suite.service") {
         return polkit.Result.NOT_HANDLED;
     }
     if (action.lookup("verb") === "start") {

@@ -78,6 +78,13 @@ public:
     explicit RemoteConnectRefused(const std::string& message) : RemoteTransportError(message) {}
 };
 
+// The call went out and no usable reply came (no reply, or one that is not an Alpaca JSON object with an ErrorNumber),
+// so the upstream may have run the command. Not for a call that was never sent, nor for an HTTP error status.
+class RemoteReplyLost : public RemoteTransportError {
+public:
+    explicit RemoteReplyLost(const std::string& message) : RemoteTransportError(message) {}
+};
+
 // The caller ended the call through its HttpAbort (rule 6). Not a RemoteTransportError: the upstream did nothing wrong,
 // so a driver never takes it as a failed call or a lost link.
 class RemoteCallAborted : public AlpacaException {

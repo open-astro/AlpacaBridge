@@ -16,6 +16,7 @@
 #include <chrono>
 #include <cstdint>
 #include <exception>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -81,31 +82,35 @@ public:
     // UTC of the remote TheSkyX computer, only when UseComputerClock is enabled.
     std::chrono::system_clock::time_point get_utc_date();
 
+    // A command with a `session` argument goes out only while that session (session()) is the one held, and throws
+    // NotConnected otherwise: one that waited for the link lock must not reach a later session (#4049). 0 is any
+    // session, for a stop.
+
     // Slew (async — sets Asynchronous=true, fires SlewToRaDec).
-    void slew_to_ra_dec(double ra_hours, double dec_degrees);
+    void slew_to_ra_dec(double ra_hours, double dec_degrees, std::uint64_t session = 0);
     bool is_slew_complete();
 
     // Sync to coordinates.
-    void sync_to_coordinates(double ra_hours, double dec_degrees);
+    void sync_to_coordinates(double ra_hours, double dec_degrees, std::uint64_t session = 0);
 
     // Abort all motion.
     void abort();
 
     // Parking.
-    void park();
-    void unpark();
+    void park(std::uint64_t session = 0);
+    void unpark(std::uint64_t session = 0);
     bool is_parked();
-    void set_park_position();
+    void set_park_position(std::uint64_t session = 0);
 
     // Tracking control.
     // on: 1=enable, 0=disable.
     // ignore_rates: 1=use sidereal, 0=use custom ra_rate/dec_rate.
     // ra_rate/dec_rate: arcseconds per second.
-    void set_tracking(bool on, bool ignore_rates, double ra_rate, double dec_rate);
+    void set_tracking(bool on, bool ignore_rates, double ra_rate, double dec_rate, std::uint64_t session = 0);
     bool is_tracking();
 
     // Home.
-    void find_home();
+    void find_home(std::uint64_t session = 0);
 
     // Pier side: 1 = west side of pier, else = east.
     int get_pier_side();
@@ -113,12 +118,12 @@ public:
     // Open loop motion (manual jogging).
     // direction: 0=North, 1=South, 2=East, 3=West.
     // rate: 0-based index into slewspeeds table.
-    void start_open_loop_motion(int direction, int rate);
+    void start_open_loop_motion(int direction, int rate, std::uint64_t session = 0);
     void stop_open_loop_motion();
 
     // Direct guide via sky6DirectGuide.MoveTelescope.
     // ra_arcsec/dec_arcsec: displacement in arcseconds.
-    void guide(double ra_arcsec, double dec_arcsec, int timeout_ms);
+    void guide(double ra_arcsec, double dec_arcsec, int timeout_ms, std::uint64_t session = 0);
 
     // Low-level command execution.
     // Wraps js_body in TheSkyX boilerplate, sends over TCP, reads response.
@@ -128,6 +133,10 @@ public:
     // Wraps js_body in try/catch OK pattern.
     // Throws AlpacaException on failure.
     void send_ok_command(const std::string& js_body, int timeout_ms = 0);
+
+    /// Test seam (#4049): `hook` runs on the caller of each command that answers OK, before the command waits for the
+    /// link lock; the wrapper holds no lock. An empty hook removes it.
+    void set_before_command_hook_for_testing(std::function<void()> hook);
 
 private:
     BisqueProtocolWrapper();

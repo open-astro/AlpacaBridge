@@ -63,6 +63,7 @@
 #include "fake_skywatcher_serial_board.h"
 #include "fake_task_clock.h"
 #include "fake_usb_serial_tree.h"
+#include "signal_storm.h"
 
 namespace sw = alpacacore::vendor::skywatcher;
 namespace AlpacaError = alpacacore::AlpacaError;
@@ -583,6 +584,16 @@ TEST_CASE("Sky-Watcher wrapper - discovery lists an AP address that answers insi
     CHECK(hosts[0].host == "127.0.0.1");
     CHECK(hosts[0].udp_port == ap.port());
     CHECK(hosts[0].firmware_version == "3.39");
+}
+
+// #4069: a signal does not end the wait for the answer.
+TEST_CASE("Sky-Watcher wrapper - discovery finds an AP address while signals interrupt its wait (#4069)",
+          "[skywatcher][mutation][discovery]") {
+    CaseWatchdog watchdog(20s);
+    UdpResponder ap("127.0.0.1", 150ms);
+    const alpacacore::test::SignalStorm signals;
+    const auto hosts = sw::discover_skywatcher_hosts(10, targets_at(ap.port(), "127.0.0.1", {}));
+    CHECK(lists_host(hosts, "127.0.0.1"));
 }
 
 TEST_CASE("Sky-Watcher wrapper - discovery broadcasts and ends its window on time",
@@ -1167,6 +1178,33 @@ TEST_CASE("Sky-Watcher wrapper - a raw UDP command skips a datagram that is not 
         return rig.board.board_answer(f);
     };
     CHECK(rig.proto->send_raw_command(":j1\r") == "=000080");
+}
+
+// #4069: a signal does not end the wait for the reply, and the command is not sent again.
+TEST_CASE("Sky-Watcher wrapper - a UDP receive that a signal interrupts waits on for the reply (#4069)",
+          "[skywatcher][mutation][udp]") {
+    UdpRig rig;
+    bool interrupted = false;
+    rig.board.on_recv = [&](int flags, auto) -> std::optional<ScriptedUdp::Datagram> {
+        if ((flags & MSG_DONTWAIT) != 0 || std::exchange(interrupted, true)) return std::nullopt;
+        return ScriptedUdp::Datagram{"", 0ms, EINTR};
+    };
+    CHECK(rig.proto->inquire_position(sw::kAxisRa) == 0x800000u);
+    CHECK(interrupted);
+    CHECK(rig.board.sent.size() == 1);
+}
+
+TEST_CASE("Sky-Watcher wrapper - a UDP board that only interrupts times out on schedule (#4069)",
+          "[skywatcher][mutation][udp]") {
+    UdpRig rig;
+    rig.board.on_recv = [&](int flags, auto) -> std::optional<ScriptedUdp::Datagram> {
+        if ((flags & MSG_DONTWAIT) != 0) return std::nullopt;
+        return ScriptedUdp::Datagram{"", 0ms, EINTR};
+    };
+    const auto start = rig.board.now;
+    CHECK(error_code_of([&] { (void)rig.proto->inquire_position(sw::kAxisRa); }) == AlpacaError::DriverException);
+    CHECK(rig.board.now - start >= 250ms);
+    CHECK(rig.board.now - start < 5s);
 }
 
 TEST_CASE("Sky-Watcher wrapper - a refused UDP receive fails the command and the next one resyncs",

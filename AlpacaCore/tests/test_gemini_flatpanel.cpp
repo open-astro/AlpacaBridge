@@ -1157,6 +1157,135 @@ TEST_CASE("Gemini Flat Panel Slots - OpenCover lets a cover read already claimed
     driver->set_connected(false);
 }
 
+// Falsified by: gemini_flatpanel_driver.cpp body_failure() returning e.what() for a link loss too: CoverMoving then
+// raises DriverException "cover move failed: Gemini flat panel not connected".
+TEST_CASE("Gemini Flat Panel Slots - a cover command that a Disconnect overtakes is not a failed move",
+          "[gemini][flatpanel][unit][fake]") {
+    FakeGeminiFlatPanel panel;
+    auto driver = connect_slot_pro(panel);
+    auto& seams = gemini::flatpanel_motorized_seams_for_testing(*driver);
+    std::promise<void> body_ended;
+    seams.cover_spawn.set([&](std::function<void()> body) {
+        return std::thread([&, body = std::move(body)] {
+            body();
+            body_ended.set_value();
+        });
+    });
+    seams.cover_checked.set([&] { driver->set_connected(false); });
+    // The read passes its connection check first. Then the whole of the overtaken command runs.
+    std::atomic<bool> overtaken{false};
+    seams.cover_read_started.set([&] {
+        if (overtaken.exchange(true)) return;
+        driver->open_cover();
+        CHECK(body_ended.get_future().wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+    });
+    require_alpaca_error([&] { (void)driver->get_cover_moving(); }, alpacacore::AlpacaError::NotConnected);
+    CHECK(overtaken.load());
+    CHECK(panel.count(">O#") == 0);
+
+    seams.cover_checked.set({});
+    driver->set_connected(true);
+    CHECK(driver->get_cover_state() == CoverState::Closed);
+    CHECK_FALSE(driver->get_cover_moving());
+    driver->set_connected(false);
+}
+
+namespace {
+
+// #4098: hold a calibrator getter in the calibrator_read_started hook -- it has passed its connection check -- and end
+// the link under a background calibrator command. Returns the Alpaca error code the getter then raised, 0 when it
+// returned. Leaves the panel unplugged and the seams cleared; the caller reconnects.
+template <typename Read>
+int calibrator_getter_while_a_background_command_loses_the_link(alpacacore::CoverCalibratorDriver& driver,
+                                                                FakeGeminiFlatPanel& panel, Read read) {
+    auto& seams = gemini::flatpanel_motorized_seams_for_testing(driver);
+    // The command must take the background path so that its link loss ends in body_failure() and not at the inline
+    // caller: a cover move holds the port when the light command is queued.
+    std::promise<void> body_ended;
+    seams.calibrator_spawn.set([&](std::function<void()> body) {
+        return std::thread([&, body = std::move(body)] {
+            body();
+            body_ended.set_value();
+        });
+    });
+
+    alpacacore::test::Latch reading;
+    seams.calibrator_read_started.set([&] { reading.block(); });
+    std::atomic<int> code{0};
+    std::jthread reader([&] { code.store(alpacacore::test::worker_code_of([&] { (void)read(); })); });
+    REQUIRE(reading.wait_entered());  // the read passed its connection check and sits in the hook
+
+    panel.set_reply_delay(">O#", milliseconds(2000));  // the cover move holds the port while the light command queues
+    driver.open_cover();
+    REQUIRE(slot_wait_until([&] { return panel.count(">O#") == 1; }, milliseconds(2000)));  // the port is held
+    driver.calibrator_on(40);  // queued behind the cover move: the drain body runs off the calling thread
+    panel.unplug();            // the cover's reply dies, then the light command finds the link gone
+    REQUIRE(body_ended.get_future().wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+
+    reading.release();
+    reader.join();
+    seams.calibrator_read_started.set({});
+    seams.calibrator_spawn.set({});
+    return code.load();
+}
+
+}  // namespace
+
+// #4098: Falsified by: gemini_flatpanel_driver.cpp get_calibrator_changing() answering false from the state it read
+// when the link ended under it (no second connection check), or drain_calibrator_queue() keeping e.what() for a link
+// loss, so the read raises DriverException (0x500) instead of NotConnected (0x407).
+TEST_CASE(
+    "Gemini Flat Panel Slots - a calibrator command that ends with the link is not a failed one for "
+    "CalibratorChanging",
+    "[gemini][flatpanel][unit][fake][link-lost]") {
+    alpacacore::test::FakeTaskClock clock;  // before the driver, which waits on it
+    FakeGeminiFlatPanel panel;
+    FakeGeminiFlatPanel replugged;
+    ReplugPort port(panel);
+    auto driver = gemini::create_gemini_flatpanel_pro(0, port.path.string(), 9600, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+
+    const int code = calibrator_getter_while_a_background_command_loses_the_link(
+        *driver, panel, [&] { return driver->get_calibrator_changing(); });
+    CHECK(code == kNotConnected);
+
+    // A reconnect starts clean: the overtaken command left nothing pending and no failure behind.
+    port.replug(replugged);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(driver->get_calibrator_changing());
+    REQUIRE_NOTHROW(driver->set_connected(false));
+}
+
+// #4098: Falsified by: gemini_flatpanel_driver.cpp get_calibrator_state() answering Ready/Off from the state it read
+// when the link ended under it (no second connection check), or drain_calibrator_queue() keeping e.what() for a link
+// loss, so the read raises DriverException (0x500) or reports Error instead of NotConnected (0x407).
+TEST_CASE(
+    "Gemini Flat Panel Slots - a calibrator command that ends with the link is not a failed one for "
+    "CalibratorState",
+    "[gemini][flatpanel][unit][fake][link-lost]") {
+    alpacacore::test::FakeTaskClock clock;  // before the driver, which waits on it
+    FakeGeminiFlatPanel panel;
+    FakeGeminiFlatPanel replugged;
+    ReplugPort port(panel);
+    auto driver = gemini::create_gemini_flatpanel_pro(0, port.path.string(), 9600, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+
+    const int code = calibrator_getter_while_a_background_command_loses_the_link(
+        *driver, panel, [&] { return driver->get_calibrator_state(); });
+    CHECK(code == kNotConnected);
+
+    // A reconnect starts clean: the lost command is not kept as a failed one, so the state is not Error.
+    port.replug(replugged);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_calibrator_state() != CalibratorState::Error);
+    CHECK(driver->get_calibrator_state() == CalibratorState::Off);
+    REQUIRE_NOTHROW(driver->set_connected(false));
+}
+
 // Falsified by: gemini_flatpanel_driver.cpp start_calibrator_task() dropping release_calibrator_claim() from the
 // inline path's catch (the failed command keeps CalibratorChanging true and the next command off the fast path)
 TEST_CASE("Gemini Flat Panel Slots - an inline calibrator command the panel garbles throws and frees its claim",

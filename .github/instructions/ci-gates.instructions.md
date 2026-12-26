@@ -168,6 +168,9 @@ author must do. Read the docstring before changing a gate.
   every merge, so a nightly `.deb` that fails the check is never published. When `main`'s
   `.github/workflows` tree differs from the built commit's by the time the tag moves, the run skips
   publishing with a warning: GitHub refuses that `GITHUB_TOKEN` ref write (403), and the next run builds the new tip.
+- **Suite install helper** (`Suite install`, `.github/workflows/suite-install.yml`): runs
+  `scripts/tests/suite_install/run.sh`, the shipped helper and units in systemd containers, on a PR that changes the
+  helper, its units or those tests. A new input of these tests goes into its `paths:` list.
 - **ConformU against the drivers' fakes** (`ConformU fake`, `.github/workflows/conformu-fake.yml`, issues #1637, #2078): the
   test-only `fake_conformu_server`, driven by `scripts/run_fake_conformu.sh`, which runs ConformU for each `run`
   row of `scripts/conformu_fake_runs.tsv` (the rows are whatever `run` records the list holds; the list is the one owner, not this sentence), one matrix job per row (each row restores the pinned ConformU tarball from an Actions cache keyed on its sha256, and a miss downloads it with retries, so a GitHub 5xx no longer fails a row; a `runs` job lists them, and builds libgpiod or the bundled
@@ -272,7 +275,10 @@ author must do. Read the docstring before changing a gate.
   AlpacaHTTP/tests/web/*.test.js` (issue #385). **Pure helpers go in `AlpacaHTTP/web/format.js`,
   not `app.js`**: it touches no DOM, `index.html` loads it first, and its
   `typeof module !== 'undefined'` export block lets the tests `require` it with no browser stub. A
-  helper that needs `document` stays in `app.js`, untested; do not grow a DOM stub.
+  helper that needs `document` stays in a page script (`app.js`, `add_page.js`). Test one only for
+  logic that cannot move to `format.js`: run the named function in a `vm` context with a page stub
+  that answers only what it calls, and never assert layout there. The stub of the device list is
+  `AlpacaHTTP/tests/web/device_page_harness.js`; any other stub stays in its own test file.
 - **Stress suite** (`sanitizers-tsan`, issue #101): TSan over the `[stress]` connect/disconnect/operate
   storms in `AlpacaCore/tests/concurrency_stress.h`. `scripts/check_stress_registration.py`'s docstring
   holds the rules and the masked-pair list. What an author does:

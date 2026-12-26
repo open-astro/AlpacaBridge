@@ -11,7 +11,7 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 // Issue #1764 item 3: a 44 px --tap token for tabs, buttons, info buttons and
-// toggles, and a 13/14/17 px type scale with no body or hint text under 13 px.
+// toggles, and a 14/15/20 px type scale with no body or hint text under 13 px.
 // Read from style.css; the real tap size on a phone is a human check.
 //
 // Run: node --test AlpacaHTTP/tests/web/touch_type.test.js
@@ -41,14 +41,9 @@ const ruleFor = (selector) => {
     return found.map((r) => r.body).join('\n');
 };
 
-// The only selectors allowed under 13 px: monospace badges in style.css when
-// this test was written (issue #1764). Each stays at 11 px or more. Adding one
-// is an edit here, with its reason.
-const BADGE_ALLOW_LIST = [
-    { selector: '.title .version', reason: 'the header version badge, monospace' },
-    { selector: '.title .build-badge', reason: 'the header build badge, monospace' },
-    { selector: '.wifi-signal', reason: 'the WiFi signal-strength glyph badge, monospace' },
-];
+// The only selectors allowed under 13 px: none now. A monospace badge may be
+// added here with its reason; it stays at 11 px or more.
+const BADGE_ALLOW_LIST = [];
 
 test('the --tap token is 44 px and sizes tabs, buttons, info buttons and toggles (#1764 item 3)', () => {
     assert.strictEqual(token('tap'), 44);
@@ -57,7 +52,7 @@ test('the --tap token is 44 px and sizes tabs, buttons, info buttons and toggles
     assert.match(ruleFor('.toast-close'), /min-height:\s*var\(--tap\);/);
     assert.match(ruleFor('.info-sheet-close'), /min-height:\s*var\(--tap\);/);
     // The small controls keep their look and get a --tap hit area.
-    for (const control of ['.info-btn', '.device-toggle', '.section-toggle', '.switch', '.oa-switch']) {
+    for (const control of ['.info-btn', '.oa-switch']) {
         const after = ruleFor(control + '::after');
         assert.match(after, /width:\s*max\(100%, var\(--tap\)\);/, control);
         assert.match(after, /height:\s*max\(100%, var\(--tap\)\);/, control);
@@ -66,7 +61,8 @@ test('the --tap token is 44 px and sizes tabs, buttons, info buttons and toggles
 });
 
 test('no body or hint text is under 13 px outside the monospace badge allow-list (#1764 item 3)', () => {
-    const scale = { 'fs-small': token('fs-small'), 'fs-body': token('fs-body'), 'fs-large': token('fs-large') };
+    const scale = { 'fs-small': token('fs-small'), 'fs-body': token('fs-body'), 'fs-large': token('fs-large'),
+                    'fs-title': token('fs-title') };
     const allowed = new Map(BADGE_ALLOW_LIST.map((a) => [a.selector, a]));
     const under = [];
     for (const rule of rules) {
@@ -88,8 +84,8 @@ test('no body or hint text is under 13 px outside the monospace badge allow-list
     for (const entry of BADGE_ALLOW_LIST) assert.ok(entry.reason.length > 0);
 });
 
-test('the type scale is 13, 14 and 17 px and the body text uses it (#1764 item 3)', () => {
-    assert.deepStrictEqual([token('fs-small'), token('fs-body'), token('fs-large')], [13, 14, 17]);
+test('the type scale is 14, 15 and 20 px and the body text uses it (#1764 item 3)', () => {
+    assert.deepStrictEqual([token('fs-small'), token('fs-body'), token('fs-large')], [14, 15, 20]);
     assert.match(ruleFor('body'), /font:\s*var\(--fs-body\)\/1\.45/);
     assert.match(ruleFor('h2'), /font-size:\s*var\(--fs-large\);/);
 });

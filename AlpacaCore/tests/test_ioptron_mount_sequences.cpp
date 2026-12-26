@@ -12,7 +12,10 @@
 
 #include <alpacacore/vendor/ioptron/ioptron_telescope_driver.h>
 
+#include <algorithm>
 #include <memory>
+#include <string>
+#include <string_view>
 
 #include "catch2_compat.h"
 #include "fake_ioptron_mount.h"
@@ -29,7 +32,6 @@ using alpacacore::test::WireSequence;
 namespace ioptron = alpacacore::vendor::ioptron;
 
 constexpr const char* kBlind = "the driver sends axis moves and stops blind, so it misses no reply";
-constexpr const char* kDropsOwedStop = "its Disconnect drops a stop that is not verified, so the GOTO runs on (#4029)";
 
 WireMount make_mount(FakeTaskClock& clock) {
     auto fake = std::make_shared<alpacacore::test::FakeIoptronMount>(
@@ -72,8 +74,43 @@ TEST_CASE("iOptron - shared motion scenarios", "[ioptron][telescope][unit][mount
                                                    {Scenario::FailedStopKeepsCap, kBlind},
                                                    {Scenario::FailedAbortKeepsCap, kBlind},
                                                    {Scenario::LostCapStopRaises, kBlind},
-                                                   {Scenario::FailedAbortOutlivesDisconnect, kDropsOwedStop},
                                                    {Scenario::LostJogReply, kBlind},
                                                },
                                            .one_mount_per_bridge = true});
+}
+
+// #4029, #4032: the Disconnect ends the Tracking restore of the AbortSlew, and the stop that the next Connect sends for
+// it brings none back: Tracking reads what the mount reports.
+TEST_CASE("iOptron - the stop owed after a lost AbortSlew sends no Tracking command", "[ioptron][telescope][unit]") {
+    struct OpenSequence : WireSequence {
+        using WireSequence::call;
+        using WireSequence::connect;
+        using WireSequence::driver;
+        using WireSequence::go_to;
+        using WireSequence::lose_stops;
+        using WireSequence::state;
+        using WireSequence::take_commands;
+        using WireSequence::until;
+        using WireSequence::WireSequence;
+    } m(make_mount);
+    m.connect();
+    m.go_to(m.state());
+    m.lose_stops(true);
+    m.call([&] { m.driver().abort_slew(); });  // :Q# has no answer, so the driver does not see the loss
+    m.call([&] { m.driver().set_connected(false); });
+    const bool lost_again = GENERATE(false, true);  // the check then finds the mount moving and sends :Q# again
+    CAPTURE(lost_again);
+    m.lose_stops(lost_again);
+    (void)m.take_commands();
+    m.driver().set_connected(true);  // on a clock that stands, so the check of the stop cannot start yet
+    m.lose_stops(false);
+    REQUIRE(m.until([&] { return !m.state().slewing && !m.driver().get_slewing(); }));
+    const auto sent = m.take_commands();
+    const auto count = [&](std::string_view text) {
+        return std::count_if(sent.begin(), sent.end(),
+                             [&](const std::string& command) { return command.find(text) != std::string::npos; });
+    };
+    CHECK(count(":Q#") == (lost_again ? 2 : 1));
+    CHECK(count(":ST") == 0);
+    CHECK(m.driver().get_tracking() == m.state().tracking);
 }

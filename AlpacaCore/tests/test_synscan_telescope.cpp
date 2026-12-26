@@ -2244,8 +2244,9 @@ TEST_CASE("SynScan Telescope Driver - a relink whose stops cannot be sent fails 
         CHECK(alpacacore::test::error_code_of(
                   [&] { alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); }); }, &message) != 0);
     }
-    CHECK(message.find("the stop for the motion running when the link dropped did not take: Failed to send command "
-                       "to mount") != std::string::npos);
+    CHECK(
+        message.find("the stop for the motion running when the last session ended did not take: Failed to send command "
+                     "to mount") != std::string::npos);
     CHECK_FALSE(d.get_connected());
     // The record stays: the next Connect sends the stops.
     alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); });
@@ -2311,6 +2312,31 @@ TEST_CASE("SynScan Telescope Driver - a relink with no known tracking mode write
     alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); });
     REQUIRE(d.get_connected());
     CHECK(rig.handset.command_count('T') == 0);  // T 0 would switch tracking off
+}
+
+// #4015: a Park and a Dec pulse do not read the tracking mode, so in a new connection only the status poll has it.
+TEST_CASE("SynScan Telescope Driver - a relink stop restores the tracking mode that only the status poll read (#4015)",
+          "[synscan][telescope][unit]") {
+    const bool park = GENERATE(true, false);
+    CAPTURE(park);
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    if (park) {
+        rig.handset.goto_never_ends.store(true);
+        d.park();
+        REQUIRE(alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 1; }));
+    } else {
+        d.pulse_guide(0, 60000);
+    }
+    REQUIRE(d.get_tracking());
+    REQUIRE(rig.handset.command_count('T') == 0);
+    rig.server->reset_connections();
+    alpacacore::vendor::synscan::poll_status_now_for_testing(d);
+    REQUIRE_FALSE(d.get_connected());
+    alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); });
+    REQUIRE(d.get_connected());
+    const auto sent = rig.handset.command_snapshot();
+    CHECK(std::count(sent.begin(), sent.end(), std::string("T\x01")) == 1);  // the stop turned tracking off
 }
 
 // The link is up and the stop did not go out, so the axis still turns when the Disconnect closes the link.
@@ -2989,13 +3015,33 @@ TEST_CASE("SynScan Link - polls that read the mount still do not clear a stop th
     check_stop_owed_after_loss(rig, !sent_later);
 }
 
+// #4029: the next AbortSlew finds nothing moving, but the failed stop before it was for a motion, and no check ran.
+TEST_CASE("SynScan Link - an AbortSlew at rest keeps the stop of a motion owed over a Disconnect (#4029)",
+          "[synscan][telescope][unit][goto-safety]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.set_tracking(true);
+    fail_stop_by_send_fault(rig, "an unstarted GOTO");
+    REQUIRE_THROWS(d.get_slewing());  // the driver has dropped the motion and keeps its error
+    REQUIRE(rig.handset.command_count('M') == 0);
+    alpacacore::test::call_stepping(rig.clock, [&] { d.abort_slew(); });
+    d.set_connected(false);
+    const int stops = rig.handset.command_count('M');
+    REQUIRE(stops == 1);
+    alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); });
+    CHECK(rig.handset.command_count('M') == stops + 1);
+}
+
 // #3739: what ends the stop owed after a motion fault. The fault is an AbortSlew of an idle mount whose stop failed to
 // send; the poll stays paused, so no answered poll clears the record first. A verified AbortSlew and a new session
 // clear it; an AbortSlew with nothing moving sends its stops unverified and leaves it owed.
 TEST_CASE("SynScan Link - only a verified stop or a new session clears the stop owed after a motion fault",
           "[synscan][telescope][unit][link-lost][goto-safety]") {
+    // AbortSlew's stop check publishes Slewing false before it ends (#4039).
+    alpacacore::test::CountedBodies slew_bodies;
     HandsetRig rig;
     auto& d = *rig.driver;
+    ss::seams_for_testing(d).slew_spawn.set(slew_bodies.factory());
     d.set_tracking(true);
     const std::string then = GENERATE(as<std::string>{}, "a verified AbortSlew", "a Disconnect and Connect",
                                       "an AbortSlew with nothing moving");
@@ -3009,6 +3055,7 @@ TEST_CASE("SynScan Link - only a verified stop or a new session clears the stop 
         d.move_axis(0, 1.0);
         alpacacore::test::call_stepping(rig.clock, [&] { d.abort_slew(); });
         step_until(rig, [&] { return !d.get_slewing(); });
+        REQUIRE(slew_bodies.ended());
     } else if (then == "a Disconnect and Connect") {
         d.set_connected(false);
         // The Connect's seed probe gets no position, so it publishes an empty frame and clears nothing: the session

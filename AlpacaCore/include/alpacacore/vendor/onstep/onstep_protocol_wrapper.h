@@ -166,7 +166,7 @@ struct SiteInfo {
 
 /**
  * @brief Local date/time as reported by/sent to the mount over LX200 commands
- *        (:GL#/:GC#/:GG# and :SL#/:SC#/:SG#). The driver converts to/from UTC.
+ *        (:GL#/:GC#/:GG# and :SG#/:SL#/:SC#). The driver converts to/from UTC.
  */
 struct TimeInfo {
     int hour = 0;
@@ -683,7 +683,7 @@ public:
     /**
      * @brief Set local date/time and UTC offset on the mount.
      *
-     * Sends :SL#, :SC#, :SG#.
+     * Sends :SG#, :SL#, :SC#.
      */
     void set_time(const TimeInfo& info);
 
@@ -729,8 +729,9 @@ public:
     std::optional<bool> focuser_temp_comp(int focuser);
     /// :F<n>c0# / :F<n>c1#: a bare '1' accepted or '0' refused (get_last_command_error() says why).
     bool set_focuser_temp_comp(int focuser, bool enabled);
-    /// :F<n>s<steps>#: an absolute goto in steps; a bare '1' accepted or '0' refused.
-    bool focuser_goto(int focuser, long steps);
+    /// :F<n>s<steps>#: an absolute goto in steps; a bare '1' accepted or '0' refused. std::nullopt when no usable
+    /// answer came.
+    std::optional<bool> focuser_goto(int focuser, long steps);
     /// :F<n>Q#: stop. No reply (sent blind).
     void focuser_halt(int focuser);
 
@@ -751,8 +752,8 @@ public:
     /// :rD#: degrees per step ("%7.5f"). std::nullopt for anything that is not a number above 0.
     std::optional<double> rotator_degrees_per_step();
     /// :rS<sDDD*MM:SS>#: an absolute goto to `degrees` (inside the travel limits); a bare '1' accepted or '0' refused
-    /// (get_last_command_error() says why).
-    bool rotator_goto(double degrees);
+    /// (get_last_command_error() says why). std::nullopt when no usable answer came.
+    std::optional<bool> rotator_goto(double degrees);
     /// :rQ#: stop. No reply (sent blind).
     void rotator_halt();
 

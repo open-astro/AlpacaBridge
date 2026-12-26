@@ -30,9 +30,10 @@ namespace alpacacore::util {
  * The asynchronous Park flow shared by the Celestron and SynScan telescope
  * drivers (ascom-contract.instructions.md, "Telescope Park / MoveAxis(axis, 0) are asynchronous
  * initiators"): dispatch the park GOTO, poll the hardware until the slew has
- * ended, wait out the settle time, stop tracking, check the mount landed at the park
- * target, then publish AtPark and Slewing in one locked step. The driver keeps what differs between mounts
- * (the target, the wire commands, the state it clears) in the hooks.
+ * ended, check the mount landed at the park target, wait out the settle time, stop
+ * tracking (also before the check with `stop_tracking_on_arrival`), then publish AtPark
+ * and Slewing in one locked step. The driver keeps what differs between mounts (the target, the wire commands, the
+ * state it clears) in the hooks.
  *
  * Every hook is entered and left with the driver mutex held. The flow itself
  * releases the mutex around each wait, so the HTTP getters stay responsive. A
@@ -59,6 +60,11 @@ struct ParkSlewHooks {
     std::function<bool()> poll_slewing;
     /// Stops tracking at the park position. May throw.
     std::function<void()> stop_tracking;
+    /// The park position is fixed to the ground (an azimuth and altitude, or an hour angle): tracking stops before the
+    /// position check and the settle time, because a mount that tracks leaves it (#4015), and again after the settle
+    /// time, so `stop_tracking` runs twice. When false the target is an RA and Dec: tracking stops only after the
+    /// settle time, so an AbortSlew or an Unpark in it leaves Tracking as it was.
+    bool stop_tracking_on_arrival = false;
     /// A failed step: stop hardware and record failure while this body still
     /// owns the park. If cancelled or superseded, the newer operation owns state.
     std::function<void(const std::string&)> fail;
@@ -66,7 +72,7 @@ struct ParkSlewHooks {
     /// verified stop (util/motion_guards.h) and record the failure, as `fail` does.
     std::function<void(const std::string&)> fail_at_deadline;
     /// Optional; empty means no check. Reads where the mount landed and returns an empty string when it is within
-    /// tolerance of the park target, else the failure message. Run after the tracking stop on every completion,
+    /// tolerance of the park target, else the failure message. Run before the settle time on every completion,
     /// because a mount that acked the GOTO and never moved ends the poll like one that arrived. Like the other hooks
     /// it may throw; it checks `superseded` itself when it releases the mutex.
     std::function<std::string()> verify_at_target;
@@ -85,7 +91,7 @@ struct ParkSlewHooks {
 
 /**
  * Body of the slot that parks the mount. `lock` is the driver mutex, held on
- * entry and on return. `settle_seconds` is the settle time after the slew ends.
+ * entry and on return. `settle_seconds` is the settle time after the landing check.
  */
 inline void run_park_slew(OperationContext& ctx, std::unique_lock<std::mutex>& lock, TaskClock& clock,
                           int settle_seconds, const ParkSlewHooks& hooks) {
@@ -151,32 +157,31 @@ inline void run_park_slew(OperationContext& ctx, std::unique_lock<std::mutex>& l
             return;
         }
     }
-    if (settle_seconds > 0) {
-        lock.unlock();
-        const bool keep_going = ctx.wait_for(std::chrono::seconds(settle_seconds));
-        lock.lock();
-        if (!keep_going || !hooks.still_parking()) {
-            hooks.abandon();
-            return;
+    // False when the park has ended: the stop failed, or a newer operation took over.
+    const auto stop_tracking = [&hooks] {
+        try {
+            hooks.stop_tracking();
+        } catch (const std::exception& ex) {
+            hooks.fail(std::string("Park: stopping tracking failed: ") + ex.what());
+            return false;
+        } catch (...) {
+            hooks.fail("Park: stopping tracking failed with unknown exception");
+            return false;
         }
-    }
-    try {
-        hooks.stop_tracking();
-    } catch (const std::exception& ex) {
-        hooks.fail(std::string("Park: stopping tracking failed: ") + ex.what());
-        return;
-    } catch (...) {
-        hooks.fail("Park: stopping tracking failed with unknown exception");
-        return;
-    }
-    if (hooks.superseded && hooks.superseded()) {
-        hooks.abandon();
+        if (hooks.superseded && hooks.superseded()) {
+            hooks.abandon();
+            return false;
+        }
+        return true;
+    };
+    if (hooks.stop_tracking_on_arrival && !stop_tracking()) {
         return;
     }
+    // Checked before the settle time (#4015): a mount that does not track drifts from the park target in RA.
+    std::string miss;
+    // A check that throws fails the park at once: a repeat GOTO would not fix a position that cannot be read.
+    std::string check_error;
     if (hooks.verify_at_target) {
-        std::string miss;
-        // A check that throws fails the park at once: a repeat GOTO would not fix a position that cannot be read.
-        std::string check_error;
         try {
             miss = hooks.verify_at_target();
         } catch (const std::exception& ex) {
@@ -188,20 +193,35 @@ inline void run_park_slew(OperationContext& ctx, std::unique_lock<std::mutex>& l
             hooks.abandon();
             return;
         }
-        if (!check_error.empty()) {
-            hooks.fail(check_error);
+    }
+    const bool settles = settle_seconds > 0 && check_error.empty() && miss.empty();
+    if (settles) {
+        lock.unlock();
+        const bool keep_going = ctx.wait_for(std::chrono::seconds(settle_seconds));
+        lock.lock();
+        if (!keep_going || !hooks.still_parking()) {
+            hooks.abandon();
             return;
         }
-        if (!miss.empty()) {
-            if (hooks.repeat_on_miss && (!hooks.repeat_allowed || hooks.repeat_allowed())) {
-                ParkSlewHooks again = hooks;
-                again.repeat_on_miss = false;
-                run_park_slew(ctx, lock, clock, settle_seconds, again);
-                return;
-            }
-            hooks.fail(hooks.repeat_on_miss ? miss + "; the GOTO was not repeated" : miss);
+    }
+    // A missed park stops tracking too, before its repeat or its failure. Tracking that stopped on arrival is stopped
+    // again after a settle time: a mount that does not answer then fails the park, and a client's Tracking=true ends.
+    if ((settles || !hooks.stop_tracking_on_arrival) && !stop_tracking()) {
+        return;
+    }
+    if (!check_error.empty()) {
+        hooks.fail(check_error);
+        return;
+    }
+    if (!miss.empty()) {
+        if (hooks.repeat_on_miss && (!hooks.repeat_allowed || hooks.repeat_allowed())) {
+            ParkSlewHooks again = hooks;
+            again.repeat_on_miss = false;
+            run_park_slew(ctx, lock, clock, settle_seconds, again);
             return;
         }
+        hooks.fail(hooks.repeat_on_miss ? miss + "; the GOTO was not repeated" : miss);
+        return;
     }
     hooks.complete();
 }

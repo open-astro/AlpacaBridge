@@ -252,11 +252,11 @@ protected:
     void lose_stops(bool on) override { on ? lost_stops_.arm() : lost_stops_.disarm(); }
 
     void stop_by_itself() override { model().stop(); }
-    std::function<bool()> hold_unpark_reply() override {
-        const int sent = mount_.count(":Spu");
-        mount_.delay_next(":Spu", 200ms);  // real time, inside the reply timeout
-        return [this, sent] { return mount_.count(":Spu") > sent; };
+    void other_client_slews() override {
+        model().goto_radec(model().lst_hours(), state().dec_degrees < -60 ? -50 : -75);
     }
+    std::function<bool()> hold_unpark_reply() override { return hold_reply_to(":Spu"); }
+    std::function<bool()> hold_go_to_reply() override { return hold_reply_to(":MS"); }
 
     void lose_go_tos(bool on) override { mount_.go_silent(":MS", on ? -1 : 0); }
 
@@ -290,6 +290,11 @@ protected:
     void check_budget() override { REQUIRE(clock_.now().time_since_epoch() <= 3min); }
 
 private:
+    std::function<bool()> hold_reply_to(const std::string& command) {
+        const int sent = mount_.count(command);
+        mount_.delay_next(command, 200ms);  // real time, inside the reply timeout
+        return [this, sent, command] { return mount_.count(command) > sent; };
+    }
     FakeMountMotionModel& model() { return *mount_.motion(); }
 
     // A step loop that waits for the held thread does not move the clock, so the hold also ends after 200 ms of real

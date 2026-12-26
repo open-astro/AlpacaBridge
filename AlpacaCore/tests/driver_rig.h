@@ -17,17 +17,20 @@
 // scripts/check_docs_drift.py check 32 fails a test file that defines its own, under any of its old names.
 
 #include <alpacacore/alpacadriver.h>
+#include <alpacacore/focuser_driver.h>
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/host_clock_trust.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/serial_link.h>
+#include <alpacacore/util/test_seams.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -40,6 +43,7 @@
 #include <filesystem>
 #include <functional>
 #include <future>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -448,6 +452,10 @@ public:
     int live() const { return live_.load(); }
     [[nodiscard]] bool ended(std::chrono::milliseconds bound = std::chrono::seconds(10)) const {
         return wait_until([this] { return live() == 0; }, bound);
+    }
+    // True once exactly `count` bodies are live, for a case that holds one body while it waits for another to end.
+    [[nodiscard]] bool live_is(int count, std::chrono::milliseconds bound = std::chrono::seconds(10)) const {
+        return wait_until([this, count] { return live() == count; }, bound);
     }
 
 private:
@@ -961,6 +969,49 @@ void disconnect_overtakes_connect(Driver& driver, const std::function<void()>& s
     }
     CHECK(stood_down.load());
     CHECK_FALSE(driver.get_connected());
+}
+
+// While it lives, the first `times` serial writes that contain `text` fail with EINVAL, which is not the loss of the
+// port: the command never goes out and the link stays up. One at a time.
+class RefusedWrite {
+public:
+    explicit RefusedWrite(std::string text, int times = std::numeric_limits<int>::max()) {
+        text_ = std::move(text);
+        left_ = times;
+        previous_ = util::tty_write_syscall_for_testing().exchange(&write);
+    }
+    ~RefusedWrite() { util::tty_write_syscall_for_testing().store(previous_); }
+    RefusedWrite(const RefusedWrite&) = delete;
+    RefusedWrite& operator=(const RefusedWrite&) = delete;
+
+private:
+    static ssize_t write(int fd, const void* data, std::size_t size) {
+        if (std::string_view(static_cast<const char*>(data), size).find(text_) != std::string_view::npos && left_ > 0) {
+            --left_;
+            errno = EINVAL;
+            return -1;
+        }
+        return ::write(fd, data, size);
+    }
+
+    static inline std::string text_;
+    static inline std::atomic<int> left_{0};
+    util::TtyWriteFn previous_ = nullptr;
+};
+
+// Halts `driver` and starts a Move to `target` between the stop on the wire and the Halt's write of the driver state
+// (`halt_sent`, the driver's seam). The Move must wait for the Halt: one that went out there would have its IsMoving
+// true overwritten by the Halt's false while the motor runs (#3922). Returns when both have ended.
+inline void move_during_halt(alpacacore::FocuserDriver& driver, util::TestHook<void()>& halt_sent, int target) {
+    std::future<void> move;
+    halt_sent.set([&] {
+        move = std::async(std::launch::async, [&] { driver.move(target); });
+        CHECK(move.wait_for(std::chrono::milliseconds(200)) == std::future_status::timeout);
+    });
+    driver.halt();
+    halt_sent.set({});
+    REQUIRE(move.valid());
+    move.get();
 }
 
 }  // namespace alpacacore::test

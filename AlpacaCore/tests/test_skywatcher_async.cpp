@@ -218,13 +218,18 @@ std::unique_ptr<alpacacore::TelescopeDriver> connected_driver(FakeSkyWatcherSeri
 }
 
 // One step of virtual time, taken only once a driver thread is parked on the
-// clock (false when none is within kRendezvous). After the step, waits until
-// every task it woke has parked again or finished (false when one has not
-// within kRendezvous): a task caught between two waits by the next advance()
-// would stamp its next deadline from a later now than the mount saw, and the
-// mount's motion is what the cases measure.
-bool step_clock(FakeTaskClock& clock, std::chrono::milliseconds step) {
-    if (!clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous)) {
+// clock (false when none is within kRendezvous) and no task is still on its way
+// to its first wait: the limit guard of a jog is parked too, so the count alone
+// lets the clock run ahead of a stop task that has not stamped its deadline yet
+// (#4064). After the step, waits until every task it woke has parked again or
+// finished (false when one has not within kRendezvous): a task caught between
+// two waits by the next advance() would stamp its next deadline from a later
+// now than the mount saw, and the mount's motion is what the cases measure.
+// `body_held` is for a case that holds a body off the clock on purpose: that
+// body never parks, so the step asks for the waiter count only.
+bool step_clock(FakeTaskClock& clock, std::chrono::milliseconds step, bool body_held = false) {
+    if (!clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous) ||
+        (!body_held && !clock.wait_for_quiescent(kRendezvous))) {
         return false;
     }
     clock.advance(step);
@@ -233,10 +238,10 @@ bool step_clock(FakeTaskClock& clock, std::chrono::milliseconds step) {
 
 // Moves virtual time forward by `total` through step_clock(); false when a
 // step found no driver thread parked on the clock.
-bool advance_through(FakeTaskClock& clock, std::chrono::milliseconds total,
-                     std::chrono::milliseconds step = kClockStep) {
+bool advance_through(FakeTaskClock& clock, std::chrono::milliseconds total, std::chrono::milliseconds step = kClockStep,
+                     bool body_held = false) {
     for (std::chrono::milliseconds done{0}; done < total; done += step) {
-        if (!step_clock(clock, std::min(step, total - done))) {
+        if (!step_clock(clock, std::min(step, total - done), body_held)) {
             return false;
         }
     }
@@ -5276,6 +5281,36 @@ TEST_CASE("SkyWatcher async - a duty worker's exit stop leaves RA to a Tracking=
     CHECK(run_clock_until(clock, [&] { return !mount.axis_running(1); }, std::chrono::milliseconds(4000)));
     mount.set_stop_ramp_ms(0);
     // On the clock: when the case fails, the worker still runs and its exit stop waits.
+    CHECK(call_on_clock(clock, [&] { driver->set_connected(false); }, std::chrono::milliseconds(20000)));
+}
+
+TEST_CASE(
+    "SkyWatcher async - RA stops beside a Dec jog when a Tracking=false fails after the duty worker ended (#4070)",
+    "[skywatcher][async][duty]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
+    driver->set_right_ascension_rate(0.99);
+    REQUIRE(clock.wait_for_quiescent(kRendezvous));  // the worker's first tick started a burst
+    REQUIRE(mount.axis_running(1));
+    driver->move_axis(1, 1.0);  // no new burst starts while Dec is busy
+    REQUIRE(mount.axis_running(1));
+    mount.ignore_ramped_stops(1, 1);  // the board accepts the stop of Tracking=false, and RA runs on
+    int off_code = -2;
+    int rate_code = -2;
+    auto off = async_on_clock(
+        clock, [&] { off_code = alpacacore::test::worker_code_of([&] { driver->set_tracking(false); }); });
+    // Ends the burst's worker while that call waits, and starts the next one.
+    auto rate = async_on_clock(
+        clock, [&] { rate_code = alpacacore::test::worker_code_of([&] { driver->set_declination_rate(10.0); }); });
+    const auto ready = [](const auto& call) { return call.wait_for(0s) == std::future_status::ready; };
+    REQUIRE(run_clock_until(clock, [&] { return ready(off) && ready(rate); }, std::chrono::milliseconds(20000)));
+    CHECK(off_code == static_cast<int>(alpacacore::AlpacaError::DriverException));  // RA did not stop in time
+    CHECK(rate_code == 0);
+    CHECK(run_clock_until(clock, [&] { return !mount.axis_running(1); }, std::chrono::milliseconds(2000)));
+    CHECK(mount.axis_running(2));  // the jog goes on
     CHECK(call_on_clock(clock, [&] { driver->set_connected(false); }, std::chrono::milliseconds(20000)));
 }
 
@@ -11284,12 +11319,13 @@ TEST_CASE("SkyWatcher async - the end of an RA jog restores no tracking in the s
     driver->move_axis(0, 0.0);
     driver->park();
     // step_clock(), not run_clock_until(): the body held back never parks on the clock.
-    for (int i = 0; i < 100 && !mount.axis_in_goto(2); ++i) REQUIRE(step_clock(clock, kClockStep));
+    for (int i = 0; i < 100 && !mount.axis_in_goto(2); ++i) REQUIRE(step_clock(clock, kClockStep, true));
     REQUIRE(mount.axis_in_goto(2));
     const auto landed = [&] { return !mount.axis_running(1) && !mount.axis_running(2); };
-    for (int i = 0; i < 1200 && !landed(); ++i) REQUIRE(step_clock(clock, kClockStep));
+    for (int i = 0; i < 1200 && !landed(); ++i) REQUIRE(step_clock(clock, kClockStep, true));
     REQUIRE(landed());
-    REQUIRE(advance_through(clock, std::chrono::milliseconds(1000)));  // past the landing poll, into the settle time
+    REQUIRE(advance_through(clock, std::chrono::milliseconds(1000), kClockStep,
+                            true));  // past the landing poll, into the settle time
     REQUIRE_FALSE(driver->get_at_park());
     const int starts = mount.start_count(1);
     jog_end.release();

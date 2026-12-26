@@ -13,7 +13,7 @@ the matching shared file, not in a vendor file.
 ConformU 4.5 times `Park` (and every ITelescopeV4 initiator) against the 1 s STANDARD
 target and completes it by polling `AtPark`/`Slewing`. Never block through a park slew.
 The proven shape (SkyWatcher, then SynScan / Celestron in issue #208, the Celestron and SynScan flow now one `util::run_park_slew()`; Bisque Park returns at once on its own `motion_op_` body since #2809, not `run_park_slew()`): snapshot the park target under the mutex, publish `slewing_cached_ = true` and a
-`parking_` flag, then run the slew + completion poll + tracking stop + landing check (a mount more than 600" off the park target fails the park; SynScan repeats the GOTO once first when the landing looks like the handset's #1105 miss, see [SynScan](synscan.instructions.md)) as a body in the driver's
+`parking_` flag, then run the slew + completion poll + landing check + settle time + tracking stop (Sky-Watcher and SynScan stop tracking first, because their park position is fixed to the ground; a mount more than 600" off the park target fails the park; SynScan repeats the GOTO once first when the landing looks like the handset's #1105 miss, see [SynScan](synscan.instructions.md)) as a body in the driver's
 operation slot (`util::AsyncOperation`, see Threads & shutdown in [driver-lifecycle](driver-lifecycle.instructions.md): the slot owns the thread, the reaping and the cancellable `ctx.wait_for()` between polls). `AtPark` and
 `Slewing` flip in the same locked step (the public `Slewing` getter returns true while
 `parking_`; the body polls the hardware through a separate `poll_hardware_slewing_locked`).
@@ -121,6 +121,12 @@ false, so a longer time looks like a slew that never ends; 300 s is also the lon
 (`util::kMaxSlewDuration`). The remotealpaca proxy passes the value on, because
 the upstream mount owns the limit. A flip that a `SideOfPier` write starts is a slew too, so its end starts the settle
 time (#4018). A Park, a FindHome and a MoveAxis have no settle time in this rule.
+The settle time is the last step. A driver that checks the landing or restarts tracking itself does both first: a mount
+that does not track drifts 15 arcsec each second, and the settle time is no part of the time limit of the slew (#4015).
+`util::run_park_slew()` also checks the arrival before the settle time. It stops tracking after it. With
+`stop_tracking_on_arrival` it also stops tracking before the check: a park position in azimuth and altitude, or in hour
+angle, needs that, because a mount that tracks leaves it. The stop after the settle time stays: a mount that went silent
+in it does not answer, and the Park fails.
 
 A PulseGuide never ends the settle time: it runs in full (owner decision, 2026-12-24). ITelescopeV4 lets a driver refuse
 a PulseGuide with `InvalidOperation` while `Slewing` is true, and says that `Slewing` must not be true during one, so a new
@@ -181,6 +187,7 @@ Every telescope driver keeps these rules; the motion guards above (`util/motion_
   so a Disconnect in between stops the axis or owes the stop (#4014). Where the stop goes out blind, only an answer to a
   later command says so. A start whose reply is lost counts as a start. The `#3905` and `#4014` cases in `AlpacaCore/tests/mount_scenarios.h` hold every mount with a sequence test to this.
 - A Disconnect stops a running MoveAxis (#3904), and so do a device removal and a service shutdown, which reach the driver only through its destructor: nobody is left to end the jog, and the MoveAxis cap goes with the session. The driver sends the stop of each jogging axis before the link closes, never a stop that would end a GOTO: an accepted GOTO runs on (Sky-Watcher direct, whose driver runs the GOTO itself, stops both axes). The stop is best effort with a short bound, so a silent mount does not hold up the Disconnect, and it takes the locks of any other exchange. A stop that could not be sent, was not answered where the protocol answers it, or went to a mount whose poll was failing is owed by the next Connect through the driver's relink stop.
+- A stop that no check has verified when the session ends is owed by the next Connect too (#4029), which sends it first and verifies it; `Slewing` reads true until then. This is so for an AbortSlew of any motion that `Slewing` reports, also a GOTO that an earlier session or another client started, for a time limit, and the driver's own stop of a GOTO, Park or FindHome, whether the stop failed or the mount ignored it, and for a Disconnect and a lost link alike. The AbortSlew of a mount at rest is sent, but a Disconnect after it owes nothing, also when the stop was lost, unless the stop check then reads motion: the next Connect would stop a GOTO that another client started since. The driver records an owed stop in its relink stop when it sends the stop (`util::RelinkMotionStop::owe()`; a MoveAxis cap through `util::MoveAxisCap::stop_begun()` at the Disconnect). Three things end the record: a verified stop; a GOTO, Park or FindHome of the client that the mount took after it or may have taken (`util::send_new_motion()`: the command went out, and its answer was lost or a Disconnect came first), also one that sends nothing because the mount already does it; and status polls that show the mount at rest by the test of the stop check (`RelinkMotionStop::note_poll()`), since a MoveAxis or a refused command can end the check with no verdict. A motion command that the mount refused, or that never went out, does not end the record. No poll ends the record of a MoveAxis stop on Bisque, or that of a stop that did not go out: a slow motion reads as still. A driver that takes the mount's answer to a MoveAxis stop as the stop has no check of `MoveAxis(axis, 0)`, so it owes that stop only when it failed. The `#4029` cases in `AlpacaCore/tests/mount_scenarios.h` hold every mount with a sequence test to this.
 - Raw pass-through never carries motion, limit, site or time commands by default (#2818, below).
 - A client treats a raised `Slewing` as a failed move.
 
@@ -253,6 +260,19 @@ the part that was not sent. A Park or FindHome whose mount stops without reporti
 `Slewing` raises it once `util::kArrivalStatusGrace` passed with no such report (#3907). The ZWO AM5N Park is the
 exception: that mount may never report parked, so the driver takes a mount that moved after the Park and then stopped
 for parked ([ZWO](zwo.instructions.md), `kInfersParked` in `test_zwo_mount_sequences.cpp`).
+
+### A Move whose reply is lost (focuser and rotator drivers)
+
+When a Move went out and no usable reply came, the motor can be running (#3922). `IsMoving` reads true from that
+moment, and the next poll measures the device and ends the state. A driver with no motion flag (QHY) ends it on arrival
+or after its motion grace. A Move that the device refused, or that was never sent, throws and does not read moving. The
+wrapper must tell the driver which case it is (QHY and Celestron throw `UnconfirmedCommand`, `error_handling.h`, only
+for a lost reply), and a failed write is never reported as a missing reply. A driver on a `TtlStatusCache` drops the
+cached frame after each Move and Halt, also when the call throws (`invalidate_on_exit()`).
+
+Halt and Move hold one lock from the send to the write of the driver state. Without it, a Halt can write "not moving"
+after a later Move has started the motor. A driver that numbers its motions (`motion_generation_`: iFR, PrimaLuceLab)
+does not need that lock.
 
 ### A cover is reported as it is (CoverCalibrator drivers)
 
@@ -471,7 +491,7 @@ GPS module (see the vendor files). OnStep does not offer it yet.
 so a client (Ara) can tell whether a completed FindHome puts the mount at its true home whatever position it believed
 before. `sensor_search` is true only when FindHome is a search on the mount's own home or zero sensors; a slew to a
 stored or power-on home is false, since a lost or wrong position lands it somewhere else. The action reads only state
-the connect cached, never the wire. It is listed in `SupportedActions` and `CanAction` is true only while connected;
+the driver already holds (the connect's cache, or for OnStep the status frames this connection read), never the wire. It is listed in `SupportedActions` and `CanAction` is true only while connected;
 `NotConnected` otherwise. The format and the method words live in `util/findhome_sensor_search.h`; `model` is the
 mount model or code the answer depends on, else `""`. A client treats a missing action or a reply it cannot parse as
 false, and even when true trusts AtHome only after a FindHome it sent in this session that ended with no error.
@@ -483,7 +503,7 @@ false, and even when true trusts AtHome only after a FindHome it sent in this se
 | Celestron CGX USB | true | `home_switch_search` | Connect refuses a CGX whose home switches do not answer. |
 | Sky-Watcher direct | true when both axes report the home index feature (bit 0x04, the Wave) | `home_index_search` / `goto_stored_home` | AutoHome hunts the index sensors; other boards' FindHome is the count-frame goto to the power-on index. |
 | Bisque / TheSkyX | false | `external_find_home` | TheSkyX's Find Home on a Paramount is likely a homing-sensor search, but the driver cannot tell which mount TheSkyX drives and no Paramount run has verified it. |
-| OnStep | false | `goto_stored_home` | `:hC#` slews to the stored home; optional OnStepX home sensors are a build option the driver cannot read. |
+| OnStep | true once a status frame this connection read shows a home search (`h`, or `g` in a watched FindHome, with no GOTO; not a tangent-arm or sector-gear centring); a relink clears it | `home_switch_search` / `goto_stored_home` | The driver cannot read whether OnStepX has home sensors; `:hC#` slews to the stored home unless the frames show a switch search. |
 | ZWO AM | false | `goto_stored_home` | `:hC#` slews to the stored home. |
 | SynScan | false | `not_supported` | The handset has no home command (CanFindHome false). |
 | Rainbow Astro | true for the RST series and the MC700GEII | `home_switch_search` / `not_supported` | `:Ch#` runs the controller's home sensor search, ended by its `CH` report; the configured model decides, and the other MC models have no home sensor (CanFindHome false). Fake evidence only. |
@@ -617,7 +637,8 @@ neither camera. The rules:
   omits `Position`; `Connected` and the link fault are untouched, as every read was answered.
   Size the deadline from the slowest rig move: 30 s for the WandererAstro SFW (19.1 s homing
   move), the iOptron iEFW (3.5 s) and the ZWO EFW (4.5 s, #3920). A wheel the driver keeps no
-  target for (Player One, ToupTek AFW) is passed through as above. Known exception: the QHY integrated CFW ends a
+  target for (Player One, ToupTek AFW) is passed through as above. The QHY integrated CFW also bounds a `-1` with
+  no move pending, because its `-1` can be a failed read (#3922). Known exception: the QHY integrated CFW ends a
   move that rests 2 s on another slot by reporting that slot, with a WARN (issue #777).
 - **Names must be non-empty** — default `"Filter 1..N"`; names and focus offsets are
   settable while disconnected.

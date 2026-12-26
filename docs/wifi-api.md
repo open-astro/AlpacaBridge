@@ -1,7 +1,7 @@
 # WiFi Management API
 
 Stable HTTP/JSON contract for controlling the SBC's WiFi, as shipped in
-AlpacaBridge 3.4.0. This is the interface the web portal's WiFi card uses and
+AlpacaBridge 3.4.0. This is the interface the web portal's WiFi section uses and
 the one client apps (e.g. OpenAstro Ara) should build against. Design
 background and per-board validation live in `wifi-manager-design.md`.
 
@@ -259,7 +259,9 @@ handler accepts both and the guard covers both), and both
 `DELETE /management/v1/logfiles` (all files) and
 `DELETE /management/v1/logfiles/<name>` (one file), and since 4.2.0 the
 software-update endpoints `POST /management/v1/update/check`,
-`POST /management/v1/update/install` and `POST /management/v1/update/channel` ([software-update.md](software-update.md)).
+`POST /management/v1/update/install` and `POST /management/v1/update/channel` ([software-update.md](software-update.md)),
+and the suite-install endpoints `POST /management/v1/suite/check` and
+`POST /management/v1/suite/install` ([suite-install.md](suite-install.md)).
 The rejection message names the endpoint.
 
 The guard compares the request's `Origin` against the request's own `Host`,
@@ -319,7 +321,7 @@ client address. `GET /management/v1/description` reports the state:
 `ClockSynchronized` (kernel-disciplined), `ClockSource` (`ntp` | `client` |
 `rtc` | `none`), `SyncSystemClockFromClients` and `TimeZone` (the host's IANA
 zone name, e.g. `America/Denver`, or `""` when it cannot be determined; the web
-UI header clock renders in it); `PUT` `SyncSystemClockFromClients` as a boolean to
+UI's clock renders in it); `PUT` `SyncSystemClockFromClients` as a boolean to
 opt out (persisted as `sync_system_clock_from_clients` under `server:` in the
 config file). A telescope connecting while the clock is `none` always logs a
 WARN. On an `rtc` host the line is an INFO only while something can still

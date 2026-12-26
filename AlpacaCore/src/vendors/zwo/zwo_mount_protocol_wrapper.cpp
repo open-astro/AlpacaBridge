@@ -10,6 +10,7 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
+#include <alpacacore/util/command_unanswered.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/network_endpoint_claim.h>
@@ -49,7 +50,6 @@
 #include <regex>
 #include <sstream>
 #include <string_view>
-#include <thread>
 #include <vector>
 
 namespace alpacacore::vendor::zwo {
@@ -308,40 +308,21 @@ std::string probe_network_mount(const std::string& host, int port, int timeout_m
         ~SocketCloser() { ::close(fd); }
     } closer{sock};  // closes before the endpoint claim releases, including on exceptions
 
-    // Bound the receive side so recv() cannot block past the probe timeout:
-    // a peer that accepts the TCP connection but never answers :GVP (firewalled
-    // port, wrong device, flaky AP) must fail the probe, not hang it.
-    timeval rcv_timeout{};
-    rcv_timeout.tv_sec = timeout_ms / 1000;
-    rcv_timeout.tv_usec = static_cast<suseconds_t>(timeout_ms % 1000) * 1000;
-    if (setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &rcv_timeout, sizeof(rcv_timeout)) != 0) return "";
-
     const auto query = [&](const std::string& cmd) -> std::optional<std::string> {
         if (!util::send_all(sock, cmd.c_str(), cmd.size(), MSG_NOSIGNAL)) {
             return std::nullopt;
         }
 
-        std::string response;
-        bool terminated = false;
-        const auto start = std::chrono::steady_clock::now();
-        while (std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count() <
-               timeout_ms) {
-            char ch = '\0';
-            // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection): probe socket has the checked SO_RCVTIMEO.
-            const ssize_t n = ::recv(sock, &ch, 1, 0);
-            if (n == 1) {
-                if (ch == '#') {
-                    terminated = true;
-                    break;
-                }
-                response.push_back(ch);
-            } else if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
-                break;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
-        if (!terminated) return std::nullopt;
-        return trim_copy(std::move(response));
+        // The deadline ends the probe of a peer that accepts the connection but never answers (firewalled port, wrong
+        // device, flaky AP). A signal does not end it (#4069).
+        util::ReadSpec spec;  // up to the '#'
+        spec.skip.clear();
+        spec.max_len = 4096;  // as the serial probe: only bounds a runaway stream
+        auto reply = util::read_until_socket(sock, spec,
+                                             std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms));
+        if (reply.outcome != util::ReadOutcome::Terminator) return std::nullopt;
+        reply.bytes.pop_back();
+        return trim_copy(std::move(reply.bytes));
     };
     return identify_mount(query);
 }
@@ -647,10 +628,14 @@ public:
 
         // A getter (":G...") or a '#'-terminated exchange always has a reply; a silent timeout leaves one owed.
         const bool reply_expected = require_hash_terminator || (full_command.size() > 1 && full_command[1] == 'G');
-        std::string response =
-            read_response(require_hash_terminator, timeout_ms, reply_expected, nullptr, identity_read);
-        ALPACA_LOG_TRACE("ZWO", "CMD " + full_command + " RESP " + response);
-        return response;
+        try {
+            std::string response =
+                read_response(require_hash_terminator, timeout_ms, reply_expected, nullptr, identity_read);
+            ALPACA_LOG_TRACE("ZWO", "CMD " + full_command + " RESP " + response);
+            return response;
+        } catch (const AlpacaException& e) {
+            throw util::CommandUnanswered(e);
+        }
     }
 
     static void set_send_fault(std::function<int(const std::string&)> hook) {
@@ -1287,9 +1272,10 @@ bool ZWOMountProtocolWrapper::goto_target() {
     // #2408 (#2396 AB-2): no reply, or "N/A", says nothing about whether the GOTO started, so it is not acceptance.
     // The driver stops the mount and fails the slew (is_ms_unconfirmed_error()).
     if (response.empty() || response == "N/A") {
-        throw AlpacaException(std::string(kGotoNotConfirmed) + " (\":MS\" got " +
-                                  (response.empty() ? std::string("no reply") : "\"" + response + "\"") + ")",
-                              AlpacaError::DriverException);
+        throw util::CommandUnanswered(
+            AlpacaException(std::string(kGotoNotConfirmed) + " (\":MS\" got " +
+                                (response.empty() ? std::string("no reply") : "\"" + response + "\"") + ")",
+                            AlpacaError::DriverException));
     }
     return false;
 }

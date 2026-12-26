@@ -221,21 +221,28 @@ TEST_CASE("Gemini power hub wrapper - a link retuned by another program recovers
     REQUIRE(fake.line_baud() == B9600);
 
     // ~3 unanswered polls (6 s) latch the fault, and the latch restores 19200.
+    // On a stalled host the fake's noise can pause, and tty_read() then puts
+    // the settings back before the latch: retune again, so the case still
+    // tests the link-fault path.
     bool latched = false;
-    const auto latch_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+    const auto latch_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(40);
     while (std::chrono::steady_clock::now() < latch_deadline) {
         if (wrapper.link_fault().has_value()) {
             latched = true;
             break;
         }
+        // The latch comes before its restore, so a restored speed with no fault is tty_read()'s.
+        if (fake.line_baud() == B19200 && !wrapper.link_fault().has_value()) fake.retune(B9600);
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     REQUIRE(latched);
 
     // The next poll is answered at the right speed: the fault clears and the
-    // status is served again, on the same connection.
+    // status is served again, on the same connection. A slow host first reads
+    // the noise still queued, so the wait ends only short of the 30 s after
+    // which the driver gives up the link (util::kLinkStalenessBound).
     bool recovered = false;
-    const auto recover_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+    const auto recover_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(28);
     while (std::chrono::steady_clock::now() < recover_deadline) {
         if (!wrapper.link_fault().has_value() && wrapper.get_state().valid) {
             recovered = true;

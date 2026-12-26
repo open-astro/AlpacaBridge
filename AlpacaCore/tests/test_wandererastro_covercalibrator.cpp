@@ -502,15 +502,13 @@ TEST_CASE("FakeSerialStreamer - cover mode opens and closes the cover after the 
     auto start = std::chrono::steady_clock::now();
     driver->open_cover();
     CHECK(driver->get_cover_state() == alpacacore::CoverState::Moving);
-    CHECK(wait_until_cover([&] { return driver->get_cover_state() == alpacacore::CoverState::Open; },
-                           milliseconds(5000)));
+    CHECK(alpacacore::test::wait_until([&] { return driver->get_cover_state() == alpacacore::CoverState::Open; }));
     CHECK(std::chrono::steady_clock::now() - start >= kOpenTravel);
 
     start = std::chrono::steady_clock::now();
     driver->close_cover();
     CHECK(driver->get_cover_state() == alpacacore::CoverState::Moving);
-    CHECK(wait_until_cover([&] { return driver->get_cover_state() == alpacacore::CoverState::Closed; },
-                           milliseconds(5000)));
+    CHECK(alpacacore::test::wait_until([&] { return driver->get_cover_state() == alpacacore::CoverState::Closed; }));
     CHECK(std::chrono::steady_clock::now() - start >= kCloseTravel);
     CHECK_NOTHROW(driver->set_connected(false));
 }

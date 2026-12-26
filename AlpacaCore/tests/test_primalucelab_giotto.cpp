@@ -258,6 +258,22 @@ TEST_CASE("PrimaLuceLab GIOTTO CoverCalibrator Driver - A refused command throws
     CHECK(rig.driver->get_brightness() == 80);
 }
 
+// Issue #3922: a failed write read as an unanswered command, so the call returned.
+TEST_CASE("PrimaLuceLab GIOTTO CoverCalibrator Driver - A command that was never written throws and keeps the state",
+          "[primalucelab][covercalibrator][fake]") {
+    Rig rig;
+    rig.giotto.set_panel(true, 80);
+    REQUIRE(rig.connect());
+    const std::string lost = GENERATE("\"BRIGHTNESS\":50", "\"LIGHT\":1", "\"LIGHT\":0");
+    CAPTURE(lost);
+    const alpacacore::test::RefusedWrite refused(lost);
+    const bool off = lost == "\"LIGHT\":0";
+    require_alpaca_error([&] { off ? rig.driver->calibrator_off() : rig.driver->calibrator_on(50); },
+                         AlpacaError::DriverException);
+    CHECK(rig.driver->get_connected());
+    CHECK(rig.driver->get_calibrator_state() == CalibratorState::Ready);
+}
+
 // Falsified by: primalucelab_giotto_driver.cpp calibrator_on() refusing a Silent answer to the LIGHT set.
 TEST_CASE("PrimaLuceLab GIOTTO CoverCalibrator Driver - An unanswered LIGHT set still lights the panel",
           "[primalucelab][covercalibrator][fake]") {

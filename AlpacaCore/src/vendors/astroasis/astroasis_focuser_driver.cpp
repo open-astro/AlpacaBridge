@@ -264,12 +264,15 @@ public:
         // serialises the exchange. The write drops a poll in flight whatever the
         // outcome: a halt whose reply was lost may still have stopped the device,
         // and the next poll measures which.
+        // Held over the send and the write, as in move(): the state then shows the command that went out last (#3922).
+        std::lock_guard<std::mutex> command(command_mutex_);
         try {
             protocol_.stop_move();
         } catch (...) {
             state_.write([](StateFrame& frame) { frame.commanded = true; });
             throw;
         }
+        seams_.halt_sent();
         // Write-through (decision 0010, point 3): IsMoving reads false now, not after the next poll.
         state_.write([](StateFrame& frame) {
             frame.moving = false;
@@ -288,20 +291,23 @@ public:
         } else if (position > max_step) {
             position = max_step;
         }
-        try {
-            protocol_.move_to(position);
-        } catch (...) {
-            // The device may have moved; the next poll measures it.
-            state_.write([](StateFrame& frame) { frame.commanded = true; });
-            throw;
-        }
         // Write-through: IsMoving must read true right after a successful Move,
         // not after the next poll. Position stays the measured one. It reads false only when the frame shows the motor
         // at rest at the target with no command since (#3922).
-        state_.write([position](StateFrame& frame) {
-            frame.moving = frame.moving || frame.commanded || frame.position != position;
-            frame.commanded = true;
-        });
+        const auto note_move = [this, position] {
+            state_.write([position](StateFrame& frame) {
+                frame.moving = frame.moving || frame.commanded || frame.position != position;
+                frame.commanded = true;
+            });
+        };
+        std::lock_guard<std::mutex> command(command_mutex_);  // see halt()
+        try {
+            protocol_.move_to(position);
+        } catch (...) {
+            note_move();  // the device may be moving; the next poll measures it. A failed write has lost the link.
+            throw;
+        }
+        note_move();
     }
 
 private:
@@ -381,6 +387,7 @@ private:
         return frame;
     }
 
+    std::mutex command_mutex_;  // halt() and move(): the command and its state write; taken before the wrapper's
     AstroasisFocuserSeams seams_;
     util::TaskClock& clock_;
     // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect.

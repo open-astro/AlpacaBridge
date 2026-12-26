@@ -101,8 +101,9 @@ TEST_CASE("OnStep park watch - a park ended without parking or never ended fails
 }
 
 // Item 6 (#2296): a home that ran as a GOTO and ends away from home fails AtHome; one that never ends fails at the
-// bound. A home with switches is left to the bound: after the switches OnStepX moves on to the sense offset with no
-// sign in :GU# (Home.cpp guideDone()), and a home is not judged before a status shows it running.
+// bound. A home with switches and no limit-switch code is left to the bound: after the switches OnStepX before upstream
+// 76a6e0a8 (released 10.30e and earlier) moves on to the sense offset with no sign in :GU# (Home.cpp guideDone()), and
+// a home is not judged before a status shows it running.
 TEST_CASE("OnStep home watch - a home ended away from home or never ended fails AtHome, a switch home reaches home",
           "[onstep][telescope][snapshot][limit-stop]") {
     Rig rig;
@@ -461,4 +462,246 @@ TEST_CASE("OnStep home watch - a reconnect reads the flags again", "[onstep][tel
     show(rig, "nNpEW180#");
     CHECK_FALSE(rig.driver->get_at_home());
     CHECK_NOTHROW(rig.driver->get_slewing());  // the new value is in use: not watched
+}
+
+// A home on the switches shows 'N' (no GOTO) and 'h' for the whole search (hardware, DIY OnStepX 10.30h:
+// "nNphgvEo180"), so Slewing, which follows the GOTO, read false after the first second. While the FindHome this driver
+// started is watched or one from a hand controller, Slewing follows 'h' through the search. OnStepX from upstream
+// 76a6e0a8 (first released in 10.30f) keeps 'h' through the move to the sense offset; before it nothing shows for it,
+// so Slewing reads false there (the frame below). Falsified by: get_slewing_locked() dropping the "status.is_homing"
+// term (the search reads not slewing, in both sections), or adding the old watched-home term back (the sense-offset
+// frame and the failed home with no code read slewing).
+TEST_CASE("OnStep home watch - Slewing follows 'h' through a switch home",
+          "[onstep][telescope][snapshot][limit-stop]") {
+    Rig rig;
+    connect_rates(rig);
+    show(rig, "NpEW180#");
+    SECTION("a FindHome this driver started") {
+        rig.driver->find_home();
+        rig.clock.advance(seconds(3));  // the request window is over
+        show(rig, "nNphgEW180#");
+        CHECK(rig.driver->get_slewing());
+        elapse(rig, seconds(60));
+        CHECK(rig.driver->get_slewing());
+        show(rig, "nNpEW180#");  // the move to the sense offset on OnStepX before 76a6e0a8: nothing in :GU#
+        CHECK_FALSE(rig.driver->get_slewing());
+        show(rig, "nNpHEo180#");
+        CHECK_FALSE(rig.driver->get_slewing());
+        CHECK(rig.driver->get_at_home());
+    }
+    SECTION("a FindHome from a hand controller or another program follows 'h'") {
+        show(rig, "nNphEW180#");
+        CHECK(rig.driver->get_slewing());
+        show(rig, "nNpEW180#");
+        CHECK_FALSE(rig.driver->get_slewing());
+    }
+}
+
+// Bug b: a switch home stopped by a limit switch ended with ":GU# nNpvET1:3" and no 'h' or 'H'; it stayed unfailed
+// until the bound. OnStepX writes the limit codes as they stand (Limits.cpp poll()), so code 3 (ERR_LIMIT_SENSE) is a
+// switch holding now and the home fails at once. OnStep 4.x latches its codes: left to the bound. A switch home ending
+// 'H' with code 3 standing fails on OnStepX (OnStepX before 76a6e0a8, first released in 10.30f, re-zeroes a
+// limit-stopped home, so it shows 'H'); a GOTO home or 4.x with 'H' and a code stays reached. Only code 3 is a switch:
+// software limits are suspended only while a home guides (Limits.cpp ~l.355), so 'H' with the horizon code 2 is a good
+// home, and a switch home with no 'H' and code 2 waits for the bound. Falsified by: note_motion_end_locked() dropping
+// the "switch_limit" arm for a watched switch home (the OnStepX section reads no failure), or dropping its "onstepx_"
+// (the 4.x section fails at once); dropping "!switch_limit" on is_at_home (the 'H' with a limit code section reads
+// home); dropping its "watched.saw_switch_home" (the GOTO home 'H' section fails); dropping its "onstepx_" (the 4.x 'H'
+// section fails); dropping its code test (the 'H' with no code section fails); testing "reason != nullptr" in place of
+// code 3 in "switch_limit" (the two code 2 sections fail).
+TEST_CASE(
+    "OnStep home watch - an OnStepX switch home that ends at a limit switch fails at once, 4.x waits for the bound",
+    "[onstep][telescope][snapshot][limit-stop]") {
+    Rig rig;
+    SECTION("OnStepX") {
+        connect_rates(rig);
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        show(rig, "nNphgEW180#");
+        CHECK_NOTHROW(rig.driver->get_at_home());
+        show(rig, "nNpEW183#");  // no 'h', no 'g', no 'H', general error 3
+        const auto [code, message] = thrown_by([&] { (void)rig.driver->get_at_home(); });
+        CHECK(code == alpacacore::AlpacaError::DriverException);
+        CHECK(contains(message,
+                       "FindHome failed: the mount ended the home without reaching home "
+                       "(:GU# general error 3, at a limit switch)"));
+        CHECK(thrown_by([&] { (void)rig.driver->get_slewing(); }).first == alpacacore::AlpacaError::DriverException);
+    }
+    SECTION("OnStepX, a stop code that does not stop a home is left to the bound") {
+        connect_rates(rig);
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        show(rig, "nNphgEW180#");
+        show(rig, "nNpEW189#");  // 9 is no limit stop
+        CHECK_NOTHROW(rig.driver->get_at_home());
+        CHECK_FALSE(rig.driver->get_slewing());  // nothing shows a motion; the home waits for the bound
+    }
+    SECTION("OnStepX, 'H' with a limit code still standing after a switch home failed (older firmware re-zeroes)") {
+        connect_rates(rig);
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        show(rig, "nNphgEW180#");
+        show(rig, "nNpHEo183#");
+        const auto [code, message] = thrown_by([&] { (void)rig.driver->get_at_home(); });
+        CHECK(code == alpacacore::AlpacaError::DriverException);
+        CHECK(contains(message,
+                       "FindHome failed: the mount ended the home on a limit stop "
+                       "(:GU# general error 3, at a limit switch)"));
+    }
+    SECTION("OnStepX, 'H' with a software limit code (horizon, 2) after a switch home is home") {
+        connect_rates(rig);
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        show(rig, "nNphgEW180#");
+        show(rig, "nNpHEo182#");
+        CHECK(rig.driver->get_at_home());
+    }
+    SECTION("OnStepX, a switch home with no 'H' and a software limit code (2) is left to the bound") {
+        connect_rates(rig);
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        show(rig, "nNphgEW180#");
+        show(rig, "nNpEW182#");
+        CHECK_NOTHROW(rig.driver->get_at_home());
+        CHECK_FALSE(rig.driver->get_slewing());
+    }
+    SECTION("OnStepX, 'H' with no code after a switch home is home") {
+        connect_rates(rig);
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        show(rig, "nNphgEW180#");
+        show(rig, "nNpHEo180#");
+        CHECK(rig.driver->get_at_home());
+    }
+    SECTION("OnStepX, a GOTO home ending 'H' with a code standing stays reached") {
+        connect_rates(rig);
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        show(rig, "nphEW180#");
+        show(rig, "nNpHEo183#");
+        CHECK(rig.driver->get_at_home());
+    }
+    SECTION("OnStep 4.x, 'H' with a code standing after a switch home stays reached") {
+        connect_rates(rig, "4.24s");
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        show(rig, "nNpgEW180#");  // OnStep 4.x has no 'h': its home with switches shows 'g'
+        show(rig, "nNpHEo183#");
+        CHECK(rig.driver->get_at_home());
+    }
+    SECTION("OnStep 4.x latches its codes: left to the bound") {
+        connect_rates(rig, "4.24s");
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        show(rig, "nNpgEW180#");  // OnStep 4.x has no 'h': its home with switches shows 'g'
+        show(rig, "nNpEW183#");
+        CHECK_NOTHROW(rig.driver->get_at_home());
+        CHECK_FALSE(rig.driver->get_slewing());
+        elapse(rig, std::chrono::minutes(21));
+        CHECK(contains(thrown_by([&] { (void)rig.driver->get_at_home(); }).second,
+                       "did not finish the home within 20 minutes"));
+    }
+}
+
+// Bug c: findhomeissensorsearch was false for ever. It turns true once this connection has seen a switch home, with the
+// switch search method, and is false again on a new connection.
+// Falsified by: action() returning false always (the second check), or the flag surviving reset_session_state_locked()
+// (the last check).
+TEST_CASE("OnStep home watch - findhomeissensorsearch is true once this connection has seen a switch home",
+          "[onstep][telescope][snapshot][findhome-sensor]") {
+    Rig rig;
+    connect_rates(rig);
+    show(rig, "NpEW180#");
+    CHECK(rig.driver->action("findhomeissensorsearch", "") ==
+          "{\"sensor_search\":false,\"method\":\"goto_stored_home\",\"model\":\"\"}");
+    rig.driver->find_home();
+    show(rig, "nphEW180#");  // a home that runs as a GOTO is no switch search
+    CHECK(rig.driver->action("findhomeissensorsearch", "") ==
+          "{\"sensor_search\":false,\"method\":\"goto_stored_home\",\"model\":\"\"}");
+    show(rig, "nNphgEW180#");
+    CHECK(rig.driver->action("findhomeissensorsearch", "") ==
+          "{\"sensor_search\":true,\"method\":\"home_switch_search\",\"model\":\"\"}");
+    show(rig, "nNpHEo180#");
+    CHECK(rig.driver->action("findhomeissensorsearch", "") ==
+          "{\"sensor_search\":true,\"method\":\"home_switch_search\",\"model\":\"\"}");
+    rig.driver->set_connected(false);
+    rig.driver->set_connected(true);
+    CHECK(rig.driver->action("findhomeissensorsearch", "") ==
+          "{\"sensor_search\":false,\"method\":\"goto_stored_home\",\"model\":\"\"}");
+}
+
+// A tangent-arm or sector-gear FindHome shows 'h' with 'N' while it centres (OnStepX 10.30h Home.cpp request() sets
+// HS_HOMING for the axis autoGoto, poll() ~l.334 "without a goto state") and searches no switch, so the action stays
+// false. So does a mount whose flags did not read (nullopt), watched or not. The mount does move, so Slewing is true.
+// Falsified by: dropping "switches_home" from the unwatched 'h' line of note_motion_end_locked() (the tangent-arm
+// sections read true), or from the watched home line (the unknown-flags 'g' section reads true), or testing
+// "!home_moves_one_axis_.value_or(false)" in place of "== false" (the unknown-flags sections read true).
+TEST_CASE("OnStep home watch - findhomeissensorsearch ignores a tangent-arm or sector-gear centring",
+          "[onstep][telescope][snapshot][findhome-sensor]") {
+    Rig rig(false);
+    const std::string no = "{\"sensor_search\":false,\"method\":\"goto_stored_home\",\"model\":\"\"}";
+    SECTION("a tangent arm: 'h' with no GOTO") {
+        {
+            std::lock_guard<std::mutex> lock(rig.mount->mutex);
+            rig.mount->gxef = "1";
+        }
+        connect_rates(rig);
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        rig.clock.advance(seconds(3));  // the request window is over
+        show(rig, "nNphEW180#");
+        CHECK(rig.driver->get_slewing());
+        CHECK(rig.driver->action("findhomeissensorsearch", "") == no);
+    }
+    SECTION("a sector gear: 'h' with no GOTO from a hand controller") {
+        {
+            std::lock_guard<std::mutex> lock(rig.mount->mutex);
+            rig.mount->gxeg = "1";
+        }
+        connect_rates(rig);
+        show(rig, "nNphEW180#");
+        CHECK(rig.driver->action("findhomeissensorsearch", "") == no);
+    }
+    SECTION("flags that did not read: 'h' with no GOTO") {
+        {
+            std::lock_guard<std::mutex> lock(rig.mount->mutex);
+            rig.mount->gxef = "x";
+        }
+        connect_rates(rig);
+        show(rig, "nNphEW180#");
+        CHECK(rig.driver->action("findhomeissensorsearch", "") == no);
+    }
+    SECTION("flags that did not read: a watched FindHome showing 'g'") {
+        {
+            std::lock_guard<std::mutex> lock(rig.mount->mutex);
+            rig.mount->gxef = "x";
+        }
+        connect_rates(rig);
+        show(rig, "NpEW180#");
+        rig.driver->find_home();  // reads the flags again: still unknown, so watched
+        show(rig, "nNpgEW180#");
+        CHECK(rig.driver->action("findhomeissensorsearch", "") == no);
+    }
+}
+
+// findhomeissensorsearch also turns true for a home from a hand controller or another program (an 'h' frame with no
+// GOTO and no FindHome of this driver). 'g' with no GOTO is a plain MoveAxis or pulse guide too, so alone it does not.
+// Falsified by: setting the flag only inside a watched FindHome (the 'h' section reads false), or setting it from
+// "status.is_guide_active" with no watch (the MoveAxis 'g' section reads true).
+TEST_CASE("OnStep home watch - findhomeissensorsearch follows 'h' from a hand controller, not a guide 'g'",
+          "[onstep][telescope][snapshot][findhome-sensor]") {
+    Rig rig;
+    connect_rates(rig);
+    show(rig, "NpEW180#");
+    const std::string no = "{\"sensor_search\":false,\"method\":\"goto_stored_home\",\"model\":\"\"}";
+    const std::string yes = "{\"sensor_search\":true,\"method\":\"home_switch_search\",\"model\":\"\"}";
+    SECTION("a hand controller's home shows 'h'") {
+        show(rig, "nNphEW180#");
+        CHECK(rig.driver->get_slewing());
+        CHECK(rig.driver->action("findhomeissensorsearch", "") == yes);
+    }
+    SECTION("a 'g' with no GOTO is no home") {
+        show(rig, "nNpgEW180#");
+        CHECK(rig.driver->action("findhomeissensorsearch", "") == no);
+    }
 }

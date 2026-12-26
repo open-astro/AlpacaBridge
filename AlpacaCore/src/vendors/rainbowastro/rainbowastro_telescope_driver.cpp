@@ -781,7 +781,8 @@ private:
 
     // Everything after the open (DESIGN C.8 step 4). A throw is caught by connect_locked(), which closes the link.
     void finish_connect_locked(StateLock& lock) {
-        // a. A link lost while the driver moved the mount owes a stop before anything else (decision 0009 rule 4).
+        // a. A link lost while the driver moved the mount owes a stop before anything else (decision 0009 rule 4), and
+        // so does a stop that no check verified before the session ended (#4029).
         if (relink_stop_.stop_owed()) {
             run_relink_stop_locked();
             relink_stop_.stop_sent();
@@ -858,6 +859,10 @@ private:
             note_link_lost_locked(loss_reason());  // the relink roster, if on_lost() has not run
         }
         const AxisStops stops = axis_stops_locked();
+        for (int axis = 0; axis < 2; ++axis) {
+            // #4029: the time limit's stop is not verified, so the mount can ignore the one below too.
+            if (jog_[static_cast<std::size_t>(axis)] && move_axis_cap_.stop_begun(axis)) relink_stop_.owe();
+        }
         published_connected_ = false;
         connected_ = false;
         cancel_session_work_locked();
@@ -950,7 +955,7 @@ private:
         if (error.empty()) {
             return;
         }
-        relink_stop_.note_link_lost(true);
+        relink_stop_.owe();
         ALPACA_LOG_WARN(kLogTag, "Disconnect: stopping the moving axis failed (" + error +
                                      "); the next Connect stops the mount first");
     }
@@ -1041,13 +1046,12 @@ private:
 
     // Motion the driver started that a relink must stop (one predicate for on_lost(), a control exchange's loss and
     // the Connect over a lost link): a GOTO, Park or FindHome, a jog, a pulse (running, holding or owing its
-    // turn-off), or a stop check running or ended unverified.
+    // turn-off). A stop that is not verified is on record already (relink_stop_).
     bool motion_owed_on_loss_locked() const {
         const auto now = clock_.now();
         return motion_slot_.running() || parking_ || goto_watch_.has_value() || jog_[0] || jog_[1] ||
                pulse_slot_[0].running() || pulse_slot_[1].running() || pulse_hold_[0].active(now) ||
-               pulse_hold_[1].active(now) || pulse_turn_off_owed_[0] || pulse_turn_off_owed_[1] ||
-               stop_slot_.running() || (stop_error_.has_value() && *stop_error_ == util::kStopNotVerifiedText);
+               pulse_hold_[1].active(now) || pulse_turn_off_owed_[0] || pulse_turn_off_owed_[1];
     }
 
     // Under mutex_: the state half of a loss, once per session. Cancels claims and slots (no join: this runs on the
@@ -1119,12 +1123,13 @@ private:
     // stop. TODO(rainbowastro-hw): whether :CL# reports a :Mx# move; the stillness of :GR#/:GD# covers it either way.
     void run_relink_stop_locked() {
         ALPACA_LOG_WARN(kLogTag,
-                        "The link was lost while the driver moved the mount; stopping it before anything else");
+                        "The last session left a motion or a stop that is not verified; stopping the mount before "
+                        "anything else");
         const Wire w = wire();
         const auto send_stop = [&] {
             const SendResult sent = w.call([](RainbowAstroProtocolWrapper& protocol) { return protocol.stop_all(); });
             if (!sent.ok()) {
-                throw_reply_failure_locked(sent, "Connect: the stop owed since the link was lost");
+                throw_reply_failure_locked(sent, "Connect: the stop owed since the last session");
             }
         };
         send_stop();
@@ -1454,11 +1459,13 @@ private:
         if (!connected_.load() || stopped()) return;
         const auto previous = polled_.read();
         const auto token = polled_.begin_poll();
+        const auto began = clock_.now();
         std::optional<PolledFrame> frame =
             sample_locked(lock, tick, previous ? previous->value : PolledFrame{}, yield, stopped);
         if (!frame) {
             return;
         }
+        relink_stop_.note_poll(frame->mount_slewing, {frame->ra_hours, frame->dec_degrees}, began);
         publish_frame_locked(token, *frame);
     }
 
@@ -2403,7 +2410,10 @@ public:
         if (goto_running) {
             ++expected_mme_;  // the MME this :Q# makes a running GoTo send is the driver's own (B.4)
         }
-        const SendResult sent = wire().call([](RainbowAstroProtocolWrapper& protocol) { return protocol.stop_all(); });
+        const SendResult sent =
+            motion_active_locked()
+                ? stop_motion_wire_locked()
+                : wire().call([](RainbowAstroProtocolWrapper& protocol) { return protocol.stop_all(); });
         if (!sent.ok()) {
             if (goto_running && expected_mme_ > 0) {
                 --expected_mme_;
@@ -2415,14 +2425,14 @@ public:
                                   AlpacaError::InvalidWhileParked);
         }
         const bool tracking_before = tracking_before_stop_locked();
-        const bool moving = motion_active_locked();
+        const bool moving = motion_active_locked() || relink_stop_.stop_owed();
         const bool slew_moved = slew_moved_locked();
         end_all_motion_locked();
         clear_kept_errors_locked();
         if (!moving) {
-            // Nothing the driver started and no GOTO the mount reports: no stop check, so Slewing stays false. The
-            // :Q# may still have dropped Tracking, which the stop check would have put back (ConformU calls AbortSlew
-            // on an idle tracking mount).
+            // Nothing the driver started, no GOTO the mount reports and no earlier stop that is not verified: no stop
+            // check, so Slewing stays false. The :Q# may still have dropped Tracking, which the stop check would have
+            // put back (ConformU calls AbortSlew on an idle tracking mount).
             end_stop_check_locked();
             ALPACA_LOG_INFO(kLogTag, "AbortSlew: the mount was told to stop (:Q#); it was not moving");
             keep_tracking_after_stop_locked(tracking_before, "AbortSlew");
@@ -2480,6 +2490,9 @@ public:
         check_connected();
         refuse_while_faulted_locked("Park");
         if (at_park_ || parking_) {
+            // #4029: an earlier stop is not for this Park. The one of the GOTO that it replaces stays owed until the
+            // park slew has gone out.
+            if (at_park_ || (goto_watch_ && goto_watch_->dispatch_seq != 0)) relink_stop_.stop_sent();
             return;
         }
         const bool pre_stop = goto_or_mount_slewing_locked() || motion_slot_.live();
@@ -2515,8 +2528,7 @@ public:
             if (dispatched) {
                 ++expected_mme_;
             }
-            const SendResult sent =
-                wire().call([](RainbowAstroProtocolWrapper& protocol) { return protocol.stop_all(); });
+            const SendResult sent = stop_motion_wire_locked();
             if (!sent.ok()) {
                 if (dispatched && expected_mme_ > 0) {
                     --expected_mme_;
@@ -3082,9 +3094,21 @@ private:
         keep_motion_failure_locked(claim, family, text, client_caused);
     }
 
-    // A verified stop the driver's own :Q# made: an MME read within kExpectedMmeWindow from now is still its own.
-    void note_driver_stop_verified() {
+    // :Q# for a motion. The stop is owed until a check verifies it, sent or not (relink_stop_, #4029).
+    SendResult stop_motion_wire_locked() {
+        const auto owe = [this](SendResult sent) {
+            relink_stop_.owe(sent.ok() ? std::optional(clock_.now()) : std::nullopt);
+            return sent;
+        };
+        return owe(wire().call([](RainbowAstroProtocolWrapper& protocol) { return protocol.stop_all(); }));
+    }
+
+    // A verified stop the driver's own :Q# made: an MME read within kExpectedMmeWindow from now is still its own. A
+    // stop that a newer owner of the mount sent meanwhile stays owed.
+    void note_driver_stop_verified(const util::OperationContext& ctx, const util::MotionClaim& claim) {
+        seams_.motion("driver_stop_verified");
         StateLock lock(lock_gate_, StateLock::Mode::State);
+        if (owns_motion_locked(claim, ctx)) relink_stop_.stop_sent();
         if (expected_mme_ > 0) {
             expected_mme_window_.arm(clock_.now(), kExpectedMmeWindow);
         }
@@ -3372,6 +3396,7 @@ private:
         plan.dispatched_at = now;
         plan.deadline.arm(now, plan.budget);
         slew_hold_.arm(now, plan.family == MotionFamily::Home ? kHomeStartGrace : kSlewStartGrace);
+        relink_stop_.stop_sent();  // #4029: a stop from before it is not for this motion
     }
 
     // With the client I/O lock released (`io` is re-taken only for a refused start): the body on motion_slot_. A
@@ -3389,8 +3414,7 @@ private:
                 if (dispatched) {
                     ++expected_mme_;
                 }
-                const SendResult sent =
-                    wire().call([](RainbowAstroProtocolWrapper& protocol) { return protocol.stop_all(); });
+                const SendResult sent = stop_motion_wire_locked();
                 text += sent.ok() ? std::string("; the mount was stopped") : "; the stop failed: " + reply_reason(sent);
                 motion_owner_.cancel(util::MotionOwner::kBothAxes);
                 drop_goto_watch_locked();
@@ -3484,7 +3508,7 @@ private:
             ++expected_mme_;
             mme.armed = true;
         }
-        const SendResult sent = wire().call([](RainbowAstroProtocolWrapper& protocol) { return protocol.stop_all(); });
+        const SendResult sent = stop_motion_wire_locked();
         if (!sent.ok()) {
             throw_reply_failure_locked(sent, who + " stop");
         }
@@ -3516,8 +3540,7 @@ private:
             keep_motion_failure(claim, plan.family, plan.who + " failed: " + e.what());
             return false;
         }
-        note_driver_stop_verified();
-        seams_.motion("park_after_pre_stop");
+        note_driver_stop_verified(ctx, claim);
         return true;
     }
 
@@ -3590,7 +3613,7 @@ private:
                 if (!util::enforce_motion_deadline(ctx, clock_, plan.deadline, hooks, deadline_text)) return;
             } catch (const AlpacaException& e) {
                 if (e.what() == deadline_text) {
-                    note_driver_stop_verified();
+                    note_driver_stop_verified(ctx, claim);
                 }
                 keep_motion_failure(claim, plan.family, e.what());
                 return;
@@ -3604,7 +3627,7 @@ private:
             if (!util::run_verified_stop(ctx, clock_, hooks)) {
                 return;
             }
-            note_driver_stop_verified();
+            note_driver_stop_verified(ctx, claim);
             keep_motion_failure(claim, plan.family, text + "; the driver stopped the mount");
         } catch (const AlpacaException& e) {
             keep_motion_failure(claim, plan.family, text + "; " + e.what());
@@ -3907,6 +3930,14 @@ private:
     // start the slot refuses is logged: the stop went out, the check is the safety net.
     void start_stop_check(const StopCheck& check) noexcept {
         seams_.motion("abort_before_verify");
+        // Held across the epoch check and stop_slot_.start(), so an older check never takes the place of a newer one
+        // (issue #4057). Only a newer epoch skips the start: a MoveAxis(axis, 0) on an idle axis takes the axis but
+        // starts no check, so the hold armed for this one stays.
+        const std::lock_guard<std::mutex> start_lock(stop_check_start_mutex_);
+        {
+            StateLock lock(lock_gate_, StateLock::Mode::State);
+            if (stop_epoch_ != check.epoch) return;
+        }
         try {
             stop_slot_.start([this, check](util::OperationContext& ctx) { run_stop_check(ctx, check); });
         } catch (const std::exception& e) {
@@ -3981,6 +4012,7 @@ private:
             seams_.motion("stop_check_before_restore");
             ClientIo io(*this);
             if (!owns_stop_check_locked(check, ctx)) return;
+            relink_stop_.stop_sent();
             (void)restore_written_presets_locked();
             const Wire w = wire();
             std::optional<bool> tracking_now;
@@ -4236,7 +4268,7 @@ private:
         }
         if (goto_watch_.has_value() || motion_slot_.live()) {
             ++expected_mme_;
-            const SendResult sent = w.call([](RainbowAstroProtocolWrapper& protocol) { return protocol.stop_all(); });
+            const SendResult sent = stop_motion_wire_locked();
             if (!sent.ok()) {
                 if (expected_mme_ > 0) {
                     --expected_mme_;
@@ -4855,6 +4887,9 @@ private:
     std::optional<std::pair<double, double>> axis_rate_range_;
     RateRegister rates_;
     util::MotionOwner motion_owner_;
+    // The next Connect stops the mount first: a motion ran when the link was lost, or a :Q# for a motion is not
+    // verified (#4029). A verified stop, polls of a mount at rest or an accepted GOTO, Park or FindHome end it, a
+    // Disconnect does not. Under mutex_.
     util::RelinkMotionStop relink_stop_;
     std::optional<GotoWatch> goto_watch_;
     std::optional<KeptMotionError> motion_error_;
@@ -4872,6 +4907,7 @@ private:
     std::optional<bool> tracking_before_move_;
     int expected_mme_ = 0;  // MME frames the driver's own :Q# will cause (B.4)
     util::HoldWindow expected_mme_window_;
+    std::mutex stop_check_start_mutex_;  // orders a newer stop check's start after an older one's (issue #4057)
     std::uint64_t stop_epoch_ = 0;
     std::optional<std::uint64_t> stop_check_epoch_;  // the epoch the running stop check started with
     bool loss_noted_ = false;

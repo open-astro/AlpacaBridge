@@ -1361,6 +1361,38 @@ TEST_CASE("PrimaLuceLab Focuser Driver - a refused superseding move leaves the e
     }
 }
 
+// Issue #3922: a failed write read as an unanswered command, so the Move returned and IsMoving read true.
+TEST_CASE("PrimaLuceLab Focuser Driver - a Move or a Halt that was never written throws, and no move starts",
+          "[primalucelab][focuser][unit]") {
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    auto driver = connected_focuser(fake, clock);
+    SECTION("Move at rest") {
+        const alpacacore::test::RefusedWrite refused("\"GOTO\"");
+        require_alpaca_error([&] { driver->move(5000); }, AlpacaError::DriverException);
+        CHECK_FALSE(driver->get_is_moving());
+    }
+    SECTION("Move over an earlier move") {
+        fake.set_start_delay_polls(1 << 20);  // the motor never starts
+        driver->move(5000);
+        const alpacacore::test::RefusedWrite refused("\"GOTO\"");
+        require_alpaca_error([&] { driver->move(7000); }, AlpacaError::DriverException);
+        CHECK(driver->get_is_moving());  // the start hold of the first move, which is still judged:
+        clock.advance(std::chrono::milliseconds(2100));
+        CHECK(driver->get_is_moving());
+        clock.advance(std::chrono::milliseconds(1600));
+        std::string message;
+        CHECK(alpacacore::test::error_code_of([&] { (void)driver->get_is_moving(); }, &message) ==
+              static_cast<int>(AlpacaError::DriverException));
+        CHECK(message == "Focuser stopped at 1000, 4000 steps from the target 5000");
+    }
+    SECTION("Halt") {
+        const alpacacore::test::RefusedWrite refused("\"MOT_STOP\"");
+        require_alpaca_error([&] { driver->halt(); }, AlpacaError::DriverException);
+    }
+    CHECK(driver->get_connected());
+}
+
 // Falsified by: primalucelab_focuser_driver.cpp seams_for_testing() casting without a check.
 TEST_CASE("PrimaLuceLab Focuser Driver - the test seams refuse another vendor's focuser",
           "[primalucelab][focuser][unit]") {

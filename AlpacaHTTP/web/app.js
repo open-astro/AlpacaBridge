@@ -14,8 +14,7 @@
 const API_BASE = '';
 const LOGGING_ENDPOINT = '/management/v1/loglevel';
 const LOG_FILES_ENDPOINT = '/management/v1/logfiles';
-const QUIET_LOG_LEVEL = 'WARNING';
-const LOG_LEVEL_ORDER = ['TRACE', 'DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'];
+
 const FILTERWHEEL_CUSTOM_VALUE = '__custom__';
 const FILTERWHEEL_PRESET_OPTIONS = [
     { value: 'Luminance', label: 'Luminance (L)', aliases: ['L', 'lum', 'luminance'] },
@@ -76,119 +75,70 @@ FILTERWHEEL_PRESET_OPTIONS.forEach(option => {
     });
 });
 
-function normalizeLogLevel(level) {
-    return String(level || '').trim().toUpperCase();
-}
-
-function resolveLogLevel(level) {
-    const normalized = normalizeLogLevel(level);
-    return LOG_LEVEL_ORDER.includes(normalized) ? normalized : QUIET_LOG_LEVEL;
-}
-
-function getLogLevelIndex(level) {
-    return LOG_LEVEL_ORDER.indexOf(normalizeLogLevel(level));
-}
-
+// The log level is one choice: the least severe message that is still written.
 function getLogLevelToggles() {
-    return Array.from(document.querySelectorAll('#log-level-toggles input[data-level]'));
+    return Array.from(document.querySelectorAll('#log-level-toggles button'));
 }
 
-function setLogControlsDisabled(disabled) {
-    getLogLevelToggles().forEach(toggle => {
-        toggle.disabled = disabled;
-    });
-}
 
-function ensureLogLevelToggles(supportedLevels) {
+// Draws the levels the server supports (once) and marks the one in use.
+function syncLogControls(payload) {
+    const choices = logLevelChoices(payload.SupportedLevels || payload.supportedLevels);
+    const level = String(payload.Level || payload.level || '').toUpperCase();
     const container = document.getElementById('log-level-toggles');
-    if (!container) {
+    if (container.childElementCount !== choices.length) {
+        container.replaceChildren(...choices.map(choice => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.dataset.level = choice.level;
+            button.textContent = choice.name;
+            button.addEventListener('click', () => requestLogLevelUpdate(choice.level));
+            return button;
+        }));
+    }
+    getLogLevelToggles().forEach(button => {
+        button.setAttribute('aria-pressed', button.dataset.level === level ? 'true' : 'false');
+    });
+    const current = choices.find(choice => choice.level === level);
+    document.getElementById('log-level-status').textContent = current ? current.note : `Current log level: ${level || 'unknown'}`;
+}
+
+// The loglevel endpoint's answer, read (no level) or set.
+async function fetchLogLevel(level) {
+    const response = await fetch(API_BASE + LOGGING_ENDPOINT, level ? {
+        method: 'PUT',
+        headers: {
+            'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ level })
+    } : undefined);
+    if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`);
+    }
+    const data = await response.json().catch(() => {
+        throw new Error('Invalid JSON response from server');
+    });
+    if (data.ErrorNumber !== 0) {
+        throw new Error(data.ErrorMessage || 'Unknown server error');
+    }
+    return parseResponseValue(data.Value) || {};
+}
+
+// One change at a time. The buttons are not disabled meanwhile: that would take the keyboard focus away.
+let logLevelBusy = false;
+
+async function requestLogLevelUpdate(level) {
+    if (logLevelBusy) {
         return;
     }
-
-    const normalizedLevels = Array.isArray(supportedLevels)
-        ? supportedLevels.map(normalizeLogLevel)
-        : LOG_LEVEL_ORDER.slice();
-    const orderedLevels = LOG_LEVEL_ORDER.filter(level => normalizedLevels.includes(level));
-
-    container.innerHTML = '';
-    orderedLevels.forEach(level => {
-        const labelText = level === 'WARNING'
-            ? 'Warning'
-            : level.charAt(0) + level.slice(1).toLowerCase();
-        const label = document.createElement('label');
-        label.className = 'log-level-toggle';
-        label.innerHTML = `
-            <input type="checkbox" data-level="${level}">
-            <span>${labelText}</span>
-        `;
-        container.appendChild(label);
-    });
-
-    getLogLevelToggles().forEach(toggle => {
-        toggle.addEventListener('change', handleLogLevelToggleChange);
-    });
-}
-
-function applyLogLevelSelection(minLevel) {
-    const resolved = resolveLogLevel(minLevel);
-    const minIndex = getLogLevelIndex(resolved);
-    getLogLevelToggles().forEach(toggle => {
-        const idx = getLogLevelIndex(toggle.dataset.level);
-        toggle.checked = idx >= minIndex && idx !== -1;
-    });
-}
-
-function syncLogControls(level, supportedLevels) {
-    const resolved = resolveLogLevel(level);
-    ensureLogLevelToggles(supportedLevels);
-    applyLogLevelSelection(resolved);
-    return resolved;
-}
-
-async function requestLogLevelUpdate(desiredLevel) {
-    const statusEl = document.getElementById('log-level-status');
-    if (!statusEl) {
-        return;
-    }
-
-    const resolvedLevel = resolveLogLevel(desiredLevel);
-    setLogControlsDisabled(true);
-    statusEl.textContent = 'Updating log settings...';
-
+    logLevelBusy = true;
     try {
-        const response = await fetch(API_BASE + LOGGING_ENDPOINT, {
-            method: 'PUT',
-            headers: {
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({ level: resolvedLevel })
-        });
-
-        if (!response.ok) {
-            throw new Error(`HTTP error! status: ${response.status}`);
-        }
-
-        const text = await response.text();
-        let data;
-        try {
-            data = JSON.parse(text);
-        } catch (e) {
-            throw new Error('Invalid JSON response from server');
-        }
-
-        if (data.ErrorNumber !== 0) {
-            throw new Error(data.ErrorMessage || 'Unknown server error');
-        }
-
-        const payload = parseResponseValue(data.Value) || {};
-        const supportedLevels = payload.SupportedLevels || payload.supportedLevels || null;
-        const level = syncLogControls(payload.Level || payload.level || resolvedLevel, supportedLevels);
-        statusEl.textContent = `Current log level: ${level}`;
+        syncLogControls({ Level: level, ...await fetchLogLevel(level) });
     } catch (error) {
-        statusEl.textContent = `Failed to update log level: ${error.message}`;
         await loadLogSettings();
+        document.getElementById('log-level-status').textContent = `Failed to update log level: ${error.message}`;
     } finally {
-        setLogControlsDisabled(false);
+        logLevelBusy = false;
     }
 }
 
@@ -265,7 +215,7 @@ function promptDialog(options) {
 }
 
 // A short result line at the bottom of the screen. Success toasts go after
-// TOAST_MS; an error toast stays until dismissed, so it cannot be missed.
+// TOAST_MS; an error or a warning stays until dismissed, so it cannot be missed.
 const TOAST_MS = 5000;
 
 function showToast(message, kind) {
@@ -275,7 +225,7 @@ function showToast(message, kind) {
     }
     const isError = kind === 'error';
     const toast = document.createElement('div');
-    toast.className = 'toast' + (isError ? ' toast-error' : '');
+    toast.className = 'toast' + (isError || kind === 'warning' ? ' toast-' + kind : '');
     toast.setAttribute('role', isError ? 'alert' : 'status');
     const text = document.createElement('span');
     text.textContent = message;
@@ -287,7 +237,7 @@ function showToast(message, kind) {
     close.addEventListener('click', () => toast.remove());
     toast.append(text, close);
     region.appendChild(toast);
-    if (!isError) {
+    if (!isError && kind !== 'warning') {
         setTimeout(() => toast.remove(), TOAST_MS);
     }
 }
@@ -328,6 +278,10 @@ function showFieldError(field, message) {
     const clear = () => clearFieldError(el);
     el.addEventListener('input', clear, { once: true });
     el.addEventListener('change', clear, { once: true });
+    const fold = el.closest && el.closest('details');
+    if (fold) {
+        fold.open = true;
+    }
     el.focus();
 }
 
@@ -357,65 +311,77 @@ function clearFieldErrors(form) {
 }
 
 // Tab management
-// The tab bar is a WAI-ARIA tablist (issue #1764): aria-selected marks the
-// open tab, only it is in the Tab order, and the arrow keys, Home and End move
-// between tabs (nextTabIndex() in format.js).
+// The menu is a list of links (issue #1764: reachable by keyboard, with
+// aria-current on the open one). Each has an address of its own (#logs), so
+// the Back button works and a page can be opened directly; WiFi, Updates and
+// Logs are places on the This box page. menuView() in format.js holds the map.
 function initTabs() {
-    const tabs = Array.from(document.querySelectorAll('.tabs [role="tab"]'));
-    tabs.forEach((tab, index) => {
-        tab.addEventListener('keydown', event => {
-            const next = nextTabIndex(index, event.key, tabs.length);
-            if (next === null) {
-                return;
-            }
-            event.preventDefault();
-            showTab(tabs[next].dataset.tab);
-            tabs[next].focus();
-        });
+    document.addEventListener('click', event => {
+        const link = event.target.closest('a[data-view]');
+        if (!link || event.ctrlKey || event.metaKey || event.shiftKey || event.button !== 0) {
+            return;
+        }
+        event.preventDefault();
+        openView(link.dataset.view);
     });
+    // Back, Forward and an address typed by hand. pushState() fires no hashchange.
+    // Back to a half-filled Add form keeps it; an edit that was left is over.
+    window.addEventListener('hashchange', () => openView(window.location.hash, {
+        fromAddress: true, preserveForm: document.getElementById('device-form').dataset.editing !== 'true' }));
+    if (menuView(window.location.hash)) {
+        openView(window.location.hash, { fromAddress: true, firstLoad: true });
+    }
+}
+
+function openView(name, options) {
+    const view = menuView(name) || menuView('devices');
+    showTab(view.tab, { ...options, section: view.section });
+    // Gear plugged in since the last look shows up when the user comes to set it up. The first load asks by itself.
+    if (!(options && options.firstLoad)) {
+        lookForGearHere();
+    }
 }
 
 function showTab(tabName, options) {
-    // Hide all tabs
+    const { section = '', preserveForm = false, fromAddress = false, firstLoad = false } = options || {};
     document.querySelectorAll('.tab-content').forEach(tab => {
         tab.classList.remove('active');
     });
-    // Show selected tab. Mark the matching tab button active by name rather
-    // than relying on the global `event`, so showTab works when called
-    // programmatically (e.g. after a successful add, or from an edit flow).
-    // Matched on the exact data-tab value, so a future tab whose name is a
-    // prefix of another ('configure' vs 'configure-advanced') cannot activate
-    // the wrong button.
-    document.getElementById(tabName + '-tab').classList.add('active');
-    document.querySelectorAll('.tab').forEach(btn => {
-        const selected = btn.dataset.tab === tabName;
-        btn.classList.toggle('active', selected);
-        btn.setAttribute('aria-selected', selected ? 'true' : 'false');
-        btn.tabIndex = selected ? 0 : -1;
+    const panel = document.getElementById(tabName + '-tab');
+    panel.classList.add('active');
+    editAsked = null;
+    const viewName = menuViewName(tabName, section);
+    document.querySelectorAll('.tab').forEach(link => {
+        const selected = link.dataset.view === viewName;
+        link.classList.toggle('active', selected);
+        if (selected) {
+            link.setAttribute('aria-current', 'page');
+        } else {
+            link.removeAttribute('aria-current');
+        }
     });
 
-    // Opening the Configure tab fresh starts a clean "Add Device" form so a
-    // previously edited/half-filled device's settings never leak in. Edit
-    // flows populate the form first and pass {preserveForm: true} to skip this.
-    if (tabName === 'configure' && !(options && options.preserveForm)) {
+    // Opening the Add page fresh starts a clean form so a previously
+    // edited/half-filled device's settings never leak in. Edit flows, which
+    // populate the form first, and Back pass {preserveForm: true} to skip this.
+    if (tabName === 'configure' && !preserveForm) {
         resetDeviceForm();
     }
 
-    // The global action bar's Refresh only makes sense where there is
-    // something to refresh - hide it on the Configure form.
-    const globalRefreshBtn = document.getElementById('global-refresh');
-    if (globalRefreshBtn) {
-        globalRefreshBtn.style.display = (tabName === 'configure') ? 'none' : '';
+    if (!fromAddress && window.location.hash !== '#' + viewName) {
+        window.history.pushState(null, '', '#' + viewName);
     }
-}
-
-// Refresh whatever the active tab shows.
-function globalRefresh() {
-    const serverTab = document.getElementById('server-tab');
-    if (serverTab && serverTab.classList.contains('active')) {
-        refreshServerInfo();
+    // Start at the top of the page, or at the asked section, and move the
+    // focus there so a keyboard or screen-reader user lands on its heading.
+    const target = section ? document.getElementById(section) : null;
+    if (target) {
+        target.scrollIntoView();
     } else {
-        refreshDevices();
+        window.scrollTo(0, 0);
+    }
+    const heading = (target || panel).querySelector(target ? 'h2' : 'h1');
+    if (heading && !firstLoad) {
+        heading.focus({ preventScroll: true });
     }
 }
 
@@ -711,238 +677,490 @@ function updateAutoNumbering() {
 
 // Persisted devices that did not register. They are not in the standard
 // configureddevices list (open-astro#576); this UI-only extension endpoint
-// serves them so the error card can still be edited or removed. A failure here
-// leaves the registered devices usable. `signal` (optional) aborts the request,
-// which then also answers an empty list.
+// serves them so their card can still be edited or removed. A failure here
+// leaves the registered devices usable and the failed ones on screen as they
+// are. `signal` (optional) aborts the request.
 async function fetchFailedDevices(signal) {
+    const known = () => currentDevices.filter(device => device.LoadError === true);
     try {
         const response = await fetch(API_BASE + '/management/v1/faileddevices?ts=' + Date.now(), { cache: 'no-store', signal });
-        if (!response.ok) return [];
+        if (!response.ok) return known();
         const data = await response.json();
-        if (data.ErrorNumber !== 0 || !Array.isArray(data.Value)) return [];
+        if (data.ErrorNumber !== 0 || !Array.isArray(data.Value)) return known();
         return data.Value;
     } catch (e) {
-        return [];
+        return known();
     }
 }
 
-// The loading state of the device list; index.html carries the same markup.
-const DEVICE_LIST_SKELETON = '<div class="device-card skeleton" role="status" aria-busy="true"><span class="skeleton-line skeleton-title"></span><span class="skeleton-line"></span><span class="visually-hidden">Loading devices</span></div>';
+// ---- Devices page ----
+// Drawn from currentDevices: a problem card for each device in error, then a
+// row for each other one, and the details of the picked device right after its
+// card or row. drawDevices() runs after every load and every status poll and
+// changes only what differs, so the open details, the scroll position and the
+// keyboard focus stay where they are.
 
-// Load devices
-async function loadDevices() {
-    const devicesList = document.getElementById('devices-list');
-    // Issue #1764: a skeleton row while the list loads, not a line of text.
-    devicesList.innerHTML = DEVICE_LIST_SKELETON;
+// 'loading' until the first listing, 'lost' while the box does not answer,
+// 'refused' while it answers without a list.
+let devicesPhase = 'loading';
+let devicesLoaded = false;
+// Why the last read of the list failed: the box's own words, or '' when it gave no answer.
+let devicesError = '';
+let devicesSkeletonHtml = '';
+let pickedDeviceKey = null;
+// The page picks a device itself only where the details have their own column.
+let pickedByHand = false;
+const detailsBeside = window.matchMedia('(min-width: 1181px)');
+// The card or row of each device on screen, and the one details element.
+const deviceNodes = new Map();
+let detailsNode = null;
 
-    try {
-        const response = await fetch(
-            API_BASE + '/management/v1/configureddevices?ts=' + Date.now(),
-            { cache: 'no-store' }
-        );
-        if (!response.ok) {
-            throw new Error(`HTTP error! status: ${response.status}`);
-        }
-        
-        // Get response as text first to debug any JSON parsing issues
-        const text = await response.text();
-        console.log('Raw response text:', text);
-        console.log('Response length:', text.length);
-        
-        let data;
-        try {
-            data = JSON.parse(text);
-        } catch (e) {
-            console.error('JSON parse error:', e);
-            console.error('Response text that failed to parse:', text);
-            devicesList.innerHTML = `<p class="error">Error loading devices: Invalid JSON response from server. Response: ${escapeHtml(text.substring(0, 200))}</p>`;
-            return;
-        }
-        
-        if (data.ErrorNumber !== 0) {
-            devicesList.innerHTML = `<p class="error">Error: ${escapeHtml(data.ErrorMessage || 'Unknown error')}</p>`;
-            return;
-        }
+function deviceKey(device) {
+    return normalizeDeviceType(device.DeviceType) + ' ' + device.DeviceNumber;
+}
 
-        // Handle Value field - it can be a string (JSON), an array, or undefined
-        let devices = [];
-        
-        if (data.Value !== undefined && data.Value !== null) {
-            if (Array.isArray(data.Value)) {
-                // Already an array
-                devices = data.Value;
-            } else if (typeof data.Value === 'string') {
-                // JSON string - parse it
-                try {
-                    const parsed = JSON.parse(data.Value);
-                    if (Array.isArray(parsed)) {
-                        devices = parsed;
-                    } else {
-                        console.warn('Parsed Value is not an array:', parsed);
-                    }
-                } catch (e) {
-                    console.error('Failed to parse Value:', e, 'Value was:', data.Value);
-                    devicesList.innerHTML = `<p class="error">Error loading devices: Invalid JSON format</p>`;
-                    return;
-                }
-            } else {
-                console.warn('Unexpected Value type:', typeof data.Value, data.Value);
-            }
-        }
-        
-        devices = devices.concat(await fetchFailedDevices());
-        noteBridgeAnswered();  // the stale-data banner counts the age from this answer
+function deviceByKey(key) {
+    return currentDevices.find(device => deviceKey(device) === key) || null;
+}
 
-        if (devices.length === 0) {
-            currentDevices = [];
-            // Issue #1764: the empty state is a control, not directions.
-            devicesList.innerHTML = `
-                <div class="empty-state">
-                    <p>No devices configured</p>
-                    <button type="button" class="btn btn-primary empty-state-add" onclick="showTab('configure')">Add device</button>
-                </div>
-            `;
-            updateAutoNumbering();
-            return;
-        }
+// The server names a device that did not load after its vendor key, "zwo (failed to load)".
+function deviceName(device) {
+    return String((device.LoadError === true ? vendorName(device.Vendor) : device.DeviceName) || 'Unknown device');
+}
 
-        const orderMap = new Map(ALPACA_DEVICE_ORDER.map((type, index) => [type, index]));
-        const sortedDevices = devices.slice().sort((a, b) => {
-            const aType = normalizeDeviceType(a.DeviceType || a.deviceType);
-            const bType = normalizeDeviceType(b.DeviceType || b.deviceType);
-            const aOrder = orderMap.has(aType) ? orderMap.get(aType) : ALPACA_DEVICE_ORDER.length;
-            const bOrder = orderMap.has(bType) ? orderMap.get(bType) : ALPACA_DEVICE_ORDER.length;
-            if (aOrder !== bOrder) {
-                return aOrder - bOrder;
-            }
-            const aNumber = Number.isFinite(a.DeviceNumber) ? a.DeviceNumber : Number.parseInt(a.DeviceNumber, 10);
-            const bNumber = Number.isFinite(b.DeviceNumber) ? b.DeviceNumber : Number.parseInt(b.DeviceNumber, 10);
-            if (Number.isFinite(aNumber) && Number.isFinite(bNumber) && aNumber !== bNumber) {
-                return aNumber - bNumber;
-            }
-            const aName = (a.DeviceName || a.Name || '').toString().toLowerCase();
-            const bName = (b.DeviceName || b.Name || '').toString().toLowerCase();
-            return aName.localeCompare(bName);
-        });
+// "Mount 0"
+function deviceKind(device) {
+    return deviceTypeInfo(device.DeviceType).name + ' ' + device.DeviceNumber;
+}
 
-        currentDevices = sortedDevices;
-        devicesList.innerHTML = sortedDevices.map((device, index) => {
-            const config = device.Config || device.config || null;
-            const vendor = (device.Vendor || (config && config.vendor) || 'N/A').toString();
-            const settingsHtml = renderDeviceSettings(config);
-            const deviceName = device.DeviceName || device.Name || 'Unknown Device';
-            const hasLoadError = device.LoadError === true;
-            const status = deviceStatus(device);
-            return `
-            <div class="device-card collapsed${hasLoadError ? ' device-error' : ''}">
-                <div class="device-card-header">
-                    <h3><span class="status-dot status-${status.state}" role="img" data-device-type="${escapeHtml(device.DeviceType)}" data-device-number="${escapeHtml(String(device.DeviceNumber))}" title="${escapeHtml(status.text)}" aria-label="${escapeHtml(status.text)}"></span>${hasLoadError ? '&#x26a0; ' : ''}${escapeHtml(deviceName)}</h3>
-                    <button class="device-toggle" type="button" aria-expanded="false" data-device-index="${index}">
-                        <span class="device-toggle-icon" aria-hidden="true"></span>
-                        <span class="device-toggle-label">Details</span>
-                    </button>
-                </div>
-                <div class="device-info">
-                    <div class="info-item">
-                        <span class="info-label">Type</span>
-                        <span class="info-value">${escapeHtml(device.DeviceType)}</span>
-                    </div>
-                    <div class="info-item">
-                        <span class="info-label">Device Number</span>
-                        <span class="info-value">${device.DeviceNumber}</span>
-                    </div>
-                    <div class="info-item">
-                        <span class="info-label">Unique ID</span>
-                        <span class="info-value">${escapeHtml(device.UniqueID)}</span>
-                    </div>
-                    <div class="info-item">
-                        <span class="info-label">Vendor</span>
-                        <span class="info-value">${escapeHtml(vendor)}</span>
-                    </div>
-                    ${device.Description ? `
-                    <div class="info-item info-item-wide">
-                        <span class="info-label">Description</span>
-                        <span class="info-value">${escapeHtml(device.Description)}</span>
-                    </div>
-                    ` : ''}
-                    ${device.Firmware ? `
-                    <div class="info-item">
-                        <span class="info-label">Firmware</span>
-                        <span class="info-value">${escapeHtml(device.Firmware)}</span>
-                    </div>
-                    ` : ''}
-                    ${device.SdkVersion ? `
-                    <div class="info-item">
-                        <span class="info-label">SDK Version</span>
-                        <span class="info-value">${escapeHtml(device.SdkVersion)}</span>
-                    </div>
-                    ` : ''}
-                    ${device.LastConnectError ? `
-                    <div class="info-item info-item-wide">
-                        <span class="info-label">Last Connect Error</span>
-                        <span class="info-value info-value-error">${escapeHtml(device.LastConnectError)}</span>
-                    </div>
-                    ` : ''}
-                    ${device.RegistrationWarning ? `
-                    <div class="info-item info-item-wide">
-                        <span class="info-label">Registration Warning</span>
-                        <span class="info-value info-value-error">${escapeHtml(device.RegistrationWarning)}</span>
-                    </div>
-                    ` : ''}
-                </div>
-                ${settingsHtml}
-                ${showsCalibrationControls(device) ? `
-                <div class="calibration-controls" data-device-number="${escapeHtml(String(device.DeviceNumber))}">
-                    <div class="calibration-status" role="status" aria-live="polite">Checking calibration...</div>
-                    <div class="calibration-hint"></div>
-                    <div class="calibration-buttons">
-                        <button class="btn btn-secondary btn-small btn-calibrate" type="button" disabled>Calibrate</button>
-                        <button class="btn btn-danger btn-small btn-abort-calibration" type="button" disabled hidden>Abort</button>
-                    </div>
-                </div>
-                ` : ''}
-                <div class="device-actions">
-                    <button class="btn btn-secondary btn-small btn-edit-device" data-device-index="${index}" type="button">Edit</button>
-                    <button class="btn btn-danger btn-small btn-delete-device" data-device-index="${index}" type="button">Delete</button>
-                </div>
+// The set of devices on screen, and what they are called, so a change is noticed.
+// Two keys: many drivers learn the name of the model when an app connects them,
+// and that must not start a search for plugged-in gear, which can open a camera.
+function deviceSetKey() {
+    return JSON.stringify(currentDevices.map(device => [deviceKey(device), device.LoadError === true]));
+}
+
+function deviceNamesKey() {
+    return JSON.stringify(currentDevices.map(deviceName));
+}
+
+// True while the list on screen is the last known one, not the present one.
+function devicesStale() {
+    return devicesPhase === 'lost' || devicesPhase === 'refused';
+}
+
+function sortDevices(devices) {
+    const rank = device => {
+        const order = ALPACA_DEVICE_ORDER.indexOf(normalizeDeviceType(device.DeviceType));
+        return order < 0 ? ALPACA_DEVICE_ORDER.length : order;
+    };
+    return devices.slice().sort((a, b) => rank(a) - rank(b)
+        || (Number.parseInt(a.DeviceNumber, 10) || 0) - (Number.parseInt(b.DeviceNumber, 10) || 0)
+        || deviceName(a).localeCompare(deviceName(b)));
+}
+
+function iconHtml(name, small) {
+    return `<svg class="icon${small ? ' icon-small' : ''}" aria-hidden="true"><use href="#${escapeHtml(name)}"/></svg>`;
+}
+
+// Writes markup only when it differs from what this element was given last.
+function setHtml(element, html) {
+    if (element.drawnHtml !== html) {
+        element.drawnHtml = html;
+        element.innerHTML = html;
+    }
+}
+
+function stateWordHtml(words) {
+    return `<span class="state-word state-${words.state}"><span class="status-dot status-${words.state}`
+        + `${devicesStale() ? ' stale' : ''}" aria-hidden="true"></span>${words.word}</span>`;
+}
+
+// "Mount 0, 1 app using it": the second line of a device where its state has no line of its own.
+function kindLineHtml(device, words) {
+    return escapeHtml(deviceKind(device)).replace(/ (?=\S+$)/, '&nbsp;') + (words.line ? `<span class="device-line-after">, <span>${
+        escapeHtml(words.line.charAt(0).toLowerCase() + words.line.slice(1))}</span></span>` : '');
+}
+
+function deviceRowHtml(device) {
+    const words = deviceWords(device, devicesStale());
+    const warning = device.RegistrationWarning ? '<span class="device-note">Has a setup warning</span>' : '';
+    return `<span class="device-row-line">
+        <span class="icon-tile">${iconHtml(deviceTypeInfo(device.DeviceType).icon)}</span>
+        <span class="device-title"><strong>${escapeHtml(deviceName(device))}</strong>
+            <span class="dim">${kindLineHtml(device, words)}</span>${warning}</span>
+        <span class="device-state">${stateWordHtml(words)} <span class="device-line">${escapeHtml(words.line)}</span></span>
+        <span class="device-row-more">${iconHtml('i-chevron')}</span>
+    </span>`;
+}
+
+function createDeviceRow(key) {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'device-row';
+    row.dataset.deviceKey = key;
+    row.addEventListener('click', () => pickDevice(key));
+    return row;
+}
+
+function drawDeviceRow(row, device, picked) {
+    row.classList.toggle('is-picked', picked);
+    row.setAttribute('aria-expanded', picked ? 'true' : 'false');
+    setHtml(row, deviceRowHtml(device));
+}
+
+function createProblemCard(key) {
+    const card = document.createElement('section');
+    card.className = 'problem-card';
+    card.dataset.deviceKey = key;
+    card.innerHTML = `<div class="problem-what"></div>
+        <div class="problem-help">
+            <h3>What to do</h3>
+            <ol class="problem-steps"></ol>
+            <div class="problem-actions">
+                <button type="button" class="btn problem-show"></button>
+                <a class="btn problem-logs" href="#logs" data-view="logs"></a>
             </div>
-        `;
-        }).join('');
+        </div>`;
+    card.querySelector('.problem-show').addEventListener('click', () => {
+        pickDevice(key);
+        // Beside the list the details may be out of sight of the card: go there.
+        if (detailsBeside.matches && detailsNode) {
+            detailsNode.querySelector('h2').focus();
+        }
+    });
+    return card;
+}
 
-        document.querySelectorAll('.btn-edit-device').forEach(button => {
-            button.addEventListener('click', handleEditDeviceClick);
-        });
-        document.querySelectorAll('.btn-delete-device').forEach(button => {
-            button.addEventListener('click', handleDeleteDeviceClick);
-        });
-        document.querySelectorAll('.device-toggle').forEach(button => {
-            button.addEventListener('click', () => {
-                const card = button.closest('.device-card');
-                if (!card) {
-                    return;
-                }
-                const isCollapsed = card.classList.toggle('collapsed');
-                button.setAttribute('aria-expanded', isCollapsed ? 'false' : 'true');
-            });
-        });
-        document.querySelectorAll('.calibration-controls').forEach(initCalibrationControls);
+function drawProblemCard(card, device, picked) {
+    const words = deviceWords(device, devicesStale());
+    const problem = problemText(device);
+    // Drivers write from three words to three lines: long ones get a smaller size.
+    const size = problem.title.length > 140 ? ' is-very-long' : problem.title.length > 60 ? ' is-long' : '';
+    card.classList.toggle('is-picked', picked);
+    card.setAttribute('aria-label', deviceName(device) + ', ' + words.word);
+    setHtml(card.querySelector('.problem-what'), `<div class="problem-head">
+            <span class="icon-tile">${iconHtml(deviceTypeInfo(device.DeviceType).icon)}</span>
+            <div class="device-title"><h2>${escapeHtml(deviceName(device))}</h2>
+                <span class="dim">${escapeHtml(deviceKind(device))}</span></div>
+            ${stateWordHtml(words)}
+        </div>
+        <p class="problem-text${size}">${escapeHtml(problem.title)}</p>
+        ${problem.more ? `<p class="problem-more">${escapeHtml(problem.more)}</p>` : ''}`);
+    setHtml(card.querySelector('.problem-steps'),
+            problemHelp(device).steps.map(step => `<li>${escapeHtml(step)}</li>`).join(''));
+    // Several cards can show: heard without the card around it, a button needs its device's name.
+    const ofDevice = `<span class="visually-hidden"> for ${escapeHtml(deviceName(device))}</span>`;
+    const show = card.querySelector('.problem-show');
+    setHtml(show, (picked && !detailsBeside.matches ? 'Hide details' : 'Show details') + ofDevice);
+    setHtml(card.querySelector('.problem-logs'), 'Open logs' + ofDevice);
+    show.setAttribute('aria-expanded', picked ? 'true' : 'false');
+}
+
+// One details element at a time: another device, or none, removes it, which
+// also ends its calibration poll.
+function createDeviceDetails(key) {
+    const details = document.createElement('section');
+    details.id = 'device-details';
+    details.className = 'device-details';
+    details.dataset.deviceKey = key;
+    details.innerHTML = `<div class="details-inner">
+        <div class="details-head"><span class="icon-tile"></span>
+            <div class="device-title"><h2 tabindex="-1"></h2><span class="dim details-line"></span></div></div>
+        <div class="details-state"></div>
+        <div class="details-bar"><h3>Settings</h3>
+            <button type="button" class="btn btn-edit-device">${iconHtml('i-edit', true)}<span>Edit</span></button></div>
+        <div class="details-settings"></div>
+        <h3>About this device</h3>
+        <div class="details-about"></div>
+        <div class="details-calibration"></div>
+        <div class="details-delete">
+            <button type="button" class="btn btn-danger btn-delete-device">${iconHtml('i-trash', true)}Delete</button></div>
+    </div>`;
+    details.querySelector('.btn-edit-device').addEventListener('click', () => handleEditDeviceClick(key));
+    details.querySelector('.btn-delete-device').addEventListener('click', () => handleDeleteDeviceClick(key));
+    return details;
+}
+
+function drawDeviceDetails(details, device) {
+    const words = deviceWords(device, devicesStale());
+    const config = extractDeviceConfig(device);
+    const part = name => details.querySelector(name);
+    details.classList.toggle('is-problem', words.state === 'error');
+    details.setAttribute('aria-label', 'Details of ' + deviceName(device));
+    setHtml(part('.icon-tile'), iconHtml(deviceTypeInfo(device.DeviceType).icon));
+    setHtml(part('h2'), escapeHtml(deviceName(device)));
+    setHtml(part('.details-line'), kindLineHtml(device, words));
+    setHtml(part('.details-state'), `<span class="dim">Status</span>${stateWordHtml(words)}`);
+    // Reading the labels off the form is the one costly part, so it runs only for changed settings.
+    const configKey = JSON.stringify(config);
+    if (details.dataset.config !== configKey) {
+        details.dataset.config = configKey;
+        setHtml(part('.details-settings'), renderDeviceSettings(config) || '<p class="dim">Nothing to set for this device.</p>');
+    }
+    setHtml(part('.details-about'), deviceFactsHtml([
+        ['ASCOM type', device.DeviceType],
+        ['Device number', device.DeviceNumber],
+        ['Vendor', vendorName(device.Vendor || (config && config.vendor))],
+        ['Unique ID', device.UniqueID],
+        ['Description', device.Description],
+        ['Firmware', device.Firmware],
+        ['SDK version', device.SdkVersion],
+        ['Last connect error', device.LastConnectError],
+        ['Link problem', device.LinkFault],
+        ['Setup warning', device.RegistrationWarning],
+    ]));
+    // A connect or a disconnect changes what the motor can answer: start over.
+    const calibration = part('.details-calibration');
+    const calibrationKey = showsCalibrationControls(device) ? 'connected: ' + device.Connected : '';
+    if (calibration.dataset.shown !== calibrationKey) {
+        calibration.dataset.shown = calibrationKey;
+        calibration.innerHTML = calibrationKey ? `<div class="calibration-controls" data-device-number="${escapeHtml(device.DeviceNumber)}">
+            <h3>Calibration</h3>
+            <div class="calibration-status" role="status" aria-live="polite">Checking calibration...</div>
+            <div class="calibration-hint"></div>
+            <div class="calibration-buttons">
+                <button class="btn btn-calibrate" type="button" disabled>Calibrate</button>
+                <button class="btn btn-danger btn-abort-calibration" type="button" disabled hidden>Abort</button>
+            </div>
+        </div>` : '';
+    }
+}
+
+// Opens the details of a device. Under the list's own rows (a narrow screen) a second press closes them.
+function pickDevice(key) {
+    editAsked = null;
+    pickedDeviceKey = pickedDeviceKey === key && !detailsBeside.matches ? null : key;
+    pickedByHand = pickedDeviceKey !== null;
+    drawDevices();
+    // Details that closed above can have moved this one off the screen.
+    deviceNodes.get(key).scrollIntoView({ block: 'nearest' });
+}
+
+function settlePickedDevice() {
+    if (pickedDeviceKey !== null && !deviceByKey(pickedDeviceKey)) {
+        pickedDeviceKey = null;
+        pickedByHand = false;
+    }
+    if (!detailsBeside.matches && !pickedByHand) {
+        pickedDeviceKey = null;
+    } else if (pickedDeviceKey === null && detailsBeside.matches) {
+        const first = currentDevices.find(device => deviceStatus(device).state !== 'error') || currentDevices[0];
+        pickedDeviceKey = first ? deviceKey(first) : null;
+    }
+}
+
+// The headline, the number in the menu and the rig's state line.
+function drawDeviceTotals() {
+    const summary = deviceSummary(currentDevices);
+    const headline = devicesHeadline(summary, devicesPhase);
+    // A number and its word stay on one line.
+    setHtml(document.getElementById('devices-title'), escapeHtml(headline.text).replace(/(\d) /g, '$1&nbsp;')
+        + (headline.attention ? `<span class="attention">${escapeHtml(headline.attention)}</span>` : ''));
+    document.getElementById('devices-tab').classList.toggle('is-empty', devicesLoaded && summary.total === 0);
+    document.getElementById('menu-device-count').textContent = devicesLoaded ? String(summary.total) : '';
+    const rig = rigStatusLine(summary, devicesPhase);
+    document.getElementById('rig-status').hidden = devicesPhase === 'loading';
+    document.getElementById('rig-status-shape').className = 'status-dot status-' + rig.state;
+    document.getElementById('rig-status-text').textContent = rig.text;
+}
+
+// Issue #1764: the empty state is a control, not directions. drawEmptyRig() in
+// add_page.js fills in what the last look for plugged-in gear came to.
+const DEVICES_EMPTY_HTML = `<div class="empty-state">
+        <p class="empty-state-text">Plug your gear into this box, then press Look again. For a mount on WiFi or a weather station, pick it yourself.</p>
+        <div class="empty-state-actions">
+            <button type="button" class="btn btn-primary empty-state-add" onclick="openView('add')">Add device</button>
+            <button type="button" class="btn plugged-in-again" onclick="lookAgain()">${iconHtml('i-again', true)}<span>Look again</span></button>
+        </div>
+        <p class="empty-state-note" role="status"></p>
+    </div>`;
+
+// The headline over it says what is wrong. The status poll keeps asking.
+function devicesErrorHtml() {
+    const refused = devicesPhase === 'refused';
+    return `<div class="devices-error" role="alert">
+        <p>${refused ? 'This box answered: ' + escapeHtml(devicesError)
+            : 'Check that this box is on and that you are on its network. This page keeps trying.'}</p>
+        <div class="devices-error-actions">
+            <button type="button" class="btn devices-retry" onclick="loadDevices()">Try again</button>
+            ${refused ? '<a class="btn" href="#logs" data-view="logs">Open logs</a>' : ''}
+        </div>
+    </div>`;
+}
+
+function drawDevices() {
+    const list = document.getElementById('devices-list');
+    settlePickedDevice();
+    drawDeviceTotals();
+    if (currentDevices.length === 0) {
+        const hadFocus = list.contains(document.activeElement);
+        deviceNodes.clear();
+        detailsNode = null;
+        setHtml(list, devicesLoaded ? DEVICES_EMPTY_HTML : devicesStale() ? devicesErrorHtml() : devicesSkeletonHtml);
+        if (hadFocus && !list.contains(document.activeElement)) {
+            document.getElementById('devices-title').focus({ preventScroll: true });
+        }
+        return;
+    }
+
+    const problems = [];
+    const rows = [];
+    const inUse = new Set();
+    for (const device of currentDevices) {
+        const key = deviceKey(device);
+        const isProblem = deviceStatus(device).state === 'error';
+        const picked = key === pickedDeviceKey;
+        const group = isProblem ? problems : rows;
+        let node = deviceNodes.get(key);
+        if (!node || node.classList.contains('problem-card') !== isProblem) {
+            node = isProblem ? createProblemCard(key) : createDeviceRow(key);
+            deviceNodes.set(key, node);
+        }
+        (isProblem ? drawProblemCard : drawDeviceRow)(node, device, picked);
+        inUse.add(key);
+        group.push(node);
+        if (picked) {
+            if (!detailsNode || detailsNode.dataset.deviceKey !== key) {
+                detailsNode = createDeviceDetails(key);
+            }
+            drawDeviceDetails(detailsNode, device);
+            group.push(detailsNode);
+        }
+    }
+    if (pickedDeviceKey === null) {
+        detailsNode = null;
+    }
+    [...deviceNodes.keys()].filter(key => !inUse.has(key)).forEach(key => deviceNodes.delete(key));
+    placeDeviceNodes(list, [...problems, ...(rows.length > 0 ? [deviceColumnsNode()] : []), ...rows]);
+
+    const calibration = detailsNode && detailsNode.querySelector('.calibration-controls');
+    if (calibration && !calibration.dataset.started) {
+        calibration.dataset.started = 'true';
+        initCalibrationControls(calibration);
+    }
+}
+
+// The column titles over the rows, made once.
+let deviceColumns = null;
+function deviceColumnsNode() {
+    if (!deviceColumns) {
+        deviceColumns = document.createElement('div');
+        deviceColumns.className = 'device-columns dim';
+        deviceColumns.setAttribute('aria-hidden', 'true');
+        deviceColumns.innerHTML = '<span>Device</span><span>Status</span>';
+    }
+    return deviceColumns;
+}
+
+// Makes `nodes` the children of the list, moving only those out of place. A
+// moved or replaced element drops the keyboard focus, so that is put back: on
+// the same control, else on the same device, else on the headline.
+function placeDeviceNodes(list, nodes) {
+    const focused = document.activeElement;
+    const focusedHome = focused && list.contains(focused) ? focused.closest('[data-device-key]') : null;
+    list.drawnHtml = null;
+    Array.from(list.childNodes).filter(child => !nodes.includes(child)).forEach(child => child.remove());
+    nodes.forEach((node, index) => {
+        if (list.childNodes[index] !== node) {
+            list.insertBefore(node, list.childNodes[index] || null);
+        }
+    });
+    if (focusedHome && document.activeElement !== focused) {
+        const home = deviceNodes.get(focusedHome.dataset.deviceKey);
+        const next = list.contains(focused) ? focused
+            : home ? (home.querySelector('.problem-show') || home) : document.getElementById('devices-title');
+        next.focus({ preventScroll: true });
+    }
+}
+
+// Takes a fresh listing. `tell` is true after a load: the parts of the page
+// that depend on the set of devices hear about it even when it is the same.
+function showDevices(devices, tell) {
+    const before = devicesLoaded ? deviceSetKey() : null;
+    const namesBefore = deviceNamesKey();
+    const wasLost = devicesPhase === 'lost';
+    // The failed devices come from a second answer, which can still name one that has loaded since.
+    const byKey = new Map();
+    devices.forEach(device => byKey.set(deviceKey(device), byKey.get(deviceKey(device)) || device));
+    currentDevices = sortDevices([...byKey.values()]);
+    devicesLoaded = true;
+    devicesPhase = 'ready';
+    drawDevices();
+    if (wasLost) {
+        boxAnswersAgain();
+    }
+    if (tell || deviceSetKey() !== before) {
         updateAutoNumbering();
+        onDevicesChanged();
+    } else if (deviceNamesKey() !== namesBefore) {
+        drawOnRig();
+    }
+}
+
+// Whether a failed read of the list got an answer: fetch() throws a TypeError
+// when none came, and an AbortError when the poll stopped waiting for one.
+function boxAnswered(error) {
+    return error.name !== 'TypeError' && error.name !== 'AbortError';
+}
+
+// The list could not be read: the last known devices stay, marked as such.
+function showDevicesLost(error) {
+    const isBack = devicesPhase === 'lost' && boxAnswered(error);
+    devicesPhase = boxAnswered(error) ? 'refused' : 'lost';
+    devicesError = boxAnswered(error) ? error.message : '';
+    drawDevices();
+    if (isBack) {
+        boxAnswersAgain();
+    } else {
+        renderBoxState();
+    }
+}
+
+// Reads the list of devices. Answers false when the box did not give one; a
+// list already on screen then stays. `keepQuiet` (the re-read before an edit)
+// tells the rest of the page only about a set that really changed.
+async function loadDevices({ keepQuiet = false } = {}) {
+    deviceListVersion += 1;
+    const version = deviceListVersion;
+    if (!devicesLoaded) {
+        devicesPhase = 'loading';
+        drawDevices();
+    }
+    try {
+        const response = await fetch(API_BASE + '/management/v1/configureddevices?ts=' + Date.now(), { cache: 'no-store' });
+        if (!response.ok) {
+            throw new Error('HTTP ' + response.status);
+        }
+        const data = await response.json();
+        if (data.ErrorNumber !== 0) {
+            throw new Error(data.ErrorMessage || 'error ' + data.ErrorNumber);
+        }
+        let devices = parseResponseValue(data.Value) || [];
+        if (!Array.isArray(devices)) {
+            throw new Error('the answer holds no list');
+        }
+        devices = devices.concat(await fetchFailedDevices());
+        noteBridgeAnswered();
+        // A later load has the newer list.
+        if (version === deviceListVersion) {
+            showDevices(devices, !keepQuiet);
+        }
+        return true;
     } catch (error) {
         console.error('Error loading devices:', error);
-        let errorMsg = 'Unknown error';
-        if (error instanceof Error) {
-            errorMsg = error.message;
-        } else if (typeof error === 'string') {
-            errorMsg = error;
-        } else {
-            try {
-                errorMsg = JSON.stringify(error);
-            } catch (e) {
-                errorMsg = 'Error occurred (unable to stringify)';
-            }
+        devicesError = boxAnswered(error) ? error.message : '';
+        if (!devicesLoaded) {
+            showDevicesLost(error);
         }
-        devicesList.innerHTML = `<p class="error">Error loading devices: ${escapeHtml(errorMsg)}</p>`;
+        return false;
     }
+}
+
+function initDevicesPage() {
+    devicesSkeletonHtml = document.getElementById('devices-list').innerHTML;
+    document.getElementById('rig-address').textContent = window.location.host;
+    detailsBeside.addEventListener('change', drawDevices);
 }
 
 // ---- Celestron focus motor calibration (issue #1411) ----
@@ -950,7 +1168,7 @@ async function loadDevices() {
 // format.js. Abort is sent only while the last CalibrationStatus said
 // "Calibrating". Failed reads during a run keep polling (Abort stays hidden)
 // until a read succeeds; the poll stops when the run ends, a failed read
-// follows any other state, or the card leaves the page. Status polls never
+// follows any other state, or the device's details close. Status polls never
 // overlap each other, and refresh() clears any pending timer so only one poll
 // chain exists.
 const CALIBRATION_POLL_MS = 2000;
@@ -1079,39 +1297,47 @@ function initCalibrationControls(box) {
     refresh();
 }
 
-async function handleEditDeviceClick(event) {
-    const button = event.currentTarget;
-    const index = Number.parseInt(button.dataset.deviceIndex, 10);
-    const clickedDevice = currentDevices[index];
-    if (!clickedDevice) {
+// The device whose Edit waits for the box, or null. Opening another place or
+// another device's details takes the wish back (showTab(), pickDevice()).
+let editAsked = null;
+
+async function handleEditDeviceClick(key) {
+    if (editAsked === key) {
         return;
     }
-    const deviceType = clickedDevice.DeviceType;
-    const deviceNumber = clickedDevice.DeviceNumber;
-    // Re-fetch before opening the form: currentDevices is only populated on
-    // page load or after a submit from THIS tab, so a tab left open across an
-    // out-of-band config change (another tab, a direct API call) would
-    // otherwise populate the edit form from stale data and silently
-    // re-persist it over the newer config on save.
-    await loadDevices();
-    // Look up by stable identity (DeviceType + DeviceNumber) rather than the
-    // pre-reload positional index: an out-of-band change can alter the sort
-    // order of currentDevices, so the same index could now point at a
-    // different device.
+    editAsked = key;
+    const { DeviceType: deviceType, DeviceNumber: deviceNumber } = deviceByKey(key);
+    const button = detailsNode.querySelector('.btn-edit-device');
+    // Not disabled: that would take the keyboard focus away.
+    const showOpening = opening => {
+        button.setAttribute('aria-disabled', String(opening));
+        button.querySelector('span').textContent = opening ? 'Opening' : 'Edit';
+    };
+    showOpening(true);
+    // Read the list again before opening the form: the last poll can be some
+    // seconds old, and a form filled from old settings would silently save
+    // them over a change made in another tab.
+    const read = await loadDevices({ keepQuiet: true });
+    showOpening(false);
+    if (editAsked !== key) {
+        return;
+    }
+    editAsked = null;
+    if (!read) {
+        showToast('The settings could not be read from this box' + (devicesError ? ': ' + devicesError : '.'), 'error');
+        return;
+    }
+    // Look up by type and number: they are what names the device to the server.
     const device = currentDevices.find(d => d.DeviceType === deviceType && d.DeviceNumber === deviceNumber);
     if (!device) {
+        showToast('That device is no longer on this box.', 'error');
         return;
     }
     await startEditDevice(device);
 }
 
-function handleDeleteDeviceClick(event) {
-    const button = event.currentTarget;
-    const index = Number.parseInt(button.dataset.deviceIndex, 10);
-    const device = currentDevices[index];
-    if (!device) {
-        return;
-    }
+function handleDeleteDeviceClick(key) {
+    const device = deviceByKey(key);
     deleteDevice(device.DeviceType, device.DeviceNumber);
 }
 
@@ -1387,22 +1613,49 @@ function showSecretStates(states) {
         if (element) {
             element.value = '';
             element.placeholder = set ? 'Set (leave empty to keep it)' : 'Not set';
+            element.dataset.stored = String(Boolean(set));
         }
     });
 }
 
-function setEditMode(isEditing) {
+// Counts the forms opened, so that the answer to a save, which can take as long
+// as a slow Connect, knows whether the form it came from is still the one on the
+// Add page. savingForm is the form being sent, or 0.
+let openForm = 1;
+let savingForm = 0;
+
+// The form's button. Not disabled while it saves: that would take the keyboard focus away.
+function drawSubmitButton() {
+    const editing = document.getElementById('device-form').dataset.editing === 'true';
+    const saving = savingForm === openForm;
+    document.querySelector('#device-form button[type="submit"]').setAttribute('aria-disabled', String(saving));
+    document.getElementById('device-submit-text').textContent = saving ? 'Saving' : editing ? 'Save changes' : 'Add device';
+    document.getElementById('device-submit-icon').setAttribute('href', editing ? '#i-check' : '#i-plus');
+}
+
+// `name` is the edited device's name, for the page's title and its summary.
+function setEditMode(isEditing, name = '') {
     const configureTitle = document.getElementById('configure-title');
-    const submitButton = document.querySelector('#device-form button[type="submit"]');
+    const quietButton = document.getElementById('form-quiet');
     const form = document.getElementById('device-form');
     if (configureTitle) {
-        configureTitle.textContent = isEditing ? 'Edit Device' : 'Add Device';
+        configureTitle.textContent = isEditing ? `Edit ${name || 'device'}` : 'Add a device';
     }
-    if (submitButton) {
-        submitButton.textContent = isEditing ? 'Update Device' : 'Add Device';
+    if (quietButton) {
+        quietButton.textContent = isEditing ? 'Cancel' : 'Start over';
+    }
+    // The Add page's own state (add_page.js): an edit opens with the type and
+    // brand steps folded, and neither mode inherits a plugged-in device's name.
+    pickedDevice = null;
+    foldedSteps.clear();
+    if (isEditing) {
+        foldedSteps.add('step-type').add('step-brand');
     }
     if (form) {
         form.dataset.editing = isEditing ? 'true' : 'false';
+        form.dataset.originalName = isEditing ? name : '';
+        openForm += 1;
+        drawSubmitButton();
         [zwoDewHeaterPicker, touptekThermalPicker, playerOneThermalPicker, zwoCameraPicker].forEach(p => {
             p.invalidate();
             p.reset(null);
@@ -1412,6 +1665,7 @@ function setEditMode(isEditing) {
             form.querySelectorAll('input[type="password"]').forEach(element => {
                 element.value = '';
                 element.placeholder = 'Not set';
+                delete element.dataset.stored;
             });
             delete form.dataset.originalDeviceType;
             delete form.dataset.originalDeviceNumber;
@@ -1497,43 +1751,13 @@ function updateApertureAreaFromDiameter(diameterId, areaId) {
     areaEl.value = area.toFixed(6);
 }
 
-async function startEditDevice(device) {
-    // Open the Configure tab first, without resetting the form we are about to
-    // populate, so a failed catalog load shows its message where the user is.
-    showTab('configure', { preserveForm: true });
-    const catalog = await ensureCatalog();
-    if (!catalog) {
-        return;
-    }
-    const config = device.Config || device.config || {};
-    const vendor = device.Vendor || config.vendor || '';
-    const deviceType = normalizeDeviceType(device.DeviceType || device.deviceType);
-
-    setEditMode(true);
-    keepType = deviceType;
-    updateDeviceTypeOptions();
-    setFormValue('device-type', deviceType);
-    setFormValue('device-number', device.DeviceNumber);
-    keepVendor = vendor;
-    setFormValue('vendor', vendor);
-    updateVendorOptions();
-
-    // The 'change' handler runs every vendor sub-section toggler
-    // (updateZwoConfigFields / updateTouptekConfigFields /
-    // updatePlayerOneConfigFields), so device-type-aware blocks like
-    // playerone-filterwheel-fields are shown for edits through this
-    // dispatch - no explicit toggler calls are needed here.
-    document.getElementById('vendor').dispatchEvent(new Event('change'));
-
-    // Generic fill: every mapped, non-manual, writable field of this vendor and type
-    // takes its saved value from the catalog descriptor (catalog_schema.js).
-    // An absent value shows the markup default. A Discriminator takes its
-    // catalog default instead, and gets a change event in descriptor order so
-    // the per-vendor togglers show the saved branch.
-    const formFields = readFormFields();
-    const descriptor = catalog.find(d => d.vendor === vendor && d.deviceType === deviceType);
+// Generic fill: gives each control its saved value (editAssignments() in
+// catalog_schema.js). An absent value shows the markup default. Returns the
+// Discriminators in descriptor order; the caller sends each a change event once
+// everything is filled, so the per-vendor togglers show the saved branch.
+function fillAssignments(assignments) {
     const discriminators = [];
-    editAssignments(descriptor, config, formFields).forEach(assignment => {
+    assignments.forEach(assignment => {
         const element = document.getElementById(assignment.id);
         if (!element) {
             return;
@@ -1549,6 +1773,43 @@ async function startEditDevice(device) {
             discriminators.push(element);
         }
     });
+    return discriminators;
+}
+
+async function startEditDevice(device) {
+    // Open the Add a device page first, without resetting the form we are about to
+    // populate, so a failed catalog load shows its message where the user is.
+    showTab('configure', { preserveForm: true });
+    const catalog = await ensureCatalog();
+    if (!catalog) {
+        return;
+    }
+    const config = device.Config || device.config || {};
+    const vendor = device.Vendor || config.vendor || '';
+    const deviceType = normalizeDeviceType(device.DeviceType || device.deviceType);
+
+    setEditMode(true, deviceName(device));
+    keepType = deviceType;
+    updateDeviceTypeOptions();
+    setFormValue('device-type', deviceType);
+    setFormValue('device-number', device.DeviceNumber);
+    keepVendor = vendor;
+    setFormValue('vendor', vendor);
+    updateVendorOptions();
+
+    // The 'change' handler runs every vendor sub-section toggler
+    // (updateZwoConfigFields / updateTouptekConfigFields /
+    // updatePlayerOneConfigFields), so device-type-aware blocks like
+    // playerone-filterwheel-fields are shown for edits through this
+    // dispatch - no explicit toggler calls are needed here.
+    document.getElementById('vendor').dispatchEvent(new Event('change'));
+
+    // Every mapped, non-manual, writable field of this vendor and type takes its
+    // saved value from the catalog descriptor. An absent Discriminator takes its
+    // catalog default.
+    const formFields = readFormFields();
+    const descriptor = catalog.find(d => d.vendor === vendor && d.deviceType === deviceType);
+    const discriminators = fillAssignments(editAssignments(descriptor, config, formFields));
 
     // Issue #3195: a Secret field is never returned; its box is emptied and says whether a value is stored.
     showSecretStates(secretStates(descriptor, formFields, device.SecretsSet));
@@ -1724,18 +1985,24 @@ async function startEditDevice(device) {
         // the device's stored ID back to keep its UniqueID (and a rotator's offset).
         form.dataset.originalUniqueId = typeof config.uniqueId === 'string' ? config.uniqueId : '';
     }
+    syncAddPage();
 }
 
-// Light poll of the Devices listing: updates only the status dots in place, so
-// expanded cards and scroll position survive. It runs on every tab while the
-// page is visible, because it also drives the stale-data banner (issue #1764
-// item 5): a refused, timed-out, non-OK or malformed answer shows the banner,
-// keeps each dot's last state with a stale marker, and backs off the next poll
-// (linkStatus() in format.js). A hidden page does not poll.
+// Light poll of the Devices listing: hands every answer to showDevices(), which
+// updates the page in place. It runs on every page of the menu while the tab
+// is visible, because it also drives the menu's state line and the stale-data
+// banner (issue #1764 item 5): a refused, timed-out, non-OK or malformed answer
+// shows the banner, turns the words beside each shape into "Was connected", and
+// backs off the next poll (linkStatus() in format.js). A hidden page does not
+// poll.
 let deviceStatusPollTimer = null;
 let deviceStatusPollInFlight = false;
 let deviceStatusFailures = 0;
+// What the last failed poll threw.
+let deviceStatusError = null;
 let deviceStatusLastGoodAt = null;
+// Counts the loads, so a poll that a load overtook does not bring back the old list.
+let deviceListVersion = 0;
 
 function scheduleDeviceStatusPoll(delayMs) {
     if (deviceStatusPollTimer !== null) clearTimeout(deviceStatusPollTimer);
@@ -1747,34 +2014,16 @@ function scheduleDeviceStatusPoll(delayMs) {
 function renderLinkBanner() {
     const banner = document.getElementById('link-banner');
     if (!banner) return;
-    const link = linkStatus(deviceStatusFailures, deviceStatusLastGoodAt, Date.now());
+    const link = linkStatus(deviceStatusFailures, deviceStatusLastGoodAt, Date.now(),
+                            deviceStatusFailures > 0 && boxAnswered(deviceStatusError));
     if (banner.textContent !== link.text) banner.textContent = link.text;
     banner.hidden = !link.banner;
-}
-
-// Marks every dot stale (a class plus its label, not colour alone) without
-// dropping its last state, or clears the marker.
-function markStatusDotsStale(stale) {
-    document.querySelectorAll('.status-dot').forEach(dot => {
-        if (stale) {
-            if (!dot.classList.contains('stale')) dot.dataset.statusText = dot.getAttribute('aria-label') || '';
-            const label = 'Stale, the bridge is not answering. Last known: ' + (dot.dataset.statusText || '');
-            dot.classList.add('stale');
-            dot.title = label;
-            dot.setAttribute('aria-label', label);
-        } else if (dot.classList.contains('stale')) {
-            dot.classList.remove('stale');
-            dot.title = dot.dataset.statusText || '';
-            dot.setAttribute('aria-label', dot.dataset.statusText || '');
-        }
-    });
 }
 
 // Called after any good answer from the bridge, so the age counts from it.
 function noteBridgeAnswered() {
     deviceStatusFailures = 0;
     deviceStatusLastGoodAt = Date.now();
-    markStatusDotsStale(false);
     renderLinkBanner();
 }
 
@@ -1789,16 +2038,17 @@ async function fetchDeviceStatusRows() {
                                      { cache: 'no-store', signal: controller.signal });
         if (!response.ok) throw new Error('HTTP ' + response.status);
         const data = await response.json();
-        if (data.ErrorNumber !== 0 || !Array.isArray(data.Value)) throw new Error('bad listing');
+        if (data.ErrorNumber !== 0) throw new Error(data.ErrorMessage || 'error ' + data.ErrorNumber);
+        if (!Array.isArray(data.Value)) throw new Error('the answer holds no list');
         return data.Value;
     } finally {
         clearTimeout(timer);
     }
 }
 
-// The failed-devices listing gets the same deadline. It answers an empty list
-// when aborted, so a hung second request cannot hold this poll, and with it
-// every later one, after the first listing already answered.
+// The failed-devices listing gets the same deadline. It answers when aborted,
+// so a hung second request cannot hold this poll, and with it every later one,
+// after the first listing already answered.
 async function fetchFailedDevicesWithin(timeoutMs) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -1818,27 +2068,29 @@ async function pollDeviceStatus() {
     // A listing can stall behind a driver mutex during a connect; never queue a second request.
     if (deviceStatusPollInFlight) return;
     deviceStatusPollInFlight = true;
+    const version = deviceListVersion;
+    let devices = null;
     try {
         const rows = await fetchDeviceStatusRows();
         noteBridgeAnswered();
-        for (const device of rows.concat(await fetchFailedDevicesWithin(STATUS_POLL_TIMEOUT_MS))) {
-            const status = deviceStatus(device);
-            document.querySelectorAll('.status-dot').forEach(dot => {
-                if (dot.dataset.deviceType === String(device.DeviceType) &&
-                    dot.dataset.deviceNumber === String(device.DeviceNumber)) {
-                    dot.className = 'status-dot status-' + status.state;
-                    dot.title = status.text;
-                    dot.setAttribute('aria-label', status.text);
-                }
-            });
-        }
+        devices = rows.concat(await fetchFailedDevicesWithin(STATUS_POLL_TIMEOUT_MS));
     } catch (e) {
-        deviceStatusFailures += 1;
-        markStatusDotsStale(true);
-        renderLinkBanner();
+        if (version === deviceListVersion) {
+            deviceStatusFailures += 1;
+            deviceStatusError = e;
+            renderLinkBanner();
+        }
     } finally {
         deviceStatusPollInFlight = false;
         scheduleDeviceStatusPoll(linkStatus(deviceStatusFailures, deviceStatusLastGoodAt, Date.now()).nextDelayMs);
+    }
+    if (version !== deviceListVersion) {
+        return;
+    }
+    if (devices === null) {
+        showDevicesLost(deviceStatusError);
+    } else {
+        showDevices(devices);
     }
 }
 
@@ -1851,11 +2103,6 @@ function startDeviceStatusPoll() {
     setInterval(renderLinkBanner, 1000);
 }
 
-// Refresh devices
-function refreshDevices() {
-    loadDevices();
-}
-
 // Delete device
 async function deleteDevice(deviceType, deviceNumber) {
     const normalizedType = normalizeDeviceType(deviceType);
@@ -1864,12 +2111,14 @@ async function deleteDevice(deviceType, deviceNumber) {
         return;
     }
 
-    if (!(await confirmDialog({ title: 'Delete device?',
-                                 body: `Delete ${deviceType} device #${deviceNumber}? Its saved settings are removed.`,
+    const device = currentDevices.find(d => normalizeDeviceType(d.DeviceType) === normalizedType && d.DeviceNumber === deviceNumber);
+    const kind = deviceTypeInfo(deviceType).name + ' ' + deviceNumber;
+    if (!(await confirmDialog({ title: `Delete ${device ? deviceName(device) : kind}?`,
+                                 body: `${kind}: its saved settings are removed, and apps lose it until you add it again.`,
                                  confirmLabel: 'Delete', danger: true }))) {
         return;
     }
-    
+
     try {
         const response = await fetch(API_BASE + '/management/v1/removedevice', {
             method: 'POST',
@@ -1895,250 +2144,223 @@ async function deleteDevice(deviceType, deviceNumber) {
     }
 }
 
+// ---- This box page ----
+
+// What the page knows of this box. undefined: not answered yet; null: the
+// request failed. renderBoxState() turns it into the headline, the strip and
+// the menu's clock line.
+const boxState = { desc: undefined, update: undefined, wifi: undefined };
+// The parts whose last read got no answer at all (fetch() then throws a
+// TypeError). An error that the box did answer is not asked for again: a host
+// without a system bus gives the same one every time.
+const unansweredParts = new Set();
+
+function setBoxState(part, value, error) {
+    boxState[part] = value;
+    if (error instanceof TypeError) {
+        unansweredParts.add(part);
+    } else {
+        unansweredParts.delete(part);
+    }
+    renderBoxState();
+}
+
+function renderBoxState() {
+    const show = (id, state) => {
+        document.getElementById(id).textContent = state.text;
+        document.getElementById(id + '-shape').className = 'status-dot status-' + state.shape;
+    };
+    // While the box does not answer, what it said before counts for nothing here.
+    const { desc, update, wifi } = devicesPhase === 'lost' ? { desc: null, update: null, wifi: null } : boxState;
+    const words = [undefined, wifi === undefined ? undefined : boxWifiHeadline(wifi), undefined];
+    if (update !== undefined) {
+        const state = update ? boxUpdateState(update, Date.now() + (serverClockOffsetMs || 0))
+            : { shape: 'idle', text: 'Update state unknown', headline: '' };
+        show('update-summary', state);
+        words[0] = state.headline;
+    }
+    if (desc !== undefined) {
+        // A box that no longer answers has a clock that nobody can vouch for.
+        const state = boxClockState(desc, desc && serverClockOffsetMs, serverClockErrorText);
+        show('server-clock-state', state);
+        words[2] = state.headline;
+    }
+    document.getElementById('server-title').textContent = boxHeadline(words, !!desc);
+
+    // The menu says it on every page: a mount points by this clock.
+    const drift = clockDriftText(serverClockOffsetMs);
+    document.getElementById('rig-clock').hidden = !serverClockErrorText && !drift;
+    document.getElementById('rig-clock-text').textContent = serverClockErrorText ? 'This box has no valid time' : 'Box clock ' + drift;
+}
+
+// The box was away and has answered the status poll. An open This box page is
+// read again: joining a network or switching the hotspot, which it offers, drops
+// the link in normal use. Every page shows the rig's name and version.
+function boxAnswersAgain() {
+    renderBoxState();
+    if (boxPageOpen || boxState.desc === null) {
+        refreshServerInfo();
+    }
+}
+
 // Load server info
 async function loadServerInfo() {
-    const serverInfo = document.getElementById('server-info');
-    serverInfo.innerHTML = '<p class="loading">Loading server information...</p>';
-
+    const errorLine = document.getElementById('server-info-error');
     try {
         const response = await fetch(API_BASE + '/management/v1/description');
         if (!response.ok) {
             throw new Error(`HTTP error! status: ${response.status}`);
         }
-        
-        // Get response as text first to debug any JSON parsing issues
-        const text = await response.text();
-        console.log('Server info raw response text:', text);
-        
-        let data;
-        try {
-            data = JSON.parse(text);
-        } catch (e) {
-            console.error('JSON parse error for server info:', e);
-            console.error('Response text that failed to parse:', text);
-            serverInfo.innerHTML = `<p class="error">Error loading server info: Invalid JSON response from server</p>`;
-            return;
-        }
-        
+        const data = await response.json().catch(() => {
+            throw new Error('Invalid JSON response from server');
+        });
         if (data.ErrorNumber !== 0) {
-            serverInfo.innerHTML = `<p class="error">Error: ${escapeHtml(data.ErrorMessage || 'Unknown error')}</p>`;
-            return;
+            throw new Error(data.ErrorMessage || 'Unknown error');
         }
-
-        const desc = parseResponseValue(data.Value) || {};
-        const serverName = resolveDescriptionValue(desc, ['ServerName', 'serverName']) || 'N/A';
-        const manufacturer = resolveDescriptionValue(desc, ['Manufacturer', 'manufacturer']) || 'N/A';
-        const manufacturerVersion = resolveDescriptionValue(desc, ['ManufacturerVersion', 'manufacturerVersion', 'Version', 'version']) || 'N/A';
-        const location = resolveDescriptionValue(desc, ['Location', 'location']) || '';
-        const profileName = resolveDescriptionValue(desc, ['ProfileName', 'profileName', 'profile_name']) || '';
-        // open-astro#289/#292: host-clock state; clockStateText() maps the
-        // description's ClockSource ("ntp", "client", "rtc", "none") to a label.
-        const clockSource = resolveDescriptionValue(desc, ['ClockSource']) || '';
-        const syncFromClients = resolveDescriptionValue(desc, ['SyncSystemClockFromClients']);
-        const clockText = clockStateText(desc);
-        const hostCheck = hostCheckSettings(desc);
-        const discoveryPort = discoveryPortSetting(desc);
-        // open-astro#354: adopt the host zone for the header clock. A missing
-        // field (older server) or '' keeps the browser-zone rendering.
-        serverTimeZone = String(resolveDescriptionValue(desc, ['TimeZone']) || '');
-        updateServerClock();
-
-        // Mirror the server-reported version (sourced from the VERSION file at
-        // build time) into the header badge.
-        const headerVersion = document.getElementById('header-version');
-        if (headerVersion) {
-            headerVersion.textContent = manufacturerVersion !== 'N/A' ? 'v' + manufacturerVersion : '';
-        }
-        updateHeaderProfileName(profileName);
-        updateHeaderBuildBadge();
-
-        serverInfo.innerHTML = `
-            <div class="server-info-grid">
-                ${renderServerInfoRow('Server Name', serverName)}
-                ${renderServerInfoRow('Manufacturer', manufacturer)}
-                ${renderServerInfoRow('Version', manufacturerVersion)}
-                ${clockSource ? renderServerInfoRow('Clock', clockText, 'server-clock-state') : ''}
-                ${syncFromClients === true || syncFromClients === false ? `
-                <div class="server-info-row">
-                    <span class="info-label">Clock from clients</span>
-                    <label class="info-value" title="Only when the host clock is not NTP-disciplined (no internet, no RTC): the time a client sends in Telescope.UTCDate when it connects (NINA, SkySafari and PHD2 all do) sets the server clock. Never overrides NTP/chrony/GPS.">
-                        <input id="server-sync-clock-toggle" type="checkbox" ${syncFromClients ? 'checked' : ''}>
-                        Sync time from client on connect
-                    </label>
-                </div>` : ''}
-                ${hostCheck ? `
-                <div class="server-info-row">
-                    <span class="info-label">Host names</span>
-                    <label class="info-value" title="Refuse requests whose Host header is not an allowed name, so a web page cannot reach this server through a rebound DNS name. Off: any Host name is served.">
-                        <input id="server-host-check-toggle" type="checkbox" aria-describedby="server-host-check-note" ${hostCheck.enabled ? 'checked' : ''}>
-                        Restrict Host names (DNS-rebinding protection)
-                    </label>
-                    <span id="server-host-check-note" class="info-note">${escapeHtml(HOST_CHECK_LOCKOUT_NOTE)}</span>
-                </div>
-                <div class="server-info-row">
-                    <span class="info-label">Allowed host names</span>
-                    <div class="server-location">
-                        <input id="server-allowed-hosts-input" type="text" placeholder="e.g. .lan, astropi.home">
-                    </div>
-                    <span class="info-note">Comma-separated; a leading dot allows a domain and every name under it. Always allowed: ${escapeHtml(HOST_CHECK_ALWAYS_ALLOWED)}.</span>
-                    <button id="server-allowed-hosts-save" class="btn btn-secondary btn-small" type="button">Save</button>
-                </div>` : ''}
-                ${discoveryPort !== null ? `
-                <div class="server-info-row">
-                    <span class="info-label">Discovery port</span>
-                    <div class="server-location">
-                        <input id="server-discovery-port-input" type="number" min="1" max="65535" step="1" value="${discoveryPort}">
-                    </div>
-                    <span class="info-note">UDP port the Alpaca discovery responder listens on (default 32227). Takes effect after restart.</span>
-                    <button id="server-discovery-port-save" class="btn btn-secondary btn-small" type="button">Save</button>
-                </div>` : ''}
-                <div class="server-info-row">
-                    <span class="info-label">Profile Name</span>
-                    <div class="server-location">
-                        <input id="server-profile-input" type="text" placeholder="e.g. Backyard Rig">
-                    </div>
-                    <button id="server-profile-save" class="btn btn-secondary btn-small" type="button">Save</button>
-                </div>
-                <div class="server-info-row">
-                    <span class="info-label">Location</span>
-                    <div class="server-location">
-                        <input id="server-location-input" type="text" placeholder="City, State/Province, Country">
-                    </div>
-                    <button id="server-location-save" class="btn btn-secondary btn-small" type="button">Save</button>
-                </div>
-            </div>
-        `;
-
-        const syncClockToggle = document.getElementById('server-sync-clock-toggle');
-        if (syncClockToggle) {
-            syncClockToggle.addEventListener('change', () => updateSyncClockFromClients(syncClockToggle.checked));
-        }
-
-        if (hostCheck) {
-            const hostCheckToggle = document.getElementById('server-host-check-toggle');
-            hostCheckToggle.addEventListener('change', () => saveHostCheckSettings({HostCheckEnabled: hostCheckToggle.checked}));
-            const allowedHostsInput = document.getElementById('server-allowed-hosts-input');
-            allowedHostsInput.value = hostCheck.hosts;
-            const saveAllowedHosts = () => saveHostCheckSettings({AllowedHosts: allowedHostsInput.value});
-            allowedHostsInput.addEventListener('keydown', event => {
-                if (event.key === 'Enter') {
-                    event.preventDefault();
-                    saveAllowedHosts();
-                }
-            });
-            document.getElementById('server-allowed-hosts-save').addEventListener('click', saveAllowedHosts);
-        }
-
-        if (discoveryPort !== null) {
-            const discoveryPortInput = document.getElementById('server-discovery-port-input');
-            const saveDiscoveryPort = () => saveDiscoveryPortSetting(discoveryPortInput.value);
-            discoveryPortInput.addEventListener('keydown', event => {
-                if (event.key === 'Enter') {
-                    event.preventDefault();
-                    saveDiscoveryPort();
-                }
-            });
-            document.getElementById('server-discovery-port-save').addEventListener('click', saveDiscoveryPort);
-        }
-
-        const locationInput = document.getElementById('server-location-input');
-        if (locationInput) {
-            locationInput.value = location;
-            locationInput.addEventListener('keydown', event => {
-                if (event.key === 'Enter') {
-                    event.preventDefault();
-                    updateServerLocation();
-                }
-            });
-        }
-        const locationSaveButton = document.getElementById('server-location-save');
-        if (locationSaveButton) {
-            locationSaveButton.addEventListener('click', updateServerLocation);
-        }
-        const profileInput = document.getElementById('server-profile-input');
-        if (profileInput) {
-            profileInput.value = profileName;
-            profileInput.addEventListener('keydown', event => {
-                if (event.key === 'Enter') {
-                    event.preventDefault();
-                    updateServerProfileName();
-                }
-            });
-        }
-        const profileSaveButton = document.getElementById('server-profile-save');
-        if (profileSaveButton) {
-            profileSaveButton.addEventListener('click', updateServerProfileName);
-        }
-        setServerInfoStatus('');
+        renderServerInfo(parseResponseValue(data.Value) || {});
+        errorLine.hidden = true;
     } catch (error) {
         console.error('Error loading server info:', error);
-        let errorMsg = 'Unknown error';
-        if (error instanceof Error) {
-            errorMsg = error.message;
-        } else if (typeof error === 'string') {
-            errorMsg = error;
-        } else {
-            try {
-                errorMsg = JSON.stringify(error);
-            } catch (e) {
-                errorMsg = 'Error occurred (unable to stringify)';
-            }
+        setBoxState('desc', null, error);
+        errorLine.textContent = 'Could not read the settings of this box: ' + error.message;
+        errorLine.hidden = false;
+    }
+}
+
+function renderServerInfo(desc) {
+    const version = resolveDescriptionValue(desc, ['ManufacturerVersion', 'manufacturerVersion', 'Version', 'version']) || '';
+    // open-astro#354: adopt the host zone for the clock. A missing field
+    // (older server) or '' keeps the browser-zone rendering.
+    serverTimeZone = String(resolveDescriptionValue(desc, ['TimeZone']) || '');
+    updateServerClock();
+    setBoxState('desc', desc);
+
+    document.getElementById('header-version').textContent = version ? 'v' + version : '';
+    document.getElementById('box-version').textContent = version || 'Unknown';
+    const profileName = resolveDescriptionValue(desc, ['ProfileName', 'profileName', 'profile_name']) || '';
+    updateHeaderProfileName(profileName);
+    updateHeaderBuildBadge();
+
+    fillSetting('server-profile-input', profileName);
+    fillSetting('server-location-input', resolveDescriptionValue(desc, ['Location', 'location']) || '');
+    renderAdvancedSettings(desc);
+}
+
+// Puts the box's value in a settings field, unless the user has typed in it
+// since the last one: a reload must never wipe an edit that is not saved yet.
+function fillSetting(id, value) {
+    const input = document.getElementById(id);
+    const edited = input.value !== (input.dataset.saved || '');
+    input.dataset.saved = value;
+    if (!edited) {
+        input.value = value;
+    }
+    syncSaveButton(input);
+}
+
+// A Save button is on only while its field differs from what the box holds.
+function syncSaveButton(input) {
+    document.getElementById(input.dataset.save).disabled = input.value === (input.dataset.saved || '');
+}
+
+// The settings an older server may not report, each shown only when it does.
+// The markup is built once for a set of settings; a reload then only fills it.
+function renderAdvancedSettings(desc) {
+    const box = document.getElementById('advanced-settings');
+    const syncFromClients = resolveDescriptionValue(desc, ['SyncSystemClockFromClients']);
+    const hostCheck = hostCheckSettings(desc);
+    const discoveryPort = discoveryPortSetting(desc);
+    const shown = [hostCheck !== null, typeof syncFromClients === 'boolean', discoveryPort !== null].join();
+    if (box.dataset.shown !== shown) {
+        box.dataset.shown = shown;
+        box.innerHTML = `
+            ${hostCheck ? `
+            <div class="box-setting">
+                <div class="box-setting-head">
+                    <strong id="server-host-check-label">Restrict host names</strong>
+                    <button class="info-btn" type="button" aria-label="About host names" data-info-title="Restrict host names" data-info-text="On: this box answers only when it is opened by an allowed name (the Host header of the request), so a web page on the internet cannot reach it through a rebound DNS name. Off: any name is served.">i</button>
+                    <label class="oa-switch"><input id="server-host-check-toggle" type="checkbox" aria-labelledby="server-host-check-label" aria-describedby="server-host-check-note"><span class="oa-slider"></span></label>
+                </div>
+                <span id="server-host-check-note" class="info-note">${escapeHtml(HOST_CHECK_LOCKOUT_NOTE)}</span>
+            </div>` : ''}
+            ${typeof syncFromClients === 'boolean' ? `
+            <div class="box-setting">
+                <div class="box-setting-head">
+                    <strong id="server-sync-clock-label">Clock from an app</strong>
+                    <button class="info-btn" type="button" aria-label="About the clock from an app" data-info-title="Clock from an app" data-info-text="Used only when this box has no internet time (NTP). The time an app sends when it connects a mount (Telescope.UTCDate; NINA, SkySafari and PHD2 all send it) then sets the clock of this box. It never overrides NTP, chrony or GPS time.">i</button>
+                    <label class="oa-switch"><input id="server-sync-clock-toggle" type="checkbox" aria-labelledby="server-sync-clock-label" aria-describedby="server-sync-clock-note"><span class="oa-slider"></span></label>
+                </div>
+                <span id="server-sync-clock-note" class="info-note">With no internet, an app that connects a mount sets the time.</span>
+            </div>` : ''}
+            ${hostCheck ? `
+            <div class="box-field">
+                <label for="server-allowed-hosts-input">Allowed host names</label>
+                <div class="box-with-button">
+                    <input id="server-allowed-hosts-input" type="text" autocomplete="off" aria-describedby="server-allowed-hosts-note" data-save="server-allowed-hosts-save">
+                    <button id="server-allowed-hosts-save" class="btn" type="button" aria-label="Save allowed host names" disabled>Save</button>
+                </div>
+                <span id="server-allowed-hosts-note" class="info-note">For example: .lan, astropi.home. Separate names with commas. A leading dot allows a domain and every name under it. Always allowed: ${escapeHtml(HOST_CHECK_ALWAYS_ALLOWED)}.</span>
+            </div>` : ''}
+            ${discoveryPort !== null ? `
+            <div class="box-field">
+                <label for="server-discovery-port-input">Discovery port</label>
+                <div class="box-with-button">
+                    <input id="server-discovery-port-input" type="number" min="1" max="65535" step="1" autocomplete="off" aria-describedby="server-discovery-port-note" data-save="server-discovery-port-save">
+                    <button id="server-discovery-port-save" class="btn" type="button" aria-label="Save discovery port" disabled>Save</button>
+                </div>
+                <span id="server-discovery-port-note" class="info-note">The UDP port where apps look for this box (default 32227). A change takes effect after a restart.</span>
+            </div>` : ''}
+        `;
+        const listen = (id, type, action) => document.getElementById(id)?.addEventListener(type, action);
+        listen('server-sync-clock-toggle', 'change', event => updateSyncClockFromClients(event.target.checked));
+        listen('server-host-check-toggle', 'change', event => saveHostCheckSettings({HostCheckEnabled: event.target.checked}));
+        listen('server-allowed-hosts-save', 'click', () =>
+            saveHostCheckSettings({AllowedHosts: document.getElementById('server-allowed-hosts-input').value}));
+        listen('server-discovery-port-save', 'click', () =>
+            saveDiscoveryPortSetting(document.getElementById('server-discovery-port-input').value));
+    }
+    if (typeof syncFromClients === 'boolean') {
+        document.getElementById('server-sync-clock-toggle').checked = syncFromClients;
+    }
+    if (hostCheck) {
+        document.getElementById('server-host-check-toggle').checked = hostCheck.enabled;
+        fillSetting('server-allowed-hosts-input', hostCheck.hosts);
+    }
+    if (discoveryPort !== null) {
+        fillSetting('server-discovery-port-input', String(discoveryPort));
+    }
+}
+
+// The settings fields of the page: typing turns Save on, Enter presses it.
+function initSettingFields() {
+    document.getElementById('box-address').textContent = window.location.host;
+    const page = document.getElementById('server-tab');
+    page.addEventListener('input', event => {
+        if (event.target.dataset.save) {
+            syncSaveButton(event.target);
         }
-        serverInfo.innerHTML = `<p class="error">Error loading server info: ${escapeHtml(errorMsg)}</p>`;
-        setServerInfoStatus('');
-    }
+    });
+    page.addEventListener('keydown', event => {
+        if (event.key === 'Enter' && event.target.dataset.save) {
+            event.preventDefault();
+            document.getElementById(event.target.dataset.save).click();
+        }
+    });
+    document.getElementById('server-profile-save').addEventListener('click', updateServerProfileName);
+    document.getElementById('server-location-save').addEventListener('click', updateServerLocation);
 }
 
-// Text for the Clock row from the description's clock fields (open-astro#289/#292).
-function clockStateText(desc) {
-    const synchronized = resolveDescriptionValue(desc, ['ClockSynchronized']) === true;
-    const source = resolveDescriptionValue(desc, ['ClockSource']) || '';
-    if (synchronized) {
-        return 'Synchronized (NTP)';
-    }
-    if (source === 'client') {
-        return 'Set from a client\'s UTCDate this session (no NTP)';
-    }
-    if (source === 'rtc') {
-        // Deliberately no "a client will correct it" promise: the connect-time
-        // line withdraws exactly that once a clock set has been refused, and
-        // ClockSource alone cannot express the difference.
-        return 'From the hardware RTC at boot (no NTP; its accuracy is unverified).';
-    }
-    if (source === 'none') {
-        return 'NOT synchronized: no NTP and no client has set it yet. Connect a telescope from NINA/SkySafari (they send UTCDate) or press Sync Time.';
-    }
-    return 'Unknown';
-}
-
-// Re-read only the Clock row after something changed the clock. Not
-// loadServerInfo(), which rebuilds the panel and would discard an unsaved
-// Location or Profile Name edit.
+// Re-read only the clock's source after something changed the clock.
 async function refreshClockRow() {
-    const el = document.getElementById('server-clock-state');
-    if (!el) {
-        return;
-    }
     try {
         const response = await fetch(API_BASE + '/management/v1/description');
         const data = await response.json();
         if (data.ErrorNumber === 0) {
-            el.textContent = clockStateText(parseResponseValue(data.Value) || {});
+            setBoxState('desc', parseResponseValue(data.Value) || {});
         }
     } catch (e) {
-        // leave the row as it was; the next full refresh corrects it
+        // leave the words as they were; the next full refresh corrects them
     }
-}
-
-function renderServerInfoRow(label, value, valueId) {
-    const displayValue = value !== undefined && value !== null && value !== '' ? value : 'N/A';
-    const idAttr = valueId ? ` id="${escapeHtml(valueId)}"` : '';
-    return `
-        <div class="server-info-row">
-            <span class="info-label">${escapeHtml(label)}</span>
-            <span class="info-value"${idAttr}>${escapeHtml(String(displayValue))}</span>
-        </div>
-    `;
 }
 
 function resolveDescriptionValue(desc, keys) {
@@ -2153,86 +2375,66 @@ function resolveDescriptionValue(desc, keys) {
     return '';
 }
 
-function setServerInfoStatus(message, isError = false) {
-    const status = document.getElementById('server-info-status');
-    if (!status) {
-        return;
-    }
+// The line under the settings that were saved: the rig's name and location, or Advanced.
+function setServerInfoStatus(message, isError = false, id = 'server-info-status') {
+    const status = document.getElementById(id);
     status.textContent = message;
     status.classList.toggle('error', isError);
 }
 
-async function updateServerLocation() {
-    const locationInput = document.getElementById('server-location-input');
-    const locationSaveButton = document.getElementById('server-location-save');
-    if (!locationInput) {
-        return;
-    }
+const setAdvancedStatus = (message, isError) => setServerInfoStatus(message, isError, 'advanced-status');
 
-    const location = locationInput.value || '';
-    setServerInfoStatus('Updating location...');
-    if (locationSaveButton) {
-        locationSaveButton.dataset.originalLabel = locationSaveButton.textContent;
-        locationSaveButton.textContent = 'Saving...';
-        locationSaveButton.disabled = true;
-    }
-    locationInput.disabled = true;
-
+// One settings PUT: the error text ('' when it saved) and the settings the
+// server then holds. It refuses a change that would lock this browser out with
+// HTTP 400 and the reason, so the body is read before the status.
+async function putDescription(values) {
     try {
         const response = await fetch(API_BASE + '/management/v1/description', {
             method: 'PUT',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({Location: location})
+            body: JSON.stringify(values)
         });
-
-        if (!response.ok) {
-            throw new Error(`HTTP error! status: ${response.status}`);
-        }
-
-        const text = await response.text();
-        let data;
-        try {
-            data = JSON.parse(text);
-        } catch (e) {
-            throw new Error('Invalid JSON response from server');
-        }
-
-        if (data.ErrorNumber !== 0) {
-            throw new Error(data.ErrorMessage || 'Unknown server error');
-        }
-
-        const payload = parseResponseValue(data.Value) || {};
-        const updatedLocation = resolveDescriptionValue(payload, ['Location', 'location']);
-        if (updatedLocation !== undefined && updatedLocation !== null) {
-            locationInput.value = updatedLocation;
-        }
-        setServerInfoStatus('Location updated.');
-        if (locationSaveButton) {
-            locationSaveButton.textContent = 'Saved';
-            setTimeout(() => {
-                locationSaveButton.textContent = locationSaveButton.dataset.originalLabel || 'Save';
-                delete locationSaveButton.dataset.originalLabel;
-            }, 1500);
-        }
-    } catch (error) {
-        setServerInfoStatus(`Failed to update location: ${error.message}`, true);
-        if (locationSaveButton) {
-            locationSaveButton.textContent = locationSaveButton.dataset.originalLabel || 'Save';
-            delete locationSaveButton.dataset.originalLabel;
-        }
-    } finally {
-        if (locationSaveButton) {
-            locationSaveButton.disabled = false;
-        }
-        locationInput.disabled = false;
+        const data = await response.json().catch(() => null);
+        const error = settingsSaveError(response.status, data);
+        return { error, desc: error ? null : parseResponseValue(data.Value) || {} };
+    } catch (e) {
+        return { error: e.message, desc: null };
     }
 }
 
-function updateHeaderProfileName(profileName) {
-    const headerProfile = document.getElementById('header-profile');
-    if (headerProfile) {
-        headerProfile.textContent = profileName || '';
+// Saves one text field of the description (`key`) and shows what the server
+// kept. Returns that value, or null when it was not saved.
+async function saveDescriptionText(inputId, key, what) {
+    const input = document.getElementById(inputId);
+    const typed = input.value;
+    setServerInfoStatus(`Saving the ${what}...`);
+    const { error, desc } = await putDescription({ [key]: typed });
+    if (error) {
+        setServerInfoStatus(`Failed to save the ${what}: ${error}`, true);
+        return null;
     }
+    const kept = typeof desc[key] === 'string' ? desc[key] : typed;
+    input.dataset.saved = typed;
+    fillSetting(inputId, kept);
+    setServerInfoStatus(`Saved the ${what}.`);
+    return kept;
+}
+
+async function updateServerLocation() {
+    await saveDescriptionText('server-location-input', 'Location', 'location');
+}
+
+async function updateServerProfileName() {
+    const name = await saveDescriptionText('server-profile-input', 'ProfileName', 'rig name');
+    if (name !== null) {
+        updateHeaderProfileName(name);
+    }
+}
+
+// The rig's name in the menu and on the This box page.
+function updateHeaderProfileName(profileName) {
+    document.getElementById('header-profile').textContent = profileName || '';
+    document.getElementById('box-rig-name').textContent = profileName || 'This box';
 }
 
 // Shows a badge next to the version number when this build isn't coming from
@@ -2283,164 +2485,103 @@ async function updateHeaderBuildBadge() {
 
 // open-astro#289: persist the client-clock policy through the description PUT.
 async function updateSyncClockFromClients(enabled) {
-    setServerInfoStatus('Updating clock policy...');
-    try {
-        const response = await fetch(API_BASE + '/management/v1/description', {
-            method: 'PUT',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({SyncSystemClockFromClients: !!enabled})
-        });
-        if (!response.ok) {
-            throw new Error(`HTTP error! status: ${response.status}`);
-        }
-        const data = await response.json();
-        if (data.ErrorNumber !== 0) {
-            throw new Error(data.ErrorMessage || 'Unknown server error');
-        }
-        setServerInfoStatus(enabled ? 'Clients may set the clock when NTP is absent.' : 'Clients will not touch the clock.');
-    } catch (e) {
-        setServerInfoStatus('Failed to update clock policy: ' + e.message, true);
+    setAdvancedStatus('Saving...');
+    const { error } = await putDescription({SyncSystemClockFromClients: !!enabled});
+    if (error) {
+        setAdvancedStatus('Clock from an app not saved: ' + error, true);
         loadServerInfo();
+        return;
     }
+    setAdvancedStatus(enabled ? 'Apps may set the clock when there is no internet time.' : 'Apps will not touch the clock.');
+    refreshClockRow();
 }
 
-// open-astro#392: save the Host check toggle or list. The server refuses a
-// change that would lock this browser out (HTTP 400 with the reason), so the
-// body is read before the status; the rows reload either way, to show what the
-// server holds.
+// open-astro#392: save the Host check toggle or list. The settings reload
+// either way, to show what the server holds; a refused list stays in its field
+// so it can be corrected (fillSetting()).
 async function saveHostCheckSettings(values) {
-    setServerInfoStatus('Saving Host name settings...');
-    let error = '';
-    try {
-        const response = await fetch(API_BASE + '/management/v1/description', {
-            method: 'PUT',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify(values)
-        });
-        let data = null;
-        try {
-            data = await response.json();
-        } catch (e) {
-            data = null;
-        }
-        error = settingsSaveError(response.status, data);
-    } catch (e) {
-        error = e.message;
+    setAdvancedStatus('Saving host names...');
+    const { error } = await putDescription(values);
+    if (!error && typeof values.AllowedHosts === 'string') {
+        document.getElementById('server-allowed-hosts-input').dataset.saved = values.AllowedHosts;
     }
     await loadServerInfo();
-    // A refused list stays in the field so it can be corrected, as the profile name does.
-    const typedHosts = document.getElementById('server-allowed-hosts-input');
-    if (error && typedHosts && typeof values.AllowedHosts === 'string') {
-        typedHosts.value = values.AllowedHosts;
-    }
-    setServerInfoStatus(error ? 'Host name settings not saved: ' + error : 'Host name settings saved.', !!error);
+    setAdvancedStatus(error ? 'Host names not saved: ' + error : 'Host names saved.', !!error);
     if (error) {
-        document.getElementById('server-info-status')?.scrollIntoView({block: 'nearest'});
+        document.getElementById('advanced-status').scrollIntoView({block: 'nearest'});
     }
 }
 
 // #1509: save the discovery port. The server validates 1-65535 and answers 400
 // with the reason; the responder binds the new port at the next restart.
 async function saveDiscoveryPortSetting(text) {
-    setServerInfoStatus('Saving discovery port...');
-    let error = '';
-    try {
-        const response = await fetch(API_BASE + '/management/v1/description', {
-            method: 'PUT',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({DiscoveryPort: String(text).trim()})
-        });
-        let data = null;
-        try {
-            data = await response.json();
-        } catch (e) {
-            data = null;
-        }
-        error = settingsSaveError(response.status, data);
-    } catch (e) {
-        error = e.message;
+    setAdvancedStatus('Saving the discovery port...');
+    const { error } = await putDescription({DiscoveryPort: String(text).trim()});
+    if (!error) {
+        document.getElementById('server-discovery-port-input').dataset.saved = text;
     }
     await loadServerInfo();
-    setServerInfoStatus(error ? 'Discovery port not saved: ' + error : 'Discovery port saved; it takes effect after restart.', !!error);
+    setAdvancedStatus(error ? 'Discovery port not saved: ' + error : 'Discovery port saved. It takes effect after a restart.', !!error);
 }
 
-async function updateServerProfileName() {
-    const profileInput = document.getElementById('server-profile-input');
-    const profileSaveButton = document.getElementById('server-profile-save');
-    if (!profileInput) {
+// Reads every part of This box again: at page start, each time noticeBoxPage()
+// says so, and when the box answers again. Returns the loads.
+function refreshServerInfo() {
+    return [loadServerInfo(), loadLogSettings(), loadLogFiles(), updateRefresh(), wifiRefresh({ scan: false })];
+}
+
+// The networks and the log files are drawn new after each read. These two put
+// the keyboard focus back on the button with the same words.
+function focusedButton(list) {
+    return list.contains(document.activeElement) ? document.activeElement.getAttribute('aria-label') : null;
+}
+
+function focusButton(list, label) {
+    if (label) {
+        [...list.querySelectorAll('button')].find(button => button.getAttribute('aria-label') === label)
+            ?.focus({ preventScroll: true });
+    }
+}
+
+// The parts of This box arrive one after another, and each one pushes the
+// sections under it down. Puts the section of the address (#logs) back in view
+// after each load, until the user scrolls, types or presses something.
+function keepSectionInView(loads) {
+    const { section } = menuView(window.location.hash) || {};
+    if (!section) {
         return;
     }
-
-    const profileName = profileInput.value || '';
-    setServerInfoStatus('Updating profile name...');
-    if (profileSaveButton) {
-        profileSaveButton.dataset.originalLabel = profileSaveButton.textContent;
-        profileSaveButton.textContent = 'Saving...';
-        profileSaveButton.disabled = true;
+    const watch = new AbortController();
+    for (const type of ['wheel', 'touchstart', 'pointerdown', 'keydown', 'hashchange']) {
+        window.addEventListener(type, () => watch.abort(), { signal: watch.signal, passive: true });
     }
-    profileInput.disabled = true;
-
-    try {
-        const response = await fetch(API_BASE + '/management/v1/description', {
-            method: 'PUT',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({ProfileName: profileName})
+    for (const load of loads) {
+        load.finally(() => {
+            if (!watch.signal.aborted) {
+                document.getElementById(section).scrollIntoView();
+            }
         });
-
-        if (!response.ok) {
-            throw new Error(`HTTP error! status: ${response.status}`);
-        }
-
-        const text = await response.text();
-        let data;
-        try {
-            data = JSON.parse(text);
-        } catch (e) {
-            throw new Error('Invalid JSON response from server');
-        }
-
-        if (data.ErrorNumber !== 0) {
-            throw new Error(data.ErrorMessage || 'Unknown server error');
-        }
-
-        const payload = parseResponseValue(data.Value) || {};
-        const updatedProfileName = resolveDescriptionValue(payload, ['ProfileName', 'profileName', 'profile_name']);
-        if (updatedProfileName !== undefined && updatedProfileName !== null) {
-            profileInput.value = updatedProfileName;
-        }
-        updateHeaderProfileName(profileInput.value);
-        setServerInfoStatus('Profile name updated.');
-        if (profileSaveButton) {
-            profileSaveButton.textContent = 'Saved';
-            setTimeout(() => {
-                profileSaveButton.textContent = profileSaveButton.dataset.originalLabel || 'Save';
-                delete profileSaveButton.dataset.originalLabel;
-            }, 1500);
-        }
-    } catch (error) {
-        setServerInfoStatus(`Failed to update profile name: ${error.message}`, true);
-        if (profileSaveButton) {
-            profileSaveButton.textContent = profileSaveButton.dataset.originalLabel || 'Save';
-            delete profileSaveButton.dataset.originalLabel;
-        }
-    } finally {
-        if (profileSaveButton) {
-            profileSaveButton.disabled = false;
-        }
-        profileInput.disabled = false;
     }
+    Promise.allSettled(loads).then(() => watch.abort());
 }
 
-function refreshServerInfo() {
-    loadServerInfo();
-    loadLogSettings();
-    loadLogFiles();
-    wifiRefresh();
-    updateRefresh();
+// Runs after each click and address change: when This box has just been opened,
+// or a menu link to it is pressed while it is open, it is read again, so its
+// state is never from an earlier visit.
+let boxPageOpen = false;
+
+function noticeBoxPage(event) {
+    const open = document.getElementById('server-tab').classList.contains('active');
+    // initTabs() has taken the click on a menu link; one that opens a new tab stays with the browser.
+    const asked = event.type === 'click' && event.defaultPrevented && event.target.closest('a[data-view]');
+    if (open && (!boxPageOpen || asked)) {
+        keepSectionInView(refreshServerInfo());
+    }
+    boxPageOpen = open;
 }
 
 // ---------------------------------------------------------------------------
-// Software update card (docs/software-update.md)
+// Software update (docs/software-update.md)
 // ---------------------------------------------------------------------------
 
 const UPDATE_BASE = API_BASE + '/management/v1/update';
@@ -2467,32 +2608,39 @@ async function updateApi(sub, method, body) {
     return result.Value;
 }
 
+// True while the message says that the status could not be read: the next good
+// read takes that one away, and no other.
+let updateReadErrorShown = false;
+
 function updateMessage(text, isError) {
     const el = updateEl('update-message');
     if (!el) return;
+    updateReadErrorShown = false;
     el.textContent = text || '';
     el.classList.toggle('error', !!isError);
+}
+
+function updateReadFailed(error) {
+    updateMessage('Could not read the update status: ' + error.message, true);
+    updateReadErrorShown = true;
 }
 
 function updateRender(status) {
     const installed = updateEl('update-installed');
     const line = updateEl('update-status-line');
-    const summary = updateEl('update-summary');
     const installBtn = updateEl('update-install');
     const installerLine = updateEl('update-installer-line');
     const log = updateEl('update-log');
-    if (!installed || !line || !installBtn || !installerLine || !log) return;
+    setBoxState('update', status);
+    if (updateReadErrorShown) updateMessage('');
 
     const installer = status.Installer || {};
     const checkBtn = updateEl('update-check');
-    if (checkBtn) checkBtn.disabled = status.CheckEnabled === false;
+    if (checkBtn) checkBtn.disabled = updateCheckRunning || status.CheckEnabled === false;
     installed.textContent = status.InstalledVersion || '?';
     line.textContent = updateStatusText(status);
     line.classList.toggle('update-available', !!status.UpdateAvailable);
-    if (summary) {
-        summary.textContent = status.UpdateAvailable ? 'Update available'
-            : installer.State === 'running' ? 'Installing...' : '';
-    }
+
     // The button shows only when there is something to install AND this host
     // can install it; a source build gets the apt instructions instead.
     const canInstall = !!status.UpdateAvailable && installer.State !== 'running' && installer.State !== 'unavailable';
@@ -2522,10 +2670,10 @@ function updateRender(status) {
             } else {
                 releaseLink.hidden = true;
             }
-            notes.classList.remove('hidden');
+            notes.hidden = false;
         } else {
             notesBody.innerHTML = '';
-            notes.classList.add('hidden');
+            notes.hidden = true;
         }
     }
 
@@ -2535,12 +2683,32 @@ function updateRender(status) {
     installerLine.classList.toggle('error', installer.State === 'failed');
     if (installer.Log) {
         log.textContent = installer.Log;
-        log.classList.remove('hidden');
+        log.hidden = false;
         log.scrollTop = log.scrollHeight;
     } else {
         log.textContent = '';
-        log.classList.add('hidden');
+        log.hidden = true;
     }
+}
+
+// The Stable and Beta buttons show the select's choice and set it.
+function showChannelChoice() {
+    const select = updateEl('update-channel');
+    for (const button of document.querySelectorAll('#update-channel-buttons button')) {
+        button.setAttribute('aria-pressed', button.dataset.channel === select.value ? 'true' : 'false');
+        button.disabled = select.disabled;
+    }
+}
+
+function initChannelButtons() {
+    updateEl('update-channel-buttons').addEventListener('click', event => {
+        const button = event.target.closest('button');
+        const select = updateEl('update-channel');
+        if (!button || button.dataset.channel === select.value) return;
+        select.value = button.dataset.channel;
+        showChannelChoice();
+        updateChannelChanged();
+    });
 }
 
 // The channel selector, its note and the switch progress line.
@@ -2552,6 +2720,7 @@ function updateRenderChannel(status) {
     const state = channelSelectorState(status);
     select.value = state.value;
     select.disabled = state.disabled;
+    showChannelChoice();
     if (note) note.textContent = state.note;
     const channelSwitch = status.ChannelSwitch || {};
     if (line) {
@@ -2588,7 +2757,7 @@ function channelStartPolling() {
                 if (state === 'succeeded' && !updateEl('update-check').disabled) updateCheckClicked();
             }
         } catch (error) {
-            updateMessage('Could not read the update status: ' + error.message, true);
+            updateReadFailed(error);
         } finally {
             channelPollInFlight = false;
         }
@@ -2608,16 +2777,20 @@ async function updateChannelChanged() {
             return;
         }
     } catch (error) {
-        updateMessage('Could not read the update status: ' + error.message, true);
+        updateReadFailed(error);
+        select.value = choice === 'beta' ? 'stable' : 'beta';
+        showChannelChoice();
         return;
     }
     const notice = channelDowngradeNotice(choice, installed);
     if (!(await confirmDialog({ title: 'Switch the update channel to ' + (choice === 'beta' ? 'Beta' : 'Stable') + '?',
                                  body: notice || '', confirmLabel: 'Switch' }))) {
         select.value = choice === 'beta' ? 'stable' : 'beta';
+        showChannelChoice();
         return;
     }
     select.disabled = true;
+    showChannelChoice();
     updateMessage('');
     try {
         const started = await updateApi('channel', 'POST', { Channel: choice });
@@ -2631,7 +2804,6 @@ async function updateChannelChanged() {
 }
 
 async function updateRefresh() {
-    if (!updateEl('update-installed')) return;
     try {
         const status = await updateApi('status', 'GET');
         updateRender(status);
@@ -2647,14 +2819,19 @@ async function updateRefresh() {
             updateStartPolling();
         }
     } catch (error) {
-        updateMessage('Could not read the update status: ' + error.message, true);
+        setBoxState('update', null, error);
+        updateReadFailed(error);
     }
 }
 
+// True while a check started here runs: a visit to the page reads the status
+// again, which must not turn the button back on.
+let updateCheckRunning = false;
+
 async function updateCheckClicked() {
     const btn = updateEl('update-check');
-    if (!btn) return;
-    btn.dataset.originalLabel = btn.textContent;
+    if (!btn || updateCheckRunning) return;
+    updateCheckRunning = true;
     btn.textContent = 'Checking...';
     btn.disabled = true;
     updateMessage('');
@@ -2665,7 +2842,6 @@ async function updateCheckClicked() {
         // A check takes at most two 15 s fetches.
         for (let i = 0; status.CheckInProgress && i < 40; ++i) {
             updateRender(status);
-            btn.disabled = true;  // updateRender re-enables it; keep it off until this wait ends
             await new Promise(resolve => setTimeout(resolve, 1000));
             status = await updateApi('status', 'GET');
         }
@@ -2675,7 +2851,8 @@ async function updateCheckClicked() {
         // The status still carries the failure and whatever was known before.
         try { updateRender(await updateApi('status', 'GET')); } catch (e) { /* message already shown */ }
     } finally {
-        btn.textContent = btn.dataset.originalLabel || 'Check for Updates';
+        updateCheckRunning = false;
+        btn.textContent = 'Check for updates';
         btn.disabled = false;
     }
 }
@@ -2685,7 +2862,7 @@ async function updateInstallClicked() {
     try {
         status = await updateApi('status', 'GET');
     } catch (error) {
-        updateMessage('Could not read the update status: ' + error.message, true);
+        updateReadFailed(error);
         return;
     }
     if (!status.UpdateAvailable) {
@@ -2693,11 +2870,18 @@ async function updateInstallClicked() {
         updateMessage('No update is available. Check for updates first.', true);
         return;
     }
+    // The server refuses it too, and asks again when Install is confirmed.
+    if (status.RigBusy) {
+        updateRender(status);
+        updateMessage(status.RigBusy, true);
+        return;
+    }
     const latest = status.LatestVersion;
     const installed = status.InstalledVersion;
-    if (!(await confirmDialog({ title: 'Install AlpacaBridge ' + latest + ' (currently ' + installed + ')?',
+    if (!(await confirmDialog({ title: 'Install Ara Alpaca ' + latest + ' (currently ' + installed + ')?',
                                  body: 'The server restarts when the upgrade finishes and every connected client is ' +
-                                     'disconnected for a few seconds. Do not start this during an exposure or a slew.',
+                                     'disconnected for a few seconds. Do not start an exposure or move the mount ' +
+                                     'until it has finished.',
                                  confirmLabel: 'Install' }))) {
         return;
     }
@@ -2773,7 +2957,7 @@ async function updatePollTick() {
 async function syncTime() {
     if (!(await confirmDialog({ title: 'Sync the server\'s clock to this computer\'s time?',
                                  body: 'This is useful when the server has no internet (no NTP) and its clock drifts or resets after a reboot.',
-                                 confirmLabel: 'Sync Time' }))) {
+                                 confirmLabel: 'Sync time' }))) {
         return;
     }
 
@@ -2843,53 +3027,60 @@ async function refreshServerClockOffset() {
     serverClockOffsetMs = next.offsetMs;
     serverClockErrorText = next.errorText;
     updateServerClock();
+    renderBoxState();
+    // Reads what an outage too short for the status poll to notice has cut off.
+    if (result !== null && unansweredParts.size > 0) {
+        refreshServerInfo();
+    }
 }
 
 // The live server clock's formatting helpers (localZoneLabel,
-// formatServerClock) live in web/format.js, which index.html loads first, so
-// they can be unit-tested from Node without a DOM stub (open-astro#385).
+// formatServerClock, clockFace) live in web/format.js, which index.html loads
+// first, so they can be unit-tested from Node without a DOM stub (open-astro#385).
 
 function updateServerClock() {
     const el = document.getElementById('server-clock');
-    if (!el) {
-        return;
-    }
     if (el.dataset.defaultTitle === undefined) {
         el.dataset.defaultTitle = el.title;
     }
     if (serverClockErrorText) {
         // open-astro#677: the reply carried no time, so show none, in the red
         // "needs sync" style, with the server's reason on hover; the #670
-        // refusal names Sync Time as the fix. The header has no room for the
-        // whole message.
+        // refusal names Sync time as the fix.
         el.textContent = 'clock error';
         el.title = serverClockErrorText;
         el.classList.add('drift');
-        // A title tooltip never shows on a touch screen and a span takes no
+        // A title tooltip never shows on a touch screen and a strong takes no
         // keyboard focus, so the clock becomes a control that shows the
         // message (showServerClockError()) until the error clears.
         el.tabIndex = 0;
         el.setAttribute('role', 'button');
         return;
     }
-    el.title = el.dataset.defaultTitle;
-    el.removeAttribute('tabindex');
-    el.removeAttribute('role');
-    if (serverClockOffsetMs === null) {
-        el.textContent = '--:--:--';
-        el.classList.remove('drift');
+    const known = serverClockOffsetMs !== null;
+    const full = known ? formatServerClock(new Date(Date.now() + serverClockOffsetMs), serverTimeZone) : '';
+    const face = clockFace(full);
+    const text = face.time + (face.zone ? ' ' + face.zone : '');
+    // The GET returns whole seconds, so up to 1 s of the offset is
+    // quantization, not drift; only flag beyond CLOCK_DRIFT_MS.
+    el.classList.toggle('drift', known && Math.abs(serverClockOffsetMs) > CLOCK_DRIFT_MS);
+    // This runs every second and the text changes every minute.
+    if (el.textContent === text) {
         return;
     }
-    const serverNow = new Date(Date.now() + serverClockOffsetMs);
-    // Issue #1764: no seconds on a narrow screen, so the clock stays on the title row.
-    const narrow = typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 480px)').matches;
-    el.textContent = headerClockText(formatServerClock(serverNow, serverTimeZone), narrow);
-    // The GET returns whole seconds, so up to ±1 s of the offset is
-    // quantization, not drift; only flag beyond 2 s.
-    el.classList.toggle('drift', Math.abs(serverClockOffsetMs) > 2000);
+    el.removeAttribute('tabindex');
+    el.removeAttribute('role');
+    el.title = (face.date ? face.date + ' ' + text + '. ' : '') + el.dataset.defaultTitle;
+    el.textContent = face.time;
+    if (face.zone) {
+        const zone = document.createElement('small');
+        zone.textContent = ' ' + face.zone;
+        el.append(zone);
+    }
+    labelLogFiles(face.date);
 }
 
-// open-astro#677: a tap, click, Enter or Space on the header clock while it
+// open-astro#677: a tap, click, Enter or Space on the clock while it
 // reads "clock error" shows the server's message, which the title tooltip
 // alone keeps from touch and keyboard users.
 function showServerClockError(event) {
@@ -2901,7 +3092,7 @@ function showServerClockError(event) {
     }
     event.preventDefault();
     noticeDialog('Server clock error',
-                 serverClockErrorText + '\n\nTo set it from this device, use Sync Time in the Server Actions card on the Server Info tab.');
+                 serverClockErrorText + '\n\nTo set it from this device, press Sync time beside the clock on the This box page.');
 }
 
 // Shutdown server
@@ -2926,9 +3117,10 @@ async function shutdownServer() {
 
         if (!result || result.ErrorNumber === 0) {
             showToast('Server shutdown started. The server will stop shortly.');
-            // Optionally redirect or show a message
+            // Hidden, not removed: the page's timers still write to it.
             setTimeout(() => {
-                document.body.innerHTML = '<div style="text-align: center; padding: 50px;"><h1>Server Shutdown</h1><p>The server has been shut down.</p></div>';
+                document.querySelector('.shell').hidden = true;
+                document.getElementById('server-stopped').hidden = false;
             }, 1000);
         } else {
             showToast('Error shutting down server: ' + result.ErrorMessage, 'error');
@@ -2973,61 +3165,11 @@ async function restartServer() {
 
 // Log level management
 async function loadLogSettings() {
-    const statusEl = document.getElementById('log-level-status');
-    if (!statusEl) {
-        return;
-    }
-
-    setLogControlsDisabled(true);
-    statusEl.textContent = 'Loading log settings...';
-
     try {
-        const response = await fetch(API_BASE + LOGGING_ENDPOINT);
-        if (!response.ok) {
-            throw new Error(`HTTP error! status: ${response.status}`);
-        }
-
-        const text = await response.text();
-        let data;
-        try {
-            data = JSON.parse(text);
-        } catch (e) {
-            throw new Error('Invalid JSON response from server');
-        }
-
-        if (data.ErrorNumber !== 0) {
-            throw new Error(data.ErrorMessage || 'Unknown server error');
-        }
-
-        const payload = parseResponseValue(data.Value) || {};
-        const supportedLevels = payload.SupportedLevels || payload.supportedLevels || null;
-        const level = syncLogControls(payload.Level || payload.level || QUIET_LOG_LEVEL, supportedLevels);
-        statusEl.textContent = `Current log level: ${level}`;
+        syncLogControls(await fetchLogLevel());
     } catch (error) {
-        statusEl.textContent = `Unable to load log settings: ${error.message}`;
-    } finally {
-        setLogControlsDisabled(false);
+        document.getElementById('log-level-status').textContent = `Unable to load log settings: ${error.message}`;
     }
-}
-
-async function handleLogLevelToggleChange(event) {
-    const selectedLevel = normalizeLogLevel(event.target.dataset.level);
-    const selectedIndex = getLogLevelIndex(selectedLevel);
-    if (selectedIndex === -1) {
-        return;
-    }
-
-    let minLevel = selectedLevel;
-    if (!event.target.checked) {
-        const toggles = getLogLevelToggles();
-        const higherLevel = LOG_LEVEL_ORDER
-            .slice(selectedIndex + 1)
-            .find(level => toggles.some(toggle => normalizeLogLevel(toggle.dataset.level) === level && toggle.checked));
-        minLevel = higherLevel || 'CRITICAL';
-    }
-
-    applyLogLevelSelection(minLevel);
-    await requestLogLevelUpdate(minLevel);
 }
 
 async function downloadAllLogs() {
@@ -3080,17 +3222,6 @@ function formatLogFileSize(bytes) {
     return `${value.toFixed(value >= 10 ? 0 : 1)} ${units[unit]}`;
 }
 
-function formatLogFileTimestamp(epochSeconds) {
-    if (!Number.isFinite(epochSeconds) || epochSeconds <= 0) {
-        return '–';
-    }
-    try {
-        return new Date(epochSeconds * 1000).toLocaleString();
-    } catch (err) {
-        return '–';
-    }
-}
-
 function setLogFilesStatus(text) {
     const statusEl = document.getElementById('log-files-status');
     if (statusEl) {
@@ -3098,32 +3229,95 @@ function setLogFilesStatus(text) {
     }
 }
 
-function setLogFileViewer(filename, contents) {
-    const viewer = document.getElementById('log-file-viewer');
-    const title = document.getElementById('log-file-viewer-title');
-    const body = document.getElementById('log-file-viewer-body');
-    if (!viewer || !body) return;
-    if (title) {
-        title.textContent = filename;
+// The file open in the viewer, '' for none, and the list as last read.
+let viewedLogFile = '';
+let logFiles = [];
+// Counts what the viewer was asked for, so an answer that a later press overtook is dropped.
+let logFileAsk = 0;
+// A box keeps up to 90 days of files; the newest are what anyone looks for.
+const LOG_FILES_SHOWN = 7;
+// The newest error lines that are coloured: tens of thousands take the browser seconds to draw.
+const LOG_ERRORS_COLOURED = 5000;
+let allLogFilesShown = false;
+
+// Errors in the text are coloured with a highlight, which adds no element to
+// the page however long the file is. A browser without it shows plain text.
+function highlightLogErrors(body) {
+    if (typeof Highlight !== 'function' || !CSS.highlights) return;
+    const marks = new Highlight();
+    if (body.firstChild) {
+        for (const m of [...body.textContent.matchAll(/^[^[\n]*\[(?:ERROR|CRITICAL)\].*$/gm)].slice(-LOG_ERRORS_COLOURED)) {
+            const range = new StaticRange({ startContainer: body.firstChild, startOffset: m.index,
+                                            endContainer: body.firstChild, endOffset: m.index + m[0].length });
+            marks.add(range);
+        }
     }
-    body.textContent = contents;
-    viewer.classList.remove('hidden');
+    CSS.highlights.set('log-error', marks);
+}
+
+function setLogFileViewer(filename, contents) {
+    const body = document.getElementById('log-file-viewer-body');
+    viewedLogFile = filename;
+    // The heading names the day, so each line starts with its time.
+    body.textContent = contents.replace(/^\d{4}-\d{2}-\d{2} (?=\d{2}:\d{2}:\d{2})/gm, '');
+    highlightLogErrors(body);
+    placeLogFileViewer();
     body.scrollTop = body.scrollHeight;
 }
 
 function clearLogFileViewer() {
+    logFileAsk += 1;
+    viewedLogFile = '';
+    setLogFilesStatus('');
+    document.getElementById('log-file-viewer-body').textContent = '';
+    placeLogFileViewer();
+}
+
+const logFileRow = (name) => [...document.querySelectorAll('.log-file-row')].find(row => row.dataset.name === name);
+
+// Puts the viewer after the row of its file and names both. Without a file it is hidden.
+function placeLogFileViewer() {
     const viewer = document.getElementById('log-file-viewer');
-    const body = document.getElementById('log-file-viewer-body');
-    const title = document.getElementById('log-file-viewer-title');
-    if (body) body.textContent = '';
-    if (title) title.textContent = '';
-    if (viewer) viewer.classList.add('hidden');
+    const row = viewedLogFile ? logFileRow(viewedLogFile) : null;
+    viewer.hidden = !row;
+    document.getElementById('log-file-idle').hidden = !viewer.hidden || !logFiles.length;
+    if (row) {
+        row.after(viewer);
+        const written = logFileWritten(viewedLogFile);
+        document.getElementById('log-file-viewer-name').textContent = viewedLogFile +
+            (written.zone ? `, last written at ${written.time} ${written.zone}` : '');
+    }
+    labelLogFiles();
+}
+
+// When a file was last written, on the box's clock.
+function logFileWritten(name) {
+    const { Modified } = logFiles.find(file => file.Name === name) || {};
+    return clockFace(isValidClockSeconds(Modified) ? formatServerClock(new Date(Modified * 1000), serverTimeZone) : '');
+}
+
+// Names the days ("Today") by the box's own date, which is known only after
+// its clock has been read and changes at its midnight.
+let boxToday = '';
+
+function labelLogFiles(today = boxToday) {
+    boxToday = today;
+    for (const row of document.querySelectorAll('.log-file-row')) {
+        const day = logFileDay(row.dataset.name, boxToday);
+        const open = row.dataset.name === viewedLogFile;
+        row.querySelector('strong').textContent = day;
+        row.querySelector('.dim').textContent = row.dataset.size + logFilePartEnd(row.dataset.name, logFileWritten(row.dataset.name));
+        const [view, download, remove] = row.querySelectorAll('button');
+        view.textContent = open ? 'Hide' : 'View';
+        view.setAttribute('aria-expanded', open ? 'true' : 'false');
+        view.setAttribute('aria-label', `${view.textContent} ${day}`);
+        download.setAttribute('aria-label', `Download ${day}`);
+        remove.setAttribute('aria-label', `Delete ${day}`);
+    }
+    document.getElementById('log-file-viewer-title').textContent = viewedLogFile ? logFileDay(viewedLogFile, boxToday) : '';
 }
 
 async function loadLogFiles() {
-    const listEl = document.getElementById('log-files-list');
-    if (!listEl) return;
-    setLogFilesStatus('Loading log files…');
     try {
         const response = await fetch(API_BASE + LOG_FILES_ENDPOINT);
         if (!response.ok) {
@@ -3139,71 +3333,89 @@ async function loadLogFiles() {
         const files = Array.isArray(inner.Files) ? inner.Files : [];
         renderLogFiles(directory, files);
     } catch (error) {
-        listEl.innerHTML = '';
+        renderLogFiles('', []);
+        document.getElementById('log-files-directory').textContent = '';
         setLogFilesStatus(`Failed to load log files: ${error.message}`);
     }
 }
 
 function renderLogFiles(directory, files) {
+    logFiles = files;
+    document.getElementById('log-files-directory').textContent = directory ? `Kept in ${directory} on this box.` : '';
+    setLogFilesStatus(files.length ? ''
+        : directory ? 'No log files yet. They appear here once the server writes some.'
+        : 'No log files: writing logs to files is turned off.');
+    drawLogFileRows();
+}
+
+function drawLogFileRows() {
     const listEl = document.getElementById('log-files-list');
-    const dirEl = document.getElementById('log-files-directory');
-    if (dirEl) {
-        dirEl.textContent = directory ? `Directory: ${directory}` : 'File logging is disabled.';
+    const viewer = document.getElementById('log-file-viewer');
+    if (viewedLogFile && !logFiles.some(file => file.Name === viewedLogFile)) {
+        viewedLogFile = '';
     }
-    if (!listEl) return;
-    listEl.innerHTML = '';
-    if (!files.length) {
-        setLogFilesStatus(directory
-            ? 'No log files yet - they appear here once the server writes some.'
-            : 'No log files (file logging is disabled).');
+    const shown = allLogFilesShown ? logFiles : logFiles.slice(0, LOG_FILES_SHOWN);
+    // The viewer is taken out and put back, which would start its text at the top.
+    const body = document.getElementById('log-file-viewer-body');
+    const { scrollTop } = body;
+    const focused = focusedButton(listEl);
+    listEl.replaceChildren(...shown.map(logFileRowElement), viewer);
+    const older = document.getElementById('log-files-older');
+    older.hidden = logFiles.length <= LOG_FILES_SHOWN;
+    older.setAttribute('aria-expanded', allLogFilesShown ? 'true' : 'false');
+    older.textContent = allLogFilesShown ? 'Show fewer' : `Show ${logFiles.length - LOG_FILES_SHOWN} older`;
+    placeLogFileViewer();
+    body.scrollTop = scrollTop;
+    focusButton(listEl, focused);
+    openNewestLog();
+}
+
+// Where the open file has its own column, the newest one is open when the user
+// first gets to the logs: once, and only a file that View would open.
+let logsSeen = false;
+let newestLogOpened = false;
+
+function openNewestLog() {
+    const newest = logFiles[0];
+    if (!newest || !logsSeen || newestLogOpened || viewedLogFile || !detailsBeside.matches) {
         return;
     }
-    setLogFilesStatus(`${files.length} log file${files.length === 1 ? '' : 's'} on disk.`);
+    newestLogOpened = true;
+    if (!(newest.Size > INLINE_VIEW_MAX_BYTES)) {
+        viewLogFile(newest.Name, newest.Size);
+    }
+}
 
-    files.forEach(file => {
-        const row = document.createElement('div');
-        row.className = 'log-file-row';
+function toggleOlderLogFiles() {
+    allLogFilesShown = !allLogFilesShown;
+    drawLogFileRows();
+}
 
-        const info = document.createElement('div');
-        info.className = 'log-file-info';
-        const nameEl = document.createElement('div');
-        nameEl.className = 'log-file-name';
-        nameEl.textContent = file.Name;
-        const metaEl = document.createElement('div');
-        metaEl.className = 'log-file-meta';
-        metaEl.textContent = `${formatLogFileSize(file.Size)} • ${formatLogFileTimestamp(file.Modified)}`;
-        info.appendChild(nameEl);
-        info.appendChild(metaEl);
+// One file: its day, its size and what can be done with it. labelLogFiles() writes the words.
+function logFileRowElement(file) {
+    const row = document.createElement('div');
+    row.className = 'log-file-row';
+    row.dataset.name = file.Name;
+    row.dataset.size = formatLogFileSize(file.Size);
+    row.title = file.Name;
+    row.innerHTML = '<span class="log-file-info"><strong></strong><span class="dim"></span></span><span class="log-file-actions">' +
+        '<button type="button" class="btn btn-small" aria-controls="log-file-viewer"></button>' +
+        '<button type="button" class="btn btn-small">Download</button>' +
+        '<button type="button" class="btn btn-small btn-danger">Delete</button></span>';
+    const [view, download, remove] = row.querySelectorAll('button');
+    view.addEventListener('click', () => (file.Name === viewedLogFile ? clearLogFileViewer() : viewLogFile(file.Name, file.Size)));
+    download.addEventListener('click', () => downloadLogFile(file.Name));
+    remove.addEventListener('click', () => deleteLogFile(file.Name));
+    return row;
+}
 
-        const actions = document.createElement('div');
-        actions.className = 'log-file-actions';
-
-        const viewBtn = document.createElement('button');
-        viewBtn.type = 'button';
-        viewBtn.className = 'btn btn-secondary';
-        viewBtn.textContent = 'View';
-        viewBtn.addEventListener('click', () => viewLogFile(file.Name, file.Size));
-
-        const downloadBtn = document.createElement('button');
-        downloadBtn.type = 'button';
-        downloadBtn.className = 'btn btn-secondary';
-        downloadBtn.textContent = 'Download';
-        downloadBtn.addEventListener('click', () => downloadLogFile(file.Name));
-
-        const deleteBtn = document.createElement('button');
-        deleteBtn.type = 'button';
-        deleteBtn.className = 'btn btn-danger';
-        deleteBtn.textContent = 'Delete';
-        deleteBtn.addEventListener('click', () => deleteLogFile(file.Name));
-
-        actions.appendChild(viewBtn);
-        actions.appendChild(downloadBtn);
-        actions.appendChild(deleteBtn);
-
-        row.appendChild(info);
-        row.appendChild(actions);
-        listEl.appendChild(row);
-    });
+// Reads the list again, and the open file with it: that is how new lines are read.
+async function refreshLogs() {
+    await loadLogFiles();
+    const open = logFiles.find(file => file.Name === viewedLogFile);
+    if (open) {
+        await viewLogFile(open.Name, open.Size);
+    }
 }
 
 const INLINE_VIEW_MAX_BYTES = 5 * 1024 * 1024;  // 5 MiB
@@ -3212,21 +3424,33 @@ async function viewLogFile(filename, sizeBytes = null) {
     if (Number.isFinite(sizeBytes) && sizeBytes > INLINE_VIEW_MAX_BYTES) {
         clearLogFileViewer();
         setLogFilesStatus(
-            `${filename} is ${formatLogFileSize(sizeBytes)} - too large to view inline. Use Download instead.`
+            `${filename} is ${formatLogFileSize(sizeBytes)}, too large to show here. Use Download instead.`
         );
         return;
     }
+    logFileAsk += 1;
+    const ask = logFileAsk;
     setLogFilesStatus(`Loading ${filename}…`);
     try {
         const response = await fetch(`${API_BASE}${LOG_FILES_ENDPOINT}/${encodeURIComponent(filename)}`);
         if (!response.ok) {
             throw new Error(`HTTP ${response.status}`);
         }
+        // A failed read is answered with HTTP 200 and a JSON error body.
+        if ((response.headers.get('Content-Type') || '').includes('application/json')) {
+            throw new Error((await response.json()).ErrorMessage || 'unknown error');
+        }
         const contents = await response.text();
+        if (ask !== logFileAsk) {
+            return;
+        }
+        // First, because the viewer is as high as the section, which this line makes higher.
+        setLogFilesStatus('');
         setLogFileViewer(filename, contents || '(file is empty)');
-        setLogFilesStatus(`Viewing ${filename}`);
     } catch (error) {
-        setLogFilesStatus(`Failed to load ${filename}: ${error.message}`);
+        if (ask === logFileAsk) {
+            setLogFilesStatus(`Failed to load ${filename}: ${error.message}`);
+        }
     }
 }
 
@@ -3274,7 +3498,6 @@ async function deleteAllLogFiles() {
             throw new Error(payload.ErrorMessage || `Server error ${payload.ErrorNumber}`);
         }
         const value = parseResponseValue(payload.Value) || {};
-        clearLogFileViewer();
         await loadLogFiles();
         const count = Number.isFinite(value.DeletedCount) ? value.DeletedCount : 0;
         setLogFilesStatus(`Deleted ${count} log file${count === 1 ? '' : 's'}.`);
@@ -3296,11 +3519,13 @@ async function deleteLogFile(filename) {
         if (!response.ok) {
             throw new Error(`HTTP ${response.status}`);
         }
-        const viewerTitle = document.getElementById('log-file-viewer-title');
-        if (viewerTitle && viewerTitle.textContent === filename) {
-            clearLogFileViewer();
+        // A failed delete is answered with HTTP 200 and an error in the body.
+        const payload = await response.json();
+        if (payload.ErrorNumber !== 0) {
+            throw new Error(payload.ErrorMessage || `Server error ${payload.ErrorNumber}`);
         }
         await loadLogFiles();
+        setLogFilesStatus(`Deleted ${filename}.`);
     } catch (error) {
         setLogFilesStatus(`Failed to delete ${filename}: ${error.message}`);
     }
@@ -3454,6 +3679,7 @@ document.getElementById('vendor').addEventListener('change', function() {
     updatePlayerOneConfigFields();
     updateQhyConfigFields();
     updateAutoNumbering();
+    syncAddPage();
 });
 
 // Gemini covers three device types from one vendor config block: the
@@ -4311,6 +4537,7 @@ function createFilterwheelSlotUI(ids) {
         label.textContent = `Slot ${index}`;
 
         const select = document.createElement('select');
+        select.setAttribute('aria-label', `Slot ${index}`);
         const placeholder = document.createElement('option');
         placeholder.value = '';
         placeholder.textContent = 'Select filter';
@@ -4331,6 +4558,7 @@ function createFilterwheelSlotUI(ids) {
         const rowCustomInput = document.createElement('input');
         rowCustomInput.type = 'text';
         rowCustomInput.placeholder = 'Custom name';
+        rowCustomInput.setAttribute('aria-label', `Slot ${index}, custom name`);
 
         const resolvedPreset = resolveFilterPreset(name);
         if (resolvedPreset) {
@@ -4676,6 +4904,9 @@ function updateZwoConfigFields() {
 
 document.getElementById('device-form').addEventListener('submit', async function(e) {
     e.preventDefault();
+    if (savingForm === openForm) {
+        return;
+    }
     clearFieldErrors(this);
 
     const formData = new FormData(this);
@@ -5135,9 +5366,29 @@ document.getElementById('device-form').addEventListener('submit', async function
         }
     }
 
+    // The checks above say more about their own fields; this one covers every other.
+    const empty = firstEmptyField(descriptor.vendor, normalizedType);
+    if (empty) {
+        showFieldError(empty.element, 'Fill in the ' + empty.name + '.');
+        return;
+    }
+
     const messageDiv = document.getElementById('form-message');
     messageDiv.style.display = 'none';
 
+    const form = openForm;
+    savingForm = form;
+    drawSubmitButton();
+    // Under the button, or as a toast once the user has gone elsewhere.
+    const showNotSaved = text => {
+        if (form !== openForm || !addPageIsOpen()) {
+            showToast(text, 'error');
+            return;
+        }
+        messageDiv.style.display = 'block';
+        messageDiv.className = 'message error';
+        messageDiv.textContent = text;
+    };
     try {
         const isEditing = this.dataset.editing === 'true';
         if (isEditing && this.dataset.originalUniqueId) {
@@ -5164,34 +5415,33 @@ document.getElementById('device-form').addEventListener('submit', async function
         });
 
         const result = await response.json();
-        
-        messageDiv.style.display = 'block';
         if (result.ErrorNumber === 0) {
-            // Clear the form first (resetDeviceForm hides the message div), then
-            // surface the success message so it stays visible until we navigate.
-            resetDeviceForm();
-            messageDiv.style.display = 'block';
-            messageDiv.className = 'message success';
-            messageDiv.textContent = isEditing ? 'Device updated successfully!' : 'Device configured successfully!';
-            const warning = configureWarning(result.Value);
-            if (warning) {
-                messageDiv.className = 'message warning';
-                messageDiv.textContent += ' ' + warning;
+            if (form === openForm) {
+                const goOn = addPageIsOpen();
+                resetDeviceForm();
+                if (goOn) {
+                    showTab('devices');
+                }
             }
-            setTimeout(() => {
-                loadDevices();
-                showTab('devices');
-            }, 1500);
+            const warning = configureWarning(result.Value);
+            showToast((isEditing ? 'Changes saved.' : 'Device added.') + (warning ? ' ' + warning : ''), warning ? 'warning' : '');
+            loadDevices();
         } else {
-            messageDiv.className = 'message error';
-            messageDiv.textContent = `Error: ${result.ErrorMessage}`;
+            showNotSaved(`Not saved: ${result.ErrorMessage}`);
         }
     } catch (error) {
-        messageDiv.style.display = 'block';
-        messageDiv.className = 'message error';
-        messageDiv.textContent = `Error: ${error.message}`;
+        showNotSaved(`No answer from this box: ${error.message}`);
+    } finally {
+        if (savingForm === form) {
+            savingForm = 0;
+            drawSubmitButton();
+        }
     }
 });
+
+function addPageIsOpen() {
+    return document.getElementById('configure-tab').classList.contains('active');
+}
 
 document.getElementById('device-form').addEventListener('reset', function() {
     setEditMode(false);
@@ -5222,90 +5472,68 @@ function parseResponseValue(value) {
     return value;
 }
 
+// Label and value rows; `rows` holds [label, value] pairs, and a pair without a value is left out.
+function deviceFactsHtml(rows) {
+    const shown = rows.filter(([, value]) => value !== undefined && value !== null && value !== '');
+    return shown.length === 0 ? '' : `<dl class="facts">${shown.map(([label, value]) =>
+        `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`).join('')}</dl>`;
+}
+
+// A vendor as the Add form names it.
+function vendorName(vendor) {
+    const key = String(vendor || '').toLowerCase();
+    const option = key && Array.from(document.getElementById('vendor').options).find(o => o.value === key);
+    return option ? option.textContent : vendor;
+}
+
+// The saved settings of a device, first those that say how it is connected. The
+// labels and the names of the choices are read off the vendor's part of the
+// form, so the page and the form use the same words.
 function renderDeviceSettings(config) {
     if (!config || typeof config !== 'object') {
         return '';
     }
 
-    const labelMap = new Map([
-        ['connectionType', 'Connection Type'],
-        ['portPath', 'Serial Port'],
-        ['baudRate', 'Baud Rate'],
-        ['host', 'Host'],
-        ['tcpPort', 'TCP Port'],
-        ['synscanVersion', 'SynScan V3/V4 Version'],
-        ['alignmentMode', 'Alignment Mode'],
-        ['cameraIndex', 'Camera Index'],
-        ['cameraId', 'Camera ID'],
-        ['filterwheelIndex', 'Filter Wheel Index'],
-        ['filterwheelId', 'Filter Wheel ID'],
-        ['filterNames', 'Filter Names'],
-        ['focuserIndex', 'Focuser Index'],
-        ['focuserId', 'Focuser ID'],
-        ['rotatorIndex', 'Rotator Index'],
-        ['rotatorId', 'Rotator ID'],
-        ['responseTimeoutMs', 'Response Timeout (ms)'],
-    ]);
-
-    const rows = [];
-    const addRow = (key, label) => {
-        if (config[key] === undefined || config[key] === null || config[key] === '') {
-            return;
-        }
-        const value = key === 'filterNames'
-            ? formatFilterNamesShort(config[key])
-            : formatConfigSettingValue(key, config[key]);
-        rows.push(`
-            <div class="setting-row">
-                <span class="setting-label">${escapeHtml(label)}</span>
-                <span class="setting-value">${escapeHtml(value)}</span>
-            </div>
-        `);
+    const first = ['connectionType', 'portPath', 'baudRate', 'host', 'tcpPort', 'synscanVersion', 'alignmentMode',
+        'cameraIndex', 'cameraId', 'filterwheelIndex', 'filterwheelId', 'filterNames', 'focuserIndex', 'focuserId',
+        'rotatorIndex', 'rotatorId', 'responseTimeoutMs'];
+    const vendor = String(config.vendor || '').toLowerCase();
+    const deviceType = normalizeDeviceType(config.deviceType);
+    const fields = Array.from(document.querySelectorAll('#device-form [data-config-key]')).filter(element => {
+        const vendorScope = element.closest('[data-vendor]');
+        const typeScope = element.closest('[data-device-type]');
+        return vendorScope && vendorScope.dataset.vendor === vendor && typeScope && typeScope.dataset.deviceType === deviceType;
+    });
+    // The iMate's saved ports carry no names; the list is by place.
+    const portNames = vendor === 'ioptron' && deviceType === 'switch' ? IMATE_PORT_NAMES : [];
+    const row = key => {
+        const mapped = fields.filter(element => element.dataset.configKey === key);
+        const label = mapped.map(element => element.labels && element.labels[0]).find(Boolean);
+        const choice = mapped.flatMap(element => Array.from(element.options || [])).find(o => o.value === String(config[key]));
+        return [settingLabel(label ? label.textContent : humanizeSettingKey(key)),
+            key === 'filterNames' ? formatFilterNamesShort(config[key])
+                : key === 'ports' && Array.isArray(config[key]) ? listSettingText(config[key], portNames)
+                : SETTING_CHOICES[key + ' ' + config[key]]
+                    || (choice && key !== 'baudRate' ? choice.textContent : formatConfigSettingValue(key, config[key]))];
     };
-    const addRowValue = (label, value) => {
-        if (value === undefined || value === null || value === '') {
-            return;
-        }
-        const formatted = formatSettingValue(value);
-        rows.push(`
-            <div class="setting-row">
-                <span class="setting-label">${escapeHtml(label)}</span>
-                <span class="setting-value">${escapeHtml(formatted)}</span>
-            </div>
-        `);
-    };
-
-    labelMap.forEach((label, key) => addRow(key, label));
 
     // Optics are stored in metres (Alpaca/ASCOM units) but always shown in mm.
-    addRowValue('Aperture Diameter (mm)', opticsMetersToMm(config.apertureDiameter));
-    addRowValue('Focal Length (mm)', opticsMetersToMm(config.focalLength));
-
     const apertureDiameter = Number(config.apertureDiameter);
-    if (Number.isFinite(apertureDiameter) && apertureDiameter > 0) {
-        const radius = apertureDiameter / 2;
-        const area = Math.PI * radius * radius;
-        addRowValue('Aperture Area (m^2)', area.toFixed(6));
-    }
-
-    Object.keys(config)
-        .filter(key => !labelMap.has(key) && deviceSettingShown(key))
-        .sort()
-        .forEach(key => addRow(key, humanizeSettingKey(key)));
-
-    if (!rows.length) {
-        return '';
-    }
-
-    return `
-        <div class="device-settings">
-            <h4>Configured Settings</h4>
-            <div class="settings-grid">
-                ${rows.join('')}
-            </div>
-        </div>
-    `;
+    const optics = [
+        ['Aperture (mm)', opticsMetersToMm(config.apertureDiameter)],
+        ['Focal length (mm)', opticsMetersToMm(config.focalLength)],
+        ['Aperture area (m²)', apertureDiameter > 0 ? (Math.PI * (apertureDiameter / 2) ** 2).toFixed(6) : ''],
+    ];
+    const rest = Object.keys(config).filter(key => !first.includes(key) && deviceSettingShown(key)).sort();
+    return deviceFactsHtml([...first.map(row), ...optics, ...rest.map(row)]);
 }
+
+// Short words for the choices whose form text also explains when to pick them.
+const SETTING_CHOICES = {
+    'connectionType auto': 'Auto-detect',
+    'connectionType serial': 'Serial/USB',
+    'connectionType network': 'Network/WiFi',
+};
 
 const SITE_COORDINATE_KEYS = new Set(['siteLatitude', 'siteLongitude']);
 
@@ -5321,7 +5549,10 @@ function formatConfigSettingValue(key, value) {
 
 function formatSettingValue(value) {
     if (typeof value === 'boolean') {
-        return value ? 'true' : 'false';
+        return value ? 'Yes' : 'No';
+    }
+    if (Array.isArray(value)) {
+        return listSettingText(value);
     }
     if (value && typeof value === 'object') {
         try {
@@ -5353,7 +5584,7 @@ function escapeHtml(text) {
         .replace(/'/g, '&#39;');
 }
 
-// Issue #1764 item 6: the header's night theme toggle. The <head> script has
+// Issue #1764 item 6: the menu's Night button. The <head> script has
 // already applied a stored choice; this keeps the button in step and saves a change.
 function initThemeToggle() {
     const button = document.getElementById('theme-toggle');
@@ -5373,51 +5604,56 @@ function initThemeToggle() {
     });
 }
 
+// The rig's lines are the foot of the side menu, and on a narrow screen the foot
+// of the page (style.css): there they follow the page in the markup too, so that
+// Tab reaches a link in them last and does not jump down and up again.
+const narrowPage = window.matchMedia('(max-width: 900px)');
+
+function placeRigLines() {
+    document.querySelector(narrowPage.matches ? '.shell' : '.side-foot').append(document.querySelector('.rig'));
+}
+
 // Initialize on page load
 document.addEventListener('DOMContentLoaded', function() {
+    placeRigLines();
+    narrowPage.addEventListener('change', placeRigLines);
     initThemeToggle();
     initTabs();
+    initDevicesPage();
     ensureCatalog();
     loadDevices();
     startDeviceStatusPoll();
-    loadServerInfo();
     const serverClock = document.getElementById('server-clock');
-    if (serverClock) {
-        serverClock.addEventListener('click', showServerClockError);
-        serverClock.addEventListener('keydown', showServerClockError);
-    }
+    serverClock.addEventListener('click', showServerClockError);
+    serverClock.addEventListener('keydown', showServerClockError);
     refreshServerClockOffset();
     setInterval(updateServerClock, 1000);
     setInterval(refreshServerClockOffset, 60000);
-    loadLogSettings();
-    loadLogFiles();
+    initSettingFields();
+    initChannelButtons();
     wifiInit();
-    updateRefresh();
+    keepSectionInView(refreshServerInfo());
+    // After the menu's own listeners, which have opened the page by then.
+    boxPageOpen = document.getElementById('server-tab').classList.contains('active');
+    document.addEventListener('click', noticeBoxPage);
+    window.addEventListener('hashchange', noticeBoxPage);
     updateVendorOptions();
 
-    document.querySelectorAll('.section-toggle').forEach(button => {
-        button.addEventListener('click', () => {
-            const card = button.closest('.section-card');
-            if (!card) {
-                return;
-            }
-            const isCollapsed = card.classList.toggle('collapsed');
-            button.setAttribute('aria-expanded', isCollapsed ? 'false' : 'true');
-        });
+    new IntersectionObserver((entries, observer) => {
+        if (entries.some(entry => entry.isIntersecting)) {
+            observer.disconnect();
+            logsSeen = true;
+            openNewestLog();
+        }
+    }, { rootMargin: '0px 0px -25% 0px' }).observe(document.getElementById('logging-section'));
+    document.getElementById('log-files-refresh').addEventListener('click', refreshLogs);
+    document.getElementById('log-files-older').addEventListener('click', toggleOlderLogFiles);
+    document.getElementById('log-files-delete-all').addEventListener('click', deleteAllLogFiles);
+    document.getElementById('log-file-viewer-close').addEventListener('click', () => {
+        const row = logFileRow(viewedLogFile);
+        clearLogFileViewer();
+        row?.querySelector('button').focus();
     });
-
-    const refreshLogFiles = document.getElementById('log-files-refresh');
-    if (refreshLogFiles) {
-        refreshLogFiles.addEventListener('click', loadLogFiles);
-    }
-    const deleteAllLogFilesBtn = document.getElementById('log-files-delete-all');
-    if (deleteAllLogFilesBtn) {
-        deleteAllLogFilesBtn.addEventListener('click', deleteAllLogFiles);
-    }
-    const closeLogViewer = document.getElementById('log-file-viewer-close');
-    if (closeLogViewer) {
-        closeLogViewer.addEventListener('click', clearLogFileViewer);
-    }
 });
 
 // ---------------------------------------------------------------------------
@@ -5431,6 +5667,10 @@ function ensureInfoSheet() {
     sheet = document.createElement('div');
     sheet.id = 'info-sheet';
     sheet.className = 'info-sheet';
+    sheet.tabIndex = -1;
+    sheet.setAttribute('role', 'dialog');
+    sheet.setAttribute('aria-labelledby', 'info-sheet-title');
+    sheet.setAttribute('aria-describedby', 'info-sheet-body');
     sheet.innerHTML =
         '<div class="info-sheet-header">' +
         '<span class="info-sheet-icon">&#9432;</span>' +
@@ -5452,22 +5692,31 @@ function ensureInfoSheet() {
     return sheet;
 }
 
-function openInfoSheet(title, text) {
+// The info button that opened the sheet, which takes the focus back when it closes.
+let infoSheetButton = null;
+
+function openInfoSheet(title, text, button) {
     const sheet = ensureInfoSheet();
     document.getElementById('info-sheet-title').textContent = title;
     document.getElementById('info-sheet-body').textContent = text;
     sheet.classList.add('open');
+    infoSheetButton = button;
+    // A screen reader then reads the sheet, and Tab goes to its Close button.
+    sheet.focus({ preventScroll: true });
 }
 
 function closeInfoSheet() {
     const sheet = document.getElementById('info-sheet');
-    if (sheet) sheet.classList.remove('open');
+    if (!sheet || !sheet.classList.contains('open')) return;
+    // Not after a press somewhere else, which has moved the focus there.
+    if (sheet.contains(document.activeElement)) infoSheetButton.focus({ preventScroll: true });
+    sheet.classList.remove('open');
 }
 
 document.addEventListener('click', (e) => {
     const btn = e.target.closest('.info-btn');
     if (btn) {
-        openInfoSheet(btn.dataset.infoTitle || 'Info', btn.dataset.infoText || '');
+        openInfoSheet(btn.dataset.infoTitle || 'Info', btn.dataset.infoText || '', btn);
     }
 });
 
@@ -5479,16 +5728,24 @@ document.addEventListener('click', (e) => {
 const WIFI_BASE = '/management/v1/wifi';
 const WIFI_COUNTRIES = ['', 'US', 'CA', 'MX', 'GB', 'IE', 'DE', 'FR', 'ES', 'IT', 'NL', 'BE', 'CH', 'AT', 'SE', 'NO', 'FI', 'DK', 'PL', 'CZ', 'PT', 'GR', 'AU', 'NZ', 'JP', 'KR', 'CN', 'TW', 'IN', 'BR', 'AR', 'CL', 'ZA'];
 
-let wifiState = { status: null, ap: null, profiles: [], busy: false };
+// The networks of the last good scan and when it was (0: none, scan first).
+// Hearing the air takes the radio 1.5 s, so a visit to the page reuses a scan
+// younger than WIFI_SCAN_FRESH_MS; Scan again and every change of the WiFi do not.
+const WIFI_SCAN_FRESH_MS = 3 * 60000;
+
+let wifiState = { status: null, ap: null, profiles: [], networks: [], scannedAt: 0, busy: false };
 
 function wifiEl(id) { return document.getElementById(id); }
 
-function wifiMessage(text, isError) {
-    const el = wifiEl('wifi-message');
+function wifiMessage(text, isError, id = 'wifi-message') {
+    const el = wifiEl(id);
     if (!el) return;
     el.textContent = text || '';
-    el.style.color = isError ? 'var(--danger-text)' : '';
+    el.classList.toggle('error', !!isError);
 }
+
+// The same line under the hotspot's fields, which a phone shows far below the networks.
+const wifiApMessage = (text, isError) => wifiMessage(text, isError, 'wifi-ap-message');
 
 async function wifiApi(path, method, body) {
     const options = { method: method || 'GET' };
@@ -5502,72 +5759,52 @@ async function wifiApi(path, method, body) {
     return result.Value;
 }
 
+// Three bars, as many filled as the network is strong (style.css reads data-strength).
 function wifiSignalIcon(percent) {
-    if (percent >= 66) return '███';
-    if (percent >= 33) return '██░';
-    return '█░░';
+    return '<svg class="signal" data-strength="' + wifiSignalWord(percent) + '" viewBox="0 0 22 20" aria-hidden="true">' +
+        '<rect x="1" y="13" width="4" height="6" rx="1"/><rect class="signal-2" x="9" y="7" width="4" height="12" rx="1"/>' +
+        '<rect class="signal-3" x="17" y="1" width="4" height="18" rx="1"/></svg>';
 }
 
-async function wifiRefresh() {
-    const section = wifiEl('wifi-section');
-    if (!section) return;
+// Without a WiFi adapter neither the section nor the menu's link to it is shown.
+function wifiShow(available) {
+    wifiEl('wifi-section').hidden = !available;
+    document.querySelector('.tab[data-view="wifi"]').hidden = !available;
+    if (!available && window.location.hash === '#wifi') {
+        openView('box', { fromAddress: true, firstLoad: true });
+    }
+}
+
+// Reads all of WiFi again. `scan: false` keeps the networks of a recent scan.
+async function wifiRefresh({ scan = true } = {}) {
     try {
         const status = await wifiApi('/status');
         wifiState.status = status;
-        if (!status.Available) { section.style.display = 'none'; return; }
-        section.style.display = '';
+        setBoxState('wifi', status);
+        wifiShow(status.Available);
+        if (!status.Available) return;
 
-        const radioToggle = wifiEl('wifi-radio-toggle');
-        if (radioToggle) radioToggle.checked = !!status.WirelessEnabled;
-
-        const apActive = !!status.ApActive;
-        const clientConnected = wifiClientConnected(status);
-        // On dual-interface boards status.Ssid is the client side, so the
-        // hotspot's own name comes from the ap config (fetched below; one
-        // refresh behind at worst). Single-radio: status.Ssid IS the hotspot.
-        const apSsid = apActive
-            ? ((status.DeviceCount > 1 ? (wifiState.ap && wifiState.ap.Ssid) : status.Ssid) || '')
-            : '';
-        let summary;
-        if (!status.WirelessEnabled) summary = 'Off';
-        else if (apActive && clientConnected) summary = status.Ssid + ' + Hotspot';
-        else if (apActive) summary = 'Hotspot: ' + (apSsid || 'on');
-        else if (clientConnected) summary = status.Ssid;
-        else summary = 'Not Connected';
-        const summaryEl = wifiEl('wifi-summary');
-        if (summaryEl) summaryEl.textContent = summary;
+        wifiEl('wifi-radio-toggle').checked = !!status.WirelessEnabled;
+        wifiEl('wifi-scan').hidden = !status.WirelessEnabled;
 
         const line = wifiEl('wifi-status-line');
-        if (line) {
-            // Highlight the line whenever the radio is doing something
-            // (joined a network or broadcasting the hotspot) so the state
-            // is obvious at a glance; plain grey when idle or off.
-            line.classList.toggle('wifi-status-active', !!(status.WirelessEnabled && (clientConnected || apActive)));
-            if (!status.WirelessEnabled) {
-                line.textContent = 'WiFi is off. The hotspot and network connections are unavailable.';
-            } else if (clientConnected) {
-                const band = status.FrequencyMhz > 5000 ? '5 GHz' : '2.4 GHz';
-                line.textContent = 'Connected to ' + status.Ssid + ' (' + band +
-                    (status.Ip4Address ? ', ' + status.Ip4Address : '') + ').' +
-                    (apActive ? ' Hotspot' + (apSsid ? ' "' + apSsid + '"' : '') + ' is also on.' : '');
-            } else if (apActive) {
-                line.textContent = 'Hotspot' + (apSsid ? ' "' + apSsid + '"' : '') + ' is on. Join it and open http://172.24.1.1:6800/';
-            } else {
-                line.textContent = 'Not connected to any network.';
-            }
+        if (!status.WirelessEnabled) {
+            line.textContent = 'WiFi is off. The hotspot and network connections are unavailable.';
+        } else if (wifiClientConnected(status)) {
+            const band = status.FrequencyMhz > 5000 ? '5 GHz' : '2.4 GHz';
+            line.textContent = 'Connected to ' + status.Ssid + ' (' + band +
+                (status.Ip4Address ? ', ' + status.Ip4Address : '') + ').';
+        } else {
+            line.textContent = 'Not connected to any network.';
         }
-
-        const apState = wifiEl('wifi-ap-substate');
-        if (apState) apState.textContent = apActive ? 'On' : 'Off';
-        const apToggle = wifiEl('wifi-ap-toggle');
-        if (apToggle) apToggle.checked = apActive;
+        wifiEl('wifi-ap-substate').textContent = status.ApActive
+            ? 'On. Join it and open http://172.24.1.1:6800/' : 'Off';
+        wifiEl('wifi-ap-toggle').checked = !!status.ApActive;
 
         const has5 = (status.Capabilities || {}).Freq5GHz || status.ScanSees5GHz;
-        const btn5 = document.querySelector('#wifi-ap-band button[data-band="a"]');
-        if (btn5) btn5.style.display = has5 ? '' : 'none';
+        document.querySelector('#wifi-ap-band button[data-band="a"]').hidden = !has5;
 
-        const countrySel = wifiEl('wifi-country');
-        if (countrySel && status.Country !== undefined) countrySel.value = status.Country || '';
+        if (status.Country !== undefined) wifiShowCountry(status.Country || '');
         wifiRenderAdapters(status);
 
         try {
@@ -5575,19 +5812,20 @@ async function wifiRefresh() {
             wifiState.ap = ap;
             if (ap.Configured) {
                 const ssidInput = wifiEl('wifi-ap-ssid');
-                if (ssidInput && document.activeElement !== ssidInput) ssidInput.value = ap.Ssid || '';
+                if (document.activeElement !== ssidInput) ssidInput.value = ap.Ssid || '';
                 wifiSetBandUi(ap.Band || 'a');
             }
         } catch (e) { /* ap config is optional */ }
 
         wifiState.profiles = await wifiApi('/profiles');
-        await wifiRenderNetworks(false);
+        await wifiRenderNetworks(scan);
     } catch (e) {
-        const line = wifiEl('wifi-status-line');
-        if (line) {
-            line.classList.remove('wifi-status-active');
-            line.textContent = 'WiFi status unavailable: ' + e.message;
+        setBoxState('wifi', null, e);
+        if (!wifiState.status) {
+            wifiEl('wifi-networks').textContent = '';
+            wifiEl('wifi-ap-substate').textContent = 'Hotspot status unavailable';
         }
+        wifiEl('wifi-status-line').textContent = 'WiFi status unavailable: ' + e.message;
     }
 }
 
@@ -5607,6 +5845,10 @@ function wifiRenderAdapters(status) {
     }
     sel.value = selected;
     wifiState.adapter = selected;
+    // Shown when there is something to choose: two radios that can join a
+    // network, or a stored choice that can be taken back.
+    const field = wifiEl('wifi-adapter-field');
+    if (field) field.hidden = options.filter((o) => o.value && !o.disabled).length < 2 && !status.PreferredMac;
 }
 
 // Changing the client adapter re-pins every saved network, so it asks first.
@@ -5634,33 +5876,50 @@ async function wifiApplyAdapter(sel) {
     }
 }
 
-// True when the device is joined to a network as a client. On dual-interface
-// boards (DeviceCount > 1, e.g. OPi 4 Pro ap0 + wlan0) the hotspot and a
-// client join run concurrently, and status.Ssid reports the client side, so
-// ApActive must not mask it. On single-radio boards an active hotspot means
-// status.Ssid is the hotspot's own name, not a joined network.
-function wifiClientConnected(status) {
-    return !!(status.Ssid && status.State === 'connected' && (!status.ApActive || status.DeviceCount > 1));
+// One network: bars, name, facts, and its buttons (or "In use").
+function wifiNetworkRow({ label, facts, percent, active, onJoin, onForget }) {
+    const row = document.createElement('div');
+    row.className = 'wifi-net-row' + (active ? ' active' : '');
+    row.innerHTML = (percent === undefined ? '' : wifiSignalIcon(percent)) +
+        '<span class="wifi-net-name"><strong>' + escapeHtml(label) + '</strong>' +
+        (facts ? '<span class="dim">' + escapeHtml(facts) + '</span>' : '') + '</span>' +
+        (active ? '<span class="wifi-net-used"><span class="status-dot status-connected" aria-hidden="true"></span>In use</span>' : '');
+    for (const [word, action] of [['Join', onJoin], ['Forget', onForget]]) {
+        if (!action) continue;
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'btn btn-small';
+        button.textContent = word;
+        button.setAttribute('aria-label', word + ' ' + label);
+        button.addEventListener('click', action);
+        row.appendChild(button);
+    }
+    return row;
 }
 
-// Render the network list from the last scan + saved profiles. rescan=true
-// triggers a fresh scan first (slower).
-async function wifiRenderNetworks(rescan) {
+// Render the network list from the last scan + saved profiles, after a new
+// scan when asked for or when the last one is old.
+async function wifiRenderNetworks(scan) {
     const list = wifiEl('wifi-networks');
     if (!list) return;
     const status = wifiState.status || {};
     if (!status.WirelessEnabled) {
+        wifiState.scannedAt = 0;
         list.innerHTML = '<p class="wifi-substatus">Turn WiFi on to see nearby networks.</p>';
         return;
     }
-    if (rescan) list.innerHTML = '<p class="wifi-substatus">Scanning...</p>';
-    let networks = [];
-    try {
-        networks = await wifiApi('/scan');
-    } catch (e) {
-        list.innerHTML = '<p class="wifi-substatus">Scan failed: ' + escapeHtml(e.message) + '</p>';
-        return;
+    if (scan || Date.now() - wifiState.scannedAt > WIFI_SCAN_FRESH_MS) {
+        try {
+            wifiState.networks = await wifiApi('/scan');
+            wifiState.scannedAt = Date.now();
+        } catch (e) {
+            wifiState.scannedAt = 0;
+            list.innerHTML = '<p class="wifi-substatus">Scan failed: ' + escapeHtml(e.message) + '</p>';
+            return;
+        }
     }
+    const networks = wifiState.networks;
+    const focused = focusedButton(list);
     const profiles = wifiState.profiles || [];
     const savedBySsid = new Map();
     for (const p of profiles) {
@@ -5682,30 +5941,17 @@ async function wifiRenderNetworks(rescan) {
         inRange.add(key);
         const saved = savedBySsid.get(key);
         const isActive = key === activeSsid;
-        const label = wifiSsidLabel(n, displayKeys.get(n.Ssid).size);
-        const row = document.createElement('div');
-        row.className = 'wifi-net-row' + (isActive ? ' active' : '');
-        row.innerHTML =
-            '<span class="wifi-net-check">' + (isActive ? '✓' : '') + '</span>' +
-            '<span class="wifi-net-name">' + escapeHtml(label) + (saved && !isActive ? ' <small>saved</small>' : '') + '</span>' +
-            '<span class="wifi-net-meta">' + (n.Security !== 'Open' ? '🔒 ' : '') +
-            (n.FrequencyMhz > 5000 ? '5' : '2.4') + ' GHz <span class="wifi-signal">' + wifiSignalIcon(n.SignalPercent) + '</span></span>';
-        if (!isActive) {
-            row.addEventListener('click', () => saved ?
+        list.appendChild(wifiNetworkRow({
+            label: wifiSsidLabel(n, displayKeys.get(n.Ssid).size),
+            facts: (n.FrequencyMhz > 5000 ? '5' : '2.4') + ' GHz, ' + wifiSignalWord(n.SignalPercent) +
+                (n.Security === 'Open' ? ', no password' : '') + (saved && !isActive ? ', saved' : ''),
+            percent: n.SignalPercent,
+            active: isActive,
+            onJoin: isActive ? null : () => (saved ?
                 wifiConnectSaved(saved, displayKeys.get(saved.Ssid).size) :
-                wifiJoinNew(n, displayKeys.get(n.Ssid).size));
-        }
-        if (saved) {
-            const forget = document.createElement('button');
-            forget.className = 'btn btn-secondary btn-small';
-            forget.textContent = 'Forget';
-            forget.addEventListener('click', (e) => {
-                e.stopPropagation();
-                wifiForget(saved, displayKeys.get(saved.Ssid).size);
-            });
-            row.appendChild(forget);
-        }
-        list.appendChild(row);
+                wifiJoinNew(n, displayKeys.get(n.Ssid).size)),
+            onForget: saved ? () => wifiForget(saved, displayKeys.get(saved.Ssid).size) : null,
+        }));
     }
 
     // Saved networks that are not in range right now: manageable (forget).
@@ -5716,27 +5962,30 @@ async function wifiRenderNetworks(rescan) {
         title.textContent = 'Saved, not in range:';
         list.appendChild(title);
         for (const p of outOfRange) {
-            const row = document.createElement('div');
-            row.className = 'wifi-net-row dim';
-            row.innerHTML = '<span class="wifi-net-check"></span><span class="wifi-net-name">' +
-                escapeHtml(wifiSsidLabel(p, displayKeys.get(p.Ssid).size)) + '</span>';
-            const forget = document.createElement('button');
-            forget.className = 'btn btn-secondary btn-small';
-            forget.textContent = 'Forget';
-            forget.addEventListener('click', (e) => {
-                e.stopPropagation();
-                wifiForget(p, displayKeys.get(p.Ssid).size);
-            });
-            row.appendChild(forget);
-            list.appendChild(row);
+            list.appendChild(wifiNetworkRow({
+                label: wifiSsidLabel(p, displayKeys.get(p.Ssid).size),
+                onForget: () => wifiForget(p, displayKeys.get(p.Ssid).size),
+            }));
         }
     }
     if (!list.children.length) {
         list.innerHTML = '<p class="wifi-substatus">No networks found.</p>';
     }
+    focusButton(list, focused);
 }
 
-function wifiScanClicked() { wifiRenderNetworks(true); }
+// Reads the box's own state too: a network joined from another device shows as in use.
+// The old list stays on the page until the new one is here, so nothing jumps under the finger.
+async function wifiScanClicked() {
+    const button = wifiEl('wifi-scan');
+    if (button.getAttribute('aria-disabled') === 'true') return;
+    const words = button.querySelector('span');
+    button.setAttribute('aria-disabled', 'true');
+    words.textContent = 'Scanning...';
+    await wifiRefresh();
+    words.textContent = 'Scan again';
+    button.removeAttribute('aria-disabled');
+}
 
 async function wifiJoinNew(network, displayCount) {
     const label = wifiSsidLabel(network, displayCount);
@@ -5783,7 +6032,7 @@ async function wifiForget(profile, displayCount) {
     try {
         await wifiApi('/profiles/' + encodeURIComponent(profile.Uuid), 'DELETE');
         wifiState.profiles = await wifiApi('/profiles');
-        await wifiRenderNetworks(false);
+        await wifiRenderNetworks();
     } catch (e) {
         wifiMessage('Could not forget: ' + e.message, true);
     }
@@ -5827,9 +6076,9 @@ function wifiCountryIsSet() {
     return !!(sel && sel.value);
 }
 
-// Shown inline in the WiFi card next to the country selector (issue #1764).
+// Shown inline under the country selector (issue #1764).
 function wifiRequireCountryFor5GHz() {
-    wifiMessage('Set the regulatory country before using 5 GHz. Without it, most 5 GHz channels are blocked and the hotspot may not be visible to your devices.', true);
+    wifiApMessage('Set the regulatory country before using 5 GHz. Without it, most 5 GHz channels are blocked and the hotspot may not be visible to your devices.', true);
     const sel = wifiEl('wifi-country');
     if (sel) sel.focus();
 }
@@ -5837,7 +6086,32 @@ function wifiRequireCountryFor5GHz() {
 function wifiSetBandUi(band) {
     document.querySelectorAll('#wifi-ap-band button').forEach((b) => {
         b.classList.toggle('active', b.dataset.band === band);
+        b.setAttribute('aria-pressed', b.dataset.band === band ? 'true' : 'false');
     });
+}
+
+// The names are in the browser's language, in its alphabetical order; the code
+// itself is the name in a browser that knows none.
+function wifiCountryName(code) {
+    try {
+        return new Intl.DisplayNames(undefined, { type: 'region' }).of(code) || code;
+    } catch (e) {
+        return code;
+    }
+}
+
+function wifiAddCountry(select, code) {
+    const opt = document.createElement('option');
+    opt.value = code;
+    opt.textContent = code ? wifiCountryName(code) : 'Not set';
+    select.appendChild(opt);
+}
+
+// A country that the list does not offer (set by another app) is added, so the select never reads as empty.
+function wifiShowCountry(code) {
+    const select = wifiEl('wifi-country');
+    if (![...select.options].some((o) => o.value === code)) wifiAddCountry(select, code);
+    select.value = code;
 }
 
 function wifiSelectedBand() {
@@ -5865,14 +6139,14 @@ async function wifiApplyAp(enabled, fromToggle, revert) {
     if (wifiState.busy) { undo(); return; }
     const ssid = (wifiEl('wifi-ap-ssid') || {}).value || '';
     const passphrase = (wifiEl('wifi-ap-pass') || {}).value || '';
-    if (!ssid) { wifiMessage('The hotspot needs a name.', true); undoInvalid(); return; }
+    if (!ssid) { wifiApMessage('The hotspot needs a name.', true); undoInvalid(); return; }
     if (wifiSelectedBand() === 'a' && !wifiCountryIsSet()) {
         wifiRequireCountryFor5GHz();
         undoInvalid();
         return;
     }
     if (!configured && !passphrase) {
-        wifiMessage('Set a hotspot password first (8-63 characters).', true);
+        wifiApMessage('Set a hotspot password first (8-63 characters).', true);
         undoInvalid();
         return;
     }
@@ -5894,10 +6168,10 @@ async function wifiApplyAp(enabled, fromToggle, revert) {
         await wifiApi('/ap', 'PUT', apBody);
         const passInput = wifiEl('wifi-ap-pass');
         if (passInput) passInput.value = '';
-        wifiMessage(fromToggle ? (enabled ? 'Hotspot starting...' : 'Hotspot turned off.') : 'Saved.');
+        wifiApMessage(fromToggle ? (enabled ? 'Hotspot starting...' : 'Hotspot turned off.') : 'Saved.');
         setTimeout(wifiRefresh, enabled && fromToggle ? 5000 : 2000);
     } catch (e) {
-        wifiMessage('Hotspot: ' + e.message, true);
+        wifiApMessage('Hotspot: ' + e.message, true);
         if (fromToggle) { const t = wifiEl('wifi-ap-toggle'); if (t) t.checked = !enabled; }
     } finally {
         wifiState.busy = false;
@@ -5905,24 +6179,17 @@ async function wifiApplyAp(enabled, fromToggle, revert) {
 }
 
 function wifiInit() {
-    const section = wifiEl('wifi-section');
-    if (!section) return;
-
     const countrySel = wifiEl('wifi-country');
     if (countrySel && countrySel.options.length === 0) {
-        for (const cc of WIFI_COUNTRIES) {
-            const opt = document.createElement('option');
-            opt.value = cc;
-            opt.textContent = cc || 'Not set';
-            countrySel.appendChild(opt);
-        }
+        const byName = WIFI_COUNTRIES.map((cc) => [cc && wifiCountryName(cc), cc]).sort((a, b) => a[0].localeCompare(b[0]));
+        for (const [, cc] of byName) wifiAddCountry(countrySel, cc);
         countrySel.addEventListener('change', async () => {
             if (!countrySel.value) return;
             try {
                 await wifiApi('/country', 'PUT', { Alpha2: countrySel.value });
-                wifiMessage('Country set to ' + countrySel.value + '.');
+                wifiApMessage('Country set to ' + wifiCountryName(countrySel.value) + '.');
             } catch (e) {
-                wifiMessage('Country: ' + e.message, true);
+                wifiApMessage('Country: ' + e.message, true);
             }
         });
     }
@@ -5981,6 +6248,4 @@ function wifiInit() {
             passToggle.textContent = showing ? 'Show' : 'Hide';
         });
     }
-
-    wifiRefresh();
 }

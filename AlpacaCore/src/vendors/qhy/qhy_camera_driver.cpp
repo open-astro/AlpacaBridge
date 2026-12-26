@@ -233,7 +233,10 @@ public:
         // first Connect instead of immediately. camera_info_ is populated at
         // open+init.
         seams_.pulse_spawn.bind(pulse_slot_);
-        seams_.telemetry_spawn.bind(telemetry_slot_);
+        seams_.telemetry_spawn.bind_sink([this](util::TestSpawn::Spawn spawn) {
+            usb_watch_slot_.set_spawn_for_testing(spawn);  // a camera runs one of the two (#3897)
+            telemetry_slot_.set_spawn_for_testing(std::move(spawn));
+        });
     }
 
     ~QHYCameraDriver() override {
@@ -368,6 +371,8 @@ private:
         }
         seams_.disconnect_stop();
         session_.disconnect_and_join();
+        // Joined, not given the bounded wait below: its body makes no SDK call but the close after a loss.
+        usb_watch_slot_.cancel_all_and_join();
         // Bound the wait for OFF cleanup, which waits for every PID call to
         // return; the OFF body never takes mutex_.
         // These workers can all be waiting on the same SDK call; spend one reap budget.
@@ -586,7 +591,9 @@ private:
         transition_lock.unlock();
 
         // Start threads without holding the lock so they don't block the caller.
-        if (has_cooler) {
+        if (!has_cooler) {
+            start_usb_watch(generation);  // no temperature poll to find an idle pull (#3897)
+        } else {
             start_telemetry_thread(generation);
             if (cooler_on) {
                 try {
@@ -1981,6 +1988,9 @@ private:
     util::OperationGeneration pulse_generation_;
     util::AsyncOperation temp_slot_{"qhy-temp-control", temp_generation_, clock_};
     util::AsyncOperation telemetry_slot_{"qhy-telemetry", telemetry_generation_, clock_};
+    // The 1 s USB check of an uncooled camera, which has no telemetry poll (#3897).
+    util::OperationGeneration usb_watch_generation_;
+    util::AsyncOperation usb_watch_slot_{"qhy-usb-watch", usb_watch_generation_, clock_};
     util::AsyncOperation cooler_off_slot_{"qhy-cooler-off", cooler_off_generation_, clock_};
     util::AsyncOperation pulse_slot_{"qhy-pulse-guide", pulse_generation_, clock_};
     // The exposure (decision 0020, #1736): its state, watchdog, kept failure and LastExposure*, with the body in the
@@ -2417,6 +2427,7 @@ private:
         // the SDK call lock. Without mutex_: the bodies take it. No time bound (#1736).
         temp_slot_.cancel_all_and_join();
         telemetry_slot_.cancel_all_and_join();
+        usb_watch_slot_.cancel_all_and_join();
         pulse_slot_.cancel_all_and_join();
     }
 
@@ -2486,6 +2497,54 @@ private:
             std::lock_guard<std::mutex> lock(mutex_);
             temp_active_ = false;
             throw;
+        }
+    }
+
+    // Issue #3897: no call of an idle, uncooled camera fails after a pull, so its poll asks the wrapper whether the
+    // camera left USB: no SDK call, no bus scan. camera_left_usb(), not camera_replugged(): no call failed here, so
+    // another QHY device's replug must not drop this camera. A check that failed is no evidence. Call without mutex_.
+    void lose_if_left_usb(util::LostLinkLatch::Word captured, const std::string& id) {
+        bool left = false;
+        try {
+            left = sdk_.camera_left_usb(id);
+        } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): a check that failed is no evidence
+        }
+        if (left) {
+            note_loss(captured, detail::left_usb_reason(id));
+        }
+    }
+
+    // Starts the 1 s USB check of an uncooled camera in usb_watch_slot_ (#3897). Call without mutex_.
+    void start_usb_watch(uint64_t generation) {
+        std::lock_guard<std::mutex> start_lock(slot_start_mutex_);  // see start_temp_control_thread()
+        std::string id;
+        util::LostLinkLatch::Word link_word = 0;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            link_word = link_.load();
+            id = camera_id_.value_or("");
+            if (!link_.is_open() || disconnecting_ || generation != connection_generation_ || id.empty()) {
+                return;
+            }
+        }
+        try {
+            usb_watch_slot_.start([this, id, generation, link_word](util::OperationContext& ctx) {
+                // The wait comes first: the connect has just talked to the camera.
+                while (ctx.wait_for(std::chrono::seconds(1))) {
+                    {
+                        std::lock_guard<std::mutex> lk(mutex_);
+                        if (!link_.is_open() || disconnecting_ || generation != connection_generation_) {
+                            return;
+                        }
+                        if (session_.busy()) {
+                            continue;  // the exposure body finds a pull itself
+                        }
+                    }
+                    lose_if_left_usb(link_word, id);
+                }
+            });
+        } catch (const std::exception& e) {
+            ALPACA_LOG_ERROR("QHY", "Failed to start the USB check: " + std::string(e.what()));
         }
     }
 

@@ -548,7 +548,7 @@ read_lines SRC_CPP_FILES < <(
 read_lines SH_FILES < <(
   {
     printf '%s\n' ${CHANGED[@]+"${CHANGED[@]}"} | grep -E '\.sh$' | grep -v '^AlpacaCore/external/'
-    for f in debian/alpacabridge.postinst debian/alpacabridge.postrm debian/alpacabridge.prerm debian/alpacabridge-software-update debian/alpacabridge-set-update-channel; do
+    for f in debian/alpacabridge.postinst debian/alpacabridge.postrm debian/alpacabridge.prerm debian/alpacabridge-software-update debian/alpacabridge-set-update-channel debian/alpacabridge-suite-install; do
       printf '%s\n' ${CHANGED[@]+"${CHANGED[@]}"} | grep -qx "${f}" && echo "${f}"
     done
   } | sort -u

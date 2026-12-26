@@ -1,0 +1,4 @@
+### Fixed
+
+- **QHY: connecting one camera no longer stops another QHY camera** (AlpacaCore, issue #3922). While one camera connected or disconnected, or while the driver looked for cameras, `AbortExposure` and every other call to a second QHY camera waited until that was finished. The second camera now continues to work. Not tested on hardware with two cameras.
+- **QHY integrated filter wheel: `Position` no longer reads -1 (moving) for ever** (AlpacaCore, issue #3922). When the wheel gave no position after a Connect, or after a refused move, `Position` stayed at -1 with no time limit. Now `Position` reports an error after a time limit of 15 s, or 2 s for each slot if that is longer (about twice the time of a measured move), or the wheel reads as disconnected if the camera is gone. The next move or a reconnect clears the error. A wheel that still moves at the Connect still reads -1 until it stops, within that limit. Not tested on hardware.

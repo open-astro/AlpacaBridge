@@ -142,6 +142,9 @@ struct GeminiFlatPanelMotorizedSeams {
     /// The thread a connect or disconnect task runs on. A spawn that holds the task before it runs lets a case queue a
     /// Disconnect against a Connect still in flight. Set it before the first connect or disconnect.
     util::TestSpawn connection_spawn;
+    /// In OpenCover and CloseCover, after the connection check and before the cover body starts; no lock held. A
+    /// Disconnect made here overtakes the command.
+    util::TestHook<void()> cover_checked;
     /// The cover body's slot, so a case can make a start refuse its thread as the OS would. Set it while no cover move
     /// is running.
     util::TestSpawn cover_spawn;
@@ -150,6 +153,10 @@ struct GeminiFlatPanelMotorizedSeams {
     /// In a CoverState or CoverMoving read that found no move under way, before it takes the status read lock; no lock
     /// held.
     util::TestHook<void()> cover_read_started;
+    /// In a CalibratorState or CalibratorChanging read, after the connection check and before the read of the pending
+    /// count; no lock held. A link that ends here keeps no body failure (body_failure), so the read must check the
+    /// connection again before it answers from the state it read (#4098).
+    util::TestHook<void()> calibrator_read_started;
     /// In the same read once it holds the status read lock and is about to ask the panel, unless the cached reading is
     /// fresh. Only that lock is held.
     util::TestHook<void()> cover_read_claimed;

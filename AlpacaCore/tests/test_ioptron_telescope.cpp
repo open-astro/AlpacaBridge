@@ -1632,7 +1632,8 @@ TEST_CASE("iOptron Telescope Driver - UTCDate stays unset until time is establis
     conn.type = alpacacore::vendor::ioptron::ConnectionType::Network;
     conn.host = "127.0.0.1";
     conn.tcp_port = server.port();
-    conn.response_timeout_ms = 50;
+    // Every query is answered, so the limit is never waited out. A short one makes a busy host send a query again.
+    conn.response_timeout_ms = 5000;
     alpacacore::test::FakeTaskClock clock;
     auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope_with_site(0, conn, std::nullopt, std::nullopt,
                                                                                   std::nullopt, false, clock);
@@ -2017,8 +2018,9 @@ TEST_CASE("iOptron Link - a reconnect over a lost link stops the GOTO that was r
     const auto log = mount.commands();
     REQUIRE(log.size() > sent);
     CHECK(log[sent] == ":Q#");
+    for (int n = 0; n < 12; ++n) advance_polling(clock, std::chrono::milliseconds(250));  // the check verifies it
     driver->set_connected(false);
-    // An ordinary later Connect must not replay a stop that the previous session already sent.
+    // An ordinary later Connect must not replay a stop that the previous session already verified.
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
     CHECK(mount.count(":Q#") == 1);
@@ -2055,7 +2057,7 @@ TEST_CASE("iOptron Link - a reconnect whose stop for the running GOTO cannot be 
     } catch (const alpacacore::AlpacaException& ex) {
         message = ex.what();
     }
-    CHECK(contains(message, "the stop for the motion running when the link dropped could not be sent"));
+    CHECK(contains(message, "the stop for the motion running when the last session ended could not be sent"));
     CHECK(mount.unplugged());
     CHECK(mount.model().count(":Q#") == 1);
     CHECK_FALSE(driver->get_connected());
@@ -4551,6 +4553,75 @@ TEST_CASE("iOptron Telescope Driver - an Alt/Az slew is refused while Tracking i
         CHECK(mount.count(":MS") == gotos_before_park);
         driver->set_connected(false);
     }
+}
+
+// #4029: AbortSlew sends its :Q# before the refusal. With no status read yet, only that read shows a mount at rest.
+TEST_CASE("iOptron AbortSlew - the stop of a parked mount is not sent again by the next Connect",
+          "[ioptron][telescope][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_system_status(6);
+    mount.set_fail_reads(true);  // the Connect gets no status
+    auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope(0, loopback_endpoint(mount.port()), clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    mount.set_fail_reads(false);
+    require_alpaca_error([&] { driver->abort_slew(); }, alpacacore::AlpacaError::InvalidWhileParked);
+    CHECK(mount.count(":Q#") == 1);
+    driver->set_connected(false);
+    driver->set_connected(true);
+    CHECK(mount.count(":Q#") == 1);
+    driver->set_connected(false);
+}
+
+// #4029: the mount took the Park or FindHome before the link was lost, and the stop from before is not for that one.
+TEST_CASE("iOptron Link - a Park or FindHome whose link is lost after the command gets no older stop (#4029)",
+          "[ioptron][telescope][unit][fake][link-lost]") {
+    const bool park = GENERATE(true, false);
+    const bool taken = GENERATE(true, false);  // or the link is lost before the command, and the stop is still owed
+    CAPTURE(park, taken);
+    FakeTaskClock clock;
+    MovablePort port;
+    PtyIoptronMount mount("0012");
+    port.point_at(mount.slave_path());
+    auto driver = link_driver(serial_endpoint(port.path()), clock);
+    mount.model().set_system_status(2);  // it slews at the Connect
+    driver->set_connected(true);
+    REQUIRE(driver->get_slewing());
+    REQUIRE_NOTHROW(driver->abort_slew());  // no check verifies it: the clock stands
+    REQUIRE(mount.model().count(":Q#") == 1);
+    mount.unplug_on(on_command(!taken ? ":GLS#" : park ? ":MP1#" : ":MH#"));
+    require_alpaca_error([&] { park ? driver->park() : driver->find_home(); }, AlpacaError::NotConnected);
+    REQUIRE(mount.unplugged());
+    PtyIoptronMount replacement("0012");
+    port.point_at(replacement.slave_path());
+    driver->set_connected(true);
+    CHECK(replacement.model().count(":Q#") == (taken ? 0 : 1));
+    driver->set_connected(false);
+}
+
+// #4029: the poll sends nothing here, so only the stop check can end the record of the stop.
+TEST_CASE("iOptron AbortSlew - a stop that its check verified is not sent again by the next Connect (#4029)",
+          "[ioptron][telescope][unit][fake]") {
+    FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    mount.set_system_status(2);  // it slews at the Connect
+    auto driver = hold_driver(mount, clock);
+    alpacacore::test::MotionWorker check;
+    io::seams_for_testing(*driver).stop_verify_spawn.set(check.spawn());
+    io::set_state_poll_paused_for_testing(*driver, true);
+    REQUIRE(driver->get_slewing());
+    mount.set_system_status(1);
+    driver->abort_slew();
+    REQUIRE(check.parked(clock));
+    advance_verify_for(clock, std::chrono::seconds(4));
+    REQUIRE(mount.count(":Q#") == 1);
+    driver->set_connected(false);
+    driver->set_connected(true);
+    CHECK(mount.count(":Q#") == 1);
+    driver->set_connected(false);
 }
 
 // #1298: the LST helper cut UTC to whole seconds.
@@ -7469,7 +7540,7 @@ TEST_CASE("iOptron landing gate - a sample taken while the GOTO body waited neve
 // pulse runs, and the landing gate takes no samples then, so the async GOTO has not landed when the pulse ends and
 // Slewing reads true again until the gate lands it.
 // Falsified by: ioptron_telescope_driver.cpp:2954 run_poll_effects_locked() running the gates during a pulse
-// (`pulse_window_open()` read as false: the GOTO lands while the pulse runs).
+// (`pulse_masks_slewing_locked()` read as false: the GOTO lands while the pulse runs).
 TEST_CASE("iOptron landing gate - an async GOTO does not land while a client pulse runs",
           "[ioptron][telescope][unit][fake][pulseguide][goto-safety]") {
     FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
@@ -7741,7 +7812,7 @@ TEST_CASE("iOptron Park deadline distinguishes a refused stop from a cable pulle
         verifier.release();  // the verifier may now retry the stop the watchdog failed to send
         driver->set_connected(false);
     }
-    SECTION("a cable pull reports the unconfirmed stop and preserves Park's reconnect policy") {
+    SECTION("a cable pull reports the unconfirmed stop and leaves it to the next Connect") {
         std::atomic<bool> unconfirmed{false};
         alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn, [&](auto, std::string_view text) {
             if (text.find("the link was lost before the stop could be confirmed") != std::string_view::npos) {
@@ -7768,8 +7839,8 @@ TEST_CASE("iOptron Park deadline distinguishes a refused stop from a cable pulle
         PtyIoptronMount replacement("0012");
         port.point_at(replacement.slave_path());
         driver->set_connected(true);
-        // Park and FindHome are autonomous firmware motions; only client GOTO and MoveAxis replay the stop.
-        CHECK(replacement.model().count(":Q#") == 0);
+        // A lost link alone lets a Park run on, but the driver had sent the stop of this one (#4029).
+        CHECK(replacement.model().count(":Q#") == 1);
         driver->set_connected(false);
     }
 }

@@ -201,8 +201,12 @@ TEST_CASE("Celestron async - a park deadline stop the mount ignores raises the n
     std::string message;
     REQUIRE(advance_until(
         clock,
-        [&] { return read_slewing_error(*driver, &message) && message == alpacacore::util::kStopNotVerifiedText; },
+        [&] {
+            return read_slewing_error(*driver, &message) &&
+                   message.find(alpacacore::util::kStopNotVerifiedText) != std::string::npos;
+        },
         100ms));
+    CHECK(message.find("Park") == 0);          // the failure stays first
     CHECK(st->cancel_goto_count.load() == 3);  // the guard's three stops, no endless retry
     CHECK_FALSE(driver->get_at_park());
     st->ignore_cancels.store(0);
@@ -855,15 +859,16 @@ TEST_CASE("Celestron initiator supersede - a superseded slew body sends nothing 
     REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
     REQUIRE(rig.clock.wait_for_waiters(1, std::chrono::seconds(5)));
     if (during_settle) {
-        const int reads_before_settle = rig.st->position_reads.load();
-        // The GOTO has landed by 3 s. The body remains in the configured settle and cannot start its landing reads.
-        for (int step = 0; step < 16; ++step) {
+        const int tracking_writes = rig.st->t_count.load();
+        // The GOTO has landed by 3 s and its landing check ends within a second. The body then waits in the settle.
+        for (int step = 0; step < 24; ++step) {
             REQUIRE(rig.clock.wait_for_waiters(2, 5s));
             rig.clock.advance(250ms);
             REQUIRE(rig.clock.wait_for_woken_settled(2s));
         }
         CHECK_FALSE(rig.st->goto_in_progress());
-        CHECK(rig.st->position_reads.load() == reads_before_settle);
+        CHECK(rig.st->t_count.load() == tracking_writes + 1);  // the tracking restore came before the settle (#4015)
+        CHECK(rig.driver->get_slewing());
         CHECK(rig.bodies_done.load() == 0);
     }
     rig.driver->move_axis(0, 0.5);
@@ -1458,13 +1463,27 @@ TEST_CASE("Celestron Park - Unpark during the final position reads keeps the mou
     rig.keep_first_body_thread_alive(0);
     rig.driver->set_park();
     rig.st->no_motion.store(true);
-    // Tracking is stopped before verify_at_target reads the equatorial pair. The next position read is
-    // complete's final snapshot. Neither delayed read may republish AtPark after the client unparks.
-    rig.st->e_hold_skip = GENERATE(0, 1);
-    rig.st->e_hold_after_tracking_ms = 1500;
+    // verify_at_target reads the equatorial pair before tracking is stopped (#4015); the position reads after that stop
+    // are complete's final snapshot. No delayed read may republish AtPark after the client unparks.
+    const bool in_check = GENERATE(true, false);
+    const int tracking_writes = rig.st->t_count.load();
+    if (in_check) {
+        // The poll that finds the GOTO ended reads the position too. The body's next read is the check.
+        cel::nexstar_seams_for_testing(*rig.driver)
+            .slewing_read.set(
+                [st = rig.st, reads = rig.st->position_reads.load(), armed = false](cel::SlewingReadStep) mutable {
+                    if (armed || st->goto_requests.load() == 0 || st->position_reads.load() == reads) return;
+                    armed = true;
+                    st->e_hold_ms = 1500;
+                });
+    } else {
+        rig.st->e_hold_skip = GENERATE(0, 1);
+        rig.st->e_hold_after_tracking_ms = 1500;
+    }
     rig.driver->park();
     std::jthread stepper([&] { (void)advance_until(rig.clock, [&] { return rig.st->e_hold_entered.load() != 0; }); });
     REQUIRE(wait_until([&] { return rig.st->e_hold_entered.load() != 0; }, 10s));
+    CHECK(rig.st->t_count.load() == tracking_writes + (in_check ? 0 : 1));
     rig.driver->unpark();
     stepper.join();
     REQUIRE(wait_until([&] { return rig.bodies_done.load() != 0; }, 5s));
@@ -1917,10 +1936,9 @@ TEST_CASE("Celestron motion owner - a refused Park or async slew leaves a runnin
     rig.driver->abort_slew();
 }
 
-// A blocking SlewToCoordinates owns the mount until it returns, its settle and tracking restore included: Slewing reads
-// false once it lands, but a PulseGuide in the settle is refused and does not supersede the slew (#2263), so the call
-// returns success and restores tracking, as it did before the motion owner. A PulseGuide after the call returns is
-// accepted.
+// A blocking SlewToCoordinates owns the mount until it returns, its tracking restore and settle included: Slewing reads
+// true, and a PulseGuide in the settle is refused and does not supersede the slew (#2263), so the call returns success.
+// A PulseGuide after the call returns is accepted.
 TEST_CASE(
     "Celestron motion owner - a PulseGuide during a blocking slew's settle is refused and the slew completes (#2263)",
     "[celestron][telescope][pulseguide][motion-owner]") {
