@@ -11,9 +11,9 @@ install that. The suite is three packages, always these:
 | `openastro-guider` | Ara Guider | 4400 |
 
 It installs **missing** parts only. It does not update a part that is already
-there; AlpacaBridge's own update is the [Software Update](software-update.md)
-card. Nothing runs on its own: a client starts every check and every install.
-The web UI has no card for it.
+there; AlpacaBridge's own update is [Software update](software-update.md) in
+the web UI. Nothing runs on its own: a client starts every check and every install.
+The web UI does not offer it.
 
 ## Privilege model
 

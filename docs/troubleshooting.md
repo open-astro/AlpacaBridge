@@ -86,7 +86,7 @@ run is not proof that the reported ASI2600/CM4/Renesas/VIA-hub failure is resolv
 
 3. **Device present and not in use**: Check the port exists: `ls /dev/ttyUSB*` or `ls /dev/ttyACM*`. Ensure no other process has the port open.
 
-4. **Server logs**: When connection fails, the server logs a clear error. Read it on the device card, in the log viewer on the **Server Info** tab, or with `journalctl -u alpacabridge`. Do not start a second server from a terminal on a package install: it collides with the service on port 6800 and uses a different state directory.
+4. **Server logs**: When connection fails, the server logs a clear error. Read it on the **Devices** page, under **Logs**, or with `journalctl -u alpacabridge`. Do not start a second server from a terminal on a package install: it collides with the service on port 6800 and uses a different state directory.
 
 See [SUPPORTED-DRIVERS.md](../SUPPORTED-DRIVERS.md) for driver-specific notes.
 
@@ -143,7 +143,7 @@ sudo hwclock -w                          # persist the correct time to the RTC
 timedatectl status                       # expect: System clock synchronized: yes
 ```
 
-**If the SBC has no internet at all**: connecting a telescope from a client that sends `UTCDate` (NINA, SkySafari and PHD2 all do on connect) sets the SBC's clock by itself, as long as `sync_system_clock_from_clients` is left on; the Server Info panel's Clock row shows which source the clock currently has. To set it by hand instead, use the **Sync Time** button in the AlpacaBridge web portal (`http://<sbc>:6800/` → Server Info → Server Actions) — it sets the SBC's clock from the browser's time. Or use `scripts/sync-clock.sh` from a clone of this repository on an internet-connected workstation (e.g. your laptop; the package does not install it) whenever you connect over SSH — it pushes the workstation's current time to the SBC (and optionally persists it to the RTC with `--rtc`):
+**If the SBC has no internet at all**: connecting a telescope from a client that sends `UTCDate` (NINA, SkySafari and PHD2 all do on connect) sets the SBC's clock by itself, as long as `sync_system_clock_from_clients` is left on; the clock on the **This box** page shows which source it currently has. To set it by hand instead, use the **Sync time** button in the web UI (`http://<sbc>:6800/` → This box) — it sets the SBC's clock from the browser's time. Or use `scripts/sync-clock.sh` from a clone of this repository on an internet-connected workstation (e.g. your laptop; the package does not install it) whenever you connect over SSH — it pushes the workstation's current time to the SBC (and optionally persists it to the RTC with `--rtc`):
 
 ```sh
 scripts/sync-clock.sh astro@192.168.168.1 --rtc
@@ -167,7 +167,7 @@ This keeps Alpaca timestamps correct even with no NTP reachable. The hardware RT
 
 **To change the limit or turn it off**: set `motion_watchdog_seconds` under `server:` in the server config file (default 30; 0 disables it, for `MoveAxis` too). A slower-polling client may want a longer value, but a value above 10 does not lengthen the 10 s limit of a `MoveAxis`; disabling it removes this backstop entirely, so only do that if you have another way to guarantee a hung client's slew gets stopped.
 
-On a package install the server config file is `/var/lib/alpacabridge/config/default.yaml`, owned by the `alpacabridge` service user. The package does not ship it (the web UI creates it on the first Server Info save), so it may not exist yet. Edit or create it as that user, because a file created with plain `sudo` is owned by root and later web UI saves then fail with "Unable to open config file for writing":
+On a package install the server config file is `/var/lib/alpacabridge/config/default.yaml`, owned by the `alpacabridge` service user. The package does not ship it (the web UI creates it on the first save on the This box page), so it may not exist yet. Edit or create it as that user, because a file created with plain `sudo` is owned by root and later web UI saves then fail with "Unable to open config file for writing":
 
 ```sh
 sudo -u alpacabridge nano /var/lib/alpacabridge/config/default.yaml
@@ -210,7 +210,7 @@ If you set it, please post your reading (mount code from the connect log, doveta
 
 **Why**: at `TRACE` the iOptron driver logs every serial command and reply, about 30 MiB an hour on an iOptron rig. That is the log to compare one night with another, but it is too much to leave on for days.
 
-**Turn it on**: open the **Logging** card on the **Server Info** tab and pick `TRACE`, or send the level as JSON (the endpoint takes a JSON body only):
+**Turn it on**: open **Logs** in the web UI and pick **Trace**, or send the level as JSON (the endpoint takes a JSON body only):
 
 ```sh
 curl -X PUT -H 'Content-Type: application/json' -d '{"level":"TRACE"}' http://<rig>:6800/management/v1/loglevel
@@ -238,7 +238,7 @@ Or set `ALPACAHTTP_LOG_MAX_TOTAL_SIZE_MB`, which overrides the file: `sudo syste
 Environment=ALPACAHTTP_LOG_MAX_TOTAL_SIZE_MB=3072
 ```
 
-**To get a whole night off the rig**: the **Download All Logs** archive on the Logging card stops at 32 MiB, about an hour of TRACE. Use the bug report from Ara, or copy the files directly: `scp '<user>@<rig>:/var/log/AlpacaBridge/alpacabridge-*.log' .`
+**To get a whole night off the rig**: the **Download all** archive under **Logs** in the web UI stops at 32 MiB, about an hour of TRACE. Use the bug report from Ara, or copy the files directly: `scp '<user>@<rig>:/var/log/AlpacaBridge/alpacabridge-*.log' .`
 
 ## Clean build
 

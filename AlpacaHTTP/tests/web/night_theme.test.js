@@ -13,7 +13,7 @@
 // Issue #1764 item 6: the red night theme. Its palette is the one
 // :root[data-theme="night"] block of style.css (palette D of the issue's
 // evidence comment). These cases compute the WCAG contrast and the hue from
-// that block, read the status shapes and the logo rule, and run the toggle and
+// that block, read the status shapes and the logo's paints, and run the toggle and
 // the first-paint script with a local storage that throws. How the palette
 // looks on a phone at night is a human check.
 //
@@ -111,34 +111,35 @@ test('every night colour is a deep red or black, and the night block overrides e
     assert.deepStrictEqual(missing, [], 'the night block must set these tokens');
 });
 
-test('night status is a shape as well as a colour: solid connected, hollow idle and quiet, square error (#1764 item 6)', () => {
+test('status is a shape as well as a colour in every theme: solid connected, hollow idle and quiet, square error (#1764 item 6)', () => {
     const rule = (selector) => {
         const m = css.match(new RegExp('(?:^|\\})([^{}]*' + selector.replace(/[.[\]"]/g, '\\$&') + '[^{}]*)\\{([^{}]*)\\}'));
         assert.ok(m, 'missing rule ' + selector);
         return m[2];
     };
-    const hollow = rule(':root[data-theme="night"] .status-dot.status-idle');
-    assert.ok(css.match(/:root\[data-theme="night"\] \.status-dot\.status-quiet[^{]*\{[^}]*background:\s*transparent/),
-              'quiet is hollow like idle');
-    assert.match(hollow, /background:\s*transparent;/);
-    assert.match(hollow, /box-shadow:\s*inset 0 0 0 2px var\(--status-dot-color\);/);
-    assert.match(rule(':root[data-theme="night"] .status-dot.status-error'), /border-radius:\s*[0-2]px;/);
-    // Connected keeps the solid round dot: no night rule changes it.
-    assert.doesNotMatch(css, /:root\[data-theme="night"\][^{]*\.status-connected/);
-    // The stale marker (a hollow dot and a "Stale" label) still applies in every theme.
+    assert.match(rule('.status-dot {'.slice(0, -2)), /border-radius:\s*50%;/);
+    const hollow = css.match(/\.status-dot\.status-idle,\s*\.status-dot\.status-quiet\s*\{([^}]*)\}/);
+    assert.ok(hollow, 'idle and quiet do not share the ring');
+    assert.match(hollow[1], /background:\s*transparent;/);
+    assert.match(hollow[1], /box-shadow:\s*inset 0 0 0 2\.5px var\(--status-dot-color\);/);
+    const shapes = [...css.matchAll(/\.status-dot\.status-error\s*\{([^}]*)\}/g)].map((m) => m[1]).join('');
+    assert.match(shapes, /border-radius:\s*[0-2]px;/, 'an error is not a square');
+    // Connected keeps the solid round dot, and the night theme changes no shape.
+    assert.doesNotMatch(css, /:root\[data-theme="night"\][^{]*\.status-/);
+    // The stale marker (a hollow dot and a "Stale" label) applies in every theme.
     assert.match(rule('.status-dot.stale'), /background:\s*transparent;/);
 });
 
-test('the logo is a red silhouette in the night theme, and the favicon is unchanged (#1764 item 6)', () => {
-    const logo = css.match(/:root\[data-theme="night"\] \.logo\s*\{([^}]*)\}/);
-    assert.ok(logo, 'missing the night .logo rule');
-    assert.match(logo[1], /background:\s*var\(--text\);/);
-    assert.match(logo[1], /(?:^|[^-])mask:\s*url\("?\/web\/assets\/oa512\.png"?\)/);
-    assert.match(logo[1], /-webkit-mask:\s*url\("?\/web\/assets\/oa512\.png"?\)/);
-    // The colour image is moved out of its box, so only the silhouette shows.
-    assert.match(logo[1], /object-position:/);
+test('the logo is drawn in tokens, so the night theme turns it red, and the favicon is unchanged (#1764 item 6)', () => {
     const html = read('index.html');
-    assert.strictEqual((html.match(/<img\b/g) || []).length, 1, 'a new image needs a night rule too');
+    const logo = html.match(/<svg class="logo"[\s\S]*?<\/svg>/);
+    assert.ok(logo, 'no drawn logo');
+    const painted = [...logo[0].matchAll(/(?:fill|stroke|stop-color)="([^"]*)"/g)].map((m) => m[1]);
+    for (const paint of painted) assert.match(paint, /^(?:none|var\(--[a-z-]+\)|url\(#mark-line\))$/);
+    for (const m of logo[0].matchAll(/var\(--([a-z-]+)\)/g)) assert.ok(m[1] in night, 'the night block does not set --' + m[1]);
+    assert.match(css, /\.wordmark-ara\s*\{\s*fill:\s*var\(--text\);/);
+    assert.match(css, /\.wordmark-alpaca\s*\{\s*fill:\s*var\(--accent\);/);
+    assert.strictEqual((html.match(/<img\b/g) || []).length, 0, 'an image file keeps its own colours at night');
     assert.match(html, /<link rel="icon" type="image\/x-icon" href="\/web\/favicon\.ico">/);
 });
 
@@ -171,6 +172,10 @@ test('the night toggle sets the theme attribute and aria-pressed, and stores the
     assert.strictEqual(root.getAttribute('data-theme'), null);
     assert.strictEqual(button.getAttribute('aria-pressed'), 'false');
     assert.strictEqual(saved.get(THEME_STORAGE_KEY), 'default');
+});
+
+test('at night an example in an empty field is told from a value by its slant, not by a colour', () => {
+    assert.match(read('style.css'), /^:root\[data-theme="night"\] ::placeholder \{\s*font-style: italic;/m);
 });
 
 test('the night toggle works when local storage throws or is missing (#1764 item 6)', () => {
@@ -208,13 +213,16 @@ test('a stored night theme is applied in <head> before the first paint, and a th
 
 test('the header has a labelled night toggle button of at least the tap size, wired in app.js (#1764 item 6)', () => {
     const html = read('index.html');
-    const header = html.slice(html.indexOf('<header>'), html.indexOf('</header>'));
-    const button = header.match(/<button\b[^>]*\bid="theme-toggle"[^>]*>([^<]*)<\/button>/);
+    const header = html.slice(html.indexOf('<header class="side">'), html.indexOf('</header>'));
+    const button = header.match(/<button\b[^>]*\bid="theme-toggle"[^>]*>(?:<svg [\s\S]*?<\/svg>)?<span>([^<]*)<span class="theme-toggle-on"> on<\/span><\/span><\/button>/);
     assert.ok(button, 'no #theme-toggle button in the header');
     assert.match(button[0], /type="button"/);
     assert.match(button[0], /aria-pressed="false"/);
     assert.match(button[0], /class="btn[ "]/, 'a .btn, so it is at least --tap high');
     assert.match(button[1], /\S/, 'the button has a visible label');
+    // "Night on" says the state in words; the fixed name keeps a screen reader from saying it twice.
+    assert.match(button[0], /aria-label="Night"/);
+    assert.match(read('style.css'), /\.theme-toggle\[aria-pressed="false"\] \.theme-toggle-on \{\s*display: none;/);
     const app = read('app.js');
     assert.match(app, /getElementById\('theme-toggle'\)/);
     assert.match(app, /setNightTheme\(/);

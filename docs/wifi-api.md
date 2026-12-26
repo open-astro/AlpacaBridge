@@ -1,7 +1,7 @@
 # WiFi Management API
 
 Stable HTTP/JSON contract for controlling the SBC's WiFi, as shipped in
-AlpacaBridge 3.4.0. This is the interface the web portal's WiFi card uses and
+AlpacaBridge 3.4.0. This is the interface the web portal's WiFi section uses and
 the one client apps (e.g. OpenAstro Ara) should build against. Design
 background and per-board validation live in `wifi-manager-design.md`.
 
@@ -321,7 +321,7 @@ client address. `GET /management/v1/description` reports the state:
 `ClockSynchronized` (kernel-disciplined), `ClockSource` (`ntp` | `client` |
 `rtc` | `none`), `SyncSystemClockFromClients` and `TimeZone` (the host's IANA
 zone name, e.g. `America/Denver`, or `""` when it cannot be determined; the web
-UI header clock renders in it); `PUT` `SyncSystemClockFromClients` as a boolean to
+UI's clock renders in it); `PUT` `SyncSystemClockFromClients` as a boolean to
 opt out (persisted as `sync_system_clock_from_clients` under `server:` in the
 config file). A telescope connecting while the clock is `none` always logs a
 WARN. On an `rtc` host the line is an INFO only while something can still

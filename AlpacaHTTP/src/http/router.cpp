@@ -1917,8 +1917,8 @@ void Router::add_clock_fields(nlohmann::json& desc) const {
     desc["ClockSynchronized"] = host_clock_.synchronized();
     desc["ClockSource"] = host_clock_.source();  // "ntp" | "client" | "rtc" | "none"
     desc["SyncSystemClockFromClients"] = host_clock_.enabled();
-    // open-astro#354: the host's IANA zone ("" when unknown) so the web UI
-    // header clock can render in the same zone as the log lines.
+    // open-astro#354: the host's IANA zone ("" when unknown) so the web UI's
+    // clock can render in the same zone as the log lines.
     desc["TimeZone"] = util::host_time_zone();
 }
 
@@ -4421,7 +4421,7 @@ std::optional<RigBusy> rig_busy_now() {
     return rig_busy(alpacacore::management::DeviceRegistry::instance().get_all_devices());
 }
 
-// What the rig is busy with now, for the update card and right before an install (docs/software-update.md).
+// What the rig is busy with now, for the update status and right before an install (docs/software-update.md).
 std::optional<std::string> rig_busy_text() {
     const auto busy = rig_busy_now();
     return busy ? std::optional<std::string>(busy->text()) : std::nullopt;

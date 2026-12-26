@@ -10,10 +10,11 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
-// Issue #1764 item 1: the action bar keeps only Refresh, and Sync Time, Restart
-// Server and Shutdown Server move to a Server Actions card on Server Info, with
-// Shutdown in its own row. Pinned by reading index.html, style.css and app.js,
-// as field_use.test.js does. The real tap sizes on a phone are a human check.
+// Issue #1764 item 1: Sync time, Restart and Shut down each sit where they
+// belong on the This box page, and Shut down is alone at its very bottom, away
+// from Restart, so neither is pressed for the other. Pinned by reading
+// index.html and app.js, as field_use.test.js does. The real tap sizes on a
+// phone are a human check.
 //
 // Run: node --test AlpacaHTTP/tests/web/server_actions.test.js
 
@@ -25,63 +26,55 @@ const path = require('node:path');
 const WEB = path.join(__dirname, '..', '..', 'web');
 const read = (name) => fs.readFileSync(path.join(WEB, name), 'utf8');
 
-// The markup between the opening tag that carries `marker` and its matching
-// closing </div>, counting nested divs.
-function divBlock(html, marker) {
-    const start = html.indexOf(marker);
-    assert.ok(start >= 0, 'missing ' + marker);
-    const open = html.lastIndexOf('<div', start);
+// The markup of the <section> with this id, nested sections included.
+function sectionBlock(html, id) {
+    const open = html.indexOf(`<section id="${id}"`);
+    assert.ok(open >= 0, 'missing ' + id);
     let depth = 0;
-    const tag = /<div\b|<\/div>/g;
+    const tag = /<section\b|<\/section>/g;
     tag.lastIndex = open;
     let m;
     while ((m = tag.exec(html)) !== null) {
-        depth += m[0] === '</div>' ? -1 : 1;
+        depth += m[0] === '</section>' ? -1 : 1;
         if (depth === 0) return html.slice(open, tag.lastIndex);
     }
-    assert.fail('unclosed block for ' + marker);
+    assert.fail('unclosed section ' + id);
 }
 
-const onclicks = (block) => [...block.matchAll(/onclick="([a-zA-Z]+)\(\)"/g)].map((m) => m[1]);
+const SERVER_ACTIONS = ['syncTime', 'restartServer', 'shutdownServer'];
+const serverActions = (block) => [...block.matchAll(/onclick="([a-zA-Z]+)\(\)"/g)].map((m) => m[1])
+    .filter((name) => SERVER_ACTIONS.includes(name));
 
-test('the action bar holds only Refresh (#1764 item 1)', () => {
-    const bar = divBlock(read('index.html'), 'class="server-actions global-actions"');
-    assert.deepStrictEqual(onclicks(bar), ['globalRefresh']);
+test('each server action has exactly one button, on the This box page (#1764 item 1)', () => {
+    // A second copy could bypass the confirm steps.
+    const html = read('index.html');
+    assert.deepStrictEqual(serverActions(html), SERVER_ACTIONS);
+    assert.deepStrictEqual(serverActions(sectionBlock(html, 'server-tab')), SERVER_ACTIONS);
 });
 
-test('Sync Time, Restart and Shutdown sit in the Server Actions card on Server Info, Shutdown in its own row (#1764 item 1)',
-     () => {
-         const html = read('index.html');
-         const serverTab = divBlock(html, 'id="server-tab"');
-         const card = divBlock(serverTab, 'id="server-actions-section"');
-         assert.match(card, /<h3>Server Actions<\/h3>/);
-         // Not a collapsed card: the actions are one tap away.
-         assert.doesNotMatch(card.slice(0, card.indexOf('>')), /collapsed/);
-         assert.deepStrictEqual(onclicks(card), ['syncTime', 'restartServer', 'shutdownServer']);
-         const danger = divBlock(card, 'class="server-actions server-actions-danger"');
-         assert.deepStrictEqual(onclicks(danger), ['shutdownServer']);
-         const rest = divBlock(card, 'class="server-actions server-actions-card"');
-         assert.deepStrictEqual(onclicks(rest), ['syncTime', 'restartServer']);
-         // Each handler has exactly one button on the page, so the confirm steps are not bypassed by a stray copy.
-         for (const handler of ['syncTime()', 'restartServer()', 'shutdownServer()']) {
-             assert.strictEqual(html.split('onclick="' + handler + '"').length - 1, 1, handler);
-         }
-     });
-
-test('the action bar has the tab content side padding and Shutdown a separated row (#1764 item 1)', () => {
-    const css = read('style.css');
-    const rule = (selector) => {
-        const at = css.indexOf(selector + ' {');
-        assert.ok(at >= 0, 'missing rule ' + selector);
-        return css.slice(at, css.indexOf('}', at));
-    };
-    assert.match(rule('.global-actions'), /padding:\s*14px 18px 0;/);
-    assert.match(rule('.server-actions-danger'), /border-top:/);
-    assert.match(rule('.server-actions-danger'), /margin-top:\s*22px;/);
+test('Shut down is alone at the bottom, apart from Restart (#1764 item 1)', () => {
+    const page = sectionBlock(read('index.html'), 'server-tab');
+    const danger = sectionBlock(page, 'shutdown-section');
+    assert.deepStrictEqual([...danger.matchAll(/<button/g)].length, 1);
+    assert.match(danger, /<button class="btn btn-danger" type="button" onclick="shutdownServer\(\)">/);
+    assert.match(sectionBlock(page, 'update-section'), /onclick="restartServer\(\)"/);
+    // Nothing follows it, and other sections stand between it and Restart.
+    assert.match(page.slice(page.indexOf(danger) + danger.length), /^\s*<\/section>$/);
+    const between = page.slice(page.indexOf('restartServer()'), page.indexOf(danger));
+    assert.ok((between.match(/<section /g) || []).length >= 2);
 });
 
-test('the clock error message names the Server Actions card (#1764 item 1)', () => {
+test('restart and shut down ask first (#1764 item 1)', () => {
     const js = read('app.js');
-    assert.ok(js.includes("use Sync Time in the Server Actions card on the Server Info tab.')"));
-    assert.ok(!js.includes('bottom of the page'));
+    for (const name of ['restartServer', 'shutdownServer']) {
+        const at = js.indexOf(`async function ${name}()`);
+        const body = js.slice(at, js.indexOf('\n}\n', at));
+        assert.ok(at > 0 && body.indexOf('confirmDialog(') > 0 && body.indexOf('confirmDialog(') < body.indexOf('fetch('), name);
+    }
+});
+
+test('the clock error message names the place of Sync time (#1764 item 1)', () => {
+    const js = read('app.js');
+    assert.ok(js.includes("press Sync time beside the clock on the This box page.')"));
+    for (const old of ['bottom of the page', 'Server Actions card', 'Server Info tab']) assert.ok(!js.includes(old), old);
 });
