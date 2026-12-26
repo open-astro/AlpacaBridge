@@ -93,6 +93,20 @@ fi
 exec /usr/bin/$1 "\$@"
 TOOL
 }
+# before_tool <name> <pattern> <command>: the command runs once, right before the helper's first such call of this tool.
+before_tool() {
+  sh_box "cat >/usr/local/bin/$1; chmod 755 /usr/local/bin/$1; rm -f /t/before-$1" <<TOOL
+#!/bin/bash
+pattern='$2'
+if [ ! -e /t/before-$1 ] && [[ "$1 \$*" == \$pattern ]]; then
+  touch /t/before-$1
+  { $3; } </dev/null >/dev/null 2>&1
+fi
+exec /usr/bin/$1 "\$@"
+TOOL
+}
+# lock_before <tool> <pattern> <seconds>: another package tool works from then on, for so long.
+lock_before() { before_tool "$1" "$2" "systemd-run --quiet --collect package-tool $3; sleep 0.5"; }
 cut_when() { # cut_when <tool> <pattern> [after]
   hold_tool "$@"
   suite_start --no-block
@@ -482,12 +496,25 @@ case_update_settings_on_another_disk() {
 }
 case_update_disks_in_the_settings() {
   # One in the directory itself, with another one in it, and one deeper, beside files that go back.
-  sh_box "cd /var/lib/openastroara && mkdir -p disk store/usb && echo old >store/notes.txt && chown -R openastroara: store && chmod 750 store &&
-    mount -t tmpfs tmpfs disk && mkdir disk/inner && mount -t tmpfs tmpfs disk/inner && mount -t tmpfs tmpfs store/usb &&
-    echo mine | tee disk/frame disk/inner/frame >store/usb/frame"
+  sh_box "cd /var/lib/openastroara && mkdir -p disk store/usb 'a memória' && echo old >store/notes.txt && chown -R openastroara: store && chmod 750 store &&
+    mount -t tmpfs tmpfs disk && mkdir disk/inner && mount -t tmpfs tmpfs disk/inner && mount -t tmpfs tmpfs store/usb && mount -t tmpfs tmpfs 'a memória' &&
+    echo mine | tee disk/frame disk/inner/frame store/usb/frame >'a memória/frame'"
   remember_the_host
   goes_back server-dead start_failed
-  check "nobody emptied the disks" sh_box "cd /var/lib/openastroara && for d in disk disk/inner store/usb; do mountpoint -q \$d && grep -q mine \$d/frame || exit 1; done"
+  check "nobody emptied the disks" sh_box "cd /var/lib/openastroara && for d in disk disk/inner store/usb 'a memória'; do mountpoint -q \"\$d\" && grep -q mine \"\$d/frame\" || exit 1; done"
+}
+case_update_a_disk_that_is_mounted_during_the_way_back() {
+  # As on a real computer, a service sees what is mounted after its start.
+  sh_box "mount --make-rshared /; mkdir /var/lib/openastroara/late"
+  remember_the_host
+  repo server-dead
+  # After the helper has read which disks there are.
+  before_tool tar '*--extract*_var_lib_openastroara*' \
+    "systemd-run --quiet --wait mount -t tmpfs tmpfs /var/lib/openastroara/late; systemd-run --quiet --wait cp /etc/hostname /var/lib/openastroara/late/frame"
+  suite_start
+  check "result" result_is start_failed
+  check "nobody emptied the disk" sh_box "mountpoint -q /var/lib/openastroara/late && [ -s /var/lib/openastroara/late/frame ]"
+  check "it is told that not everything went back" put_back_is failed
 }
 case_update_settings_of_a_bridge_that_did_not_change() {
   repo guider-only-dead

@@ -654,6 +654,7 @@ save_settings() {
 # put_tree <from> <to> <entries of it that stay>: everything in <to> goes, also
 # what the new version added, and what is in <from> is moved there. A disk that
 # is mounted somewhere in <to> stays as it is. MOUNTS: every mounted directory, one a line.
+# rm leaves a disk alone too, one that MOUNTS does not have for whatever reason.
 put_tree() {
     local from="$1" to="$2" stay="$3" real entry rc=0
     real="$(realpath "$to")"
@@ -665,7 +666,7 @@ put_tree() {
             # A disk somewhere below: the files beside it go back.
             [ ! -d "$from/$entry" ] || put_tree "$from/$entry" "$to/$entry" "" || rc=1
         else
-            rm -rf --one-file-system "${to:?}/$entry" || rc=1
+            rm -rf --one-file-system --preserve-root=all "${to:?}/$entry" || rc=1
             continue
         fi
         rm -rf "${from:?}/$entry"
@@ -681,7 +682,8 @@ put_tree() {
 # costs nothing that is there. A cut-off run does it again from the archive.
 restore_settings() {
     local directory excluded archive rc=0 staging="$STATE/staging/files"
-    MOUNTS=$'\n'"$(findmnt -nlo TARGET)"$'\n'
+    # In plain C it would write \xc3\xa9 for an accented letter.
+    MOUNTS=$'\n'"$(LC_ALL=C.UTF-8 findmnt -nlo TARGET)"$'\n'
     while read -r directory excluded; do
         archive="$(archive_of "$directory")"
         [ -e "$archive" ] || continue
