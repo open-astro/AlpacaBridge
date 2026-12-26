@@ -4512,6 +4512,8 @@ TEST_CASE("Celestron NexStar wrapper - a write that times out fails its exchange
     (void)::tcflow(wire.keepalive_fd(), TCOOFF);
     CHECK_THROWS_WITH(wire.wrapper.is_goto_in_progress(), "Failed to send command to Celestron mount");
     CHECK_THROWS_WITH(wire.wrapper.send_command_blind("M"), "Failed to send command to Celestron mount");
+    CHECK_THROWS_WITH(wire.wrapper.stop_axes_before_close(false, true, std::chrono::seconds(1)),
+                      "Failed to send command to Celestron mount");
     CHECK(wire.wrapper.is_connected());
     CHECK(wire.wrapper.link_alive());
     (void)::tcflow(wire.keepalive_fd(), TCOON);
