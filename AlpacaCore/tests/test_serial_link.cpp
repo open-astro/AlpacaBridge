@@ -702,8 +702,7 @@ TEST_CASE("Serial link - a read that loses its byte after poll polls again and r
 }
 
 // Falsified by: serial_link.h tty_read() treating the first 0 read as EIO without polling once more.
-TEST_CASE("Serial link - a zero read after poll retries and reads the next byte",
-          "[serial][serial_link][issue4094]") {
+TEST_CASE("Serial link - a zero read after poll retries and reads the next byte", "[serial][serial_link][issue4094]") {
     int fds[2];
     REQUIRE(::pipe2(fds, O_NONBLOCK | O_CLOEXEC) == 0);
     REQUIRE(::write(fds[1], "a", 1) == 1);
