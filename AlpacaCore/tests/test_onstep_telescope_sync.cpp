@@ -32,6 +32,7 @@ using alpacacore::test::onstep_telescope::connect_paused;
 using alpacacore::test::onstep_telescope::index_of;
 using alpacacore::test::onstep_telescope::kGotoStatus;
 using alpacacore::test::onstep_telescope::kParkedStatus;
+using alpacacore::test::onstep_telescope::kWestStatus;
 using alpacacore::test::onstep_telescope::Rig;
 using alpacacore::test::onstep_telescope::show;
 
@@ -172,4 +173,25 @@ TEST_CASE("OnStep SyncToAltAz - validation order matches SlewToAltAz", "[onstep]
         CHECK(rig.mount->count(":CM#") == 0);
         CHECK(rig.mount->count(":Sr") == 0);
     }
+}
+
+// #4050: after a GOTO finishes slewing on the mount but before the next status tick judges the landing, a Sync must
+// still be refused with InvalidOperation so it cannot shift the position out from under judge_landing_locked() and
+// trigger a false far-miss stop.
+TEST_CASE("OnStep SyncToCoordinates - refused while post-GOTO landing check is pending (#4050)",
+          "[onstep][telescope][rates]") {
+    Rig rig;
+    connect_paused(rig);
+    REQUIRE_NOTHROW(rig.driver->sync_to_coordinates(5.0, 20.0));
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
+    // Mount reports slewing so goto_seen_slewing_ becomes true.
+    show(rig, kGotoStatus);
+    REQUIRE(rig.tick());
+    // Now the mount reports arrived (not slewing), with the hold window expired, before the poll judges landing.
+    rig.clock.advance(std::chrono::seconds(10));
+    rig.mount->set_status(kWestStatus);
+    rig.mount->clear_log();
+    CHECK(error_code_of([&] { rig.driver->sync_to_coordinates(6.0, 20.0); }) ==
+          alpacacore::AlpacaError::InvalidOperation);
+    CHECK(rig.mount->count(":CM#") == 0);
 }

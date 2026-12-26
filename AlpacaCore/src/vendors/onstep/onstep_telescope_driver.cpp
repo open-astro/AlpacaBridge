@@ -2286,6 +2286,13 @@ public:
 
     // The sync itself, after the caller's checks (SyncToCoordinates, SyncToTarget, SyncToAltAz).
     void sync_to_mount_locked(double ra, double dec, const char* who, TargetWrites targets) {
+        // #4050: a GOTO that arrived is judged on the next status tick (judge_landing_locked()). A Sync before that
+        // would move the position away from the target it is judged against. Only a Sync does: a new GOTO replaces
+        // that target.
+        if (goto_target_ && goto_seen_slewing_) {
+            throw AlpacaException(std::string(who) + " is not allowed while a GOTO is running",
+                                  AlpacaError::InvalidOperation);
+        }
         refuse_while_goto_running_locked(who);
         alt_az_correction_.reset();
         // The #2406 Decisions (2026-11-24): an OnStep mount has no reference at power-up, so the first sync

@@ -1180,6 +1180,13 @@ public:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             util::check_sync_state(kCommandLimits, GateChecks{*this, "SyncToCoordinates"});
+            // #4050: refuse Sync while an async slew or its landing gate is still pending, so a Sync just after
+            // TheSkyX reports the slew complete cannot trigger a false far-miss failure. The flag alone decides: the
+            // hold window can outlast a slew that failed.
+            if (slewing_cached_) {
+                throw AlpacaException("SyncToCoordinates is not allowed while a slew is in progress",
+                                      AlpacaError::InvalidOperation);
+            }
             // #2410: TheSkyX keeps its pointing model at power-up, so every Sync is bounded (a handset mount).
             const auto [current_ra, current_dec] = served_equatorial_locked();
             util::check_sync_bound("SyncToCoordinates", {current_ra, current_dec}, {ra, dec},
