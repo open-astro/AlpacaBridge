@@ -295,6 +295,13 @@ the union of their mutation IDs matches an unsharded build and that no ID appear
   after 4.6 h; at 768M each its runaway mutants were killed alone at about 784 MB (#3274).
   The job now fails in seconds, right after checkout and before the build, when a row's workers times `memory_max` is over the runner's
   memory less a margin set in the script, naming the row and both values (`.github/scripts/mull-memory-check.sh`, #3516).
+- The same wrapper passes `--abort` to Catch2, so a mutant's run ends at the first failed check. One failure kills the
+  mutant, and a `[!shouldfail]` case that fails as expected does not count, so the verdicts stay the same. A survivor
+  and a mutant that hangs still take their full time.
+- `mutant_timeout_ms` must stay well above the clean run of the whole test binary, or the row fails at the warm-up
+  with `Original test failed (warmup run)` and `status: Timedout`. The `FAILED` lines above it are the `[!shouldfail]`
+  self-tests. It does not bound a mutant. The shared tests and mount scenarios make every driver's clean run longer:
+  in run 51933180844 WeeWX, Astroasis and GPhoto passed their 30 s, so set about twice the measured time.
 - Split by where the slow mutants are, not by mutant count: a mutant that hangs holds a worker for Mull's
   timeout (ten times the warm-up run, by the trial's reading). Bisque's protocol wrapper had 13% timeouts, so two
   rows share it, with only the small files next to it. Measure a shard's wall time on the first weekly run and move a boundary if
@@ -302,8 +309,10 @@ the union of their mutation IDs matches an unsharded build and that no ID appear
 - The weekly job passes `--no-mutant-output`. Mull otherwise keeps the output of each mutant in its own memory, outside
   the cap. With `--attempt` in place of `++attempt` in the CGX driver's `stop_axes_checked()`, the tests log over 1 GB
   in two minutes (#3716). Run a survivor by hand to read its output.
-- Celestron (#3672) uses 17 rows of 16 workers and six of 8 workers, at 768M per test, with libstdc++ assertions.
-  The six were three rows of 16 workers that lost their runner in run 49766611875, after 121 to 264 minutes. One of
+- Celestron (#3672) uses 22 rows of 16 workers and seven of 8 workers, at 768M per test, with libstdc++ assertions.
+  The clean run grew from 9.7 to 14.4 minutes in the week before run 51933180844, and six rows passed the
+  360-minute limit with 2 to 7 mutants left. Each became two rows.
+  The seven were first three rows of 16 workers that lost their runner in run 49766611875, after 121 to 264 minutes. One of
   them lost it again with 8 workers (run 49915493015), so the worker count was not the cause.
   The full arm64 binary took 559 seconds after #3638 and the new tests. Across 4,648 distinct
   mutation IDs, the measured work would take about 3,300 minutes on 16 workers, which would fill
