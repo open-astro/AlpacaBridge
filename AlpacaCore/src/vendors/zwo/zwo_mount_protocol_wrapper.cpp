@@ -10,6 +10,7 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
+#include <alpacacore/util/command_unanswered.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/network_endpoint_claim.h>
@@ -627,10 +628,14 @@ public:
 
         // A getter (":G...") or a '#'-terminated exchange always has a reply; a silent timeout leaves one owed.
         const bool reply_expected = require_hash_terminator || (full_command.size() > 1 && full_command[1] == 'G');
-        std::string response =
-            read_response(require_hash_terminator, timeout_ms, reply_expected, nullptr, identity_read);
-        ALPACA_LOG_TRACE("ZWO", "CMD " + full_command + " RESP " + response);
-        return response;
+        try {
+            std::string response =
+                read_response(require_hash_terminator, timeout_ms, reply_expected, nullptr, identity_read);
+            ALPACA_LOG_TRACE("ZWO", "CMD " + full_command + " RESP " + response);
+            return response;
+        } catch (const AlpacaException& e) {
+            throw util::CommandUnanswered(e);
+        }
     }
 
     static void set_send_fault(std::function<int(const std::string&)> hook) {
@@ -1267,9 +1272,10 @@ bool ZWOMountProtocolWrapper::goto_target() {
     // #2408 (#2396 AB-2): no reply, or "N/A", says nothing about whether the GOTO started, so it is not acceptance.
     // The driver stops the mount and fails the slew (is_ms_unconfirmed_error()).
     if (response.empty() || response == "N/A") {
-        throw AlpacaException(std::string(kGotoNotConfirmed) + " (\":MS\" got " +
-                                  (response.empty() ? std::string("no reply") : "\"" + response + "\"") + ")",
-                              AlpacaError::DriverException);
+        throw util::CommandUnanswered(
+            AlpacaException(std::string(kGotoNotConfirmed) + " (\":MS\" got " +
+                                (response.empty() ? std::string("no reply") : "\"" + response + "\"") + ")",
+                            AlpacaError::DriverException));
     }
     return false;
 }

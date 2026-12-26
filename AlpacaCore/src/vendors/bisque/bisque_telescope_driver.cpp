@@ -425,6 +425,10 @@ public:
             start_pending_abort_verify();
         } else {
             const bool axis_moving = manual_axis_slewing_[0] || manual_axis_slewing_[1];
+            for (int axis = 0; axis < 2; ++axis) {
+                // #4029: the time limit's stop is not verified, so TheSkyX can ignore the one below too.
+                if (manual_axis_slewing_[axis] && move_axis_cap_.stop_begun(axis)) relink_move_stop_.owe();
+            }
             note_relink_stop_if_owed_locked();  // the joins below end the check or the stop with no verdict
             ++session_;
             ++pulse_request_;
@@ -1963,6 +1967,7 @@ private:
     // `sent_at`: when TheSkyX took the command, which its time limit runs from.
     void end_replaced_slew(const util::MotionClaim& claim, util::MotionTime sent_at) {
         std::lock_guard<std::mutex> lock(mutex_);
+        relink_move_stop_.stop_sent();                                     // #4029, as in send_slew()
         if (motion_owner_.stop_reason(claim) != util::StopReason::None) {  // a disconnect, during the send
             end_motion_send_locked(/*taken=*/true);
             return;
@@ -2581,7 +2586,7 @@ private:
                     e.what(),
                 AlpacaError::DriverException);
         }
-        ALPACA_LOG_INFO("Bisque", "Connect: sent the stop for the motion a lost link left running");
+        ALPACA_LOG_INFO("Bisque", "Connect: sent the stop that the last session left owed");
         return sent;
     }
 
@@ -2699,6 +2704,7 @@ private:
     // the failure of the command's own stop if it had one. Under mutex_.
     void fail_stop_check_locked(const AbortVerifyRequest& request, const std::string& text) {
         abort_verify_owed_.reset();
+        if (request.axes[0] || request.axes[1]) relink_move_stop_.owe();  // until a later check verifies one (#4029)
         restore_motion_after_failed_stop_locked(request.slew, request.axes);
         const bool stop_failed = request.unanswered && !motion_error_.empty();
         keep_motion_error_locked(stop_failed ? motion_error_ + "; " + text : text);
@@ -2830,6 +2836,7 @@ private:
         if (!owns_locked()) return;
         if (failure.empty()) {
             abort_verify_owed_.reset();
+            relink_move_stop_.stop_sent();
             if (request.slew) slew_stop_owed_ = false;  // this stop verified in the place of the driver's own
             if (request.unanswered) {  // what the failed stop left set
                 if (request.slew) slewing_cached_ = false;
@@ -2884,6 +2891,7 @@ private:
         }
         lock.lock();
         end_motion_send_locked(/*taken=*/true);
+        relink_move_stop_.stop_sent();  // #4029: the slew replaced the jog that an older stop did not end
         lock.unlock();
     }
 
@@ -3545,6 +3553,7 @@ private:
             }
             return;
         }
+        relink_move_stop_.stop_sent();  // #4029: both axes stand still, so an earlier stop is not owed either
         // DoCommand(10) stops open loop motion on both axes. The other axis's jog ended with it only while the ticket
         // the last stop recorded is still its latest arm (#3350): a MoveAxis that renewed or started it after the stop
         // went out still runs, under its own cap. Then its cap has nothing left to stop.

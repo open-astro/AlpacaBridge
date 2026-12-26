@@ -35,7 +35,6 @@ namespace rainbow = alpacacore::vendor::rainbowastro;
 constexpr const char* kBlind = "the mount answers no axis move and no stop, so no reply can be lost";
 constexpr const char* kBlindUnpark = "the mount answers no :CtA#, so Unpark waits for no reply";
 constexpr const char* kNoJogInGoTo = "the driver refuses a MoveAxis while a GOTO, Park or FindHome runs";
-constexpr const char* kDropsOwedStop = "its Disconnect drops a stop that is not verified, so the GOTO runs on (#4029)";
 
 // The mount has no pulse command: a pulse is a move at the guide rate that the driver ends itself. It has no park
 // command either: parked is at rest on the pole, the park position below, with tracking off.
@@ -118,9 +117,9 @@ TEST_CASE("Rainbow Astro - shared motion scenarios", "[rainbowastro][telescope][
     alpacacore::test::MountScenarios::run([] { return std::make_unique<RainbowSequence>(); },
                                           {.skips =
                                                {
+                                                   {Scenario::UnseenGoToStopIsOwed, alpacacore::test::kNoCheckAtRest},
                                                    {Scenario::JogEndsGoTo, kNoJogInGoTo},
                                                    {Scenario::CappedJogEndsGoTo, kNoJogInGoTo},
-                                                   {Scenario::FailedAbortOutlivesDisconnect, kDropsOwedStop},
                                                    {Scenario::JogOverHome, kNoJogInGoTo},
                                                    {Scenario::FailedStopKeepsCap, kBlind},
                                                    {Scenario::FailedAbortKeepsCap, kBlind},

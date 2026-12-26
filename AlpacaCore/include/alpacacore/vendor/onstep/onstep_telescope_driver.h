@@ -94,7 +94,8 @@ struct OnStepTelescopeSeams {
     /// In the AbortSlew stop check, with neither the operation lock nor the state lock held (#2698). The argument names
     /// the point: "before_start" (the request is taken, the body not yet started; the start mutex is held, so a case
     /// calls AbortSlew there from another thread, #4057), "body_start" (first on the body's own thread, #2960: a case
-    /// can wait for that thread to park on the clock) or "read_status" (before each status read of the body).
+    /// can wait for that thread to park on the clock), "read_status" (before each status read of the body) or
+    /// "verified" (the stop is verified and that is not noted yet).
     util::TestHook<void(const char*)> abort_verify;
     /// At the start of each host clock re-sync body, with no driver lock held (#2419), so a case can land a client
     /// command between the host clock change and the re-sync's write.

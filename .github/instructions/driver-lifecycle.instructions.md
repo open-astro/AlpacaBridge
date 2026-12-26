@@ -496,8 +496,8 @@ entry in use.
   (`util/single_link.h`). `connect()` holds its `connect_mutex()` before the wrapper's own lock and throws when another
   wrapper is the holder; `disconnect_locked()` releases it after the port closes, on a lost link too. A refused Connect
   changes nothing on the mount in use.
-- A stop owed after a lost link (`util::RelinkMotionStop`) belongs to its own driver. A refused Connect and a Disconnect
-  keep it, the entry's next successful Connect sends it, and it never goes to another entry's mount. It ends with the
+- An owed stop (`util::RelinkMotionStop`: after a lost link, or a stop that no check has verified, #4029) belongs to its
+  own driver. A refused Connect and a Disconnect keep it, the entry's next successful Connect sends it, and it never goes to another entry's mount. It ends with the
   driver when the entry is removed; the loss is in the log.
 - Bisque still shares its wrapper and checks a session number on connect, close and `link_alive()`.
 - Tests: the `#3906` scenarios in `mount_scenarios.h` and `test_single_link.cpp`.

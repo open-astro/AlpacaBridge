@@ -7837,6 +7837,35 @@ TEST_CASE("Bisque MoveAxis - a verified stop ends the jog and its cap", "[bisque
     CHECK_FALSE(rig.driver->get_slewing());
 }
 
+TEST_CASE("Bisque MoveAxis - a verified stop after one that the axis ignored owes the next Connect nothing (#4029)",
+          "[bisque][telescope][goto-safety][moveaxis]") {
+    enum class Then : std::uint8_t { Nothing, SecondStop, TimeLimit };
+    const auto then = GENERATE(Then::Nothing, Then::SecondStop, Then::TimeLimit);
+    CAPTURE(then);
+    ClockedBisque rig;
+    rig.move(0, kJogRate);
+    rig.mount.drift_ra_step_hours = 0.01;  // each read finds the mount further on
+    rig.stop(0);
+    rig.advance_caps(std::chrono::seconds(0));
+    CHECK(contains(slewing_failure(*rig.driver), alpacacore::util::kStopNotVerifiedText));
+    rig.mount.drift_ra_step_hours = 0.0;
+    if (then == Then::SecondStop) {
+        rig.stop(0);
+        rig.advance_caps(std::chrono::seconds(0));
+        CHECK_FALSE(rig.driver->get_slewing());
+    } else if (then == Then::TimeLimit) {
+        const int before = rig.mount.move_stops.load();
+        rig.advance_caps(rig.driver->move_axis_time_limit());
+        CHECK_FALSE(contains(slewing_failure(*rig.driver), alpacacore::util::kStopNotVerifiedText));
+        REQUIRE(rig.mount.move_stops.load() == before + 1);
+    }
+    REQUIRE_NOTHROW(rig.driver->set_connected(false));
+    const int stops = rig.mount.move_stops.load();
+    REQUIRE_NOTHROW(rig.driver->set_connected(true));
+    pause_poll(*rig.driver);
+    CHECK(rig.mount.move_stops.load() == stops + (then == Then::Nothing ? 1 : 0));
+}
+
 // ConformU guides right after a MoveAxis stop. Slewing reads false by then, so the pulse is accepted, and it goes out
 // once the stop is verified: its DirectGuide would hold the socket the check reads on.
 TEST_CASE("Bisque MoveAxis - a PulseGuide right after a stop goes out once the stop is verified",

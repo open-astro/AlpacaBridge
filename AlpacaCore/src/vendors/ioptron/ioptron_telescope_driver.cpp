@@ -15,6 +15,7 @@
 #include <alpacacore/util/async_operation.h>
 #include <alpacacore/util/auto_detect.h>
 #include <alpacacore/util/client_utc_warning.h>
+#include <alpacacore/util/command_unanswered.h>
 #include <alpacacore/util/connection_resolver.h>
 #include <alpacacore/util/device_location_store.h>
 #include <alpacacore/util/error_handling.h>
@@ -254,8 +255,12 @@ private:
         GotoReply slew_to_ra_dec() const {
             return call([](auto& p) { return p.slew_to_ra_dec(); });
         }
-        void stop_slewing() const {
+        // A :Q# is owed until the stop check verifies it, sent or not (relink_stop_, #4029), but not with `owed` false:
+        // the AbortSlew of a mount at rest.
+        void stop_slewing(bool owed = true) const {
+            if (owed) driver_.relink_stop_.owe();
             call([](auto& p) { p.stop_slewing(); });
+            if (owed) driver_.relink_stop_.owe(driver_.clock_.now());
         }
         void set_tracking(bool tracking) const {
             call([tracking](auto& p) {
@@ -566,10 +571,11 @@ public:
         // Issue #2396 (AB-9): a GOTO or a MoveAxis that was running when the link dropped is stopped as the first
         // command of the next Connect that opens the port, never forgotten. The record is taken here, before the reap
         // below ends the slew body, on a Connect or a Disconnect over the lost link, and it is kept in
-        // relink_stop_ until the Connect that sent the :Q# completes: one that fails at any point leaves
-        // it for the next one, although the session reset or the teardown has cleared the motion flags. A Disconnect
-        // over a live link records only a MoveAxis stop it could not send (stop_jogs_before_close_locked(), #3904): a
-        // GOTO the client left running goes on.
+        // relink_stop_ until the stop check of a later session has verified the :Q#: a Connect that fails at any point
+        // leaves it for the next one, although the session reset or the teardown has cleared the motion flags. A
+        // Disconnect over a live link records only a MoveAxis stop that it could not send or that was not verified
+        // (stop_jogs_before_close_locked(), #3904), and leaves a :Q# that was not verified on record (#4029): a GOTO
+        // the client left running goes on.
         const auto end_session = [&](bool link_was_lost) {
             if (link_was_lost) {
                 StateLock state(lock_gate_, StateLock::Mode::State);
@@ -687,12 +693,12 @@ public:
             if (relink_stop_sent) {
                 try {
                     protocol.stop_slewing();
-                    ALPACA_LOG_WARN("iOptron", "Reconnected over a lost link with motion running; sent :Q#");
+                    ALPACA_LOG_WARN("iOptron", "Sent :Q# for the motion running when the last session ended");
                 } catch (const std::exception& e) {
                     protocol.disconnect();
                     throw AlpacaException(
                         std::string("Failed to connect to iOptron mount: the stop for the motion running when the "
-                                    "link dropped could not be sent: ") +
+                                    "last session ended could not be sent: ") +
                         e.what());
                 }
             }
@@ -811,7 +817,6 @@ public:
             connected_ = true;
             unverified_stop_.reset();
             if (relink_stop_sent) {
-                relink_stop_.stop_sent();
                 request_stop_verify_locked();  // checked and sent again, as AbortSlew's (#2760, #3348)
             }
             fast_cache_until_ = clock_.now() + kFastCacheGrace;
@@ -1685,6 +1690,11 @@ public:
         if (stop_unverified_locked()) {
             return true;
         }
+        return motion_reported_locked(frame);
+    }
+
+    // What Slewing reports as motion, stored errors and stop checks left out.
+    bool motion_reported_locked(const PolledFrame& frame) const {
         if (axis_move_active_primary_ || axis_move_active_secondary_) {
             return true;
         }
@@ -2100,6 +2110,7 @@ public:
             // so status 7 proves nothing there and the search always runs (about 20 s from a true zero too).
             if (!zero_search && status && status->is_at_home) {
                 invalidate_slew_error_locked();
+                relink_stop_.stop_sent();  // #4029: at home, as the client asked; an earlier stop is not for that
                 return;
             }
 
@@ -2108,11 +2119,8 @@ public:
             // ASCOM FindHome locates home with sensors: :MSH# on the verified zero-search models, otherwise :MH#
             // (go to zero by the position model).
             send_with_slew_hold_locked(kSlewStartGrace, [&] {
-                if (zero_search) {
-                    protocol.find_home();
-                } else {
-                    protocol.go_to_home();
-                }
+                util::send_new_motion([&] { zero_search ? protocol.find_home() : protocol.go_to_home(); },
+                                      [this] { end_owed_stop_locked(); });
             });
             claim_slew_locked();
             driver_motion_ = zero_search ? DriverMotion::HomeSearch : DriverMotion::Home;
@@ -2153,13 +2161,17 @@ public:
         // A direct read: the already-parked check must not take a frame the last poll sampled before the mount parked.
         if (read_status_direct_locked().is_parked) {
             invalidate_slew_error_locked();
+            relink_stop_.stop_sent();  // #4029, as in find_home()
             return false;
         }
 
         stop_jogs_before_motion_locked();
         const Wire protocol = wire();
         try {
-            send_with_slew_hold_locked(kSlewStartGrace, [&] { protocol.park(hae29c_quirks_active()); });
+            send_with_slew_hold_locked(kSlewStartGrace, [&] {
+                util::send_new_motion([&] { protocol.park(hae29c_quirks_active()); },
+                                      [this] { end_owed_stop_locked(); });
+            });
         } catch (const std::exception& e) {
             throw_if_link_lost();
             throw AlpacaException(std::string("Failed to park mount: ") + e.what(),
@@ -2222,8 +2234,10 @@ public:
         // open-astro#768: the stop is sent even when the frame says the
         // mount is not slewing; that frame can lag a GOTO the mount accepted.
         const Wire protocol = wire();
+        const PolledFrame held = held_frame_locked();
+        const bool owed = !held.status_known || motion_reported_locked(held);
         try {
-            protocol.stop_slewing();
+            protocol.stop_slewing(owed);
         } catch (const std::exception& e) {
             throw_if_link_lost();
             // #3921: the motion goes on, so its claim (its deadline) and a stored error stay. An earlier stop's check
@@ -2263,6 +2277,7 @@ public:
         // The stop took: a frame sampled before it must not keep saying slewing (a read right after sends nothing).
         polled_.write([](PolledFrame& frame) { frame.status.is_slewing = false; });
         if (parked) {
+            relink_stop_.stop_sent();  // a parked mount is at rest
             forget_motion_tracking_locked();
             throw AlpacaException("AbortSlew is not allowed while parked", AlpacaError::InvalidWhileParked);
         }
@@ -3132,6 +3147,7 @@ private:
         if (!frame.status_known) {
             return;  // the seed's status read failed: nothing to settle
         }
+        relink_stop_.note_poll(reports_motion(frame.status), {frame.ra_hours, frame.dec_degrees}, sampled_at);
         ingest_status_locked(frame.status, sampled_at);
         check_zero_search_started_locked(frame.status, sampled_at);
         // A GOTO the driver no longer follows (it landed, a MoveAxis took over, the next slew was refused, a stop was
@@ -3325,7 +3341,7 @@ private:
     // #3904: a MoveAxis has no end of its own, so a Disconnect (and the destructor, through it) stops it before the
     // close, with the per-axis stops: a GOTO runs on. After a failed write nothing more is sent, so a stalled link
     // costs one write timeout. A stop that failed, or one sent to a mount whose poll is failing (the commands are
-    // blind), is owed by the next Connect.
+    // blind), is owed by the next Connect. So is the stop of a cap that is not verified: the mount ignored one (#4029).
     void stop_jogs_before_close_locked() {
         if (!axis_move_active_primary_ && !axis_move_active_secondary_) return;
         std::string error = polled_.fault();
@@ -3336,9 +3352,12 @@ private:
         } catch (const std::exception& e) {
             error = e.what();
         }
+        for (int axis = 0; axis < 2; ++axis) {
+            if (axis_move_active_locked(axis) && move_axis_cap_.stop_begun(axis)) relink_stop_.owe();
+        }
         if (error.empty()) return;
         ALPACA_LOG_WARN("iOptron", "Disconnect: stopping MoveAxis failed: " + error);
-        relink_stop_.note_link_lost(true);
+        relink_stop_.owe();
     }
 
     void invalidate_slew_error_locked() {
@@ -3500,6 +3519,7 @@ private:
         }
         // The mount took the GOTO, so its landing replaces the last one's: an equatorial GOTO ends with Tracking on and
         // an Alt/Az one with Tracking off, unless the client wrote Tracking since the slew was started.
+        relink_stop_.stop_sent();  // #4029: a stop from before it is not for this GOTO
         tracking_after_motion_ = tracking_write_in_slew_.value_or(equatorial_slew_);
         untrack_after_slew_ = !tracking_after_motion_;
         tracking_restore_ = TrackingRestore::AbortOnly;
@@ -4113,6 +4133,11 @@ private:
         stop_verify_pending_.store(true);
     }
 
+    // #4029: the mount took a Park or FindHome, or may have taken it: a stop from before that is not for it.
+    void end_owed_stop_locked() {
+        relink_stop_.stop_sent();
+        unverified_stop_.reset();
+    }
     bool stop_unverified_locked() const {
         return unverified_stop_ && motion_owner_.stop_reason(*unverified_stop_) == util::StopReason::None;
     }
@@ -4216,7 +4241,7 @@ private:
             StateLock lock(lock_gate_);
             if (!owns_locked()) return;
             const Wire protocol = wire();
-            protocol.stop_slewing();
+            protocol.stop_slewing(relink_stop_.stop_owed() || seen_moving);  // #4029: a mount at rest is owed none
             protocol.send_command_blind(":qR#");
             protocol.send_command_blind(":qD#");
             // The GOTO ran on after AbortSlew's tracking command, and this :Q# can leave the mount untracked: owed
@@ -4268,6 +4293,7 @@ private:
         }
         // The check ends in the lock hold that sends its restore, so no poll finds a restore that nothing owns.
         unverified_stop_.reset();
+        relink_stop_.stop_sent();
         if (tracking_restore_ != TrackingRestore::StopCheck) return;
         try {
             restore_tracking_when_axes_idle_locked();
@@ -5472,7 +5498,7 @@ private:
     mutable std::atomic<bool> stop_verify_pending_{false};
     mutable util::MotionClaim stop_verify_claim_{};
     mutable bool stop_verify_went_out_ = true;  // under mutex_; false: the stop to check could not be sent (#3905)
-    // The watch of a stop not yet verified; a link lost meanwhile owes the mount a stop (#3348). Under mutex_.
+    // The watch of a stop not yet verified, for this session; relink_stop_ outlives it (#3348). Under mutex_.
     mutable std::optional<util::MotionClaim> unverified_stop_{};
     mutable bool stop_check_failed_ = false;  // under mutex_; the check of unverified_stop_ ended with an error (#4017)
     mutable std::chrono::steady_clock::time_point park_override_until_{};
@@ -5483,8 +5509,10 @@ private:
 
     mutable util::UtcOffset utc_offset_;
     mutable bool slew_in_progress_ = false;
-    // Issue #2396 (AB-9): a GOTO or MoveAxis was running when the link was lost and no :Q# has reached the mount
-    // since; the next Connect that opens the port sends it first. Under mutex_.
+    // Issue #2396 (AB-9): the next Connect that opens the port sends :Q# first. A GOTO or MoveAxis was running when the
+    // link was lost, or a stop that the driver sent is not verified (#4029). A verified stop check, polls of a mount at
+    // rest or an accepted GOTO, Park or FindHome end it. It brings no Tracking command: the restore of a stop ends with
+    // its session (forget_motion_tracking_locked(), #4032). Under mutex_.
     mutable util::RelinkMotionStop relink_stop_;
     // Under mutex_: a fresh status showed the mount stopped while slew_in_progress_ was still set (nobody read
     // Slewing). Reset by every GOTO initiator, by dispatch_slew_command_locked() and by a settle trim dispatch.

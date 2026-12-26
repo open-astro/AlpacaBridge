@@ -574,6 +574,9 @@ int main(int argc, char** argv) {
     config.set_http_port(static_cast<std::uint16_t>(port));
     config.set_discovery_enabled(false);
     config.set_server_name("FakeConformU");
+    // ConformU's protocol check runs from one address and leaves connections open until the server's idle limit, so a
+    // fast fake mount can bring it over the default cap, and the refused requests fail the check.
+    config.set_max_connections_per_ip(0);
 
     alpacahttp::Server server(config);
     auto& router = server.router_for_test();

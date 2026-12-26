@@ -43,7 +43,6 @@ using alpacacore::test::WireSequence;
 namespace celestron = alpacacore::vendor::celestron;
 
 constexpr const char* kNoUnpark = "the hand controller has no park command, so an Unpark sends none";
-constexpr const char* kDropsOwedStop = "its Disconnect drops a stop that is not verified, so the GOTO runs on (#4029)";
 
 using Fake = alpacacore::test::FakeCelestronHandset;
 
@@ -145,11 +144,11 @@ TEST_CASE(
 TEST_CASE("Celestron NexStar - shared motion scenarios", "[celestron][telescope][unit][mount-scenarios]") {
     const bool goto_stops_tracking = GENERATE(true, false);
     CAPTURE(goto_stops_tracking);
-    alpacacore::test::MountScenarios::run(
-        [=] { return make_sequence(goto_stops_tracking); },
-        {.skips = {{Scenario::ParkDuringUnpark, kNoUnpark}, {Scenario::FailedAbortOutlivesDisconnect, kDropsOwedStop}},
-         .one_mount_per_bridge = true,
-         .refuses_pulse_in_settle = true});
+    alpacacore::test::MountScenarios::run([=] { return make_sequence(goto_stops_tracking); },
+                                          {.skips = {{Scenario::UnseenGoToStopIsOwed, alpacacore::test::kNoCheckAtRest},
+                                                     {Scenario::ParkDuringUnpark, kNoUnpark}},
+                                           .one_mount_per_bridge = true,
+                                           .refuses_pulse_in_settle = true});
 }
 
 // The driver checks the landing and starts tracking again before the settle time (#4015). 30 s: the target drifts when
@@ -716,7 +715,8 @@ TEST_CASE("Celestron NexStar - an aborted Park gives its tracking mode back once
     }
     m.require_idle();
     m.poll();
-    CHECK(m.state().tracking == (then == Then::ParkAndAbort));
+    // The stop owed over the Disconnect (#4029) still owes the mode, and so does an aborted Park.
+    CHECK(m.state().tracking == (then == Then::ParkAndAbort || then == Then::ReconnectAndHome));
 }
 
 TEST_CASE("Celestron NexStar - a PulseGuide does not end the stop check that owes tracking (#4068)",
@@ -974,6 +974,17 @@ TEST_CASE("Celestron NexStar - the stop of a Connect after a lost link leaves th
         m.start_goto();
     }
     m.drop_link();
+    m.call([&] { m.driver().set_connected(true); });
+    m.require_tracks_again();
+}
+
+TEST_CASE("Celestron NexStar - the stop owed over a Disconnect leaves the mount tracking (#4029)",
+          "[celestron][telescope][unit]") {
+    StoppedTrackingMount m;
+    m.start_goto();
+    m.call([&] { m.driver().abort_slew(); });
+    m.call([&] { m.driver().set_connected(false); });
+    REQUIRE_FALSE(m.state().tracking);  // the Disconnect ended the check
     m.call([&] { m.driver().set_connected(true); });
     m.require_tracks_again();
 }

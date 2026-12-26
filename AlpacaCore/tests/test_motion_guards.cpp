@@ -16,6 +16,7 @@
 
 #include <alpacacore/alpaca_errors.h>
 #include <alpacacore/util/async_operation.h>
+#include <alpacacore/util/command_unanswered.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/hold_window.h>
 #include <alpacacore/util/motion_guards.h>
@@ -965,6 +966,69 @@ TEST_CASE("RelinkMotionStop - a loss during a GoTo or MoveAxis owes one stop unt
     CHECK(relink.stop_owed());
     relink.stop_sent();
     CHECK_FALSE(relink.stop_owed());
+}
+
+TEST_CASE("RelinkMotionStop - a stop that is not verified is owed without a lost link", "[motion-guards]") {
+    RelinkMotionStop relink;
+    relink.owe();
+    CHECK(relink.stop_owed());
+    relink.note_link_lost(false);
+    CHECK(relink.stop_owed());
+    relink.stop_sent();
+    CHECK_FALSE(relink.stop_owed());
+}
+
+TEST_CASE("RelinkMotionStop - polls after the stop that show the mount at rest end it", "[motion-guards]") {
+    using namespace std::chrono_literals;
+    const MotionTime sent{10s};
+    const MountPosition here{5.0, 20.0};
+    const MountPosition there{5.0, 21.0};
+    RelinkMotionStop relink;
+    relink.owe(sent);
+    relink.note_poll(false, here, sent - 1s);  // from before the stop
+    relink.note_poll(false, here, sent);
+    CHECK(relink.stop_owed());
+    relink.note_poll(false, there, sent + 1s);  // it still moves
+    CHECK(relink.stop_owed());
+    relink.note_poll(true, there, sent + 2s);  // the mount says so
+    CHECK(relink.stop_owed());
+    relink.note_poll(false, there, sent + 3s);
+    CHECK_FALSE(relink.stop_owed());
+    relink.note_poll(false, there, sent + 4s);
+    CHECK_FALSE(relink.stop_owed());
+}
+
+TEST_CASE("send_new_motion - only a motion that was refused or never went out keeps the older stop (#4029)",
+          "[motion-guards]") {
+    const alpacacore::AlpacaException refused("refused", alpacacore::AlpacaError::InvalidOperation);
+    int ended = 0;
+    const auto end_owed_stop = [&] { ++ended; };
+    alpacacore::util::send_new_motion([] {}, end_owed_stop);
+    CHECK(ended == 1);
+    CHECK_THROWS_AS(alpacacore::util::send_new_motion([&] { throw refused; }, end_owed_stop),
+                    alpacacore::AlpacaException);
+    CHECK(ended == 1);
+    alpacacore::test::require_alpaca_error(
+        [&] {
+            alpacacore::util::send_new_motion([&] { throw alpacacore::util::CommandUnanswered(refused); },
+                                              end_owed_stop);
+        },
+        alpacacore::AlpacaError::InvalidOperation);
+    CHECK(ended == 2);
+}
+
+TEST_CASE("RelinkMotionStop - no poll ends a stop that did not go out", "[motion-guards]") {
+    using namespace std::chrono_literals;
+    const MountPosition here{5.0, 20.0};
+    RelinkMotionStop relink;
+    relink.owe(MotionTime{1s});
+    SECTION("a later stop failed") { relink.owe(); }
+    SECTION("the link was lost during a later motion") {
+        relink.stop_sent();
+        relink.note_link_lost(true);
+    }
+    for (auto t = 2s; t < 10s; t += 1s) relink.note_poll(false, here, MotionTime{t});
+    CHECK(relink.stop_owed());
 }
 
 // ── AbortSlew racing a slew-deadline expiry ───────────────────────────────────────────────────────────────────

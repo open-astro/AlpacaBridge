@@ -31,6 +31,7 @@
 #include <cstdint>
 #include <functional>
 #include <future>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <semaphore>
@@ -2766,6 +2767,29 @@ TEST_CASE("ZWO goto-safety - the slew bound's :Q is checked and sent again while
     }
 }
 
+TEST_CASE("ZWO goto-safety - a slew bound's :Q that is not verified is sent by the next Connect (#4029)",
+          "[zwo][telescope][async][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    start_held_goto(rig);
+    const bool ignored = GENERATE(true, false);
+    const bool resent = GENERATE(true, false);  // the check sent it again before the Disconnect
+    CAPTURE(ignored, resent);
+    rig.mount.ignore_stops(ignored ? 10 : 0);
+    run_polls(rig, std::chrono::minutes(15) - 8s);
+    for (int step = 0; step < 64 && count_exact(rig.mount, ":Q") == 0; ++step) run_polls(rig, 250ms);
+    if (resent || !ignored) run_polls(rig, 4s, 250ms);
+    REQUIRE(count_exact(rig.mount, ":Q") >= 1);
+    REQUIRE((count_exact(rig.mount, ":Q") > 1) == (ignored && resent));
+    REQUIRE(rig.mount.slewing() == ignored);
+    REQUIRE_NOTHROW(rig.driver->set_connected(false));
+    rig.mount.ignore_stops(0);
+    const int before = count_exact(rig.mount, ":Q");
+    rig.connect();
+    CHECK(count_exact(rig.mount, ":Q") == before + (ignored ? 1 : 0));
+    CHECK_FALSE(rig.mount.slewing());
+}
+
 TEST_CASE("ZWO goto-safety - a reconnect after a link lost during a Park or a FindHome stops the mount first",
           "[zwo][telescope][async][goto-safety]") {
     Rig rig;
@@ -3311,6 +3335,52 @@ TEST_CASE("ZWO goto-safety - telemetry loss after an unconfirmed GOTO transfers 
 
 // #3921: AbortSlew ends the GOTO for the driver before its ":Q" goes out. When that ":Q" cannot be sent, the mount
 // still gets a stop: from the stop check on a live link, from the next connect after a lost one.
+// The Disconnect comes with the check's last read, before two polls can show the mount at rest.
+TEST_CASE("ZWO goto-safety - a stop that its check verified is not sent again by the next Connect (#4029)",
+          "[zwo][telescope][async][goto-safety]") {
+    std::atomic<bool> verified{false};
+    alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Debug, [&](auto, std::string_view message) {
+        if (message.find("The stop is verified") != std::string_view::npos) verified = true;
+    });
+    Rig rig;
+    rig.connect();
+    start_held_goto(rig);
+    REQUIRE_NOTHROW(rig.driver->abort_slew());
+    for (int step = 0; step < 40 && !verified; ++step) run_stop_check(rig, 250ms);
+    REQUIRE(verified);
+    REQUIRE_NOTHROW(rig.driver->set_connected(false));
+    REQUIRE(count_exact(rig.mount, ":Q") == 1);
+    rig.connect();
+    CHECK(count_exact(rig.mount, ":Q") == 1);
+}
+
+// #4029: the client starts a MoveAxis and aborts it while the check of the stop before is about to note its verdict.
+TEST_CASE("ZWO goto-safety - a verified stop leaves the stop of a newer AbortSlew owed (#4029)",
+          "[zwo][telescope][async][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    start_held_goto(rig);
+    std::atomic<bool> aborted{false};
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).stop_verify.set([&](std::string_view where) {
+        if (where != "verified" || aborted.load()) return;
+        rig.mount.ignore_stops(std::numeric_limits<int>::max());
+        aborted = alpacacore::test::error_code_of([&] {
+                      rig.driver->move_axis(0, 1.0);
+                      rig.driver->abort_slew();
+                  }) == 0;
+    });
+    REQUIRE_NOTHROW(rig.driver->abort_slew());
+    for (int step = 0; step < 40 && !aborted; ++step) run_stop_check(rig, 250ms);
+    REQUIRE(aborted);
+    REQUIRE_NOTHROW(rig.driver->set_connected(false));
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).stop_verify.set({});
+    rig.mount.ignore_stops(0);
+    const int stops = count_exact(rig.mount, ":Q");
+    REQUIRE(stops >= 2);
+    rig.connect();
+    CHECK(count_exact(rig.mount, ":Q") == stops + 1);
+}
+
 TEST_CASE("ZWO goto-safety - a stop that cannot be sent is still owed to a GOTO",
           "[zwo][telescope][async][goto-safety]") {
     const int err = GENERATE(EHOSTUNREACH, EPIPE);  // the link stays up, the link is lost
@@ -3333,6 +3403,105 @@ TEST_CASE("ZWO goto-safety - a stop that cannot be sent is still owed to a GOTO"
     CHECK(count_exact(rig.mount, ":Q") >= 1);
     CHECK_FALSE(rig.mount.slewing());
     CHECK(read_slewing(*rig.driver) == SlewingRead::False);
+}
+
+// #4029: a poll that reads the mount as at rest proves nothing while the ":Q" has not gone out: a slow motion reads so.
+TEST_CASE("ZWO goto-safety - an AbortSlew of a Park that cannot be sent is sent by the next Connect (#4029)",
+          "[zwo][telescope][async][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    REQUIRE_NOTHROW(rig.driver->park());
+    {
+        alpacacore::test::SendFaultGuard<alpacacore::vendor::zwo::ZWOMountProtocolWrapper> fault(
+            EHOSTUNREACH, [](const std::string& command) { return command.rfind(":Q#", 0) == 0; });
+        fault.arm();
+        alpacacore::test::require_alpaca_error([&] { rig.driver->abort_slew(); },
+                                               alpacacore::AlpacaError::DriverException);
+    }
+    rig.mount.override_reply(":GU", "NG");
+    run_polls(rig, std::chrono::seconds(6));
+    REQUIRE_NOTHROW(rig.driver->set_connected(false));
+    rig.mount.override_reply(":GU", "", 0);
+    REQUIRE(count_exact(rig.mount, ":Q") == 0);
+    rig.connect();
+    CHECK(count_exact(rig.mount, ":Q") == 1);
+}
+
+// #4029: the same for the ":Q" that the driver sends itself, at a time limit or after a ":MS" with no answer.
+TEST_CASE("ZWO goto-safety - a :Q of the driver's own that cannot be sent is sent by the next Connect (#4029)",
+          "[zwo][telescope][async][goto-safety]") {
+    enum class Motion : std::uint8_t { Goto, UnansweredGoto, Park, Home };
+    const auto motion = GENERATE(Motion::Goto, Motion::UnansweredGoto, Motion::Park, Motion::Home);
+    CAPTURE(motion);
+    Rig rig;
+    rig.connect();
+    alpacacore::test::SendFaultGuard<alpacacore::vendor::zwo::ZWOMountProtocolWrapper> fault(
+        EHOSTUNREACH, [](const std::string& command) { return command.rfind(":Q#", 0) == 0; });
+    fault.arm();
+    rig.mount.hold_running(true);
+    if (motion == Motion::UnansweredGoto) {
+        rig.mount.override_reply(":MS", "N/A", 1);
+        REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(6.0, 22.0));
+        REQUIRE(wait_until([&] { return fault.failed() > 0; }, 5s));
+        REQUIRE(rig.goto_setup_ended());
+    } else {
+        if (motion == Motion::Goto) start_held_goto(rig);
+        if (motion == Motion::Park) REQUIRE_NOTHROW(rig.driver->park());
+        if (motion == Motion::Home) REQUIRE_NOTHROW(rig.driver->find_home());
+        for (int step = 0; step < 300 && fault.failed() == 0; ++step) run_polls(rig, 4s);
+        REQUIRE(fault.failed() > 0);
+    }
+    REQUIRE_NOTHROW(rig.driver->set_connected(false));
+    REQUIRE(count_exact(rig.mount, ":Q") == 0);
+    fault.disarm();
+    rig.connect();
+    CHECK(count_exact(rig.mount, ":Q") == 1);
+}
+
+// #4029: a GOTO that never went out does not replace the motion that the AbortSlew before it was to stop.
+TEST_CASE("ZWO goto-safety - a GOTO that never goes out leaves the stop before it to the next Connect (#4029)",
+          "[zwo][telescope][async][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    start_held_goto(rig);
+    REQUIRE_NOTHROW(rig.driver->abort_slew());  // no check verifies it: the clock stands
+    {
+        alpacacore::test::SendFaultGuard<alpacacore::vendor::zwo::ZWOMountProtocolWrapper> fault(
+            EHOSTUNREACH, [](const std::string& command) { return command.rfind(":MS", 0) == 0; });
+        fault.arm();
+        REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(6.0, 23.0));
+        REQUIRE(wait_until([&] { return fault.failed() > 0; }, 5s));
+        REQUIRE_NOTHROW(rig.driver->set_connected(false));
+    }
+    REQUIRE(count_exact(rig.mount, ":Q") == 1);
+    rig.connect();
+    CHECK(count_exact(rig.mount, ":Q") == 2);
+}
+
+// #4029: the client disconnects after ":hP" or ":hC" went out and before the call that sent it returns.
+TEST_CASE("ZWO goto-safety - a Park or FindHome that a Disconnect overtakes gets no older stop (#4029)",
+          "[zwo][telescope][async][goto-safety]") {
+    const bool park = GENERATE(true, false);
+    CAPTURE(park);
+    Rig rig;
+    rig.connect();
+    start_held_goto(rig);
+    REQUIRE_NOTHROW(rig.driver->abort_slew());  // no check verifies it: the clock stands
+    std::future<void> disconnect;
+    bool overtaken = false;
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).initiator.set([&](std::string_view name) {
+        if (name != (park ? "Park sent" : "FindHome sent")) return;
+        disconnect = std::async(std::launch::async, [&] { rig.driver->set_connected(false); });
+        overtaken = wait_until([&] { return !rig.driver->get_connected(); }, 5s);
+    });
+    (void)alpacacore::test::error_code_of([&] { park ? rig.driver->park() : rig.driver->find_home(); });
+    REQUIRE(disconnect.valid());
+    disconnect.get();
+    REQUIRE(overtaken);
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).initiator.set({});
+    const int stops = count_exact(rig.mount, ":Q");
+    rig.connect();
+    CHECK(count_exact(rig.mount, ":Q") == stops);
 }
 
 // #3921: the same for the driver's own stop of a GOTO that ran past its time limit.
@@ -3573,8 +3742,12 @@ TEST_CASE("ZWO goto-safety - a GOTO not confirmed whose :Q the mount missed stay
     REQUIRE(rig.mount.slewing());
     CHECK(alpacacore::test::error_code_of([&] { rig.driver->set_site_latitude(12.0); }) ==
           alpacacore::AlpacaError::InvalidOperation);
-    REQUIRE(rig.mount.drop_link());
-    rig.await_link_lost();
+    if (GENERATE(true, false)) {
+        REQUIRE(rig.mount.drop_link());
+        rig.await_link_lost();
+    } else {
+        rig.driver->set_connected(false);  // #4029
+    }
     rig.connect();
     CHECK(count_exact(rig.mount, ":Q") == 2);
     CHECK_FALSE(rig.mount.slewing());
@@ -3747,7 +3920,7 @@ TEST_CASE("ZWO goto-safety - a Disconnect after an AbortSlew that could not be s
         CHECK(count_exact(rig.mount, ":Q") == (sent_at_last ? 1 : 0));
     }
     rig.connect();
-    CHECK(count_exact(rig.mount, ":Q") == 1);
+    CHECK(count_exact(rig.mount, ":Q") == (sent_at_last ? 2 : 1));  // no check verified the Disconnect's (#4029)
     CHECK_FALSE(rig.mount.slewing());
 }
 

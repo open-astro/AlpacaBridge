@@ -10,6 +10,7 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
+#include <alpacacore/util/command_unanswered.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
@@ -88,9 +89,9 @@ constexpr int kSocketTimeoutMs = 200;
 constexpr std::size_t kMaxReplyLen = 1024;
 
 // A reply that reached kMaxReplyLen: the command went out, but its answer is not known (#3922).
-class OverlongReply : public AlpacaException {
+class OverlongReply : public util::CommandUnanswered {
 public:
-    using AlpacaException::AlpacaException;
+    using CommandUnanswered::CommandUnanswered;
 };
 
 // The most a drain or the pre-command discard takes in one go. The bytes are thrown away, so this only caps the
@@ -838,9 +839,15 @@ public:
         if (timeout_ms <= 0) {
             timeout_ms = kDefaultResponseTimeoutMs;
         }
-        std::string response = read_response(require_hash_terminator, timeout_ms);
-        ALPACA_LOG_TRACE("OnStep", "CMD " + full_command + " RESP " + response);
-        return response;
+        try {
+            std::string response = read_response(require_hash_terminator, timeout_ms);
+            ALPACA_LOG_TRACE("OnStep", "CMD " + full_command + " RESP " + response);
+            return response;
+        } catch (const util::CommandUnanswered&) {
+            throw;  // as it is: a caller can catch OverlongReply
+        } catch (const AlpacaException& e) {
+            throw util::CommandUnanswered(e);
+        }
     }
 
     void send_command_blind(const std::string& command, bool drain_ack = true) {
@@ -1760,9 +1767,9 @@ private:
         const auto r = checked_read(spec, std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms));
         switch (r.outcome) {
             case util::ReadOutcome::Overflow:
-                throw OverlongReply(
+                throw OverlongReply(AlpacaException(
                     "OnStep response too long: " + std::to_string(kMaxReplyLen) + " bytes without its terminator",
-                    AlpacaError::DriverException);
+                    AlpacaError::DriverException));
             case util::ReadOutcome::Timeout:
                 if (!require_hash_terminator) return r.bytes;
                 throw AlpacaException("Timeout waiting for OnStep response");
