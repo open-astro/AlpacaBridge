@@ -394,9 +394,21 @@ int main() {
         EXPECT(host.installer->urls.empty());
         host.check();
         EXPECT(host.installer->urls == std::vector<std::string>{kDefaultPackagesUrl});
-        // What was read for one channel says nothing about the other.
+        // What was read for one channel says nothing about the other: a time without a version would say that the
+        // download server does not have the part.
+        const auto unchecked = [&host] {
+            const auto now = host.status();
+            return now["Packages"][1]["LatestVersion"].is_null() && now["CheckedAt"].is_null() &&
+                   now["CheckError"].is_null() && now["CheckErrorCode"].is_null() && now["CanInstall"] == true;
+        };
         host.installer->channel = UpdateChannel::Beta;
-        EXPECT(host.status()["Packages"][1]["LatestVersion"].is_null());
+        EXPECT(unchecked());
+        host.installer->fetch_failure = FetchFailure::NoInternet;
+        EXPECT(host.check()["CheckErrorCode"] == "no_internet");
+        host.installer->channel = UpdateChannel::Stable;
+        EXPECT(unchecked());
+        host.installer->channel = UpdateChannel::Beta;
+        host.installer->fetch_failure.reset();
         host.check();
         EXPECT(host.installer->urls.back() == alpacahttp::util::channel_packages_url(UpdateChannel::Beta));
         EXPECT(host.status()["Packages"][1]["LatestVersion"] == "0.9.0");

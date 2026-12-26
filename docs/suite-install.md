@@ -249,9 +249,10 @@ after a check that failed, and when the server does not have the part.
 higher, by dpkg's order; it is false when one of the two is not known. The
 daemon keeps the check in memory, so a restart forgets it. The check follows the
 host's [update channel](software-update.md#update-channel) and
-`update_packages_url`. When that setting is empty the check reads nothing and
-reports no error; the install still works, because the helper reads the server
-through apt.
+`update_packages_url`. After a switch of the channel, `CheckedAt`, `CheckError`
+and `CheckErrorCode` are null until the next check. When `update_packages_url` is
+empty the check reads nothing and reports no error; the install still works,
+because the helper reads the server through apt.
 
 `Installer.State` is `idle`, `running`, `succeeded`, `failed` or `unavailable`.
 `Installer.Step` is one of the six step names above, `StepIndex` its number

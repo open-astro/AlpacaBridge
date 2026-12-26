@@ -342,6 +342,7 @@ std::optional<SuiteBlock> SuiteInstallManager::block_locked(const Reading& now) 
 }
 
 nlohmann::json SuiteInstallManager::status_locked(const Reading& now) const {
+    // A check of another channel says nothing about this one, not even that it was made.
     const bool checked = checked_locked(now.channel);
     nlohmann::json out;
     out["ContractVersion"] = 2;
@@ -360,12 +361,12 @@ nlohmann::json SuiteInstallManager::status_locked(const Reading& now) const {
     }
     out["UpdateAvailable"] = any_newer;
     out["CheckedAt"] =
-        checked_at_
+        checked && checked_at_
             ? nlohmann::json(std::chrono::duration_cast<std::chrono::seconds>(checked_at_->time_since_epoch()).count())
             : nlohmann::json(nullptr);
     out["CheckInProgress"] = check_in_flight_;
-    out["CheckError"] = or_null(check_error_);
-    out["CheckErrorCode"] = check_block_ ? nlohmann::json(check_block_->code) : nlohmann::json(nullptr);
+    out["CheckError"] = or_null(checked ? check_error_ : std::nullopt);
+    out["CheckErrorCode"] = checked && check_block_ ? nlohmann::json(check_block_->code) : nlohmann::json(nullptr);
     const auto block = block_locked(now);
     out["CanInstall"] = !block;
     out["BlockedCode"] = block ? nlohmann::json(block->code) : nlohmann::json(nullptr);
