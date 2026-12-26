@@ -570,6 +570,8 @@ case_update_goes_on_without_a_part_that_was_silent_before() {
   repo server-only
   suite_start
   check "result" result_is start_failed
+  # The app reads the part from the first words.
+  check "it names the part first" log_has "RESULT: failure .* code=start_failed Ara Guider "
   check "nothing went back" put_back_is none
   check "the other one has its new version" versions_are 7.1.0 3.1.0 0.9.1
   check "Ara Server runs" running openastroara-server
