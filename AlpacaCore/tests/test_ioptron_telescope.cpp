@@ -2003,8 +2003,9 @@ TEST_CASE("iOptron Link - a reconnect over a lost link stops the GOTO that was r
     const auto log = mount.commands();
     REQUIRE(log.size() > sent);
     CHECK(log[sent] == ":Q#");
+    for (int n = 0; n < 12; ++n) advance_polling(clock, std::chrono::milliseconds(250));  // the check verifies it
     driver->set_connected(false);
-    // An ordinary later Connect must not replay a stop that the previous session already sent.
+    // An ordinary later Connect must not replay a stop that the previous session already verified.
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
     CHECK(mount.count(":Q#") == 1);
@@ -2041,7 +2042,7 @@ TEST_CASE("iOptron Link - a reconnect whose stop for the running GOTO cannot be 
     } catch (const alpacacore::AlpacaException& ex) {
         message = ex.what();
     }
-    CHECK(contains(message, "the stop for the motion running when the link dropped could not be sent"));
+    CHECK(contains(message, "the stop for the motion running when the last session ended could not be sent"));
     CHECK(mount.unplugged());
     CHECK(mount.model().count(":Q#") == 1);
     CHECK_FALSE(driver->get_connected());
@@ -6581,7 +6582,7 @@ TEST_CASE("iOptron Park deadline distinguishes a refused stop from a cable pulle
         verifier.release();  // the verifier may now retry the stop the watchdog failed to send
         driver->set_connected(false);
     }
-    SECTION("a cable pull reports the unconfirmed stop and preserves Park's reconnect policy") {
+    SECTION("a cable pull reports the unconfirmed stop and leaves it to the next Connect") {
         std::atomic<bool> unconfirmed{false};
         alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn, [&](auto, std::string_view text) {
             if (text.find("the link was lost before the stop could be confirmed") != std::string_view::npos) {
@@ -6608,8 +6609,8 @@ TEST_CASE("iOptron Park deadline distinguishes a refused stop from a cable pulle
         PtyIoptronMount replacement("0012");
         port.point_at(replacement.slave_path());
         driver->set_connected(true);
-        // Park and FindHome are autonomous firmware motions; only client GOTO and MoveAxis replay the stop.
-        CHECK(replacement.model().count(":Q#") == 0);
+        // A lost link alone lets a Park run on, but the driver had sent the stop of this one (#4029).
+        CHECK(replacement.model().count(":Q#") == 1);
         driver->set_connected(false);
     }
 }
@@ -8714,5 +8715,107 @@ TEST_CASE("iOptron telescope - a Disconnect leaves an accepted GOTO running (#39
     CHECK(mount.count(":Q#") == 0);
     CHECK(mount.count(":qR#") == 0);
     CHECK(mount.count(":qD#") == 0);
+    driver->set_connected(false);
+}
+
+// #4029: a stop that no check has verified when the client disconnects is sent first by the next Connect. The clock
+// stands after the AbortSlew unless the case steps it, so its check cannot verify the stop.
+TEST_CASE("iOptron AbortSlew - the next Connect sends a stop that was not verified (#4029)",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    enum class Then : std::uint8_t { Disconnect, Unsent, Verified, Polled, Goto, Park, FindHome };
+    const auto then =
+        GENERATE(Then::Disconnect, Then::Unsent, Then::Verified, Then::Polled, Then::Goto, Then::Park, Then::FindHome);
+    CAPTURE(then);
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    mount.set_system_status(2);  // it slews at the Connect
+    auto driver = hold_driver(mount, clock);
+    REQUIRE(driver->get_slewing());
+    if (then == Then::Verified) io::set_state_poll_paused_for_testing(*driver, true);
+    if (then == Then::Unsent) {
+        alpacacore::test::SendFaultGuard<io::iOptronProtocolWrapper> fault(
+            EHOSTUNREACH, [](const std::string& command) { return command == ":Q#"; });
+        fault.arm();
+        CHECK(alpacacore::test::error_code_of([&] { driver->abort_slew(); }) == AlpacaError::DriverException);
+    } else {
+        REQUIRE_NOTHROW(driver->abort_slew());
+    }
+    const auto stops = mount.count(":Q#");
+    REQUIRE(stops == (then == Then::Unsent ? 0 : 1));
+    if (then != Then::Disconnect && then != Then::Unsent) mount.set_system_status(1);  // it obeyed
+    if (then == Then::Verified) {
+        for (int n = 0; n < 12; ++n) advance_polling(clock, std::chrono::milliseconds(250));
+    } else if (then == Then::Polled) {  // the MoveAxis ends the check with no verdict
+        REQUIRE_NOTHROW(driver->move_axis(1, driver->get_axis_rate_ranges(1).front().first));
+        REQUIRE_NOTHROW(driver->move_axis(1, 0.0));
+        for (int n = 0; n < 8; ++n) advance_polling(clock, std::chrono::seconds(1));
+    } else if (then == Then::Goto) {
+        driver->slew_to_coordinates_async(12.0, 20.0);
+        REQUIRE(wait_for_goto_dispatch(mount));
+    } else if (then == Then::Park) {
+        REQUIRE_NOTHROW(driver->park());
+    } else if (then == Then::FindHome) {
+        REQUIRE_NOTHROW(driver->find_home());
+    }
+    driver->set_connected(false);
+    REQUIRE(mount.count(":Q#") == stops);
+    driver->set_connected(true);
+    CHECK(mount.count(":Q#") == stops + (then == Then::Disconnect || then == Then::Unsent ? 1 : 0));
+    driver->set_connected(false);
+}
+
+TEST_CASE("iOptron AbortSlew - the stop of a mount at rest is not sent again by the next Connect (#4029)",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    const int status = GENERATE(1, 6, 7);  // tracking, parked, at home
+    const bool then_moves = GENERATE(false, true);
+    if (status != 1 && then_moves) return;
+    CAPTURE(status, then_moves);
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    mount.set_system_status(status);
+    auto driver = hold_driver(mount, clock);
+    (void)alpacacore::test::error_code_of([&] { driver->abort_slew(); });
+    REQUIRE(mount.count(":Q#") == 1);
+    int stops = 2;
+    if (then_moves) {  // the check finds the mount slewing: its own resend is owed
+        mount.set_system_status(2);
+        for (int n = 0; n < 24 && mount.count(":Q#") < 2; ++n) {
+            advance_polling(clock, std::chrono::milliseconds(250));
+        }
+        REQUIRE(mount.count(":Q#") == 2);
+    }
+    driver->set_connected(false);
+    driver->set_connected(true);
+    CHECK(mount.count(":Q#") == (then_moves ? stops + 1 : 1));
+    driver->set_connected(false);
+}
+
+// #4029: a Park or FindHome that finds the mount there already replaces the motion that the AbortSlew was to stop, and
+// an AbortSlew that finds it parked has nothing to stop.
+TEST_CASE("iOptron AbortSlew - a Park or FindHome of a mount that is there ends the stop that was owed (#4029)",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    enum class Then : std::uint8_t { Park, FindHome, AbortParked };
+    const auto then = GENERATE(Then::Park, Then::FindHome, Then::AbortParked);
+    CAPTURE(then);
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    mount.set_system_status(2);
+    auto driver = hold_driver(mount, clock);
+    REQUIRE_NOTHROW(driver->abort_slew());
+    mount.set_system_status(then == Then::FindHome ? 7 : 6);
+    if (then == Then::Park) REQUIRE_NOTHROW(driver->park());
+    if (then == Then::FindHome) REQUIRE_NOTHROW(driver->find_home());
+    if (then == Then::AbortParked) {
+        advance_polling(clock, std::chrono::seconds(1));  // one poll, which ends no record
+        CHECK(alpacacore::test::error_code_of([&] { driver->abort_slew(); }) == AlpacaError::InvalidWhileParked);
+    }
+    REQUIRE(mount.count(":MP1#") + mount.count(":MH#") == 0);
+    const auto stops = mount.count(":Q#");
+    driver->set_connected(false);
+    driver->set_connected(true);
+    CHECK(mount.count(":Q#") == stops);
     driver->set_connected(false);
 }

@@ -6853,3 +6853,185 @@ TEST_CASE("SynScan V3 - a Disconnect during the landing wait ends a blocking sle
     rig.run_until_done();
     CHECK(rig.code.load() == alpacacore::AlpacaError::NotConnected);
 }
+
+// #4029: a stop that no check has verified when the client disconnects is sent first by the next Connect. The clock
+// stands after the AbortSlew unless the case steps it, so its check cannot verify the stop.
+TEST_CASE("SynScan AbortSlew - the next Connect sends a stop that was not verified (#4029)",
+          "[synscan][telescope][goto-safety]") {
+    enum class Then : std::uint8_t { Disconnect, Ignored, Failed, Verified, Polled, Goto };
+    const auto then = GENERATE(Then::Disconnect, Then::Ignored, Then::Failed, Then::Verified, Then::Polled, Then::Goto);
+    CAPTURE(then);
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = start_hanging_goto(*st, server, clock);
+    const bool owed = then == Then::Disconnect || then == Then::Ignored || then == Then::Failed;
+    if (then == Then::Failed) {
+        alpacacore::vendor::synscan::SynScanProtocolWrapper::instance().set_send_fault_for_testing(
+            [](const std::string& command) { return command == "M" ? EHOSTUNREACH : 0; });
+        CHECK(alpacacore::test::error_code_of([&] { driver->abort_slew(); }) != 0);
+        alpacacore::vendor::synscan::SynScanProtocolWrapper::instance().set_send_fault_for_testing({});
+    } else {
+        if (then == Then::Ignored) st->ignore_cancels.store(100);
+        if (then != Then::Polled) alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+        const auto verify = abort_slew_named(*driver);
+        if (then == Then::Ignored || then == Then::Verified) {
+            REQUIRE(advance_body_until(clock, verify, [&] { return read_slewing(*driver) != SlewingRead::True; }));
+        }
+        if (then == Then::Polled) {  // the MoveAxis ends the check with no verdict
+            REQUIRE_NOTHROW(driver->move_axis(1, 1.0));
+            alpacacore::test::call_stepping(clock, [&] { driver->move_axis(1, 0.0); });
+            for (int n = 0; n < 12; ++n) {
+                clock.advance(1s);
+                (void)clock.wait_for_woken_settled(5s);
+                alpacacore::vendor::synscan::poll_status_now_for_testing(*driver);
+            }
+        }
+        if (then == Then::Goto) {
+            REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.6, 21.0));
+            REQUIRE(wait_until([&] { return st->goto_count.load() == 2; }, 5s));
+        }
+        st->ignore_cancels.store(0);
+    }
+    driver->set_connected(false);
+    const int stops = st->command_count('M');
+    const int tracking_writes = st->command_count('T');
+    alpacacore::test::call_stepping(clock, [&] { driver->set_connected(true); });  // it checks the stop itself
+    CHECK(st->command_count('M') == stops + (owed ? 1 : 0));
+    CHECK(st->command_count('T') == tracking_writes + (owed ? 1 : 0));  // the mode the client had, after the RA stop
+    CHECK(driver->get_tracking());
+    driver->set_connected(false);
+}
+
+TEST_CASE("SynScan AbortSlew - the stop of a mount at rest is not sent again by the next Connect (#4029)",
+          "[synscan][telescope][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    REQUIRE_NOTHROW(driver->abort_slew());
+    driver->set_connected(false);
+    REQUIRE(st->command_count('M') == 1);
+    alpacacore::test::call_stepping(clock, [&] { driver->set_connected(true); });
+    CHECK(st->command_count('M') == 1);
+    driver->set_connected(false);
+}
+
+// #4029: the next Connect sends the mode the client had at the end of the session, not the one at the AbortSlew.
+TEST_CASE("SynScan AbortSlew - the stop of the next Connect keeps a Tracking write after the AbortSlew (#4029)",
+          "[synscan][telescope][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = start_hanging_goto(*st, server, clock);
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    (void)abort_slew_named(*driver);
+    REQUIRE_NOTHROW(driver->set_tracking(false));
+    driver->set_connected(false);
+    alpacacore::test::call_stepping(clock, [&] { driver->set_connected(true); });
+    CHECK(st->command_count('M') == 2);
+    CHECK(st->tracking_mode.load() == 0);
+    driver->set_connected(false);
+}
+
+// #4029: this session started no motion. Only the polled frame shows the GOTO that ran on over the Disconnect.
+TEST_CASE("SynScan AbortSlew - the lost stop of a GOTO from an earlier session is sent by the next Connect (#4029)",
+          "[synscan][telescope][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = start_hanging_goto(*st, server, clock);
+    driver->set_connected(false);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    REQUIRE(st->command_count('M') == 0);
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    alpacacore::vendor::synscan::SynScanProtocolWrapper::instance().set_send_fault_for_testing(
+        [](const std::string& command) { return command == "M" ? EHOSTUNREACH : 0; });
+    CHECK(alpacacore::test::error_code_of([&] { driver->abort_slew(); }) != 0);
+    alpacacore::vendor::synscan::SynScanProtocolWrapper::instance().set_send_fault_for_testing({});
+    driver->set_connected(false);
+    REQUIRE(st->command_count('M') == 0);
+    alpacacore::test::call_stepping(clock, [&] { driver->set_connected(true); });
+    CHECK(st->command_count('M') == 1);
+    driver->set_connected(false);
+}
+
+TEST_CASE("SynScan async - a Disconnect during the check of a refused start's stop leaves the stop to the next Connect",
+          "[synscan][telescope][async][slewfailure][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = connect_with_hanging_goto(*st, server, clock);
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
+    REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
+    alpacacore::vendor::synscan::set_slew_spawn_for_testing(*driver, [](const std::function<void()>&) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    auto refused = std::async(std::launch::async, [&] {
+        return alpacacore::test::error_code_of([&] { driver->slew_to_coordinates_async(5.6, 21.0); });
+    });
+    CHECK(wait_until([&] { return st->command_count('M') > 0; }, 5s));  // no REQUIRE: the call waits on the clock
+    auto disconnect = std::async(std::launch::async, [&] { driver->set_connected(false); });
+    CHECK(wait_until(
+        [&] {
+            clock.advance(250ms);
+            return disconnect.wait_for(20ms) == std::future_status::ready;
+        },
+        10s));
+    CHECK(refused.get() != 0);
+    const int stops = st->command_count('M');
+    alpacacore::test::call_stepping(clock, [&] { driver->set_connected(true); });  // it checks the stop itself
+    CHECK(st->command_count('M') == stops + 1);
+    driver->set_connected(false);
+}
+
+TEST_CASE("SynScan async - a Disconnect during the check of a failed Park's stop leaves the stop to the next Connect",
+          "[synscan][telescope][async][slewfailure][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    SlewBodyThread body;
+    auto driver = connect_with_hanging_goto(*st, server, clock);
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    body.install(*driver);
+    REQUIRE_NOTHROW(driver->park());
+    REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
+    REQUIRE(body.step_until(clock, [&] { return st->command_count('M') > 0; }, std::chrono::seconds(1)));
+    driver->set_connected(false);
+    REQUIRE(st->command_count('M') == 1);
+    alpacacore::test::call_stepping(clock, [&] { driver->set_connected(true); });  // it checks the stop itself
+    CHECK(st->command_count('M') == 2);
+    driver->set_connected(false);
+}
+
+// #4029: nothing steps the clock after the stop, so its check cannot verify it before the client disconnects.
+TEST_CASE("SynScan async - a Disconnect during the check of a failed GOTO's stop leaves the stop to the next Connect",
+          "[synscan][telescope][async][slewfailure][goto-safety]") {
+    const bool starts = GENERATE(true, false);  // a GOTO past its deadline, or one that the mount never starts
+    CAPTURE(starts);
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    SlewBodyThread body;
+    auto driver =
+        starts ? connect_with_hanging_goto(*st, server, clock) : connect_with_unstarted_goto(*st, server, clock);
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    body.install(*driver);
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
+    REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
+    REQUIRE(body.step_until(clock, [&] { return st->command_count('M') > 0; }, std::chrono::seconds(1)));
+    driver->set_connected(false);
+    REQUIRE(st->command_count('M') == 1);
+    alpacacore::test::call_stepping(clock, [&] { driver->set_connected(true); });  // it checks the stop itself
+    CHECK(st->command_count('M') == 2);
+    driver->set_connected(false);
+}
