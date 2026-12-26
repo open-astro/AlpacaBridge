@@ -6007,9 +6007,10 @@ TEST_CASE(
     "OnStep Telescope Driver - a Park or FindHome with no answer gets no older stop from the next Connect (#4029)",
     "[onstep][telescope][unit][goto-safety]") {
     const bool home = GENERATE(false, true);
-    enum class After : std::uint8_t { Silent, LinkLost, Refused };
-    const auto after = GENERATE(After::Silent, After::LinkLost, After::Refused);
+    enum class After : std::uint8_t { Silent, TooLong, LinkLost, Refused };
+    const auto after = GENERATE(After::Silent, After::TooLong, After::LinkLost, After::Refused);
     if (home && after == After::LinkLost) return;  // a lost link stops a FindHome in any case
+    if (home && after == After::TooLong) return;   // nothing reads a reply of :hC#
     CAPTURE(home, after);
     BoundedOnStep rig;
     auto& driver = *rig.driver;
@@ -6023,6 +6024,8 @@ TEST_CASE(
         });
     } else if (after == After::LinkLost) {
         rig.server.hang_up_on(command);
+    } else if (after == After::TooLong) {
+        rig.mount->script(command, std::string(2000, 'x'));
     } else {
         const std::lock_guard<std::mutex> lock(rig.mount->mutex);
         rig.mount->scripted[command] = {home ? "" : "0", "11#"};

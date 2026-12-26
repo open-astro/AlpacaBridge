@@ -2934,10 +2934,10 @@ public:
     // then the stop is owed (relink_stop_, #4029), also on a lost link, where nothing can be sent. An answered
     // stop is checked only when `verify_answered`, or when a home search may still drive an axis (#4014): the end of a
     // home search that was stopped can be read by this check only (goto_axes_). #4068: also when the last stop of a
-    // GOTO owes the mount its tracking, which waits for a mount at rest; Slewing then stays as it is, since that GOTO
-    // was refused, or has failed or been taken over, and its stop was answered. A body or the poll calls it with no
-    // initiator lock, so a client's stop can start its own check first: stop_check_start_mutex_ keeps this older start
-    // from taking its place.
+    // GOTO owes the mount its tracking, which waits for a mount at rest; Slewing then stays as it is and the stop is
+    // not owed, since that GOTO was refused, or has failed or been taken over, and its stop was answered. A body or the
+    // poll calls it with no initiator lock, so a client's stop can start its own check first: stop_check_start_mutex_
+    // keeps this older start from taking its place.
     void start_stop_check(std::unique_lock<std::mutex>& lock, const char* who, const std::string& stop_error,
                           bool verify_answered = false) {
         const bool stop_answered = stop_error.empty();

@@ -89,9 +89,9 @@ constexpr int kSocketTimeoutMs = 200;
 constexpr std::size_t kMaxReplyLen = 1024;
 
 // A reply that reached kMaxReplyLen: the command went out, but its answer is not known (#3922).
-class OverlongReply : public AlpacaException {
+class OverlongReply : public util::CommandUnanswered {
 public:
-    using AlpacaException::AlpacaException;
+    using CommandUnanswered::CommandUnanswered;
 };
 
 // The most a drain or the pre-command discard takes in one go. The bytes are thrown away, so this only caps the
@@ -843,6 +843,8 @@ public:
             std::string response = read_response(require_hash_terminator, timeout_ms);
             ALPACA_LOG_TRACE("OnStep", "CMD " + full_command + " RESP " + response);
             return response;
+        } catch (const util::CommandUnanswered&) {
+            throw;  // as it is: a caller can catch OverlongReply
         } catch (const AlpacaException& e) {
             throw util::CommandUnanswered(e);
         }
@@ -1765,9 +1767,9 @@ private:
         const auto r = checked_read(spec, std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms));
         switch (r.outcome) {
             case util::ReadOutcome::Overflow:
-                throw OverlongReply(
+                throw OverlongReply(AlpacaException(
                     "OnStep response too long: " + std::to_string(kMaxReplyLen) + " bytes without its terminator",
-                    AlpacaError::DriverException);
+                    AlpacaError::DriverException));
             case util::ReadOutcome::Timeout:
                 if (!require_hash_terminator) return r.bytes;
                 throw AlpacaException("Timeout waiting for OnStep response");
