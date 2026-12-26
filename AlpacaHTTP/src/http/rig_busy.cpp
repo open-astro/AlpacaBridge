@@ -84,7 +84,7 @@ std::string RigBusy::text() const {
         case Activity::PulseGuiding:
             return device + " is guiding. Stop guiding, then try again.";
         case Activity::Tracking:
-            return device + " is tracking. Stop tracking, then try again.";
+            return device + " is tracking. Stop tracking or disconnect it, then try again.";
         case Activity::Unknown:
             break;
     }

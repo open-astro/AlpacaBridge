@@ -346,18 +346,26 @@ public:
         // reach the device in one order while the frame records the other (see
         // halt() for the lock-order note).
         std::lock_guard<std::mutex> lock(status_mutex_);
-        protocol_.move_to(position);
-        const auto now = clock_.now();
         // Write-through (decision 0010, point 3): IsMoving reads true right
         // after a successful Move that has somewhere to go; Position stays the
         // measured one until the next poll. It reads false only when the frame
         // shows the motor at rest at the target with no command since (#3922).
-        state_.write([position, now](StateFrame& frame) {
-            frame.target = position;
-            frame.last_change = now;
-            frame.moving = frame.moving || frame.commanded || frame.position != position;
-            frame.commanded = true;
-        });
+        const auto note_move = [this, position] {
+            const auto now = clock_.now();
+            state_.write([position, now](StateFrame& frame) {
+                frame.target = position;
+                frame.last_change = now;
+                frame.moving = frame.moving || frame.commanded || frame.position != position;
+                frame.commanded = true;
+            });
+        };
+        try {
+            protocol_.move_to(position);
+        } catch (const UnconfirmedCommand&) {
+            note_move();  // the motor may run; the poll ends it on arrival or after kMotionGrace
+            throw;
+        }
+        note_move();
     }
 
 private:

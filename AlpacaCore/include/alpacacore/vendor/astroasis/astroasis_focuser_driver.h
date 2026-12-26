@@ -50,6 +50,8 @@ std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testi
 struct AstroasisFocuserSeams {
     /// In move(), after the check that the focuser is connected; no lock held.
     util::TestHook<void()> move_checked;
+    /// In halt(), after the stop went out and before the driver state is written; command_mutex_ held.
+    util::TestHook<void()> halt_sent;
     /// In a disconnect, after the driver state is cleared and before the HID device closes; transition_mutex_ held.
     util::TestHook<void()> teardown_before_close;
 };

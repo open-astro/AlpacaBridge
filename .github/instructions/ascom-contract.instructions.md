@@ -260,6 +260,19 @@ the part that was not sent. A Park or FindHome whose mount stops without reporti
 exception: that mount may never report parked, so the driver takes a mount that moved after the Park and then stopped
 for parked ([ZWO](zwo.instructions.md), `kInfersParked` in `test_zwo_mount_sequences.cpp`).
 
+### A Move whose reply is lost (focuser and rotator drivers)
+
+When a Move went out and no usable reply came, the motor can be running (#3922). `IsMoving` reads true from that
+moment, and the next poll measures the device and ends the state. A driver with no motion flag (QHY) ends it on arrival
+or after its motion grace. A Move that the device refused, or that was never sent, throws and does not read moving. The
+wrapper must tell the driver which case it is (QHY and Celestron throw `UnconfirmedCommand`, `error_handling.h`, only
+for a lost reply), and a failed write is never reported as a missing reply. A driver on a `TtlStatusCache` drops the
+cached frame after each Move and Halt, also when the call throws (`invalidate_on_exit()`).
+
+Halt and Move hold one lock from the send to the write of the driver state. Without it, a Halt can write "not moving"
+after a later Move has started the motor. A driver that numbers its motions (`motion_generation_`: iFR, PrimaLuceLab)
+does not need that lock.
+
 ### A cover is reported as it is (CoverCalibrator drivers)
 
 `HaltCover` on a cover with no stop command checks the connection, then throws `MethodNotImplemented` and changes
@@ -623,7 +636,8 @@ neither camera. The rules:
   omits `Position`; `Connected` and the link fault are untouched, as every read was answered.
   Size the deadline from the slowest rig move: 30 s for the WandererAstro SFW (19.1 s homing
   move), the iOptron iEFW (3.5 s) and the ZWO EFW (4.5 s, #3920). A wheel the driver keeps no
-  target for (Player One, ToupTek AFW) is passed through as above. Known exception: the QHY integrated CFW ends a
+  target for (Player One, ToupTek AFW) is passed through as above. The QHY integrated CFW also bounds a `-1` with
+  no move pending, because its `-1` can be a failed read (#3922). Known exception: the QHY integrated CFW ends a
   move that rests 2 s on another slot by reporting that slot, with a WARN (issue #777).
 - **Names must be non-empty** — default `"Filter 1..N"`; names and focus offsets are
   settable while disconnected.

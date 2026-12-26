@@ -416,7 +416,12 @@ private:
             device_target = device_for_mechanical(wrap(target - sync_offset_), reverse_);
         }
         seams_.move_before_send();
-        Motion replaced;
+        std::optional<Motion> replaced;  // set once the move is published
+        // The unit never took this move, so one it replaced is still under way and still judged.
+        const auto put_back = [&] {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (motion_generation_ == generation && replaced) motion_ = *replaced;
+        };
         PrimaLuceAck ack = PrimaLuceAck::Silent;
         try {
             // Under the session's I/O lock: a Halt or Disconnect that came before this turn cancels the move, and one
@@ -438,17 +443,15 @@ private:
                 motion_.move_hold.arm(clock_.now(), kMoveHold);
             });
         } catch (...) {
-            // Lost: nothing is in flight that this session can report. Cancelled: the Halt or Disconnect has ended it.
+            // Not written: the unit never got it (#3922). Lost: nothing is in flight that this session can report.
+            // Cancelled: the Halt or Disconnect has ended it.
+            put_back();
             status_cache_.invalidate();
             throw;
         }
         status_cache_.invalidate();
         if (ack == PrimaLuceAck::Refused) {
-            {
-                // The unit never took this move, so one it replaced is still under way and still judged.
-                std::lock_guard<std::mutex> lock(mutex_);
-                if (motion_generation_ == generation) motion_ = replaced;
-            }
+            put_back();
             throw AlpacaException("The ARCO refused the move to " + std::to_string(target) + " deg",
                                   AlpacaError::DriverException);
         }

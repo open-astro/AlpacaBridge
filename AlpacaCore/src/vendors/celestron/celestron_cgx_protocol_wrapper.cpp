@@ -547,7 +547,13 @@ AuxFrame CelestronCgxProtocol::exchange_locked(const AuxFrame& request, std::chr
             before = decode_position(true, query_locked(status_query(wire, 0x01), deadline));
         const auto sent = std::chrono::steady_clock::now();
         write_frame_locked(request_bytes, deadline);
-        if (!confirm) return await_reply_locked(wire, request_bytes, started, deadline);
+        if (!confirm) {
+            try {
+                return await_reply_locked(wire, request_bytes, started, deadline);
+            } catch (const AuxTimeout& error) {
+                throw UnconfirmedCommand(error.what());  // the request is out, only its reply is missing
+            }
+        }
         try {
             return await_reply_locked(wire, request_bytes, sent, std::min(sent + kTcpRetryAfter, deadline));
         } catch (const AuxTimeout&) {
@@ -570,7 +576,8 @@ AuxFrame CelestronCgxProtocol::exchange_locked(const AuxFrame& request, std::chr
             ++session_generation_;
             healthy_.store(false);
         }
-        throw_link_error(tcp_.load(), std::string("invalid AUX response: ") + error.what());
+        // Only the decode of a reply throws this, so the request is out.
+        throw UnconfirmedCommand(std::string(link_prefix(tcp)) + "invalid AUX response: " + error.what());
     } catch (const std::exception& error) {  // everything an exchange throws is a std::exception
         if (request_started) {
             log_failure(error.what());

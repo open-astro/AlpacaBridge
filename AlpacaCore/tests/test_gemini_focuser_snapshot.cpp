@@ -30,12 +30,14 @@
 #include <functional>
 #include <string>
 #include <thread>
+#include <typeinfo>
 #include <variant>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_gemini_focuser.h"
 #include "fake_task_clock.h"
+#include "foreign_driver_stubs.h"
 #include "getter_stall_probe.h"
 
 using alpacacore::test::connect_and_park;
@@ -910,4 +912,20 @@ TEST_CASE("Gemini Focuser Driver - a lost link is stamped once on the task clock
     REQUIRE(rig.connect());
     REQUIRE(rig.driver().get_connected());
     CHECK_FALSE(consume_link_lost_at_for_testing(rig.driver()).has_value());
+}
+
+TEST_CASE("Gemini Focuser Driver - a Move that comes during a Halt reads moving",
+          "[gemini][focuser][unit][fake][test-seams]") {
+    GeminiRig rig;
+    REQUIRE(rig.connect());
+    alpacacore::test::move_during_halt(rig.driver(),
+                                       alpacacore::vendor::gemini::seams_for_testing(rig.driver()).halt_sent, 4000);
+    CHECK(rig.driver().get_is_moving());
+}
+
+// Falsified by: gemini_focuser_driver.cpp seams_for_testing() casting without a check.
+TEST_CASE("Gemini Focuser Driver - the test seams refuse another vendor's driver",
+          "[gemini][focuser][unit][test-seams]") {
+    alpacacore::test::ForeignFocuser other;
+    CHECK_THROWS_AS(alpacacore::vendor::gemini::seams_for_testing(other), std::bad_cast);
 }

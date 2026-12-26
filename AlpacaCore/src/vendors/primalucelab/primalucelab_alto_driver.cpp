@@ -39,7 +39,8 @@ constexpr auto kMoveStartGrace = std::chrono::seconds(3);
 // A move that has not reached its end by then is a failed move. INDI sets no bound; a full travel took about 35 s on
 // the rig's ALTO-1 and 36 s on its ALTO-2, so this leaves room for the larger, untested ALTO-3 and ALTO-3L.
 constexpr auto kMoveTimeout = std::chrono::seconds(120);
-// A MOT_STOP with no answer is sent again, this many times in all; each waits at most the link's 1 s reply timeout.
+// A MOT_STOP that was not written or has no answer is sent again, this many times in all. Each try waits at most 2 s
+// for the port to take it (util::SerialLink::write_all()), then at most the link's 1 s reply timeout.
 constexpr int kStopTries = 3;
 constexpr const char* kLog = "PrimaLuceLab";
 
@@ -217,15 +218,19 @@ public:
     void close_cover() override { start_cover_move(false); }
 
     // The ALTO has a stop (MOT_STOP). It is sent while the status poll is faulted too: a stop is refused only without a
-    // link. A stop with no answer is sent again, then raised with the move still reported. Once the unit has accepted
-    // it, CoverState stops reporting Moving at once, as ConformU requires after HaltCover, and then reads the end the
-    // arm stopped at, or Unknown part-way.
+    // link. A stop that was not written or has no answer is sent again, then raised with the move still reported. Once
+    // the unit has accepted it, CoverState stops reporting Moving at once, as ConformU requires after HaltCover, and
+    // then reads the end the arm stopped at, or Unknown part-way.
     void halt_cover() override {
         unit_.ensure_connected();
         std::lock_guard<std::mutex> command(command_mutex_);
         auto answer = PrimaLuceAck::Silent;
         for (int tries = 0; tries < kStopTries && answer == PrimaLuceAck::Silent; ++tries) {
-            answer = unit_.link().stop();
+            try {
+                answer = unit_.link().stop();
+            } catch (const detail::NotWritten& e) {  // a failed try, as one with no answer (#3922)
+                ALPACA_LOG_WARN(kLog, std::string("ALTO stop not sent: ") + e.what());
+            }
         }
         if (answer != PrimaLuceAck::Accepted) {
             throw AlpacaException(answer == PrimaLuceAck::Refused

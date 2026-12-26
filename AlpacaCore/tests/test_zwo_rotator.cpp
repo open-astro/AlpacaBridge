@@ -1080,3 +1080,35 @@ TEST_CASE("ZWO CAA Rotator Driver - the test seams refuse another vendor's rotat
     alpacacore::test::ForeignRotator other;
     CHECK_THROWS_AS(alpacacore::vendor::zwo::seams_for_testing(other), std::bad_cast);
 }
+
+// #3922: the frame is younger than its lifetime and from before the command, so it must not answer after one whose
+// reply was lost.
+TEST_CASE("ZWO CAA Rotator Driver - a move or a Halt whose reply is lost drops the cached frame",
+          "[zwo][rotator][unit][fake-sdk]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    alpacacore::test::FakeTaskClock clock;  // first: it and the SDK outlive the driver
+    FakeCAASDK sdk;
+    sdk.moving_reads = 1;
+    auto driver = alpacacore::vendor::zwo::create_zwo_caa_rotator(0, sdk.id, sdk, clock);
+    driver->set_connected(true);
+    REQUIRE_FALSE(driver->get_is_moving());
+    bool moving_after = true;
+    std::function<void()> command;
+    SECTION("MoveAbsolute") {
+        command = [&] { driver->move_absolute(90.0); };
+    }
+    SECTION("MoveMechanical") {
+        command = [&] { driver->move_mechanical(90.0); };
+    }
+    SECTION("Halt") {
+        driver->move_absolute(90.0);
+        REQUIRE(driver->get_is_moving());
+        command = [&] { driver->halt(); };
+        moving_after = false;
+    }
+    sdk.lose_command_reply = true;
+    require_alpaca_error(command, alpacacore::AlpacaError::DriverException);
+    CHECK(driver->get_is_moving() == moving_after);
+    clock.advance(std::chrono::milliseconds(150));
+    CHECK_FALSE(driver->get_is_moving());
+}

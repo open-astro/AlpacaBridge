@@ -1027,3 +1027,29 @@ TEST_CASE("ToupTek AAF Focuser Driver - a Disconnect that overtakes a lost focus
     CHECK(driver->get_link_fault().empty());
     CHECK(fake.call_count("close_focuser") == closes);
 }
+
+// #3922: the frame is younger than its lifetime and from before the command, so it must not answer after one whose
+// reply was lost.
+TEST_CASE("ToupTek AAF Focuser Driver - a Move or a Halt whose reply is lost drops the cached frame",
+          "[touptek][focuser][unit]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the SDK outlive the driver
+    alpacacore::test::FakeToupTekSDK fake;
+    fake.aaf_moving_reads = 2;
+    auto driver = make_connected_on(fake, clock);
+    REQUIRE_FALSE(driver->get_is_moving());
+    SECTION("Move") {
+        fake.aaf_lose_set_reply = true;
+        require_alpaca_error([&] { driver->move(1500); }, alpacacore::AlpacaError::DriverException);
+        CHECK(driver->get_is_moving());
+        clock.advance(std::chrono::milliseconds(150));
+        CHECK(driver->get_is_moving());
+        clock.advance(std::chrono::milliseconds(150));
+    }
+    SECTION("Halt") {
+        driver->move(1500);
+        REQUIRE(driver->get_is_moving());
+        fake.aaf_lose_set_reply = true;
+        require_alpaca_error([&] { driver->halt(); }, alpacacore::AlpacaError::DriverException);
+    }
+    CHECK_FALSE(driver->get_is_moving());
+}

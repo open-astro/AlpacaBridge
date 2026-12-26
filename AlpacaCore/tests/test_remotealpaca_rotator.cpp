@@ -857,6 +857,7 @@ TEST_CASE("Remote Alpaca Rotator Driver - a command with no reply is a DriverExc
           "[remotealpaca][rotator][unit]") {
     for (const Command& command : commands()) {
         INFO(command.name);
+        if (std::string_view(command.name) == "Move") continue;  // it reads moving: the case below
         Rig rig;
         rig.connect();
         const auto state = [&rig] {
@@ -870,6 +871,50 @@ TEST_CASE("Remote Alpaca Rotator Driver - a command with no reply is a DriverExc
         CHECK(rig.driver->get_link_fault().empty());
         CHECK(state() == before);
     }
+}
+
+// #3922: the PUT went out and no reply came, so the upstream may run the move. The next poll ends the state.
+TEST_CASE("Remote Alpaca Rotator Driver - a move whose reply is lost reads moving until the next poll",
+          "[remotealpaca][rotator][unit]") {
+    const std::vector<Command> moves = {
+        {"Move", [](RotatorDriver& d) { d.move(10.0); }},
+        {"MoveAbsolute", [](RotatorDriver& d) { d.move_absolute(200.0); }},
+        {"MoveMechanical", [](RotatorDriver& d) { d.move_mechanical(200.0); }},
+    };
+    for (const Command& command : moves) {
+        INFO(command.name);
+        Rig rig;
+        rig.connect();
+        REQUIRE_FALSE(rig.driver->get_is_moving());
+        rig.http.fail_next(1);
+        require_alpaca_error([&] { command.run(*rig.driver); }, AlpacaError::DriverException);
+        CHECK(rig.driver->get_is_moving());  // before any poll ran
+        rig.poll();
+        CHECK_FALSE(rig.driver->get_is_moving());  // the upstream never saw this one
+    }
+}
+
+TEST_CASE("Remote Alpaca Rotator Driver - a move that the upstream did not take does not read moving",
+          "[remotealpaca][rotator][unit]") {
+    Rig rig;
+    rig.connect();
+    double offset = 10.0;
+    SECTION("an HTTP error status") {
+        rig.http.set_responder([](const alpacacore::test::FakeHttpClient::Request&) {
+            return alpacacore::util::HttpResponse{500, "", {}};
+        });
+    }
+    SECTION("a server that was not found") {
+        rig.http.set_responder([](const alpacacore::test::FakeHttpClient::Request&) -> alpacacore::util::HttpResponse {
+            throw alpacacore::util::HttpNotSent("no route");
+        });
+    }
+    SECTION("a relative Move of 0 whose reply is lost") {
+        offset = 0.0;
+        rig.http.fail_next(1);
+    }
+    require_alpaca_error([&] { rig.driver->move(offset); }, AlpacaError::DriverException);
+    CHECK_FALSE(rig.driver->get_is_moving());
 }
 
 #ifdef ALPACACORE_ENABLE_WANDERERASTRO
