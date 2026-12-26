@@ -205,12 +205,13 @@ public:
     }
 
     // Forwarded even while the link is faulted: the safety stop is refused only for a lost link (NotConnected).
-    // Written through, so IsMoving reads false right after Halt, not after the next poll.
+    // One with no usable reply is sent again (put_stop()), three tries of 2 s in all, then raised. Written through, so
+    // IsMoving reads false right after Halt, not after the next poll.
     void halt() override {
         proxy_.require_connected();
         run([this](util::OperationContext& ctx) {
             seams_.command();
-            proxy_.client().put("halt");
+            proxy_.put_stop("halt");
             write_through(ctx, [](Frame& frame) { frame.is_moving = {false, 0, {}}; });
         });
     }
@@ -291,16 +292,24 @@ private:
         run([this, member, position, moves](util::OperationContext& ctx) {
             seams_.command();
             RemoteAlpacaClient& client = proxy_.client();
-            proxy_.checked_put(member, {{"Position", number_text(position)}});
             std::optional<Answer<double>> target;
+            const auto note_move = [&] {
+                write_through(ctx, [moves, &target](Frame& frame) {
+                    if (moves) frame.is_moving = {true, 0, {}};
+                    if (target) frame.target_position = *target;
+                });
+            };
+            try {
+                proxy_.checked_put(member, {{"Position", number_text(position)}});
+            } catch (const RemoteReplyLost&) {
+                note_move();  // the upstream may run it; the next poll says (#3922)
+                throw;
+            }
             try {
                 target = answer_of([&] { return client.get_double("targetposition"); });
             } catch (const RemoteTransportError&) {  // NOLINT(bugprone-empty-catch): the next poll reads it
             }
-            write_through(ctx, [moves, &target](Frame& frame) {
-                if (moves) frame.is_moving = {true, 0, {}};
-                if (target) frame.target_position = *target;
-            });
+            note_move();
         });
     }
 

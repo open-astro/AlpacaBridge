@@ -24,6 +24,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "connect_hold_gate.h"
@@ -93,6 +94,8 @@ public:
     int move_calls{0};
     // Atomic: the contract sweep sets and clears them while the driver polls (tier 3).
     std::atomic<bool> fail_reads{false};
+    // The unit takes the next move or stop() and the call then throws a general error: the USB reply was lost.
+    bool lose_command_reply{false};
     std::atomic<bool> moving{false};
     // A move (absolute, relative or mechanical) reports moving for this many get_motion_status() reads, then the
     // unit has arrived; stop() ends the window.
@@ -222,6 +225,7 @@ public:
             last_move_absolute = angle;
             degree = angle;
             moving_left_ = moving_reads;
+            lose_reply("CAAMoveTo");
         });
     }
     void move_mechanical(int rotator_id, double angle) override {
@@ -234,6 +238,7 @@ public:
             last_move_mechanical = angle;
             degree = reverse ? 360.0 - angle : angle;
             moving_left_ = moving_reads;
+            lose_reply("CAAMoveToMechanical");
         });
     }
     void stop(int rotator_id) override {
@@ -243,6 +248,7 @@ public:
             check_unit(rotator_id);
             moving = false;
             moving_left_ = 0;
+            lose_reply("CAAStop");
         });
     }
     void sync_degree(int rotator_id, double angle) override {
@@ -346,6 +352,12 @@ private:
             throw AlpacaException("CAAGetSerialNumber: CAA_ERROR_NOT_SUPPORTED", AlpacaError::NotImplemented);
         }
         return unit_serial;
+    }
+
+    void lose_reply(const std::string& call) {
+        if (std::exchange(lose_command_reply, false)) {
+            throw AlpacaException(call + ": CAA_ERROR_GENERAL_ERROR", AlpacaError::DriverException);
+        }
     }
 
     // A per-device call on an id the library does not hold: CAA_ERROR_INVALID_ID, which the wrapper maps to

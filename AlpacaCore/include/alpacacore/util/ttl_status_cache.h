@@ -151,6 +151,17 @@ public:
         status_.reset();
     }
 
+    /// Invalidates at the end of its scope. Declared before a move or a stop is sent, so the frame is dropped also when
+    /// the call throws: a command whose reply was lost may have started or stopped the device (issue #3922).
+    struct [[nodiscard]] InvalidateOnExit {
+        TtlStatusCache& cache;
+        explicit InvalidateOnExit(TtlStatusCache& c) : cache(c) {}
+        ~InvalidateOnExit() { cache.invalidate(); }
+        InvalidateOnExit(const InvalidateOnExit&) = delete;
+        InvalidateOnExit& operator=(const InvalidateOnExit&) = delete;
+    };
+    InvalidateOnExit invalidate_on_exit() { return InvalidateOnExit(*this); }
+
     /// At connect and disconnect: drop the frame and the link-health record.
     void reset() {
         std::lock_guard<std::mutex> lock(mutex_);

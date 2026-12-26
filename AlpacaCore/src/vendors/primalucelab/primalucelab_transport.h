@@ -49,6 +49,12 @@ public:
     using AlpacaException::AlpacaException;
 };
 
+/// The port did not take the request (a DriverException, the link stays up): the unit never got it (issue #3922).
+class NotWritten : public AlpacaException {
+public:
+    using AlpacaException::AlpacaException;
+};
+
 /// {"req":{"<verb>":<body>}} with body {"<node>":<inner>} or, for a unit-wide key, <inner> itself.
 std::string request(std::string_view verb, std::string_view node, const std::string& inner);
 
@@ -113,8 +119,8 @@ public:
     std::pair<json::Value, json::Value> get_pair(std::string_view node, std::string_view a, std::string_view b);
 
     /// A set or cmd: "done" anywhere under res.<verb>.<node> is Accepted, an ERROR or "Error:" is Refused, no reply
-    /// within the wait is Silent. A hangup is a lost link (NotConnected). @p before_send runs with the I/O lock held,
-    /// right before the request goes out; its throw sends nothing.
+    /// within the wait is Silent. A hangup is a lost link (NotConnected), a failed write is NotWritten. @p before_send
+    /// runs with the I/O lock held, right before the request goes out; its throw sends nothing.
     PrimaLuceAck command(std::string_view verb, std::string_view node, const std::string& inner,
                          const std::function<void()>& before_send = {});
 

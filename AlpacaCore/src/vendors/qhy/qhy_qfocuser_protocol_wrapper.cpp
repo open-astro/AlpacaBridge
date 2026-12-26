@@ -703,7 +703,7 @@ private:
             finish(stale_idx);
             return *stale;
         }
-        throw AlpacaException("Q-Focuser timed out waiting for reply to " + cmd, AlpacaError::DriverException);
+        throw UnconfirmedCommand("Q-Focuser timed out waiting for reply to " + cmd);
     }
 
     mutable std::mutex mutex_;

@@ -1632,7 +1632,8 @@ TEST_CASE("iOptron Telescope Driver - UTCDate stays unset until time is establis
     conn.type = alpacacore::vendor::ioptron::ConnectionType::Network;
     conn.host = "127.0.0.1";
     conn.tcp_port = server.port();
-    conn.response_timeout_ms = 50;
+    // Every query is answered, so the limit is never waited out. A short one makes a busy host send a query again.
+    conn.response_timeout_ms = 5000;
     alpacacore::test::FakeTaskClock clock;
     auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope_with_site(0, conn, std::nullopt, std::nullopt,
                                                                                   std::nullopt, false, clock);

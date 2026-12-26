@@ -277,13 +277,11 @@ public:
 
     void halt() override {
         ensure_connected();
-        {
-            // Waits for a status refill in flight (the I/O lock is not preemptible); the stop follows at once.
-            std::lock_guard<std::mutex> io(io_mutex_);
-            ensure_connected();  // a disconnect that won the I/O lock has closed the handle
-            sdk_.aaf_set(handle_, ToupAAF::Halt, 0, "Toupcam_AAF(HALT)");
-        }
-        status_cache_.invalidate();
+        const auto drop_frame = status_cache_.invalidate_on_exit();  // also when the call throws (#3922)
+        // Waits for a status refill in flight (the I/O lock is not preemptible); the stop follows at once.
+        std::lock_guard<std::mutex> io(io_mutex_);
+        ensure_connected();  // a disconnect that won the I/O lock has closed the handle
+        sdk_.aaf_set(handle_, ToupAAF::Halt, 0, "Toupcam_AAF(HALT)");
     }
 
     void move(int position) override {
@@ -293,12 +291,10 @@ public:
         // A target outside 0..MaxStep goes to that limit: ConformU moves below 0 and above MaxStep and expects the
         // focuser to stop there, not an InvalidValue (ascom-contract.instructions.md, issue #2028).
         position = std::clamp(position, 0, std::max(max_step, 0));
-        {
-            std::lock_guard<std::mutex> io(io_mutex_);
-            ensure_connected();  // a disconnect that won the I/O lock has closed the handle
-            sdk_.aaf_set(handle_, ToupAAF::SetPosition, position, "Toupcam_AAF(SETPOSITION)");
-        }
-        status_cache_.invalidate();
+        const auto drop_frame = status_cache_.invalidate_on_exit();  // also when the call throws (#3922)
+        std::lock_guard<std::mutex> io(io_mutex_);
+        ensure_connected();  // a disconnect that won the I/O lock has closed the handle
+        sdk_.aaf_set(handle_, ToupAAF::SetPosition, position, "Toupcam_AAF(SETPOSITION)");
     }
 
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {

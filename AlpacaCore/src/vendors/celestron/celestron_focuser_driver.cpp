@@ -269,7 +269,7 @@ public:
         }
         if (same_action(action_name, kActionAbortCalibration)) {
             ensure_connected();
-            abort_calibration_if_running();
+            abort_calibration_if_running(std::lock_guard<std::mutex>(calibration_command_mutex_));
             return "";
         }
         if (same_action(action_name, kActionCalibrationStatus)) {
@@ -346,14 +346,18 @@ public:
         // desynchronized by an earlier timeout is resynchronized first (no
         // reopen); this sends a stop, never a repeat of the motion that timed out.
         // During a calibration the stop is its abort (INDI); 0x24 is not.
-        if (!abort_calibration_if_running()) {
+        // Held over the send and the write, as in move(): the state then shows the command that went out last (#3922).
+        std::lock_guard<std::mutex> command(calibration_command_mutex_);
+        if (!abort_calibration_if_running(command)) {
             command_exchange(kMovePositive, {0x00});
         }
+        seams_.halt_sent();
         state_.write([](StateFrame& frame) { frame.moving = false; });
     }
 
     void move(int position) override {
         (void)served_frame();  // refused while the link is faulted or lost
+        std::lock_guard<std::mutex> command(calibration_command_mutex_);  // see halt()
         const auto limits = usable_limits();
         const int max_step = static_cast<int>(limits.high - limits.low);
         // ConformU expects graceful clamping, not an exception (as Gemini).
@@ -365,10 +369,16 @@ public:
         const std::uint32_t raw = limits.high - static_cast<std::uint32_t>(position);
         // A lost poll reply must not fail this Move until the next poll; the
         // resync only flushes, so a timed-out GOTO is still never resent.
-        command_exchange(kGotoFast, {static_cast<std::uint8_t>(raw >> 16), static_cast<std::uint8_t>(raw >> 8),
-                                     static_cast<std::uint8_t>(raw)});
         // Write-through: IsMoving reads true right after a successful Move.
-        state_.write([](StateFrame& frame) { frame.moving = true; });
+        const auto note_move = [this] { state_.write([](StateFrame& frame) { frame.moving = true; }); };
+        try {
+            command_exchange(kGotoFast, {static_cast<std::uint8_t>(raw >> 16), static_cast<std::uint8_t>(raw >> 8),
+                                         static_cast<std::uint8_t>(raw)});
+        } catch (const UnconfirmedCommand&) {
+            note_move();  // the motor may run; the next poll's 0x13 says
+            throw;
+        }
+        note_move();
     }
 
 private:
@@ -542,10 +552,10 @@ private:
 
     // Sends 0x2A 00 only while a calibration runs: on an idle motor it would
     // wipe the calibration. Returns whether it sent the abort.
-    bool abort_calibration_if_running() {
-        // Held across the check and the send: the poll's 0x2B can otherwise
-        // see the calibration finish in between, and the abort then wipes it.
-        std::lock_guard<std::mutex> command(calibration_command_mutex_);
+    // The parameter is the caller's hold of calibration_command_mutex_, across
+    // the check and the send: the poll's 0x2B can otherwise see the calibration
+    // finish in between, and the abort then wipes it.
+    bool abort_calibration_if_running(const std::lock_guard<std::mutex>&) {
         {
             std::lock_guard<std::mutex> lock(calibration_mutex_);
             if (!calibration_.running) return false;
@@ -720,7 +730,8 @@ private:
     util::LinkLostStamp link_lost_at_;
     CelestronCgxProtocol protocol_{"Celestron focuser"};
     // Serializes the calibration commands (0x2A start and abort) with the
-    // poll's 0x2B read and its decision. Held across an exchange; taken before
+    // poll's 0x2B read and its decision, and halt() with move(), each with its
+    // state write. Held across an exchange; taken before
     // the protocol's mutex and before calibration_mutex_.
     mutable std::mutex calibration_command_mutex_;
     // Limits and calibration progress; never held across an exchange.

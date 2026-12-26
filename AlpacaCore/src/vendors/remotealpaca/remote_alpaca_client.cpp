@@ -570,8 +570,10 @@ RemoteAlpacaClient::Reply RemoteAlpacaClient::call(Verb verb, std::string_view m
                                          : http_->put_form(member_url(member), encoded, timeout);
         } catch (const util::HttpConnectRefused& e) {
             throw RemoteConnectRefused(prefix_ + "no reply to " + name + ": " + e.what());
-        } catch (const std::exception& e) {
+        } catch (const util::HttpNotSent& e) {
             throw RemoteTransportError(prefix_ + "no reply to " + name + ": " + e.what());
+        } catch (const std::exception& e) {
+            throw RemoteReplyLost(prefix_ + "no reply to " + name + ": " + e.what());
         }
     }
     return reply_of(response, name);
@@ -584,12 +586,12 @@ RemoteAlpacaClient::Reply RemoteAlpacaClient::reply_of(const util::HttpResponse&
     }
     auto root = JsonReader(response.body).read();
     if (!root || root->kind != Json::Kind::Object) {
-        throw RemoteTransportError(prefix_ + "the reply to " + name + " is not an Alpaca JSON object");
+        throw RemoteReplyLost(prefix_ + "the reply to " + name + " is not an Alpaca JSON object");
     }
     const Json* number = root->find("ErrorNumber");
     const auto error_number = number != nullptr ? whole_int(*number) : std::nullopt;
     if (!error_number) {
-        throw RemoteTransportError(prefix_ + "the reply to " + name + " has no whole ErrorNumber");
+        throw RemoteReplyLost(prefix_ + "the reply to " + name + " has no whole ErrorNumber");
     }
     if (*error_number != 0) {
         const Json* message = root->find("ErrorMessage");

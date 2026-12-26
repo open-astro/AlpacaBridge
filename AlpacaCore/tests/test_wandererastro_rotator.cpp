@@ -1182,6 +1182,8 @@ TEST_CASE("WandererAstro Rotator Driver - a Connect over a lost link reopens wit
     // A Disconnect over a lost link completes and clears the reason.
     const std::string replugged_port = replugged.slave_path();
     replugged.sever_link();
+    // The move above still runs. Until its monitor has read the hangup, a second move is refused as already moving.
+    REQUIRE(alpacacore::test::wait_until([&] { return !driver->get_connected(); }));
     require_alpaca_error([&]() { driver->move_absolute(10.0); }, alpacacore::AlpacaError::NotConnected);
     CHECK_FALSE(driver->get_link_fault().empty());
     CHECK_NOTHROW(driver->set_connected(false));

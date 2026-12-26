@@ -236,14 +236,15 @@ public:
         });
     }
 
-    // Forwarded even while the link is faulted: the safety stop is refused only for a lost link (NotConnected). It
-    // writes nothing: the dome may coast, so Slewing stays as written until a poll after the stop reads it. Sent
-    // while a Disconnect runs too: a stop is always safe.
+    // Forwarded even while the link is faulted: the safety stop is refused only for a lost link (NotConnected). One
+    // with no usable reply is sent again (put_stop()), three tries of 2 s in all, then raised. It writes nothing: the
+    // dome may coast, so Slewing stays as written until a poll after the stop reads it. Sent while a Disconnect runs
+    // too: a stop is always safe.
     void abort_slew() override {
         proxy_.require_connected();
         run([this](util::OperationContext&) {
             seams_.command();
-            proxy_.client().put("abortslew");
+            proxy_.put_stop("abortslew");
         });
     }
 
