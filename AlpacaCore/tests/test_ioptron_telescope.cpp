@@ -1976,6 +1976,28 @@ TEST_CASE("iOptron Link - a reconnect over a lost link stops the motion that was
 
 // Issue #2396 (AB-9): the GOTO branch of the relink stop. An async GOTO still slewing when the link was lost is
 // stopped by the reconnect's first command, :Q#, as a MoveAxis is.
+namespace {
+// Steps the clock until the stop check of the case's last :Q# has verified it. Construct it before that :Q#. The check
+// is the third task on the clock, after the two of the connect, and the steps wait until it is there.
+class StopVerified {
+public:
+    void step(FakeTaskClock& clock) {
+        REQUIRE(clock.wait_for_waiters(alpacacore::test::kIoptronConnectWaiters + 1, std::chrono::seconds(20)));
+        for (int n = 0; n < 40 && !verified_; ++n) {
+            clock.advance(std::chrono::milliseconds(250));
+            REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(20)));
+        }
+        REQUIRE(wait_until([&] { return verified_.load(); }));
+    }
+
+private:
+    std::atomic<bool> verified_{false};
+    alpacacore::test::CaseLogSink sink_{alpacacore::logging::LogLevel::Debug, [this](auto, std::string_view message) {
+                                            if (message == "The stop is verified") verified_ = true;
+                                        }};
+};
+}  // namespace
+
 TEST_CASE("iOptron Link - a reconnect over a lost link stops the GOTO that was running",
           "[ioptron][telescope][unit][fake][link-lost][goto-safety]") {
     FakeTaskClock clock;
@@ -1998,12 +2020,13 @@ TEST_CASE("iOptron Link - a reconnect over a lost link stops the GOTO that was r
 
     mount.set_fail_reads(false);
     const auto sent = mount.commands().size();
+    StopVerified verified;
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
     const auto log = mount.commands();
     REQUIRE(log.size() > sent);
     CHECK(log[sent] == ":Q#");
-    for (int n = 0; n < 12; ++n) advance_polling(clock, std::chrono::milliseconds(250));  // the check verifies it
+    verified.step(clock);
     driver->set_connected(false);
     // An ordinary later Connect must not replay a stop that the previous session already verified.
     driver->set_connected(true);
@@ -8732,6 +8755,7 @@ TEST_CASE("iOptron AbortSlew - the next Connect sends a stop that was not verifi
     mount.set_system_status(2);  // it slews at the Connect
     auto driver = hold_driver(mount, clock);
     REQUIRE(driver->get_slewing());
+    StopVerified verified;
     if (then == Then::Verified) io::set_state_poll_paused_for_testing(*driver, true);
     if (then == Then::Unsent) {
         alpacacore::test::SendFaultGuard<io::iOptronProtocolWrapper> fault(
@@ -8745,7 +8769,7 @@ TEST_CASE("iOptron AbortSlew - the next Connect sends a stop that was not verifi
     REQUIRE(stops == (then == Then::Unsent ? 0 : 1));
     if (then != Then::Disconnect && then != Then::Unsent) mount.set_system_status(1);  // it obeyed
     if (then == Then::Verified) {
-        for (int n = 0; n < 12; ++n) advance_polling(clock, std::chrono::milliseconds(250));
+        verified.step(clock);
     } else if (then == Then::Polled) {  // the MoveAxis ends the check with no verdict
         REQUIRE_NOTHROW(driver->move_axis(1, driver->get_axis_rate_ranges(1).front().first));
         REQUIRE_NOTHROW(driver->move_axis(1, 0.0));

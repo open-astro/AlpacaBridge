@@ -3919,7 +3919,6 @@ private:
         hooks.resend_deferred = [this] { return motion_initiators_waiting_.load() > 0; };
         try {
             if (util::run_verified_stop(ctx, clock_, hooks)) {
-                ALPACA_LOG_DEBUG("iOptron", "The stop is verified");
                 {
                     StateLock lock(lock_gate_, StateLock::Mode::State);
                     if (motion_owner_.stop_reason(claim) == util::StopReason::None) {
@@ -3927,6 +3926,7 @@ private:
                         relink_stop_.stop_sent();
                     }
                 }
+                ALPACA_LOG_DEBUG("iOptron", "The stop is verified");
                 restore_tracking_after_stop(ctx, claim);
             }
         } catch (const AlpacaException& e) {
