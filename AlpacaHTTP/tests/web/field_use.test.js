@@ -11,7 +11,7 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 // Issue #1764: web UI field-use fixes. The pure helpers (deviceStatus,
-// nextTabIndex, headerClockText, the header and note constants) are tested
+// menuView, the header and note constants) are tested
 // from format.js; the markup and wiring that need a DOM are pinned by reading
 // index.html, app.js, style.css and router.cpp, as hostcheck.test.js does.
 //
@@ -83,73 +83,148 @@ test('the in-page dialog: Enter confirms, Cancel is not a submit button (#1764)'
     assert.match(html, /<div id="toast-region"/);
 });
 
-test('nextTabIndex wraps the arrow keys and jumps Home and End (#1764)', () => {
-    const { nextTabIndex } = format;
-    assert.strictEqual(nextTabIndex(0, 'ArrowRight', 3), 1);
-    assert.strictEqual(nextTabIndex(2, 'ArrowRight', 3), 0);
-    assert.strictEqual(nextTabIndex(0, 'ArrowLeft', 3), 2);
-    assert.strictEqual(nextTabIndex(1, 'Home', 3), 0);
-    assert.strictEqual(nextTabIndex(0, 'End', 3), 2);
-    assert.strictEqual(nextTabIndex(0, 'Enter', 3), null);
-    assert.strictEqual(nextTabIndex(0, 'ArrowRight', 0), null);
-});
-
-test('the arrow keys, Home and End open and focus the next tab (#1764)', () => {
-    // Runs the real initTabs and showTab from app.js (the "Tab management"
-    // block) against stub tabs and panels.
+// Runs the real openView, showTab and initTabs from app.js (the "Tab
+// management" block) against stub links and panels.
+const menuPage = (address) => {
     const src = read('app.js');
-    const block = src.slice(src.indexOf('// Tab management'), src.indexOf('// Refresh whatever the active tab shows.'));
+    const block = src.slice(src.indexOf('// Tab management'), src.indexOf('// Restore the configure form to a clean'));
     assert.ok(block.includes('function initTabs()') && block.includes('function showTab('));
-    const doc = { activeElement: null };
     const classSet = () => {
         const set = new Set();
         return { add: (c) => set.add(c), remove: (c) => set.delete(c), contains: (c) => set.has(c),
                  toggle: (c, on) => (on ? set.add(c) : set.delete(c)) };
     };
-    const names = ['devices', 'configure', 'server'];
-    const panels = names.map((name) => ({ id: name + '-tab', classList: classSet() }));
-    const tabs = names.map((name) => {
+    const page = { resets: 0, looks: 0, pushed: [], scrolled: [], focused: [], listeners: {}, form: { id: 'device-form', dataset: {} } };
+    const heading = (id) => ({ focus: () => page.focused.push(id) });
+    const panels = ['devices', 'configure', 'server'].map((name) => ({
+        id: name + '-tab', classList: classSet(), querySelector: (sel) => (sel === 'h1' ? heading(name) : null) }));
+    const sections = ['wifi-section', 'update-section', 'logging-section'].map((id) => ({
+        id, scrollIntoView: () => page.scrolled.push(id), querySelector: (sel) => (sel === 'h2' ? heading(id) : null) }));
+    const links = Object.keys(format.MENU_VIEWS).map((view) => {
         const attrs = {};
-        const tab = { dataset: { tab: name }, classList: classSet(), tabIndex: -1, listeners: {},
-                      setAttribute: (k, v) => { attrs[k] = v; }, attr: (k) => attrs[k],
-                      addEventListener: (type, fn) => { tab.listeners[type] = fn; },
-                      focus: () => { doc.activeElement = tab; } };
-        return tab;
+        return { dataset: { view }, classList: classSet(), attrs,
+                 setAttribute: (k, v) => { attrs[k] = v; }, removeAttribute: (k) => { delete attrs[k]; } };
     });
-    doc.querySelectorAll = (sel) => {
-        if (sel === '.tabs [role="tab"]' || sel === '.tab') return tabs;
-        if (sel === '.tab-content') return panels;
-        throw new Error('unexpected selector ' + sel);
+    const location = { hash: address };
+    const doc = {
+        addEventListener: (type, fn) => { page.listeners[type] = fn; },
+        querySelectorAll: (sel) => ({ '.tab': links, '.tab-content': panels }[sel]),
+        getElementById: (id) => [...panels, ...sections, page.form].find((e) => e.id === id) || null,
     };
-    doc.getElementById = (id) => panels.find((p) => p.id === id) || null;
-    const resets = [];
-    const ctx = { document: doc, nextTabIndex: format.nextTabIndex, resetDeviceForm: () => resets.push(1) };
+    const win = {
+        location, scrollTo: () => page.scrolled.push('top'),
+        history: { pushState: (state, title, url) => { page.pushed.push(url); location.hash = url; } },
+        addEventListener: (type, fn) => { page.listeners[type] = fn; },
+    };
+    const ctx = { document: doc, window: win, menuView: format.menuView, menuViewName: format.menuViewName,
+                  resetDeviceForm: () => { page.resets += 1; }, lookForGearHere: () => { page.looks += 1; } };
     vm.createContext(ctx);
     vm.runInContext(block + '\n;initTabs();', ctx);
-    const press = (from, key) => {
+    page.open = () => panels.filter((p) => p.classList.contains('active')).map((p) => p.id);
+    page.current = () => links.filter((l) => l.attrs['aria-current'] === 'page').map((l) => l.dataset.view);
+    page.click = (view, more) => {
         let prevented = false;
-        tabs[from].listeners.keydown({ key, preventDefault: () => { prevented = true; } });
+        page.listeners.click({ button: 0, ...more, preventDefault: () => { prevented = true; },
+                               target: { closest: (sel) => (sel === 'a[data-view]' ? { dataset: { view } } : null) } });
         return prevented;
     };
-    const open = () => names.filter((_, i) => panels[i].classList.contains('active'));
-    assert.strictEqual(press(0, 'ArrowRight'), true);
-    assert.deepStrictEqual(open(), ['configure']);
-    assert.strictEqual(doc.activeElement, tabs[1]);
-    assert.deepStrictEqual(tabs.map((t) => t.attr('aria-selected')), ['false', 'true', 'false']);
-    assert.deepStrictEqual(tabs.map((t) => t.tabIndex), [-1, 0, -1]);
-    assert.strictEqual(resets.length, 1, 'opening Configure from the keyboard did not reset the form');
-    press(1, 'End');
-    assert.deepStrictEqual(open(), ['server']);
-    assert.strictEqual(doc.activeElement, tabs[2]);
-    press(2, 'ArrowRight');
-    assert.deepStrictEqual(open(), ['devices'], 'ArrowRight on the last tab does not wrap');
-    press(0, 'ArrowLeft');
-    assert.deepStrictEqual(open(), ['server'], 'ArrowLeft on the first tab does not wrap');
-    press(2, 'Home');
-    assert.deepStrictEqual(open(), ['devices']);
-    assert.strictEqual(doc.activeElement, tabs[0]);
-    assert.strictEqual(press(0, 'Enter'), false, 'a key the tablist does not use was swallowed');
-    assert.deepStrictEqual(open(), ['devices']);
+    page.goBackTo = (hash) => { location.hash = hash; page.listeners.hashchange(); };
+    page.show = (...args) => { ctx.args = args; vm.runInContext('showTab(...args)', ctx); };
+    return page;
+};
+
+test('a menu link opens its page, marks itself current, gets an address and moves the focus (#1764)', () => {
+    const page = menuPage('');
+    assert.strictEqual(page.click('add'), true);
+    assert.deepStrictEqual(page.open(), ['configure-tab']);
+    assert.deepStrictEqual(page.current(), ['add']);
+    assert.strictEqual(page.resets, 1, 'opening Add did not reset the form');
+    assert.deepStrictEqual(page.pushed, ['#add']);
+    assert.deepStrictEqual(page.focused, ['configure']);
+    page.click('logs');
+    assert.deepStrictEqual(page.open(), ['server-tab']);
+    assert.deepStrictEqual(page.current(), ['logs']);
+    assert.deepStrictEqual(page.scrolled.slice(-1), ['logging-section']);
+    assert.deepStrictEqual(page.focused.slice(-1), ['logging-section']);
+    // The same link again scrolls back to the place without a second history entry.
+    page.click('logs');
+    assert.deepStrictEqual(page.pushed, ['#add', '#logs']);
+    // A click that means "open in a new tab" is left to the browser.
+    assert.strictEqual(page.click('devices', { ctrlKey: true }), false);
+    assert.deepStrictEqual(page.open(), ['server-tab']);
+});
+
+test('Back, Forward and a typed address open the right page, an unknown one opens Devices (#1764)', () => {
+    const page = menuPage('#wifi');
+    assert.deepStrictEqual(page.open(), ['server-tab'], 'an address in the first load was ignored');
+    assert.deepStrictEqual(page.current(), ['wifi']);
+    assert.deepStrictEqual(page.focused, [], 'the first load took the focus');
+    page.goBackTo('#add');
+    assert.deepStrictEqual(page.open(), ['configure-tab']);
+    page.goBackTo('');
+    assert.deepStrictEqual(page.open(), ['devices-tab']);
+    page.goBackTo('#no-such-page');
+    assert.deepStrictEqual(page.open(), ['devices-tab']);
+    assert.deepStrictEqual(page.pushed, [], 'following the address wrote a new history entry');
+});
+
+test('Back to a half-filled Add form keeps it; the Add link and Back to an edit start a clean one', () => {
+    const page = menuPage('');
+    page.click('add');
+    page.click('logs');
+    assert.strictEqual(page.resets, 1);
+    page.goBackTo('#add');
+    assert.strictEqual(page.resets, 1, 'Back emptied a half-filled form');
+    page.click('logs');
+    page.click('add');
+    assert.strictEqual(page.resets, 2, 'the Add link no longer starts a clean form');
+    page.form.dataset.editing = 'true';
+    page.click('logs');
+    page.goBackTo('#add');
+    assert.strictEqual(page.resets, 3, 'Back showed the settings of an edit that was left');
+});
+
+test('an edit opens the form without clearing it (#1764)', () => {
+    const page = menuPage('');
+    page.show('configure', { preserveForm: true });
+    assert.deepStrictEqual(page.open(), ['configure-tab']);
+    assert.strictEqual(page.resets, 0);
+});
+
+test('coming to a page asks whether to look for plugged-in gear; the first load and an edit do not', () => {
+    const page = menuPage('#add');
+    assert.strictEqual(page.looks, 0, 'the first load asks twice');
+    page.click('devices');
+    page.goBackTo('#add');
+    assert.strictEqual(page.looks, 2);
+    page.show('configure', { preserveForm: true });
+    assert.strictEqual(page.looks, 2);
+});
+
+test('menuView reads names and addresses, and menuViewName is its inverse (#1764)', () => {
+    const { MENU_VIEWS, menuView, menuViewName } = format;
+    for (const [name, view] of Object.entries(MENU_VIEWS)) {
+        assert.strictEqual(menuView('#' + name), view);
+        assert.strictEqual(menuView(name), view);
+        assert.strictEqual(menuViewName(view.tab, view.section), name);
+    }
+    for (const none of ['', '#', null, undefined, '#constructor', '#toString']) assert.strictEqual(menuView(none), null);
+    assert.strictEqual(menuViewName('server', 'no-such-section'), 'devices');
+});
+
+test('deviceTypeInfo has a plain name for all ten device types and falls back to the type itself (#1764)', () => {
+    const { DEVICE_TYPE_INFO, deviceTypeInfo } = format;
+    const html = read('index.html');
+    const catalog = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'fixtures', 'devicecatalog.json'), 'utf8'));
+    for (const type of new Set(catalog.map((d) => d.deviceType))) assert.ok(DEVICE_TYPE_INFO[type], 'no name for ' + type);
+    assert.strictEqual(Object.keys(DEVICE_TYPE_INFO).length, 10);
+    for (const type of Object.keys(DEVICE_TYPE_INFO)) {
+        assert.ok(html.includes(`<symbol id="${deviceTypeInfo(type).icon}"`), 'no icon for ' + type);
+    }
+    assert.strictEqual(deviceTypeInfo('Telescope').name, 'Mount');
+    assert.strictEqual(deviceTypeInfo('FilterWheel').name, 'Filter wheel');
+    assert.deepStrictEqual(deviceTypeInfo('Toaster'), { icon: 'i-box', name: 'Toaster', tile: 'Toaster', hint: '' });
+    assert.strictEqual(deviceTypeInfo(undefined).name, 'Device');
 });
 
 test('the ASIAIR duplicate GPIO error goes under the port that repeats a line (#1764)', () => {
@@ -168,65 +243,40 @@ test('the ASIAIR duplicate GPIO error goes under the port that repeats a line (#
         "showFieldError('asiairPortGpio' + Math.max(asiairRepeatedGpioPort(asiairGpios), 0), duplicateGpio);"));
 });
 
-test('the tab bar is a tablist whose tabs control their panels (#1764)', () => {
+test('the menu is a list of links, each with an address, a view that exists and one marked current (#1764)', () => {
     const html = read('index.html');
-    assert.match(html, /<nav class="tabs" role="tablist"/);
-    const tabs = [...html.matchAll(/<button class="tab[^"]*"[^>]*>/g)].map((m) => m[0]);
-    assert.strictEqual(tabs.length, 3);
-    let selected = 0;
-    for (const tab of tabs) {
-        assert.match(tab, /role="tab"/);
-        const name = tab.match(/data-tab="([a-z]+)"/)[1];
-        const id = tab.match(/id="([a-z-]+)"/)[1];
-        assert.match(tab, new RegExp(`aria-controls="${name}-tab"`));
-        assert.match(html, new RegExp(`<div id="${name}-tab" class="tab-content[^"]*" role="tabpanel" aria-labelledby="${id}"`),
-                     `the ${name} panel is not a tabpanel labelled by its tab`);
-        if (/aria-selected="true"/.test(tab)) selected += 1;
-        else assert.match(tab, /aria-selected="false"[^>]*tabindex="-1"/);
+    const nav = html.slice(html.indexOf('<nav class="menu" aria-label="Main">'), html.indexOf('</nav>'));
+    const links = [...nav.matchAll(/<a class="tab[^"]*" href="#([a-z]+)" data-view="([a-z]+)"[^>]*>/g)];
+    assert.deepStrictEqual(links.map((m) => m[1]), Object.keys(format.MENU_VIEWS));
+    for (const [, href, view] of links) assert.strictEqual(href, view);
+    assert.strictEqual((nav.match(/aria-current="page"/g) || []).length, 1);
+    for (const { tab, section } of Object.values(format.MENU_VIEWS)) {
+        assert.match(html, new RegExp(`<section id="${tab}-tab" class="tab-content[^"]*" aria-labelledby="[a-z-]+"`));
+        if (section) assert.ok(html.includes(`id="${section}"`), 'no ' + section);
     }
-    assert.strictEqual(selected, 1);
-    const app = read('app.js');
-    assert.ok(app.includes("btn.setAttribute('aria-selected', selected ? 'true' : 'false');"),
-              'showTab does not move aria-selected');
+    // Every other in-page link names a view that exists too.
+    for (const m of html.matchAll(/data-view="([^"]*)"/g)) assert.ok(format.menuView(m[1]), 'unknown view ' + m[1]);
 });
 
 test('one focus-visible ring and a reduced-motion block for every transition (#1764)', () => {
     const css = read('style.css');
     assert.match(css, /^:focus-visible \{\n {4}outline: 2px solid/m, 'no global :focus-visible rule');
-    assert.match(css, /\.switch input:focus-visible \+ \.slider/);
+    assert.match(css, /\.oa-switch input:focus-visible \+ \.oa-slider/);
     assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\n {4}\*,\n {4}\*::before,\n {4}\*::after \{\n {8}transition: none !important;/,
                  'no reduced-motion block for the transitions');
 });
 
-test('headerClockText drops the seconds only on a narrow screen (#1764)', () => {
-    const { headerClockText } = format;
-    assert.strictEqual(headerClockText('2026-09-11 23:30:48 (NZST)', true), '2026-09-11 23:30 (NZST)');
-    assert.strictEqual(headerClockText('2026-09-11 23:30:48 (NZST)', false), '2026-09-11 23:30:48 (NZST)');
-    assert.strictEqual(headerClockText('--:--:--', true), '--:--:--');
-    assert.strictEqual(headerClockText('clock error', true), 'clock error');
-    assert.ok(read('app.js').includes(
-        'el.textContent = headerClockText(formatServerClock(serverNow, serverTimeZone), narrow);'));
-});
-
-test('headerClockText drops the seconds from real formatServerClock output in every zone tier (#1764)', () => {
-    // headerClockText matches formatServerClock's exact layout; a change to that
-    // layout would otherwise bring the seconds back on a phone with no error.
-    const { formatServerClock, headerClockText } = format;
-    const date = new Date(Date.UTC(2026, 8, 11, 11, 30, 48));
-    for (const zone of ['Pacific/Auckland', 'UTC', 'Not/A_Zone', '']) {
-        const wide = formatServerClock(date, zone);
-        const narrow = headerClockText(wide, true);
-        assert.match(wide, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:48 \(.+\)$/, `zone ${zone || '(viewer)'}: ${wide}`);
-        assert.strictEqual(narrow, wide.replace(':48 (', ' ('), `zone ${zone || '(viewer)'} kept its seconds: ${narrow}`);
-        assert.strictEqual(headerClockText(wide, false), wide);
-    }
-    assert.strictEqual(headerClockText(formatServerClock(new Date(NaN), 'UTC'), true), '--:--:--');
+test('on a phone a focused control stops clear of the bars at the top and the bottom', () => {
+    const phone = read('style.css').match(/@media \(max-width: 900px\) \{([\s\S]*?)\n\}/)[1];
+    const [, top, bottom] = phone.match(/\n {4}html \{\n {8}scroll-padding: (\d+)px 0 calc\((\d+)px \+ env\(safe-area-inset-bottom\)\);/);
+    assert.ok(Number(top) > 64, 'less than the height of the logo bar');
+    assert.ok(Number(bottom) > 72, 'less than the height of the menu');
 });
 
 test('the empty Devices state is an Add device button that opens Configure (#1764)', () => {
     const app = read('app.js');
     const empty = app.slice(app.indexOf('<div class="empty-state">'), app.indexOf('updateAutoNumbering();'));
-    assert.match(empty, /<button type="button" class="btn btn-primary empty-state-add" onclick="showTab\('configure'\)">Add device<\/button>/);
+    assert.match(empty, /<button type="button" class="btn btn-primary empty-state-add" onclick="openView\('add'\)">Add device<\/button>/);
 });
 
 test('the Host check toggle warns that other clients using an unlisted name are refused (#1764)', () => {

@@ -96,7 +96,7 @@ sudo apt update && sudo apt install --only-upgrade alpacabridge   # update
 sudo apt remove alpacabridge                                      # uninstall
 ```
 
-Or from the web UI: **Server Info** > **Software Update** > **Check for Updates**, then **Install Update**. It updates AlpacaBridge and restarts the service. See [docs/software-update.md](docs/software-update.md).
+Or from the web UI: **Updates** > **Check for updates**, then **Install update**. It updates AlpacaBridge and restarts the service. See [docs/software-update.md](docs/software-update.md).
 
 </details>
 

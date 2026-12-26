@@ -160,18 +160,21 @@ AlpacaHTTP is the HTTP server layer. It translates Alpaca REST/JSON requests int
 
 ### Web management UI
 
-The web UI (`web/index.html`, `web/format.js`, `web/app.js`, `web/style.css`) provides:
+The web UI is served as static files from the `web/` directory at `http://localhost:6800/`. On screen the
+product is called **Ara Alpaca**; the package, the service, its paths and its API names are still `alpacabridge`.
+It is one page with a menu, and each menu place has an address (`#devices`, `#add`, `#wifi`, `#updates`, `#logs`, `#box`):
 
-- Device listing and status
-- Add/remove/configure devices
-- Vendor-specific configuration (connection type, port path, camera index, etc.)
-- Server info and shutdown/restart controls
+- **Devices**: each device with its state, what to do about a problem, its settings, and what is plugged in but not set up yet
+- **Add device**: type, brand and connection in steps (vendor-specific fields: connection type, port path, camera index, etc.); also the edit form
+- **This box**: clock, WiFi and hotspot, software update, rig name and location, logs, advanced settings, restart and shut down
 
-Served as static files from the `web/` directory at `http://localhost:6800/`.
+`web/format.js` holds the logic that needs no DOM (tested by `tests/web/`), `web/app.js` the wiring, `web/add_page.js` the
+type and brand tiles and the plugged-in list (`GET /management/v1/attacheddevices`), `web/catalog_schema.js` the form's use of the
+device catalog, `web/style.css` the colours (tokens for the default and the night theme) and the layout.
 
 ### WiFi manager and privileged operations
 
-The WiFi card (3.4.0) is backed by `src/util/wifi_manager.cpp`, which drives
+The WiFi section (3.4.0) is backed by `src/util/wifi_manager.cpp`, which drives
 NetworkManager over the system D-Bus using sd-bus (libsystemd) in-process:
 no subprocesses, no sudo. The API contract is documented in `wifi-api.md`;
 routes live under `/management/v1/wifi/` in the router.
@@ -192,7 +195,7 @@ Privileged operations use two mechanisms, both scoped tightly:
   systemd applies them at exec; `CapabilityBoundingSet` is limited to the
   same two.
 
-The Software Update card (4.2.0, `src/util/software_update.cpp`,
+**Software update** on the This box page (4.2.0, `src/util/software_update.cpp`,
 [software-update.md](software-update.md)) adds a third mechanism for the one
 thing neither of the above can do, run `apt` as root: the daemon asks systemd
 over the same sd-bus connection to start the root-owned oneshot unit

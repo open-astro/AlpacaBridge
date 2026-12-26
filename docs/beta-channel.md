@@ -6,13 +6,12 @@ and then promoted to stable. Day-to-day PR work on `main` does not change.
 
 ## For users: opt in to the beta
 
-**Web UI.** Open the Software Update card on the Server Info tab and set **Update channel** to
-**Beta**. One switch changes both halves: the host's apt source and the index the update check
-reads, so they cannot disagree. Then press **Check for Updates**. Setting it back to **Stable**
+**Web UI.** Open **Updates** and set the channel to **Beta**. One switch changes both halves: the host's apt source and the index the update check
+reads, so they cannot disagree. Then press **Check for updates**. Setting it back to **Stable**
 reverses both. See [software-update.md](software-update.md#update-channel) for what the switch
 runs and how it is scoped.
 
-**Headless, by hand.** Write the beta apt source, the same file the card's Beta switch writes. Since
+**Headless, by hand.** Write the beta apt source, the same file the page's **Beta** button writes. Since
 6.0.0 the update check follows that file, so nothing else is needed. Leave `openastro.list` at `main`,
 as the README install step writes it:
 
@@ -26,12 +25,12 @@ sudo apt update
 
 An earlier version of this page, and the 5.0.0-beta.5 release notes, said to add `beta` to the
 `openastro.list` line instead. If yours reads `trixie main beta`, change it back to `trixie main`.
-The card does not read `openastro.list`, so with `beta` there it shows Stable while apt still
+The page does not read `openastro.list`, so with `beta` there it shows Stable while apt still
 installs betas, choosing Stable changes nothing, and choosing Beta makes `apt update` warn that
 each beta target "is configured multiple times".
 
 An earlier version also said to set `update_packages_url` to the beta index. Remove that line: it
-disables the channel selector in the card ("set by update_packages_url").
+disables the channel buttons on the page ("set by update_packages_url").
 
 **Without the apt line**, install one beta by hand: every beta pre-release on GitHub carries
 `alpacabridge_X.Y.Z-beta.N_arm64.deb` and its `.sha256` under Assets. Download both, check the
@@ -49,7 +48,7 @@ The same works for a nightly `.deb` and for the `alpacabridge_X.Y.Z_arm64.deb` t
 Release carries too. Each attestation, and the SBOM attached to it, is also
 listed under the repository's Actions > Attestations.
 
-**Opt out** by choosing **Stable** in the card. On a headless install, delete the beta source
+**Opt out** by choosing **Stable** under **Updates** in the web UI. On a headless install, delete the beta source
 (`sudo rm /etc/apt/sources.list.d/alpacabridge-beta.sources`, then `sudo apt update`). If an older
 opt-in left a beta `update_packages_url` line, or `trixie main beta` in `openastro.list`, undo that too. apt does not downgrade on its own, so a user who leaves mid-beta stays
 on the beta build until the stable release overtakes it.

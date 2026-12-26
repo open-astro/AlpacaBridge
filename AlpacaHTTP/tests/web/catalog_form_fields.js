@@ -149,6 +149,9 @@ function submitCatalogScope() {
         catalogData: readCatalogFixture(),
         readFormFields: () => formFields(readWeb('index.html')).filter(field => field.configKey),
         saveAssignments: require(path.join(WEB, 'catalog_schema.js')).saveAssignments,
+        // The save's other parts, on the open form: submit_flow.test.js.
+        openForm: 1, savingForm: 0, firstEmptyField: () => null,
+        drawSubmitButton() {}, addPageIsOpen: () => true, showToast() {},
     };
 }
 

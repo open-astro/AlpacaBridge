@@ -872,7 +872,7 @@ void run_connect_and_device_numbers() {
         EXPECT(code().is_null());
     }
 
-    // Issue #444: the buildinfo endpoint the header badge reads. Nothing
+    // Issue #444: the buildinfo endpoint the menu's build badge reads. Nothing
     // pinned the route, the endpoint name, or the payload keys before this,
     // so a rename on either side would have been caught only by opening the
     // web UI and noticing the badge had gone quiet.
