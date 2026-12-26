@@ -1197,7 +1197,7 @@ namespace {
 // returned. Leaves the panel unplugged and the seams cleared; the caller reconnects.
 template <typename Read>
 int calibrator_getter_while_a_background_command_loses_the_link(alpacacore::CoverCalibratorDriver& driver,
-                                                             FakeGeminiFlatPanel& panel, Read read) {
+                                                                FakeGeminiFlatPanel& panel, Read read) {
     auto& seams = gemini::flatpanel_motorized_seams_for_testing(driver);
     // The command must take the background path so that its link loss ends in body_failure() and not at the inline
     // caller: a cover move holds the port when the light command is queued.
@@ -1212,8 +1212,7 @@ int calibrator_getter_while_a_background_command_loses_the_link(alpacacore::Cove
     alpacacore::test::Latch reading;
     seams.calibrator_read_started.set([&] { reading.block(); });
     std::atomic<int> code{0};
-    std::jthread reader(
-        [&] { code.store(alpacacore::test::worker_code_of([&] { (void)read(); })); });
+    std::jthread reader([&] { code.store(alpacacore::test::worker_code_of([&] { (void)read(); })); });
     REQUIRE(reading.wait_entered());  // the read passed its connection check and sits in the hook
 
     panel.set_reply_delay(">O#", milliseconds(2000));  // the cover move holds the port while the light command queues
@@ -1235,9 +1234,10 @@ int calibrator_getter_while_a_background_command_loses_the_link(alpacacore::Cove
 // #4098: Falsified by: gemini_flatpanel_driver.cpp get_calibrator_changing() answering false from the state it read
 // when the link ended under it (no second connection check), or drain_calibrator_queue() keeping e.what() for a link
 // loss, so the read raises DriverException (0x500) instead of NotConnected (0x407).
-TEST_CASE("Gemini Flat Panel Slots - a calibrator command that ends with the link is not a failed one for "
-          "CalibratorChanging",
-          "[gemini][flatpanel][unit][fake][link-lost]") {
+TEST_CASE(
+    "Gemini Flat Panel Slots - a calibrator command that ends with the link is not a failed one for "
+    "CalibratorChanging",
+    "[gemini][flatpanel][unit][fake][link-lost]") {
     alpacacore::test::FakeTaskClock clock;  // before the driver, which waits on it
     FakeGeminiFlatPanel panel;
     FakeGeminiFlatPanel replugged;
@@ -1261,9 +1261,10 @@ TEST_CASE("Gemini Flat Panel Slots - a calibrator command that ends with the lin
 // #4098: Falsified by: gemini_flatpanel_driver.cpp get_calibrator_state() answering Ready/Off from the state it read
 // when the link ended under it (no second connection check), or drain_calibrator_queue() keeping e.what() for a link
 // loss, so the read raises DriverException (0x500) or reports Error instead of NotConnected (0x407).
-TEST_CASE("Gemini Flat Panel Slots - a calibrator command that ends with the link is not a failed one for "
-          "CalibratorState",
-          "[gemini][flatpanel][unit][fake][link-lost]") {
+TEST_CASE(
+    "Gemini Flat Panel Slots - a calibrator command that ends with the link is not a failed one for "
+    "CalibratorState",
+    "[gemini][flatpanel][unit][fake][link-lost]") {
     alpacacore::test::FakeTaskClock clock;  // before the driver, which waits on it
     FakeGeminiFlatPanel panel;
     FakeGeminiFlatPanel replugged;
