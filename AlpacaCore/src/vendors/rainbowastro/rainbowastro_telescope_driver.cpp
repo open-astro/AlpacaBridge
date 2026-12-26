@@ -3096,9 +3096,11 @@ private:
 
     // :Q# for a motion. The stop is owed until a check verifies it, sent or not (relink_stop_, #4029).
     SendResult stop_motion_wire_locked() {
-        SendResult sent = wire().call([](RainbowAstroProtocolWrapper& protocol) { return protocol.stop_all(); });
-        relink_stop_.owe(sent.ok() ? std::optional(clock_.now()) : std::nullopt);
-        return sent;
+        const auto owe = [this](SendResult sent) {
+            relink_stop_.owe(sent.ok() ? std::optional(clock_.now()) : std::nullopt);
+            return sent;
+        };
+        return owe(wire().call([](RainbowAstroProtocolWrapper& protocol) { return protocol.stop_all(); }));
     }
 
     // A verified stop the driver's own :Q# made: an MME read within kExpectedMmeWindow from now is still its own. A
