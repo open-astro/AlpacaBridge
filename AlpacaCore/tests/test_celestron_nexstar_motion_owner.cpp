@@ -1313,9 +1313,8 @@ TEST_CASE("Celestron motion owner - a home search's stop that lost its check is 
         REQUIRE(wire.wait_entered());
     }
     seams.send_queued.set([&queued] { ++queued; });
-    seams.clock_resync.set([&](cel::ClockResyncStep step) {
-        if (step == cel::ClockResyncStep::Gated) disconnecting = true;
-    });
+    // Released before the Disconnect has cancelled it, the body could still send its GOTO, which replaces the stop.
+    seams.slew_cancelled.set([&disconnecting] { disconnecting = true; });
     auto client =
         std::async(std::launch::async, [&] { disconnect ? driver.set_connected(false) : driver.move_axis(0, 0.5); });
     // The Disconnect ends the sender before or after it starts the check of its stop: the stop is owed both ways.
@@ -1324,7 +1323,7 @@ TEST_CASE("Celestron motion owner - a home search's stop that lost its check is 
     CHECK_NOTHROW(client.get());
     seams.send_queued.set({});
     driver.set_connected(false);
-    seams.clock_resync.set({});
+    seams.slew_cancelled.set({});
     const int stops = rig.st->cancel_goto_count;
     REQUIRE(stops == 1);
     REQUIRE(alpacacore::test::settle_connected(driver, true, std::chrono::seconds(10)));

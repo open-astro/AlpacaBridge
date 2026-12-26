@@ -3458,6 +3458,8 @@ private:
     // the slew slot instead (claim_slew_slot_locked()) and never waits for the body it replaces (decision 0006,
     // "Claim").
     void cancel_async_tasks() {
+        slew_.cancel();                        // before the joins, so it unwinds while they wait
+        seams_.slew_cancelled.run_noexcept();  // test seam: also runs in the destructor
         clock_resync_.cancel_all_and_join();
         abort_verify_.cancel_all_and_join();
         slew_.cancel_all_and_join();
