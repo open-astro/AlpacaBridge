@@ -3239,3 +3239,135 @@ TEST_CASE("ZWO goto-safety - telemetry loss after an unconfirmed GOTO transfers 
     CHECK(count_exact(rig.mount, ":Q") == 1);
     CHECK_FALSE(rig.driver->get_slewing());
 }
+
+// #4029: a stop that no check has verified when the client disconnects is sent first by the next Connect. The clock
+// stands after the AbortSlew unless the case steps it, so its check cannot verify the stop.
+TEST_CASE("ZWO goto-safety - the next Connect sends a :Q that was not verified (#4029)",
+          "[zwo][telescope][async][goto-safety]") {
+    enum class Then : std::uint8_t { Disconnect, Ignored, Unsent, Verified, Polled, Goto, Park, Home };
+    const auto then = GENERATE(Then::Disconnect, Then::Ignored, Then::Unsent, Then::Verified, Then::Polled, Then::Goto,
+                               Then::Park, Then::Home);
+    CAPTURE(then);
+    Rig rig;
+    rig.connect();
+    start_held_goto(rig);
+    auto& driver = *rig.driver;
+    if (then == Then::Ignored) rig.mount.ignore_stops(10);
+    if (then == Then::Unsent) {
+        REQUIRE(rig.mount.drop_link());
+        CHECK(alpacacore::test::error_code_of([&] { driver.abort_slew(); }) != 0);
+    } else {
+        REQUIRE_NOTHROW(driver.abort_slew());
+    }
+    if (then == Then::Ignored || then == Then::Verified) run_stop_check(rig, 4s);
+    if (then == Then::Polled) {  // the MoveAxis ends the check with no verdict
+        REQUIRE_NOTHROW(driver.move_axis(1, 1.0));
+        REQUIRE_NOTHROW(driver.move_axis(1, 0.0));
+        run_polls(rig, 12s, 1s);
+    }
+    if (then == Then::Goto) {
+        REQUIRE_NOTHROW(driver.slew_to_coordinates_async(6.0, 23.0));
+        REQUIRE(wait_until([&] { return rig.mount.count(":MS") == 2; }, 5s));
+        REQUIRE_NOTHROW(driver.command_string(":GVP", false));
+        rig.await_poll_resumed();
+    }
+    if (then == Then::Park) REQUIRE_NOTHROW(driver.park());
+    if (then == Then::Home) REQUIRE_NOTHROW(driver.find_home());
+    REQUIRE_NOTHROW(driver.set_connected(false));
+    rig.mount.ignore_stops(0);
+    const int stops = count_exact(rig.mount, ":Q");
+    rig.connect();
+    const bool owed = then == Then::Disconnect || then == Then::Ignored || then == Then::Unsent;
+    CHECK(count_exact(rig.mount, ":Q") == stops + (owed ? 1 : 0));
+}
+
+TEST_CASE("ZWO goto-safety - the :Q of a mount at rest is not sent again by the next Connect (#4029)",
+          "[zwo][telescope][async][goto-safety]") {
+    const bool then_moves = GENERATE(false, true);
+    CAPTURE(then_moves);
+    Rig rig;
+    rig.connect();
+    REQUIRE_NOTHROW(rig.driver->abort_slew());
+    if (then_moves) {  // the check finds the mount slewing: its own resend is owed
+        rig.mount.override_reply(":GU", "G");
+        run_stop_check(rig, 4s);
+        rig.mount.override_reply(":GU", "", 0);
+    }
+    REQUIRE_NOTHROW(rig.driver->set_connected(false));
+    const int stops = count_exact(rig.mount, ":Q");
+    REQUIRE(stops == (then_moves ? 3 : 1));
+    rig.connect();
+    CHECK(count_exact(rig.mount, ":Q") == stops + (then_moves ? 1 : 0));
+}
+
+// #4029: the client disconnects after ":hP" or ":hC" went out and before the call that sent it returns. A lost link
+// there owes the stop for the new motion too.
+TEST_CASE("ZWO goto-safety - a Park or FindHome that a Disconnect overtakes gets no older stop (#4029)",
+          "[zwo][telescope][async][goto-safety]") {
+    const bool park = GENERATE(true, false);
+    const bool link_lost = GENERATE(false, true);
+    CAPTURE(park, link_lost);
+    Rig rig;
+    rig.connect();
+    start_held_goto(rig);
+    REQUIRE_NOTHROW(rig.driver->abort_slew());
+    std::future<void> disconnect;
+    bool overtaken = false;
+    alpacacore::vendor::zwo::set_initiator_hook_for_testing(*rig.driver, [&](std::string_view name) {
+        if (name != (park ? "Park sent" : "FindHome sent")) return;
+        if (link_lost) (void)rig.mount.drop_link();
+        disconnect = std::async(std::launch::async, [&] {
+            if (!link_lost) rig.driver->set_connected(false);
+        });
+        overtaken = wait_until(
+            [&] {
+                if (link_lost) rig.clock.advance(250ms);  // the poll meets the lost link
+                return !rig.driver->get_connected();
+            },
+            5s);
+    });
+    (void)alpacacore::test::error_code_of([&] { park ? rig.driver->park() : rig.driver->find_home(); });
+    REQUIRE(disconnect.valid());
+    disconnect.get();
+    REQUIRE(overtaken);
+    alpacacore::vendor::zwo::set_initiator_hook_for_testing(*rig.driver, {});
+    const int stops = count_exact(rig.mount, ":Q");
+    rig.connect();
+    CHECK(count_exact(rig.mount, ":Q") == stops + (link_lost ? 1 : 0));
+}
+
+// #4029: the driver's own ":Q" after a ":MS" with no clear answer has no check, so only the polls can end its record.
+TEST_CASE("ZWO goto-safety - the :Q of an unconfirmed GOTO is owed until the polls see the mount at rest (#4029)",
+          "[zwo][telescope][async][goto-safety]") {
+    const bool polled = GENERATE(false, true);
+    CAPTURE(polled);
+    Rig rig;
+    rig.connect();
+    rig.mount.override_reply(":MS", "N/A", 1);
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(6.0, 22.0));
+    REQUIRE(wait_until([&] { return read_slewing(*rig.driver) == SlewingRead::Threw; }, 5s));
+    REQUIRE(count_exact(rig.mount, ":Q") == 1);
+    if (polled) {
+        rig.await_poll_resumed();
+        run_polls(rig, 8s, 1s);
+    }
+    REQUIRE_NOTHROW(rig.driver->set_connected(false));
+    rig.connect();
+    CHECK(count_exact(rig.mount, ":Q") == (polled ? 1 : 2));
+}
+
+// #4029: a mount that is parked already took the client's Park, so the stop from before is not for it.
+TEST_CASE("ZWO goto-safety - a Park of a parked mount ends the stop that was owed (#4029)",
+          "[zwo][telescope][async][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    REQUIRE_NOTHROW(rig.driver->park());
+    REQUIRE_NOTHROW(rig.driver->abort_slew());
+    rig.mount.set_park_state(2);
+    run_polls(rig, 250ms);
+    REQUIRE_NOTHROW(rig.driver->park());
+    REQUIRE_NOTHROW(rig.driver->set_connected(false));
+    const int stops = count_exact(rig.mount, ":Q");
+    rig.connect();
+    CHECK(count_exact(rig.mount, ":Q") == stops);
+}

@@ -110,7 +110,8 @@ TEST_CASE("iOptron goto-safety - a site write while the mount moves is refused a
         switch (motion) {
             case Motion::Goto:
                 REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
-                REQUIRE(wait_until([&] { return mount.count(":MS1#") >= 1; }, 10s));
+                // The fake logs :MS1# before it lands the GOTO, RA before Dec: wait for the landing too.
+                REQUIRE(wait_until([&] { return mount.count(":MS1#") >= 1 && mount.dec_degrees() == 20.0; }, 10s));
                 break;
             case Motion::HandsetSlew:
                 mount.set_system_status(2);  // a slew the driver did not start
