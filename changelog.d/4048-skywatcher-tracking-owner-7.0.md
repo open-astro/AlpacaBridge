@@ -1,0 +1,4 @@
+### Fixed
+- **Sky-Watcher telescope (direct motor controller): `Tracking` = false is no longer lost** (AlpacaCore), issue #4048. A `Tracking` = false that arrived while an AbortSlew or a `Tracking` = true still waited for an axis to stop returned success, and RA then started. It now stops RA and Dec, and Tracking stays off.
+- **Sky-Watcher telescope (direct motor controller): `Tracking` = false no longer stops a Park or a FindHome** (AlpacaCore), issue #4048. Before, a FindHome failed, and a Park could end with AtPark = true short of the park position. The motion now goes on to its end, and Tracking is off.
+- **Sky-Watcher telescope (direct motor controller): a Dec MoveAxis keeps its axis when a `DeclinationRate` is set** (AlpacaCore), issue #4048. `Tracking` = false no longer stops it, and an AbortSlew or a `Tracking` = true that waits for RA no longer makes it fail.

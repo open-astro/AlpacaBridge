@@ -322,6 +322,17 @@ std::future<void> async_on_clock(FakeTaskClock& clock, Fn fn) {
     return call;
 }
 
+// Runs a driver call that may block on the clock to its end. Unlike call_on_clock(), no step is spent before the call
+// itself waits on the clock, so another parked thread (a MoveAxis time limit, a duty worker) cannot use up the budget.
+template <typename Fn>
+void finish_on_clock(FakeTaskClock& clock, Fn fn) {
+    auto call = async_on_clock(clock, std::move(fn));
+    const auto ready = [&call] { return call.wait_for(0s) == std::future_status::ready; };
+    CHECK(run_clock_until(clock, ready, 20000ms));
+    REQUIRE(clock.drain_until(ready, kClockStep, 20s));  // no hang in the future's destructor when it failed
+    call.get();
+}
+
 // RA runs in a burst, and the duty worker waits on the clock beside the status poll.
 void require_ra_burst(FakeTaskClock& clock, FakeSkyWatcherMount& mount) {
     REQUIRE(wait_until([&] { return mount.axis_running(1); }, 5s));
@@ -5235,6 +5246,293 @@ TEST_CASE(
     CHECK(run_clock_until(clock, [&] { return !mount.axis_running(1); }, std::chrono::milliseconds(2000)));
     CHECK(mount.axis_running(2));  // the jog goes on
     CHECK(call_on_clock(clock, [&] { driver->set_connected(false); }, std::chrono::milliseconds(20000)));
+}
+
+// #4048: AbortSlew of a jog turns Tracking on again once RA has braked. A Tracking=false that arrives in that wait, for
+// RA or for the Dec offset after it, is the last command: both axes rest and Tracking reads false.
+TEST_CASE("SkyWatcher async - a Tracking=false while AbortSlew restores Tracking holds (#4048)",
+          "[skywatcher][async][abort]") {
+    const int waits_for = GENERATE(1, 2);
+    CAPTURE(waits_for);
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::rig_mc347(), clock);  // ":L" ramps down
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    if (waits_for == 2) driver->set_declination_rate(10.0);
+    finish_on_clock(clock, [&] { driver->set_tracking(true); });
+    finish_on_clock(clock, [&] { driver->move_axis(0, 3.0); });
+    elapse(clock, 2000ms);
+    mount.hold_running(waits_for, true);
+    const int ra_starts = mount.start_count(1);
+    auto abort = async_on_clock(clock, [&] { driver->abort_slew(); });
+    if (waits_for == 2) {
+        REQUIRE(run_clock_until(clock, [&] { return mount.start_count(1) > ra_starts; }, 5000ms));
+        elapse(clock, 200ms);
+    }
+    REQUIRE(abort.wait_for(0s) != std::future_status::ready);
+    int code = -2;
+    auto off =
+        async_on_clock(clock, [&] { code = alpacacore::test::worker_code_of([&] { driver->set_tracking(false); }); });
+    elapse(clock, 300ms);
+    mount.hold_running(waits_for, false);
+    const auto ready = [](const auto& call) { return call.wait_for(0s) == std::future_status::ready; };
+    REQUIRE(run_clock_until(clock, [&] { return ready(off) && ready(abort); }, 10000ms));
+    REQUIRE_NOTHROW(abort.get());
+    CHECK(code == 0);
+    elapse(clock, 3000ms);
+    CHECK_FALSE(driver->get_tracking());
+    CHECK_FALSE(mount.axis_running(1));
+    CHECK_FALSE(mount.axis_running(2));
+    CHECK(run_clock_until(clock, [&] { return !driver->get_slewing(); }, 5000ms));
+    CHECK(call_on_clock(clock, [&] { driver->set_connected(false); }, 20000ms));
+}
+
+// #4048: the same while a client's Tracking=true waits, for RA or for the Dec offset.
+TEST_CASE("SkyWatcher async - a Tracking=false while a Tracking=true waits holds (#4048)", "[skywatcher][async]") {
+    const int waits_for = GENERATE(1, 2);
+    const double ra_rate = GENERATE(0.0, 0.99);  // 0.99: under the slow-mode floor, so RA would run in duty bursts
+    CAPTURE(waits_for, ra_rate);
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_right_ascension_rate(ra_rate);
+    driver->set_declination_rate(10.0);
+    const int stops = mount.stop_count(waits_for);
+    mount.hold_running(waits_for, true);
+    int on_code = -2;
+    auto on =
+        async_on_clock(clock, [&] { on_code = alpacacore::test::worker_code_of([&] { driver->set_tracking(true); }); });
+    REQUIRE(run_clock_until(clock, [&] { return mount.stop_count(waits_for) > stops; }, 2000ms));
+    REQUIRE(on.wait_for(0s) != std::future_status::ready);
+    int off_code = -2;
+    auto off = async_on_clock(
+        clock, [&] { off_code = alpacacore::test::worker_code_of([&] { driver->set_tracking(false); }); });
+    elapse(clock, 300ms);
+    mount.hold_running(waits_for, false);
+    const auto ready = [](const auto& call) { return call.wait_for(0s) == std::future_status::ready; };
+    REQUIRE(run_clock_until(clock, [&] { return ready(on) && ready(off); }, 10000ms));
+    CHECK(off_code == 0);
+    CHECK((on_code != 0) == (waits_for == 1));  // it lost RA, and says so
+    const int ra_starts = mount.start_count(1);
+    elapse(clock, 4000ms);  // past the next burst's start
+    CHECK(mount.start_count(1) == ra_starts);
+    CHECK_FALSE(driver->get_tracking());
+    CHECK_FALSE(mount.axis_running(1));
+    CHECK_FALSE(mount.axis_running(2));
+    CHECK(call_on_clock(clock, [&] { driver->set_connected(false); }, 20000ms));
+}
+
+// #4048: a Tracking=true that arrives while that Tracking=false waits for Dec to stop is the last command: the older
+// write leaves RA, the offset and Tracking to it.
+TEST_CASE("SkyWatcher async - a Tracking=true after a Tracking=false during an AbortSlew holds (#4048)",
+          "[skywatcher][async][abort]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_declination_rate(10.0);
+    finish_on_clock(clock, [&] { driver->set_tracking(true); });
+    finish_on_clock(clock, [&] { driver->move_axis(0, 1.0); });
+    mount.hold_running(1, true);
+    mount.hold_running(2, true);
+    auto abort = async_on_clock(clock, [&] { driver->abort_slew(); });
+    int off_code = -2;
+    auto off = async_on_clock(
+        clock, [&] { off_code = alpacacore::test::worker_code_of([&] { driver->set_tracking(false); }); });
+    const int dec_stops = mount.stop_count(2);
+    mount.hold_running(1, false);
+    REQUIRE(run_clock_until(clock, [&] { return mount.stop_count(2) > dec_stops; }, 2000ms));  // it has stopped RA
+    // Dec rests now, but the Tracking=false still sleeps on the clock: the newer write has started both axes by then.
+    mount.hold_running(2, false);
+    int on_code = -2;
+    auto on =
+        async_on_clock(clock, [&] { on_code = alpacacore::test::worker_code_of([&] { driver->set_tracking(true); }); });
+    REQUIRE(on.wait_for(0s) == std::future_status::ready);
+    const auto ready = [](const auto& call) { return call.wait_for(0s) == std::future_status::ready; };
+    REQUIRE(run_clock_until(clock, [&] { return ready(abort) && ready(off); }, 10000ms));
+    REQUIRE_NOTHROW(abort.get());
+    CHECK(off_code == 0);
+    CHECK(on_code == 0);
+    elapse(clock, 1000ms);
+    CHECK(driver->get_tracking());
+    CHECK(mount.axis_running(1));
+    CHECK(mount.axis_running(2));
+    finish_on_clock(clock, [&] { driver->set_tracking(false); });
+    CHECK_FALSE(mount.axis_running(1));
+    CHECK_FALSE(mount.axis_running(2));
+    CHECK(call_on_clock(clock, [&] { driver->set_connected(false); }, 20000ms));
+}
+
+// #4048: Tracking reads true once RA runs, before the Dec offset has started. A Dec start that the board refuses still
+// fails the call and leaves Tracking false, so the same write again is no repeated value: it starts both axes.
+TEST_CASE("SkyWatcher async - a Tracking=true whose DeclinationRate offset is refused can be sent again (#4048)",
+          "[skywatcher][async]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_declination_rate(10.0);
+    mount.reject_start_motion(2, 1);
+    int code = -2;
+    const auto track = [&] { code = alpacacore::test::worker_code_of([&] { driver->set_tracking(true); }); };
+    finish_on_clock(clock, track);
+    CHECK(code != 0);
+    CHECK_FALSE(driver->get_tracking());
+    finish_on_clock(clock, track);
+    CHECK(code == 0);
+    CHECK(driver->get_tracking());
+    CHECK(mount.axis_running(1));
+    CHECK(mount.axis_running(2));
+    CHECK(call_on_clock(clock, [&] { driver->set_connected(false); }, 20000ms));
+}
+
+// #4048: a Park and a FindHome end with Tracking off, so a Tracking=false during one changes nothing in it.
+TEST_CASE("SkyWatcher async - Tracking=false during a Park or FindHome leaves the motion alone (#4048)",
+          "[skywatcher][async][park]") {
+    const std::string motion = GENERATE("Park", "count-frame FindHome", "AutoHome");
+    const auto delay = GENERATE(0ms, 500ms, 3000ms);
+    CAPTURE(motion, delay.count());
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(motion == "AutoHome" ? FakeMountProfile::wave_100i() : FakeMountProfile::eqm35_pro(),
+                              clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_declination_rate(10.0);
+    mount.jump_axis_degrees(1, 20.0);
+    mount.jump_axis_degrees(2, 20.0);
+    finish_on_clock(clock, [&] { driver->set_tracking(true); });
+    motion == "Park" ? driver->park() : driver->find_home();
+    elapse(clock, delay);
+    int code = -2;
+    finish_on_clock(clock, [&] { code = alpacacore::test::worker_code_of([&] { driver->set_tracking(false); }); });
+    CHECK(code == 0);
+    CHECK_FALSE(driver->get_tracking());
+    std::string error;
+    REQUIRE(run_clock_until(
+        clock,
+        [&] {
+            bool slewing = true;
+            return alpacacore::test::error_code_of([&] { slewing = driver->get_slewing(); }, &error) != 0 || !slewing;
+        },
+        300000ms));
+    CHECK(error.empty());
+    CHECK((motion == "Park" ? driver->get_at_park() : driver->get_at_home()));
+    CHECK(std::abs(mount.axis_degrees(1)) < 0.1);
+    CHECK(std::abs(mount.axis_degrees(2)) < 0.1);
+    CHECK_FALSE(driver->get_tracking());
+    CHECK_FALSE(mount.axis_running(1));
+    CHECK_FALSE(mount.axis_running(2));
+    CHECK(call_on_clock(clock, [&] { driver->set_connected(false); }, 20000ms));
+}
+
+// #4048: Tracking=false stops the DeclinationRate offset, not a MoveAxis that has Dec. The MoveAxis runs to its own
+// end, and no offset follows it.
+TEST_CASE("SkyWatcher async - Tracking=false leaves a Dec MoveAxis alone with a DeclinationRate set (#4048)",
+          "[skywatcher][async][moveaxis]") {
+    const bool in_wait = GENERATE(false, true);  // the MoveAxis still waits for Dec to stop
+    CAPTURE(in_wait);
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_declination_rate(5.0);
+    finish_on_clock(clock, [&] { driver->set_tracking(true); });
+    REQUIRE(mount.axis_running(2));
+    mount.hold_running(2, in_wait);
+    int jog_code = -2;
+    auto jog =
+        async_on_clock(clock, [&] { jog_code = alpacacore::test::worker_code_of([&] { driver->move_axis(1, 1.0); }); });
+    REQUIRE((jog.wait_for(0s) != std::future_status::ready) == in_wait);
+    const int stops = mount.stop_count(2);
+    int code = -2;
+    finish_on_clock(clock, [&] { code = alpacacore::test::worker_code_of([&] { driver->set_tracking(false); }); });
+    CHECK(code == 0);
+    CHECK_FALSE(driver->get_tracking());
+    CHECK_FALSE(mount.axis_running(1));
+    mount.hold_running(2, false);
+    elapse(clock, 1000ms);
+    REQUIRE(wait_until([&] { return jog.wait_for(0s) == std::future_status::ready; }, 5s));
+    CHECK(jog_code == 0);
+    CHECK(mount.axis_running(2));
+    CHECK(mount.stop_count(2) == stops);
+    finish_on_clock(clock, [&] { driver->move_axis(1, 0.0); });
+    REQUIRE(run_clock_until(clock, [&] { return !driver->get_slewing(); }, 10000ms));
+    elapse(clock, 2000ms);
+    CHECK_FALSE(mount.axis_running(2));
+    CHECK(call_on_clock(clock, [&] { driver->set_connected(false); }, 20000ms));
+}
+
+// #4048: a MoveAxis on Dec, sent while AbortSlew waits for RA, waits for Dec itself. AbortSlew's restore of Tracking
+// starts no DeclinationRate offset then, which would end the MoveAxis: not at once, and not from the duty worker.
+TEST_CASE("SkyWatcher async - a Dec MoveAxis during an AbortSlew keeps Dec with a DeclinationRate set (#4048)",
+          "[skywatcher][async][abort][moveaxis]") {
+    const double dec_rate = GENERATE(10.0, 0.1);  // 0.1: under the slow-mode floor, so Dec runs in duty bursts
+    const bool in_wait = GENERATE(false, true);   // Dec is still braking when RA has stopped
+    CAPTURE(dec_rate, in_wait);
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::rig_mc347(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_declination_rate(dec_rate);
+    finish_on_clock(clock, [&] { driver->set_tracking(true); });
+    finish_on_clock(clock, [&] { driver->move_axis(0, 3.0); });
+    elapse(clock, 4000ms);  // past the end of a burst
+    const int ra_starts = mount.start_count(1);
+    auto abort = async_on_clock(clock, [&] { driver->abort_slew(); });
+    REQUIRE(abort.wait_for(0s) != std::future_status::ready);
+    mount.hold_running(2, in_wait);
+    int code = -2;
+    auto jog =
+        async_on_clock(clock, [&] { code = alpacacore::test::worker_code_of([&] { driver->move_axis(1, 1.0); }); });
+    REQUIRE(run_clock_until(clock, [&] { return mount.start_count(1) > ra_starts; }, 5000ms));
+    elapse(clock, 500ms);  // RA tracks again, and the duty worker has had its ticks
+    mount.hold_running(2, false);
+    const auto ready = [](const auto& call) { return call.wait_for(0s) == std::future_status::ready; };
+    CHECK(run_clock_until(clock, [&] { return ready(jog) && ready(abort); }, 10000ms));
+    REQUIRE(clock.drain_until([&] { return ready(jog) && ready(abort); }, kClockStep, 20s));  // no hang when it failed
+    REQUIRE_NOTHROW(abort.get());
+    CHECK(code == 0);
+    elapse(clock, 1000ms);
+    CHECK(driver->get_tracking());
+    CHECK(mount.axis_running(1));
+    CHECK(driver->get_slewing());
+    CHECK(mount.axis_running(2));
+    finish_on_clock(clock, [&] { driver->move_axis(1, 0.0); });
+    REQUIRE(run_clock_until(clock, [&] { return !driver->get_slewing(); }, 10000ms));
+    CHECK(run_clock_until(clock, [&] { return mount.axis_running(2); }, 5000ms));  // the offset runs again
+    finish_on_clock(clock, [&] { driver->set_tracking(false); });                  // a burst would hold the Disconnect
+    CHECK(call_on_clock(clock, [&] { driver->set_connected(false); }, 20000ms));
+}
+
+// #4048: AbortSlew ends a Dec MoveAxis that still waits for Dec to stop. That MoveAxis has no end that would put the
+// DeclinationRate offset back, so AbortSlew's restore of Tracking does.
+TEST_CASE("SkyWatcher async - AbortSlew of a Dec MoveAxis in its wait restores the DeclinationRate offset (#4048)",
+          "[skywatcher][async][abort][moveaxis]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_declination_rate(10.0);
+    finish_on_clock(clock, [&] { driver->set_tracking(true); });
+    finish_on_clock(clock, [&] { driver->move_axis(0, 1.0); });
+    mount.hold_running(2, true);
+    int code = -2;
+    auto jog =
+        async_on_clock(clock, [&] { code = alpacacore::test::worker_code_of([&] { driver->move_axis(1, 1.0); }); });
+    REQUIRE(jog.wait_for(0s) != std::future_status::ready);
+    auto abort = async_on_clock(clock, [&] { driver->abort_slew(); });
+    mount.hold_running(2, false);
+    const auto ready = [](const auto& call) { return call.wait_for(0s) == std::future_status::ready; };
+    REQUIRE(run_clock_until(clock, [&] { return ready(jog) && ready(abort); }, 10000ms));
+    REQUIRE_NOTHROW(abort.get());
+    CHECK(code != 0);
+    elapse(clock, 1000ms);
+    CHECK(driver->get_tracking());
+    CHECK(mount.axis_running(1));
+    CHECK(mount.axis_running(2));
+    CHECK(run_clock_until(clock, [&] { return !driver->get_slewing(); }, 5000ms));
+    CHECK(call_on_clock(clock, [&] { driver->set_connected(false); }, 20000ms));
 }
 
 TEST_CASE("SkyWatcher async - Tracking=false as a Dec pulse with a rate offset ends stops RA",

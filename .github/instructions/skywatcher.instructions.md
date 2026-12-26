@@ -188,6 +188,15 @@ datagrams before each send so replies cannot get off-by-one.
   bursts), where other builds get exactly zero (no bursts).
   A duty worker that ends inside that wait leaves its RA burst in `ra_burst_left_`; the next worker takes it over and
   stops RA if the setter's stop did not land, also while a Dec jog blocks new bursts (#4070).
+- **A `Tracking=false` also holds inside the wait of a `Tracking=true` or a restore (#4048).** `start_tracking_locked()`
+  writes `tracking_` in the lock hold in which its wait for RA ended, and `dec_offset_running_` before its wait for Dec,
+  never later. While it waits for RA, `tracking_` may read false, so `tracking_on_pending_` keeps a `Tracking=false` from
+  being a no-op. During a Park or FindHome that has both axes, `Tracking=false` sends nothing: both end with Tracking off.
+  On a faulted link the stop still goes out (#2068).
+- **A Tracking write or restore leaves Dec to a MoveAxis, from the MoveAxis's claim on (#4048).** It asks
+  `jog_has_axis_locked()` after its wait for RA, and so do a duty burst that would start and the exit stop of a duty
+  worker. The end of the MoveAxis re-applies the offset. A `DeclinationRate` or `TrackingRate` write and the end of a
+  running burst do not ask yet: they can still end a MoveAxis that waits for Dec.
 - **A live `:I` on a running axis is not always applied** (EQM-35 Pro, MC firmware 3.39,
   2026-09-06): the board stores the preset (`:i` reads it back) but the motor keeps its old
   rate. Every live in-place `:I` is therefore followed by a `:J` re-latch (INDI does the
