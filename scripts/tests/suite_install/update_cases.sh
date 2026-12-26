@@ -569,24 +569,25 @@ case_update_restarts_a_part_that_hangs() {
   check "all three run" all_run
 }
 case_update_settings_cannot_go_back() {
-  repo server-dead
+  local try
   # The archive is damaged after it was written: tar says so on the way back.
-  hold_tool systemctl 'systemctl stop alpacabridge.service' after
-  suite_start --no-block
-  check "it is on the way back" wait_for_the_hold
-  sh_box "truncate -s 700 /var/lib/alpacabridge-suite/settings/_var_lib_openastroara.tar; pkill -x sleep"
-  suite_wait
-  check "result" result_is start_failed
-  check "the way back is told" put_back_is failed
-  check "the old versions run" versions_are 7.1.0 3.1.0 0.9.0
-  check "the settings that are there were left alone" sh_box "[ -s /var/lib/openastroara/openastroara.db ]"
-  check "the archives are kept" sh_box "[ -e /var/lib/alpacabridge-suite/settings-not-restored/_var_lib_openastro-guider.tar ]"
+  for try in 1 2; do
+    repo server-dead
+    sh_box "echo ${try} >/var/lib/openastro-guider/try; touch -d '+${try} min' /t/repos/server-dead/dists/trixie/*"
+    before_tool systemctl 'systemctl stop alpacabridge.service' "truncate -s 700 /var/lib/alpacabridge-suite/settings/_var_lib_openastroara.tar"
+    suite_start
+    check "result" result_is start_failed
+    check "the way back is told" put_back_is failed
+    check "the old versions run" versions_are 7.1.0 3.1.0 0.9.0
+    check "the settings that are there were left alone" sh_box "[ -s /var/lib/openastroara/openastroara.db ]"
+  done
   # The next update does not replace them.
   sh_box "rm /usr/local/bin/systemctl; touch /t/repos/update/dists/trixie/*"
   repo update
   suite_start
   check "the next update" result_is success
-  check "the archives are still kept" sh_box "[ -e /var/lib/alpacabridge-suite/settings-not-restored/_var_lib_openastro-guider.tar ]"
+  check "the archives of both are kept" sh_box "cd /var/lib/alpacabridge-suite && for try in 1 2; do
+    for d in settings-not-restored-*; do tar -xOf \$d/_var_lib_openastro-guider.tar ./try; done | grep -q \$try || exit 1; done"
 }
 
 # --- another package tool holds dpkg's lock on the way back ---------------------------

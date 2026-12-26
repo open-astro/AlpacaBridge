@@ -761,7 +761,7 @@ has_a_service() { [ "${kind[$1]}" != new ] || installed "$1"; }
 # them get their old version back, AlpacaBridge too, and the settings with them;
 # Ara Server and Ara Guider only ever as a pair. A part that was missing stays.
 put_back() {
-    local package debs=() bad="" back=() bridge="" locked=""
+    local package debs=() bad="" back=() bridge="" locked="" kept
     # A stop during the way back leaves the journal, so the next start goes on.
     trap on_signal TERM INT HUP
     read_journal
@@ -819,9 +819,11 @@ put_back() {
         restore_settings "$package" || bad=settings
     done
     if [ "$bad" = settings ]; then
-        echo "=== the settings are in $STATE/settings-not-restored"
-        # The next update replaces the others. Links take no room.
-        [ -e "$STATE/settings-not-restored" ] || cp -al "$STATE/settings" "$STATE/settings-not-restored"
+        # The next update replaces the others. Links take no room, and each run
+        # has its own. Without the colons, which tar takes for another computer.
+        kept="$STATE/settings-not-restored-${started//:/}"
+        echo "=== the settings are in $kept"
+        [ -e "$kept" ] || cp -al "$STATE/settings" "$kept"
     fi
 
     systemctl daemon-reload
