@@ -715,7 +715,8 @@ TEST_CASE("Celestron NexStar - an aborted Park gives its tracking mode back once
     }
     m.require_idle();
     m.poll();
-    CHECK(m.state().tracking == (then == Then::ParkAndAbort));
+    // The stop owed over the Disconnect (#4029) still owes the mode, and so does an aborted Park.
+    CHECK(m.state().tracking == (then == Then::ParkAndAbort || then == Then::ReconnectAndHome));
 }
 
 TEST_CASE("Celestron NexStar - a PulseGuide does not end the stop check that owes tracking (#4068)",
@@ -973,6 +974,17 @@ TEST_CASE("Celestron NexStar - the stop of a Connect after a lost link leaves th
         m.start_goto();
     }
     m.drop_link();
+    m.call([&] { m.driver().set_connected(true); });
+    m.require_tracks_again();
+}
+
+TEST_CASE("Celestron NexStar - the stop owed over a Disconnect leaves the mount tracking (#4029)",
+          "[celestron][telescope][unit]") {
+    StoppedTrackingMount m;
+    m.start_goto();
+    m.call([&] { m.driver().abort_slew(); });
+    m.call([&] { m.driver().set_connected(false); });
+    REQUIRE_FALSE(m.state().tracking);  // the Disconnect ended the check
     m.call([&] { m.driver().set_connected(true); });
     m.require_tracks_again();
 }
