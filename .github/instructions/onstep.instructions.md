@@ -828,8 +828,9 @@ command channel. Nothing scans the network; the host is typed in.
     ends elsewhere fails: "FindHome failed: the mount ended the home without reaching home", as does one whose end
     frame carries a stop code before any status showed it running. A home with switches (`h` or `g` with no GOTO) is
     not judged from an end frame with no limit code: after the switches OnStepX moves on to the sense offset (up to
-    180 degrees, `Home.command.cpp` `:hC1`/`:hC2`) as an axis move with nothing in `:GU#` (`Home.cpp` `guideDone()`),
-    and OnStep 4.x is idle between its fast and slow search (`Home.ino` `FH_IDLE`). Neither is a home not yet seen
+    180 degrees, `Home.command.cpp` `:hC1`/`:hC2`) as an axis move. Before 10.30f that move shows nothing in `:GU#`
+    (10.30e `Home.cpp` `guideDone()` sets `HS_NONE` first), so `Slewing` reads false for it. From 10.30f (upstream
+    76a6e0a8) it keeps `HS_HOMING`, so `h` shows until `H` (DIY OnStepX 10.30h, 0.2 s polling: no gap). OnStep 4.x is idle between its fast and slow search (`Home.ino` `FH_IDLE`). Neither is a home not yet seen
     running, so those are left to the bound. On OnStepX (not 4.x) a watched switch home whose end frame shows a limit
     switch (general error 3) fails at once ("FindHome failed: the mount ended the home without reaching home (:GU# general error
     N, ...)"): OnStepX writes the limit codes as they stand (`Limits.cpp` `poll()`), so the code is a limit holding

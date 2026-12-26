@@ -3659,8 +3659,9 @@ private:
     //   An end with no sign that the park ran is left to the bound: both firmwares show 'I' from the :hP# answer.
     // - A home ends with no GOTO, no 'h' and no 'g'. At home ('H') succeeded. A home that ran as a GOTO and ended
     //   elsewhere failed. A home with switches ('h' or 'g' without a GOTO) is left to the bound: after the switches
-    //   OnStepX moves the axes on to the sense offset (up to 180 degrees, Home.cpp guideDone(), Home.command.cpp :hC1)
-    //   with nothing in :GU#, and OnStep 4.x has an idle moment between its fast and slow search (Home.ino FH_IDLE).
+    //   OnStepX moves the axes on to the sense offset (up to 180 degrees, Home.cpp guideDone(), Home.command.cpp :hC1),
+    //   with nothing in :GU# before 10.30f ('h' from 10.30f, get_slewing_locked()), and OnStep 4.x has an idle moment
+    //   between its fast and slow search (Home.ino FH_IDLE).
     //   So is a home not yet seen running. The exception is an OnStepX switch home that ends with a limit switch
     //   code (general error 3, kGeneralErrorLimitSense): OnStepX writes the limit codes as they stand (Limits.cpp
     //   poll(): `error.limitSense.axisN.min/max = axisN.motionErrorSensed()` every pass, errorCode()), so code 3 in the
@@ -4534,10 +4535,12 @@ private:
             return true;
         }
         // A home on the switches shows 'h' with no GOTO ('N'), so is_slewing is false for its whole search: Slewing
-        // follows 'h', for a FindHome from this driver or from a hand controller or another program alike. OnStepX
-        // then moves the axes on to the sense offset with nothing in :GU# (note_motion_end_locked()), so Slewing may
-        // read false for that short move. TODO: check on a rig whether that move shows 'h', 'g' or a GOTO;
-        // until then a failed home with no limit code reads Slewing false at once, not true until the bound.
+        // follows 'h', for a FindHome from this driver or from a hand controller or another program alike. After the
+        // switches OnStepX moves the axes on to the sense offset. From 10.30f (upstream 76a6e0a8) that move keeps
+        // HS_HOMING, so 'h' shows until 'H' (10.30h Home.cpp guideDone() and poll(); hardware, DIY OnStepX 10.30h at
+        // 0.2 s polling: no frame without 'h' before 'H'). 10.30e and earlier set HS_NONE before that move (10.30e
+        // Home.cpp guideDone()), so it shows nothing in :GU# and Slewing reads false for it. A failed home with no
+        // limit code reads Slewing false at once, not true until the bound.
         return status.is_homing;
     }
 
