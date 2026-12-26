@@ -2504,6 +2504,7 @@ TEST_CASE("Celestron FindHome - the failure stops still go out when a sync held 
     std::atomic<int> attempts{0};
     if (reconnects) {
         if (next == Next::GotoThenReconnect) {  // the pending stop is not for this GOTO
+            st->pier = '0';                     // no pier side: no forced flip, which #2767 refuses
             REQUIRE_NOTHROW(driver->slew_to_coordinates_async(1.5, 20.0));
             REQUIRE(snapshot_wait_for([&] { return st->goto_last.load() > 0; }));
         }
