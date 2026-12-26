@@ -2976,8 +2976,8 @@ TEST_CASE("Celestron site - a GOTO started after the motion check does not reach
     REQUIRE(fired.load());
     slewer.join();
     alpacacore::vendor::celestron::set_clock_resync_hook_for_testing(*driver, nullptr);
-    CHECK(st->goto_count_at_write.load() == 0);                        // the write reached the mount before the GOTO
-    CHECK(wait_until([&] { return st->goto_count.load() > 0; }, 5s));  // and the GOTO went out after it
+    CHECK(st->goto_count_at_write.load() == 0);                          // the write reached the mount before the GOTO
+    CHECK(wait_until([&] { return st->goto_count.load() > 0; }, 5s));    // and the GOTO went out after it
     driver->set_connected(false);
 }
 
