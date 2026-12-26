@@ -665,7 +665,7 @@ public:
         : mount_(make(clock_)), wire_(mount_.respond) {
         traits_ = mount_.traits;
         REQUIRE(wire_.server().ok());
-        mount_.model->set_position(lst_hours(), -55.0);
+        mount_.model->set_position(WireSequence::lst_hours(), -55.0);
         mount_.model->set_tracking(true);
         driver_ = mount_.make_driver(wire_.server().port(), clock_);
     }
