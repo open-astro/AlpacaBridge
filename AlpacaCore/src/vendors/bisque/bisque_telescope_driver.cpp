@@ -2676,7 +2676,7 @@ private:
         if (!owns_locked()) return;
         if (failure.empty()) {
             abort_verify_owed_.reset();
-            if (request.axes[0] || request.axes[1]) relink_move_stop_.stop_sent();
+            relink_move_stop_.stop_sent();
             if (request.slew) slew_stop_owed_ = false;  // this stop verified in the place of the driver's own
             if (request.unanswered) {  // what the failed stop left set
                 if (request.slew) slewing_cached_ = false;
@@ -3239,6 +3239,7 @@ private:
             }
             return;
         }
+        relink_move_stop_.stop_sent();  // #4029: both axes stand still, so an earlier stop is not owed either
         // DoCommand(10) stops open loop motion on both axes. The other axis's jog ended with it only while the ticket
         // the last stop recorded is still its latest arm (#3350): a MoveAxis that renewed or started it after the stop
         // went out still runs, under its own cap. Then its cap has nothing left to stop.

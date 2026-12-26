@@ -1529,12 +1529,12 @@ public:
     // answered (#742). The wrapper's per-link lock serialises them, so the caller has mutex_ free (decision 0016). An
     // answered stop does not end goto_axes_: only a read of the mount says that it obeyed. The stop of a home search is
     // therefore owed from here until a check verifies it (#4029): a Disconnect or a newer command can keep the sender
-    // from starting that check. A stop that is owed already gets the time of this one once the mount answers it, so the
-    // polls count. Call it in the send gate (or a Connect), so no newer motion went out before this lock.
+    // from starting that check. The outcome of this stop replaces that of a stop that is owed already. Call it in the
+    // send gate (or a Connect), so no newer motion went out before this lock.
     std::string stop_park_slew_wire() const {
         std::string stop_error = util::stop_goto_and_axes(wrapper_);
         const std::lock_guard<std::mutex> state(mutex_);
-        if (home_search_left_locked() || (stop_error.empty() && relink_stop_.stop_owed())) owe_stop_locked(stop_error);
+        if (home_search_left_locked() || relink_stop_.stop_owed()) owe_stop_locked(stop_error);
         return stop_error;
     }
 

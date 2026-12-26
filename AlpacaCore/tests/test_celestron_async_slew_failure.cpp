@@ -3642,6 +3642,28 @@ TEST_CASE("Celestron async - a Disconnect during the stop of a deadline leaves t
     driver->set_connected(false);
 }
 
+// #4029: the time limit of one axis verifies that axis only. The lost AbortSlew was for both.
+TEST_CASE("Celestron async - a verified time limit of one axis keeps the lost stop of both axes owed (#4029)",
+          "[celestron][telescope][async][goto-safety]") {
+    LostStopRig rig;
+    rig.driver->set_move_axis_time_limit(10s);
+    REQUIRE_NOTHROW(rig.driver->move_axis(0, 1.0));
+    rig.driver->set_move_axis_time_limit(300s);
+    REQUIRE_NOTHROW(rig.driver->move_axis(1, 1.0));
+    rig.st->reject_stop.store(true);
+    REQUIRE(thrown_by([&] { rig.driver->abort_slew(); }));
+    std::string message;
+    REQUIRE(advance_until(rig.clock, [&] {
+        return read_slewing(*rig.driver, &message) == SlewingRead::Threw &&
+               message.find("the driver stopped it") != std::string::npos;
+    }));
+    rig.driver->set_connected(false);
+    rig.st->reject_stop.store(false);
+    REQUIRE(rig.st->cancel_goto_count.load() == 0);
+    REQUIRE(alpacacore::test::settle_connected(*rig.driver, true, 10s));
+    CHECK(rig.st->cancel_goto_count.load() == 1);
+}
+
 // #4029: the mount took the GOTO, and lost its reply and the driver's stop. The Disconnect comes during that stop.
 TEST_CASE(
     "Celestron async - a Disconnect during a failure stop that is lost leaves the stop to the next Connect (#4029)",
