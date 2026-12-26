@@ -408,6 +408,16 @@ case_update_old_package_from_the_cache_of_apt() {
   sh_box "cp /t/repos/base/pool/openastroara-server_0.9.0_*.deb /var/cache/apt/archives/"
   goes_back no-old start_failed
 }
+case_update_damaged_old_package_in_the_cache_of_apt() {
+  sh_box "cd /t/repos/base/pool && for f in openastroara-server_*.deb; do head -c -100 \$f >/var/cache/apt/archives/\$f; done"
+  check "its beginning still tells its version" sh_box "[ \"\$(dpkg-deb -f /var/cache/apt/archives/openastroara-server_*.deb Version)\" = 0.9.0 ]"
+  repo no-old
+  suite_start
+  check "result" result_is start_failed
+  check "the way back is told" put_back_is failed
+  check "it was not taken for a good one" log_order_is "=== there is no old package of openastroara-server" "=== STEP: prepare"
+  check "the others are back" versions_are 7.1.0 3.1.0 0.9.1
+}
 case_update_no_old_bridge_and_its_script_fails() {
   # The old one still runs, and it is the way in.
   repo no-old-bridge
@@ -478,6 +488,19 @@ case_update_disks_in_the_settings() {
   remember_the_host
   goes_back server-dead start_failed
   check "nobody emptied the disks" sh_box "cd /var/lib/openastroara && for d in disk disk/inner store/usb; do mountpoint -q \$d && grep -q mine \$d/frame || exit 1; done"
+}
+case_update_settings_of_a_bridge_that_did_not_change() {
+  repo guider-only-dead
+  sh_box "echo openastro-guider-3.1.1-postinst >/t/hold"
+  suite_start --no-block
+  check "it came to the script" wait_for_the_hold
+  # AlpacaBridge runs, so somebody can use it.
+  sh_box "echo changed meanwhile >/var/lib/alpacabridge/config/registered_devices.json; pkill -x sleep"
+  suite_wait
+  check "result" result_is start_failed
+  check "the way back is told" put_back_is "done"
+  check "the change is still there" sh_box "grep -q meanwhile /var/lib/alpacabridge/config/registered_devices.json"
+  check "AlpacaBridge ran all the time" same_bridge
 }
 broken_guider() {
   sh_box "echo 'raise SystemExit(1)' >/usr/share/openastro-guider/daemon.py; systemctl restart openastro-guider.service; sleep 1"
