@@ -5427,6 +5427,9 @@ private:
     // Starts the stop check a locked stop asked for. Call with no driver lock held. A start the slot refuses is
     // logged: the stops went out, and the check is the safety net on top of them.
     void start_pending_abort_verify() const noexcept {
+        // Held across the pending read and abort_verify_.start() so a newer stop's start cannot run first and then
+        // be replaced by this older one (issue #4057).
+        const std::lock_guard<std::mutex> start_lock(abort_verify_start_mutex_);
         if (!abort_verify_pending_.load()) return;
         try {
             std::uint64_t epoch = 0;
@@ -6013,6 +6016,7 @@ private:
     mutable std::string bound_error_;
     // #2698: a stop asked for its check (request_abort_verify_locked()); read without a lock by
     // start_pending_abort_verify(), taken under mutex_.
+    mutable std::mutex abort_verify_start_mutex_;  // orders a newer stop check's start after an older one's (#4057)
     mutable std::atomic<bool> abort_verify_pending_{false};
     mutable bool abort_verify_stops_went_out_ =
         true;  // false: a stop to check could not be sent (#3905). Under mutex_.

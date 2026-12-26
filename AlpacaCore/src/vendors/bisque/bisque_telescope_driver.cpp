@@ -2583,6 +2583,9 @@ private:
     // Starts the stop check AbortSlew asked for. Call with no driver lock held. A start the slot refuses is logged:
     // the stop went out, and the check is the safety net on top of it.
     void start_pending_abort_verify() noexcept {
+        // Held across the pending read and abort_verify_.start() so a newer stop's start cannot run first and then
+        // be replaced by this older one (issue #4057).
+        const std::lock_guard<std::mutex> start_lock(abort_verify_start_mutex_);
         AbortVerifyRequest request;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -3359,6 +3362,7 @@ private:
     // #2966: the AbortSlew stop check (run_abort_verify()). AbortSlew notes its request under mutex_ and the check
     // starts once the locks are released; the next motion TheSkyX takes and a connect move the epoch on and cancel it
     // (end_abort_verify_locked()). Joined with no driver lock held, by every disconnect and relink.
+    std::mutex abort_verify_start_mutex_;  // orders a newer stop check's start after an older one's (issue #4057)
     std::optional<AbortVerifyRequest> abort_verify_pending_;  // under mutex_
     // The stop that is not verified yet: AbortSlew's from before its Abort() goes out (#3907, #4012), then the request
     // of the check that has not ended (pending, running, or held back while a jog runs), so a second AbortSlew takes it

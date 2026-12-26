@@ -5055,6 +5055,10 @@ private:
         return motion_owner_.stop_reason(claim) != util::StopReason::None;
     }
 
+    static bool same_claim(const util::MotionClaim& a, const util::MotionClaim& b) {
+        return a.axes == b.axes && a.generation == b.generation && a.cancels == b.cancels;
+    }
+
     static constexpr std::uint8_t axis_bit(int channel) {
         return channel == kAxisRa ? util::MotionOwner::kPrimaryAxis : util::MotionOwner::kSecondaryAxis;
     }
@@ -7348,6 +7352,18 @@ private:
     }
 
     void start_abort_verify(const util::MotionClaim& abort_generation) {
+        // Held across the ownership check and abort_verify_.start() so a newer stop's start cannot run first and
+        // then be replaced by this older one (issue #4057).
+        const std::lock_guard<std::mutex> start_lock(abort_verify_start_mutex_);
+        {
+            StateLock lock(lock_gate_, StateLock::Mode::State);
+            if (!connected_ || held_axes_locked(abort_generation) == 0) {
+                if (abort_braking_watch_ && same_claim(*abort_braking_watch_, abort_generation)) {
+                    abort_braking_watch_.reset();
+                }
+                return;
+            }
+        }
         try {
             abort_verify_.start(
                 [this, abort_generation](util::OperationContext& ctx) { run_abort_verify(ctx, abort_generation); });
@@ -8328,6 +8344,7 @@ private:
     // An AbortSlew whose axes were still braking when it returned (":L" ramps down like ":K" on MC 3.47, rig
     // 2026-11-29): the watch of those axes, so Slewing reads true until the stop check sees them at rest. A newer
     // motion command or stop ends it for its own axis, a reconnect (claim_both_axes_locked()) for both. Under mutex_.
+    std::mutex abort_verify_start_mutex_;  // orders a newer stop check's start after an older one's (issue #4057)
     std::optional<util::MotionClaim> abort_braking_watch_;
     // open-astro#2407: a Sync of this session reached the board; later ones are bounded. Under mutex_.
     bool sync_reference_set_ = false;

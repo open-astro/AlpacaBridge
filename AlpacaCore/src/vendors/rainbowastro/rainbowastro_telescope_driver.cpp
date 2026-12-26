@@ -3907,6 +3907,21 @@ private:
     // start the slot refuses is logged: the stop went out, the check is the safety net.
     void start_stop_check(const StopCheck& check) noexcept {
         seams_.motion("abort_before_verify");
+        // Held across the ownership check and stop_slot_.start() so a newer stop's start cannot run first and then
+        // be replaced by this older one (issue #4057).
+        const std::lock_guard<std::mutex> start_lock(stop_check_start_mutex_);
+        {
+            StateLock lock(lock_gate_, StateLock::Mode::State);
+            const bool owns = connected_.load() && published_connected_.load() && link_alive() &&
+                              stop_epoch_ == check.epoch &&
+                              motion_owner_.stop_reason(check.observed) == util::StopReason::None;
+            if (!owns) {
+                if (stop_epoch_ == check.epoch) {
+                    stop_hold_.clear();
+                }
+                return;
+            }
+        }
         try {
             stop_slot_.start([this, check](util::OperationContext& ctx) { run_stop_check(ctx, check); });
         } catch (const std::exception& e) {
@@ -4872,6 +4887,7 @@ private:
     std::optional<bool> tracking_before_move_;
     int expected_mme_ = 0;  // MME frames the driver's own :Q# will cause (B.4)
     util::HoldWindow expected_mme_window_;
+    std::mutex stop_check_start_mutex_;  // orders a newer stop check's start after an older one's (issue #4057)
     std::uint64_t stop_epoch_ = 0;
     std::optional<std::uint64_t> stop_check_epoch_;  // the epoch the running stop check started with
     bool loss_noted_ = false;

@@ -4134,6 +4134,9 @@ private:
     }
 
     void start_pending_stop_verify() const noexcept {
+        // Held across the pending-flag read and stop_verify_.start() so a newer stop's start cannot run first and
+        // then be replaced by this older one (issue #4057).
+        const std::lock_guard<std::mutex> start_lock(stop_verify_start_mutex_);
         if (!stop_verify_pending_.load()) return;
         util::MotionClaim claim;
         bool stop_went_out = true;
@@ -5463,6 +5466,7 @@ private:
     mutable TrackingRestore tracking_restore_ = TrackingRestore::None;
     // Issue #2760: a stop that went out asked for a check (request_stop_verify_locked()); the flag is read without a
     // lock, the observed claim under mutex_.
+    mutable std::mutex stop_verify_start_mutex_;  // orders a newer stop check's start after an older one's (issue #4057)
     mutable std::atomic<bool> stop_verify_pending_{false};
     mutable util::MotionClaim stop_verify_claim_{};
     mutable bool stop_verify_went_out_ = true;  // under mutex_; false: the stop to check could not be sent (#3905)
