@@ -2307,6 +2307,13 @@ public:
         // started last is always the one that holds goto_claim_. Only slew initiators take it; no body, fence, getter,
         // connect or disconnect does, so holding it across start() cannot block a stale body.
         std::lock_guard<std::mutex> initiator_lock(initiator_mutex_);
+        // #3904: a jog is stopped before the first GOTO exchange, because the GOTO may be refused or never sent.
+        try {
+            clear_jog_for_initiator();
+        } catch (...) {
+            poll_pause_.store(false);
+            throw;
+        }
         std::uint64_t claim = 0;
         bool setup_was_pending = false;
         bool goto_was_active = false;
@@ -2326,8 +2333,6 @@ public:
             setup_was_pending = goto_setup_pending_;
             goto_was_active = goto_active_;
             hold_before = slew_hold_;
-            // #3904: a running jog keeps its flags until the ":MS" that replaces it is accepted (run_goto()), so a
-            // Disconnect before that stops it.
             slew_hold_.arm(clock_.now(), std::chrono::seconds(5));
             goto_active_ = true;
             goto_setup_pending_ = true;
@@ -2415,16 +2420,9 @@ public:
                     // Target registers are shared with Sync and property writes; restore both on every retry.
                     std::lock_guard<std::mutex> target_lock(target_write_mutex_);
                     bool accepted = false;
-                    const auto send_ms = [&] {
-                        accepted = protocol.goto_target();
-                        if (!accepted) return;
-                        // #3904: the GOTO replaced the jogs. Inside the counted send, so a MoveAxis that fences this
-                        // GOTO sets its flag after this.
-                        std::lock_guard<std::mutex> lock(mutex_);
-                        clear_jogs_locked();
-                    };
                     if (!send(":Sr", [&] { protocol.set_target_ra(target_ra); }) ||
-                        !send(":Sd", [&] { protocol.set_target_dec(target_dec); }) || !send(":MS", send_ms)) {
+                        !send(":Sd", [&] { protocol.set_target_dec(target_dec); }) ||
+                        !send(":MS", [&] { accepted = protocol.goto_target(); })) {
                         abandon();
                         return;
                     }
@@ -2451,11 +2449,7 @@ public:
                     // started: stop it and fail.
                     if (is_ms_unconfirmed_error(ex)) {
                         ALPACA_LOG_WARN("ZWO", std::string(ex.what()) + "; stopping the mount");
-                        if (!send(":Q", [&] {
-                                protocol.abort_motion();
-                                std::lock_guard<std::mutex> lock(mutex_);
-                                clear_jogs_locked();  // #3904: ":Q" stops them too
-                            })) {
+                        if (!send(":Q", [&] { protocol.abort_motion(); })) {
                             abandon();
                             return;
                         }
@@ -3984,41 +3978,54 @@ private:
         }
     }
 
-    // #2408: Park and FindHome take over from a jog the client left running, as SlewAsync and AbortSlew do, so the
+    // #2408: SlewAsync, Park and FindHome take over from a jog the client left running, as AbortSlew does, so the
     // MoveAxis dead-man and refuse_while_moving() no longer act on it. The jogging axes get their directional stops
     // first (no ":Q", which would also stop what the command starts next), so the command does not start under a jog.
-    // #3904: a stop that throws refuses the command and leaves the jog its flags (its cap ended with the claim), so a
-    // Disconnect meanwhile stops the axis. Under initiator_mutex_.
+    // #3904: a stop that throws refuses the command and leaves the jog its flags, so a Disconnect stops the axis, and
+    // a new cap: the claim ended the old one, and the jog may still run. Under initiator_mutex_, without mutex_.
     void clear_jog_for_initiator() {
         std::array<bool, 2> jogging{};
         {
             std::lock_guard<std::mutex> lock(mutex_);
             jogging = manual_axis_slewing_;
         }
-        if (jogging[0]) {
-            protocol_.stop_move_east();
-            protocol_.stop_move_west();
-        }
-        if (jogging[1]) {
-            protocol_.stop_move_north();
-            protocol_.stop_move_south();
+        try {
+            if (jogging[0]) {
+                protocol_.stop_move_east();
+                protocol_.stop_move_west();
+            }
+            if (jogging[1]) {
+                protocol_.stop_move_north();
+                protocol_.stop_move_south();
+            }
+        } catch (...) {
+            for (int axis = 0; axis < 2; ++axis) {
+                if (jogging[axis]) restart_cap(axis);
+            }
+            throw;
         }
         std::lock_guard<std::mutex> lock(mutex_);
-        clear_jogs_locked();
-    }
-
-    void clear_jogs_locked() {
         manual_axis_slewing_[0] = false;
         manual_axis_slewing_[1] = false;
         manual_axis_tracking_restore_[0] = std::nullopt;
         manual_axis_tracking_restore_[1] = std::nullopt;
     }
 
+    void restart_cap(int axis) {
+        util::MoveAxisCap::Ticket cap;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            cap = move_axis_cap_.arm(axis, move_axis_time_limit());
+        }
+        move_axis_cap_.start(cap, move_axis_cap_body(axis));
+    }
+
     // #3904: a MoveAxis has no end of its own, so a Disconnect (and the destructor, through it) stops it, with what
     // MoveAxis(axis, 0) sends: the directional stops, ":Q" unless an accepted GOTO, a Park or a FindHome runs, and
-    // ":Te" when the jog found Tracking on. Called after cancel_pending_io(), so a MoveAxis still at its send is
-    // refused by the wrapper and one already sent is counted in jog_pending_ here. A stop that failed, or one sent to a
-    // mount whose telemetry is failing (`fault`; the commands are blind), is owed by the next Connect.
+    // ":Te" when the jog found Tracking on (a MoveAxis still in its call has not saved that yet: it gets the stops
+    // only). Called after cancel_pending_io(), so a MoveAxis still at its send is refused by the wrapper and one
+    // already sent is counted in jog_pending_ here. A stop that failed, or one sent to a mount whose telemetry is
+    // failing (`fault`; the commands are blind), is owed by the next Connect.
     void stop_jogs_before_close(std::string fault) {
         std::vector<std::string> stops;
         {
@@ -4027,8 +4034,7 @@ private:
             if (jogging(0)) stops.insert(stops.end(), {":Qe", ":Qw"});
             if (jogging(1)) stops.insert(stops.end(), {":Qn", ":Qs"});
             if (stops.empty()) return;
-            const bool goto_accepted = own_goto_in_flight_locked() && !goto_setup_pending_;
-            if (!goto_accepted && !park_command_active_ && !home_command_active_) {
+            if (!own_goto_in_flight_locked() && !park_command_active_ && !home_command_active_) {
                 stops.emplace_back(":Q");
                 if (manual_axis_tracking_restore_[0].value_or(false) ||
                     manual_axis_tracking_restore_[1].value_or(false))

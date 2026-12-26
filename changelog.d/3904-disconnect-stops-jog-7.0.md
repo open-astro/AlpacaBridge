@@ -4,4 +4,4 @@
 
 ### Fixed
 
-- **ZWO AM telescope: a Disconnect right after a slew, Park or FindHome that replaces a MoveAxis stops the axis** (AlpacaCore, issue #3904): the driver forgot the MoveAxis as soon as the new command started, before the mount had its stop or the GOTO. It now keeps it until then, so Slewing also stays true when the mount refuses the new command and the axis still moves. Covered with a simulated mount only; not run on a rig.
+- **ZWO AM telescope: a Disconnect right after a slew, Park or FindHome that replaces a MoveAxis stops the axis** (AlpacaCore, issue #3904): the driver forgot the MoveAxis as soon as the new command started, before the mount had its stop or the GOTO. It now remembers the MoveAxis until its stop went out. A slew also stops the MoveAxis before the GOTO, so a GOTO the mount refuses leaves no axis moving. When the stop cannot be sent, the new command fails, Slewing stays true and the time limit of the MoveAxis starts again. Covered with a simulated mount only; not run on a rig.

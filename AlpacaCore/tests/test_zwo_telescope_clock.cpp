@@ -2431,14 +2431,16 @@ TEST_CASE("ZWO telescope - a Disconnect leaves an accepted GOTO running (#3904)"
     rig.driver->slew_to_coordinates_async(6.0, 20.0);
     REQUIRE(rig.mount.wait_for_count(":MS", 1, kReal));
     rig.await_poll_resumed();
+    const int stops = rig.mount.count(":Q");  // every stop: the slew sent those of the jog
+    CHECK(stops == (after_jog ? 2 : 0));
     rig.driver->set_connected(false);
     rig.connect();  // the fake has read everything the Disconnect sent once it answers the Connect
-    CHECK(rig.mount.count(":Q") == 0);
+    CHECK(rig.mount.count(":Q") == stops);
     CHECK(rig.mount.slewing());
 }
 
-// #4014 on ZWO: SlewAsync used to drop the jog's flags at its claim, although only its ":MS" replaces the jog.
-TEST_CASE("ZWO telescope - a Disconnect before a GOTO is sent stops the MoveAxis it was to replace (#3904)",
+// #4014 on ZWO: SlewAsync used to drop the jog's flags at its claim, although only its ":MS" replaced the jog.
+TEST_CASE("ZWO telescope - SlewAsync stops a running MoveAxis before it sends the GOTO (#3904)",
           "[zwo][telescope][unit][clock][moveaxis][goto-safety]") {
     Rig rig;
     alpacacore::test::Latch latch;
@@ -2450,46 +2452,62 @@ TEST_CASE("ZWO telescope - a Disconnect before a GOTO is sent stops the MoveAxis
     rig.driver->move_axis(1, 1.0);
     rig.driver->slew_to_coordinates_async(6.0, 20.0);
     REQUIRE(latch.wait_entered());
-    auto& disconnect = rig.call([&] { rig.driver->set_connected(false); });
     CHECK(comes_to_rest(rig.mount));
+    auto& disconnect = rig.call([&] { rig.driver->set_connected(false); });
+    REQUIRE(alpacacore::test::wait_until([&] { return !rig.driver->get_connected(); }));
     latch.release();
     REQUIRE(ready(disconnect, kReal));
     CHECK(rig.mount.count(":MS") == 0);
     CHECK_FALSE(rig.mount.jogging());
 }
 
-// The mount refused the GOTO, so the jog it was to replace runs on.
-TEST_CASE("ZWO telescope - a GOTO the mount refuses leaves its MoveAxis to the Disconnect (#3904)",
+// The refused GOTO took the time limit of the jog it was to replace, and the stop of the other axis leaves out the
+// ":Q" while this one counts as jogging: nothing but the client would have stopped it.
+TEST_CASE("ZWO telescope - a GOTO the mount refuses leaves no MoveAxis running (#3904)",
           "[zwo][telescope][unit][clock][moveaxis][goto-safety]") {
     Rig rig;
     rig.mount.set_tracking(true);
     rig.connect();
-    rig.driver->move_axis(0, 1.0);
-    rig.mount.reject_goto("e5");
+    rig.driver->move_axis(1, 1.0);
+    rig.mount.reject_goto("e3", 1);
     rig.driver->slew_to_coordinates_async(6.0, 20.0);
     REQUIRE(rig.mount.wait_for_count(":MS", 1, kReal));
     rig.await_poll_resumed();
+    CHECK_FALSE(rig.mount.jogging());
+    rig.driver->move_axis(0, 1.0);
     REQUIRE(rig.mount.jogging());
-    rig.driver->set_connected(false);
-    CHECK(comes_to_rest(rig.mount));
+    // No client command from here on: the 60 s limit of axis 0 stops the mount.
+    rig.advance_until([&] { return !rig.mount.jogging(); }, 1s, 75s);
+    CHECK(rig.mount.jogging_axes() == 0);
 }
 
 // #4014 on ZWO: Park and FindHome used to drop the jog's flags before they sent its stop.
-TEST_CASE("ZWO telescope - a Park or FindHome that cannot stop the MoveAxis leaves it to the Disconnect (#3904)",
+TEST_CASE("ZWO telescope - a command that cannot stop the MoveAxis is refused and leaves the axis its limit (#3904)",
           "[zwo][telescope][unit][clock][moveaxis][goto-safety]") {
     Rig rig;
     rig.mount.set_tracking(true);
     rig.connect();
-    const bool home = GENERATE(false, true);
-    CAPTURE(home);
-    rig.driver->move_axis(0, 1.0);
+    const std::string command = GENERATE("SlewAsync", "Park", "FindHome");
+    const int axis = GENERATE(0, 1);
+    CAPTURE(command, axis);
+    rig.driver->move_axis(axis, 1.0);
     {
-        const alpacacore::test::FailedZwoSend failed(":Qe#");
-        CHECK_THROWS_AS(home ? rig.driver->find_home() : rig.driver->park(), AlpacaException);
+        const alpacacore::test::FailedZwoSend failed(axis == 0 ? ":Qe#" : ":Qn#");
+        CHECK_THROWS_AS(command == "SlewAsync" ? rig.driver->slew_to_coordinates_async(6.0, 20.0)
+                        : command == "Park"    ? rig.driver->park()
+                                               : rig.driver->find_home(),
+                        AlpacaException);
     }
     REQUIRE(rig.mount.jogging());
-    CHECK(rig.mount.count(home ? ":hC" : ":hP") == 0);
+    CHECK(rig.mount.count(":MS") + rig.mount.count(":hP") + rig.mount.count(":hC") == 0);
     CHECK(rig.driver->get_slewing());
-    rig.driver->set_connected(false);
-    CHECK(comes_to_rest(rig.mount));
+    SECTION("a Disconnect stops the axis") {
+        rig.driver->set_connected(false);
+        CHECK(comes_to_rest(rig.mount));
+    }
+    SECTION("the MoveAxis time limit stops the axis") {
+        rig.await_poll_resumed();
+        rig.advance_until([&] { return !rig.mount.jogging(); }, 1s, 75s);
+        CHECK(rig.mount.jogging_axes() == 0);
+    }
 }
