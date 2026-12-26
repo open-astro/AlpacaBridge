@@ -579,9 +579,11 @@ TEST_CASE("Sky-Watcher telescope - a goto settles a Tracking=false stop that a l
     call_stepping(rig.clock, [&] { rig.driver->set_tracking(true); });
     REQUIRE(rig.mount.axis_running(1));
     sw::set_status_poll_paused_for_testing(*rig.driver, true);
-    rig.mount.fail_status_replies(1, 1);
+    // Every read fails, not one: a read whose reply came after the wrapper's timeout is sent again.
+    rig.mount.fail_status_replies(1, 1000000);
     // The stop goes out, its stop-wait's status read fails: Tracking keeps reading true until a poll sees RA stopped.
     CHECK_THROWS(call_stepping(rig.clock, [&] { rig.driver->set_tracking(false); }));
+    rig.mount.fail_status_replies(1, 0);
     sw::set_status_poll_paused_for_testing(*rig.driver, false);
     REQUIRE_FALSE(rig.mount.axis_running(1));
     alpacacore::test::advance_polling(rig.clock, 600ms);  // a poll after the stop

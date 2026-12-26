@@ -117,6 +117,10 @@ struct CelestronTelescopeSeams {
     util::TestHook<std::function<void()>()> slew_dispatch;
     /// At each step of a host clock re-sync; ClockResyncStep says where each runs and which locks are held.
     util::TestHook<void(ClockResyncStep)> clock_resync;
+    /// On the thread that tears a session down (a Disconnect, a relink or the destructor), once the slew slot is told
+    /// to stop and before any slot is joined, so a case can release a body it holds in an exchange and the body cannot
+    /// run on. mutex_ is free. What it throws is dropped.
+    util::TestHook<void()> slew_cancelled;
 
     /// The slew slot, which runs the async slew and Park bodies.
     util::TestSpawn slew_spawn;
