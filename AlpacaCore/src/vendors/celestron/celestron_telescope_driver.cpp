@@ -3323,7 +3323,7 @@ private:
         const std::uint8_t left = leftover_axes_locked();
         slew_claim_ = motion_owner_.claim(util::MotionCommand::Slew);  // a jog runs on: send_over_jogs_locked()
         // #4014: so does an older GOTO or FindHome on the axis beside the jog, until that stop is answered.
-        if (left != 0) leftover_->watch = motion_owner_.observe(left);
+        if (left != 0 && leftover_) leftover_->watch = motion_owner_.observe(left);
         pulse_ops_[0].cancel();
         pulse_ops_[1].cancel();
         clear_pulse_guiding_locked();
@@ -3423,7 +3423,8 @@ private:
         }
         const std::lock_guard<std::mutex> state(mutex_);
         for (const int axis : {0, 1}) {
-            if (jogs[axis] && same_claim(*jogs[axis], move_axis_claim_[axis])) end_jog_locked(axis);
+            const std::optional<util::MotionClaim>& jog = jogs[axis];
+            if (jog && same_claim(*jog, move_axis_claim_[axis])) end_jog_locked(axis);
         }
         leftover_.reset();  // the stops ended an older GOTO or FindHome too
         return owns();
