@@ -201,8 +201,12 @@ TEST_CASE("Celestron async - a park deadline stop the mount ignores raises the n
     std::string message;
     REQUIRE(advance_until(
         clock,
-        [&] { return read_slewing_error(*driver, &message) && message == alpacacore::util::kStopNotVerifiedText; },
+        [&] {
+            return read_slewing_error(*driver, &message) &&
+                   message.find(alpacacore::util::kStopNotVerifiedText) != std::string::npos;
+        },
         100ms));
+    CHECK(message.find("Park") == 0);          // the failure stays first
     CHECK(st->cancel_goto_count.load() == 3);  // the guard's three stops, no endless retry
     CHECK_FALSE(driver->get_at_park());
     st->ignore_cancels.store(0);

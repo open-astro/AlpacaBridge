@@ -207,6 +207,8 @@ public:
     std::atomic<bool> reject_position_after_slew{false};
     /// The next T write goes unanswered.
     std::atomic<bool> reject_next_tracking_write{false};
+    /// The mount obeys the next T write, but its answer is lost.
+    std::atomic<bool> lose_next_tracking_reply{false};
     /// Every time write (H, not the h read) goes unanswered.
     std::atomic<bool> h_mute{false};
     /// The next L answers "01" (two characters).
@@ -526,6 +528,7 @@ private:
                     tracking_mode_.store(static_cast<unsigned char>(chunk[1]));
                     motion_->set_tracking(chunk[1] != 0);
                 }
+                if (lose_next_tracking_reply.exchange(false)) return "";
                 return "#";
             case 's':  // sync: '#'
             case 'S': {
