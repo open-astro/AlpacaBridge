@@ -1,0 +1,7 @@
+### Changed
+
+- **SynScan and Celestron NexStar telescopes: a Disconnect stops a running MoveAxis** (AlpacaCore, issue #3904, the part of #3945 that #4014 needs): a client that disconnected during a MoveAxis, and a device removed in the web UI, left the axis turning with no time limit left to stop it. The driver now sends the stop of each moving axis before it closes the link. An accepted GOTO still runs on. The stop has a short time limit, so a mount that does not answer cannot hold up the Disconnect; the next Connect then stops the mount first. Not tested on hardware.
+
+### Fixed
+
+- **SynScan and Celestron NexStar telescopes: a Park or a slew now stops the axis that a MoveAxis moves before its own GOTO** (AlpacaCore, issue #4014, backport of #4056). Before, a Disconnect right after a Park or SlewToCoordinatesAsync could close the link while that axis still moved, with nothing left to stop it. Now the driver keeps the MoveAxis and its time limit until the mount has taken the stop, so a Disconnect in between stops the axis or leaves the stop to the next Connect. If the stop cannot be sent, no GOTO goes out and Slewing reports the failure. A Park or slew that cannot start leaves the MoveAxis its time limit. While a slew or Park waits to replace the MoveAxis, the limit only stops the axis and does not fail the slew. A blocking slew, and on NexStar also FindHome, stop the MoveAxis first too. Covered with simulated mounts only; not run on a rig.

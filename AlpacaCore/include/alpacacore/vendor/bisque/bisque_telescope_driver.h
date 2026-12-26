@@ -73,6 +73,9 @@ struct BisqueTelescopeSeams {
     /// On the Park, FindHome or PulseGuide caller, after the command's state write and before its body starts on the
     /// operation slot, with no driver lock held.
     util::TestHook<void()> motion_start;
+    /// Where a motion command, SetPark or Unpark is about to wait for its turn behind another motion command (#4049),
+    /// with no driver lock held.
+    util::TestHook<void()> before_initiator_lock;
 
     /// Both MoveAxis cap slots, one per axis (#2651). Set it while no start is in flight.
     util::TestSpawn move_axis_cap_spawn;

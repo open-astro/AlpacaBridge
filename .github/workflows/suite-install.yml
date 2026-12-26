@@ -1,0 +1,46 @@
+# The suite install helper (debian/alpacabridge-suite-install) and its units, as
+# they ship, under a real systemd, apt and dpkg: the first install, the update,
+# the way back and a power cut at each step (docs/suite-install.md). The tests
+# bring their own download server; the containers have no network.
+#
+# Its own workflow because of the path filter: a case takes some seconds and
+# there are many, and nothing else in the repository can change their result.
+name: Suite install
+
+on:
+  pull_request:
+    paths:
+      - "debian/alpacabridge-suite-install"
+      - "debian/alpacabridge-suite.service"
+      - "debian/alpacabridge-suite-repair.service"
+      - "scripts/tests/suite_install/**"
+      - ".github/workflows/suite-install.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: suite-install-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  cases:
+    # Every third case each, so a slow case costs one of them only.
+    name: Suite install helper (${{ matrix.shard }})
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1/3", "2/3", "3/3"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run the cases
+        env:
+          SUITE_SHARD: ${{ matrix.shard }}
+        run: ./scripts/tests/suite_install/run.sh

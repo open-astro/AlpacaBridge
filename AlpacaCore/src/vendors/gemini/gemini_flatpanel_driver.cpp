@@ -662,6 +662,7 @@ public:
 
     CalibratorState get_calibrator_state() const override {
         ensure_connected();
+        seams_.calibrator_read_started();
         if (calibrator_pending_count_.load() > 0) {
             return CalibratorState::NotReady;
         }
@@ -673,6 +674,10 @@ public:
                 return CalibratorState::Error;
             }
         }
+        // A link that ended under this read keeps no body failure (body_failure), so the read above saw nothing: check
+        // the connection again before answering from the state, and never report a state it cannot see (#4098, decision
+        // 0030).
+        ensure_connected();
         std::lock_guard<std::mutex> lock(state_mutex_);
         return calibrator_engaged_ ? CalibratorState::Ready : CalibratorState::Off;
     }
@@ -688,14 +693,20 @@ public:
         // running its own wire command. A command that failed throws until the
         // next one starts, as CalibratorState reads Error (decision 0030).
         ensure_connected();
+        seams_.calibrator_read_started();
         if (calibrator_pending_count_.load() > 0) {
             return true;
         }
-        std::lock_guard<std::mutex> lock(failure_mutex_);
-        if (calibrator_failure_) {
-            throw AlpacaException("Gemini flat panel calibrator command failed: " + *calibrator_failure_,
-                                  AlpacaError::DriverException);
+        {
+            std::lock_guard<std::mutex> lock(failure_mutex_);
+            if (calibrator_failure_) {
+                throw AlpacaException("Gemini flat panel calibrator command failed: " + *calibrator_failure_,
+                                      AlpacaError::DriverException);
+            }
         }
+        // A link that ended under this read keeps no body failure (body_failure), so the read above saw nothing: check
+        // the connection again before answering false, which would say the command completed (#4098, decision 0030).
+        ensure_connected();
         return false;
     }
 

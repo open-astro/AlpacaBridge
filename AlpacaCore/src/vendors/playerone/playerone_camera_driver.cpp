@@ -1591,10 +1591,16 @@ private:
 
     // with_camera() for a caller that already holds mutex_ and has checked the open: runs fn(camera_id), and a
     // NotConnected from it, or any failure once the camera was unplugged and plugged back in (#3688), is a lost link
-    // at once (decision 0009 rule 2a, issues #3254 and #3639), thrown as NotConnected with the loss reason.
+    // at once (decision 0009 rule 2a, issues #3254 and #3639), thrown as NotConnected with the loss reason. So is a
+    // camera that has left USB, asked before the call: after a replug the old open answers Gain and Offset with
+    // success, so no failure would ever tell (#3897).
     template <typename Fn>
     auto on_camera_locked(Fn&& fn) const -> decltype(fn(0)) {
         const auto captured = link_.load();
+        if (const std::string gone = left_usb_reason(camera_info_.camera_id); !gone.empty()) {
+            note_loss_locked(captured, gone);
+            link_.throw_not_connected("Camera not connected");
+        }
         try {
             return fn(camera_info_.camera_id);
         } catch (const std::exception& e) {
@@ -1617,6 +1623,19 @@ private:
             if (sdk_.camera_replugged(camera_id)) {
                 return "Player One camera " + camera_info_.serial_number +
                        " was unplugged and plugged back in since it was connected";
+            }
+        } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): a check that failed is no evidence
+        }
+        return {};
+    }
+
+    // Issue #3897: the reason when the camera has left USB since its open, or "" when it has not or the check failed.
+    // camera_left_usb(), not camera_replugged(): no call failed here, so another Player One device's replug (a guide
+    // camera, a Phoenix wheel) must not drop this camera. Sysfs reads only. Requires mutex_, as replug_reason().
+    std::string left_usb_reason(int camera_id) const {
+        try {
+            if (sdk_.camera_left_usb(camera_id)) {
+                return "Player One camera " + camera_info_.serial_number + " left USB since it was connected";
             }
         } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): a check that failed is no evidence
         }

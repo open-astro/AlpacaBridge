@@ -153,6 +153,10 @@ struct GeminiFlatPanelMotorizedSeams {
     /// In a CoverState or CoverMoving read that found no move under way, before it takes the status read lock; no lock
     /// held.
     util::TestHook<void()> cover_read_started;
+    /// In a CalibratorState or CalibratorChanging read, after the connection check and before the read of the pending
+    /// count; no lock held. A link that ends here keeps no body failure (body_failure), so the read must check the
+    /// connection again before it answers from the state it read (#4098).
+    util::TestHook<void()> calibrator_read_started;
     /// In the same read once it holds the status read lock and is about to ask the panel, unless the cached reading is
     /// fresh. Only that lock is held.
     util::TestHook<void()> cover_read_claimed;

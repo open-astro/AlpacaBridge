@@ -2650,6 +2650,43 @@ TEST_CASE("Remote Alpaca Telescope link loss - an axis a relink stop ended is no
     CHECK(rig.puts_from(from).empty());
 }
 
+// #4073: the same with AbortSlew refused, so only the axis's own MoveAxis(axis, 0) ends its jog, in a Connect that the
+// next axis's stop then fails.
+TEST_CASE("Remote Alpaca Telescope link loss - an axis its own relink stop ended is no jog after that Connect failed",
+          "[remotealpaca][telescope][goto-safety]") {
+    enum class Step : std::uint8_t { Script, SecondAxisFails, AllRefused };
+    std::atomic<Step> step{Step::Script};
+    Rig rig;
+    rig.http.set_responder([&step, &rig](const alpacacore::test::FakeHttpClient::Request& request) {
+        const bool put = request.method == "PUT";
+        const bool abort = put && request.url.find("/abortslew") != std::string::npos;
+        const bool stop = put && request.url.find("/moveaxis") != std::string::npos &&
+                          request.form_body.find("Rate=0&") != std::string::npos;
+        const Step now = step.load();
+        if ((abort && now != Step::Script) || (stop && now == Step::AllRefused)) {
+            return alpacacore::util::HttpResponse{200, R"({"ErrorNumber":1035,"ErrorMessage":"stop refused"})", {}};
+        }
+        if (stop && now == Step::SecondAxisFails && request.form_body.find("Axis=1") != std::string::npos) {
+            return alpacacore::util::HttpResponse{500, "", {}};
+        }
+        return rig.upstream.answer(request);
+    });
+    rig.upstream.hold_motion(true);
+    rig.connect();
+    rig.driver->move_axis(0, 2.0);
+    rig.lose();
+    REQUIRE(rig.upstream.axis_moving(0));
+    step = Step::SecondAxisFails;
+    require_alpaca_error([&] { rig.driver->set_connected(true); }, AlpacaError::DriverException);
+    REQUIRE_FALSE(rig.upstream.axis_moving(0));  // its own stop was taken before the next one failed
+    step = Step::AllRefused;
+    rig.connect();
+    step = Step::Script;
+    const std::size_t from = rig.upstream.puts().size();
+    rig.driver.reset();
+    CHECK(rig.puts_from(from).empty());
+}
+
 // Falsified by: remotealpaca_telescope_driver.cpp:1177 stop_move_axis_caps' `cap->cancel_all_and_join()` removed (the
 // cap of a move still running stays parked on the clock after the Disconnect).
 TEST_CASE("Remote Alpaca Telescope Disconnect - the cap of a move still running is joined",

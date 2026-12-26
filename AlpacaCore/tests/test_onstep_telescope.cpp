@@ -2612,9 +2612,12 @@ TEST_CASE("OnStep Telescope Driver - Park while parking and FindHome while homin
         mount->parking = false;
         mount->homing = true;
     }
-    REQUIRE_NOTHROW(on_clock(*mount, *driver, [&] { driver->find_home(); }));
+    // A home already running is not started again; Slewing follows its 'h' (a handset's home has no watch), so no
+    // settle loop: that mount homes for ever.
+    REQUIRE_NOTHROW(driver->find_home());
     CHECK(mount->count(":hC#") == 0);
     CHECK(mount->count(":Q") == 0);
+    CHECK(driver->get_slewing());
 
     driver->set_connected(false);
 }
@@ -6238,8 +6241,12 @@ TEST_CASE("OnStep Telescope Driver - an AbortSlew during a home search is checke
     }
 }
 
-// OnStep's FindHome is :hC#, a slew to the stored home; the driver cannot see optional OnStepX home sensors.
-TEST_CASE("OnStep Telescope Driver - findhomeissensorsearch is false", "[onstep][telescope][unit][findhome-sensor]") {
+// OnStep's FindHome is :hC#. The driver cannot read whether OnStepX was built with home switches, so until a status
+// shows a switch home it reports a slew to the stored home (the cases that see one are in
+// test_onstep_telescope_park_home_watch.cpp). Falsified by: onstep_telescope_driver.cpp action() answering
+// `sensor_search` true (the action reads a sensor search before any home).
+TEST_CASE("OnStep Telescope Driver - findhomeissensorsearch is false before a switch home is seen",
+          "[onstep][telescope][unit][findhome-sensor]") {
     auto mount = std::make_shared<ParkHomeFake>();
     alpacacore::test::FakeMountServer server([mount](const std::string& chunk) { return mount->reply(chunk); });
     REQUIRE(server.ok());

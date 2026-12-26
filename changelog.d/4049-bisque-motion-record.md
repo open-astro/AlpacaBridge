@@ -1,0 +1,4 @@
+### Fixed
+
+- **Bisque: Slewing stays true while a FindHome or Park still moves the mount** (Bisque telescope, issue #4049): Tracking or Unpark during a FindHome ended the driver's record of it, and so did a command that TheSkyX refused during a FindHome or Park. Slewing then read false while the mount moved, AtHome or AtPark never read true, and the 300 s limit was gone. The driver now watches the motion to its end. If the mount stops within 5 s of a command that may have ended the FindHome, AtHome raises an error that says to send FindHome again. Not checked on hardware.
+- **Bisque: a command no longer goes out after a Disconnect and a Connect** (Bisque telescope, issue #4049): a slew, Park, MoveAxis or other command that waited for the link could reach the mount in the next session. It now fails with NotConnected. A stop still goes out.

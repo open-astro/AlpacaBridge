@@ -238,6 +238,62 @@ TEST_CASE("Celestron async - a GOTO the hand controller never acknowledges surfa
     driver->set_connected(false);
 }
 
+// #4050: while an async slew or its landing check owns the mount, SyncToCoordinates must be refused with
+// InvalidOperation so it cannot shift coordinates out from under await_landing() and cause a false far miss.
+TEST_CASE("Celestron async - SyncToCoordinates is refused while a slew is in progress (#4050)",
+          "[celestron][telescope][async][slewfailure]") {
+    auto st = make_handset();
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver =
+        alpacacore::vendor::celestron::create_celestron_telescope(0, endpoint(server.port(), kUnansweredTimeoutMs));
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+
+    st->goto_never_ends.store(true);
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(no_flip_ra_hours(), 20.0));
+    REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
+    REQUIRE(read_slewing(*driver) == SlewingRead::True);
+    const int syncs_before = st->received('s').load() + st->received('S').load();
+    require_alpaca_error([&] { driver->sync_to_coordinates(no_flip_ra_hours() + 0.5, 20.0); },
+                         alpacacore::AlpacaError::InvalidOperation);
+    CHECK(st->received('s').load() + st->received('S').load() == syncs_before);
+    st->goto_never_ends.store(false);
+    driver->set_connected(false);
+}
+
+// #4050: the same for the blocking SlewToCoordinates, which runs on its caller's thread and holds no slew slot: a Sync
+// from another client is refused until the call returns, and accepted after it.
+TEST_CASE("Celestron async - SyncToCoordinates is refused while a blocking slew runs (#4050)",
+          "[celestron][telescope][async][slewfailure]") {
+    auto st = make_handset();
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver =
+        alpacacore::vendor::celestron::create_celestron_telescope(0, endpoint(server.port(), kUnansweredTimeoutMs));
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+
+    const auto syncs = [&] { return st->received('s').load() + st->received('S').load(); };
+    const double ra = no_flip_ra_hours();
+    st->goto_never_ends.store(true);
+    std::optional<std::string> slew_error;
+    std::thread slewer([&] { slew_error = thrown_by([&] { driver->slew_to_coordinates(ra, 20.0); }); });
+    const bool dispatched = wait_until([&] { return st->goto_count.load() > 0; }, 5s);
+    const int syncs_before = syncs();
+    const auto refused = alpacacore::test::error_code_of([&] { driver->sync_to_coordinates(ra, 20.0); });
+    const int syncs_after = syncs();
+    st->goto_never_ends.store(false);
+    slewer.join();
+    REQUIRE(dispatched);
+    CHECK(refused == alpacacore::AlpacaError::InvalidOperation);
+    CHECK(syncs_after == syncs_before);
+    CHECK(slew_error.value_or("") == "");
+
+    CHECK(read_slewing(*driver) == SlewingRead::False);
+    CHECK_NOTHROW(driver->sync_to_coordinates(ra, 20.0));
+    CHECK(syncs() == syncs_before + 1);
+    driver->set_connected(false);
+}
+
 TEST_CASE("Celestron MoveAxis - failed dispatch preserves a stored slew error",
           "[celestron][telescope][async][slewfailure]") {
     auto st = make_handset();

@@ -17,8 +17,12 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <string>
+#include <system_error>
 #include <utility>
 
 #include "../src/catalog/builtin_descriptors.h"
@@ -776,4 +780,59 @@ TEST_CASE(
     thermal_switch.close();  // the last holder of an open that is already closed
     CHECK(fake::state().count("POACloseCamera") == closes + 1);
     CHECK_NOTHROW(fake::reset());
+}
+
+// Issue #3897: camera_left_usb() has no failed call behind it, so it answers true only when every Player One device
+// recorded at the open has gone or been renumbered.
+// Falsified by: playerone_sdk_wrapper.cpp camera_left_usb() asking changed() instead of all_changed(), or answering for
+// a camera with no open.
+TEST_CASE("Player One camera wrapper - a camera left USB only when every recorded device did (#3897)",
+          "[playerone][camera-c-api][issue3897]") {
+    namespace fs = std::filesystem;
+    std::string pattern = (fs::temp_directory_path() / "alpacacore-poa-usb-XXXXXX").string();
+    REQUIRE(mkdtemp(pattern.data()) != nullptr);
+    const fs::path root = pattern;
+    auto& wrapper = PlayerOneSDKWrapper::instance();
+    wrapper.set_sysfs_root_for_testing(root);
+    // The sysfs root is process-wide: put it back on every exit, a failed REQUIRE included.
+    struct RestoreSysfs {
+        fs::path root;
+        ~RestoreSysfs() {
+            PlayerOneSDKWrapper::instance().set_sysfs_root_for_testing("/sys");
+            std::error_code ec;
+            fs::remove_all(root, ec);
+        }
+    } restore{root};
+    const auto plug = [&](const char* port, const char* devnum) {
+        const fs::path device = root / "bus" / "usb" / "devices" / port;
+        fs::create_directories(device);
+        std::ofstream(device / "idVendor") << "a0a0\n";
+        std::ofstream(device / "devnum") << devnum << '\n';
+    };
+    const auto unplug = [&](const char* port) { fs::remove_all(root / "bus" / "usb" / "devices" / port); };
+    fake::reset();
+    add_camera();
+
+    plug("8-1", "4");
+    CHECK_FALSE(wrapper.camera_left_usb(kCameraId));  // never opened
+    {
+        OpenCamera open(wrapper);
+        CHECK_FALSE(wrapper.camera_left_usb(kCameraId));
+        unplug("8-1");
+        CHECK(wrapper.camera_left_usb(kCameraId));
+        plug("8-1", "5");  // back, renumbered: the open is still the old plug's
+        CHECK(wrapper.camera_left_usb(kCameraId));
+    }
+    CHECK_FALSE(wrapper.camera_left_usb(kCameraId));  // closed again
+
+    plug("1-2", "7");  // a Phoenix wheel or a guide camera beside it
+    {
+        OpenCamera open(wrapper);  // a fresh open records the new plug
+        CHECK_FALSE(wrapper.camera_left_usb(kCameraId));
+        plug("1-2", "8");
+        CHECK(wrapper.camera_replugged(kCameraId));
+        CHECK_FALSE(wrapper.camera_left_usb(kCameraId));
+        unplug("8-1");
+        CHECK(wrapper.camera_left_usb(kCameraId));
+    }
 }

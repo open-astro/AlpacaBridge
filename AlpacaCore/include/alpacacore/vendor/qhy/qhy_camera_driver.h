@@ -109,7 +109,8 @@ struct QhyCameraSeams {
 
     /// The PulseGuide slot (#2887). Set it before the first PulseGuide.
     util::TestSpawn pulse_spawn;
-    /// The telemetry poll's slot (#2887). Set it before the connect that starts the poll.
+    /// The slot of the 1 s poll (#2887): the telemetry of a cooled camera, the USB check of an uncooled one (#3897).
+    /// Set it before the connect that starts the poll.
     util::TestSpawn telemetry_spawn;
 };
 
