@@ -170,11 +170,12 @@ fetch() {
 # run_dpkg <arguments...>: 2 when another program held dpkg's lock, so that
 # nothing was done; 1 after any other failure. dpkg names that program: "dpkg
 # frontend lock was locked by <program> process with pid <n>", or "by another process".
+# It does that first of all: later such a line is of a package's script that calls dpkg.
 run_dpkg() {
     local from
     from="$(stat -c %s "$LOG")"
     dpkg --force-confold "$@" </dev/null && return 0
-    ! tail -c "+$((from + 1))" "$LOG" | grep -q ' was locked by ' || return 2
+    [[ "$(tail -c "+$((from + 1))" "$LOG" | head -n 1)" != *' was locked by '* ]] || return 2
     return 1
 }
 # while_locked <command...>: a run_dpkg, tried again as long as it is locked out:
@@ -969,15 +970,16 @@ must_answer() {
 
 # apt_install <package...>: brings these to their new version, from what was
 # downloaded. No time limit, and in the foreground: a stop signal waits until
-# dpkg is done.
+# dpkg is done. Another package tool gets as long to finish as everywhere here.
+# While apt waits for that it names the lock too, so only its error counts.
 apt_install() {
     local from
     name_all "$@"
     from="$(stat -c %s "$LOG")"
-    apt-get "${APT_OPTS[@]}" "${INSTALL[@]}" --no-remove --no-download && return
+    apt-get "${APT_OPTS[@]}" -o DPkg::Lock::Timeout="$DPKG_LOCK_WAIT" "${INSTALL[@]}" --no-remove --no-download && return
     OUTPUT="$(tail -c "+$((from + 1))" "$LOG")"
     case "$OUTPUT" in
-        *"Could not get lock"*) fail_locked ;;
+        *"E: Could not get lock"* | *"E: Unable to acquire the dpkg"* | *"E: Unable to lock"*) fail_locked ;;
     esac
     fail_if_disk_full
     fail apt_refused "The package manager could not install the new parts."

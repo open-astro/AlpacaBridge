@@ -407,6 +407,8 @@ case_update_one_part_that_does_not_start() {
   check "AlpacaBridge ran all the time" same_bridge
 }
 case_update_a_package_script_fails() {
+  # apt had to wait for the lock before, which is not the reason.
+  lock_before apt-get '*openastro-guider=3.1.1*--no-download*' 4
   goes_back script-fails apt_refused
 }
 case_update_no_old_package() {
