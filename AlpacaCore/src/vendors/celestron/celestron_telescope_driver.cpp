@@ -1346,7 +1346,7 @@ public:
         // Asynchronous: returns immediately, client polls Slewing/AtHome. The initiator lock held here keeps any
         // other initiator out while mutex_ is free for the exchange.
         try {
-            send_motion_locked(
+            send_over_jogs_locked(
                 lock, [] { return true; },
                 [] {
                     auto& protocol = CelestronProtocolWrapper::instance();
@@ -1354,8 +1354,6 @@ public:
                     protocol.level_start(1);
                 });
         } catch (const std::exception& ex) {
-            // TODO: a jog flag with no running cap (cap restart where a jog flag is left set): the claim cancelled the
-            // cap bodies and this refused home leaves the flags, so that jog has no 60 s limit until it is renewed.
             fail_home(lock, std::string("FindHome dispatch failed: ") + ex.what());
             throw AlpacaException(last_slew_error_);
         }
@@ -1363,11 +1361,6 @@ public:
         homing_ = true;
         at_home_ = false;
         home_started_at_ = clock_.now();  // #2823: the home-search bound runs from the command
-        // The home took both axes from any jog (claim_slew_locked() cancelled the caps), so no jog is left to report:
-        // as Park and the slews clear them once their command is out. Slewing would otherwise stay true after the
-        // home lands (#2651).
-        manual_axis_slewing_[0] = false;
-        manual_axis_slewing_[1] = false;
         set_slewing_locked(true);
         // homing_ reports Slewing from here on, so the hold of a GOTO this call took over ends here: a home that lands
         // inside that hold reads false at once (decision 0022 rule 2). Not at the claim: the hold keeps Slewing true
@@ -1398,7 +1391,6 @@ public:
         bool prev_slewing = false;
         bool prev_homing = false;
         bool prev_at_home = false;
-        bool prev_manual[2] = {false, false};
         util::MotionClaim superseded;
         util::MotionClaim park_claim;
         {
@@ -1429,14 +1421,10 @@ public:
             prev_slewing = slewing_cached_;
             prev_homing = homing_;
             prev_at_home = at_home_;
-            prev_manual[0] = manual_axis_slewing_[0];
-            prev_manual[1] = manual_axis_slewing_[1];
             // Publish the slewing state before the task starts so a poller
             // never sees Slewing false between Park returning and dispatch.
             set_slewing_locked(true);
             slew_hold_.arm(clock_.now(), std::chrono::seconds(8));
-            manual_axis_slewing_[0] = false;
-            manual_axis_slewing_[1] = false;
             homing_ = false;
             at_home_ = false;
             // open-astro#575: a fresh initiator is a clean start -- a client
@@ -1524,11 +1512,6 @@ public:
                 set_slewing_locked(prev_slewing);
                 homing_ = prev_homing;
                 at_home_ = prev_at_home;
-                // TODO: a jog flag with no running cap (cap restart where a restored jog flag is set): the cap bodies
-                // were cancelled when the claim took the axes, so a restored jog has no 60 s limit until it is
-                // renewed.
-                manual_axis_slewing_[0] = prev_manual[0];
-                manual_axis_slewing_[1] = prev_manual[1];
                 slew_hold_.clear();
                 keep_pending_stop_locked(superseded);  // the park goto never went out
             });
@@ -1642,10 +1625,10 @@ public:
 
     // ── The MoveAxis cap (#2409, #2651, #3304) ───────────────────────────────────────────────────────────────────
     // util::MoveAxisCap owns the per-axis slots, the start guard and the deadline run. The driver supplies one start's
-    // body, which carries the MoveAxis's claim: the body owns the move only while that claim holds (a renewal, a stop,
-    // a slew, Park, FindHome or AbortSlew takes the axis), and its stop goes through the send gate
-    // (send_motion_locked()), so a command that landed first is never followed by it. The stop takes no
-    // initiator_mutex_: set_connected() joins the bodies while it holds that lock.
+    // body, which carries the MoveAxis's claim: the body owns the move only while the axis still jogs under that claim
+    // (a renewal replaces it; an answered stop ends the jog, that of a slew, Park or FindHome included), and its stop
+    // goes through the send gate (send_motion_locked()), so a command that landed first is never followed by it. The
+    // stop takes no initiator_mutex_: set_connected() joins the bodies while it holds that lock.
     // Starts the cap body of `ticket`. Call with mutex_ released; the MoveAxis still holds initiator_mutex_.
     void start_move_axis_cap(const util::MoveAxisCap::Ticket& ticket, const util::MotionClaim& claim) {
         const int axis = ticket.axis;
@@ -1689,10 +1672,12 @@ public:
         CelestronProtocolWrapper::instance().move_axis_variable_rate(axis, 0.0);
     }
 
-    // True while the cap body of `axis` still owns its move: connected, not cancelled or superseded, no newer command
-    // took the axis (its claim holds) and the axis still jogs. Caller holds mutex_.
+    // True while the cap body of `axis` still owns its move: connected, not cancelled or superseded, no newer MoveAxis
+    // on the axis and the axis still jogs. Caller holds mutex_.
+    // #4014: a stop, slew, Park or FindHome takes the axis before its stop goes out, so that does not end the cap. A
+    // stop the mount answered clears the jog flag and cancels the body, and one that failed does neither.
     bool move_axis_cap_owns_locked(int axis, const util::MotionClaim& claim, const util::OperationContext& ctx) const {
-        return connected_ && ctx.stop_reason() == util::StopReason::None && !lost_locked(claim) &&
+        return connected_ && ctx.stop_reason() == util::StopReason::None && same_claim(move_axis_claim_[axis], claim) &&
                manual_axis_slewing_[axis];
     }
 
@@ -1775,16 +1760,20 @@ public:
         if (!move_axis_cap_owns_locked(axis, claim, ctx)) {
             return;  // a newer command, a stop, AbortSlew or a disconnect owns the axis
         }
-        last_home_error_.clear();
-        last_slew_error_ = text;
+        // #4014: a slew, Park or FindHome that waits to stop this jog owns both axes and the error text by now.
+        const bool replaced = motion_owner_.slew_running() && !lost_locked(slew_claim_);
+        if (!replaced) {
+            last_home_error_.clear();
+            last_slew_error_ = text;
+        }
         if (outcome == util::MoveAxisCap::Outcome::StopFailed) {
-            ALPACA_LOG_WARN("Celestron", last_slew_error_);
+            ALPACA_LOG_WARN("Celestron", text);
             return;
         }
         move_axis_leases().note_axis_stopped(axis);  // #2856: the book's MoveAxis ends with the driver's jog
-        motion_owner_.cancel(cap_stop_axes_locked(axis));
-        manual_axis_slewing_[axis] = false;
-        ALPACA_LOG_INFO("Celestron", last_slew_error_);
+        if (!replaced) motion_owner_.cancel(cap_stop_axes_locked(axis));
+        end_jog_locked(axis);
+        ALPACA_LOG_INFO("Celestron", text);
     }
 
     // An initiator that took the mount from claim `superseded` (live_slew_claim_locked() before its claim) and then
@@ -1832,6 +1821,7 @@ public:
         parking_ = false;
         if (stop_error.empty()) {
             set_slewing_locked(false);
+            end_jogs_locked();  // of a Park that failed before its GOTO (#4014)
         } else {
             last_slew_error_ =
                 message + "; stopping after failure failed: " + stop_error + "; the mount may still be moving";
@@ -1857,6 +1847,7 @@ public:
         }
         if (stop_error.empty()) {
             if (!verify_stop) set_slewing_locked(false);
+            end_jogs_locked();  // of a slew that failed before its GOTO (#4014)
         } else {
             last_slew_error_ =
                 message + "; stopping after failure failed: " + stop_error + "; the mount may still be moving";
@@ -1889,16 +1880,15 @@ public:
     // first answered or not). The command may have reached the mount with its reply lost, so the mount is stopped as
     // fail_slew() stops it for the async body, with mutex_ free for the stops, before the error goes to the client.
     // An answered stop ends Slewing and the hold (decision 0022 rule 2), and with them the MoveAxis or FindHome this
-    // slew took over: the blocking slew clears manual_axis_slewing_ and homing_ only once its GOTO is out, so they
-    // are cleared here as AbortSlew clears them after its answered stops. A stop that fails keeps Slewing true and
+    // slew took over: homing_ ends only once the GOTO is out, and a jog once its own stop is answered, so they are
+    // cleared here as AbortSlew clears them after its answered stops. A stop that fails keeps Slewing true and
     // stores the failure, because the mount may still be moving. The blocking caller retains
     // initiator_mutex_ across both the dispatch and the cleanup, so another initiator cannot take the axes here.
     void stop_after_failed_goto_locked(std::unique_lock<std::mutex>& lock, const std::string& message) {
         const std::string stop_error = stop_park_slew(lock, [] { return true; });
         if (stop_error.empty()) {
             homing_ = false;
-            manual_axis_slewing_[0] = false;
-            manual_axis_slewing_[1] = false;
+            end_jogs_locked();
             set_slewing_locked(false);
         } else {
             last_home_error_.clear();
@@ -1939,8 +1929,9 @@ public:
         const util::MotionClaim claim = slew_claim_;  // the FindHome's own
         slew_hold_.clear();
         begin_home_failure_locked(message);
-        finish_home_failure_locked(claim, message,
-                                   stop_park_slew(lock, [this, &claim] { return !lost_locked(claim); }));
+        const std::string stop_error = stop_park_slew(lock, [this, &claim] { return !lost_locked(claim); });
+        finish_home_failure_locked(claim, message, stop_error);
+        if (stop_error.empty() && !lost_locked(claim)) end_jogs_locked();
     }
 
     // The two halves of fail_home, for the status poll, which sends the stop between them with mutex_ free
@@ -2247,7 +2238,6 @@ public:
         bool displaced = false;
         bool prev_slewing = false;
         bool prev_at_home = false;
-        bool prev_manual[2] = {false, false};
         util::MotionClaim superseded;
         bool verify_pier = false;
         {
@@ -2283,8 +2273,6 @@ public:
             drop_poll_in_flight_locked();
             prev_slewing = slewing_cached_;
             prev_at_home = at_home_;
-            prev_manual[0] = manual_axis_slewing_[0];
-            prev_manual[1] = manual_axis_slewing_[1];
             set_slewing_locked(true);
             // open-astro#575: a fresh initiator is a clean start -- a client
             // that retries a rejected goto must not be told the OLD goto
@@ -2295,8 +2283,6 @@ public:
             target_dec_degrees_ = dec;
             target_ra_set_ = true;
             target_dec_set_ = true;
-            manual_axis_slewing_[0] = false;
-            manual_axis_slewing_[1] = false;
             parked_ = false;
             at_home_ = false;
         }
@@ -2312,7 +2298,7 @@ public:
                     // command, and a body that lost the slot before the gate sends nothing.
                     std::unique_lock<std::mutex> lock(mutex_);
                     try {
-                        const bool sent = send_motion_locked(
+                        const bool sent = send_over_jogs_locked(
                             lock, [&] { return body_owns_locked(ctx); },
                             [&] {
                                 auto& protocol = CelestronProtocolWrapper::instance();
@@ -2457,11 +2443,6 @@ public:
             [&] {
                 set_slewing_locked(prev_slewing);
                 at_home_ = prev_at_home;
-                // TODO: a jog flag with no running cap (cap restart where a restored jog flag is set): the cap bodies
-                // were cancelled when the claim took the axes, so a restored jog has no 60 s limit until it is
-                // renewed.
-                manual_axis_slewing_[0] = prev_manual[0];
-                manual_axis_slewing_[1] = prev_manual[1];
                 slew_hold_.clear();
                 keep_pending_stop_locked(superseded);  // the goto never went out
             });
@@ -2608,6 +2589,7 @@ public:
                 // running.
                 if (stop_error.empty()) {
                     set_slewing_locked(false);
+                    end_jogs_locked();  // of a Park that had not sent its GOTO (#4014)
                 }
                 slew_hold_.clear();
             }
@@ -2655,8 +2637,10 @@ public:
         // #3306: so does a stop while a GOTO or FindHome that a jog took one axis from still drives the other.
         const bool stop_goto = !moving && (motion_owner_.slew_running() || leftover_axes_locked() != 0);
         // The GOTO or FindHome still moves only while Slewing reads it so and it has not failed: a landed one waits for
-        // its blocking caller only, and a failed one is stopped by its own body (#575).
-        const bool takes_slew = moving && motion_owner_.slew_running() && slewing_cached_ && last_slew_error_.empty();
+        // its blocking caller only, and a failed one is stopped by its own body (#575). A jog flag means that neither
+        // was sent yet: it goes with the stop in front of them (#4014).
+        const bool takes_slew = moving && motion_owner_.slew_running() && slewing_cached_ && last_slew_error_.empty() &&
+                                !manual_axis_slewing_[0] && !manual_axis_slewing_[1];
         const bool verify_stop = stop_goto && motion_to_verify_locked();
         claim_slew_slot_locked();  // supersedes a slew body in flight; it is not joined
         // #2263: a moving MoveAxis takes its own axis, superseding the slew, Park or FindHome (they own both axes) and
@@ -2687,7 +2671,7 @@ public:
                 throw AlpacaException("MoveAxis stop failed: " + stop_error, AlpacaError::DriverException);
             }
             homing_ = false;
-            manual_axis_slewing_[1 - axis] = false;
+            end_jog_locked(1 - axis);
         }
 
         set_slewing_locked(false);
@@ -3308,6 +3292,16 @@ private:
         return displaced;
     }
 
+    // The jog of `axis` and its cap end only once a stop is answered or the session is over (#4014). Under mutex_.
+    void end_jog_locked(int axis) const {
+        manual_axis_slewing_[axis] = false;
+        move_axis_cap_.cancel(axis);
+    }
+    void end_jogs_locked() const {
+        end_jog_locked(0);
+        end_jog_locked(1);
+    }
+
     // A slew, Park or FindHome: claims the slew slot and both axes (#2263), which supersedes both pulses as well.
     // Their bodies are woken, never joined (decision 0006 rule 3); each checks its claim under mutex_ before a chunk.
     // The pulse windows close in this same locked step, not before the initiator's own checks: a command those checks
@@ -3316,8 +3310,7 @@ private:
     // read) still ends the pulse when it throws, as it did before #2263.
     bool claim_slew_locked() {
         const bool displaced = claim_slew_slot_locked();
-        slew_claim_ = motion_owner_.claim(util::MotionCommand::Slew);
-        move_axis_cap_.cancel_all();  // the slew took both axes: no cap has a move left to stop
+        slew_claim_ = motion_owner_.claim(util::MotionCommand::Slew);  // a jog runs on: send_over_jogs_locked()
         pulse_ops_[0].cancel();
         pulse_ops_[1].cancel();
         clear_pulse_guiding_locked();
@@ -3382,6 +3375,46 @@ private:
         return true;
     }
 
+    // The first command of a slew, Park or FindHome, through the send gate. #4014: a refused or lost command ends no
+    // jog, so the jogs it replaces are stopped first, in the same step. Throws when a stop was not answered. Returns
+    // whether `fn` ran: not for a sender that lost the mount before or during the stops.
+    template <typename Owns, typename Fn>
+    bool send_over_jogs_locked(std::unique_lock<std::mutex>& lock, Owns&& owns, Fn&& fn) {
+        std::array<std::optional<util::MotionClaim>, 2> jogs;
+        bool sent = false;
+        send_motion_locked(
+            lock,
+            [&] {
+                for (const int axis : {0, 1}) {
+                    jogs[axis].reset();
+                    if (manual_axis_slewing_[axis]) jogs[axis] = move_axis_claim_[axis];
+                }
+                return owns();
+            },
+            [&] {
+                if ((jogs[0] || jogs[1]) && !end_replaced_jogs(jogs, owns)) return;
+                fn();
+                sent = true;
+            });
+        return sent;
+    }
+
+    // With mutex_ free, inside the send gate. A newer MoveAxis waits behind the gate, but its claim is on the axis: its
+    // jog is not one of these.
+    bool end_replaced_jogs(const std::array<std::optional<util::MotionClaim>, 2>& jogs,
+                           const std::function<bool()>& owns) {
+        const std::string stop_error = stop_park_slew_wire();
+        if (!stop_error.empty()) {
+            throw AlpacaException("the running MoveAxis could not be stopped: " + stop_error,
+                                  AlpacaError::DriverException);
+        }
+        const std::lock_guard<std::mutex> state(mutex_);
+        for (const int axis : {0, 1}) {
+            if (jogs[axis] && same_claim(*jogs[axis], move_axis_claim_[axis])) end_jog_locked(axis);
+        }
+        return owns();
+    }
+
     // Call without mutex_ held. Starts `body` on the slew slot. The initiator claimed the slot
     // (claim_slew_slot_locked()) and published its flags before this; when the slot refuses (no thread),
     // `rollback_locked` undoes the flags, hands back a pending failure stop (keep_pending_stop_locked) and the
@@ -3410,7 +3443,8 @@ private:
         const std::string stop_error = stop_park_slew(lock, [] { return true; });
         if (stop_error.empty()) {
             set_slewing_locked(false);
-        } else {
+            end_jogs_locked();
+        } else {  // a jog may still run: it keeps its flag and its cap (#4014)
             ALPACA_LOG_ERROR("Celestron",
                              "stop after refused slew start failed: " + stop_error + "; the mount may still be moving");
         }
@@ -3418,9 +3452,6 @@ private:
         parking_ = false;
         motion_owner_.cancel(util::MotionOwner::kBothAxes);
         slew_hold_.clear();
-        manual_axis_slewing_[0] = false;
-        manual_axis_slewing_[1] = false;
-        move_axis_cap_.cancel_all();
     }
 
 public:
@@ -4685,7 +4716,7 @@ private:
         run_slew_dispatch_hook(lock);  // test seam: an initiator lands between the flip decision and the GOTO
         bool sent = false;
         try {
-            sent = send_motion_locked(lock, still_mine, [&] {
+            sent = send_over_jogs_locked(lock, still_mine, [&] {
                 auto& protocol = CelestronProtocolWrapper::instance();
                 if (hc) {
                     protocol.goto_ra_dec_raw(ra_raw_target, dec_raw_target, precise);
@@ -4713,8 +4744,6 @@ private:
         target_dec_degrees_ = dec;
         target_ra_set_ = true;
         target_dec_set_ = true;
-        manual_axis_slewing_[0] = false;
-        manual_axis_slewing_[1] = false;
         parked_ = false;
         at_home_ = false;
         homing_ = false;
