@@ -2456,7 +2456,7 @@ TEST_CASE("Celestron FindHome - the failure stops are skipped when a new goto to
 // stay pending and go out on a later poll tick, once the sync is done.
 TEST_CASE("Celestron FindHome - the failure stops still go out when a sync held the initiator lock",
           "[celestron][telescope][snapshot][iolock]") {
-    enum class Next { Poll, Reconnect, GotoThenReconnect, AbortThenRefusedPark };
+    enum class Next : std::uint8_t { Poll, Reconnect, GotoThenReconnect, AbortThenRefusedPark };
     const auto next = GENERATE(Next::Poll, Next::Reconnect, Next::GotoThenReconnect, Next::AbortThenRefusedPark);
     const bool reconnects = next == Next::Reconnect || next == Next::GotoThenReconnect;
     CAPTURE(next);

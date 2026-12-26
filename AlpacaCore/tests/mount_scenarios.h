@@ -823,50 +823,52 @@ private:
             {Scenario::VerifiedStopOwesNothing,
              "A Connect after a verified stop or the stop of a Disconnect sends no stop (#4029)",
              [make](MountSequence&, const ScenarioTable&) {
-                 for (const std::string& stop :
-                      std::vector<std::string>{"AbortSlew of a GOTO", "AbortSlew", "MoveAxis 0", "time limit",
-                                               "second AbortSlew", "Disconnect", "time limit of the other axis"}) {
-                     CAPTURE(stop);
-                     const auto m = make();
-                     m->connect();
-                     m->driver().set_move_axis_time_limit(std::chrono::seconds(5));
-                     if (stop == "AbortSlew of a GOTO") {
-                         m->go_to(m->state());
-                         m->abort(false);
-                     } else {
-                         if (stop == "time limit of the other axis") {
-                             m->jog(0);
-                             m->driver().set_move_axis_time_limit(std::chrono::seconds(300));
-                             (void)m->until([] { return false; }, std::chrono::seconds(1));
-                         }
-                         m->jog(1);
-                         if (stop == "time limit of the other axis") {
-                             (void)m->until([] { return false; }, std::chrono::seconds(8));  // the check has ended
-                             REQUIRE_FALSE(m->state().axis_moving[0]);  // TheSkyX stops the other axis too
-                             end_jog(*m, "Disconnect", 1);
-                         } else if (stop == "second AbortSlew") {  // no check has verified the first one
-                             m->miss_stops(true);
-                             end_jog(*m, "AbortSlew", 1);
-                             REQUIRE(m->until(
-                                 [&] { return error_code_of([&] { (void)m->driver().get_slewing(); }) != 0; }));
-                             m->miss_stops(false);
-                             end_jog(*m, "AbortSlew", 1);
+                 for (int axis : {0, 1}) {
+                     for (const std::string& stop :
+                          std::vector<std::string>{"AbortSlew of a GOTO", "AbortSlew", "MoveAxis 0", "time limit",
+                                                   "second AbortSlew", "Disconnect", "time limit of the other axis"}) {
+                         CAPTURE(stop, axis);
+                         const auto m = make();
+                         m->connect();
+                         m->driver().set_move_axis_time_limit(std::chrono::seconds(5));
+                         if (stop == "AbortSlew of a GOTO") {
+                             m->go_to(m->state());
+                             m->abort(false);
                          } else {
-                             end_jog(*m, stop, 1);
+                             if (stop == "time limit of the other axis") {
+                                 m->jog(1 - axis);
+                                 m->driver().set_move_axis_time_limit(std::chrono::seconds(300));
+                                 (void)m->until([] { return false; }, std::chrono::seconds(1));
+                             }
+                             m->jog(axis);
+                             if (stop == "time limit of the other axis") {
+                                 (void)m->until([] { return false; }, std::chrono::seconds(8));  // the check has ended
+                                 REQUIRE_FALSE(m->state().axis_moving[1 - axis]);  // TheSkyX stops the other axis too
+                                 end_jog(*m, "Disconnect", axis);
+                             } else if (stop == "second AbortSlew") {  // no check has verified the first one
+                                 m->miss_stops(true);
+                                 end_jog(*m, "AbortSlew", axis);
+                                 REQUIRE(m->until(
+                                     [&] { return error_code_of([&] { (void)m->driver().get_slewing(); }) != 0; }));
+                                 m->miss_stops(false);
+                                 end_jog(*m, "AbortSlew", axis);
+                             } else {
+                                 end_jog(*m, stop, axis);
+                             }
+                             // Slewing raises why the driver ended a jog at its limit, once the stop is verified.
+                             REQUIRE(m->until([&] {
+                                 bool slewing = true;
+                                 const int code = error_code_of([&] { slewing = m->driver().get_slewing(); });
+                                 return !MountSequence::moving(m->state()) && (code != 0 || !slewing);
+                             }));
                          }
-                         // Slewing raises why the driver ended a jog at its limit, once the stop is verified.
-                         REQUIRE(m->until([&] {
-                             bool slewing = true;
-                             const int code = error_code_of([&] { slewing = m->driver().get_slewing(); });
-                             return !MountSequence::moving(m->state()) && (code != 0 || !slewing);
-                         }));
+                         // The check of the stop ends. After an AbortSlew, that is before two polls show rest.
+                         const bool aborted = stop.find("AbortSlew") != std::string::npos;
+                         (void)m->until([] { return false; }, std::chrono::seconds(aborted ? 1 : 3));
+                         m->call([&] { m->driver().set_connected(false); });
+                         m->other_client_slews();
+                         require_connect_leaves_slew(*m);
                      }
-                     // The check of the stop ends. After an AbortSlew that is before two polls show the mount at rest.
-                     const bool aborted = stop.find("AbortSlew") != std::string::npos;
-                     (void)m->until([] { return false; }, std::chrono::seconds(aborted ? 1 : 3));
-                     m->call([&] { m->driver().set_connected(false); });
-                     m->other_client_slews();
-                     require_connect_leaves_slew(*m);
                  }
              }},
             {Scenario::ObeyedStopOwesNothing,
