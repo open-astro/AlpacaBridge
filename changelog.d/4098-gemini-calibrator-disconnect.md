@@ -1,0 +1,1 @@
+- **Gemini flat panel**: `CalibratorChanging` and `CalibratorState` now re-check the connection after reading any kept failure, raising `NotConnected` instead of returning `false`/`Ready`/`Off` when the link ends during the read (#4098).
