@@ -5754,7 +5754,7 @@ namespace {
 struct OnStepStopFault {
     std::atomic<bool> on{false};
     std::atomic<int> failed{0};
-    explicit OnStepStopFault(std::string prefix = ":Q") {
+    explicit OnStepStopFault(const std::string& prefix = ":Q") {
         alpacacore::vendor::onstep::detail::set_send_fault_for_testing([this, prefix](const std::string& command) {
             if (!on.load() || command.rfind(prefix, 0) != 0) return 0;
             ++failed;
