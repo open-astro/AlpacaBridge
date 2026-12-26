@@ -4231,11 +4231,8 @@ private:
     // The Tracking refusal of a slew or a flip: while a limit switch is open it names that too. OnStepX does not always
     // turn tracking off for a switch, so the text only adds the switch to a refusal Tracking already caused.
     std::string tracking_required_text_locked(const char* who) const {
-        std::string text = std::string(who) + " requires Tracking to be true";
-        if (limit_switch_open_locked()) {
-            text += stop_code_suffix(3, limit_stop_reason(3));
-        }
-        return text;
+        return std::string(who) + " requires Tracking to be true" +
+               (limit_switch_open_locked() ? stop_code_suffix(3, limit_stop_reason(3)) : std::string());
     }
 
     // ── Rates (OnStepX tracking rate, rate offsets, pulse-guide rate) ──────────
