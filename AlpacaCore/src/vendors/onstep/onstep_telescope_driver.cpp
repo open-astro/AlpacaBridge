@@ -3666,10 +3666,13 @@ private:
         end_slew_claim_if_ended_locked(status);  // #2522
         // The first stop code any status shows while a coordinate GOTO runs: a limit that opens and closes again
         // before the mount has stopped is gone from the end frame (OnStepX rebuilds the code on every poll). OnStep 4.x
-        // latches its codes, so its end frame keeps them.
-        if (onstepx_ && goto_target_ && goto_worst_stop_code_ == 0 &&
+        // latches its codes, so its end frame keeps them. Only from a frame that shows this GOTO running, or after one
+        // did: a frame read between the :MS# and the mount starting can still carry a code left from before the GOTO.
+        // goto_seen_slewing_ alone is not set yet for the first running frame (the poll sets it after this call, once
+        // the frame is_slewing), so that frame is told by its own is_slewing.
+        if (onstepx_ && goto_target_ && (goto_seen_slewing_ || status.is_slewing) && goto_first_stop_code_ == 0 &&
             limit_stop_reason(status.general_error) != nullptr) {
-            goto_worst_stop_code_ = status.general_error;
+            goto_first_stop_code_ = status.general_error;
         }
         if (warned_stop_code_ != 0 && status.general_error != warned_stop_code_) {
             // Another code (or none): the next stop with a code is logged at WARN again (log_motion_stop_locked()).
@@ -4488,7 +4491,7 @@ private:
             },
             [](const Wire& protocol) { return protocol.slew_to_target(); });
         goto_target_ = util::MountPosition{ra, dec};  // #2406: its landing is judged against this
-        goto_worst_stop_code_ = 0;
+        goto_first_stop_code_ = 0;
         goto_seen_slewing_ = false;
         if (watched_motion_) {
             // #3756: a GOTO sent with tracking off (an Alt/Az slew) holds its target's hour angle, so its landing is
@@ -4677,6 +4680,7 @@ private:
             return false;
         }
         goto_target_ = util::MountPosition{ra, dec};  // its landing is judged against the corrected RA/Dec
+        goto_first_stop_code_ = 0;                    // a code the first GOTO showed is not this one's
         goto_seen_slewing_ = false;
         if (watched_motion_) {
             goto_commanded_at_ = watched_motion_->commanded_at;
@@ -5435,8 +5439,8 @@ private:
         std::snprintf(text, sizeof(text), "The GOTO ended %.0f arcsec from its target", miss);
         std::string why = text;
         // An end frame with no code, after a status showed one: the stop's cause (a limit that closed before the end).
-        if (limit_stop_reason(frame.status.general_error) == nullptr && goto_worst_stop_code_ != 0) {
-            why += stop_code_suffix(goto_worst_stop_code_, limit_stop_reason(goto_worst_stop_code_));
+        if (limit_stop_reason(frame.status.general_error) == nullptr && goto_first_stop_code_ != 0) {
+            why += stop_code_suffix(goto_first_stop_code_, limit_stop_reason(goto_first_stop_code_));
         }
         stop_goto_locked(why);
     }
@@ -6037,7 +6041,7 @@ private:
     mutable std::optional<util::MountPosition> goto_target_;
     // The first limit stop code a status showed while that GOTO ran (note_motion_end_locked()), 0 for none; reset with
     // each target. Under mutex_.
-    mutable int goto_worst_stop_code_ = 0;
+    mutable int goto_first_stop_code_ = 0;
     // #3756: when the last GOTO's :MS# was answered, and that it was sent with tracking off, so its landing is judged
     // in hour angle (judge_landing_locked()). Written with goto_target_. Under mutex_.
     mutable util::TaskClock::clock::time_point goto_commanded_at_{};

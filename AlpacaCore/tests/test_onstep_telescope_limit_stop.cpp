@@ -704,8 +704,9 @@ TEST_CASE("OnStep limit switch open - PulseGuide, Tracking=true and a slew name 
 
 // A limit switch that opened and closed again while a GOTO was still braking leaves no code in the end frame. The
 // failure of a GOTO that ends short keeps the first stop code any status showed; one that landed stays landed.
-// Falsified by: note_motion_end_locked() not recording goto_worst_stop_code_ (or judge_landing_locked() not appending
-// it), or recording it on OnStep 4.x (the 4.x section).
+// Falsified by: note_motion_end_locked() not recording goto_first_stop_code_ (or judge_landing_locked() not appending
+// it), or recording it on OnStep 4.x (the 4.x section), or recording it from a frame that shows no GOTO running before
+// the GOTO was seen running (the code left from before the GOTO).
 TEST_CASE("OnStep limit switch open - a GOTO that ends short names the stop code a status showed",
           "[onstep][telescope][snapshot][limit-stop]") {
     Rig rig;
@@ -718,6 +719,20 @@ TEST_CASE("OnStep limit switch open - a GOTO that ends short names the stop code
         CHECK(code == alpacacore::AlpacaError::DriverException);
         CHECK(contains(message, "arcsec from its target"));
         CHECK(contains(message, "general error 3, at a limit switch"));
+    }
+    SECTION("a code left from before the GOTO, read before the mount starts, is not named") {
+        connect_rates(rig);
+        show(rig, "NpEW180#");
+        rig.mount->set_position(2.0, 20.0);  // already at the target: the #2296 watch reads the code frame as a landing
+        rig.driver->slew_to_coordinates_async(2.0, 20.0);
+        show(rig, "nNpEW183#");  // a frame between the :MS# and the start: no GOTO shown, an old code standing
+        rig.clock.advance(seconds(3));
+        show(rig, "npEW180#");  // the GOTO runs, no code
+        rig.mount->set_position(12.0, 45.0);
+        show(rig, "nNpEW180#");  // it ends far off, no code
+        const auto message = thrown_by([&] { (void)rig.driver->get_slewing(); }).second;
+        CHECK(contains(message, "arcsec from its target"));
+        CHECK_FALSE(contains(message, "general error"));
     }
     SECTION("no code at all keeps the plain text") {
         goto_started(rig);

@@ -599,3 +599,25 @@ TEST_CASE("OnStep Alt/Az correction - an RA/Dec slew is never corrected",
     CHECK_NOTHROW(rig.driver->get_slewing());
     CHECK_FALSE(rig.driver->get_slewing());
 }
+
+// A limit stop code the first GOTO's status showed is not the correction's: the correction is a new GOTO, so a far
+// miss at its end with no code in the end frame names none.
+// Falsified by: send_alt_az_correction_locked() not clearing goto_first_stop_code_ when it sets goto_target_ (the
+// failure text then names general error 3).
+TEST_CASE("OnStep Alt/Az correction - a stop code the first GOTO showed is not named by the correction's failure",
+          "[onstep][telescope][snapshot][altaz-correction][limit-stop]") {
+    Rig rig;
+    altaz_rig(rig);
+    rig.driver->slew_to_alt_az_async(40.0, 0.0);
+    REQUIRE(rig.tick());   // the first GOTO runs
+    show(rig, "pEW183#");  // still running, a limit code showing
+    land_first_goto(rig);  // it ends on its RA with no code: :ST0# and the correction go out
+    REQUIRE(rig.mount->count(":MS#") == 2);
+    elapse(rig, seconds(5));              // the correction runs
+    rig.mount->set_position(0.0, -60.0);  // and ends far from its target, no code
+    rig.mount->end_goto();
+    REQUIRE(rig.tick());
+    const auto message = thrown_by([&] { (void)rig.driver->get_slewing(); }).second;
+    CHECK(contains(message, "arcsec from its target"));
+    CHECK_FALSE(contains(message, "general error"));
+}
