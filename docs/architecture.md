@@ -210,7 +210,7 @@ camera exposes or a connected mount slews, pulse-guides or tracks (`src/http/rig
 unit, `alpacabridge-suite.service`: for the Ara app, under `/management/v1/suite/`,
 it installs the Ara packages that the board does not have and updates all three
 parts together. When an update fails or loses its power, the old versions and
-settings come back. Besides the rig check above the daemon asks Ara Server on
+settings come back where possible. Besides the rig check above the daemon asks Ara Server on
 `127.0.0.1:5555` whether it is busy.
 
 Every state-changing management request carries a CSRF guard (browser
