@@ -2464,6 +2464,7 @@ public:
                     if (is_ms_unconfirmed_error(ex)) {
                         ALPACA_LOG_WARN("ZWO", std::string(ex.what()) + "; stopping the mount");
                         const auto stop = [&] {
+                            owe_stop();
                             protocol.abort_motion();
                             std::lock_guard<std::mutex> lock(mutex_);
                             relink_stop_.owe(clock_.now());  // #4029: until the polls see the mount at rest
@@ -3843,6 +3844,7 @@ private:
                     return;
                 case BoundAction::GotoOverdue: {
                     fence_goto();
+                    owe_stop();
                     protocol_.abort_motion();
                     std::lock_guard<std::mutex> lock(mutex_);
                     goto_accepted_at_.reset();  // this GOTO's bound is spent
@@ -3857,6 +3859,7 @@ private:
                     return;
                 }
                 case BoundAction::ParkOverdue: {
+                    owe_stop();
                     protocol_.abort_motion();
                     std::lock_guard<std::mutex> lock(mutex_);
                     park_command_active_ = false;  // this Park's bound is spent
@@ -3874,6 +3877,7 @@ private:
                     return;
                 }
                 case BoundAction::HomeOverdue: {
+                    owe_stop();
                     protocol_.abort_motion();
                     std::lock_guard<std::mutex> lock(mutex_);
                     home_command_active_ = false;       // this FindHome's bound is spent
@@ -3904,6 +3908,12 @@ private:
     void request_stop_verify_locked(bool owed = true) {
         stop_verify_pending_ = true;
         if (owed) relink_stop_.owe(clock_.now());  // #4029: until it is verified
+    }
+
+    // #4029: before a ":Q" of the driver's own, which can fail: with nothing sent, no poll ends the record.
+    void owe_stop() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        relink_stop_.owe();
     }
 
     // #4029: the mount took a GOTO, Park or FindHome, or is parked already, and a stop from before that is not for it.
