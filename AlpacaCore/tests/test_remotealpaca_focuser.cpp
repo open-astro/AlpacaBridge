@@ -339,6 +339,47 @@ TEST_CASE("Remote Alpaca Focuser Driver - Halt is forwarded while the link is fa
     CHECK_FALSE(f.get_is_moving());
 }
 
+// A Halt with no usable reply is sent again, a bounded number of times (put_stop()); an error answer and a refused
+// connection are not sent again.
+TEST_CASE("Remote Alpaca Focuser Driver - a Halt with no reply is sent again, then raised",
+          "[remotealpaca][focuser][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& f = *rig.driver;
+    const auto halt_puts = [&] {
+        int count = 0;
+        for (const auto& request : rig.http.requests()) {
+            if (request.method == "PUT" && request.url.find("/halt") != std::string::npos) ++count;
+        }
+        return count;
+    };
+    SECTION("the first one is lost: the second one stops the focuser") {
+        f.move(30000);
+        REQUIRE(f.get_is_moving());
+        rig.http.fail_next(1);
+        f.halt();
+        CHECK(halt_puts() == 2);
+        CHECK(rig.upstream.calls("halt") == 1);
+        CHECK_FALSE(f.get_is_moving());
+    }
+    SECTION("all are lost: DriverException after three tries") {
+        f.move(30000);
+        REQUIRE(f.get_is_moving());
+        rig.http.fail_next(1000);
+        require_alpaca_error([&] { f.halt(); }, AlpacaError::DriverException);
+        CHECK(halt_puts() == 3);
+        CHECK(rig.http.requests().back().timeout == std::chrono::seconds(2));
+        CHECK(f.get_connected());
+        CHECK(f.get_is_moving());
+    }
+    SECTION("an error answer is a reply: it is not sent again") {
+        rig.upstream.set_put_error("halt", 0x401, "stop refused");
+        require_alpaca_error([&] { f.halt(); }, AlpacaError::InvalidValue);
+        CHECK(halt_puts() == 1);
+        CHECK(f.get_connected());
+    }
+}
+
 // The Move's body is held before its PUT; a Halt sent meanwhile waits for it (run_command() keeps caller order), so the
 // upstream gets the Move and then the Halt, never the Halt first with the Move after it.
 TEST_CASE("Remote Alpaca Focuser Driver - a Halt sent during a move reaches the upstream after the move",
