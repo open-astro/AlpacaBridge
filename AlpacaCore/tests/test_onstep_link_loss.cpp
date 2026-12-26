@@ -2243,6 +2243,25 @@ TEST_CASE("OnStep protocol wrapper - a set command the mount rejects throws", "[
             CHECK(std::string(e.what()) == text);
         }
     }
+    // :SG# goes first (the firmware reads :SL#/:SC# through the stored zone): refused, nothing else is sent.
+    fake.answer(":SG+0#", "0");
+    const std::size_t sent_before_zone = fake.received();
+    try {
+        wrapper.set_time(time);
+        FAIL("no throw");
+    } catch (const alpacacore::AlpacaException& e) {
+        CHECK(std::string(e.what()) == "Mount rejected UTC offset");
+    }
+    CHECK(fake.received() == sent_before_zone + 1);
+    fake.answer(":SG+0#", "1");
+    // :SG# accepted, :SL# refused.
+    fake.answer(":SL00:00:00#", "0");
+    try {
+        wrapper.set_time(time);
+        FAIL("no throw");
+    } catch (const alpacacore::AlpacaException& e) {
+        CHECK(std::string(e.what()) == "Mount rejected local time");
+    }
     // :SL# accepted, :SC# with no reply at all: the date is refused.
     fake.answer(":SL00:00:00#", "1");
     fake.answer(":SC11/29/26#", "");
@@ -2251,14 +2270,6 @@ TEST_CASE("OnStep protocol wrapper - a set command the mount rejects throws", "[
         FAIL("no throw");
     } catch (const alpacacore::AlpacaException& e) {
         CHECK(std::string(e.what()) == "Mount rejected local date");
-    }
-    // :SC# accepted (any reply), :SG# not.
-    fake.answer(":SC11/29/26#", "1");
-    try {
-        wrapper.set_time(time);
-        FAIL("no throw");
-    } catch (const alpacacore::AlpacaException& e) {
-        CHECK(std::string(e.what()) == "Mount rejected UTC offset");
     }
 }
 
