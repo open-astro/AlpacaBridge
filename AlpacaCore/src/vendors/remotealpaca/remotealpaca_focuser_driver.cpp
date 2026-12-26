@@ -183,13 +183,14 @@ public:
     }
 
     // Forwarded even while the link is faulted: the safety stop is refused only for a lost link (NotConnected).
-    // Written through, so IsMoving reads false right after Halt, not after the next poll. A Halt sent while a Move's
-    // body runs waits for it (run_command() keeps caller order), so the upstream gets the Halt after the Move.
+    // One with no usable reply is sent again (put_stop()), three tries of 2 s in all, then raised. Written through, so
+    // IsMoving reads false right after Halt, not after the next poll. A Halt sent while a Move's body runs waits for it
+    // (run_command() keeps caller order), so the upstream gets the Halt after the Move.
     void halt() override {
         proxy_.require_connected();
         proxy_.run_command([this](util::OperationContext& ctx) {
             seams_.command();
-            proxy_.client().put("halt");
+            proxy_.put_stop("halt");
             write_through(ctx, [](Frame& frame) { frame.is_moving = {false, 0, {}}; });
         });
     }
