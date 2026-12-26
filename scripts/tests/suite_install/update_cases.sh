@@ -373,6 +373,16 @@ case_update_a_half_installed_part_cannot_be_removed() {
   check "and run" sh_box "systemctl is-active -q alpacabridge && systemctl is-active -q openastroara-server"
 }
 
+case_update_a_half_installed_part_that_runs() {
+  # A library that it needs is not there, so dpkg cannot finish it. The old program runs on all the same.
+  sh_box "dpkg --remove --force-depends fake-debian-lib; dpkg --unpack /t/repos/base/pool/openastroara-server_*.deb; systemctl start openastroara-server; sleep 1; rm -f /t/events" >/dev/null 2>&1
+  check "dpkg does not call it installed" sh_box "[ \"\$(dpkg-query -W -f='\${db:Status-Status}' openastroara-server)\" = unpacked ]"
+  repo server-only
+  suite_start
+  check "result" result_is success
+  check "the new version" versions_are 7.1.0 3.1.0 0.9.1
+  check "it is what runs" order_is "stop openastroara-server 0.9.0" "start openastroara-server 0.9.1"
+}
 # --- the way back -----------------------------------------------------------------
 goes_back() { # goes_back <repo> <code>
   repo "$1"

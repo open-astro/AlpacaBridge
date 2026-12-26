@@ -358,6 +358,8 @@ remove_leftovers() {
     for package in "${leftovers[@]}"; do
         # AlpacaBridge is the way in, so it is never away. It comes first, so apt may finish it.
         [ "$package" != alpacabridge ] || continue
+        # It may run all the same. dpkg stops only one that it had begun to set up.
+        stop_part "$package"
         while_locked run_dpkg --remove --force-remove-reinstreq "$package" && continue
         [ "$?" != 2 ] || fail_locked
         fail apt_refused "What an earlier installation left of $(title "$package") could not be removed."
@@ -587,6 +589,11 @@ start_service() {
 
 # The services that this run stopped; they run again however it ends.
 stopped=()
+stop_part() {
+    systemctl is-active --quiet "$1.service" || return 0
+    stopped+=("$1")
+    systemctl stop "$1.service" || fail internal "$(title "$1") could not be stopped."
+}
 start_stopped() {
     local package
     for package in "${ORDER[@]}"; do
@@ -1039,11 +1046,7 @@ if [ "${#work[@]}" -gt 0 ]; then
     rig_must_be_free
     if [ "${#updates[@]}" -gt 0 ]; then
         # Ara Server first, it uses the other two. From here on both are away.
-        for package in openastroara-server openastro-guider; do
-            systemctl is-active --quiet "$package.service" || continue
-            stopped+=("$package")
-            systemctl stop "$package.service" || fail internal "$(title "$package") could not be stopped."
-        done
+        for package in openastroara-server openastro-guider; do stop_part "$package"; done
         save_settings
         sync -f "$STATE" || fail internal "The settings could not be saved."
     fi
