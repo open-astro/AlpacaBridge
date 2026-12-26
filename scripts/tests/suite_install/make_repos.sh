@@ -206,6 +206,8 @@ $DEAD"
 guider no-old-bridge-guider-dead && server no-old-bridge-guider-dead &&
     new_bridge no-old-bridge-guider-dead "$CHANGING_BRIDGE" && new_guider no-old-bridge-guider-dead "$DEAD"
 common no-old-guider && server no-old-guider && FIRST_IN_POSTINST='false' new_guider no-old-guider "$CHANGING_GUIDER"
+# An Ara Guider that cannot be set up at all.
+common guider-script-fails && server guider-script-fails && FIRST_IN_POSTINST='false' guider guider-script-fails
 # The new AlpacaBridge cannot live with the old Ara Server, so the parts cannot be updated one after the other.
 common together && guider together && server together && new_server together "$SERVER" &&
     package together alpacabridge 7.2.0 "$BRIDGE" "Breaks: openastroara-server (<< 0.9.1)"

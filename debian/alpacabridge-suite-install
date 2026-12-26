@@ -17,6 +17,9 @@
 # rig were checked. It finishes every package that dpkg was working on, which
 # may be another one than the three, also a kernel, and it may restart services.
 #
+# What an earlier installation left of Ara Server or Ara Guider, when dpkg does
+# not call that part installed, is removed right before the new one goes in.
+#
 # When an installed part gets a new version, its old package and the settings
 # of all parts are kept in $STATE first, and $STATE/put-back says that the
 # update is under way. When it fails, put_back() brings the old packages and
@@ -324,18 +327,40 @@ newest() {
 # recommended packages off, so nothing may rely on them. The others are named
 # with the version they have, so apt leaves them alone.
 declare -A target=()
-reinstall=""
 name_all() {
     local package version
     INSTALL=(install --no-install-recommends --fix-broken)
-    [ -z "$reinstall" ] || INSTALL+=(--reinstall)
     for package in "${PACKAGES[@]}"; do
         if in_list "$package" "$@"; then
             INSTALL+=("$package=${target[$package]}")
-        elif [ -z "$reinstall" ] && version="$(installed_version "$package")" && [ -n "$version" ]; then
+        elif version="$(installed_version "$package")" && [ -n "$version" ]; then
             INSTALL+=("$package=$version")
         fi
     done
+}
+
+# The parts that are missing and of which dpkg still has a piece: their
+# installation was cut off or failed. apt would finish them first, whatever it is
+# asked for, and so before their turn.
+leftovers=()
+is_leftover() { [[ "$(package_state "$1")" =~ ^(half-installed|unpacked|half-configured)$ ]]; }
+# Until they are gone apt plans and downloads as if they were not there.
+hide_leftovers() {
+    [ "${#leftovers[@]}" -gt 0 ] || return 0
+    awk -v RS= -v ORS='\n\n' -v hidden=" ${leftovers[*]} " 'index(hidden, " " $2 " ") == 0' /var/lib/dpkg/status >"$WORK/status"
+    APT_OPTS+=(-o Dir::State::status="$WORK/status")
+}
+remove_leftovers() {
+    local package
+    [ "${#leftovers[@]}" -gt 0 ] || return 0
+    for package in "${leftovers[@]}"; do
+        # AlpacaBridge is the way in, so it is never away. It comes first, so apt may finish it.
+        [ "$package" != alpacabridge ] || continue
+        while_locked run_dpkg --remove --force-remove-reinstreq "$package" && continue
+        [ "$?" != 2 ] || fail_locked
+        fail apt_refused "What an earlier installation left of $(title "$package") could not be removed."
+    done
+    APT_OPTS+=(-o Dir::State::status=/var/lib/dpkg/status)
 }
 
 # What apt would do now to bring these parts to their new version, in PLAN,
@@ -835,9 +860,7 @@ for package in "${PACKAGES[@]}"; do
     if [ -z "${before[$package]}" ]; then
         missing+=("$package")
         kind[$package]=new
-        # Cut off while it was unpacked: apt calls it installed and would skip
-        # it. --reinstall applies to every name, so then only it is named.
-        [ "$(package_state "$package")" != half-installed ] || reinstall=1
+        ! is_leftover "$package" || leftovers+=("$package")
         continue
     fi
     kind[$package]=kept
@@ -959,6 +982,7 @@ if [ "${#work[@]}" -gt 0 ]; then
             *) fail internal "The settings of Ara Server are in $directory, where an update does not save them." ;;
         esac
     fi
+    hide_leftovers
     plan_all
     check_space
 
@@ -993,6 +1017,7 @@ if [ "${#work[@]}" -gt 0 ]; then
 
     # --- install ---------------------------------------------------------------
     step install
+    remove_leftovers
     if [ "${#updates[@]}" -gt 0 ]; then
         write_journal
         # One after the other, and each must answer before the next one is touched.

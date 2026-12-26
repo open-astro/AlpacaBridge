@@ -319,6 +319,20 @@ case_update_settings_in_another_place() {
   check "result" result_is internal
   check "nothing changed" untouched
 }
+case_update_a_half_installed_part_cannot_be_removed() {
+  sh_box "systemctl stop openastro-guider.service; dpkg --remove openastro-guider >/dev/null 2>&1"
+  repo guider-script-fails
+  suite_start
+  sh_box "printf '#!/bin/sh\nexit 1\n' >/var/lib/dpkg/info/openastro-guider.prerm && chmod 755 /var/lib/dpkg/info/openastro-guider.prerm"
+  repo update
+  sh_box "touch /t/repos/update/dists/trixie/*"
+  remember_the_host
+  suite_start
+  check "result" result_is apt_refused
+  check "it says why" log_has "RESULT: .*What an earlier installation left of Ara Guider"
+  check "the two others did not change" sh_box "[ \"\$(dpkg-query -W -f='\${Version} ' alpacabridge openastroara-server)\" = '7.1.0 0.9.0 ' ]"
+  check "and run" sh_box "systemctl is-active -q alpacabridge && systemctl is-active -q openastroara-server"
+}
 
 # --- the way back -----------------------------------------------------------------
 goes_back() { # goes_back <repo> <code>
@@ -630,6 +644,35 @@ case_update_cut_and_a_package_tool_at_the_next_start() {
   sh_box "rm /t/package-tool"
   power_cut
   went_back_after_the_cut
+}
+case_update_a_new_server_cut_while_it_is_unpacked() {
+  # Two parts are new, and AlpacaBridge gets a new version: a half-unpacked Ara Server must not come before its turn.
+  sh_box "systemctl stop openastroara-server openastro-guider; dpkg --purge openastroara-server openastro-guider >/dev/null 2>&1; rm -f /t/events"
+  repo changing
+  cut_at openastroara-server-0.9.1-preinst
+  check "result" result_is interrupted
+  check "the way back is told" put_back_is "done"
+  check "the old AlpacaBridge is back" has alpacabridge 7.1.0
+  check "Ara Server is there by half" sh_box "[ \"\$(dpkg-query -W -f='\${db:Status-Status}' openastroara-server)\" = half-installed ]"
+  check "the way back did not wait for it" sh_box "! grep -q 'Failed to start openastroara-server' ${LOG}"
+  suite_start
+  check "the second press" result_is success
+  check "the new versions" versions_are 7.2.0 3.1.1 0.9.1
+  check "all three run" all_run
+  check "Ara Server came last again" order_is "power cut" "start alpacabridge 7.1.0" "start alpacabridge 7.2.0" "unpack openastroara-server 0.9.1"
+}
+case_update_after_a_part_that_could_not_be_set_up() {
+  sh_box "systemctl stop openastro-guider; dpkg --purge openastro-guider >/dev/null 2>&1"
+  repo guider-script-fails
+  suite_start
+  check "the first result" result_is apt_refused
+  check "Ara Guider is there by half" sh_box "[ \"\$(dpkg-query -W -f='\${db:Status-Status}' openastro-guider)\" = half-configured ]"
+  repo update
+  sh_box "touch /t/repos/update/dists/trixie/*"
+  suite_start
+  check "the second result" result_is success
+  check "the new versions" versions_are 7.2.0 3.1.1 0.9.1
+  check "all three run" all_run
 }
 case_update_cut_and_no_network_after_it() {
   repo changing

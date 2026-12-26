@@ -93,6 +93,13 @@ off before it wrote its own list. It is `dpkg --configure -a`: it finishes every
 package that dpkg was working on, which can be another one than the three, also
 a kernel, and it can restart services.
 
+**A part that is there by half.** A power cut or a failed script can leave Ara
+Server or Ara Guider half installed. dpkg then does not call it installed, so it
+counts as missing. apt would finish it first, whatever it is asked for, and so
+before its turn. So apt plans and downloads as if it were not there, and the
+helper removes what is left of it at the start of step 4. AlpacaBridge is never
+removed: it comes first anyway.
+
 **Another package tool is at work.** In step 1 and on the way back, the helper
 waits up to five minutes for dpkg's lock, because dpkg itself does not wait. In
 step 1 it asks the rig again before each try, and a run that never gets the lock
