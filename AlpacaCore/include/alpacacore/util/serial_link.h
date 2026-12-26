@@ -183,9 +183,12 @@ inline std::atomic<TtyWriteFn>& tty_write_syscall_for_testing() {
 /**
  * @brief Read up to @p len bytes from @p fd, waiting at most @p timeout_ms.
  * @return bytes read (> 0); 0 when nothing arrived in time; -1 on an error
- *         (errno set). A 0 return from read() itself (hangup, a pty whose
- *         master closed) is reported as -1 with errno EIO, so a caller's
- *         "nothing yet" path cannot spin on a dead link.
+ *         (errno set). A 0 return from read() itself after poll() reported
+ *         POLLHUP or POLLERR is reported as -1 with errno EIO, so a caller's
+ *         "nothing yet" path cannot spin on a dead link. Without a hangup, a
+ *         0 is an input flush between poll() and read() on a VMIN=0/VTIME=0
+ *         port: poll and read once more, and report EIO only if the second
+ *         read is also 0 (issue #4094).
  *
  * Use on a non-blocking fd (SerialLink keeps it so): a byte that another
  * reader took between poll() and read() then costs an EAGAIN and another
@@ -193,6 +196,7 @@ inline std::atomic<TtyWriteFn>& tty_write_syscall_for_testing() {
  */
 inline ssize_t tty_read(int fd, void* buf, std::size_t len, int timeout_ms) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms > 0 ? timeout_ms : 0);
+    bool zero_read_retried = false;
     for (;;) {
         struct pollfd pfd {};
         pfd.fd = fd;
@@ -219,8 +223,15 @@ inline ssize_t tty_read(int fd, void* buf, std::size_t len, int timeout_ms) {
         const ssize_t n = read_fn != nullptr ? read_fn(fd, buf, len) : ::read(fd, buf, len);
         if (n > 0) return n;
         if (n == 0) {
-            errno = EIO;
-            return -1;
+            // A real hangup reports POLLHUP or POLLERR with no data. An input flush between
+            // poll() and read() on a VMIN=0/VTIME=0 port reports only POLLIN, so poll once
+            // more and require a second 0 read before declaring the link dead (#4094).
+            if ((pfd.revents & (POLLHUP | POLLERR)) != 0 || zero_read_retried) {
+                errno = EIO;
+                return -1;
+            }
+            zero_read_retried = true;
+            continue;
         }
         if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
             if (detail::wait_ms_until(deadline) == 0) return 0;
