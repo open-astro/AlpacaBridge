@@ -154,10 +154,10 @@ passes: a failure fails the run and publishes nothing, and the previous nightly 
 
   Everything else targets `main`: an older defect of `P3` to `P5`, and every feature, refactor, new
   driver, test, tooling or docs change. Packaging, install and release-docs fixes from the bullet
-  above qualify only when the problem is new since the previous stable release; they need no
-  hardware run.
-- Decide the branch before the work starts, from the code of the branch and the priority label of the
-  issue. A fix that is already on `main` can get to the branch only as a second PR, which must be
+  above pass the same test; they need no hardware run.
+- Decide the branch before the work starts, from the code of the branch and the priority label that
+  the issue has at that time. A fix with no issue takes the priority that `docs/agents/issue-tracker.md`
+  gives it. A label that changes later does not move the work. A fix that is already on `main` can get to the branch only as a second PR, which must be
   written, tested and reviewed again.
 - Some driver changes go to `main` even when the fix meets that test, because each one
   invalidates the hardware validation the beta exists to accumulate and pushes promotion out
