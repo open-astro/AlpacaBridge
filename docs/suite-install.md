@@ -14,10 +14,11 @@ three packages, always these:
 One run installs the **missing** parts and brings the installed ones to the
 newest version on the download server, AlpacaBridge too. A part that is newer
 than the released one stays as it is. When an update does not work, the old
-versions and their settings come back by themselves. AlpacaBridge's own update
-is also [Software update](software-update.md) in the web UI. Nothing runs on its
-own: a client starts every check and every install. The web UI does not
-offer it.
+versions and their settings come back by themselves, as far as the old packages
+can still be had ([the way back](#the-way-back)). AlpacaBridge's own update is
+also [Software update](software-update.md) in the web UI. A client starts every
+check and every install. Only the way back after a power cut runs on its own.
+The web UI does not offer the installation of the parts.
 
 ## Privilege model
 
@@ -98,14 +99,16 @@ not one of the three, nothing is installed: the run ends in step 1 with
 **A part that is there by half.** A power cut or a failed script can leave Ara
 Server or Ara Guider half installed. dpkg then does not call it installed, so it
 counts as missing. apt would finish it first, whatever it is asked for, and so
-before its turn. So apt plans and downloads as if it were not there, and the
-helper removes what is left of it at the start of step 4. AlpacaBridge is never
-removed: it comes first anyway.
+before its turn. So apt plans and downloads as if it were not there, and the helper
+stops it, when it runs, and removes what is left of it at the start of step 4.
+AlpacaBridge is never removed: it comes first anyway. Such a part can work all
+the same. When it answered in step 1, an update that fails puts it back like the
+others.
 
-**Another package tool is at work.** In step 1 and on the way back, the helper
-waits up to five minutes for dpkg's lock, because dpkg itself does not wait. In
-step 1 it asks the rig again before each try, and a run that never gets the lock
-ends with `other_update_running`. For the way back, see below.
+**Another package tool is at work.** The helper waits up to five minutes for
+dpkg's lock, in step 1, in step 4 and on the way back. In step 1 it asks the rig
+again before each try. A run that never gets the lock ends with
+`other_update_running`. For the way back, see below.
 
 The Debian package lists are refreshed only when the parts cannot be installed
 with the lists the board has (a new image has none, and old lists name files
@@ -164,24 +167,41 @@ The settings are unpacked first, in a directory of root. Then everything in the
 service's directory goes, also what the new version added, and the old files
 take its place. So a database never meets the write-ahead log (`-wal`, `-shm`)
 of another version. When that fails, the archives are kept in
-`/var/lib/alpacabridge-suite/settings-not-restored`, and no later run touches
-them.
+`/var/lib/alpacabridge-suite/settings-not-restored-<start of the run>`, and no
+later run touches them.
 
 The old packages come from the download server, or from apt's own cache. When
 there is no old package of a part, the update goes on without it. The other
 parts go back all the same, and the way back then counts as failed.
 
-When another package tool holds dpkg's lock for more than five minutes, the way
-back is not over. The services are started as they are, and the transcript gets
-no `RESULT` line. The file `put-back`, the old packages and the settings stay, so
-the next run goes on: a client starts it again, or the board starts. Settings
-that somebody changes until then are lost, because the saved ones still come back.
+AlpacaBridge is stopped only after dpkg is done, right before its settings go
+back, so a client can follow the run while the helper waits for another package
+tool.
+
+**When another package tool holds dpkg's lock for more than five minutes**,
+nothing can go back. The services are started as they are, old and new, and what
+happens next depends on whether they answer:
+
+- All of them answer: it stays so, and the run is over. It ends as failed, with
+  `PutBack` `failed`, and names the parts that kept the new version. Nothing goes
+  back later, so nobody loses what is done with the rig from then on. The next
+  update brings the rest.
+- One does not answer: the run ends the same way, but the file `put-back`, the
+  old packages and the settings of the changed parts stay. The next start of the
+  helper goes on, when a client starts it again or when the board starts. It
+  first looks whether everything answers now, since somebody may have repaired
+  the parts by hand. Then nothing goes back, and the run ends as `succeeded`.
+
+The settings of a part that had not changed yet never go back that late. Those of
+a part that did change do: what somebody changes in them between the two runs is
+lost, because the old version may not be able to read what the new one wrote.
 
 ### A power cut
 
 The helper writes the file `/var/lib/alpacabridge-suite/put-back` right before
 the first installed part changes, and deletes it at the end. While it is there,
-every start of the helper goes back and does nothing else.
+every start of the helper goes back and does nothing else (but see above for one
+that another package tool kept out).
 `alpacabridge-suite-repair.service` starts the helper when the board starts and
 the file is there. Ara Guider and Ara Server wait for it, so nobody uses the rig
 before the old versions are back. It needs no network. The same unit runs when
@@ -195,7 +215,8 @@ that loses its power then starts with the old versions as they were.
 The transcript is `/var/log/alpacabridge-update/suite.log`, truncated at the
 start of each run, in the same root-owned directory as the update transcript
 and for the same reason. A repair after a power cut continues the one of its
-run. The daemon reads these kinds of line from it:
+run; one that goes on after another package tool kept it out begins a new one,
+because the first has its result. The daemon reads these kinds of line from it:
 
 ```
 === AlpacaBridge suite install started <time>
@@ -300,7 +321,9 @@ the transcript. `Installer.PutBack` is null as long as nothing goes back:
 | `failed` | `failed` | Not all of them came back or answer |
 
 While the old versions go back, `Installer.Step` stays at the step that failed,
-and `FailureCode` says why the update failed, not why the way back did.
+and `FailureCode` says why the update failed, not why the way back did. When
+`PutBack` is `failed`, `Detail` ends with the parts that are not as they were
+before the run. A `start_failed` begins with the name of the part (its `Title`).
 
 Version 2 of the contract added the five fields `UpdateAvailable` (for a part
 and for the whole), `CheckErrorCode`, `StartedAt` and `PutBack`, and the update.
@@ -313,7 +336,9 @@ The Ara app's tests use a copy of it.
 
 `BlockedCode` says why an install is refused now, `Installer.FailureCode` why
 the last one failed. A client words its own text from the code; `BlockedText`
-and `Installer.Detail` are short English for a client that has none.
+and `Installer.Detail` are short English for a client that has none. For
+`apt_refused` and `internal` a client shows them: only they say which package or
+which setting it is.
 
 | Code | Meaning |
 |---|---|
