@@ -4029,7 +4029,7 @@ private:
     // It reads :GU# itself, never the frame alone: a GOTO the frame has not seen
     // yet would be stopped by the :MS# (#1379).
     void refuse_while_goto_running_locked(const char* who) const {
-        bool running = slew_hold_.active(clock_.now());
+        bool running = slew_hold_.active(clock_.now()) || (goto_target_ && goto_seen_slewing_);
         if (!running) {
             refresh_status_locked();
             running = frame_status_locked().is_slewing;

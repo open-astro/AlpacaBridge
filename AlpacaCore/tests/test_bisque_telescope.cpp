@@ -2291,6 +2291,25 @@ TEST_CASE("Bisque async slew - Slewing reads true until a status tick sees TheSk
     CHECK(rig.mount.slew_polls.load() == 1);  // the fake counts only the polls of a slew in flight
 }
 
+// #4050: while the landing gate is still settling after TheSkyX reports the slew complete, SyncToCoordinates must be
+// refused with InvalidOperation instead of shifting coordinates and triggering a false far-miss failure.
+TEST_CASE("Bisque async slew - SyncToCoordinates is refused while landing check is settling (#4050)",
+          "[bisque][telescope][taskclock]") {
+    ClockedBisque rig;
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
+    // First status tick sees TheSkyX report complete and starts the landing gate (still Settling).
+    poll_now(*rig.driver);
+    REQUIRE(rig.driver->get_slewing());
+    const double ra_before = rig.mount.ra_hours.load();
+    CHECK(alpacacore::test::error_code_of([&] { rig.driver->sync_to_coordinates(6.0, 20.0); }) ==
+          alpacacore::AlpacaError::InvalidOperation);
+    CHECK(rig.mount.ra_hours.load() == ra_before);
+    rig.clock.advance(std::chrono::seconds(1));
+    poll_now(*rig.driver);
+    CHECK_NOTHROW(rig.driver->get_slewing());
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
 // Decision 0022: the 8 s Slewing hold is a util::HoldWindow armed by every slew command. Slewing reads true inside
 // it, and the status poll asks TheSkyX from the first tick on: landing never waits for the hold (rule 3, #2719).
 TEST_CASE("Bisque hold window - the status poll asks TheSkyX at once after a slew command",

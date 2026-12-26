@@ -2557,6 +2557,12 @@ public:
         std::lock_guard<std::mutex> ilock(initiator_mutex_);
         std::unique_lock<std::mutex> lock(mutex_);
         util::check_sync_state(kCommandLimits, GateChecks{*this, "SyncToCoordinates"});
+        // #4050: refuse Sync while a slew or its landing check owns the mount, so a Sync just after the mount
+        // arrives cannot shift the position out from under await_landing() and trigger a false far-miss failure.
+        if (slewing_cached_ || slew_.running() || blocking_slew_.has_value()) {
+            throw AlpacaException("SyncToCoordinates is not allowed while a slew is in progress",
+                                  AlpacaError::InvalidOperation);
+        }
         // #2409: a Sync that would move the pointing more than max_sync_offset_degrees() from where the mount reports
         // it is refused before anything is sent. Exception (the #2409 Decisions (2026-11-24)): a mount with no
         // reference (no hand controller, so arbitrary motor counts, or a hand controller that reports itself unaligned)

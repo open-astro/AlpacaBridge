@@ -1,0 +1,1 @@
+- Fixed OnStep, Celestron NexStar, and Bisque mount drivers to refuse `SyncToCoordinates` / `SyncToTarget` with `InvalidOperation` while a GOTO or its post-arrival landing check is still pending, instead of allowing a Sync > 10 arcmin away to trigger a false far-miss slew failure (#4050).
