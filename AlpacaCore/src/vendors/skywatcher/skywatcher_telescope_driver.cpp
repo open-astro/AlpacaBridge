@@ -7352,6 +7352,7 @@ private:
     }
 
     void start_abort_verify(const util::MotionClaim& abort_generation) {
+        seams_.stop_check_before_start();
         // Held across the ownership check and abort_verify_.start() so a newer stop's start cannot run first and
         // then be replaced by this older one (issue #4057).
         const std::lock_guard<std::mutex> start_lock(abort_verify_start_mutex_);
@@ -8341,10 +8342,13 @@ private:
     bool driver_stop_unverified_ = false;
     // This connect's stop was not seen to take effect: AbortSlew's stop check follows it (#3348). Under mutex_.
     bool relink_stop_unverified_ = false;
+    // start_abort_verify() holds it from the check that its watch still holds an axis across abort_verify_.start(), so
+    // an older start never supersedes a newer stop check (#4057). Lock order: transition_mutex_, this, mutex_. No slot
+    // body takes it with io_mutex_ or mutex_ held, and no abort_verify_ body takes it.
+    std::mutex abort_verify_start_mutex_;
     // An AbortSlew whose axes were still braking when it returned (":L" ramps down like ":K" on MC 3.47, rig
     // 2026-11-29): the watch of those axes, so Slewing reads true until the stop check sees them at rest. A newer
     // motion command or stop ends it for its own axis, a reconnect (claim_both_axes_locked()) for both. Under mutex_.
-    std::mutex abort_verify_start_mutex_;  // orders a newer stop check's start after an older one's (issue #4057)
     std::optional<util::MotionClaim> abort_braking_watch_;
     // open-astro#2407: a Sync of this session reached the board; later ones are bounded. Under mutex_.
     bool sync_reference_set_ = false;
