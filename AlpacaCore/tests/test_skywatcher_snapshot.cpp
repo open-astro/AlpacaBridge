@@ -133,8 +133,8 @@ private:
 using alpacacore::test::require_alpaca_error;
 
 using alpacacore::test::parse_timestamp;
+using alpacacore::test::returns_within;
 using alpacacore::test::time_stamp_of;
-using alpacacore::test::timed;
 
 }  // namespace
 
@@ -168,8 +168,8 @@ TEST_CASE("SkyWatcher snapshot - getters and DeviceState make no device transact
     };
     for (const auto& [name, call] : getters) {
         CAPTURE(name);
-        const auto spent = timed(call);
-        CHECK(spent < kGetterBudget);
+        // The time shows a read that waits behind a transaction; the count below shows one that sends its own.
+        CHECK(returns_within(kGetterBudget, call, {}, kLatency));
     }
     CHECK(mount.transactions_served() == before);
     mount.set_reply_latency(milliseconds(0));
@@ -220,10 +220,10 @@ TEST_CASE("SkyWatcher snapshot - a client write reads back before the next poll 
         c.write();  // on a fast link: the write may reach the board
         mount.set_reply_latency(kLatency);
         bool read = false;
-        const auto spent = timed([&] { read = c.read_back(); });
+        const bool fast = returns_within(kGetterBudget, [&] { read = c.read_back(); }, {}, kLatency);
         mount.set_reply_latency(milliseconds(0));
         CHECK(read);
-        CHECK(spent < kGetterBudget);
+        CHECK(fast);
     }
     driver->set_declination_rate(0.0);
     driver->set_right_ascension_rate(0.0);

@@ -382,6 +382,45 @@ TEST_CASE("Remote Alpaca Dome Driver - AbortSlew writes nothing: Slewing reads t
     CHECK_FALSE(d.get_slaved());
 }
 
+// An AbortSlew with no usable reply is sent again, a bounded number of times (put_stop()); an error answer and a
+// refused connection are not sent again.
+TEST_CASE("Remote Alpaca Dome Driver - an AbortSlew with no reply is sent again, then raised",
+          "[remotealpaca][dome][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& d = *rig.driver;
+    const auto abort_puts = [&] {
+        int count = 0;
+        for (const auto& request : rig.http.requests()) {
+            if (request.method == "PUT" && request.url.find("/abortslew") != std::string::npos) ++count;
+        }
+        return count;
+    };
+    SECTION("the first one is lost: the second one stops the dome") {
+        d.slew_to_azimuth(200.0);
+        REQUIRE(d.get_slewing());
+        rig.http.fail_next(1);
+        d.abort_slew();
+        CHECK(abort_puts() == 2);
+        CHECK(rig.upstream.calls("abortslew") == 1);
+    }
+    SECTION("all are lost: DriverException after three tries") {
+        d.slew_to_azimuth(200.0);
+        REQUIRE(d.get_slewing());
+        rig.http.fail_next(1000);
+        require_alpaca_error([&] { d.abort_slew(); }, AlpacaError::DriverException);
+        CHECK(abort_puts() == 3);
+        CHECK(rig.http.requests().back().timeout == std::chrono::seconds(2));
+        CHECK(d.get_connected());
+    }
+    SECTION("an error answer is a reply: it is not sent again") {
+        rig.upstream.set_put_error("abortslew", 0x401, "stop refused");
+        require_alpaca_error([&] { d.abort_slew(); }, AlpacaError::InvalidValue);
+        CHECK(abort_puts() == 1);
+        CHECK(d.get_connected());
+    }
+}
+
 TEST_CASE("Remote Alpaca Dome Driver - AbortSlew is forwarded while the link is faulted, the other commands are not",
           "[remotealpaca][dome][unit]") {
     Rig rig;

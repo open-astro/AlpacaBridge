@@ -163,3 +163,10 @@ TEST_CASE("HttpClient - a name with an IPv6 and an IPv4 address reaches the one 
     url.replace(url.find("127.0.0.1"), std::strlen("127.0.0.1"), kTwoAddressName);
     CHECK(client()->get(url, std::chrono::seconds(5)).body == "here");
 }
+
+// #3922: curl reports the timeout of a call, whether the request went out or not. Here it did not.
+TEST_CASE("HttpClient - a request that times out in the name lookup is HttpNotSent", "[util][http-client]") {
+    const ReleaseLookups release;
+    CHECK_THROWS_AS(client()->put_form(kSilentUrl, "A=1", std::chrono::milliseconds(300)),
+                    alpacacore::util::HttpNotSent);
+}

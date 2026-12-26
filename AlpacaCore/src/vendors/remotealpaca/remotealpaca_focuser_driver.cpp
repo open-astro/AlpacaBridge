@@ -183,13 +183,14 @@ public:
     }
 
     // Forwarded even while the link is faulted: the safety stop is refused only for a lost link (NotConnected).
-    // Written through, so IsMoving reads false right after Halt, not after the next poll. A Halt sent while a Move's
-    // body runs waits for it (run_command() keeps caller order), so the upstream gets the Halt after the Move.
+    // One with no usable reply is sent again (put_stop()), three tries of 2 s in all, then raised. Written through, so
+    // IsMoving reads false right after Halt, not after the next poll. A Halt sent while a Move's body runs waits for it
+    // (run_command() keeps caller order), so the upstream gets the Halt after the Move.
     void halt() override {
         proxy_.require_connected();
         proxy_.run_command([this](util::OperationContext& ctx) {
             seams_.command();
-            proxy_.client().put("halt");
+            proxy_.put_stop("halt");
             write_through(ctx, [](Frame& frame) { frame.is_moving = {false, 0, {}}; });
         });
     }
@@ -214,11 +215,19 @@ public:
         const bool moves = seen.absolute || target != 0;
         proxy_.run_command([this, target, moves](util::OperationContext& ctx) {
             seams_.command();
-            proxy_.checked_put("move", {{"Position", std::to_string(target)}});
             // IsMoving reads true right after a Move; Position stays the measured one until the next poll, which also
             // drops any sample taken before the command (decision 0010 rule 4). A relative step of 0 writes nothing: an
             // earlier move may still run, so the polled IsMoving stands.
-            if (moves) write_through(ctx, [](Frame& frame) { frame.is_moving = {true, 0, {}}; });
+            const auto note_move = [&] {
+                if (moves) write_through(ctx, [](Frame& frame) { frame.is_moving = {true, 0, {}}; });
+            };
+            try {
+                proxy_.checked_put("move", {{"Position", std::to_string(target)}});
+            } catch (const RemoteReplyLost&) {
+                note_move();  // the upstream may run it; the next poll says (#3922)
+                throw;
+            }
+            note_move();
         });
     }
 

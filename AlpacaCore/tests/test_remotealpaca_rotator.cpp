@@ -380,6 +380,47 @@ TEST_CASE("Remote Alpaca Rotator Driver - Halt is forwarded while the link is fa
     CHECK_FALSE(r.get_is_moving());
 }
 
+// A Halt with no usable reply is sent again, a bounded number of times (put_stop()); an error answer and a refused
+// connection are not sent again.
+TEST_CASE("Remote Alpaca Rotator Driver - a Halt with no reply is sent again, then raised",
+          "[remotealpaca][rotator][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& r = *rig.driver;
+    const auto halt_puts = [&] {
+        int count = 0;
+        for (const auto& request : rig.http.requests()) {
+            if (request.method == "PUT" && request.url.find("/halt") != std::string::npos) ++count;
+        }
+        return count;
+    };
+    SECTION("the first one is lost: the second one stops the rotator") {
+        r.move_absolute(200.0);
+        REQUIRE(r.get_is_moving());
+        rig.http.fail_next(1);
+        r.halt();
+        CHECK(halt_puts() == 2);
+        CHECK(rig.upstream.calls("halt") == 1);
+        CHECK_FALSE(r.get_is_moving());
+    }
+    SECTION("all are lost: DriverException after three tries") {
+        r.move_absolute(200.0);
+        REQUIRE(r.get_is_moving());
+        rig.http.fail_next(1000);
+        require_alpaca_error([&] { r.halt(); }, AlpacaError::DriverException);
+        CHECK(halt_puts() == 3);
+        CHECK(rig.http.requests().back().timeout == std::chrono::seconds(2));
+        CHECK(r.get_connected());
+        CHECK(r.get_is_moving());
+    }
+    SECTION("an error answer is a reply: it is not sent again") {
+        rig.upstream.set_put_error("halt", 0x401, "stop refused");
+        require_alpaca_error([&] { r.halt(); }, AlpacaError::InvalidValue);
+        CHECK(halt_puts() == 1);
+        CHECK(r.get_connected());
+    }
+}
+
 // Commands reach the upstream in caller order (UpstreamProxy's command order mutex): a Halt sent while a move's body
 // is held before its PUT waits for that move, so the rotator never moves after the Halt, and IsMoving reads false.
 TEST_CASE("Remote Alpaca Rotator Driver - a Halt sent during a move reaches the upstream after the move",
@@ -857,6 +898,7 @@ TEST_CASE("Remote Alpaca Rotator Driver - a command with no reply is a DriverExc
           "[remotealpaca][rotator][unit]") {
     for (const Command& command : commands()) {
         INFO(command.name);
+        if (std::string_view(command.name) == "Move") continue;  // it reads moving: the case below
         Rig rig;
         rig.connect();
         const auto state = [&rig] {
@@ -864,12 +906,57 @@ TEST_CASE("Remote Alpaca Rotator Driver - a command with no reply is a DriverExc
             return std::make_tuple(d.get_is_moving(), d.get_position(), d.get_target_position(), d.get_reverse());
         };
         const auto before = state();
-        rig.http.fail_next(1);
+        // Halt is sent again when it gets no reply (put_stop()): lose all three tries so it still fails.
+        rig.http.fail_next(std::string(command.name) == "Halt" ? 3 : 1);
         require_alpaca_error([&] { command.run(*rig.driver); }, AlpacaError::DriverException);
         CHECK(rig.driver->get_connected());
         CHECK(rig.driver->get_link_fault().empty());
         CHECK(state() == before);
     }
+}
+
+// #3922: the PUT went out and no reply came, so the upstream may run the move. The next poll ends the state.
+TEST_CASE("Remote Alpaca Rotator Driver - a move whose reply is lost reads moving until the next poll",
+          "[remotealpaca][rotator][unit]") {
+    const std::vector<Command> moves = {
+        {"Move", [](RotatorDriver& d) { d.move(10.0); }},
+        {"MoveAbsolute", [](RotatorDriver& d) { d.move_absolute(200.0); }},
+        {"MoveMechanical", [](RotatorDriver& d) { d.move_mechanical(200.0); }},
+    };
+    for (const Command& command : moves) {
+        INFO(command.name);
+        Rig rig;
+        rig.connect();
+        REQUIRE_FALSE(rig.driver->get_is_moving());
+        rig.http.fail_next(1);
+        require_alpaca_error([&] { command.run(*rig.driver); }, AlpacaError::DriverException);
+        CHECK(rig.driver->get_is_moving());  // before any poll ran
+        rig.poll();
+        CHECK_FALSE(rig.driver->get_is_moving());  // the upstream never saw this one
+    }
+}
+
+TEST_CASE("Remote Alpaca Rotator Driver - a move that the upstream did not take does not read moving",
+          "[remotealpaca][rotator][unit]") {
+    Rig rig;
+    rig.connect();
+    double offset = 10.0;
+    SECTION("an HTTP error status") {
+        rig.http.set_responder([](const alpacacore::test::FakeHttpClient::Request&) {
+            return alpacacore::util::HttpResponse{500, "", {}};
+        });
+    }
+    SECTION("a server that was not found") {
+        rig.http.set_responder([](const alpacacore::test::FakeHttpClient::Request&) -> alpacacore::util::HttpResponse {
+            throw alpacacore::util::HttpNotSent("no route");
+        });
+    }
+    SECTION("a relative Move of 0 whose reply is lost") {
+        offset = 0.0;
+        rig.http.fail_next(1);
+    }
+    require_alpaca_error([&] { rig.driver->move(offset); }, AlpacaError::DriverException);
+    CHECK_FALSE(rig.driver->get_is_moving());
 }
 
 #ifdef ALPACACORE_ENABLE_WANDERERASTRO

@@ -92,12 +92,14 @@ Config (`remotealpaca_fields.h`, the same four fields for every proxied device t
 - **A command that a Disconnect overtook is never sent, a stop always is** (every device, issue #3918). A body sends its
   PUT with `UpstreamProxy::checked_put()`, which refuses it (`NotConnected`) from the start of a Disconnect
   (`DisconnectScope`), and in a later connect session than the one the command came in. A command that needs two PUTs
-  checks before the first only. A stop uses a plain `client().put()`: AbortSlew, Halt, HaltCover, AbortExposure,
-  StopExposure, `MoveAxis(axis, 0)` and CancelAsync. HaltCover and the Telescope destructor's jog stops use
-  `UpstreamProxy::put_stop()`, which sends a stop with no usable reply again, three tries of 2 s in all, because nothing
-  repeats those later (#4013); a refused connection is a lost link and is not tried again. A stop that arrives while the Disconnect joins the slot waits for
-  the join (`slot_gate_`) and then goes out. A new command uses `checked_put()` unless it only stops something, and gets
-  a row in `test_remotealpaca_commands_after_disconnect.cpp`.
+  checks before the first only. HaltCover, the Focuser's and Rotator's Halt, the Dome's AbortSlew and the Telescope
+  destructor's jog stops use `UpstreamProxy::put_stop()`, which sends a stop with no usable reply again, three tries of
+  2 s in all, because nothing repeats those later (#4013, #4074): an upstream error answer is an answer and is not
+  tried again, and a refused connection is a lost link and is not tried again. The other stops use a plain
+  `client().put()`: the Telescope's AbortSlew and `MoveAxis(axis, 0)`, AbortExposure, StopExposure and CancelAsync. A stop
+  that arrives while the Disconnect joins the slot waits for the join (`slot_gate_`) and then goes out. A new command
+  uses `checked_put()` unless it only stops something, and gets a row in
+  `test_remotealpaca_commands_after_disconnect.cpp`.
 - Actions and `Command*` are not forwarded (`ActionNotImplemented`, `NotImplemented`).
 
 #### The SafetyMonitor proxied device (issue #1753 slice 4)
@@ -145,14 +147,17 @@ bound.
   `MoveAbsolute` and `MoveMechanical` always (the frame's angle can be a poll period old, so it cannot say the rotator
   is already there), a relative `Move` unless its offset is 0 (that one leaves the polled value: an earlier move may
   still run). Then it reads the upstream's `TargetPosition` and writes it through. A read with no usable reply leaves `TargetPosition` to the next
-  poll and does not fail the move. `Position` stays the measured one until the next poll.
+  poll and does not fail the move. A move whose own reply is lost (`RemoteReplyLost`) throws and also writes `IsMoving`
+  through (#3922); one that was not sent (`util::HttpNotSent`), or that the upstream answered with an error, writes
+  nothing. `Position` stays the measured one until the next poll.
 - **Sync** is forwarded (the upstream keeps the offset; this driver stores none, so decision 0018 rule 4 has nothing to
   move) and writes `Position` through. The **Reverse** write is forwarded and written through. Both are refused while
   faulted. The upstream decides what Reverse does to `MechanicalPosition`
   ([ascom-contract](ascom-contract.instructions.md#rotator-reverse-and-mechanicalposition-all-rotator-drivers)).
 - **Halt** is forwarded even while the link is faulted: the safety stop is refused only for a lost link
-  (`NotConnected`). Its body writes `IsMoving` false through. A Halt sent while a move's body runs waits for it (the
-  caller order above), so it reaches the upstream after the move.
+  (`NotConnected`). One with no usable reply is sent again (`put_stop()`), three tries of 2 s in all, then raised; an
+  upstream error answer or a refused connection is not tried again. Its body writes `IsMoving` false through. A Halt
+  sent while a move's body runs waits for it (the caller order above), so it reaches the upstream after the move.
 - The `TargetPosition` PUT (this server's extension; IRotatorV4 has it read-only) is `NotImplemented` (0x400) once connected:
   the upstream has no member to take it.
 - A refused connection on any command is a lost link at once; another call with no reply is `DriverException`.
@@ -348,10 +353,12 @@ bound.
   step as given. It is refused while the link is faulted. Its body forwards `Move` and writes `IsMoving` true through:
   always for an absolute Move (the frame's `Position` can be a poll period old, so it is no evidence the target is
   reached), and for a relative step that is not 0. A step of 0 leaves the polled value, since an earlier move may still
-  run. `Position` stays the measured one until the next poll.
+  run. A lost reply is as for the rotator's moves. `Position` stays the measured one until the next poll.
 - **Halt** is forwarded even while the link is faulted: the safety stop is refused only for a lost link
-  (`NotConnected`). Its body writes `IsMoving` false through. A Halt sent while a Move's body runs waits for it (the
-  caller order of `run_command()`), so it reaches the upstream after the Move.
+  (`NotConnected`). One with no usable reply is sent again (`put_stop()`), three tries of 2 s in all, then raised; an
+  upstream error answer or a refused connection is not tried again. Its body writes `IsMoving` false through. A Halt
+  sent while a Move's body runs waits for it (the caller order of `run_command()`), so it reaches the upstream after the
+  Move.
 - **TempComp write** is forwarded (the upstream refuses it with its own error when it has no compensation), refused
   while faulted, and written through on success.
 - A refused connection on any of the three is a lost link at once; another call with no reply is `DriverException`.
@@ -448,9 +455,10 @@ bound. No Dome member is missing by version: every one the driver calls is in `I
   too before its `DriverException` reaches the caller (the upstream may have acted); an upstream error answer writes
   nothing.
 - **AbortSlew** is forwarded even while the link is faulted: the safety stop is refused only for a lost link
-  (`NotConnected`). It writes nothing: a dome coasts after the stop, so `Slewing` (and `Slaved`, which the stop ends)
-  reads the upstream's answer at the next poll. An AbortSlew sent while a slew's body runs waits for it (the caller
-  order above), so it reaches the upstream after the slew.
+  (`NotConnected`). One with no usable reply is sent again (`put_stop()`), three tries of 2 s in all, then raised; an
+  upstream error answer or a refused connection is not tried again. It writes nothing: a dome coasts after the stop, so
+  `Slewing` (and `Slaved`, which the stop ends) reads the upstream's answer at the next poll. An AbortSlew sent while a
+  slew's body runs waits for it (the caller order above), so it reaches the upstream after the slew.
 - **The other commands**, each refused while the link is faulted and judged by the upstream (its `NotImplemented` for a
   capability it lacks, its `InvalidValue` for an angle out of range, both unchanged): `SyncToAzimuth` reads the
   upstream's `Azimuth` back and writes it through (a read with no reply leaves it to the next poll and does not fail the
