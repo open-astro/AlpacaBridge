@@ -2104,7 +2104,7 @@ struct AltAzParkRig {
         driver->park();
         const int stops = st->command_count('T');
         REQUIRE(step_until([&] { return st->command_count('T') > stops && !driver->get_tracking(); }, 250ms));
-        REQUIRE_FALSE(driver->get_at_park());
+        REQUIRE(driver->get_slewing());
     }
 };
 
