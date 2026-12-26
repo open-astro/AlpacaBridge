@@ -321,9 +321,10 @@ the transcript. `Installer.PutBack` is null as long as nothing goes back:
 | `failed` | `failed` | Not all of them came back or answer |
 
 While the old versions go back, `Installer.Step` stays at the step that failed,
-and `FailureCode` says why the update failed, not why the way back did. When
-`PutBack` is `failed`, `Detail` ends with the parts that are not as they were
-before the run. A `start_failed` begins with the name of the part (its `Title`).
+and `FailureCode` is still null. It comes with the result, and says why the
+update failed, not why the way back did. When `PutBack` is `failed`, `Detail`
+ends with the parts that are not as they were before the run. With
+`start_failed`, `Detail` begins with the name of the part (its `Title`).
 
 Version 2 of the contract added the five fields `UpdateAvailable` (for a part
 and for the whole), `CheckErrorCode`, `StartedAt` and `PutBack`, and the update.
