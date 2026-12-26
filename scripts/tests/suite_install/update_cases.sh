@@ -673,14 +673,18 @@ case_update_a_package_tool_that_does_not_end_and_every_part_runs() {
   check "the work is still there" the_work_is_there
 }
 case_update_a_silent_part_and_a_package_tool_that_does_not_end() {
+  local first
   repo guider-dead
   lock_before dpkg '*--force-downgrade*' 100
   suite_start
   the_way_back_waits start_failed
   check "the two others run" sh_box "systemctl is-active -q alpacabridge && systemctl is-active -q openastroara-server"
   work_with_the_rig
+  first="$(sh_box "head -n 1 ${LOG}")"
   power_cut
   check "the next start goes back" result_is start_failed
+  # The first one has given its result.
+  check "that is a run of its own" sh_box "! grep -q -F '${first}' ${LOG}"
   check "the way back is told" put_back_is "done"
   check "the old versions" versions_are 7.1.0 3.1.0 0.9.0
   check "all three run" all_run
@@ -827,6 +831,18 @@ case_update_cut_and_a_package_tool_at_the_next_start() {
   power_cut
   check "nothing goes back later" the_work_is_there
   check "all three run after the next start" all_run
+}
+case_update_cut_with_a_silent_part_and_a_package_tool_at_the_next_start() {
+  repo guider-dead
+  package_tool_at_the_next_start
+  cut_when systemctl 'systemctl status*openastro-guider.service'
+  the_way_back_waits interrupted
+  # A second one would be a run of its own.
+  check "the start of the computer tried once" sh_box "[ \"\$(head -n 1 ${LOG})\" = \"=== AlpacaBridge suite install started \$(sed -n 's/^started //p' /var/lib/alpacabridge-suite/put-back)\" ]"
+  check "the two others run" sh_box "systemctl is-active -q alpacabridge && systemctl is-active -q openastroara-server"
+  sh_box "rm /t/package-tool"
+  power_cut
+  went_back
 }
 case_update_cut_at_the_settings_and_a_package_tool_at_the_next_start() {
   # The old packages are in already, so nobody has to wait for dpkg.
