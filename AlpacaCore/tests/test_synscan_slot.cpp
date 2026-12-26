@@ -108,12 +108,38 @@ void refused_slot_start_stops_mount(const std::function<void(alpacacore::Telesco
     CHECK_FALSE(rig.driver->get_at_park());
 }
 
+// Jogs `axis` under a limit of 2 s and returns the thread of the cap body once it waits on the task clock.
+std::thread::id jog_capped(Rig& rig, int axis) {
+    std::thread::id cap;
+    alpacacore::vendor::synscan::set_move_axis_cap_spawn_for_testing(*rig.driver, [&cap](std::function<void()> body) {
+        std::thread thread(std::move(body));
+        cap = thread.get_id();
+        return thread;
+    });
+    rig.driver->set_move_axis_time_limit(2s);
+    rig.driver->move_axis(axis, 0.5);
+    alpacacore::vendor::synscan::set_move_axis_cap_spawn_for_testing(
+        *rig.driver, [](std::function<void()> body) { return std::thread(std::move(body)); });
+    REQUIRE(rig.clock.wait_for_waiter_thread(cap, 5s));
+    return cap;
+}
+
+// Steps the clock for the thread of a cap body until `pred` holds.
+bool step_cap_until(Rig& rig, std::thread::id cap, const std::function<bool()>& pred) {
+    for (int i = 0; i < 60 && !pred(); ++i) {
+        if (!rig.clock.wait_for_waiter_thread(cap, 5s)) break;
+        rig.clock.advance(250ms);
+        rig.clock.wait_for_woken_settled(2s);
+    }
+    return pred();
+}
+
 // A refused start that replaced nothing must put back every field the
 // initiator's locked block wrote, not only Slewing: a MoveAxis in motion stays
 // reported as Slewing, and no stop is sent because the axis is still driven.
 void refused_start_keeps_move_axis(const std::function<void(alpacacore::TelescopeDriver&)>& second) {
     Rig rig;
-    rig.driver->move_axis(0, 0.5);
+    const auto cap = jog_capped(rig, 0);
     REQUIRE(rig.driver->get_slewing());
     const int cancels_before = rig.st->command_count('M');
     const int passthrough_before = rig.st->command_count('P');
@@ -124,7 +150,62 @@ void refused_start_keeps_move_axis(const std::function<void(alpacacore::Telescop
     CHECK(rig.st->command_count('M') == cancels_before);  // nothing in the slot: nothing to cancel
     CHECK(rig.st->command_count('P') == passthrough_before);
     CHECK(rig.driver->get_slewing());  // axis 0 is still driven
+    // The jog keeps its limit, which stops it and reports it (#4014).
+    std::string error;
+    CHECK(step_cap_until(rig, cap, [&] {
+        alpacacore::test::error_code_of([&] { (void)rig.driver->get_slewing(); }, &error);
+        return error.find("the longest allowed; the driver stopped it") != std::string::npos;
+    }));
+    CHECK(rig.st->command_count('P') > passthrough_before);
 }
+
+using Command = std::function<void(alpacacore::TelescopeDriver&)>;
+const Command kPark = [](alpacacore::TelescopeDriver& d) { d.park(); };
+const Command kSlewAsync = [](alpacacore::TelescopeDriver& d) { d.slew_to_coordinates_async(5.5, 20.0); };
+const Command kSlew = [](alpacacore::TelescopeDriver& d) { d.slew_to_coordinates(5.5, 20.0); };
+
+// The rate-0 frames that the handset took for `axis`.
+int axis_stops(Rig& rig, int axis) {
+    const auto log = rig.st->command_snapshot();
+    return static_cast<int>(std::count_if(log.begin(), log.end(), [axis](const std::string& c) {
+        return c.size() >= 6 && c[0] == 'P' && c[2] == 16 + axis && c[4] == 0 && c[5] == 0;
+    }));
+}
+
+void step_virtual(Rig& rig, std::chrono::milliseconds span) {
+    for (auto done = 0ms; done < span; done += 250ms) {
+        rig.clock.advance(250ms);
+        rig.clock.wait_for_woken_settled(2s);
+    }
+}
+
+// The slew and Park bodies that start from here wait for `latch` before their first line.
+void hold_slew_bodies(Rig& rig, alpacacore::test::Latch& latch) {
+    alpacacore::vendor::synscan::set_slew_spawn_for_testing(*rig.driver, [&latch](std::function<void()> body) {
+        return std::thread([&latch, body = std::move(body)] {
+            latch.block();
+            body();
+        });
+    });
+}
+
+// Declared after the rig: a failed REQUIRE must not leave the rig's Disconnect waiting for a held body.
+struct ReleaseOnExit {
+    alpacacore::test::Latch& latch;
+    ~ReleaseOnExit() { latch.release(); }
+};
+
+struct BeforeReply {
+    Rig& rig;
+    BeforeReply(Rig& r, std::function<void(const std::string&)> hook) : rig(r) { set(std::move(hook)); }
+    ~BeforeReply() { set({}); }
+    BeforeReply(const BeforeReply&) = delete;
+    BeforeReply& operator=(const BeforeReply&) = delete;
+    void set(std::function<void(const std::string&)> hook) const {
+        const std::lock_guard<std::mutex> lock(rig.st->before_reply_mutex);
+        rig.st->before_reply = std::move(hook);
+    }
+};
 
 }  // namespace
 
@@ -405,4 +486,340 @@ TEST_CASE("SynScan slot - a refused goto start does not revive a pulse estimate 
     require_alpaca_error([&] { driver.slew_to_coordinates_async(5.5, 20.0); },
                          alpacacore::AlpacaError::DriverException);
     CHECK(driver.get_declination() == mount_dec);
+}
+
+// #4014: the client disconnects while the Park or slew that replaces its MoveAxis still waits. The body never sends
+// anything, so the Disconnect stops both axes, or owes the stops to the next Connect when the handset is silent.
+TEST_CASE("SynScan slot - a Disconnect before a waiting slew or Park has sent anything stops each jogging axis (#4014)",
+          "[synscan][telescope][async][slot][goto-safety]") {
+    const bool park = GENERATE(false, true);
+    const bool silent = GENERATE(false, true);
+    CAPTURE(park, silent);
+    alpacacore::test::Latch body;
+    Rig rig;
+    const ReleaseOnExit release_body{body};
+    rig.driver->move_axis(0, 0.5);
+    rig.driver->move_axis(1, 0.5);
+    const int ra_stops = axis_stops(rig, 0);
+    const int dec_stops = axis_stops(rig, 1);
+    hold_slew_bodies(rig, body);
+    (park ? kPark : kSlewAsync)(*rig.driver);
+    REQUIRE(body.wait_entered());
+    rig.st->silent.store(silent);
+    {
+        std::jthread disconnect([&] { rig.driver->set_connected(false); });
+        // Real time for the Disconnect to cancel the body, which nothing shows. A body that runs before that stops the
+        // axes itself, so the checks hold either way.
+        std::this_thread::sleep_for(100ms);
+        body.release();
+    }
+    CHECK((axis_stops(rig, 0) > ra_stops) != silent);
+    CHECK((axis_stops(rig, 1) > dec_stops) != silent);
+    rig.st->silent.store(false);
+    const int cancels = rig.st->command_count('M');
+    const int stops_before_connect = axis_stops(rig, 1);
+    alpacacore::test::call_stepping(rig.clock, [&] { rig.driver->set_connected(true); });
+    CHECK((rig.st->command_count('M') > cancels) == silent);
+    CHECK((axis_stops(rig, 1) > stops_before_connect) == silent);
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
+TEST_CASE("SynScan slot - a slew or Park stops the running MoveAxis before its GOTO (#4014)",
+          "[synscan][telescope][async][slot][goto-safety]") {
+    const auto& [name, command] =
+        GENERATE(table<const char*, Command>({{"Park", kPark}, {"async", kSlewAsync}, {"sync", kSlew}}));
+    CAPTURE(name);
+    Rig rig;
+    rig.st->land_on_goto.store(true);
+    jog_capped(rig, 1);
+    std::atomic<int> stops_at_goto{-1};
+    const BeforeReply hook(rig, [&](const std::string& c) {
+        const bool go_to = !c.empty() && std::string("rRbB").find(c[0]) != std::string::npos;
+        if (int none = -1; go_to) stops_at_goto.compare_exchange_strong(none, axis_stops(rig, 1));
+    });
+    alpacacore::test::call_stepping(rig.clock, [&] { command(*rig.driver); });
+    REQUIRE(wait_until([&] { return stops_at_goto.load() >= 0; }, 5s));
+    CHECK(stops_at_goto.load() > 0);
+    const int sent = axis_stops(rig, 1);
+    step_virtual(rig, 4s);
+    CHECK(axis_stops(rig, 1) == sent);  // the jog's limit ended with it
+}
+
+// A jog runs until the stop in front of the GOTO, and so does its limit, which ends the jog only.
+TEST_CASE("SynScan slot - the limit of a MoveAxis that a waiting slew or Park replaces ends the jog only (#4014)",
+          "[synscan][telescope][async][slot][goto-safety]") {
+    const bool park = GENERATE(false, true);
+    CAPTURE(park);
+    alpacacore::test::Latch body;
+    Rig rig;
+    const ReleaseOnExit release_body{body};
+    const auto cap = jog_capped(rig, 1);
+    std::atomic<bool> cap_reported{false};
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info, [&](auto, std::string_view message) {
+        if (message.find("the driver stopped it") != std::string_view::npos) cap_reported = true;
+    });
+    hold_slew_bodies(rig, body);
+    (park ? kPark : kSlewAsync)(*rig.driver);
+    REQUIRE(body.wait_entered());
+    REQUIRE(step_cap_until(rig, cap, [&] { return cap_reported.load(); }));
+    CHECK(axis_stops(rig, 1) > 0);
+    CHECK(rig.driver->get_slewing());  // throws for a stored error
+    body.release();
+    CHECK(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
+}
+
+// The limit has sent its stop when a blocking slew waits for the wire. The slew owns Slewing from its claim, not from
+// the end of its GOTO.
+TEST_CASE("SynScan slot - the limit of a MoveAxis that a waiting blocking slew replaces ends the jog only (#4014)",
+          "[synscan][telescope][slot][goto-safety]") {
+    Rig rig;
+    rig.st->land_on_goto.store(true);
+    const auto cap = jog_capped(rig, 1);
+    REQUIRE(step_cap_until(rig, cap, [&] { return axis_stops(rig, 1) > 0; }));
+    REQUIRE(rig.clock.wait_for_waiter_thread(cap, 5s));  // between the reads that verify its stop
+    std::atomic<bool> cap_reported{false};
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info, [&](auto, std::string_view message) {
+        if (message.find("the driver stopped it") != std::string_view::npos) cap_reported = true;
+    });
+    bool ended = false;
+    std::string error;
+    std::atomic<bool> held{false};
+    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*rig.driver, [&] {
+        if (held.exchange(true)) return;  // the first turn is the slew's own, on its thread with no driver lock held
+        ended = step_cap_until(rig, cap, [&] { return cap_reported.load(); });
+        alpacacore::test::error_code_of([&] { (void)rig.driver->get_slewing(); }, &error);
+    });
+    CHECK_NOTHROW(alpacacore::test::call_stepping(rig.clock, [&] { kSlew(*rig.driver); }));
+    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*rig.driver, {});
+    CHECK(ended);
+    CHECK(error.empty());
+    CHECK(rig.st->goto_count.load() == 1);
+    CHECK_FALSE(rig.driver->get_slewing());  // throws for a stored error
+}
+
+TEST_CASE("SynScan slot - a Park that cannot stop the running MoveAxis sends no GOTO (#4014)",
+          "[synscan][telescope][async][slot][goto-safety][send-fault]") {
+    using SendFault = alpacacore::test::SendFaultGuard<alpacacore::vendor::synscan::SynScanProtocolWrapper>;
+    const bool all_stops_lost = GENERATE(false, true);
+    CAPTURE(all_stops_lost);
+    std::atomic<int> cancels{0};
+    SendFault fault(EHOSTUNREACH, [&](const std::string& c) { return c == "M" && (cancels++ == 0 || all_stops_lost); });
+    Rig rig;
+    jog_capped(rig, 1);
+    fault.arm();
+    rig.driver->park();
+    std::string error;
+    REQUIRE(wait_until(
+        [&] {
+            rig.clock.advance(50ms);  // the stop of the failure is verified on the task clock
+            rig.clock.wait_for_woken_settled(2s);
+            return alpacacore::test::error_code_of([&] { (void)rig.driver->get_slewing(); }, &error) != 0;
+        },
+        10s));
+    CHECK(error.find("the running MoveAxis could not be stopped") != std::string::npos);
+    CHECK(rig.st->goto_count.load() == 0);
+    CHECK_FALSE(rig.driver->get_at_park());
+    if (all_stops_lost) {  // the axis may still turn: the jog keeps its flag
+        CHECK(error.find("may still be moving") != std::string::npos);
+        require_alpaca_error([&] { rig.driver->pulse_guide(0, 100); }, alpacacore::AlpacaError::InvalidOperation);
+    } else {  // the stop of the failure ended the jog
+        CHECK(error.find("may still be moving") == std::string::npos);
+        CHECK_NOTHROW(rig.driver->pulse_guide(0, 100));
+    }
+    fault.disarm();
+}
+
+TEST_CASE("SynScan slot - Unpark before the Park's GOTO ends the MoveAxis that the Park replaces (#4014)",
+          "[synscan][telescope][async][slot][goto-safety]") {
+    alpacacore::test::Latch body;
+    Rig rig;
+    const ReleaseOnExit release_body{body};
+    jog_capped(rig, 1);
+    hold_slew_bodies(rig, body);
+    rig.driver->park();
+    REQUIRE(body.wait_entered());
+    alpacacore::test::call_stepping(rig.clock, [&] { rig.driver->unpark(); });
+    CHECK_FALSE(rig.driver->get_slewing());
+    const int stops = axis_stops(rig, 1);
+    step_virtual(rig, 4s);
+    CHECK(axis_stops(rig, 1) == stops);
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
+// The refused start replaced a slew that had sent nothing yet, so its stop is for the MoveAxis below both.
+TEST_CASE("SynScan slot - a refused start over a waiting slew ends the MoveAxis both replace (#4014)",
+          "[synscan][telescope][async][slot][goto-safety][send-fault]") {
+    using SendFault = alpacacore::test::SendFaultGuard<alpacacore::vendor::synscan::SynScanProtocolWrapper>;
+    const bool stops_lost = GENERATE(false, true);
+    CAPTURE(stops_lost);
+    alpacacore::test::Latch body;
+    SendFault fault(EHOSTUNREACH, [](const std::string& c) { return c == "M"; });
+    Rig rig;
+    const ReleaseOnExit release_body{body};
+    const auto cap = jog_capped(rig, 1);
+    hold_slew_bodies(rig, body);
+    rig.driver->slew_to_coordinates_async(5.5, 20.0);
+    REQUIRE(body.wait_entered());
+    refuse_slot_threads(*rig.driver);
+    if (stops_lost) fault.arm();
+    require_alpaca_error([&] { alpacacore::test::call_stepping(rig.clock, [&] { rig.driver->park(); }); },
+                         alpacacore::AlpacaError::DriverException);
+    fault.disarm();
+    if (stops_lost) {  // the axis may still turn: the jog keeps its limit
+        const int stops = axis_stops(rig, 1);
+        CHECK(step_cap_until(rig, cap, [&] { return axis_stops(rig, 1) > stops; }));
+    } else {
+        CHECK_FALSE(rig.driver->get_slewing());
+        CHECK_NOTHROW(rig.driver->pulse_guide(0, 100));
+    }
+}
+
+// The stops in front of the GOTO are on the wire when the client starts a new jog. A GOTO sent now would end it.
+TEST_CASE("SynScan slot - a slew that loses the mount during its MoveAxis stops sends no GOTO (#4014)",
+          "[synscan][telescope][async][slot][goto-safety]") {
+    alpacacore::test::Latch cancel;
+    std::atomic<bool> held{false};
+    std::atomic<bool> returned{false};
+    Rig rig;
+    const ReleaseOnExit release_cancel{cancel};
+    rig.driver->move_axis(0, 0.5);
+    jog_capped(rig, 1);
+    const BeforeReply hook(rig, [&](const std::string& c) {
+        if (c == "M" && !held.exchange(true)) cancel.block();
+    });
+    alpacacore::vendor::synscan::set_slew_body_exit_hook_for_testing(*rig.driver, [&] { returned = true; });
+    rig.driver->slew_to_coordinates_async(5.5, 20.0);
+    REQUIRE(cancel.wait_entered());
+    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*rig.driver, [&] { cancel.release(); });
+    rig.driver->move_axis(1, 0.25);  // claims Dec, then waits for its wire turn
+    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*rig.driver, {});
+    REQUIRE(wait_until([&] { return returned.load(); }, 5s));
+    CHECK(rig.st->goto_count.load() == 0);
+    CHECK(rig.driver->get_slewing());  // the new jog
+    const int stops = axis_stops(rig, 1);
+    CHECK(wait_until(  // its limit still runs
+        [&] {
+            step_virtual(rig, 250ms);
+            return axis_stops(rig, 1) > stops;
+        },
+        10s));
+    CHECK_NOTHROW(rig.driver->pulse_guide(2, 100));  // the stops ended the RA jog
+}
+
+// The stops go out blind. Only an answer after them says that the handset took them, so until then the jog keeps its
+// flag, and the Disconnect sends the stop again or owes it.
+TEST_CASE("SynScan slot - a Disconnect during unanswered stops in front of a GOTO stops the axis (#4014)",
+          "[synscan][telescope][async][slot][goto-safety]") {
+    const auto& [name, command, tracking] = GENERATE(table<const char*, Command, bool>(
+        {{"Park", kPark, true}, {"Park", kPark, false}, {"async", kSlewAsync, true}, {"sync", kSlew, true}}));
+    const bool answers_the_disconnect = GENERATE(true, false);
+    CAPTURE(name, tracking, answers_the_disconnect);
+    Rig rig;
+    alpacacore::test::call_stepping(rig.clock, [&] { rig.driver->set_tracking(tracking); });
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*rig.driver, true);
+    jog_capped(rig, 1);
+    // The first exchange after the stops that waits for an answer: the tracking restore, or with tracking off the GOTO.
+    std::atomic<bool> asked{false};
+    const BeforeReply hook(rig, [&, first = tracking ? 'T' : 'r'](const std::string& c) {
+        if (!c.empty() && c[0] == first) asked = true;
+    });
+    rig.st->silent.store(true);
+    auto call =
+        std::async(std::launch::async, [&] { return alpacacore::test::worker_code_of([&] { command(*rig.driver); }); });
+    CHECK(wait_until([&] { return asked.load(); }, 5s));  // no REQUIRE: only a Disconnect ends a blocking slew
+    CHECK(axis_stops(rig, 1) == 0);                       // the handset took none of them
+    if (answers_the_disconnect) rig.st->silent.store(false);
+    rig.driver->set_connected(false);
+    REQUIRE(call.wait_for(10s) == std::future_status::ready);
+    CHECK((axis_stops(rig, 1) > 0) == answers_the_disconnect);
+    rig.st->silent.store(false);
+    const int cancels = rig.st->command_count('M');
+    alpacacore::test::call_stepping(rig.clock, [&] { rig.driver->set_connected(true); });
+    CHECK((rig.st->command_count('M') > cancels) != answers_the_disconnect);  // the stop that the Disconnect owes
+    CHECK_FALSE(rig.driver->get_slewing());
+    CHECK(rig.st->goto_count.load() == 0);
+}
+
+TEST_CASE("SynScan slot - an accepted GOTO ends the MoveAxis whose stops were not answered (#4014)",
+          "[synscan][telescope][async][slot][goto-safety]") {
+    Rig rig;
+    rig.st->land_on_goto.store(true);
+    jog_capped(rig, 1);
+    rig.st->reject_tracking.store(true);  // the restore after the stops gets no answer
+    kSlewAsync(*rig.driver);
+    REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
+    const int stops = axis_stops(rig, 1);
+    step_virtual(rig, 6s);
+    CHECK(wait_until(
+        [&] {
+            rig.clock.advance(250ms);
+            rig.clock.wait_for_woken_settled(2s);
+            return !rig.driver->get_slewing();
+        },
+        10s));
+    CHECK(axis_stops(rig, 1) == stops);  // the jog's limit ended with it
+}
+
+// A MoveAxis has no end of its own, so the Disconnect stops it. A GOTO ends by itself and runs on.
+TEST_CASE("SynScan slot - a Disconnect stops a running MoveAxis and leaves a GOTO alone (#4014)",
+          "[synscan][telescope][slot][goto-safety]") {
+    Rig rig;
+    rig.driver->set_tracking(true);
+    SECTION("MoveAxis on RA: that axis is stopped and tracking is given back") {
+        rig.driver->move_axis(0, 0.5);
+        const int ra_stops = axis_stops(rig, 0);
+        const int dec_stops = axis_stops(rig, 1);
+        REQUIRE(rig.st->tracking_mode.load() == 0);
+        rig.driver->set_connected(false);
+        CHECK(axis_stops(rig, 0) > ra_stops);
+        CHECK(axis_stops(rig, 1) == dec_stops);
+        CHECK(rig.st->tracking_mode.load() != 0);
+    }
+    SECTION("GOTO") {
+        rig.st->goto_never_ends.store(true);
+        rig.driver->slew_to_coordinates_async(5.5, 20.0);
+        REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
+        const int cancels = rig.st->command_count('M');
+        const int passthroughs = rig.st->command_count('P');
+        rig.driver->set_connected(false);
+        CHECK(rig.st->command_count('M') == cancels);
+        CHECK(rig.st->command_count('P') == passthroughs);
+    }
+}
+
+TEST_CASE("SynScan slot - a Disconnect that cannot send the MoveAxis stop owes it to the next Connect (#4014)",
+          "[synscan][telescope][slot][goto-safety][send-fault]") {
+    using SendFault = alpacacore::test::SendFaultGuard<alpacacore::vendor::synscan::SynScanProtocolWrapper>;
+    SendFault fault(EHOSTUNREACH, [](const std::string& c) { return !c.empty() && c[0] == 'P'; });
+    Rig rig;
+    rig.driver->move_axis(1, 0.5);
+    const int stops = axis_stops(rig, 1);
+    fault.arm();
+    rig.driver->set_connected(false);
+    fault.disarm();
+    CHECK(fault.failed() > 0);
+    CHECK(axis_stops(rig, 1) == stops);
+    alpacacore::test::call_stepping(rig.clock, [&] { rig.driver->set_connected(true); });
+    CHECK(axis_stops(rig, 1) > stops);
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
+// A handset that is busy with an interrupted body's commands can miss one. The echo that does not come back says so.
+TEST_CASE("SynScan slot - a Disconnect whose echo is lost sends the MoveAxis stop again (#4014)",
+          "[synscan][telescope][async][slot][goto-safety]") {
+    Rig rig;
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*rig.driver, true);
+    rig.driver->move_axis(1, 0.5);
+    const int stops = axis_stops(rig, 1);
+    std::atomic<int> echoes{0};
+    {
+        const BeforeReply hook(rig, [&](const std::string& c) { rig.st->silent = c[0] == 'K' && ++echoes == 1; });
+        rig.driver->set_connected(false);
+    }
+    rig.st->silent = false;
+    CHECK(echoes.load() == 2);
+    CHECK(axis_stops(rig, 1) > stops);
+    const int cancels = rig.st->command_count('M');
+    alpacacore::test::call_stepping(rig.clock, [&] { rig.driver->set_connected(true); });
+    CHECK(rig.st->command_count('M') == cancels);  // nothing owed
 }

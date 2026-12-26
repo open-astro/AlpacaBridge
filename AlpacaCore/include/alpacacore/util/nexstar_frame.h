@@ -24,6 +24,7 @@
 #include <sstream>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace alpacacore::util {
 
@@ -108,6 +109,14 @@ inline std::optional<std::pair<uint32_t, uint32_t>> parse_axis_pair_response(con
     first_iss >> std::hex >> first_raw;
     second_iss >> std::hex >> second_raw;
     return std::make_pair(first_raw, second_raw);
+}
+
+/// The rate-0 frames that stop a MoveAxis on `axis` (0 RA/azimuth, 1 Dec/altitude): the ones the wrappers' own
+/// move_axis_variable_rate(axis, 0) sends, variable then fixed, each in both directions.
+inline std::vector<std::string> axis_stop_commands(int axis) {
+    const char dev = axis == 0 ? 16 : 17;
+    return {std::string{'P', 3, dev, 6, 0, 0, 0, 0}, std::string{'P', 3, dev, 7, 0, 0, 0, 0},
+            std::string{'P', 2, dev, 36, 0, 0, 0, 0}, std::string{'P', 2, dev, 37, 0, 0, 0, 0}};
 }
 
 /// The NexStar set-location command: 'W' and eight bytes, latitude degrees, minutes, seconds and sign (1 south),

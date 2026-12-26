@@ -1948,7 +1948,13 @@ TEST_CASE("SynScan Link - a Connect after a clean Disconnect sends no relink sto
     auto& driver = rig.driver();
     connect_serial(rig);
     REQUIRE_NOTHROW(driver.move_axis(0, 1.0));
-    driver.set_connected(false);  // a live link: the client left the move on a link it could command
+    driver.set_connected(false);  // a live link: the Disconnect itself stopped the move (#3904)
+    // The RA stop also stops tracking, so the mode goes back after it, as MoveAxis(0, 0) sends it.
+    REQUIRE(alpacacore::test::wait_until([&] {
+        const std::string sent = rig.fake().handset->received();
+        const auto stop = sent.find(std::string("P\x03\x10\x06\0\0\0\0", 8));
+        return stop != std::string::npos && sent.find(std::string("T\x01", 2), stop) != std::string::npos;
+    }));
     rig.fake().replug();
     driver.set_connected(true);
     REQUIRE(driver.get_connected());

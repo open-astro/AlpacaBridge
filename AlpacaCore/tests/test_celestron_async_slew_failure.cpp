@@ -1851,7 +1851,8 @@ TEST_CASE("Celestron MoveAxis - a cap stop the mount ignores is sent 3 times and
             [&] {
                 st->goto_never_ends = true;
                 driver->slew_to_coordinates_async(no_flip_ra_hours(), 20.0);
-                claimed = true;
+                // The jog is the cap's until its stop is answered, which comes before the GOTO (#4014).
+                claimed = wait_until([&] { return st->goto_count.load() == 1; }, 5s);
             },
             cel::FailureStopStep::AxisCapPublish);
     }
@@ -1860,7 +1861,8 @@ TEST_CASE("Celestron MoveAxis - a cap stop the mount ignores is sent 3 times and
     step_virtual(clock, std::chrono::seconds(59));
     st->unsettled.store(true);  // the mount keeps moving through every stop
     step_virtual_fine(clock, std::chrono::seconds(8));
-    CHECK(axis_stop_count(*st, 0) == stops_before + 3 * 2);
+    // The cap's stops, and the one a slew sends before its GOTO because the axis may still turn (#4014).
+    const int stops = stops_before + (3 + (takeover ? 1 : 0)) * 2;
     if (takeover) {
         REQUIRE(wait_until([&] { return claimed.load(); }, 5s));
         CHECK(read_slewing(*driver) == SlewingRead::True);
@@ -1872,8 +1874,9 @@ TEST_CASE("Celestron MoveAxis - a cap stop the mount ignores is sent 3 times and
         CHECK(message.find("ran 60 s, the longest allowed; the stop failed: ") != std::string::npos);
         CHECK(message.find(alpacacore::util::kStopNotVerifiedText) != std::string::npos);
     }
+    CHECK(axis_stop_count(*st, 0) == stops);
     step_virtual_fine(clock, std::chrono::seconds(10));
-    CHECK(axis_stop_count(*st, 0) == stops_before + 3 * 2);  // no retry from the cap
+    CHECK(axis_stop_count(*st, 0) == stops);  // no retry from the cap
     st->unsettled.store(false);
     driver->set_connected(false);
 }
@@ -2258,7 +2261,7 @@ TEST_CASE("Celestron hold window - a failed pier read keeps the polled Slewing o
     driver->set_connected(false);
 }
 
-// A blocking SlewToCoordinates that takes over a MoveAxis or a FindHome keeps its flag until its GOTO is out. When
+// A blocking SlewToCoordinates that takes over a FindHome keeps its flag until its GOTO is out. When
 // the GOTO's reply is lost and the stops after it are answered, the mount is stopped: the MoveAxis or FindHome is
 // over with it, so Slewing reads false at once, not until a later MoveAxis(axis, 0) or AbortSlew.
 TEST_CASE("Celestron hold window - a failed blocking GOTO send ends a superseded MoveAxis or FindHome",
@@ -2291,8 +2294,9 @@ TEST_CASE("Celestron hold window - a failed blocking GOTO send ends a superseded
         lose_goto_reply.store(true);
         CHECK_THROWS_AS(driver->slew_to_coordinates(no_flip_ra_hours(), 20.0), alpacacore::AlpacaException);
         lose_goto_reply.store(false);
-        REQUIRE(st->goto_requests.load() == 1);      // the GOTO went out
-        REQUIRE(st->cancel_goto_count.load() == 1);  // and the stop after it was answered
+        REQUIRE(st->goto_requests.load() == 1);  // the GOTO went out
+        // The stop after it was answered, and the one that ended the MoveAxis before the GOTO (#4014).
+        REQUIRE(st->cancel_goto_count.load() == (homing ? 1 : 2));
         CHECK(read_slewing(*driver) == SlewingRead::False);
         driver->set_connected(false);
     }
