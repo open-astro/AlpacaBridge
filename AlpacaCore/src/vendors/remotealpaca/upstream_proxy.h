@@ -408,9 +408,9 @@ public:
     }
 
     // A stop that is sent again when it gets no usable reply, at most `tries` times in all; then the last try's error.
-    // An upstream error is an answer, and a refused connection is a lost link: neither is sent again. Used for HaltCover
-    // (decision 0030 rule 2), the Focuser's and Rotator's Halt, the Dome's AbortSlew, and the Telescope destructor's
-    // jog stops.
+    // An upstream error is an answer, and a refused connection is a lost link: neither is sent again. Used for
+    // HaltCover (decision 0030 rule 2), the Focuser's and Rotator's Halt, the Dome's AbortSlew, and the Telescope
+    // destructor's jog stops.
     void put_stop(const std::string& member, const RemoteParams& params = {}, int tries = kStopTries) {
         for (;; --tries) {
             try {
