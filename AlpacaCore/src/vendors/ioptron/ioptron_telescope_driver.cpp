@@ -4134,6 +4134,9 @@ private:
     }
 
     void start_pending_stop_verify() const noexcept {
+        // Held across the pending-flag read and stop_verify_.start() so a newer stop's start cannot run first and
+        // then be replaced by this older one (issue #4057).
+        const std::lock_guard<std::mutex> start_lock(stop_verify_start_mutex_);
         if (!stop_verify_pending_.load()) return;
         util::MotionClaim claim;
         bool stop_went_out = true;
@@ -4203,7 +4206,7 @@ private:
                 motion_owner_.stop_reason(claim) == util::StopReason::None) {
                 return true;
             }
-            stop_verify_.cancel();  // ends the body at its next check; never blocks
+            stop_verify_.cancel_own(ctx);  // ends this body at its next check, never a newer stop's (#4057)
             return false;
         };
         bool first_call = true;
@@ -5461,6 +5464,9 @@ private:
     // stop check sends the value, or the command that ends the check, and a status at rest with no check ends it.
     enum class TrackingRestore : std::uint8_t { None, AbortOnly, Jog, StopCheck };
     mutable TrackingRestore tracking_restore_ = TrackingRestore::None;
+    // Orders a newer stop check's start after an older one's (issue #4057). Lock order: this, then mutex_. No stop
+    // check body and no holder of mutex_ takes it.
+    mutable std::mutex stop_verify_start_mutex_;
     // Issue #2760: a stop that went out asked for a check (request_stop_verify_locked()); the flag is read without a
     // lock, the observed claim under mutex_.
     mutable std::atomic<bool> stop_verify_pending_{false};

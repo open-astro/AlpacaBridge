@@ -3907,6 +3907,14 @@ private:
     // start the slot refuses is logged: the stop went out, the check is the safety net.
     void start_stop_check(const StopCheck& check) noexcept {
         seams_.motion("abort_before_verify");
+        // Held across the epoch check and stop_slot_.start(), so an older check never takes the place of a newer one
+        // (issue #4057). Only a newer epoch skips the start: a MoveAxis(axis, 0) on an idle axis takes the axis but
+        // starts no check, so the hold armed for this one stays.
+        const std::lock_guard<std::mutex> start_lock(stop_check_start_mutex_);
+        {
+            StateLock lock(lock_gate_, StateLock::Mode::State);
+            if (stop_epoch_ != check.epoch) return;
+        }
         try {
             stop_slot_.start([this, check](util::OperationContext& ctx) { run_stop_check(ctx, check); });
         } catch (const std::exception& e) {
@@ -4872,6 +4880,7 @@ private:
     std::optional<bool> tracking_before_move_;
     int expected_mme_ = 0;  // MME frames the driver's own :Q# will cause (B.4)
     util::HoldWindow expected_mme_window_;
+    std::mutex stop_check_start_mutex_;  // orders a newer stop check's start after an older one's (issue #4057)
     std::uint64_t stop_epoch_ = 0;
     std::optional<std::uint64_t> stop_check_epoch_;  // the epoch the running stop check started with
     bool loss_noted_ = false;

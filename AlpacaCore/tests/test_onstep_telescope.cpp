@@ -5349,6 +5349,54 @@ TEST_CASE("OnStep Telescope Driver - a GOTO started in the stop check's start ga
     CHECK_NOTHROW((void)rig.driver->get_slewing());
 }
 
+// #4057: the status poll stops a GOTO past its bound and starts that stop's check. A client's AbortSlew lands after the
+// poll took its request and before the check's body starts. The poll's older check must not replace AbortSlew's: only
+// the newer one sends AbortSlew's stops again to a mount that ignored them, and reports that the mount still moves.
+TEST_CASE("OnStep Telescope Driver - an AbortSlew in the start gap of the status poll's stop check keeps its own check",
+          "[onstep][telescope][unit][goto-safety][issue4057]") {
+    BoundedOnStep rig;
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(12.0, 45.0));
+    rig.mount->set_status("pEW180#");  // the GOTO never ends, and the mount ignores every stop
+    observe_slewing(*rig.driver, *rig.mount, rig.clock);
+
+    std::atomic<bool> fired{false};
+    std::atomic<bool> abort_sent{false};
+    std::atomic<bool> abort_returned{false};
+    std::atomic<int> abort_code{-1};
+    std::jthread client;  // after the rig: joined before the driver goes
+    rig.set_case_hook([&](const char* where) {
+        if (std::string(where) != "before_start" || fired.exchange(true)) return;
+        client = std::jthread([&] {
+            abort_code = alpacacore::test::worker_code_of([&] { rig.driver->abort_slew(); });
+            abort_returned = true;
+        });
+        abort_sent =
+            alpacacore::test::wait_until([&] { return rig.mount->count(":Q#") == 2; }, std::chrono::seconds(5));
+        // Returns once AbortSlew has started its check, when nothing orders the starts; a correct driver holds that
+        // start until this hook is done, so the wait then runs out.
+        static_cast<void>(alpacacore::test::wait_until([&] { return abort_returned.load(); }, std::chrono::seconds(2)));
+    });
+    rig.poll_after(std::chrono::seconds(120));  // past the bound: the poll sends its stop and starts the check
+    REQUIRE(fired.load());
+    REQUIRE(abort_sent.load());  // AbortSlew's stops went out inside the gap
+    REQUIRE(alpacacore::test::wait_until([&] { return abort_returned.load(); }, std::chrono::seconds(5)));
+    CHECK(abort_code == 0);
+    // The two bodies can reach their first wait in either order, and a replaced one ends without another wait. So this
+    // waits until each body that lives is parked, not for one of them by its place.
+    REQUIRE(rig.clock.wait_for_quiescent(std::chrono::seconds(5)));
+    rig.run_stop_check();
+    rig.set_case_hook({});
+
+    CHECK(rig.mount->count(":Q#") == 4);  // the bound's stop, AbortSlew's, then its check's two resends
+    std::string message;
+    try {
+        (void)rig.driver->get_slewing();
+    } catch (const alpacacore::AlpacaException& ex) {
+        message = ex.what();
+    }
+    CHECK(message.find(alpacacore::util::kStopNotVerifiedText) != std::string::npos);
+}
+
 TEST_CASE("OnStep Telescope Driver - a MoveAxis past its cap is stopped and Slewing raises",
           "[onstep][telescope][unit][goto-safety]") {
     MoveAxisFake fake(true);
