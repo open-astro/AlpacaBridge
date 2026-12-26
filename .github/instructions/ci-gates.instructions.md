@@ -272,10 +272,7 @@ author must do. Read the docstring before changing a gate.
   AlpacaHTTP/tests/web/*.test.js` (issue #385). **Pure helpers go in `AlpacaHTTP/web/format.js`,
   not `app.js`**: it touches no DOM, `index.html` loads it first, and its
   `typeof module !== 'undefined'` export block lets the tests `require` it with no browser stub. A
-  helper that needs `document` stays in a page script (`app.js`, `add_page.js`). Test one only for
-  logic that cannot move to `format.js`: run the named function in a `vm` context with a stub that
-  answers only what it calls (the device list shares `device_page_harness.js`), and never assert
-  layout there.
+  helper that needs `document` stays in `app.js`, untested; do not grow a DOM stub.
 - **Stress suite** (`sanitizers-tsan`, issue #101): TSan over the `[stress]` connect/disconnect/operate
   storms in `AlpacaCore/tests/concurrency_stress.h`. `scripts/check_stress_registration.py`'s docstring
   holds the rules and the masked-pair list. What an author does:

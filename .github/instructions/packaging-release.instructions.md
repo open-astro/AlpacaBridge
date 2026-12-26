@@ -149,7 +149,7 @@ the operation needs, never add a fourth without changing
   `debian/alpacabridge.service`; keep `CapabilityBoundingSet` equal to the
   ambient set.
 - **A polkit rule on a system D-Bus service** the daemon already talks to
-  in-process over sd-bus (NetworkManager for the WiFi card,
+  in-process over sd-bus (NetworkManager for the WiFi section,
   `debian/alpacabridge.polkit-rules`).
 - **A root-owned oneshot systemd unit started over sd-bus, authorised by a
   polkit rule scoped to that one unit and the `start` verb** (the software
