@@ -216,6 +216,7 @@ common brings-server && guider brings-server && server brings-server && new_brid
     package brings-server openastro-guider 3.1.1 "$GUIDER" "Depends: openastroara-server"
 package cut-off other-package 1.0 'import time
 time.sleep(100000)'
+FIRST_IN_POSTINST='false' package local broken-package 1.0 "$GUIDER"
 
 for repo in /t/repos/*/; do index "$(basename "$repo")"; done
 # Older or newer than the one before it in a test, so the server does not answer "not modified".

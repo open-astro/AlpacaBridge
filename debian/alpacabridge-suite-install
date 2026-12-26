@@ -16,6 +16,7 @@
 # `dpkg --configure -a` runs in the step `check`, after the free space and the
 # rig were checked. It finishes every package that dpkg was working on, which
 # may be another one than the three, also a kernel, and it may restart services.
+# When one of the others cannot be finished, nothing is installed.
 #
 # What an earlier installation left of Ara Server or Ara Guider, when dpkg does
 # not call that part installed, is removed right before the new one goes in.
@@ -849,8 +850,12 @@ require_space "$SPARE_KB"
 rm -rf "$STATE/new" "$STATE/old" "$STATE/staging"
 mkdir "$STATE/new" "$STATE/old" || fail internal "The directory $STATE cannot be used."
 repaired=""
+broken="" # a foreign package that dpkg cannot finish
 if dpkg_was_cut_off; then
-    while_locked finish_packages || [ "$?" != 2 ] || fail_locked
+    while_locked finish_packages || {
+        [ "$?" != 2 ] || fail_locked
+        broken="$(unfinished | grep -v -x -F -e "$(printf '%s\n' "${PACKAGES[@]}")" | head -n 1)"
+    }
     repaired=1
 fi
 
@@ -975,6 +980,8 @@ keep_old_package() {
 }
 
 if [ "${#work[@]}" -gt 0 ]; then
+    # apt would try to finish it too, in the first turn, when the services are stopped.
+    [ -z "$broken" ] || fail apt_refused "The package $broken on this computer is broken. Repair or remove it, then try again."
     if [ "${#updates[@]}" -gt 0 ]; then
         directory="$(server_setting OPENASTROARA_PROFILE_DIR)"
         case "$directory" in

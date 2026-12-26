@@ -319,6 +319,22 @@ case_update_settings_in_another_place() {
   check "result" result_is internal
   check "nothing changed" untouched
 }
+case_update_a_foreign_package_cannot_be_set_up() {
+  sh_box "dpkg -i /t/repos/local/pool/broken-package_*.deb >/dev/null 2>&1 || true"
+  # It is not in the way of a start that needs no apt.
+  sh_box "systemctl stop openastro-guider.service"
+  suite_start
+  check "result with nothing to install" result_is success
+  check "all three run" all_run
+  repo update
+  sh_box "touch /t/repos/update/dists/trixie/*"
+  remember_the_host
+  suite_start
+  check "result" result_is apt_refused
+  check "it stopped at check, nothing was stopped" step_is check
+  check "it names the package" log_has "RESULT: .* broken-package "
+  check "nothing changed" untouched
+}
 case_update_a_half_installed_part_cannot_be_removed() {
   sh_box "systemctl stop openastro-guider.service; dpkg --remove openastro-guider >/dev/null 2>&1"
   repo guider-script-fails

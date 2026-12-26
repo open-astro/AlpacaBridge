@@ -91,7 +91,9 @@ one thing that changes the board before step 4. It runs after the free space and
 the rig were checked, and only when there is such a package, or when dpkg was cut
 off before it wrote its own list. It is `dpkg --configure -a`: it finishes every
 package that dpkg was working on, which can be another one than the three, also
-a kernel, and it can restart services.
+a kernel, and it can restart services. When dpkg cannot finish a package that is
+not one of the three, nothing is installed: the run ends in step 1 with
+`apt_refused` and names that package, before any service is stopped.
 
 **A part that is there by half.** A power cut or a failed script can leave Ara
 Server or Ara Guider half installed. dpkg then does not call it installed, so it
