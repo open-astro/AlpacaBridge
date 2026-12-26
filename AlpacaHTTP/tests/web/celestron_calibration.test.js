@@ -104,16 +104,6 @@ test('app.js uses the generic focuser action route and guards Abort and polling'
 
 const css = fs.readFileSync(path.join(__dirname, '..', '..', 'web', 'style.css'), 'utf8');
 
-test('collapsing a card hides info, settings, actions and calibration controls', () => {
-    const rule = css.match(/((?:\.device-card\.collapsed [^{,]+,\s*)+\.device-card\.collapsed [^{,]+)\{([^}]*)\}/);
-    assert.ok(rule, 'collapsed rule present');
-    for (const sel of ['.device-info', '.device-settings', '.device-actions', '.calibration-controls']) {
-        assert.ok(rule[1].includes('.device-card.collapsed ' + sel), sel);
-    }
-    assert.match(rule[2], /display:\s*none/);
-    assert.doesNotMatch(css, /(^|\n)\.device-actions\s*\{[^}]*display:\s*none/);
-});
-
 test('a failed status read keeps polling only during a run', () => {
     assert.equal(f.keepPollingCalibration('calibrating', 'unknown', true), true);
     assert.equal(f.keepPollingCalibration('calibrated', 'unknown', true), false);

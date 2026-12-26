@@ -1,17 +1,17 @@
 # Software update from the web UI
 
-The Server Info tab has a **Software Update** card. **Check for Updates** asks
+**Updates** in the web UI's menu opens **Software update**. **Check for updates** asks
 the OpenAstro APT repository for the newest `alpacabridge` release and compares
-it with the running build. When a newer release exists, the card shows that
+it with the running build. When a newer release exists, the page shows that
 release's plain-language notes (the same `docs/releases/X.Y.Z.md` text that
 becomes the GitHub Release body, fetched at the release tag) with a link to
 the release page, so the operator decides with the changes in front of them.
-**Install Update** then runs the same upgrade
+**Install update** then runs the same upgrade
 `sudo apt install --only-upgrade alpacabridge` would, shows the transcript
 while it runs, and reloads the page on the new version once the service has
 restarted.
 
-The card also has an **Update channel** selector, Stable or Beta. It decides
+The section also has a **Channel** choice, Stable or Beta. It decides
 which apt component the host follows and which index the check reads, and the
 two always agree (see [Update channel](#update-channel)).
 
@@ -21,21 +21,21 @@ and the install only after the confirmation dialog.
 ## A busy rig refuses the update
 
 The restart at the end of an upgrade ends an exposure and drops the mount link.
-**Install Update** is therefore refused while
+**Install update** is therefore refused while
 
 - a connected camera takes an exposure, from its start until the image is read
   out, or
 - a connected mount slews, pulse-guides or tracks, or
 - a connected camera or mount does not answer what it does.
 
-The card then names the device, says what it does and what to do, for example
+The page then names the device, says what it does and what to do, for example
 "EQ6-R is tracking. Stop tracking or disconnect it, then try again." AlpacaBridge does not stop
 the exposure or the mount for the operator. A device that is not connected, or
 is still connecting, does not refuse the update. A camera that reports the
 state Error takes no exposure and does not refuse it either. Nor do the other
 device types, such as a moving focuser, rotator or dome.
 
-The rig is asked twice: when Install Update is pressed, before the dialog
+The rig is asked twice: when Install update is pressed, before the dialog
 opens, and again in the server right before the update unit is started. The
 unit then downloads the package before the service restarts, and the rig is not
 asked again in that time: do not start an exposure or move the mount until the
@@ -68,7 +68,7 @@ cannot run `apt` and cannot use `sudo`. The feature is split along that line:
   `org.freedesktop.systemd1.manage-units` only when the unit is
   `alpacabridge-update.service` and the verb is `start`. Every other unit and
   verb falls through to the default (admin authentication), which a service
-  user cannot satisfy. This is the same shape as the WiFi card's
+  user cannot satisfy. This is the same shape as the WiFi feature's
   NetworkManager rule and requires the `polkitd` package. The same rule also
   answers `YES` for the `start` verb on exactly three more units (string
   equality, no prefix or pattern match):
@@ -114,7 +114,7 @@ they disagree or if the daemon's unit claims the same directory.
 
 The effective channel of a host is whether the apt source
 `/etc/apt/sources.list.d/alpacabridge-beta.sources` exists: present is Beta,
-absent is Stable. The daemon keeps no copy of it. Choosing a channel in the card
+absent is Stable. The daemon keeps no copy of it. Choosing a channel on the page
 starts one of two instances of the root-owned template unit
 `alpacabridge-channel@.service` (`Type=oneshot`, no `[Install]`, kept out of
 the `dh_installsystemd` snippets like the update unit). Its `ExecStart` is
@@ -131,7 +131,7 @@ any argument but `stable` or `beta` before it touches apt.
 - Both then run `apt-get update`. If it exits non-zero the helper puts the
   source back as it was before the run (removes it if this run created it,
   restores it if Stable removed it), ends the transcript with `=== RESULT:
-  failure ... apt-get update exit N` and exits with N, so the card reports the
+  failure ... apt-get update exit N` and exits with N, so the page reports the
   failure (a host that installed the `.deb` from a release lacks the keyring
   and cannot verify the beta source). `/etc/apt/sources.list.d/openastro.list` is
   never edited, and `apt purge alpacabridge` removes the beta source.
@@ -141,11 +141,11 @@ any argument but `stable` or `beta` before it touches apt.
   after a switch to Beta `apt update` warns that each beta target is configured
   multiple times. The fix is to put that line back to `trixie main`.
 
-The card shows a finished switch only on the page that started or joined it, and a failed one carries the helper's result line (with the apt exit code) as its detail. The transcript is `/var/log/alpacabridge-update/channel.log` (same root-owned
+A finished switch is shown only on the page that started or joined it, and a failed one carries the helper's result line (with the apt exit code) as its detail. The transcript is `/var/log/alpacabridge-update/channel.log` (same root-owned
 `LogsDirectory=` as the update transcript, `kChannelLogPath`), ending in the
 same `=== RESULT: success|failure` markers. A finished switch is judged by that
 transcript, never by a template instance's own `failed` state, which stays
-until something resets it. While a switch runs the card cannot start an
+until something resets it. While a switch runs the page cannot start an
 install, and while an install runs it cannot switch.
 
 The check follows the channel: `https://apt.openastro.net/dists/trixie/main/binary-arm64/Packages`
@@ -154,12 +154,12 @@ for Stable, `.../beta/binary-arm64/Packages` for Beta, from one mapping in
 disagree (`test_software_update` pins this). If `update_packages_url` is unset
 or equal to the stock stable index, the check follows the channel. Any other
 non-empty value is an explicit override: the check uses it as is, the status
-reports `ChannelOverridden: true`, the selector is disabled with "set by
+reports `ChannelOverridden: true`, the buttons are disabled with "set by
 update_packages_url", and the channel route refuses. A result fetched for the
 other channel is not reported after a switch; check again.
 
 Choosing Stable on a beta build does not downgrade: apt never does, so the
-card shows this under the selector while Stable is selected on a beta build
+page shows this under the buttons while Stable is selected on a beta build
 and repeats it in the confirmation: "You stay on X.Y.0~betaN until the stable
 release overtakes it".
 
@@ -206,8 +206,8 @@ A verb a known sub-path does not take (a `GET` on `check`, a `POST` on `status`)
   }
   ```
 
-  `CheckEnabled` is `false` when `update_packages_url` is empty; the card
-  then disables Check for Updates and says so, and `POST check` answers
+  `CheckEnabled` is `false` when `update_packages_url` is empty; the page
+  then disables Check for updates and says so, and `POST check` answers
   0x400 (`NotImplemented`) without fetching anything.
   `LatestVersion` and `CheckedAt` are `null` until a check has run.
   `CheckError` carries the last failed check's message and is `null`
@@ -225,7 +225,7 @@ A verb a known sub-path does not take (a `GET` on `check`, a `POST` on `status`)
   notes with a fixed Markdown subset (headings, bullets, paragraphs, bold,
   code, `http(s)` links, fenced code), escaping everything first, so notes
   fetched from the network can never inject markup; the title line is dropped
-  because the card names the version.
+  because the page names the version.
 
 - `POST /management/v1/update/check` fetches the index and answers the same
   payload. It is single-flight: a check arriving while another is fetching
@@ -278,7 +278,7 @@ that needs a login is better kept behind the host's own apt configuration.
 `ALPACAHTTP_UPDATE_RELEASE_NOTES_URL`, `ALPACAHTTP_UPDATE_RELEASE_URL`) are
 templates in which `{version}` is replaced by the newer version: where its
 plain-language notes are read from (default: the `docs/releases/X.Y.Z.md`
-file at the `vX.Y.Z` tag on GitHub) and the release page the card links to.
+file at the `vX.Y.Z` tag on GitHub) and the release page the web UI links to.
 A beta that the index lists as `X.Y.Z~betaN` is written in its tag spelling
 `X.Y.Z-beta.N`, which is how its tag and notes file are named (see
 [beta-channel.md](beta-channel.md)); a custom template keyed on the Debian
