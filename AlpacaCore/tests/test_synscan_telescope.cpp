@@ -3019,8 +3019,10 @@ TEST_CASE("SynScan Link - polls that read the mount still do not clear a stop th
 // clear it; an AbortSlew with nothing moving sends its stops unverified and leaves it owed.
 TEST_CASE("SynScan Link - only a verified stop or a new session clears the stop owed after a motion fault",
           "[synscan][telescope][unit][link-lost][goto-safety]") {
+    alpacacore::test::CountedBodies slew_bodies;  // AbortSlew's stop check publishes Slewing false before it ends (#4039)
     HandsetRig rig;
     auto& d = *rig.driver;
+    ss::seams_for_testing(d).slew_spawn.set(slew_bodies.factory());
     d.set_tracking(true);
     const std::string then = GENERATE(as<std::string>{}, "a verified AbortSlew", "a Disconnect and Connect",
                                       "an AbortSlew with nothing moving");
@@ -3034,6 +3036,7 @@ TEST_CASE("SynScan Link - only a verified stop or a new session clears the stop 
         d.move_axis(0, 1.0);
         alpacacore::test::call_stepping(rig.clock, [&] { d.abort_slew(); });
         step_until(rig, [&] { return !d.get_slewing(); });
+        REQUIRE(slew_bodies.ended());
     } else if (then == "a Disconnect and Connect") {
         d.set_connected(false);
         // The Connect's seed probe gets no position, so it publishes an empty frame and clears nothing: the session

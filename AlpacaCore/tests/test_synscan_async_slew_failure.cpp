@@ -276,9 +276,11 @@ TEST_CASE("SynScan MoveAxis - a dispatch on a reset connection loses the link at
     auto st = make_handset();
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
+    alpacacore::test::CountedBodies slew_bodies;  // the failed GOTO body publishes its error before it returns (#4039)
     auto driver = alpacacore::vendor::synscan::create_synscan_telescope(
         0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    alpacacore::vendor::synscan::seams_for_testing(*driver).slew_spawn.set(slew_bodies.factory());
     // A status poll that meets the reset first latches the lost link, and MoveAxis then refuses with NotConnected
     // before it dispatches (#2795). Paused here, well before the drop, so the dispatch is what meets the reset.
     alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
@@ -293,6 +295,7 @@ TEST_CASE("SynScan MoveAxis - a dispatch on a reset connection loses the link at
         std::this_thread::sleep_for(50ms);
     }
     REQUIRE(refused);
+    REQUIRE(slew_bodies.ended());
 
     st->reject_goto.store(false);
     REQUIRE(server.drop_connections());
@@ -2924,7 +2927,9 @@ TEST_CASE("SynScan async - a GOTO past its deadline stops the mount and keeps th
     auto st = make_handset(clock);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
+    alpacacore::test::CountedBodies slew_bodies;  // the timed-out GOTO body keeps its error before it returns (#4039)
     auto driver = connect_with_hanging_goto(*st, server, clock);
+    alpacacore::vendor::synscan::seams_for_testing(*driver).slew_spawn.set(slew_bodies.factory());
     const int tracking_writes_before = st->command_count('T');
 
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
@@ -2947,6 +2952,7 @@ TEST_CASE("SynScan async - a GOTO past its deadline stops the mount and keeps th
     CHECK(st->command_count('T') == tracking_writes_before + 1);  // the RA stop's tracking restore
     CHECK(driver->get_tracking());
     CHECK(read_slewing(*driver) == SlewingRead::Threw);  // kept, not one-shot
+    REQUIRE(slew_bodies.ended());
 
     // The next motion command clears it.
     REQUIRE_NOTHROW(driver->abort_slew());
@@ -3316,7 +3322,9 @@ TEST_CASE("SynScan MoveAxis - a bound failure does not outlive a reconnect", "[s
 TEST_CASE("SynScan - site, time and Sync writes are refused while the mount moves",
           "[synscan][telescope][goto-safety]") {
     const bool goto_motion = GENERATE(false, true);
+    alpacacore::test::CountedBodies slew_bodies;  // AbortSlew's stop check publishes Slewing false before it ends (#4039)
     MoveAxisBoundRig rig;
+    sc_bound::seams_for_testing(*rig.driver).slew_spawn.set(slew_bodies.factory());
     if (goto_motion) {
         rig.st->goto_never_ends.store(true);  // the GOTO body keeps waiting on it
         REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
@@ -3340,6 +3348,7 @@ TEST_CASE("SynScan - site, time and Sync writes are refused while the mount move
 
     // AbortSlew verifies its stop on the task clock (#2412), after it returns (#3202).
     REQUIRE_NOTHROW(alpacacore::test::abort_slew_stepping(rig.clock, *rig.driver));
+    REQUIRE(slew_bodies.ended());
     // The status poll is paused, and AbortSlew's verify rounds still move the clock: one poll refreshes the held frame
     // before the getters read it.
     sc_bound::poll_status_now_for_testing(*rig.driver);
@@ -3474,18 +3483,10 @@ TEST_CASE("SynScan - site, time and Sync writes are accepted after AbortSlew whi
     const bool park = GENERATE(false, true);
     INFO((park ? "Park" : "GOTO"));
     alpacacore::test::Latch held;  // declared first: it outlives the driver the hook below is set on
+    alpacacore::test::CountedBodies slew_bodies;  // the GOTO/Park body is held; AbortSlew's stop check must end (#4039)
     MoveAxisBoundRig rig;
     rig.st->log_status_reads.store(false);
-    const auto body_ended = std::make_shared<std::atomic<bool>>(false);  // the body thread never outlives it
-    const auto first_spawn = std::make_shared<std::atomic<bool>>(true);
-    sc_bound::seams_for_testing(*rig.driver).slew_spawn.set([body_ended, first_spawn](std::function<void()> body) {
-        // Only the GOTO or Park body is tracked; AbortSlew's stop check (#3202) is the next body on the slot.
-        const bool tracked = first_spawn->exchange(false);
-        return std::thread([body_ended, tracked, body = std::move(body)] {
-            body();
-            if (tracked) body_ended->store(true);
-        });
-    });
+    sc_bound::seams_for_testing(*rig.driver).slew_spawn.set(slew_bodies.factory());
     // Only the first body to exit is held: the cancelled GOTO or Park body. AbortSlew's stop check (#3202) runs on the
     // slew slot too and ends once it has published.
     const auto first_exit = std::make_shared<std::atomic<bool>>(true);
@@ -3504,6 +3505,7 @@ TEST_CASE("SynScan - site, time and Sync writes are accepted after AbortSlew whi
     REQUIRE_NOTHROW(alpacacore::test::abort_slew_stepping(rig.clock, *rig.driver));
     sc_bound::poll_status_now_for_testing(*rig.driver);  // refresh the paused poll's frame, as in the case above
     REQUIRE(held.wait_entered());  // the cancelled body is held; the slot still counts it as running
+    REQUIRE(slew_bodies.live_is(1));  // only the held body remains: the stop check has returned
     CHECK_FALSE(rig.driver->get_slewing());
     const std::size_t sent_before_writes = rig.st->command_snapshot().size();
     CHECK_NOTHROW(rig.driver->set_site_latitude(10.0));
@@ -3513,7 +3515,7 @@ TEST_CASE("SynScan - site, time and Sync writes are accepted after AbortSlew whi
     const double ra = rig.driver->get_right_ascension();
     const double dec = rig.driver->get_declination();
     CHECK_NOTHROW(rig.driver->sync_to_coordinates(ra, dec));
-    CHECK_FALSE(body_ended->load());  // every write above ran while the body was still winding down
+    CHECK(slew_bodies.live() == 1);  // every write above ran while the body was still winding down
 
     // The writes' own commands only (`W`, `H`, `s`): nothing from the body, and no motion command.
     const auto after_writes = rig.st->command_snapshot();
@@ -3522,7 +3524,7 @@ TEST_CASE("SynScan - site, time and Sync writes are accepted after AbortSlew whi
         CHECK(std::string("WHs").find(after_writes[i][0]) != std::string::npos);
     }
     held.release();
-    REQUIRE(wait_until([&] { return body_ended->load(); }, 5s));
+    REQUIRE(slew_bodies.ended());
     CHECK(rig.st->command_snapshot().size() == after_writes.size());  // its tail sent nothing either
     CHECK(rig.st->goto_count.load() == 1);
     sc_bound::seams_for_testing(*rig.driver).slew_body_exit.set({});

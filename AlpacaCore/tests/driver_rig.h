@@ -449,6 +449,10 @@ public:
     [[nodiscard]] bool ended(std::chrono::milliseconds bound = std::chrono::seconds(10)) const {
         return wait_until([this] { return live() == 0; }, bound);
     }
+    // True once exactly `count` bodies are live, for a case that holds one body while it waits for another to end.
+    [[nodiscard]] bool live_is(int count, std::chrono::milliseconds bound = std::chrono::seconds(10)) const {
+        return wait_until([this, count] { return live() == count; }, bound);
+    }
 
 private:
     std::atomic<int> live_{0};
