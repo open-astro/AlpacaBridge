@@ -188,6 +188,14 @@ common no-old && guider no-old && new_bridge no-old "$CHANGING_BRIDGE" && new_gu
     new_server no-old "$DEAD_SERVER"
 common script-fails && guider script-fails && server script-fails && new_bridge script-fails "$CHANGING_BRIDGE" &&
     FIRST_IN_POSTINST='false' new_guider script-fails "$CHANGING_GUIDER"
+# The server keeps no old AlpacaBridge or no old Ara Guider, and something goes wrong.
+guider no-old-bridge && server no-old-bridge && FIRST_IN_POSTINST='false' new_bridge no-old-bridge "$CHANGING_BRIDGE"
+guider repaired-bridge && server repaired-bridge && package repaired-bridge alpacabridge 7.2.1 "$BRIDGE"
+guider no-old-bridge-dead && server no-old-bridge-dead && new_bridge no-old-bridge-dead "$(changes /var/lib/alpacabridge)
+$DEAD"
+guider no-old-bridge-guider-dead && server no-old-bridge-guider-dead &&
+    new_bridge no-old-bridge-guider-dead "$CHANGING_BRIDGE" && new_guider no-old-bridge-guider-dead "$DEAD"
+common no-old-guider && server no-old-guider && FIRST_IN_POSTINST='false' new_guider no-old-guider "$CHANGING_GUIDER"
 # The new AlpacaBridge cannot live with the old Ara Server, so the parts cannot be updated one after the other.
 common together && guider together && server together && new_server together "$SERVER" &&
     package together alpacabridge 7.2.0 "$BRIDGE" "Breaks: openastroara-server (<< 0.9.1)"
@@ -198,8 +206,9 @@ package cut-off other-package 1.0 'import time
 time.sleep(100000)'
 
 for repo in /t/repos/*/; do index "$(basename "$repo")"; done
-# Older than debian-later, so the server does not answer "not modified".
+# Older or newer than the one before it in a test, so the server does not answer "not modified".
 touch -d 2026-01-01 /t/repos/debian/dists/trixie/InRelease
+touch -d '+1 min' /t/repos/repaired-bridge/dists/trixie/InRelease
 # Repositories published "tomorrow", as a host whose clock is behind sees them.
 for repo in future debian-future; do
     dists="/t/repos/$repo/dists/trixie"

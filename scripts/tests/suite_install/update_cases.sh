@@ -369,6 +369,49 @@ case_update_old_package_from_the_cache_of_apt() {
   sh_box "cp /t/repos/base/pool/openastroara-server_0.9.0_*.deb /var/cache/apt/archives/"
   goes_back no-old start_failed
 }
+case_update_no_old_bridge_and_its_script_fails() {
+  # The old one still runs, and it is the way in.
+  repo no-old-bridge
+  suite_start
+  check "result" result_is apt_refused
+  check "the way back is told" put_back_is failed
+  check "AlpacaBridge ran all the time" same_bridge
+  check "all three run" all_run
+  check "the settings are as they were" same_settings
+  # dpkg does not call it installed now. A version that works comes over it.
+  repo repaired-bridge
+  suite_start
+  check "the second result" result_is success
+  check "the version that works" versions_are 7.2.1 3.1.0 0.9.0
+  check "all three run it" all_run
+  check "AlpacaBridge was never removed" sh_box "! grep -q '^Removing alpacabridge' ${LOG}"
+}
+case_update_no_old_bridge_and_the_new_guider_does_not_start() {
+  repo no-old-bridge-guider-dead
+  suite_start
+  check "result" result_is start_failed
+  check "the way back is told" put_back_is failed
+  check "Ara Guider is back" versions_are 7.2.0 3.1.0 0.9.0
+  check "all three run" all_run
+  check "the new AlpacaBridge ran on" sh_box "[ \"\$(grep -c '^start alpacabridge 7.2.0' /t/events)\" = 1 ]"
+  check "with the settings that it has" sh_box "[ -e /var/lib/alpacabridge/added ]"
+}
+case_update_no_old_bridge_and_the_new_one_does_not_start() {
+  repo no-old-bridge-dead
+  suite_start
+  check "result" result_is start_failed
+  check "the way back is told" put_back_is failed
+  # The new version changes them again when it starts, so only the transcript tells it.
+  check "its settings were put back" log_order_is "=== PUT BACK: running" "=== putting back /var/lib/alpacabridge"
+  check "the two others run" sh_box "systemctl is-active -q openastro-guider && systemctl is-active -q openastroara-server"
+}
+case_update_no_old_guider_and_its_script_fails() {
+  repo no-old-guider
+  suite_start
+  check "result" result_is apt_refused
+  check "the way back is told" put_back_is failed
+  check "all three run, whatever dpkg says" all_run
+}
 case_update_a_new_part_stays() {
   sh_box "systemctl stop openastro-guider.service; dpkg --remove openastro-guider >/dev/null 2>&1"
   repo server-dead

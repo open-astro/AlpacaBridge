@@ -670,11 +670,14 @@ dpkg_offline() {
     done
 }
 
+# Whether the service of this part is started on the way back: one that was here
+# before the run always, whatever dpkg says about its package now.
+has_a_service() { [ "${kind[$1]}" != new ] || installed "$1"; }
 # put_back <code> <text>: ends a run that was updating installed parts. All of
 # them get their old version back, AlpacaBridge too, and the settings with them;
 # Ara Server and Ara Guider only ever as a pair. A part that was missing stays.
 put_back() {
-    local package debs=() bad="" back=()
+    local package debs=() bad="" back=() bridge=""
     # A stop during the way back leaves the journal, so the next start goes on.
     trap on_signal TERM INT HUP
     read_journal
@@ -696,9 +699,16 @@ put_back() {
     [ -n "$going_back" ] || echo going-back >>"$JOURNAL"
     sync "$JOURNAL"
     rm -rf "$STATE/new"
+    # AlpacaBridge is the way in for every device. It runs on, with the settings
+    # that it has, when it did not change, and when it answers and there is no
+    # old package of it.
+    if in_list alpacabridge "${back[@]}" &&
+        { [ -e "$STATE/old/alpacabridge.deb" ] || ! healthy alpacabridge; }; then
+        bridge=goes-back
+    fi
     systemctl stop openastroara-server.service
     systemctl stop openastro-guider.service
-    ! in_list alpacabridge "${back[@]}" || systemctl stop alpacabridge.service
+    [ -z "$bridge" ] || systemctl stop alpacabridge.service
     for package in "${back[@]}"; do
         if is_back "$package"; then
             continue
@@ -711,8 +721,7 @@ put_back() {
     [ "${#debs[@]}" -eq 0 ] || dpkg_offline --unpack "${debs[@]}"
     dpkg_offline --configure -a
     for package in "${PACKAGES[@]}"; do
-        # AlpacaBridge keeps running when it did not change.
-        if [ "$package" = alpacabridge ] && ! in_list "$package" "${back[@]}"; then continue; fi
+        if [ "$package" = alpacabridge ] && [ -z "$bridge" ]; then continue; fi
         restore_settings "$package" || bad=settings
     done
     if [ "$bad" = settings ]; then
@@ -723,7 +732,7 @@ put_back() {
 
     systemctl daemon-reload
     for package in "${ORDER[@]}"; do
-        installed "$package" || continue
+        has_a_service "$package" || continue
         start_service "$package"
         # One that did not answer before the update either and did not change does not have to now.
         if ! wait_for "$package" && { [ "${kind[$package]}" = updated ] || [ "${answered[$package]}" = answered ]; }; then

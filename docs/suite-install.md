@@ -133,8 +133,13 @@ directory, an update stops before the download: its settings would not be saved.
 When a step or a health check fails after the first installed part changed, the
 helper puts back every part that this run updated, AlpacaBridge too, and the
 settings of all of them. Ara Server and Ara Guider only ever go back as a pair.
-A part that was missing before the run stays. AlpacaBridge's settings stay when
-it had no new version.
+A part that was missing before the run stays.
+
+AlpacaBridge is the way in for the app. When it had no new version, it runs on,
+and its settings stay. The same is true when it answers and there is no old
+package of it. In every other case it is started again at the end, also when
+dpkg does not call it installed. Ara Guider and Ara Server are started that way
+too, when they were there before the run.
 
 The settings are unpacked first, in a directory of root. Then everything in the
 service's directory goes, also what the new version added, and the old files
