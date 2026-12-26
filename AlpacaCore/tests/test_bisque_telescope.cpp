@@ -6796,6 +6796,9 @@ TEST_CASE("Bisque FindHome - a home that another command may have stopped short 
     const int command = GENERATE(0, 1, 2, 3, 4, 5);  // Tracking on, off, Unpark, and three with no reply
     CAPTURE(command);
     start_long_home(rig);
+    // The home runs on until find_home_ms below ends it. An Abort() that ended it here would let the body that takes
+    // the home over again raise the failure before Slewing is read.
+    rig.mount.ignore_aborts = 1;
     rig.set_edit([](const std::string& sent, const std::string& reply) {
         const bool silent = contains(sent, ".Abort()") || contains(sent, "DoCommand(");
         return silent && !contains(sent, "Pier Side") ? std::string() : reply;
@@ -7058,9 +7061,13 @@ TEST_CASE("Bisque Telescope Driver - a command that waited through a reconnect d
         if (contains(script, command.script)) ++sent;
         return reply;
     });
-    // On its own thread: a slew that goes out may wait on the clock for its landing.
+    std::atomic<bool> reconnected{false};
+    // On its own thread: a slew that goes out may wait on the clock for its landing. No step before the reconnect is
+    // over: until pause_poll() joins it, the new session's poll waits on the clock and reads nothing, so steps past
+    // kLinkStalenessBound there would lose the new link.
     const auto send = [&] {
         auto call = std::async(std::launch::async, [&] { return worker_code_of([&] { command.send(*rig.driver); }); });
+        REQUIRE(wait_real([&] { return reconnected.load() || ready(call); }));
         REQUIRE(advance_until(rig.clock, [&] { return ready(call); }));
         return call.get();
     };
@@ -7069,6 +7076,7 @@ TEST_CASE("Bisque Telescope Driver - a command that waited through a reconnect d
             rig.driver->set_connected(false);
             rig.driver->set_connected(true);
             pause_poll(*rig.driver);
+            reconnected = true;
         });
         CHECK(send() == alpacacore::AlpacaError::NotConnected);
     }
@@ -7343,6 +7351,7 @@ TEST_CASE("Bisque Telescope Driver - a command that waited its turn through a re
     });
     // The new session keeps the error of its own FindHome: the command of the old one must not clear it.
     std::atomic<bool> home_failed{false};
+    std::atomic<bool> hook_done{false};
     alpacacore::vendor::bisque::set_before_initiator_lock_hook_for_testing(*rig.driver, [&] {
         alpacacore::vendor::bisque::set_before_initiator_lock_hook_for_testing(*rig.driver, nullptr);
         rig.driver->set_connected(false);
@@ -7352,8 +7361,11 @@ TEST_CASE("Bisque Telescope Driver - a command that waited its turn through a re
         rig.driver->find_home();
         home_failed = advance_until(rig.clock, [&] { return motion_failed(*rig.driver); });
         sent = 0;
+        hook_done = true;
     });
     auto call = std::async(std::launch::async, [&] { return worker_code_of([&] { command.send(*rig.driver); }); });
+    // No step from this thread during the reconnect: the new session's poll would lose the link (see the case above).
+    REQUIRE(wait_real([&] { return hook_done.load() || ready(call); }));
     REQUIRE(advance_until(rig.clock, [&] { return ready(call); }));
     CHECK(call.get() == alpacacore::AlpacaError::NotConnected);
     CHECK(home_failed.load());

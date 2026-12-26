@@ -1133,8 +1133,10 @@ public:
             }
             // Tracking=false with tracking already off sends nothing, faulted or not (a no-op stop), unless the last
             // poll read RA turning with no command that owns it: then it is the client's only stop short of
-            // AbortSlew (open-astro#4009).
-            if (tracking == tracking_) {
+            // AbortSlew (open-astro#4009). Nor is it a no-op while a Tracking=true or a restore still waits for RA: it
+            // takes RA from that one below. The same for a Tracking=true while a Tracking=false waits for RA
+            // (open-astro#4048).
+            if (tracking == tracking_ && (tracking ? tracking_off_pending_ : tracking_on_pending_) == 0) {
                 if (!tracking && ra_running_unowned_locked()) {
                     ALPACA_LOG_WARN("SkyWatcher", "Tracking=false: RA is turning with tracking off; stopping it");
                     static_cast<void>(claim_axis_locked(kAxisRa));
@@ -1154,8 +1156,17 @@ public:
             if (tracking && from_rest) {
                 seed_limit_guard_baseline_locked();
             }
+            if (tracking) {
+                tracking_ = false;  // also over a Tracking=false that still waits: a start from off, if it fails too
+            }
             if (!tracking && link_faulted_locked()) {
                 faulted_stop_locked([&] { set_tracking_locked(lock, false); });
+            } else if (!tracking && (parking_ || homing_) && motion_owner_.slew_running()) {
+                // open-astro#4048: a Park and a FindHome have RA and end with Tracking off, so nothing is sent.
+                tracking_stop_unconfirmed_ = false;
+                tracking_ = false;
+                ra_duty_rate_deg_s_ = 0.0;
+                dec_duty_rate_deg_s_ = 0.0;
             } else {
                 set_tracking_locked(lock, tracking);
             }
@@ -5019,6 +5030,7 @@ private:
         const Wire protocol = wire();
         const util::MotionClaim claim = claim_axis_locked(channel);
         if (anchor_model) {
+            jog_claim_[channel - 1] = claim;
             advance_model_anchor_locked();
         }
         const bool kept = stop_axis_and_wait_locked(lock, channel, claim);
@@ -5159,6 +5171,8 @@ private:
                 dec_offset_running_ = false;
                 return;
             }
+            // Before the stop-wait: a Tracking=false that lands in it takes Dec from this start (open-astro#4048).
+            dec_offset_running_ = true;
             start_speed_motion_locked(lock, kAxisDec, rate);
         } else {
             if (dec_offset_running_ && !defer_motion) {
@@ -5241,13 +5255,14 @@ private:
                             // Zeroed by its owner, or a same-axis command took
                             // the axis: nothing left for this burst to stop.
                             ax[i].bursting = false;
-                        } else if ((!lost && same_axis_owner) || (lost && tracking_off_pending_ > 0)) {
+                        } else if ((!lost && same_axis_owner) || (lost && tracking_write_waits_locked())) {
                             // Same-axis operation is dispatching this tick;
                             // it will supersede momentarily. Retry. The same
-                            // while a Tracking=false waits for the stop it
-                            // sent (#4034): a fresh claim would end that wait
-                            // and leave Tracking on. If that stop fails, the
-                            // tick after it stops the burst below.
+                            // while a Tracking write or restore waits for the
+                            // stop it sent (#4034, #4048): a fresh claim would
+                            // end that wait and leave Tracking as it was. If
+                            // that stop fails, the tick after it stops the
+                            // burst below.
                         } else {
                             util::MotionClaim stop_claim = ax[i].claim;
                             if (lost) {
@@ -5261,8 +5276,8 @@ private:
                             ax[i].bursting = false;
                         }
                     } else if (rate != 0.0 && now >= ax[i].next_start && connected_ &&
-                               tracking_effectively_on_locked() && !axes_busy_locked() && !restoring_tracking_ &&
-                               !link_faulted_locked()) {
+                               tracking_effectively_on_locked() && !axes_busy_locked() && !jog_waits_locked(i) &&
+                               !restoring_tracking_ && !link_faulted_locked()) {
                         // open-astro#882: a burst is a motion command the
                         // driver sends by itself, so no burst STARTS while the
                         // link is faulted or the board restarted. next_start is
@@ -5318,12 +5333,15 @@ private:
         try {
             StateLock lock(lock_gate_);
             for (int channel = 1; channel <= 2; ++channel) {
-                // Not RA while a Tracking=false waits for the stop it sent there: a claim would end that wait (#4034).
-                const bool stop_owned = channel == kAxisRa && tracking_off_pending_ > 0;
+                // Not RA while a Tracking write or restore waits for the stop it sent there: a claim would end that
+                // wait (#4034, #4048).
+                const bool stop_owned = channel == kAxisRa && tracking_write_waits_locked();
                 if (stop_owned && ax[0].bursting) {
                     ra_burst_left_ = ax[0].claim;  // the next body stops RA if that call does not (#4070)
                 }
-                if (duty_rate_locked(channel) != 0.0 && connected_ && !stop_owned) {
+                // Nor an axis that a MoveAxis has: AbortSlew replaces the worker after its restore (#4048).
+                if (duty_rate_locked(channel) != 0.0 && connected_ && !stop_owned &&
+                    !jog_has_axis_locked(channel - 1)) {
                     const util::MotionClaim claim = claim_axis_locked(channel);
                     static_cast<void>(stop_axis_and_wait_locked(lock, channel, claim));
                 }
@@ -5346,20 +5364,23 @@ private:
     // an exact zero (offset cancels the drive: the axis must STOP, not
     // creep). The duty worker must be running when this sets a duty rate —
     // callers check duty rates after and start it outside the mutex.
-    void apply_ra_drive_locked(StateLock& lock) {
+    // False when a newer command took RA in the stop-wait of a duty or zero rate; a continuous rate throws
+    // MotionSupersededError then.
+    bool apply_ra_drive_locked(StateLock& lock) {
         double eff = effective_ra_rate_locked();
         double floor_rate = slow_mode_floor_rate_locked(kAxisRa) * kSlowModeFloorPad;
         if (std::abs(eff) >= floor_rate) {
             ra_duty_rate_deg_s_ = 0.0;
             start_speed_motion_locked(lock, kAxisRa, eff);
-            return;
+            return true;
         }
         const util::MotionClaim claim = claim_axis_locked(kAxisRa);
         if (!stop_axis_and_wait_locked(lock, kAxisRa, claim)) {
-            return;  // a command that took RA in the stop-wait owns its rate and model (#2431 review)
+            return false;  // a command that took RA in the stop-wait owns its rate and model (#2431 review)
         }
         ra_duty_rate_deg_s_ = eff;  // 0.0 = stay stopped; else the worker bursts
         cmd_axis_rate_deg_s_[0] = eff;
+        return true;
     }
 
     // True when the RA drive is not a continuous slow-mode rate: a duty rate is armed (a RightAscensionRate or
@@ -5440,28 +5461,65 @@ private:
         }
     }
 
+    // Counts a Tracking write in `writes` for the life of the object, under mutex_, on every exit.
+    struct PendingWrite {
+        explicit PendingWrite(int& writes) : count(writes) { ++count; }
+        PendingWrite(const PendingWrite&) = delete;
+        PendingWrite& operator=(const PendingWrite&) = delete;
+        ~PendingWrite() { --count; }
+        int& count;
+    };
+
+    // Turns the drive on: RA, then the DeclinationRate offset. tracking_ is written in the lock hold in which the wait
+    // for RA ended, never after the wait for Dec, so a Tracking=false that lands in either wait holds
+    // (open-astro#4048).
+    void start_tracking_locked(StateLock& lock) {
+        {
+            const PendingWrite pending(tracking_on_pending_);
+            // Track: RA axis in the direction of increasing SKY hour angle
+            // (increasing counts north of the equator, decreasing south of
+            // it -- effective_ra_rate_locked() carries the sign) at the
+            // selected drive rate plus any RightAscensionRate offset.
+            if (!apply_ra_drive_locked(lock)) {
+                throw MotionSupersededError("Tracking change superseded by a concurrent motion command");
+            }
+        }
+        const bool was_tracking = std::exchange(tracking_, true);
+        const util::MotionClaim ra = motion_owner_.observe(util::MotionOwner::kPrimaryAxis);
+        try {
+            // Not over a Dec jog, whose own end re-applies the offset.
+            apply_dec_rate_offset_locked(lock, /*defer_motion=*/jog_has_axis_locked(1));
+        } catch (const MotionSupersededError& e) {
+            // The command that took Dec owns the offset now, and RA tracks unless that command stopped it.
+            ALPACA_LOG_DEBUG("SkyWatcher", std::string("Dec rate offset not started: ") + e.what());
+        } catch (...) {
+            // The call fails, so Tracking reads as before it, and the next Tracking=true starts both axes. RA does
+            // not run on with Tracking off, where a Tracking=false would be a no-op.
+            if (!claim_lost_locked(ra) && !was_tracking) {
+                tracking_ = false;
+                static_cast<void>(claim_axis_locked(kAxisRa));
+                stop_after_failed_start_locked(kAxisRa);
+                cmd_axis_rate_deg_s_[0] = 0.0;
+                ra_duty_rate_deg_s_ = 0.0;
+                dec_duty_rate_deg_s_ = 0.0;
+                invalidate_position_cache_locked();
+            }
+            throw;
+        }
+    }
+
     void set_tracking_locked(StateLock& lock, bool tracking) {
         // Tracking off stops the RA axis: a pending rate-applied check must
         // not resend its ":I"+":J" into the stopped axis and restart it.
         cancel_rate_verify_locked();
         tracking_stop_unconfirmed_ = false;
         if (tracking) {
-            // Track: RA axis in the direction of increasing SKY hour angle
-            // (increasing counts north of the equator, decreasing south of
-            // it -- effective_ra_rate_locked() carries the sign) at the
-            // selected drive rate plus any RightAscensionRate offset.
-            apply_ra_drive_locked(lock);
-            apply_dec_rate_offset_locked(lock);
+            start_tracking_locked(lock);
         } else {
             const util::MotionClaim claim = claim_axis_locked(kAxisRa);
-            // Cleared on every exit (success, timeout, supersession).
-            struct PendingOffGuard {
-                int& depth;
-                ~PendingOffGuard() { --depth; }
-            } pending_off_guard{tracking_off_pending_};
-            ++tracking_off_pending_;
             bool stopped = false;
             try {
+                const PendingWrite pending(tracking_off_pending_);
                 stopped = stop_axis_and_wait_locked(lock, kAxisRa, claim);
             } catch (...) {
                 // The ":K" went out and the commanded rate is already zero, but
@@ -5478,18 +5536,29 @@ private:
                 // released: it owns the tracking state now — do not stomp it.
                 throw AlpacaException("Tracking change superseded by a concurrent motion command");
             }
-            if (dec_offset_running_) {
-                const util::MotionClaim dec_claim = claim_axis_locked(kAxisDec);
-                static_cast<void>(stop_axis_and_wait_locked(lock, kAxisDec, dec_claim));
-                dec_offset_running_ = false;
-            }
+            // Tracking is off from here, before the wait for Dec: a DeclinationRate write in that wait starts no
+            // offset, and a Tracking=true in it is a new start, which nothing below overwrites (open-astro#4048).
+            tracking_ = false;
             // Let the duty worker exit while tracking is off; re-enabling
             // tracking recomputes the duty rates and restarts it. The RA stop
             // above already halted the axis for a duty-regime RA offset.
             ra_duty_rate_deg_s_ = 0.0;
             dec_duty_rate_deg_s_ = 0.0;
+            // A jog keeps Dec, and its end starts no offset once Tracking is off.
+            if (std::exchange(dec_offset_running_, false) && !jog_has_axis_locked(1)) {
+                const util::MotionClaim dec_claim = claim_axis_locked(kAxisDec);
+                try {
+                    static_cast<void>(stop_axis_and_wait_locked(lock, kAxisDec, dec_claim));
+                } catch (...) {
+                    if (connected_ && !claim_lost_locked(dec_claim)) {
+                        // Dec may still move: Tracking reads true, so the next Tracking=false stops it.
+                        tracking_ = true;
+                        dec_offset_running_ = true;
+                    }
+                    throw;
+                }
+            }
         }
-        tracking_ = tracking;
         invalidate_position_cache_locked();
     }
 
@@ -7797,7 +7866,10 @@ private:
     mutable bool tracking_stop_unconfirmed_ = false;
     mutable std::chrono::steady_clock::time_point tracking_stop_unconfirmed_since_{};
     util::MotionClaim tracking_stop_unconfirmed_claim_;  // that stop's RA claim
-    // Number of Tracking=false stop-waits in flight (under mutex_), while
+    // Number of Tracking=true writes and restores that wait for RA (under mutex_), while tracking_ may read false: a
+    // Tracking=false is no no-op then (open-astro#4048).
+    int tracking_on_pending_ = 0;
+    // Number of Tracking=false waits for RA in flight (under mutex_), while
     // tracking_ still reads true. A counter, not a flag: a second setter can
     // enter the wait while the first is in its unlocked poll, and the first
     // one's exit must not clear the second's pending state. The RA pulse
@@ -7807,6 +7879,8 @@ private:
     // tracking_effectively_on_locked(), so it does not restart RA (which would
     // supersede the setter or leave its wait to time out).
     int tracking_off_pending_ = 0;
+    // True while a Tracking write or restore waits for the RA stop it sent: the duty worker leaves RA to it.
+    bool tracking_write_waits_locked() const { return tracking_off_pending_ > 0 || tracking_on_pending_ > 0; }
     // The claim of an RA burst whose duty worker ended while a Tracking=false waited for its RA stop (#4070). The next
     // worker takes the burst over; a disconnect sends its own stop.
     std::optional<util::MotionClaim> ra_burst_left_;
@@ -7834,6 +7908,13 @@ private:
     // #2503: the non-zero MoveAxis calls per axis (0 RA, 1 Dec) between their claim and their flag (JogPending).
     // Under mutex_.
     std::array<int, 2> jog_pending_{};
+    // The claim of the newest MoveAxis start per axis. A stop, AbortSlew say, or a newer command takes it.
+    std::array<util::MotionClaim, 2> jog_claim_{};
+    // True while a MoveAxis that still has its axis (0 RA, 1 Dec) waits for it to stop.
+    bool jog_waits_locked(int axis) const { return jog_pending_[axis] > 0 && !claim_lost_locked(jog_claim_[axis]); }
+    // True while a MoveAxis has the axis, from its claim on: no DeclinationRate offset or duty burst starts or stops
+    // there.
+    bool jog_has_axis_locked(int axis) const { return manual_axis_slewing_[axis] || jog_waits_locked(axis); }
 
     int slew_settle_time_seconds_ = 0;
     GuideRate guide_rate_{};
