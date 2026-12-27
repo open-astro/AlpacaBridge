@@ -2785,12 +2785,14 @@ public:
     void abort_slew() override {
         std::lock_guard<std::mutex> ilock(initiator_mutex_);
         bool was_moving = false;
+        bool owes_stop = false;
         int aborted_park_mode = 0;  // the tracking mode that the park to end has stopped (#4114)
         {
             std::lock_guard<std::mutex> lock(mutex_);
             check_connected();
             check_not_fully_parked_locked("AbortSlew");  // AbortSlew may end a park in flight
             was_moving = motion_to_verify_locked();
+            owes_stop = stop_to_owe_locked();
             // The claim supersedes the slew or park body, which finds itself Superseded and writes nothing. It is
             // bumped before any stop goes out: a blocking slew that sees the mount stopped must also see that it
             // was superseded, so it cannot run its completion tail. The park state
@@ -2853,7 +2855,7 @@ public:
             }
             check_connected();
         }
-        start_stop_check(lock, "AbortSlew");
+        start_stop_check(lock, "AbortSlew", owes_stop);
         if (!not_tracking.empty()) {
             ALPACA_LOG_ERROR("Celestron", not_tracking);
             throw AlpacaException(not_tracking, AlpacaError::DriverException);
@@ -2869,16 +2871,31 @@ public:
                (last_slew_error_.empty() && driver_motion_active_locked());
     }
 
+    // #4122: whether the next Connect must send the stop of an AbortSlew again when this session ends before the check
+    // has verified it: any motion but a guide pulse, which is short and ends by itself, so that later stop could only
+    // end a slew that another client started since. A command on the wire needs no test of its own: the initiator lock
+    // is held, so it is a pulse's or belongs to a motion named here. While the check of a stop that is not owed runs,
+    // Slewing is true for that check, not for a motion. Under mutex_.
+    bool stop_to_owe_locked() const {
+        if (relink_stop_.stop_owed() || manual_axis_slewing_[0] || manual_axis_slewing_[1] || parking_ || homing_ ||
+            blocking_slew_.has_value() || slew_.running() || slew_hold_.active(clock_.now())) {
+            return true;
+        }
+        if (abort_verify_.running()) return false;
+        const auto held = polled_.read();
+        return slewing_cached_ || (held && held->value.slewing_known && held->value.slewing);
+    }
+
     // #2409: the verified stop after an acknowledged stop (AbortSlew, MoveAxis(axis, 0) during a GOTO, Unpark during a
     // Park), sent by the caller, which holds the initiator lock. Under mutex_, released around the start and held again
     // on return: publishes Slewing true and starts verify_abort_stop() on abort_verify_. The check watches the
     // motion owner's axes from now (observe(), after the caller's stop cancelled them): a newer motion command claims
     // them, a newer stop or a disconnect cancels them, and either ends the check. A refused worker leaves the
     // stop unverified. Retain both the initiating failure and the reason the stop could not be checked. The stop is
-    // owed until the check verifies it (relink_stop_, #4029).
-    void start_stop_check(std::unique_lock<std::mutex>& lock, const char* who) {
+    // owed until the check verifies it (relink_stop_, #4029), unless it ended only a guide pulse (`owed` false, #4122).
+    void start_stop_check(std::unique_lock<std::mutex>& lock, const char* who, bool owed = true) {
         set_slewing_locked(true);
-        relink_stop_.owe(clock_.now());
+        if (owed) relink_stop_.owe(clock_.now());
         const util::MotionClaim watch = motion_owner_.observe(util::MotionOwner::kBothAxes);
         try {
             without_lock(lock, [&] {
@@ -2950,6 +2967,8 @@ public:
         } catch (const AlpacaException& ex) {
             std::lock_guard<std::mutex> lock(mutex_);
             if (!owns()) return;
+            // #4122: a motion that outlasts the check is no guide pulse, so its stop is owed.
+            if (!relink_stop_.stop_owed()) relink_stop_.owe(clock_.now());
             last_home_error_.clear();
             last_slew_error_ = ex.what();
             ALPACA_LOG_ERROR("Celestron", last_slew_error_);

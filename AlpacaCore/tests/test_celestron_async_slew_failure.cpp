@@ -4208,6 +4208,54 @@ TEST_CASE("Celestron AbortSlew - a second AbortSlew checks the stop that the fir
     driver->set_connected(false);
 }
 
+// #4122: a guide pulse is short and ends by itself. AbortSlew stops it and checks the stop, but the next Connect sends
+// no stop for it: that could end a slew that another client started since. Any motion with the pulse still owes it.
+TEST_CASE("Celestron AbortSlew - the next Connect sends no stop for a guide pulse alone (#4122)",
+          "[celestron][telescope][async][pulseguiding][goto-safety]") {
+    enum class With : std::uint8_t { Nothing, SecondAbort, Jog, OtherClientsGoto, MotionPastCheck };
+    const auto with =
+        GENERATE(With::Nothing, With::SecondAbort, With::Jog, With::OtherClientsGoto, With::MotionPastCheck);
+    CAPTURE(with);
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    st->goto_never_ends.store(true);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    if (with == With::OtherClientsGoto) {
+        st->goto_seen.store(true);  // sent by the hand controller: only the status poll shows it
+        REQUIRE(advance_until(
+            clock, [&] { return read_slewing(*driver) == SlewingRead::True; }, std::chrono::milliseconds(250)));
+    }
+    REQUIRE_NOTHROW(driver->pulse_guide(2, 6000));
+    REQUIRE(driver->get_is_pulse_guiding());
+    if (with == With::Jog) REQUIRE_NOTHROW(driver->move_axis(1, 1.0));
+    if (with == With::MotionPastCheck) {
+        st->goto_seen.store(true);
+        st->ignore_cancels.store(100);
+    }
+    const int before = st->cancel_goto_count.load();
+    REQUIRE_NOTHROW(driver->abort_slew());
+    CHECK(st->cancel_goto_count.load() == before + 1);
+    CHECK(driver->get_slewing());  // the stop is checked, also when only a pulse ran
+    if (with == With::SecondAbort) {
+        REQUIRE_NOTHROW(driver->abort_slew());
+        CHECK(driver->get_slewing());
+    }
+    if (with == With::MotionPastCheck) {
+        REQUIRE(advance_until(
+            clock, [&] { return read_slewing(*driver) == SlewingRead::Threw; }, std::chrono::milliseconds(250)));
+    }
+    driver->set_connected(false);
+    st->ignore_cancels.store(0);
+    const int stops = st->cancel_goto_count.load();
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    const bool owed = with == With::Jog || with == With::OtherClientsGoto || with == With::MotionPastCheck;
+    CHECK(st->cancel_goto_count.load() == stops + (owed ? 1 : 0));
+    driver->set_connected(false);
+}
+
 // #4029: a client that disconnects while the stop of a deadline is still on the wire ends the body before its check.
 TEST_CASE("Celestron async - a Disconnect during the stop of a deadline leaves the stop to the next Connect (#4029)",
           "[celestron][telescope][async][goto-safety]") {
