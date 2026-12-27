@@ -658,9 +658,9 @@ public:
     void set_tracking(bool tracking) override {
         std::lock_guard<std::mutex> transition(transition_mutex_);
         int mode = 0;
+        std::unique_lock<std::mutex> lock(mutex_);
+        check_connected();
         if (tracking) {
-            std::unique_lock<std::mutex> lock(mutex_);
-            check_connected();
             // ITelescopeV4: tracking on is refused while parked; tracking off stays allowed.
             check_not_fully_parked_locked("Tracking");
             const AlignmentMode alignment = alignment_mode_locked();
@@ -673,29 +673,22 @@ public:
                 }
             }
             mode = tracking_mode_for_alignment_locked(alignment);
-            // #3109: the write goes through the send gate, which tests `owns` under mutex_ in the same step that
-            // commits the write. A Park that already sent its tracking stop (or published AtPark) refuses it, so a
-            // nonzero mode never lands after Park's T 0; a write that goes out first is overridden by that T 0.
-            const auto owns = [this] { return connected_ && !parked_ && !(parking_ && park_stopped_tracking_); };
-            if (!send_motion_locked(lock, owns,
-                                    [mode] { CelestronProtocolWrapper::instance().set_tracking_mode(mode); })) {
-                check_connected();
-                throw AlpacaException("Tracking is not allowed while parked", AlpacaError::InvalidWhileParked);
-            }
-            if (connected_) {
-                set_tracking_mode_cached_locked(mode);
-            }
-            return;
         }
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
+        // #3109: the write goes through the send gate, which tests `owns` under mutex_ in the same step that
+        // commits the write. A Park that already sent its tracking stop (or published AtPark) refuses a nonzero mode,
+        // so none lands after Park's T 0; a write that goes out first is overridden by that T 0.
+        // #4115: Tracking off takes the gate too, and the mode a Park ended is dropped before mutex_ is next free, so
+        // the restore of an AbortSlew either went out before this write or finds no mode and sends nothing.
+        const auto owns = [this, tracking] {
+            return connected_ && (!tracking || (!parked_ && !(parking_ && park_stopped_tracking_)));
+        };
+        if (!send_motion_locked(lock, owns, [mode] { CelestronProtocolWrapper::instance().set_tracking_mode(mode); })) {
             check_connected();
+            throw AlpacaException("Tracking is not allowed while parked", AlpacaError::InvalidWhileParked);
         }
-        CelestronProtocolWrapper::instance().set_tracking_mode(mode);
-        std::lock_guard<std::mutex> lock(mutex_);
         if (connected_) {
             set_tracking_mode_cached_locked(mode);
-            park_stopped_mode_ = 0;  // the client's request is newer than the mode a Park ended
+            if (!tracking) park_stopped_mode_ = 0;  // the client's request is newer than the mode a Park ended
         }
     }
 
@@ -2845,9 +2838,11 @@ public:
         if (aborted_park_mode > 0) {
             try {
                 const auto owns = [this] { return connected_ && park_stopped_mode_ > 0; };
-                if (send_motion_locked(lock, owns, [aborted_park_mode] {
-                        CelestronProtocolWrapper::instance().set_tracking_mode(aborted_park_mode);
-                    })) {
+                if (send_motion_locked(lock, owns,
+                                       [aborted_park_mode] {
+                                           CelestronProtocolWrapper::instance().set_tracking_mode(aborted_park_mode);
+                                       }) &&
+                    connected_) {  // a Disconnect during the exchange has reset the cache
                     set_tracking_mode_cached_locked(aborted_park_mode);
                 }
             } catch (const std::exception& ex) {
