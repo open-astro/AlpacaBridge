@@ -797,6 +797,20 @@ command channel. Nothing scans the network; the host is typed in.
   `note_status_read_locked()`), so `Slewing` never reads an end before it is judged. From the firmware sources (OnStepX
   `83857454`, OnStep 4.x `3b73bffcfb` and the `release-4.24` tip), not seen on a rig. Tests: the `OnStep limit stop -`,
   `OnStep park watch -` and `OnStep home watch -` cases.
+  - **A switch home the mount did not finish on OnStepX before 10.30f** (released 10.30e and earlier; 10.27m): `:Q#`
+    ends the search and `Home::guideDone()` calls `reset()`, and a limit switch stop ends the same way, so the axes are
+    re-zeroed at home where they stopped and `:GU#` shows `H` (`Mount::isHome()` is position only, Status.command.cpp
+    :48). Upstream 76a6e0a8 (first released in 10.30f) drops the coordinate trust at the start of the search and shows
+    `H` only with it. The driver sets `home_position_untrusted_` (version rule `home_rezeroed_on_stop_version()`; an
+    OnStepX version that does not parse counts as before) when `AbortSlew` stops a switch home (a watched home that
+    showed the search, or an `h` frame with no GOTO on a mount that homes on switches) or `note_motion_end_locked()`
+    fails a switch home on code 3. While set, `AtHome` reads false and `FindHome` does not return early on `H` (it still
+    does on `h`), so it sends `:hC#` again. A watched home seen running that then completes clears it, and a disconnect
+    or reconnect forgets it. Not covered: OnStepX 10.30f and later, OnStep 4.x, tangent-arm and sector-gear mounts, and
+    an abort from a hand controller the driver did not see (AtHome reads the `H`). Two cases err on the safe side: an
+    AbortSlew in a watched home's move to the sense offset sets the flag too, though 10.30e has already set the axes
+    there (`guideDone(true)` resets before that move), and a home a hand controller completes does not clear it; either
+    way AtHome reads false at home until a FindHome completes.
   - **A slew** ends with no GOTO. With no stop code it landed, as before. With one, where the mount is decides, the
     same way on both firmwares, since the code alone is not evidence: OnStepX writes the limits as they stand, so a
     GOTO that lands close to a limit (a target may lie right at it: `Limits::validateTarget()` refuses only one beyond)

@@ -705,3 +705,155 @@ TEST_CASE("OnStep home watch - findhomeissensorsearch follows 'h' from a hand co
         CHECK(rig.driver->action("findhomeissensorsearch", "") == no);
     }
 }
+
+// OnStepX released 10.30e and earlier re-zeroes the axes at home where a switch home that did not finish stopped them
+// (:Q# ends the search, Guide::poll() ends it, Home::guideDone() calls reset(): 10.30e Home.cpp ~l.172), and
+// Mount::isHome() is position only, so :GU# shows 'H' for a mount that stopped part way. Upstream 76a6e0a8 (first
+// released in 10.30f) drops the coordinate trust and no longer resets on an abort, so 'H' is not shown there. From the
+// firmware before it, AtHome reads false after an AbortSlew that stopped a switch home, and FindHome sends :hC# again
+// even though the frame shows 'H'; a home that completes trusts the position again.
+// Falsified by: abort_slew() dropping the distrust_home_position_locked() call (the 10.30e sections read AtHome
+// true); get_at_home() dropping "&& !home_position_untrusted_" (the same); find_home() dropping
+// "!home_position_untrusted_" from its early return (the :hC# count stays 1); the success branch of the home watch
+// dropping "home_position_untrusted_ = false" (the last check of the first section); dropping the early return on
+// "home_position_untrusted_ && !watched.saw_motion" (the stale 'H' after the new FindHome ends the watch, so the home
+// that follows leaves AtHome false: the last check of the first section and of the limit-stop case below); dropping the
+// watched or the frame term of "stops_switch_home" (the sense-offset section, the frame-only section); testing
+// home_rezeroed_on_stop_ in no place (the 10.30h section reads AtHome false).
+TEST_CASE(
+    "OnStep home watch - an aborted switch home on OnStepX before 10.30f leaves AtHome false until a home completes",
+    "[onstep][telescope][snapshot][limit-stop]") {
+    Rig rig;
+    SECTION("10.30e: a watched home that showed the search") {
+        connect_rates(rig, "10.30e");
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        REQUIRE(rig.mount->count(":hC#") == 1);
+        show(rig, "nNphgEW180#");
+        rig.driver->abort_slew();
+        show(rig, "nNpHEo180#");  // re-zeroed where it stopped
+        CHECK_FALSE(rig.driver->get_at_home());
+        rig.driver->find_home();
+        CHECK(rig.mount->count(":hC#") == 2);
+        show(rig, "nNpHEo180#");  // the stale 'H' the abort left, before the new home shows
+        CHECK_FALSE(rig.driver->get_at_home());
+        show(rig, "nNphgEW180#");
+        CHECK_FALSE(rig.driver->get_at_home());
+        show(rig, "nNpHEo180#");
+        CHECK(rig.driver->get_at_home());
+    }
+    SECTION("10.30e: a watched home in the move to the sense offset, where :GU# shows nothing") {
+        connect_rates(rig, "10.30e");
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        show(rig, "nNphgEW180#");
+        show(rig, "nNpEW180#");
+        rig.driver->abort_slew();
+        show(rig, "nNpHEo180#");
+        CHECK_FALSE(rig.driver->get_at_home());
+    }
+    SECTION("10.30e: a frame that shows the search, no watch (a home from a hand controller)") {
+        connect_rates(rig, "10.30e");
+        show(rig, "NpEW180#");
+        show(rig, "nNphEW180#");
+        rig.driver->abort_slew();
+        show(rig, "nNpHEo180#");
+        CHECK_FALSE(rig.driver->get_at_home());
+    }
+    SECTION("10.30e: an abort of a GOTO or of an idle mount leaves AtHome alone") {
+        connect_rates(rig, "10.30e");
+        show(rig, "NpHEo180#");
+        rig.driver->abort_slew();
+        CHECK(rig.driver->get_at_home());
+    }
+    SECTION("10.30h: the same sequence is not masked") {
+        connect_rates(rig, "10.30h");
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        show(rig, "nNphgEW180#");
+        rig.driver->abort_slew();
+        show(rig, "nNpHEo180#");
+        CHECK(rig.driver->get_at_home());
+        rig.driver->find_home();
+        CHECK(rig.mount->count(":hC#") == 1);  // at home: FindHome sends nothing
+    }
+    SECTION("the version rule: no patch letter and an unparseable OnStepX version count as before 10.30f") {
+        const auto aborted_home_reads_at_home = [&rig](const char* version) {
+            connect_rates(rig, version);
+            show(rig, "NpEW180#");
+            rig.driver->find_home();
+            show(rig, "nNphgEW180#");
+            rig.driver->abort_slew();
+            show(rig, "nNpHEo180#");
+            const bool at_home = rig.driver->get_at_home();
+            rig.driver->set_connected(false);
+            return at_home;
+        };
+        CHECK_FALSE(aborted_home_reads_at_home("10.30"));
+        CHECK_FALSE(aborted_home_reads_at_home("10.30ff"));  // does not parse
+        CHECK_FALSE(aborted_home_reads_at_home("10x"));
+        CHECK_FALSE(aborted_home_reads_at_home("10.30e"));
+        CHECK(aborted_home_reads_at_home("10.30f"));
+        CHECK(aborted_home_reads_at_home("10.31"));
+        CHECK(aborted_home_reads_at_home("11.0"));
+    }
+    SECTION("10.30e: a reconnect forgets it") {
+        connect_rates(rig, "10.30e");
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        show(rig, "nNphgEW180#");
+        rig.driver->abort_slew();
+        rig.driver->set_connected(false);
+        connect_rates(rig, "10.30e");
+        show(rig, "NpHEo180#");
+        CHECK(rig.driver->get_at_home());
+    }
+}
+
+// A switch home a limit switch stopped is a failed home on OnStepX; before 10.30f it also re-zeroed the axes there,
+// so AtHome reads false after the failure is raised and FindHome sends :hC# again.
+// Falsified by: note_motion_end_locked() dropping distrust_home_position_locked() for the limit-stopped home (AtHome
+// reads true, FindHome sends nothing); on 10.30h the same drop is invisible, but the 10.30h section fails when
+// home_rezeroed_on_stop_ is ignored.
+TEST_CASE("OnStep home watch - a limit-stopped switch home on OnStepX before 10.30f leaves AtHome false",
+          "[onstep][telescope][snapshot][limit-stop]") {
+    Rig rig;
+    SECTION("10.30e: 'H' with code 3 after the search") {
+        connect_rates(rig, "10.30e");
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        show(rig, "nNphgEW180#");
+        show(rig, "nNpHEo183#");
+        CHECK(contains(thrown_by([&] { (void)rig.driver->get_at_home(); }).second, "limit stop"));
+        rig.driver->find_home();  // the failure is gone with the new command
+        CHECK(rig.mount->count(":hC#") == 2);
+        show(rig, "nNpHEo180#");
+        CHECK_FALSE(rig.driver->get_at_home());  // the first frame after the command; still the re-zeroed one
+        show(rig, "nNphgEW180#");
+        show(rig, "nNpHEo180#");
+        CHECK(rig.driver->get_at_home());  // the home that ran ends the watch and trusts the position
+    }
+    SECTION("10.30e: code 3 and no 'H'") {
+        connect_rates(rig, "10.30e");
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        show(rig, "nNphgEW180#");
+        show(rig, "nNpEW183#");
+        CHECK(thrown_by([&] { (void)rig.driver->get_at_home(); }).first == alpacacore::AlpacaError::DriverException);
+        rig.driver->find_home();
+        CHECK(rig.mount->count(":hC#") == 2);
+        show(rig, "nNpHEo180#");
+        CHECK_FALSE(rig.driver->get_at_home());
+    }
+    SECTION("10.30h: the failure only") {
+        connect_rates(rig, "10.30h");
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        show(rig, "nNphgEW180#");
+        show(rig, "nNpHEo183#");
+        CHECK(thrown_by([&] { (void)rig.driver->get_at_home(); }).first == alpacacore::AlpacaError::DriverException);
+        show(rig, "nNpHEo180#");
+        rig.driver->find_home();
+        CHECK(rig.mount->count(":hC#") == 1);  // at home: nothing to send
+    }
+}

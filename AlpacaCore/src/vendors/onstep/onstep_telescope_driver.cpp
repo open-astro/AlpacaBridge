@@ -285,6 +285,27 @@ bool rate_offsets_settable_version(const std::string& version) {
     return major > 10 || (major == 10 && (minor > 30 || (minor == 30 && suffix != end && *suffix >= 'd')));
 }
 
+// Whether an OnStepX firmware re-zeroes the axes at home when a switch home ends without completing (an abort, a limit
+// switch): released 10.30e and earlier. Home::guideDone() calls reset() there (10.27m, 10.30e), setting the instrument
+// coordinates to the home position where the axes stopped, and Mount::isHome() is position only, so :GU# shows 'H'.
+// Upstream 76a6e0a8 (first released in 10.30f, "Correct homing lifecycle and coordinate trust") drops the coordinate
+// trust at the start of the search, no longer resets on an aborted one, and shows 'H' only with trusted coordinates.
+// The rule: 10.30 with no patch letter or a letter below 'f', 10.29 and older. Not 10.30f and later, 10.31 and later,
+// or a major above 10. A version that does not parse counts as before (the safe answer: AtHome stays false after an
+// abort). Only asked of OnStepX firmware (onstepx_).
+bool home_rezeroed_on_stop_version(const std::string& version) {
+    const char* begin = version.data();
+    const char* end = begin + version.size();
+    unsigned major = 0;
+    unsigned minor = 0;
+    const auto [dot, major_error] = std::from_chars(begin, end, major);
+    if (major_error != std::errc{} || dot - begin > 4 || dot == end || *dot != '.') return true;
+    const auto [suffix, minor_error] = std::from_chars(dot + 1, end, minor);
+    if (minor_error != std::errc{} || suffix - (dot + 1) > 4) return true;
+    if (suffix != end && (suffix + 1 != end || *suffix < 'a' || *suffix > 'z')) return true;
+    return !(major > 10 || (major == 10 && (minor > 30 || (minor == 30 && suffix != end && *suffix >= 'f'))));
+}
+
 // The sidereal rate in arcseconds per SI second, the unit of :GX90#'s multiple.
 constexpr double kSiderealArcsecPerSecond = 15.0410686;
 
@@ -1119,6 +1140,8 @@ public:
             reset_rate_state_locked();
             onstepx_ = is_onstepx_version(firmware_version);
             rate_offsets_settable_ = rate_offsets_settable_version(firmware_version);
+            home_rezeroed_on_stop_ = onstepx_ && home_rezeroed_on_stop_version(firmware_version);
+            home_position_untrusted_ = false;  // a reconnect forgets an abort it did not see
             firmware_identified_ = !firmware_version.empty();
             if (onstepx_) {
                 try {
@@ -1403,7 +1426,9 @@ public:
         StateLock lock(lock_gate_, StateLock::Mode::State);
         check_connected();
         raise_motion_error_locked(MotionKind::Home);
-        return served_status_locked().is_at_home;
+        // An aborted or limit-stopped switch home on OnStepX before 10.30f re-zeroed the axes where they stopped, so
+        // the 'H' is not at home (home_position_untrusted_).
+        return served_status_locked().is_at_home && !home_position_untrusted_;
     }
 
     bool get_at_park() const override {
@@ -2116,7 +2141,9 @@ public:
         check_not_parked_locked("FindHome");
         begin_motion_command_locked();
         refresh_status_locked();  // a control-path read, written through (decision 0010)
-        if (const MountStatus status = frame_status_locked(); status.is_at_home || status.is_homing) {
+        // An 'H' that home_position_untrusted_ discounts is no reason to skip the command: FindHome homes again.
+        if (const MountStatus status = frame_status_locked();
+            (status.is_at_home && !home_position_untrusted_) || status.is_homing) {
             motion_error_.reset();     // a new command: an earlier failure is not this call's
             relink_stop_.stop_sent();  // nor an earlier stop (#4029)
             return;                    // there, or on its way
@@ -2647,12 +2674,21 @@ public:
         const MountStatus status = frame_status_locked();
         const bool owed = started || shows_motion(status);  // #4029: nothing for a mount at rest
         const bool parking = status.is_parking || (slew_claim_ && slew_claim_->kind == MotionKind::Park);
+        // A switch home this call stops (home_position_untrusted_): a watched home that has shown the search, a frame
+        // that shows it ('h' with no GOTO) on a mount that homes on switches.
+        // Read before cancel_motion_locked() ends the watch.
+        const bool stops_switch_home =
+            (watched_motion_ && watched_motion_->motion == MotionKind::Home && watched_motion_->saw_switch_home) ||
+            (home_moves_one_axis_ == false && !status.is_slewing && status.is_homing);
         cancel_motion_locked(util::MotionOwner::kBothAxes);  // also ends a Park or FindHome still finishing (#1430)
         watched_motion_ = watched_slew;
         begin_motion_command_locked();
         // Every stop on its own, so one lost command cannot skip the others (#781).
         const std::string stop_error = send_stops_locked(true, {0, 1, 2, 3}, nullptr, owed);
         if (parking) owed_stop_is_for_park_ = true;
+        if (stops_switch_home && stop_error.empty()) {
+            distrust_home_position_locked("AbortSlew stopped a switch home");
+        }
         if (!stop_error.empty()) {
             // The mount may still be moving: leave Slewing as it was, but
             // stop re-sending a MoveAxis the client asked to end.
@@ -3561,6 +3597,21 @@ private:
         }
     }
 
+    // A switch home that ended without completing on OnStepX before 10.30f (home_rezeroed_on_stop_) left the axes
+    // re-zeroed at home where they stopped: AtHome reads false and FindHome sends the command again until a watched
+    // home completes, a disconnect or a reconnect (which forget it, as does a hand-controller abort this driver did not
+    // see, a limit in the middle of nothing it watched). Logged once, when it turns on.
+    void distrust_home_position_locked(const char* why) const {
+        if (!home_rezeroed_on_stop_ || home_position_untrusted_) {
+            return;
+        }
+        home_position_untrusted_ = true;
+        ALPACA_LOG_INFO("OnStep",
+                        std::string(why) +
+                            "; this OnStepX (before 10.30f) re-zeroes the axes at home where they stopped, so "
+                            "AtHome reads false until a FindHome completes");
+    }
+
     // #2522: the controller runs every GOTO, park and home, so no driver body ends one. Its claim ends at the first
     // status after the mount took it that shows it no longer running, read as note_motion_end_locked() reads it: a
     // GOTO with no GOTO, a park with no GOTO and no 'I', a home with no GOTO, no 'h' and no 'g' (a 4.x switch home
@@ -3772,7 +3823,18 @@ private:
             // Only a limit switch (code 3) fails an OnStepX switch home; any other code is left as it was.
             const bool switch_limit =
                 onstepx_ && watched.saw_switch_home && status.general_error == kGeneralErrorLimitSense;
+            if (switch_limit) {
+                distrust_home_position_locked("a limit switch stopped the switch home");
+            }
             if (status.is_at_home && !switch_limit) {
+                // A home that ran and completed trusts the position again. While the position is untrusted, an 'H'
+                // before any status showed the home running is the one the abort left (the first frame after the
+                // re-sent :hC# can still be it), not this home's: the watch stays, to its bound like a home not yet
+                // seen running, so the home that follows is seen to end.
+                if (home_position_untrusted_ && !watched.saw_motion) {
+                    return;
+                }
+                home_position_untrusted_ = false;
                 watched_motion_.reset();
             } else if (status.is_at_home) {
                 fail_watched_motion_locked("the mount ended the home on a limit stop" + code, stop_code);
@@ -3989,6 +4051,8 @@ private:
         pier_settings_.reset();
         onstepx_ = false;
         rate_offsets_settable_ = false;
+        home_rezeroed_on_stop_ = false;
+        home_position_untrusted_ = false;
         firmware_identified_ = false;
         reset_rate_state_locked();
         {
@@ -6184,6 +6248,11 @@ private:
     // (rate_offsets_settable_version()); false while disconnected, on OnStep 4.x and on unknown firmware. Under
     // mutex_, cleared with the session state.
     bool rate_offsets_settable_ = false;
+    // Whether the firmware re-zeroes the axes at home when a switch home ends without completing
+    // (home_rezeroed_on_stop_version(); OnStepX before 10.30f), and whether such a home ended that way this session, so
+    // its 'H' is not at home (distrust_home_position_locked()). Under mutex_, cleared with the session state.
+    bool home_rezeroed_on_stop_ = false;
+    mutable bool home_position_untrusted_ = false;
     // Whether :GVN# gave a version at connect, so a false onstepx_ means OnStep 4.x rather than unknown firmware.
     bool firmware_identified_ = false;
     // The rate state (see tracking_rate_served_locked()), under mutex_, cleared with the session state: the last
