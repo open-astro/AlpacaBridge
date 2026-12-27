@@ -311,38 +311,97 @@ TEST_CASE("Attached devices: a configured index-bound camera names its device", 
     CHECK(list.devices[1].configured_as[0].type == DeviceType::Camera);
 }
 
-// #4124: a listing that reads no serials (ToupTek) names the camera at the index, unless the entry stored the model
-// name of another camera: the order changed since.
-TEST_CASE("Attached devices: a listing without serials matches a serial-bound camera by index and model",
-          "[attached_devices]") {
+namespace {
+
+// A vendor whose listing reads the serials of open cameras only (ToupTek, #4138).
+const DeviceKey kOpenOnly{"kappa", DeviceType::Camera};
+
+DeviceConfig open_only_entry(std::int64_t index, const std::string& serial, const std::string& name) {
+    DeviceConfig config;
+    config.set("cameraIndex", index);
+    if (!serial.empty()) config.set("serialNumber", serial);
+    if (!name.empty()) config.set("cameraName", name);
+    return config;
+}
+
+std::vector<AttachedDevice> open_only_list(const std::vector<AttachedCamera>& cameras,
+                                           const std::vector<ConfiguredDevice>& configured) {
     static const Field<std::string> kSerial{.key = "serialNumber", .default_value = ""};
     static const Field<std::string> kName{.key = "cameraName", .default_value = ""};
     static const std::vector<FieldRef> fields{kCameraIndex.ref(), kSerial.ref(), kName.ref()};
-    const DeviceKey key{"kappa", DeviceType::Camera};
-    test::FakeUsbSerialTree tree;
+    const test::FakeUsbSerialTree tree;
     DeviceCatalog catalog;
-    add_schema(catalog, key, fields);
-    catalog.add_camera_lister(
-        "kappa", [] { return std::vector<AttachedCamera>{{0, "G3M662C", "", true}, {1, "ATR2600M", "", true}}; });
-    DeviceConfig same_order;
-    same_order.set("cameraIndex", std::int64_t{1});
-    same_order.set("serialNumber", std::string("TP1"));
-    same_order.set("cameraName", std::string("ATR2600M"));
-    DeviceConfig order_changed;
-    order_changed.set("cameraIndex", std::int64_t{0});
-    order_changed.set("serialNumber", std::string("TP2"));
-    order_changed.set("cameraName", std::string("ATR2600M"));
-    DeviceConfig never_connected;
-    never_connected.set("cameraIndex", std::int64_t{0});
-    const std::vector<ConfiguredDevice> configured{
-        {key, 4, same_order}, {key, 5, order_changed}, {key, 6, never_connected}};
+    add_schema(catalog, kOpenOnly, fields);
+    catalog.add_camera_lister("kappa", [&cameras] { return cameras; });
+    return list_attached_devices(catalog, configured, tree.roots()).devices;
+}
 
-    const AttachedDeviceList list = list_attached_devices(catalog, configured, tree.roots());
-    REQUIRE(list.devices.size() == 2);
-    REQUIRE(list.devices[0].configured_as.size() == 1);
-    CHECK(list.devices[0].configured_as[0].device_number == 6);
-    REQUIRE(list.devices[1].configured_as.size() == 1);
-    CHECK(list.devices[1].configured_as[0].device_number == 4);
+// The device numbers each listed camera is configured as, in listing order.
+std::vector<std::vector<int>> open_only_marks(const std::vector<AttachedCamera>& cameras,
+                                              const std::vector<ConfiguredDevice>& configured) {
+    std::vector<std::vector<int>> marks;
+    for (const AttachedDevice& device : open_only_list(cameras, configured)) {
+        marks.emplace_back();
+        for (const ConfiguredDeviceRef& ref : device.configured_as) marks.back().push_back(ref.device_number);
+    }
+    return marks;
+}
+
+using Marks = std::vector<std::vector<int>>;
+
+}  // namespace
+
+// #4138: the stored index names no camera for an entry with a serial, since the order may have changed.
+TEST_CASE("Attached devices: a typed serial with no stored model is never matched by index", "[attached_devices]") {
+    const std::vector<ConfiguredDevice> configured{{kOpenOnly, 4, open_only_entry(0, "TP1", "")}};
+    CHECK(open_only_marks({{0, "G3M662C", "", true}, {1, "ATR2600M", "", true}}, configured) == Marks{{}, {}});
+    // Open here, its serial is known wherever it is listed.
+    CHECK(open_only_marks({{0, "G3M662C", "", true}, {1, "ATR2600M", "TP1", true}}, configured) == Marks{{}, {4}});
+}
+
+TEST_CASE("Attached devices: two cameras of one model are told apart only by a read serial", "[attached_devices]") {
+    const ConfiguredDevice first{kOpenOnly, 4, open_only_entry(0, "TP1", "ATR2600M")};
+    const ConfiguredDevice second{kOpenOnly, 5, open_only_entry(1, "TP2", "ATR2600M")};
+    const AttachedCamera unread0{0, "ATR2600M", "", true};
+    const AttachedCamera unread1{1, "ATR2600M", "", true};
+    // Neither is open: no claim, for one entry or both.
+    CHECK(open_only_marks({unread0, unread1}, {first}) == Marks{{}, {}});
+    CHECK(open_only_marks({unread0, unread1}, {first, second}) == Marks{{}, {}});
+    // Both open, listed in the other order.
+    CHECK(open_only_marks({{0, "ATR2600M", "TP2", true}, {1, "ATR2600M", "TP1", true}}, {first, second}) ==
+          Marks{{5}, {4}});
+    // One open: the other camera is the one left for the other entry.
+    CHECK(open_only_marks({unread0, {1, "ATR2600M", "TP1", true}}, {first, second}) == Marks{{5}, {4}});
+    // One attached and not open: it can be either entry's.
+    CHECK(open_only_marks({unread0}, {first, second}) == Marks{{}});
+    CHECK(open_only_marks({unread0}, {first}) == Marks{{4}});
+}
+
+TEST_CASE("Attached devices: two models listed in another order keep their entries", "[attached_devices]") {
+    const std::vector<ConfiguredDevice> configured{{kOpenOnly, 4, open_only_entry(0, "TP1", "G3M662C")},
+                                                   {kOpenOnly, 5, open_only_entry(1, "TP2", "ATR2600M")}};
+    CHECK(open_only_marks({{0, "ATR2600M", "", true}, {1, "G3M662C", "", true}}, configured) == Marks{{5}, {4}});
+}
+
+// A device added from the row of an open camera is bound to that camera from the start.
+TEST_CASE("Attached devices: the config offered for a camera holds its serial only when it was read",
+          "[attached_devices]") {
+    const auto devices = open_only_list({{0, "G3M662C", "", true}, {1, "ATR2600M", "TP1", true}}, {});
+    REQUIRE(devices.size() == 2);
+    REQUIRE(devices[0].candidates.size() == 1);
+    REQUIRE(devices[1].candidates.size() == 1);
+    CHECK(config_string(devices[0].candidates[0].config, "serialNumber") == "<unset>");
+    CHECK(config_string(devices[1].candidates[0].config, "serialNumber") == "TP1");
+    CHECK(config_string(devices[1].candidates[0].config, "cameraName") == "ATR2600M");
+}
+
+// An entry that never connected has no serial and opens the camera at its index, also when that camera is open here
+// (the thermal switch holds it).
+TEST_CASE("Attached devices: an entry with no stored serial is matched by index in a listing of open serials",
+          "[attached_devices]") {
+    const std::vector<ConfiguredDevice> configured{{kOpenOnly, 6, open_only_entry(1, "", "")}};
+    CHECK(open_only_marks({{0, "G3M662C", "", true}, {1, "ATR2600M", "", true}}, configured) == Marks{{}, {6}});
+    CHECK(open_only_marks({{0, "G3M662C", "", true}, {1, "ATR2600M", "TP1", true}}, configured) == Marks{{}, {6}});
 }
 
 // #3868: an index that is not an integer, saved or declared, and a descriptor with no index field, name no camera.

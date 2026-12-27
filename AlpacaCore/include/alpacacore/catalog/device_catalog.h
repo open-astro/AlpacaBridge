@@ -44,9 +44,9 @@ struct AttachedCamera {
     int index{};         // the cameraIndex value that selects this camera
     std::string name;    // model name, trimmed
     std::string serial;  // empty when the camera reports none or it was not read
-    // The lister reads no serials (ToupTek: only an open camera answers it), so an entry bound by serial is matched
-    // by its index and model name instead (#4124).
-    bool serial_unread = false;
+    // Only an open camera answers its serial and the lister opens none (ToupTek), so `serial` is set for a camera
+    // this server has open and empty for every other one, whatever serial that one has (#4138).
+    bool serial_needs_open = false;
 };
 
 // A USB-serial adapter a catalog entry can appear as (#2312), for the
