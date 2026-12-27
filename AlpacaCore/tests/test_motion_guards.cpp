@@ -1249,7 +1249,9 @@ TEST_CASE("run_park_slew - tracking that stops on arrival is stopped again after
             ParkRecord r;
             ParkSlewHooks h = park_hooks(r);
             h.stop_tracking_on_arrival = true;
+            const auto start = clock.now();
             h.stop_tracking = [&] {
+                if (!r.done("stop_tracking")) CHECK(clock.now() - start < 30s);  // before the settle time
                 if (silent && r.done("stop_tracking")) throw std::runtime_error("no answer");
                 r.calls.emplace_back("stop_tracking");
             };

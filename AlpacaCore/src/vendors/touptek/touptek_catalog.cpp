@@ -28,20 +28,34 @@
 #endif
 
 #include <algorithm>
+#include <functional>
+#include <memory>
 
 #include "../../catalog/builtin_descriptors.h"
+#include "camera_binding_config.h"
 #include "touptek_fields.h"
 
 namespace alpacacore::catalog {
 
 namespace {
 
-std::unique_ptr<AlpacaDriver> create_switch(const DeviceConfig& config, int device_number) {
+std::unique_ptr<AlpacaDriver> create_switch(const DeviceConfig& config, int device_number,
+                                            vendor::touptek::ToupTekSDK& sdk,
+                                            const std::function<void(const DeviceConfig&)>& store) {
     if (auto refusal = touptek_switch_refusal(config)) throw AlpacaException(*refusal, AlpacaError::InvalidValue);
     if (config.get(kTouptekSwitchType) == "thermal") {
-        return vendor::touptek::create_touptek_thermal_switch(
-            device_number,
-            std::max(static_cast<int>(config.get(kTouptekThermalCameraIndex)), util::kAutoThermalCamera));
+        vendor::touptek::ToupThermalBinding binding;
+        binding.camera_index =
+            std::max(static_cast<int>(config.get(kTouptekThermalCameraIndex)), util::kAutoThermalCamera);
+        binding.serial = config.get(kTouptekThermalSerial);
+        if (store) {
+            binding.on_serial_learned = [store](const std::string& serial) {
+                DeviceConfig learned;
+                learned.set(kTouptekThermalSerial.key, serial);
+                store(learned);
+            };
+        }
+        return vendor::touptek::create_touptek_thermal_switch(device_number, std::move(binding), sdk);
     }
 #ifdef ALPACACORE_TOUPTEK_STELLAVITA
     // StellaVita PowerBox: on-board 12V DC ports over local GPIO (libgpiod),
@@ -71,13 +85,32 @@ std::unique_ptr<AlpacaDriver> create_switch(const DeviceConfig& config, int devi
 
 }  // namespace
 
-void register_touptek_factory(DeviceCatalog& catalog) {
+void register_touptek_camera_factories(DeviceCatalog& catalog, vendor::touptek::ToupTekSDK& sdk) {
+    // Both are bind factories for BindContext::learned_at_connect: the first connect stores the camera's serial.
     Factory camera;
     camera.key = DeviceKey{"touptek", DeviceType::Camera};
-    camera.create = [](const DeviceConfig& config, int device_number) -> std::unique_ptr<AlpacaDriver> {
-        return vendor::touptek::create_touptek_camera(device_number, static_cast<int>(config.get(kTouptekCameraIndex)));
+    camera.bind = [&sdk, claims = std::make_shared<vendor::touptek::ToupCameraClaims>()](
+                      const DeviceConfig& config, int device_number, const BindContext& context) {
+        BindResult result;
+        result.driver = vendor::touptek::create_touptek_camera(
+            device_number,
+            toup_camera_binding(config, static_cast<int>(config.get(kTouptekCameraIndex)), claims, context), sdk);
+        return result;
     };
     catalog.add(std::move(camera));
+
+    Factory sw;
+    sw.key = DeviceKey{"touptek", DeviceType::Switch};
+    sw.bind = [&sdk](const DeviceConfig& config, int device_number, const BindContext& context) {
+        BindResult result;
+        result.driver = create_switch(config, device_number, sdk, context.learned_at_connect);
+        return result;
+    };
+    catalog.add(std::move(sw));
+}
+
+void register_touptek_factory(DeviceCatalog& catalog) {
+    register_touptek_camera_factories(catalog, vendor::touptek::ToupTekSDKWrapper::instance());
 
     Factory focuser;
     focuser.key = DeviceKey{"touptek", DeviceType::Focuser};
@@ -105,11 +138,6 @@ void register_touptek_factory(DeviceCatalog& catalog) {
         return driver;
     };
     catalog.add(std::move(wheel));
-
-    Factory sw;
-    sw.key = DeviceKey{"touptek", DeviceType::Switch};
-    sw.create = create_switch;
-    catalog.add(std::move(sw));
 
     register_touptek_camera_lister(catalog, vendor::touptek::ToupTekSDKWrapper::instance());
 }

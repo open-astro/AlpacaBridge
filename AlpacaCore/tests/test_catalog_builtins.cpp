@@ -3683,6 +3683,14 @@ const DeviceKey kTouptekCameraKey{"touptek", DeviceType::Camera};
 const DeviceKey kTouptekFocuserKey{"touptek", DeviceType::Focuser};
 const DeviceKey kTouptekWheelKey{"touptek", DeviceType::FilterWheel};
 const DeviceKey kTouptekSwitchKey{"touptek", DeviceType::Switch};
+
+#ifdef ALPACACORE_ENABLE_TOUPTEK
+// The ToupTek camera and switch are bind factories (#4124), as the router builds them.
+std::unique_ptr<AlpacaDriver> bind_driver(const DeviceCatalog& catalog, const DeviceKey& key,
+                                          const DeviceConfig& config, int device_number) {
+    return catalog.bind(key, config, device_number, BindContext{Source::Persisted, {}}).driver;
+}
+#endif
 }  // namespace
 
 TEST_CASE("Builtin catalog - register_builtin_schemas describes the ToupTek devices in every build",
@@ -3702,12 +3710,14 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the ToupTek devi
         CHECK(v->build_option == "ALPACACORE_ENABLE_TOUPTEK");
         CHECK_FALSE(v->available);  // schemas only: no factory has been registered yet
     }
-    CHECK(keys_of(find_view(views, kTouptekCameraKey)) == std::vector<std::string>{"cameraIndex"});
+    CHECK(keys_of(find_view(views, kTouptekCameraKey)) ==
+          std::vector<std::string>{"cameraIndex", "serialNumber", "cameraName"});
     CHECK(keys_of(find_view(views, kTouptekFocuserKey)) == std::vector<std::string>{"focuserIndex", "focuserId"});
     CHECK(keys_of(find_view(views, kTouptekWheelKey)) ==
           std::vector<std::string>{"filterwheelIndex", "filterwheelId", "filterNames"});
     CHECK(keys_of(find_view(views, kTouptekSwitchKey)) ==
-          std::vector<std::string>{"switchType", "cameraIndex", "gpioChip", "pwmFrequencyHz", "ports", "powerOnState"});
+          std::vector<std::string>{"switchType", "cameraIndex", "serialNumber", "gpioChip", "pwmFrequencyHz", "ports",
+                                   "powerOnState"});
 
     const FieldRef* names = find_field(find_view(views, kTouptekWheelKey)->fields, "filterNames");
     REQUIRE(names != nullptr);
@@ -3747,7 +3757,7 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the ToupTek device
     // Nothing here opens the SDK: every ToupTek driver binds at connect.
     DeviceConfig camera;
     camera.set("cameraIndex", std::int64_t{1});
-    auto camera_driver = catalog.create(kTouptekCameraKey, camera, 3);
+    auto camera_driver = bind_driver(catalog, kTouptekCameraKey, camera, 3);
     REQUIRE(camera_driver != nullptr);
     CHECK(camera_driver->get_device_type() == DeviceType::Camera);
     CHECK(camera_driver->get_device_number() == 3);
@@ -3782,7 +3792,7 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the ToupTek device
     DeviceConfig thermal;
     thermal.set("switchType", std::string{"thermal"});
     thermal.set("cameraIndex", std::int64_t{2});
-    auto thermal_driver = catalog.create(kTouptekSwitchKey, thermal, 6);
+    auto thermal_driver = bind_driver(catalog, kTouptekSwitchKey, thermal, 6);
     REQUIRE(thermal_driver != nullptr);
     CHECK(thermal_driver->get_device_type() == DeviceType::Switch);
 
@@ -3790,19 +3800,19 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the ToupTek device
     bad_thermal.set("switchType", std::string{"Thermal"});
     // The factory's own refusal, by its text: a build without StellaVita also answers InvalidValue ("not built").
     try {
-        (void)catalog.create(kTouptekSwitchKey, bad_thermal, 7);
+        (void)bind_driver(catalog, kTouptekSwitchKey, bad_thermal, 7);
         FAIL("an unknown switchType must throw");
     } catch (const AlpacaException& e) {
         CHECK(e.error_code() == AlpacaError::InvalidValue);
         CHECK(std::string(e.what()) == "Unknown ToupTek switchType 'Thermal' (expected 'thermal' or 'stellavita')");
     }
 #ifdef ALPACACORE_TOUPTEK_STELLAVITA
-    auto powerbox = catalog.create(kTouptekSwitchKey, DeviceConfig{}, 8);  // the default is stellavita
+    auto powerbox = bind_driver(catalog, kTouptekSwitchKey, DeviceConfig{}, 8);  // the default is stellavita
     REQUIRE(powerbox != nullptr);
     CHECK(powerbox->get_device_type() == DeviceType::Switch);
 #else
     try {
-        (void)catalog.create(kTouptekSwitchKey, DeviceConfig{}, 8);
+        (void)bind_driver(catalog, kTouptekSwitchKey, DeviceConfig{}, 8);
         FAIL("a stellavita switch must throw when StellaVita is not built");
     } catch (const AlpacaException& e) {
         CHECK(std::string(e.what()).find("ToupTek StellaVita switch not built") != std::string::npos);
@@ -3931,12 +3941,51 @@ TEST_CASE("Builtin catalog - ToupTek stellavita factory refuses a foreign gpioCh
     DeviceConfig cfg;
     cfg.set("gpioChip", std::string{"/dev/gpiochip1"});
     try {
-        (void)catalog.create(kTouptekSwitchKey, cfg, 9);
+        (void)bind_driver(catalog, kTouptekSwitchKey, cfg, 9);
         FAIL("a foreign gpioChip must be refused on the persisted path");
     } catch (const AlpacaException& e) {
         CHECK(std::string(e.what()).rfind("Hardware config refused: 'gpioChip'", 0) == 0);
     }
 #endif
+}
+
+// Issue #4124: an identity text no camera can have is refused from the API; a saved one is dropped with a warning, so
+// the entry stays listed and learns it again.
+TEST_CASE("Builtin catalog - a ToupTek or Altair serial number no camera can have is refused or dropped",
+          "[catalog][touptek][altair][unit]") {
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    DeviceConfig thermal;
+    thermal.set("switchType", std::string{"thermal"});
+    const std::vector<std::pair<DeviceKey, DeviceConfig>> entries{
+        {kTouptekCameraKey, DeviceConfig{}},
+        {DeviceKey{"altair", DeviceType::Camera}, DeviceConfig{}},
+        {kTouptekSwitchKey, thermal},
+    };
+    for (const auto& [key, base] : entries) {
+        CAPTURE(key.vendor);
+        DeviceConfig good = base;
+        good.set("serialNumber", std::string{"TP2305111234567890ABCDEF12345678"});  // 32 characters, the longest
+        CHECK_FALSE(catalog.normalize(key, good, Source::Api).rejection.has_value());
+        CHECK(catalog.sanitize(key, good).find_value("serialNumber") != nullptr);
+
+        for (const std::string& bad :
+             {std::string(33, 'A') + "B", std::string("TP 1"), std::string("TP\n1"), std::string("0000000000")}) {
+            DeviceConfig config = base;
+            config.set("serialNumber", bad);
+            const auto api = catalog.normalize(key, config, Source::Api);
+            REQUIRE(api.rejection.has_value());
+            CHECK(*api.rejection == "Invalid value for serialNumber");
+            const auto saved = catalog.normalize(key, config, Source::Persisted);
+            CHECK_FALSE(saved.rejection.has_value());
+            CHECK(saved.warnings.size() == 1);
+            CHECK(saved.config.find_value("serialNumber") == nullptr);
+        }
+    }
+    DeviceConfig named;
+    named.set("cameraName", std::string{"ATR\n2600M"});
+    CHECK(catalog.normalize(kTouptekCameraKey, named, Source::Api).rejection == "Invalid value for cameraName");
+    CHECK(catalog.normalize(kTouptekCameraKey, named, Source::Persisted).config.find_value("cameraName") == nullptr);
 }
 
 #ifdef ALPACACORE_ENABLE_TOUPTEK
@@ -3947,11 +3996,11 @@ TEST_CASE("Builtin catalog - ToupTek stellavita factory refuses a pwmFrequencyHz
     for (const std::int64_t bad : {std::int64_t{0}, std::int64_t{100001}}) {
         DeviceConfig cfg;
         cfg.set("pwmFrequencyHz", bad);
-        require_alpaca_error([&] { (void)catalog.create(kTouptekSwitchKey, cfg, 8); }, AlpacaError::InvalidValue);
+        require_alpaca_error([&] { (void)bind_driver(catalog, kTouptekSwitchKey, cfg, 8); }, AlpacaError::InvalidValue);
     }
     DeviceConfig top;
     top.set("pwmFrequencyHz", std::int64_t{100000});
-    CHECK(catalog.create(kTouptekSwitchKey, top, 8) != nullptr);
+    CHECK(bind_driver(catalog, kTouptekSwitchKey, top, 8) != nullptr);
 }
 
 // Falsified by: touptek_catalog.cpp:53-58 the ports overrides dropped, applied from the wrong record or to the wrong
@@ -3969,7 +4018,7 @@ TEST_CASE("Builtin catalog - ToupTek stellavita ports overrides set each port's 
     unnamed.set("pwm", true);
     DeviceConfig cfg;
     cfg.set("ports", std::vector<DeviceConfig>{dew, fan, unnamed});
-    auto driver = catalog.create(kTouptekSwitchKey, cfg, 8);
+    auto driver = bind_driver(catalog, kTouptekSwitchKey, cfg, 8);
     auto& sw = dynamic_cast<SwitchDriver&>(*driver);
     REQUIRE(sw.get_max_switch() == 4);
     CHECK(sw.get_switch_name(0) == "Dew");
@@ -3995,7 +4044,7 @@ TEST_CASE("Builtin catalog - ToupTek stellavita takes only the first four ports 
     }
     DeviceConfig cfg;
     cfg.set("ports", records);
-    auto driver = catalog.create(kTouptekSwitchKey, cfg, 8);
+    auto driver = bind_driver(catalog, kTouptekSwitchKey, cfg, 8);
     auto& sw = dynamic_cast<SwitchDriver&>(*driver);
     REQUIRE(sw.get_max_switch() == 4);
     CHECK(sw.get_switch_name(0) == "A");
@@ -4009,7 +4058,7 @@ TEST_CASE("Builtin catalog - ToupTek stellavita with powerOnState leave touches 
     const DeviceCatalog catalog = builtin_catalog();
     DeviceConfig cfg;
     cfg.set("powerOnState", std::string{"leave"});
-    auto driver = catalog.create(kTouptekSwitchKey, cfg, 8);
+    auto driver = bind_driver(catalog, kTouptekSwitchKey, cfg, 8);
     REQUIRE(util::PowerPortStateStore::save(driver->get_unique_id(), 0, 100.0));
 
     // Any log from the board (the INFO of a write, or the WARN of a chip that does not open) means a port was tried.

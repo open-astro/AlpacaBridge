@@ -219,6 +219,11 @@ public:
     // Per-(range_action, target_action) results for aaf_range; unlisted pairs
     // return 100000 so range validation is testable per action.
     std::map<std::pair<int, int>, int> aaf_range_script;
+    // What get_serial_number() answers per camera id; an id not listed answers "FAKESN0001". Empty is a camera that
+    // reports none. Set before the driver connects.
+    std::map<std::string, std::string> serials;
+    // Ids whose open fails as an open refused by the SDK does (another program holds the device): NotConnected.
+    std::set<std::string> refused_opens;
     bool taillight_supported = true;
     int heat_max = 10;  // what get_heat_max() answers
     // What the version reads answer; set before the driver exists (the connect reads them, the SDK version is read
@@ -653,6 +658,9 @@ public:
     std::string get_serial_number(HToupcam h) override {
         hit("get_serial_number");
         require_open(h);
+        for (const auto& [id, handle] : handles_by_id_) {
+            if (const auto it = serials.find(id); handle == h && it != serials.end()) return it->second;
+        }
         return "FAKESN0001";
     }
     std::string get_firmware_version(HToupcam h) override {
@@ -998,6 +1006,9 @@ private:
     HToupcam open_shared(const std::string& id) {
         if (!known_id(id)) {
             throw AlpacaException("fake: unknown device id '" + id + "'", AlpacaError::NotConnected);
+        }
+        if (refused_opens.count(id) != 0) {
+            throw AlpacaException("fake: open of '" + id + "' refused", AlpacaError::NotConnected);
         }
         last_opened_id = id;
         // Same ref count the production wrapper runs (SharedOpenRefs).

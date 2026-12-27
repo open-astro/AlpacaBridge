@@ -507,6 +507,26 @@ void each_option_accessor_uses_its_own_option() {
     CHECK(refused.second == AlpacaError::NotImplemented);
 }
 
+// The serial number is read from the SDK once per open (issue #4124): a second holder asks for it while the camera may
+// be exposing. A new open reads it again, since the handle can be another camera's.
+template <class B>
+void serial_is_read_once_per_open() {
+    fake::reset();
+    auto& unit = add_unit("Cam", "id-cam", B::FLAG_MONO);
+    unit.serial = "TP2026";
+    ToupTekSDK& sdk = B::sdk();
+    {
+        Held camera(sdk, "id-cam");
+        CHECK(sdk.get_serial_number(camera.h) == "TP2026");
+        Held second_holder(sdk, "id-cam");
+        CHECK(sdk.get_serial_number(second_holder.h) == "TP2026");
+        CHECK(fake::lib().count("get_SerialNumber") == 1);
+    }
+    unit.serial = "TP2027";
+    Held reopened(sdk, "id-cam");
+    CHECK(sdk.get_serial_number(reopened.h) == "TP2027");
+}
+
 // Temperature, serial number, the four version texts (full width included) and the pixel size; a refused metadata
 // read is an empty string or zero, never the buffer; the SDK version, or "unknown" when the SDK gives none.
 template <class B>
@@ -527,6 +547,8 @@ void metadata_reads_and_their_refusals() {
     const HToupcam h = cam.h;
 
     CHECK(sdk.get_temperature_deciC(h) == -123);
+    fake::lib().script("get_SerialNumber", {fake::kE_NOTIMPL});
+    CHECK(sdk.get_serial_number(h).empty());  // a refusal is not kept: the next read asks again
     CHECK(sdk.get_serial_number(h) == "TP2026");
     CHECK(sdk.get_firmware_version(h) == "1234567890123456");
     CHECK(sdk.get_hw_version(h) == "4.0");
@@ -544,8 +566,6 @@ void metadata_reads_and_their_refusals() {
     unit.temperature.reset();
     CHECK(failure_of([&] { (void)sdk.get_temperature_deciC(h); }).first ==
           std::string(B::kPrefix) + "_get_Temperature: E_NOTIMPL");
-    fake::lib().script("get_SerialNumber", {fake::kE_NOTIMPL});
-    CHECK(sdk.get_serial_number(h).empty());
     unit.fw_version.reset();
     unit.hw_version.reset();
     unit.fpga_version.reset();

@@ -212,11 +212,16 @@ std::optional<std::int64_t> int_value(const DeviceConfig& config, const FieldRef
 
 // Whether a configured camera entry selects `camera` (#3868). A descriptor
 // with a `serialNumber` field (ZWO, #914) binds by serial, so only a matching
-// serial names it; one without (Player One, ToupTek) selects its camera by the
-// enumeration index alone, so a matching index names it.
+// serial names it; one without (Player One) selects its camera by the
+// enumeration index alone, so a matching index names it. A listing that reads
+// no serials (ToupTek) is matched by the index too, unless the entry stored
+// another model name: the order changed since (#4124).
 bool configured_entry_names_camera(const DeviceConfig& config, std::span<const FieldRef> fields,
                                    const AttachedCamera& camera) {
-    if (field_named(fields, "serialNumber").has_value()) {
+    if (camera.serial_unread) {
+        const std::string stored_name = string_value(config, fields, "cameraName");
+        if (!stored_name.empty() && stored_name != camera.name) return false;
+    } else if (field_named(fields, "serialNumber").has_value()) {
         return !camera.serial.empty() && string_value(config, fields, "serialNumber") == camera.serial;
     }
     const auto index_field = first_field(fields, Role::EnumerationIndex);

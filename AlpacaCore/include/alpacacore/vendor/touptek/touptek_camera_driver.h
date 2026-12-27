@@ -16,13 +16,41 @@
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/util/test_seams.h>
 
+#include <functional>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 
 namespace alpacacore::vendor::touptek {
 
 class ToupTekSDK;  // fault-injection seam (touptek_sdk_wrapper.h, issue #104)
+
+/**
+ * Which camera device holds which serial number, shared by the camera devices of one brand (issue #4124), so an entry
+ * bound by index never opens the camera another entry is bound to.
+ */
+class ToupCameraClaims {
+public:
+    /// Records that @p owner holds @p serial, in place of what it held. False, changing nothing, when another does.
+    bool claim(const void* owner, const std::string& serial);
+    void release(const void* owner);
+
+private:
+    std::mutex mutex_;
+    std::map<const void*, std::string> serials_;
+};
+
+/// The camera a config entry means.
+struct ToupCameraBinding {
+    int camera_index{0};                       // SDK enumeration position (0-based); used while no serial is known
+    std::string serial;                        // the one camera to open, wherever it is listed; empty until learned
+    std::string camera_name;                   // the model name learned with the serial; may be empty
+    std::shared_ptr<ToupCameraClaims> claims;  // may be null
+    /// Called after a connect that learned the camera, with no driver state lock held, to store what it learned.
+    std::function<void(const std::string& serial, const std::string& camera_name)> on_identity_learned;
+};
 
 /**
  * @brief Create a ToupTek camera driver by camera index (enumeration order).
@@ -35,6 +63,10 @@ std::unique_ptr<CameraDriver> create_touptek_camera(int device_number, int camer
 
 // Test seam: identical driver wired to an injected SDK implementation.
 std::unique_ptr<CameraDriver> create_touptek_camera(int device_number, int camera_index, ToupTekSDK& sdk,
+                                                    util::TaskClock& clock = util::default_task_clock());
+
+/// The same for a config entry's binding: by serial number once one is known.
+std::unique_ptr<CameraDriver> create_touptek_camera(int device_number, ToupCameraBinding binding, ToupTekSDK& sdk,
                                                     util::TaskClock& clock = util::default_task_clock());
 
 /**
@@ -54,6 +86,9 @@ struct ToupCameraBranding {
  */
 std::unique_ptr<CameraDriver> create_toupcam_family_camera(int device_number, int camera_index, ToupTekSDK& sdk,
                                                            ToupCameraBranding branding,
+                                                           util::TaskClock& clock = util::default_task_clock());
+std::unique_ptr<CameraDriver> create_toupcam_family_camera(int device_number, ToupCameraBinding binding,
+                                                           ToupTekSDK& sdk, ToupCameraBranding branding,
                                                            util::TaskClock& clock = util::default_task_clock());
 
 /// Test seams of a ToupTek-family camera, Altair included (issue #3888): each field is one hook point or one slot's

@@ -19,6 +19,7 @@
 
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace alpacacore::vendor::touptek {
@@ -48,6 +49,17 @@ std::unique_ptr<SwitchDriver> create_touptek_thermal_switch(int device_number, i
 // Test seam: identical driver wired to an injected SDK implementation and task clock (decision 0005). `sdk` and
 // `clock` must outlive the driver.
 std::unique_ptr<SwitchDriver> create_touptek_thermal_switch(int device_number, int camera_index, ToupTekSDK& sdk,
+                                                            util::TaskClock& clock = util::default_task_clock());
+
+/// The camera a thermal switch's config entry means (issue #4124).
+struct ToupThermalBinding {
+    int camera_index{0};  // as above; used while no serial is known
+    std::string serial;   // the one camera to open, wherever it is listed; empty until learned
+    /// Called after a connect by a pinned index (never Auto), with no state or I/O lock held, to store the serial.
+    std::function<void(const std::string& serial)> on_serial_learned;
+};
+std::unique_ptr<SwitchDriver> create_touptek_thermal_switch(int device_number, ToupThermalBinding binding,
+                                                            ToupTekSDK& sdk,
                                                             util::TaskClock& clock = util::default_task_clock());
 
 /// Test seam (#3253): reads and clears the switch's loss stamp (decision 0009 rule 3); a driver that is not a ToupTek

@@ -360,6 +360,21 @@ test('the delegated input listener marks only index fields as user-modified', ()
     assert.ok(body.indexOf('indexFields.some(') < body.indexOf('userModified'), 'the mark is not guarded by the index-field check');
 });
 
+// #4124: the serial number wins over the index, so a changed index must not keep the last camera's serial.
+test('typing a ToupTek or Altair camera index clears the saved serial number', () => {
+    const marker = "document.getElementById('device-form').addEventListener('input', ";
+    const start = app.indexOf(marker) + marker.length;
+    const source = app.slice(start, app.indexOf('\n});', start) + 2);
+    const cleared = [];
+    const listener = new Function('indexFields', 'setFormValue', `return (${source});`)(
+        [], (id, value) => cleared.push([id, value]));
+    for (const id of ['touptek-camera-index', 'altair-camera-index', 'touptek-focuser-index', 'touptek-camera-serial']) {
+        listener({ target: { id, dataset: {} } });
+    }
+    assert.deepEqual(cleared, [['touptek-camera-serial', ''], ['altair-camera-serial', '']]);
+    for (const [id] of cleared) assert.ok(formFields(html).some((f) => f.id === id), `${id} is not in the form`);
+});
+
 // A read-only mapped control holds a value the server fixes (the ASIAIR GPIO
 // chip and PWM device path): a saved config naming another value must not be
 // loaded, or the edit sends it back and the server refuses it.

@@ -512,6 +512,7 @@ if(TARGET alpacacore_bisque)
 endif()
 if(TARGET alpacacore_touptek)
     list(APPEND TEST_SOURCES test_touptek_camera.cpp)
+    list(APPEND TEST_SOURCES test_touptek_camera_identity.cpp)
     list(APPEND TEST_SOURCES test_touptek_focuser.cpp)
     list(APPEND TEST_SOURCES test_touptek_filterwheel.cpp)
     # The thermal switch (camera dew heater + fan) uses the camera SDK only, so

@@ -4295,6 +4295,10 @@ document.getElementById('device-form').addEventListener('input', event => {
     if (indexFields.some(field => field.fieldId === event.target.id)) {
         event.target.dataset.userModified = 'true';
     }
+    // The serial number wins over the index, so a new index means a new camera (#4124).
+    if (event.target.id === 'touptek-camera-index' || event.target.id === 'altair-camera-index') {
+        setFormValue(event.target.id.replace('-index', '-serial'), '');
+    }
 });
 document.getElementById('device-form').addEventListener('change', updateFieldApplicability);
 
@@ -5234,15 +5238,16 @@ document.getElementById('device-form').addEventListener('submit', async function
         }
     } else if (deviceData.vendor === 'touptek' && normalizedType === 'switch') {
         if (deviceData.switchType === 'thermal') {
-            // Camera thermal switch: dew heater + fan, bound by camera index and
-            // sharing the camera's SDK connection.
-            // ToupTek lists no serial, so this is the index.
+            // Camera thermal switch: dew heater + fan, sharing the camera's SDK
+            // connection. ToupTek lists no serial, so a picked camera is an index
+            // (the server learns its serial at the first connect, #4124) and the
+            // saved one keeps the serial it learned.
             const thermalCamera = touptekThermalPicker.read();
             if (!thermalCamera) {
                 showFieldError(touptekThermalPicker.field, touptekThermalPicker.missingMessage);
                 return;
             }
-            deviceData.cameraIndex = thermalCamera.cameraIndex;
+            Object.assign(deviceData, thermalCamera);
         } else {
             const portPwm = [0, 1, 2, 3].map(function(i) {
                 return formData.get('touptekPortPwm' + i) === 'on';

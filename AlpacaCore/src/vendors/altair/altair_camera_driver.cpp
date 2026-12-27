@@ -14,6 +14,8 @@
 #include <alpacacore/vendor/altair/altair_sdk_wrapper.h>
 #include <alpacacore/vendor/touptek/touptek_camera_driver.h>
 
+#include <utility>
+
 namespace alpacacore::vendor::altair {
 
 namespace {
@@ -29,6 +31,11 @@ std::unique_ptr<CameraDriver> create_altair_camera(int device_number, int camera
 std::unique_ptr<CameraDriver> create_altair_camera(int device_number, int camera_index, touptek::ToupTekSDK& sdk,
                                                    util::TaskClock& clock) {
     return touptek::create_toupcam_family_camera(device_number, camera_index, sdk, altair_branding(), clock);
+}
+
+std::unique_ptr<CameraDriver> create_altair_camera(int device_number, touptek::ToupCameraBinding binding,
+                                                   touptek::ToupTekSDK& sdk) {
+    return touptek::create_toupcam_family_camera(device_number, std::move(binding), sdk, altair_branding());
 }
 
 }  // namespace alpacacore::vendor::altair

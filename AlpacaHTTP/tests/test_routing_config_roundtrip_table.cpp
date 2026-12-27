@@ -155,15 +155,17 @@ void run_config_roundtrip_table(alpacahttp::Router& router) {
         // touptek camera, focuser and filterwheel had no roundtrip_config() case before #647.
         // The catalog sanitize keeps the declared fields of each type (ADR 0004): the camera no longer
         // keeps the focuser keys and the focuser no longer keeps cameraIndex.
-        add("touptek", "camera", "Camera", "", R"({"cameraIndex":1,"focuserIndex":5,"focuserId":"z"})",
-            R"({"cameraIndex":1})");
+        add("touptek", "camera", "Camera", "",
+            R"({"cameraIndex":1,"serialNumber":"TP2305","cameraName":"ATR2600M","focuserIndex":5,"focuserId":"z"})",
+            R"({"cameraIndex":1,"serialNumber":"TP2305","cameraName":"ATR2600M"})");
         add("touptek", "focuser", "Focuser", "", R"({"focuserIndex":2,"focuserId":"AAF-1","cameraIndex":3})",
             R"({"focuserIndex":2,"focuserId":"AAF-1"})");
         add("touptek", "filterwheel", "FilterWheel", "",
             R"({"filterwheelIndex":1,"filterwheelId":"AFW-1","filterNames":["L","R","G","B","Ha"],"cameraIndex":3})",
             R"({"filterwheelIndex":1,"filterwheelId":"AFW-1","filterNames":["L","R","G","B","Ha"]})");
-        add("touptek", "switch", "Switch", "thermal", R"({"switchType":"thermal","cameraIndex":2,"gpioChip":"/dev/x"})",
-            R"({"switchType":"thermal","cameraIndex":2,"gpioChip":"/dev/x"})");
+        add("touptek", "switch", "Switch", "thermal",
+            R"({"switchType":"thermal","cameraIndex":2,"serialNumber":"TP2305","gpioChip":"/dev/x"})",
+            R"({"switchType":"thermal","cameraIndex":2,"serialNumber":"TP2305","gpioChip":"/dev/x"})");
         add("touptek", "switch", "Switch", "thermal auto", R"({"switchType":"thermal","cameraIndex":-1})",
             R"({"switchType":"thermal","cameraIndex":-1})");
 #ifdef ALPACACORE_TOUPTEK_STELLAVITA
@@ -430,7 +432,8 @@ void run_config_roundtrip_table(alpacahttp::Router& router) {
 #endif
 
 #ifdef ALPACACORE_ENABLE_ALTAIR
-        add("altair", "camera", "Camera", "", R"({"cameraIndex":3})", R"({"cameraIndex":3})");
+        add("altair", "camera", "Camera", "", R"({"cameraIndex":3,"serialNumber":"AL2305"})",
+            R"({"cameraIndex":3,"serialNumber":"AL2305"})");
 #endif
 
 #ifdef ALPACACORE_ENABLE_ASTROASIS
