@@ -695,6 +695,7 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         if (connected_) {
             set_tracking_mode_cached_locked(mode);
+            park_stopped_mode_ = 0;  // the client's request is newer than the mode a Park ended
         }
     }
 
@@ -1392,6 +1393,7 @@ public:
         std::lock_guard<std::mutex> ilock(initiator_mutex_);
         double park_ra = 0.0;
         double park_dec = 0.0;
+        bool park_altaz = false;  // the target is Az 0, Alt 0, which the sky moves away from (#4114)
         // A slew, park or pulse body in flight is superseded by the claim below, not joined (decision 0006 rule 3).
         bool displaced = false;
         bool prev_slewing = false;
@@ -1410,7 +1412,7 @@ public:
                 park_ra = park_ra_hours_;
                 park_dec = park_dec_degrees_;
             } else {
-                std::tie(park_ra, park_dec) = default_park_target(lock);
+                std::tie(park_ra, park_dec, park_altaz) = default_park_target(lock);
             }
             util::validate_ra_dec(park_ra, park_dec, "Park");
             // Run the slew-safety gate synchronously so an unaligned mount
@@ -1439,6 +1441,7 @@ public:
             clear_motion_errors_locked();
             parking_ = true;
             park_stopped_tracking_ = false;
+            park_stopped_mode_ = 0;
         }
 
         // Every hook runs with mutex_ held and releases it around its own exchange; whatever takes the park over
@@ -1448,7 +1451,7 @@ public:
             return body_owns_locked(ctx) && !lost_locked(park_claim);
         };
         start_slew_body(
-            [this, park_ra, park_dec, park_claim, still_mine](util::OperationContext& ctx) {
+            [this, park_ra, park_dec, park_altaz, park_claim, still_mine](util::OperationContext& ctx) mutable {
                 std::unique_lock<std::mutex> lock(mutex_);
                 util::ParkSlewHooks hooks;
                 hooks.still_parking = [this] { return connected_ && parking_; };
@@ -1463,10 +1466,16 @@ public:
                 };
                 hooks.poll_slewing = [&] { return poll_hardware_slewing(lock, park_claim); };
                 const auto stop_tracking = [&] {
-                    const bool sent = send_motion_locked(
-                        lock, [&] { return still_mine(ctx); },
-                        [] { CelestronProtocolWrapper::instance().set_tracking_mode(0); });
-                    if (sent) {
+                    const auto owns = [&] {
+                        if (!still_mine(ctx)) return false;
+                        // Kept before the stop goes out: an AbortSlew can come before the reply. The second stop, after
+                        // the settle time, finds tracking off and keeps the mode of the first.
+                        const auto held = polled_.read();
+                        if (held && held->value.tracking_mode > 0) park_stopped_mode_ = held->value.tracking_mode;
+                        return true;
+                    };
+                    if (send_motion_locked(lock, owns,
+                                           [] { CelestronProtocolWrapper::instance().set_tracking_mode(0); })) {
                         set_tracking_mode_cached_locked(0);  // the mount was told, whoever owns the slot now
                         park_stopped_tracking_ = true;       // #3109: set_tracking(true) refuses from here on
                     }
@@ -1475,13 +1484,23 @@ public:
                 const auto fail_at_deadline = [&](const std::string& message) {
                     fail_park(lock, message, ctx, /*verify_stop=*/true);
                 };
+                // #4114: the mount reached the RA and Dec of the GOTO, so the time of the slew is the reason of the
+                // miss. The repeat GOTO goes to the RA of Az 0, Alt 0 at the arrival and is short.
+                bool reached_goto = false;
                 const auto verify_at_target = [&]() -> std::string {
                     const auto [ra_hours, dec_degrees] = measure_equatorial(lock);
                     if (!still_mine(ctx)) {
                         return {};  // taken over while the mount was read: complete() returns for the same reason
                     }
-                    const double miss_arcsec = util::angular_separation_arcsec(ra_hours * kHoursToDegrees, dec_degrees,
-                                                                               park_ra * kHoursToDegrees, park_dec);
+                    const auto miss_from_target = [&, ra = ra_hours, dec = dec_degrees] {
+                        return util::angular_separation_arcsec(ra * kHoursToDegrees, dec, park_ra * kHoursToDegrees,
+                                                               park_dec);
+                    };
+                    if (park_altaz) {
+                        reached_goto = miss_from_target() <= util::kLandingFarMissArcsec;
+                        std::tie(park_ra, park_dec) = altaz_park_target_locked();
+                    }
+                    const double miss_arcsec = miss_from_target();
                     if (miss_arcsec <= util::kLandingFarMissArcsec) {
                         return {};
                     }
@@ -1496,6 +1515,9 @@ public:
                 hooks.stop_tracking = std::ref(stop_tracking);
                 hooks.fail_at_deadline = std::ref(fail_at_deadline);
                 hooks.verify_at_target = std::ref(verify_at_target);
+                hooks.stop_tracking_on_arrival = park_altaz;
+                hooks.repeat_on_miss = park_altaz;
+                hooks.repeat_allowed = [&reached_goto] { return reached_goto; };
                 const auto publish_landing = [&] {
                     const Measurement landed = measure_full(lock);
                     if (!still_mine(ctx)) return false;
@@ -2763,6 +2785,7 @@ public:
     void abort_slew() override {
         std::lock_guard<std::mutex> ilock(initiator_mutex_);
         bool was_moving = false;
+        int aborted_park_mode = 0;  // the tracking mode that the park to end has stopped (#4114)
         {
             std::lock_guard<std::mutex> lock(mutex_);
             check_connected();
@@ -2777,6 +2800,7 @@ public:
             // command out until its stops are sent.
             claim_slew_slot_locked();
             motion_owner_.cancel(util::MotionOwner::kBothAxes);
+            if (parking_) aborted_park_mode = park_stopped_mode_;
             parking_ = false;
         }
         // Stop both pulse chains before stopping hardware, so none can re-arm a guide pulse after the stop commands:
@@ -2814,7 +2838,26 @@ public:
         if (!was_moving) {
             return;
         }
+        // #4114: AbortSlew gives back the tracking that the park stopped, unless the client turned it off since.
+        std::string not_tracking;
+        if (aborted_park_mode > 0) {
+            try {
+                const auto owns = [this] { return connected_ && park_stopped_mode_ > 0; };
+                if (send_motion_locked(lock, owns, [aborted_park_mode] {
+                        CelestronProtocolWrapper::instance().set_tracking_mode(aborted_park_mode);
+                    })) {
+                    set_tracking_mode_cached_locked(aborted_park_mode);
+                }
+            } catch (const std::exception& ex) {
+                not_tracking = std::string("AbortSlew stopped the park, but the tracking command failed: ") + ex.what();
+            }
+            check_connected();
+        }
         start_stop_check(lock, "AbortSlew");
+        if (!not_tracking.empty()) {
+            ALPACA_LOG_ERROR("Celestron", not_tracking);
+            throw AlpacaException(not_tracking, AlpacaError::DriverException);
+        }
     }
 
     // #2409: whether a stop sent now stops motion, so it is verified: a MoveAxis, or a GOTO, Park or FindHome in
@@ -4444,8 +4487,8 @@ private:
     // visible celestial pole at hour angle +/-6 h: there the dec axis lies in the meridian plane, which is the
     // counterweight-down home (kHomeHourAngleOffsetHours in the Sky-Watcher direct driver). The sign follows the side
     // of pier the mount reports, so check_goto_pier_side() sees no flip to refuse; both signs are the same mount
-    // position at the pole.
-    std::pair<double, double> default_park_target(std::unique_lock<std::mutex>& lock) {
+    // position at the pole. The last value is true for Az 0, Alt 0, a target that the sky moves away from (#4114).
+    std::tuple<double, double, bool> default_park_target(std::unique_lock<std::mutex>& lock) {
         std::optional<AlignmentMode> alignment;
         try {
             alignment = alignment_mode_locked();
@@ -4457,22 +4500,32 @@ private:
             ALPACA_LOG_WARN("Celestron",
                             "Park: no site is known, so the default park position (the celestial pole, or Az 0, "
                             "Alt 0 on an Alt-Az mount) cannot be computed; parking at the current position");
-            return measure_equatorial(lock);
+            return std::tuple_cat(measure_equatorial(lock), std::make_tuple(false));
         }
-        // The instant SiderealTime and the pier gate use, so the target sits where the mount's clock puts it (#3426).
-        const double lst = util::local_sidereal_hours(sidereal_instant_locked(), site_longitude_cached_);
-        const double latitude = site_latitude_cached_;
         if (alignment == AlignmentMode::AltAz) {
-            return latitude >= 0.0 ? std::make_pair(util::wrap_hours(lst - 12.0), 90.0 - latitude)
-                                   : std::make_pair(util::wrap_hours(lst), 90.0 + latitude);
+            return std::tuple_cat(altaz_park_target_locked(), std::make_tuple(true));
         }
+        const double lst = park_sidereal_hours_locked();
         // The same live pier read as check_goto_pier_side(), so the gate always finds the side it reads.
         const char hw_side =
             hc_available_ ? without_lock(lock, [] { return CelestronProtocolWrapper::instance().get_pier_side(); })
                           : '0';
         check_connected();
         const double hour_angle = hw_side == 'E' ? -6.0 : 6.0;
-        return {util::wrap_hours(lst - hour_angle), latitude < 0.0 ? -90.0 : 90.0};
+        return {util::wrap_hours(lst - hour_angle), site_latitude_cached_ < 0.0 ? -90.0 : 90.0, false};
+    }
+
+    // The instant SiderealTime and the pier gate use, so the target sits where the mount's clock puts it (#3426).
+    double park_sidereal_hours_locked() const {
+        return util::local_sidereal_hours(sidereal_instant_locked(), site_longitude_cached_);
+    }
+
+    // The RA and Dec of Az 0, Alt 0 now. The caller has a site.
+    std::pair<double, double> altaz_park_target_locked() const {
+        const double lst = park_sidereal_hours_locked();
+        const double latitude = site_latitude_cached_;
+        return latitude >= 0.0 ? std::make_pair(util::wrap_hours(lst - 12.0), 90.0 - latitude)
+                               : std::make_pair(util::wrap_hours(lst), 90.0 + latitude);
     }
 
     int tracking_mode_for_alignment_locked(AlignmentMode alignment) const {
@@ -5020,6 +5073,7 @@ private:
     bool park_position_set_ = false;
     mutable bool parking_ = false;  // park task in flight (Slewing true, AtPark false)
     bool park_stopped_tracking_ = false;  // the park in flight sent its tracking stop (#3109)
+    int park_stopped_mode_ = 0;           // the mode that stop ends, from its send on; 0 when none
     double park_ra_hours_ = 0.0;
     double park_dec_degrees_ = 0.0;
     double ra_slew_offset_hours_ = 0.0;

@@ -19,10 +19,12 @@
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/motion_guards.h>
+#include <alpacacore/vendor/zwo/zwo_mount_protocol_wrapper.h>
 #include <alpacacore/vendor/zwo/zwo_telescope_driver.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -42,6 +44,7 @@
 #include "driver_rig.h"
 #include "fake_task_clock.h"
 #include "fake_zwo_mount.h"
+#include "send_fault_guard.h"
 
 namespace {
 
@@ -3164,8 +3167,8 @@ TEST_CASE("ZWO GOTO - cancelling before an unknown site is read leaves the mount
     CHECK(rig.mount.count(":GMGE") == site_reads);
     CHECK(rig.mount.count(":Sr") == 0);
     CHECK(rig.mount.count(":MS") == 0);
-    rig.await_poll_resumed();
-    rig.tick();  // Slewing now reads a complete controller sample after the abort.
+    // AbortSlew's stop check reads ":GU" too, so a ":GU" does not show that the poll has published a complete sample.
+    for (int i = 0; i < 8 && rig.driver->get_slewing(); ++i) rig.tick();
     CHECK_FALSE(rig.driver->get_slewing());
 }
 
@@ -3354,6 +3357,37 @@ TEST_CASE("ZWO goto-safety - the :Q of an unconfirmed GOTO is owed until the pol
     REQUIRE_NOTHROW(rig.driver->set_connected(false));
     rig.connect();
     CHECK(count_exact(rig.mount, ":Q") == (polled ? 1 : 2));
+}
+
+// #4123: the ":Q" that the driver sends itself, at a time limit or after a ":MS" with no clear answer.
+TEST_CASE("ZWO goto-safety - a :Q of the driver's own that cannot be sent is sent by the next Connect (#4123)",
+          "[zwo][telescope][async][goto-safety]") {
+    enum class Motion : std::uint8_t { Goto, UnansweredGoto, Park, Home };
+    const auto motion = GENERATE(Motion::Goto, Motion::UnansweredGoto, Motion::Park, Motion::Home);
+    CAPTURE(motion);
+    Rig rig;
+    rig.connect();
+    alpacacore::test::SendFaultGuard<alpacacore::vendor::zwo::ZWOMountProtocolWrapper> fault(
+        EHOSTUNREACH, [](const std::string& command) { return command.rfind(":Q#", 0) == 0; });
+    fault.arm();
+    rig.mount.hold_running(true);
+    if (motion == Motion::UnansweredGoto) {
+        rig.mount.override_reply(":MS", "N/A", 1);
+        REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(6.0, 22.0));
+        REQUIRE(wait_until([&] { return fault.failed() > 0; }, 5s));
+        REQUIRE(wait_until([&] { return read_slewing(*rig.driver) == SlewingRead::Threw; }, 5s));
+    } else {
+        if (motion == Motion::Goto) start_held_goto(rig);
+        if (motion == Motion::Park) REQUIRE_NOTHROW(rig.driver->park());
+        if (motion == Motion::Home) REQUIRE_NOTHROW(rig.driver->find_home());
+        for (int step = 0; step < 300 && fault.failed() == 0; ++step) run_polls(rig, 4s);
+        REQUIRE(fault.failed() > 0);
+    }
+    REQUIRE_NOTHROW(rig.driver->set_connected(false));
+    REQUIRE(count_exact(rig.mount, ":Q") == 0);
+    fault.disarm();
+    rig.connect();
+    CHECK(count_exact(rig.mount, ":Q") == 1);
 }
 
 // #4029: a mount that is parked already took the client's Park, so the stop from before is not for it.
