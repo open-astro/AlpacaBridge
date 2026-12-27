@@ -86,9 +86,10 @@ of Altair's download is vendored. The SDK ships no static library.
 - **Registration is catalog-only.** The `(altair, camera)` pair has no router
   arm and adds no include to `router.cpp`: `altair_schema.cpp` (no vendor
   header, compiled in every build) and `altair_catalog.cpp` (the factory, under
-  `ALPACACORE_ENABLE_ALTAIR`) register it in `builtin_catalog.cpp`. The only
-  persisted field is `cameraIndex`; the web form submits it as
-  `altairCameraIndex`.
+  `ALPACACORE_ENABLE_ALTAIR`) register it in `builtin_catalog.cpp`. The
+  persisted fields are `cameraIndex` (`altairCameraIndex` in the web form),
+  `serialNumber` (`altairCameraSerial`) and `cameraName`; the serial wins and is
+  learned at the first connect ([ToupTek](touptek.instructions.md), #4124).
 - **Tests run over `FakeToupTekSDK`.** `test_altair_camera.cpp` and
   `altair_concurrency_stress.cpp` inject the ToupTek fake through the
   `create_altair_camera(..., ToupTekSDK&)` seam, so no Altair test loads

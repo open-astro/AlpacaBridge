@@ -1,7 +1,7 @@
 {
   "altair/camera": {
     "defaults": {"deviceType": "camera", "deviceNumber": 2, "vendor": "altair", "connectionType": null, "cameraIndex": 0},
-    "filled": {"deviceType": "camera", "deviceNumber": 2, "vendor": "altair", "connectionType": null, "cameraIndex": 27.5}
+    "filled": {"deviceType": "camera", "deviceNumber": 2, "vendor": "altair", "connectionType": null, "cameraIndex": 27.5, "serialNumber": "Example"}
   },
   "astroasis/focuser": {
     "defaults": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "astroasis", "connectionType": null, "focuserIndex": 0},
@@ -239,7 +239,7 @@
   },
   "touptek/camera": {
     "defaults": {"deviceType": "camera", "deviceNumber": 2, "vendor": "touptek", "connectionType": null, "cameraIndex": 0},
-    "filled": {"deviceType": "camera", "deviceNumber": 2, "vendor": "touptek", "connectionType": null, "cameraIndex": 27.5}
+    "filled": {"deviceType": "camera", "deviceNumber": 2, "vendor": "touptek", "connectionType": null, "cameraIndex": 27.5, "serialNumber": "Example"}
   },
   "touptek/filterwheel": {
     "defaults": {"deviceType": "filterwheel", "deviceNumber": 2, "vendor": "touptek", "connectionType": null, "filterwheelIndex": 0},

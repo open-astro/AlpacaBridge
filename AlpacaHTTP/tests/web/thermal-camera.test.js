@@ -115,3 +115,31 @@ test('a failed listing still asks, offering the first indexes', () => {
     assert.match(thermalCameraHint(null, '', 'dew heater or fan', 'HTTP 500', null, []),
                  /Could not list the attached cameras: HTTP 500\. Pick the index/);
 });
+
+// #4124: the ToupTek listing opens no camera, so it carries no serials and cannot say whether the saved one is attached.
+test('a saved serial is kept, not called missing, when the listing has no serials', () => {
+    const cameras = [{ Index: 0, Name: 'G3M662C', Serial: '', HasThermal: false },
+        { Index: 1, Name: 'ATR2600M', Serial: '', HasThermal: true }];
+    const saved = { cameraIndex: 0, serialNumber: 'TP2305' };
+    const model = thermalCameraOptions(cameras, saved, 'dew heater or fan', '', []);
+    assert.strictEqual(model.selected, 'saved');
+    assert.strictEqual(model.options[model.options.length - 1].label, 'Saved camera, serial TP2305');
+    assert.strictEqual(thermalCameraHint(cameras, 'saved', 'dew heater or fan', '', saved, []),
+                       'This switch uses the camera with this serial number. Saving keeps it.');
+    assert.deepStrictEqual(thermalCameraSelection('saved', cameras, saved), saved);
+    // Another pick is another camera, so its serial is not the saved one.
+    assert.deepStrictEqual(thermalCameraSelection('cam:1', cameras, saved), { cameraIndex: 1 });
+});
+
+// #4124: a switch that learned its camera's serial is compared by index when the listing carries no serials.
+test('a camera another switch uses is labelled when the listing has no serials', () => {
+    const cameras = [{ Index: 0, Name: 'G3M662C', Serial: '', HasThermal: true },
+        { Index: 1, Name: 'ATR2600M', Serial: '', HasThermal: true }];
+    const taken = [{ cameraIndex: 1, serialNumber: 'TP2305' }];
+    const model = thermalCameraOptions(cameras, null, 'dew heater or fan', '', taken);
+    assert.strictEqual(model.options[1].label, 'G3M662C (index 0), has a dew heater or fan');
+    assert.strictEqual(model.options[2].label,
+                       'ATR2600M (index 1), has a dew heater or fan, used by another switch');
+    assert.strictEqual(thermalCameraHint(cameras, 'cam:1', 'dew heater or fan', '', null, taken),
+                       'Another switch already uses ATR2600M.');
+});

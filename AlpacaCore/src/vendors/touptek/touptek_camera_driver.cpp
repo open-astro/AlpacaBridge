@@ -42,6 +42,9 @@
 #include <utility>
 #include <vector>
 
+#include "camera_by_serial.h"
+#include "camera_identity_text.h"
+
 namespace alpacacore::vendor::touptek {
 
 namespace {
@@ -135,14 +138,14 @@ public:
     // Issue #358: hand the connect-failure reason to the router.
     ALPACA_EXPOSE_CONNECT_ERROR()
 
-    ToupTekCameraDriver(int device_number, int camera_index, ToupTekSDK& sdk, ToupCameraBranding branding,
+    ToupTekCameraDriver(int device_number, ToupCameraBinding binding, ToupTekSDK& sdk, ToupCameraBranding branding,
                         util::TaskClock& clock)
         : AsyncConnectable(branding.label),
           branding_(std::move(branding)),
           sdk_(sdk),
           clock_(clock),
           device_number_(device_number),
-          camera_index_(camera_index),
+          binding_(std::move(binding)),
           handle_(nullptr),
           camera_info_(),
           camera_info_valid_(false),
@@ -156,6 +159,8 @@ public:
           stream_clean_(false),
           pulse_guiding_(false),
           session_(branding_.label, clock_, kWatchdogMargin) {
+        // May fail while another device, or this entry's old driver, holds it: the connect claims again or refuses.
+        if (binding_.claims && !binding_.serial.empty()) (void)binding_.claims->claim(this, binding_.serial);
         preload_camera_info();
     }
 
@@ -185,6 +190,7 @@ public:
                 ALPACA_LOG_WARN(branding_.label, "Error during destruction: " + std::string(e.what()));
             }
         }
+        if (binding_.claims) binding_.claims->release(this);
     }
 
     int get_device_number() const override { return device_number_; }
@@ -333,21 +339,14 @@ public:
             (void)link_.begin_connect();
             // Enumerate and resolve the target camera.
             auto cameras = sdk.enumerate_cameras();
-            if (cameras.empty()) {
-                throw AlpacaException("No " + branding_.label + " cameras detected", AlpacaError::NotConnected);
-            }
-            if (camera_index_ < 0 || camera_index_ >= static_cast<int>(cameras.size())) {
-                throw AlpacaException("Camera index out of range", AlpacaError::InvalidValue);
-            }
+            ALPACA_LOG_INFO(branding_.label, "SDK version: " + sdk_version_.value_or("unknown"));
+            // Opened, and known to be this entry's camera, before the first write to it.
+            const OpenedToupCamera opened = open_bound_camera(cameras);
+            HToupcam handle = opened.handle;
             // The identity is built in locals and published under mutex_ at the
             // end, so no getter sees a half-configured camera (item 3).
-            ToupCameraInfo info = cameras[static_cast<std::size_t>(camera_index_)];
-
-            ALPACA_LOG_INFO(branding_.label, "SDK version: " + sdk_version_.value_or("unknown"));
-            ALPACA_LOG_INFO(branding_.label,
-                            "Opening camera index " + std::to_string(camera_index_) + ": " + info.name);
-
-            HToupcam handle = sdk.open_camera_by_id(info.id);
+            ToupCameraInfo info = cameras[opened.slot];
+            ALPACA_LOG_INFO(branding_.label, "Opened camera " + describe_toup_camera(cameras, opened.slot));
 
             // Configure: disable auto-exposure, enable RAW output, select
             // 16-bit bitdepth when the sensor supports it, and arm software
@@ -374,11 +373,10 @@ public:
 
             // Everything from here until the link is published open must release the
             // freshly opened handle on failure: the destructor only closes when
-            // the link is open or lost, so an unguarded throw (put_trigger_mode, get_serial_number,
+            // the link is open or lost, so an unguarded throw (put_trigger_mode,
             // get_firmware_version, start_pull_mode all propagate) would leak the SDK
             // open — the ref-counted open never balances — and hand a stale handle to
             // the next reconnect. Guard the whole post-open configuration in one try.
-            std::string serial;
             std::string firmware;
             std::string hardware;
             std::string fpga;
@@ -430,7 +428,6 @@ public:
                     ALPACA_LOG_DEBUG(branding_.label, "get_PixelSize failed: " + std::string(e.what()));
                 }
 
-                serial = sdk.get_serial_number(handle);
                 firmware = sdk.get_firmware_version(handle);
                 // Shown beside the firmware in the web UI only (issue #1997); a
                 // model that cannot answer one leaves it out, and never fails the
@@ -449,10 +446,10 @@ public:
 
                 sdk.start_pull_mode(handle, &ToupTekCameraDriver::on_event_static, this);
             } catch (const AlpacaException&) {
-                sdk.close_camera(handle);
+                abandon_open(handle);
                 throw;
             } catch (const std::exception& e) {
-                sdk.close_camera(handle);
+                abandon_open(handle);
                 throw AlpacaException("Failed to configure " + branding_.label + " camera: " + e.what(),
                                       AlpacaError::DriverException);
             }
@@ -466,13 +463,14 @@ public:
                 std::lock_guard<std::mutex> lock(firmware_mutex_);
                 firmware_ = compose_firmware(firmware, hardware, fpga, production_date);
             }
+            const std::string camera_name = info.name;
             {
                 // Publish under mutex_ (the short state lock) only now: identity,
                 // limits and the handle appear together.
                 std::lock_guard<std::mutex> lock(mutex_);
                 camera_info_ = std::move(info);
                 camera_info_valid_ = true;
-                serial_number_ = std::move(serial);
+                serial_number_ = opened.serial;
                 handle_ = handle;
                 bin_ = 1;
                 start_x_ = 0;
@@ -496,6 +494,7 @@ public:
             // this function); its first tick primes the caches before the
             // client's first DeviceState poll.
             start_thermal_poller();
+            remember_camera(opened.serial, camera_name);
             return;
         }
 
@@ -510,6 +509,73 @@ public:
         // already joined (disconnect_and_join() above), which also cleared the
         // image, the kept failure and LastExposure*.
         close_held_handle();
+    }
+
+    // Opens the camera this entry means. Under transition_mutex_, mutex_ free; the caller owns the returned open.
+    OpenedToupCamera open_bound_camera(const std::vector<ToupCameraInfo>& cameras) {
+        if (!binding_.serial.empty()) {
+            if (binding_.claims && !binding_.claims->claim(this, binding_.serial)) refuse_claimed(binding_.serial);
+            return open_toup_camera_by_serial(
+                sdk_, cameras, {binding_.serial, binding_.camera_name, binding_.camera_index}, branding_.label);
+        }
+        if (cameras.empty()) {
+            throw AlpacaException("No " + branding_.label + " cameras detected", AlpacaError::NotConnected);
+        }
+        const std::optional<std::size_t> slot = slot_by_index(cameras);
+        if (!slot) {
+            throw AlpacaException("Camera index out of range", AlpacaError::InvalidValue);
+        }
+        HToupcam handle = sdk_.open_camera_by_id(cameras[*slot].id);
+        try {
+            const std::string serial = sdk_.get_serial_number(handle);
+            // Before any write: the open is shared, so it can be the one another camera device is exposing on.
+            if (binding_.claims && toup_serial_names_a_camera(serial) && !binding_.claims->claim(this, serial)) {
+                refuse_claimed(serial);
+            }
+            return {*slot, handle, serial};
+        } catch (...) {
+            abandon_open(handle);
+            throw;
+        }
+    }
+
+    [[noreturn]] void refuse_claimed(const std::string& serial) const {
+        throw AlpacaException("The " + branding_.label + " camera with serial number " + serial +
+                                  " is already used by another camera device. The camera order may have changed: set "
+                                  "this device's camera index or serial number to its own camera.",
+                              AlpacaError::NotConnected);
+    }
+
+    // A connect that failed after its open: the camera is closed, and one this entry is not bound to is free again.
+    void abandon_open(HToupcam handle) {
+        if (binding_.claims && binding_.serial.empty()) binding_.claims->release(this);
+        sdk_.close_camera(handle);
+    }
+
+    // The listing position cameraIndex selects, if it is in range.
+    std::optional<std::size_t> slot_by_index(const std::vector<ToupCameraInfo>& cameras) const {
+        if (binding_.camera_index < 0 || binding_.camera_index >= static_cast<int>(cameras.size())) {
+            return std::nullopt;
+        }
+        return static_cast<std::size_t>(binding_.camera_index);
+    }
+
+    // After a successful connect: every later connect opens this camera and no other (issue #4124), and the config
+    // entry stores it. Under transition_mutex_, mutex_ free. A failed save never fails the connect; the next connect
+    // tries it again.
+    void remember_camera(const std::string& serial, const std::string& name) {
+        if (!toup_serial_names_a_camera(serial)) return;  // stays bound by index
+        const std::string stored_name = toup_camera_name_valid(name) ? name : std::string();
+        if (binding_.serial != serial || binding_.camera_name != stored_name) identity_unsaved_ = true;
+        binding_.serial = serial;
+        binding_.camera_name = stored_name;
+        if (!identity_unsaved_ || !binding_.on_identity_learned) return;
+        try {
+            binding_.on_identity_learned(serial, stored_name);
+            identity_unsaved_ = false;
+        } catch (const std::exception& e) {
+            ALPACA_LOG_WARN(branding_.label, "Could not store the camera's serial number: " + std::string(e.what()));
+        }
     }
 
     // Clears the connection state, ends the link (the loss stamp stays for the next Connect, decision 0009
@@ -1617,7 +1683,10 @@ private:
     ToupTekSDK& sdk_;
     util::TaskClock& clock_;
     int device_number_;
-    int camera_index_;
+    // Which camera to open; the connect fills in what it learned. Constructor, set_connected() (transition_mutex_)
+    // and destructor only.
+    ToupCameraBinding binding_;
+    bool identity_unsaved_{false};
     HToupcam handle_;
     ToupCameraInfo camera_info_;
     bool camera_info_valid_;
@@ -1904,10 +1973,21 @@ private:
 
     void preload_camera_info() {
         std::lock_guard<std::mutex> lock(mutex_);
+        camera_info_.name = binding_.camera_name;
         try {
             auto cameras = sdk_.enumerate_cameras();
-            if (camera_index_ >= 0 && camera_index_ < static_cast<int>(cameras.size())) {
-                camera_info_ = cameras[static_cast<std::size_t>(camera_index_)];
+            const std::size_t none = cameras.size();
+            std::size_t slot = slot_by_index(cameras).value_or(none);
+            // With a stored model name, only a camera of that model stands in before the connect: the one at the
+            // index can be another entry's camera now (issue #4124).
+            if (!binding_.camera_name.empty() && (slot == none || cameras[slot].name != binding_.camera_name)) {
+                const auto same = std::find_if(cameras.begin(), cameras.end(), [this](const ToupCameraInfo& camera) {
+                    return camera.name == binding_.camera_name;
+                });
+                slot = static_cast<std::size_t>(same - cameras.begin());
+            }
+            if (slot != none) {
+                camera_info_ = cameras[slot];
                 camera_info_valid_ = true;
             }
         } catch (const std::exception& e) {
@@ -2030,13 +2110,41 @@ std::unique_ptr<CameraDriver> create_touptek_camera(int device_number, int camer
 
 std::unique_ptr<CameraDriver> create_touptek_camera(int device_number, int camera_index, ToupTekSDK& sdk,
                                                     util::TaskClock& clock) {
-    return create_toupcam_family_camera(device_number, camera_index, sdk, ToupCameraBranding{"ToupTek", "TOUPTEK"},
-                                        clock);
+    ToupCameraBinding binding;
+    binding.camera_index = camera_index;
+    return create_touptek_camera(device_number, std::move(binding), sdk, clock);
+}
+
+std::unique_ptr<CameraDriver> create_touptek_camera(int device_number, ToupCameraBinding binding, ToupTekSDK& sdk,
+                                                    util::TaskClock& clock) {
+    return create_toupcam_family_camera(device_number, std::move(binding), sdk,
+                                        ToupCameraBranding{"ToupTek", "TOUPTEK"}, clock);
 }
 
 std::unique_ptr<CameraDriver> create_toupcam_family_camera(int device_number, int camera_index, ToupTekSDK& sdk,
                                                            ToupCameraBranding branding, util::TaskClock& clock) {
-    return std::make_unique<ToupTekCameraDriver>(device_number, camera_index, sdk, std::move(branding), clock);
+    ToupCameraBinding binding;
+    binding.camera_index = camera_index;
+    return create_toupcam_family_camera(device_number, std::move(binding), sdk, std::move(branding), clock);
+}
+
+std::unique_ptr<CameraDriver> create_toupcam_family_camera(int device_number, ToupCameraBinding binding,
+                                                           ToupTekSDK& sdk, ToupCameraBranding branding,
+                                                           util::TaskClock& clock) {
+    return std::make_unique<ToupTekCameraDriver>(device_number, std::move(binding), sdk, std::move(branding), clock);
+}
+
+bool ToupCameraClaims::claim(const void* owner, const std::string& serial) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const bool taken = std::any_of(serials_.begin(), serials_.end(),
+                                   [&](const auto& entry) { return entry.first != owner && entry.second == serial; });
+    if (!taken) serials_[owner] = serial;
+    return !taken;
+}
+
+void ToupCameraClaims::release(const void* owner) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    serials_.erase(owner);
 }
 
 void set_disconnect_gap_hook_for_testing(CameraDriver& driver, std::function<void()> hook) {
