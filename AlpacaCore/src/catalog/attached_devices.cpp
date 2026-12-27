@@ -335,7 +335,8 @@ void list_cameras(const DeviceCatalog& catalog, const std::vector<ConfiguredDevi
             device.name = camera.name;
             device.candidates.push_back(camera_candidate(view, camera));
             for (const ConfiguredDevice& entry : configured) {
-                if (entry.key == key && configured_entry_names_camera(entry.config, configured, view, cameras, camera)) {
+                if (entry.key == key &&
+                    configured_entry_names_camera(entry.config, configured, view, cameras, camera)) {
                     device.configured_as.push_back({entry.key.type, entry.device_number});
                 }
             }
