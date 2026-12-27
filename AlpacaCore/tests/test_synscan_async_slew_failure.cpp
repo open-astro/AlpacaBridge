@@ -6889,8 +6889,10 @@ TEST_CASE("SynScan AbortSlew - the next Connect sends a stop that was not verifi
             }
         }
         if (then == Then::Goto) {
-            REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.6, 21.0));
-            REQUIRE(wait_until([&] { return st->goto_count.load() == 2; }, 5s));
+            // Until the body has the reply: a Disconnect that cuts it leaves the mount's answer unknown, and the stop
+            // owed.
+            start_slew_parked(clock, *driver, 5.6, 21.0);
+            REQUIRE(st->goto_count.load() == 2);
         }
         st->ignore_cancels.store(0);
     }
