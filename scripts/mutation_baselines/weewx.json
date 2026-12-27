@@ -9,6 +9,118 @@
   },
   {
     "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 98,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "double temperature_c{std::numeric_limits<double>::quiet_NaN()};",
+    "classification": "equivalent",
+    "reason": "parse_snapshot() assigns every sensor before it returns, and a getter reads last_snapshot_ only while connected, after a fetch was committed to it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 98,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "double temperature_c{std::numeric_limits<double>::quiet_NaN()};",
+    "classification": "equivalent",
+    "reason": "parse_snapshot() assigns every sensor before it returns, and a getter reads last_snapshot_ only while connected, after a fetch was committed to it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 99,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "double humidity{std::numeric_limits<double>::quiet_NaN()};",
+    "classification": "equivalent",
+    "reason": "parse_snapshot() assigns every sensor before it returns, and a getter reads last_snapshot_ only while connected, after a fetch was committed to it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 99,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "double humidity{std::numeric_limits<double>::quiet_NaN()};",
+    "classification": "equivalent",
+    "reason": "parse_snapshot() assigns every sensor before it returns, and a getter reads last_snapshot_ only while connected, after a fetch was committed to it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 100,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "double dewpoint_c{std::numeric_limits<double>::quiet_NaN()};",
+    "classification": "equivalent",
+    "reason": "parse_snapshot() assigns every sensor before it returns, and a getter reads last_snapshot_ only while connected, after a fetch was committed to it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 100,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "double dewpoint_c{std::numeric_limits<double>::quiet_NaN()};",
+    "classification": "equivalent",
+    "reason": "parse_snapshot() assigns every sensor before it returns, and a getter reads last_snapshot_ only while connected, after a fetch was committed to it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 101,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "double wind_speed_ms{std::numeric_limits<double>::quiet_NaN()};",
+    "classification": "equivalent",
+    "reason": "parse_snapshot() assigns every sensor before it returns, and a getter reads last_snapshot_ only while connected, after a fetch was committed to it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 101,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "double wind_speed_ms{std::numeric_limits<double>::quiet_NaN()};",
+    "classification": "equivalent",
+    "reason": "parse_snapshot() assigns every sensor before it returns, and a getter reads last_snapshot_ only while connected, after a fetch was committed to it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 102,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "double pressure_hpa{std::numeric_limits<double>::quiet_NaN()};",
+    "classification": "equivalent",
+    "reason": "parse_snapshot() assigns every sensor before it returns, and a getter reads last_snapshot_ only while connected, after a fetch was committed to it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 102,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "double pressure_hpa{std::numeric_limits<double>::quiet_NaN()};",
+    "classification": "equivalent",
+    "reason": "parse_snapshot() assigns every sensor before it returns, and a getter reads last_snapshot_ only while connected, after a fetch was committed to it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 103,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "double sky_quality{std::numeric_limits<double>::quiet_NaN()};",
+    "classification": "equivalent",
+    "reason": "parse_snapshot() assigns every sensor before it returns, and a getter reads last_snapshot_ only while connected, after a fetch was committed to it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 103,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "double sky_quality{std::numeric_limits<double>::quiet_NaN()};",
+    "classification": "equivalent",
+    "reason": "parse_snapshot() assigns every sensor before it returns, and a getter reads last_snapshot_ only while connected, after a fetch was committed to it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 104,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "double sky_temperature_c{std::numeric_limits<double>::quiet_NaN()};",
+    "classification": "equivalent",
+    "reason": "parse_snapshot() assigns every sensor before it returns, and a getter reads last_snapshot_ only while connected, after a fetch was committed to it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 104,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "double sky_temperature_c{std::numeric_limits<double>::quiet_NaN()};",
+    "classification": "equivalent",
+    "reason": "parse_snapshot() assigns every sensor before it returns, and a getter reads last_snapshot_ only while connected, after a fetch was committed to it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
     "at": 115,
     "mutator": "cxx_lt_to_le",
     "line": "while (i < text.size() && std::isspace(static_cast<unsigned char>(text[i]))) {",
@@ -94,6 +206,22 @@
   },
   {
     "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 249,
+    "mutator": "cxx_ge_to_gt",
+    "line": "if (open >= object.size() || object[open] != '\"') {",
+    "classification": "equivalent",
+    "reason": "open equals the size only for an object that ends right after the colon; the byte there is its closing brace, not a quote, so the second test returns the same"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 274,
+    "mutator": "cxx_lt_to_le",
+    "line": "std::replace_if(label.begin(), label.end(), [](unsigned char ch) { return ch < 0x20 || ch > 0x7E; }, '?');",
+    "classification": "equivalent",
+    "reason": "normalize_unit() has removed every space from the label, so no character is 0x20"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
     "at": 280,
     "mutator": "cxx_remove_void_call",
     "line": "shutdown_connection();",
@@ -107,6 +235,14 @@
     "line": "if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {",
     "classification": "equivalent",
     "reason": "connected_.load() read as true: with Connected false the Disconnect falls through to the teardown instead of returning, but the teardown's stop_polling() and store(false) have nothing to do, and both paths reset the kept link fault (decision 0009 rule 5). Applied by hand, every case passes"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 462,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (connected && consume_pending_disconnect(connected_.load())) {",
+    "classification": "equivalent",
+    "reason": "differs only while connected, where the idempotent return follows with nothing done; a Disconnect is recorded only while not connected or during the connect task, whose tail runs it"
   },
   {
     "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
@@ -139,5 +275,13 @@
     "line": "int failures = 0;",
     "classification": "equivalent",
     "reason": "the initial value is always overwritten before it is read"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
+    "at": 720,
+    "mutator": "cxx_lt_to_le",
+    "line": "if (snapshot.fetch_serial < last_snapshot_.fetch_serial) {",
+    "classification": "equivalent",
+    "reason": "every fetch takes its own serial from 1 up and commits once, so the two are never equal"
   }
 ]

@@ -329,6 +329,10 @@ TEST_CASE("GPhoto Camera Driver - StartExposure names the first way a frame miss
     CHECK(refusal() == "Start position outside sensor bounds");
     driver->set_start_x(5);  // on the sensor, but 5 + 4 runs past its edge
     CHECK(refusal() == "ROI extends beyond sensor bounds");
+    driver->set_start_x(0);
+    driver->set_num_y(1);
+    driver->set_start_y(6);  // off the 6-pixel side
+    CHECK(refusal() == "Start position outside sensor bounds");
 
     driver->set_connected(false);
 }
