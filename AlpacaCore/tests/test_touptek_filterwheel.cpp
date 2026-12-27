@@ -18,6 +18,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <future>
 #include <memory>
@@ -212,6 +213,24 @@ struct ConnectedAfw {
         done.get();
         if (!in_open_settle) clock.advance(6s);
         base = fake.call_count(kPositionCall);
+    }
+    // Connect a wheel that still turns when the connect's ten slot polls end. Each poll is stepped only once it is
+    // parked on the clock, so the clock stands exactly 1 s after the open, however slow the host is; connect() steps
+    // on real time and can overshoot. Returns the open's time.
+    alpacacore::util::TaskClock::clock::time_point connect_turning() {
+        const auto opened = clock.now();
+        const auto waits = clock.wait_count();
+        auto done = std::async(std::launch::async, [this] { driver->set_connected(true); });
+        for (std::uint64_t poll = 1; poll <= 10 && clock.wait_for_wait_count(waits + poll, 5s); ++poll) {
+            clock.advance(100ms);
+        }
+        // A connect that polls on is stepped to its end, so a wrong driver fails the case and does not hang it.
+        if (done.wait_for(5s) != std::future_status::ready) {
+            while (done.wait_for(1ms) != std::future_status::ready) clock.advance(100ms);
+        }
+        done.get();
+        base = fake.call_count(kPositionCall);
+        return opened;
     }
     ~ConnectedAfw() {
         try {
@@ -996,8 +1015,7 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - a wheel that turns after the open d
     wheel.driver->set_connected(false);
     wheel.fake.wheel_clock = [&] { return wheel.clock.now(); };
     wheel.fake.wheel_turn_after_open = 5715ms;
-    const auto opened = wheel.clock.now();
-    wheel.connect(true);
+    const auto opened = wheel.connect_turning();
     CHECK(wheel.driver->get_connected());
     CHECK(wheel.clock.now() - opened < 2s);  // ConformU allows a Connect 5 s
     CHECK(wheel.driver->get_position() == -1);
@@ -1019,8 +1037,7 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - a move sent while the wheel turns a
     wheel.driver->set_connected(false);
     wheel.fake.wheel_clock = [&] { return wheel.clock.now(); };
     wheel.fake.wheel_turn_after_open = 8s;
-    const auto opened = wheel.clock.now();
-    wheel.connect(true);
+    const auto opened = wheel.connect_turning();
     wheel.driver->set_position(2);
     wheel.clock.advance(opened + 7s - wheel.clock.now());
     CHECK(wheel.driver->get_position() == -1);
@@ -1049,9 +1066,8 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - a wheel that never reads a slot fai
     wheel.driver->set_connected(false);
     wheel.fake.wheel_clock = [&] { return wheel.clock.now(); };
     wheel.fake.wheel_turn_after_open = 1h;
-    const auto opened = wheel.clock.now();
     const int before = wheel.fake.call_count(kPositionCall);
-    wheel.connect(true);
+    const auto opened = wheel.connect_turning();
     CHECK(wheel.base - before == 10);  // the connect's own polls
     CHECK(wheel.driver->get_connected());
     const bool move_held = GENERATE(false, true);
