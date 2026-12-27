@@ -1976,18 +1976,18 @@ private:
         camera_info_.name = binding_.camera_name;
         try {
             auto cameras = sdk_.enumerate_cameras();
-            std::optional<std::size_t> slot = slot_by_index(cameras);
+            const std::size_t none = cameras.size();
+            std::size_t slot = slot_by_index(cameras).value_or(none);
             // With a stored model name, only a camera of that model stands in before the connect: the one at the
             // index can be another entry's camera now (issue #4124).
-            if (!binding_.camera_name.empty() && (!slot || cameras[*slot].name != binding_.camera_name)) {
+            if (!binding_.camera_name.empty() && (slot == none || cameras[slot].name != binding_.camera_name)) {
                 const auto same = std::find_if(cameras.begin(), cameras.end(), [this](const ToupCameraInfo& camera) {
                     return camera.name == binding_.camera_name;
                 });
-                slot.reset();
-                if (same != cameras.end()) slot = static_cast<std::size_t>(same - cameras.begin());
+                slot = static_cast<std::size_t>(same - cameras.begin());
             }
-            if (slot) {
-                camera_info_ = cameras[*slot];
+            if (slot != none) {
+                camera_info_ = cameras[slot];
                 camera_info_valid_ = true;
             }
         } catch (const std::exception& e) {
