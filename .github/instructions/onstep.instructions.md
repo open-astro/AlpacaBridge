@@ -802,9 +802,9 @@ command channel. Nothing scans the network; the host is typed in.
     re-zeroed at home where they stopped and `:GU#` shows `H` (`Mount::isHome()` is position only, Status.command.cpp
     :48). Upstream 76a6e0a8 (first released in 10.30f) drops the coordinate trust at the start of the search and shows
     `H` only with it. The driver sets `home_position_untrusted_` (version rule `home_rezeroed_on_stop_version()`; an
-    OnStepX version that does not parse counts as before) when `AbortSlew` stops a switch home (a watched home that
+    OnStepX version that does not parse counts as before) when `AbortSlew` stops a switch home (its `:Q#` went out, whatever a later stop did; a watched home that
     showed the search, or an `h` frame with no GOTO on a mount that homes on switches) or `note_motion_end_locked()`
-    fails a switch home on code 3. While set, `AtHome` reads false and `FindHome` does not return early on `H` (it still
+    fails a switch home on code 3 or code 1 (a motor fault). While set, `AtHome` reads false and `FindHome` does not return early on `H` (it still
     does on `h`), so it sends `:hC#` again. A watched home seen running that then completes clears it, and a disconnect
     or reconnect forgets it. Not covered: OnStepX 10.30f and later, OnStep 4.x, tangent-arm and sector-gear mounts, and
     an abort from a hand controller the driver did not see (AtHome reads the `H`). Two cases err on the safe side: an

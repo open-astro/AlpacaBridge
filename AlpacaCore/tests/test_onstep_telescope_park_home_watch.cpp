@@ -40,6 +40,7 @@ using alpacacore::test::onstep_telescope::lose_and_relink;
 using alpacacore::test::onstep_telescope::Rig;
 using alpacacore::test::onstep_telescope::show;
 using alpacacore::test::onstep_telescope::synchronous_slew;
+using alpacacore::test::onstep_telescope::ThrowAtLog;
 using std::chrono::milliseconds;
 using std::chrono::seconds;
 
@@ -696,7 +697,9 @@ TEST_CASE(
 // Home::guideDone() fails a home on Mount::motorFault() (Home.cpp), so an OnStepX switch home that ends with code 1
 // failed at once, as with code 3: it was left to the bound. 'H' with code 1 standing is a failed home too. Falsified
 // by: note_motion_end_locked() dropping "status.general_error == kGeneralErrorMotorFault" from "switch_limit" (the
-// first two sections read no failure), or the 4.x section failing when "onstepx_" is dropped from it.
+// first two sections read no failure), or the 4.x section failing when "onstepx_" is dropped from it. Before 10.30f
+// the failure also re-zeroed the axes: dropping the motor-fault term from the distrust leaves the 10.30e section
+// reading AtHome true after the new FindHome's stale 'H' (and sending :hC# only once).
 TEST_CASE("OnStep home watch - an OnStepX switch home that ends with a motor fault fails at once",
           "[onstep][telescope][snapshot][limit-stop]") {
     Rig rig;
@@ -724,6 +727,18 @@ TEST_CASE("OnStep home watch - an OnStepX switch home that ends with a motor fau
         CHECK(contains(message,
                        "FindHome failed: the mount ended the home on a limit stop "
                        "(:GU# general error 1, on a motor or driver fault)"));
+    }
+    SECTION("10.30e: the failed home re-zeroed the axes, so FindHome sends :hC# again and AtHome reads false") {
+        connect_rates(rig, "10.30e");
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        show(rig, "nNphgEW180#");
+        show(rig, "nNpHEo181#");
+        CHECK(thrown_by([&] { (void)rig.driver->get_at_home(); }).first == alpacacore::AlpacaError::DriverException);
+        rig.driver->find_home();
+        CHECK(rig.mount->count(":hC#") == 2);
+        show(rig, "nNpHEo180#");
+        CHECK_FALSE(rig.driver->get_at_home());
     }
     SECTION("OnStep 4.x latches its codes: code 1 is left to the bound") {
         connect_rates(rig, "4.24s");
@@ -851,7 +866,9 @@ TEST_CASE("OnStep home watch - findhomeissensorsearch follows 'h' from a hand co
 // "home_position_untrusted_ && !watched.saw_motion" (the stale 'H' after the new FindHome ends the watch, so the home
 // that follows leaves AtHome false: the last check of the first section and of the limit-stop case below); dropping the
 // watched or the frame term of "stops_switch_home" (the sense-offset section, the frame-only section); testing
-// home_rezeroed_on_stop_ in no place (the 10.30h section reads AtHome false).
+// home_rezeroed_on_stop_ in no place (the 10.30h section reads AtHome false); the distrust requiring every stop to
+// succeed again ("&& stop_error.empty()" instead of "!abort_failed": the failed-:Qn# section reads AtHome true), or
+// ignoring a failed :Q# (dropping "!abort_failed" to nothing: the failed-:Q# section reads AtHome false).
 TEST_CASE(
     "OnStep home watch - an aborted switch home on OnStepX before 10.30f leaves AtHome false until a home completes",
     "[onstep][telescope][snapshot][limit-stop]") {
@@ -928,6 +945,30 @@ TEST_CASE(
         CHECK(aborted_home_reads_at_home("10.30f"));
         CHECK(aborted_home_reads_at_home("10.31"));
         CHECK(aborted_home_reads_at_home("11.0"));
+    }
+    SECTION("10.30e: a :Q# that went out distrusts the position although another stop failed") {
+        connect_rates(rig, "10.30e");
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        show(rig, "nNphgEW180#");
+        {
+            const ThrowAtLog at("CMD :Qn#", [] { throw std::runtime_error("lost"); });
+            CHECK(contains(thrown_by([&] { rig.driver->abort_slew(); }).second, "AbortSlew stop failed: lost"));
+        }
+        show(rig, "nNpHEo180#");
+        CHECK_FALSE(rig.driver->get_at_home());
+    }
+    SECTION("10.30e: a :Q# that failed leaves the position alone") {
+        connect_rates(rig, "10.30e");
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        show(rig, "nNphgEW180#");
+        {
+            const ThrowAtLog at("CMD :Q#", [] { throw std::runtime_error("lost"); });
+            CHECK(contains(thrown_by([&] { rig.driver->abort_slew(); }).second, "AbortSlew stop failed: lost"));
+        }
+        show(rig, "nNpHEo180#");
+        CHECK(rig.driver->get_at_home());
     }
     SECTION("10.30e: a reconnect forgets it") {
         connect_rates(rig, "10.30e");

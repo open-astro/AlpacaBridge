@@ -2691,9 +2691,18 @@ public:
         watched_motion_ = watched_slew;
         begin_motion_command_locked();
         // Every stop on its own, so one lost command cannot skip the others (#781).
-        const std::string stop_error = send_stops_locked(true, {0, 1, 2, 3}, nullptr, owed);
+        // A :Q# that went out ended the search and re-zeroed the axes (10.30e Home.cpp guideDone() -> reset()),
+        // whatever a later stop did, so the distrust follows the :Q# alone; the call still throws for another stop that
+        // failed.
+        bool abort_failed = false;
+        const std::string stop_error = send_stops_locked(
+            true, {0, 1, 2, 3},
+            [&abort_failed](const char* what, const std::string&) {
+                abort_failed = abort_failed || std::string_view(what) == ":Q#";
+            },
+            owed);
         if (parking) owed_stop_is_for_park_ = true;
-        if (stops_switch_home && stop_error.empty()) {
+        if (stops_switch_home && !abort_failed) {
             distrust_home_position_locked("AbortSlew stopped a switch home");
         }
         if (!stop_error.empty()) {
@@ -3831,7 +3840,9 @@ private:
         }
         if (home) {
             // Only a limit switch (code 3) or a motor fault (code 1, ranked above it) fails an OnStepX switch home; any
-            // other code is left as it was.
+            // other code is left as it was. Both also distrust the position: before 10.30f a failed search re-zeroes
+            // the axes where it stopped (Home::guideDone() -> reset(), 10.30e Home.cpp), a motor fault's failure
+            // included.
             const bool switch_limit =
                 onstepx_ && watched.saw_switch_home &&
                 (status.general_error == kGeneralErrorLimitSense || status.general_error == kGeneralErrorMotorFault);
