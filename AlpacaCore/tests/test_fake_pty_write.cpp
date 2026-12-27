@@ -289,9 +289,10 @@ TEST_CASE("PtyPair - sever releases the master, forgets the slave path, and is i
     // let a test reopen a recycled /dev/pts/N.
     CHECK(pty.slave_path().empty());
     if (before >= 0) {
-        // Issue #3355: both numbers stay open until the destructor (the master on /dev/null), so a reader thread
-        // still holding one never writes into a reused descriptor. The construct/destroy loop above
-        // pins that the destructor releases them.
+        // Issue #3355: both numbers stay open at least until the destructor (the master on /dev/null), so a reader
+        // thread still holding one never writes into a reused descriptor. The construct/destroy loop above pins that
+        // the destructor closes the master, and that the slave closes in release_retired() or when newer pairs push
+        // it out.
         CHECK(open_fd_count() == before);
     }
     // The driver's side sees the unplug (issue #237): a write to the orphaned
