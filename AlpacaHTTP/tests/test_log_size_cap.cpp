@@ -258,13 +258,21 @@ int main() {
 
     {
         // case: only the newest kMaxRotatedLogFiles parts of a day are kept
-        // A 1-byte cap rotates on every line after the first.
+        // A 1-byte cap rotates on every line after the first, and a rotation renames every part the day has. The
+        // parts are written here, not logged: growing the day from empty took about a million file operations, which
+        // ran past the 900 s test limit on the nightly sanitizer runner. Part n holds n bytes, so its size names it.
         on_one_day([](const fs::path& dir, const Day& day) {
+            constexpr int kSeeded = util::kMaxRotatedLogFiles - 2;
+            for (int n = 1; n <= kSeeded; ++n) write_file(day.file(dir, n), static_cast<std::size_t>(n));
             start(dir, day, 1);
-            write_lines(util::kMaxRotatedLogFiles + 5);
+            write_lines(6);  // 5 rotations: 2 fill the day, 3 delete its oldest part
             if (day.ended()) return false;
-            for (int i = 1; i <= util::kMaxRotatedLogFiles; ++i) {
-                EXPECT(fs::exists(day.file(dir, i)));
+            for (int n = 1; n <= 5; ++n) {
+                EXPECT(read_all(day.file(dir, n)).find("line " + std::to_string(5 - n) + " ") != std::string::npos);
+            }
+            for (int n = 6; n <= util::kMaxRotatedLogFiles; ++n) {
+                EXPECT(fs::exists(day.file(dir, n)));
+                EXPECT(fs::file_size(day.file(dir, n)) == static_cast<std::uintmax_t>(n - 5));
             }
             EXPECT(!fs::exists(day.file(dir, util::kMaxRotatedLogFiles + 1)));
             return true;
