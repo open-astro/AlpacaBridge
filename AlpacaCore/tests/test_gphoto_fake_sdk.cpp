@@ -2743,9 +2743,9 @@ TEST_CASE("GPhoto camera fake - Name and identity getters answer while a connect
     ReleaseAndJoin cleanup{release, connector};
     REQUIRE(wait_for_flag(entered));
 
-    CHECK(timed([&] { (void)driver->get_name(); }) < kGetterBudget);
-    CHECK(timed([&] { alpacacore::test::check_camera_static_reads_not_connected(*driver); }) < kGetterBudget);
-    CHECK(timed([&] { CHECK_FALSE(driver->get_connected()); }) < kGetterBudget);
+    CHECK(answers_while_held([&] { (void)driver->get_name(); }));
+    CHECK(answers_while_held([&] { alpacacore::test::check_camera_static_reads_not_connected(*driver); }));
+    CHECK(answers_while_held([&] { CHECK_FALSE(driver->get_connected()); }));
     CHECK(enumerations_while_held.load() == 0);
     CHECK_FALSE(release.load());  // the call is still held, so the timings above are not vacuous
 
@@ -2875,12 +2875,11 @@ TEST_CASE("GPhoto camera fake - Name and identity getters answer while a disconn
     ReleaseAndJoin cleanup{release, disconnector};
     REQUIRE(wait_for_flag(entered));
 
-    CHECK(timed([&] { (void)driver->get_name(); }) < kGetterBudget);
-    CHECK(timed([&] { alpacacore::test::check_camera_static_reads_not_connected(*driver); }) < kGetterBudget);
-    CHECK(timed([&] { CHECK_FALSE(driver->get_connected()); }) < kGetterBudget);
-    CHECK(timed([&] {
-              require_alpaca_error([&] { (void)driver->get_gain(); }, alpacacore::AlpacaError::NotConnected);
-          }) < kGetterBudget);
+    CHECK(answers_while_held([&] { (void)driver->get_name(); }));
+    CHECK(answers_while_held([&] { alpacacore::test::check_camera_static_reads_not_connected(*driver); }));
+    CHECK(answers_while_held([&] { CHECK_FALSE(driver->get_connected()); }));
+    CHECK(answers_while_held(
+        [&] { require_alpaca_error([&] { (void)driver->get_gain(); }, alpacacore::AlpacaError::NotConnected); }));
     CHECK(enumerations_while_held.load() == 0);
     CHECK_FALSE(release.load());  // the close is still held, so the timings above are not vacuous
 

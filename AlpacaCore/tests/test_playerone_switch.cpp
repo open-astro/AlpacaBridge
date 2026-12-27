@@ -35,6 +35,7 @@
 #include "driver_rig.h"
 #include "fake_playerone_sdk.h"
 #include "fake_task_clock.h"
+#include "getter_stall_probe.h"
 
 namespace {
 
@@ -747,13 +748,12 @@ TEST_CASE("Player One Switch Driver - no-I/O getters do not wait behind the conn
     std::thread connect([&] { driver->set_connected(true); });
     std::this_thread::sleep_for(std::chrono::milliseconds(50));  // connect is inside init_camera
 
-    using Clock = std::chrono::steady_clock;
-    const auto start = Clock::now();
-    CHECK_FALSE(driver->get_unique_id().empty());
-    CHECK(driver->get_max_switch() == 2);
-    CHECK_FALSE(driver->get_connected());
-    require_alpaca_error([&] { (void)driver->get_switch_name(5); }, alpacacore::AlpacaError::InvalidValue);
-    CHECK(Clock::now() - start < std::chrono::milliseconds(20));
+    CHECK(alpacacore::test::answers_while_held([&] {
+        CHECK_FALSE(driver->get_unique_id().empty());
+        CHECK(driver->get_max_switch() == 2);
+        CHECK_FALSE(driver->get_connected());
+        require_alpaca_error([&] { (void)driver->get_switch_name(5); }, alpacacore::AlpacaError::InvalidValue);
+    }));
 
     connect.join();
     CHECK(driver->get_connected());

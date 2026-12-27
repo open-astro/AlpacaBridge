@@ -3308,6 +3308,7 @@ private:
                                                   exception_text(std::current_exception()));
                 }
             }
+            seams_.home_answered();  // test seam: an AbortSlew lands before the first IsSlewComplete
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 start = motion_sent_at_.value_or(clock_.now());

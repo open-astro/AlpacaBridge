@@ -356,7 +356,7 @@ TEST_CASE("SynScan snapshot - getters and DeviceState make no handset transactio
     };
     for (const auto& [name, read] : reads) {
         CAPTURE(name);
-        CHECK(timed(read) < kGetterBudget);
+        CHECK(alpacacore::test::returns_within(kGetterBudget, read));
     }
     CHECK(st->transactions.load() == before);
     // DeviceState drops a getter that throws, so a read that quietly failed would still be fast: name what must be in
