@@ -621,6 +621,11 @@ public:
         }
         return "FAKESN0001";
     }
+    std::string get_open_camera_serial(const std::string& id) override {
+        hit("get_open_camera_serial");
+        const auto handle = refs_.find(id);
+        return handle ? get_serial_number(*handle) : std::string();
+    }
     std::string get_firmware_version(HToupcam h) override {
         hit("get_firmware_version");
         require_open(h);

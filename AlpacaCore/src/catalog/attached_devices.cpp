@@ -242,21 +242,46 @@ std::optional<std::int64_t> int_value(const DeviceConfig& config, const FieldRef
     return std::nullopt;
 }
 
+// Whether `camera` is the one an entry bound to `serial` opens, in a listing that reads the serials of open cameras
+// only (#4138). The stored index says nothing: the order may have changed since. A camera whose serial was read
+// decides by it. For the others the stored model decides, but only when no second camera and no second entry of that
+// model leaves a choice.
+bool serial_entry_names_camera(const DeviceConfig& config, const std::string& serial,
+                               std::span<const ConfiguredDevice> configured, const DescriptorView& view,
+                               std::span<const AttachedCamera> cameras, const AttachedCamera& camera) {
+    if (!camera.serial.empty()) return camera.serial == serial;
+    const auto listed = [&cameras](const std::string& wanted) {
+        return std::any_of(cameras.begin(), cameras.end(),
+                           [&wanted](const AttachedCamera& c) { return c.serial == wanted; });
+    };
+    const std::string name = string_value(config, view.fields, "cameraName");
+    if (name.empty() || name != camera.name || listed(serial)) return false;
+    const auto unread_of_model = std::count_if(cameras.begin(), cameras.end(), [&name](const AttachedCamera& c) {
+        return c.serial.empty() && c.name == name;
+    });
+    if (unread_of_model != 1) return false;
+    return std::none_of(configured.begin(), configured.end(), [&](const ConfiguredDevice& other) {
+        if (other.key != view.key || string_value(other.config, view.fields, "cameraName") != name) return false;
+        const std::string other_serial = string_value(other.config, view.fields, "serialNumber");
+        return !other_serial.empty() && other_serial != serial && !listed(other_serial);
+    });
+}
+
 // Whether a configured camera entry selects `camera` (#3868). A descriptor
 // with a `serialNumber` field (ZWO, #914) binds by serial, so only a matching
 // serial names it; one without (Player One) selects its camera by the
-// enumeration index alone, so a matching index names it. A listing that reads
-// no serials (ToupTek) is matched by the index too, unless the entry stored
-// another model name: the order changed since (#4124).
-bool configured_entry_names_camera(const DeviceConfig& config, std::span<const FieldRef> fields,
+// enumeration index alone, so a matching index names it. In a listing that
+// reads the serials of open cameras only (ToupTek) an entry with no stored
+// serial is still bound by its index (#4124).
+bool configured_entry_names_camera(const DeviceConfig& config, std::span<const ConfiguredDevice> configured,
+                                   const DescriptorView& view, std::span<const AttachedCamera> cameras,
                                    const AttachedCamera& camera) {
-    if (camera.serial_unread) {
-        const std::string stored_name = string_value(config, fields, "cameraName");
-        if (!stored_name.empty() && stored_name != camera.name) return false;
-    } else if (field_named(fields, "serialNumber").has_value()) {
-        return !camera.serial.empty() && string_value(config, fields, "serialNumber") == camera.serial;
+    if (field_named(view.fields, "serialNumber").has_value()) {
+        const std::string serial = string_value(config, view.fields, "serialNumber");
+        if (!camera.serial_needs_open) return !camera.serial.empty() && serial == camera.serial;
+        if (!serial.empty()) return serial_entry_names_camera(config, serial, configured, view, cameras, camera);
     }
-    const auto index_field = first_field(fields, Role::EnumerationIndex);
+    const auto index_field = first_field(view.fields, Role::EnumerationIndex);
     if (!index_field) return false;
     const auto index = int_value(config, *index_field);
     return index.has_value() && *index == camera.index;
@@ -309,7 +334,7 @@ void list_cameras(const DeviceCatalog& catalog, const std::vector<ConfiguredDevi
             device.name = camera.name;
             device.candidates.push_back(camera_candidate(view, camera));
             for (const ConfiguredDevice& entry : configured) {
-                if (entry.key == key && configured_entry_names_camera(entry.config, view.fields, camera)) {
+                if (entry.key == key && configured_entry_names_camera(entry.config, configured, view, *found, camera)) {
                     device.configured_as.push_back({entry.key.type, entry.device_number});
                 }
             }
