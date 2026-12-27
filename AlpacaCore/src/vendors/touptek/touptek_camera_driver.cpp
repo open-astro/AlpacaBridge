@@ -159,7 +159,7 @@ public:
           stream_clean_(false),
           pulse_guiding_(false),
           session_(branding_.label, clock_, kWatchdogMargin) {
-        // A serial another device holds is refused at the connect, with the reason.
+        // May fail while another device, or this entry's old driver, holds it: the connect claims again or refuses.
         if (binding_.claims && !binding_.serial.empty()) (void)binding_.claims->claim(this, binding_.serial);
         preload_camera_info();
     }
