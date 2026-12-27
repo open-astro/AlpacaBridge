@@ -309,10 +309,13 @@ the union of their mutation IDs matches an unsharded build and that no ID appear
 - The weekly job passes `--no-mutant-output`. Mull otherwise keeps the output of each mutant in its own memory, outside
   the cap. With `--attempt` in place of `++attempt` in the CGX driver's `stop_axes_checked()`, the tests log over 1 GB
   in two minutes (#3716). Run a survivor by hand to read its output.
-- Celestron (#3672) uses 22 rows of 16 workers and seven of 8 workers, at 768M per test, with libstdc++ assertions.
+- Celestron (#3672) uses 24 rows of 16 workers and eight of 8 workers, at 768M per test, with libstdc++ assertions.
   The clean run grew from 9.7 to 14.4 minutes in the week before run 51933180844, and six rows passed the
   360-minute limit with 2 to 7 mutants left. Each became two rows.
-  The seven were first three rows of 16 workers that lost their runner in run 49766611875, after 121 to 264 minutes. One of
+  In run 52025148641 the clean run took 16.8 minutes. Part-18 passed the limit with 2 mutants left, and part-19b and
+  part-20 took 317 and 336 minutes. Each of the three became two rows. A mutant that hangs now holds a worker for
+  168 minutes.
+  The eight were first three rows of 16 workers that lost their runner in run 49766611875, after 121 to 264 minutes. One of
   them lost it again with 8 workers (run 49915493015), so the worker count was not the cause.
   The full arm64 binary took 559 seconds after #3638 and the new tests. Across 4,648 distinct
   mutation IDs, the measured work would take about 3,300 minutes on 16 workers, which would fill

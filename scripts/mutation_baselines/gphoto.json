@@ -41,6 +41,36 @@
   },
   {
     "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 901,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "the second ensure_connected(), under mutex_, throws the same NotConnected",
+    "identity": [
+      34,
+      9,
+      0,
+      27,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 907,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "the second ensure_connected(), under mutex_, throws the same NotConnected",
+    "identity": [
+      36,
+      9,
+      0,
+      27,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
     "at": 1000,
     "mutator": "cxx_gt_to_ge",
     "line": "duration > max_native_shutter_seconds_ + 1e-9);",
@@ -134,22 +164,6 @@
     "line": "bool aborted = !c.wait_for(std::chrono::nanoseconds::zero());",
     "classification": "equivalent",
     "reason": "the first loop pass asks the same zero wait_for before any SDK call, sets aborted and clamps to the same 15 s window"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
-    "at": 1711,
-    "mutator": "cxx_le_to_lt",
-    "line": "if (first_frame || num_x_ <= 0 || num_y_ <= 0) {",
-    "classification": "equivalent",
-    "reason": "num_x_ is 0 only while the geometry is unknown, and first_frame is already true then"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
-    "at": 1711,
-    "mutator": "cxx_le_to_lt",
-    "line": "if (first_frame || num_x_ <= 0 || num_y_ <= 0) {",
-    "classification": "equivalent",
-    "reason": "num_y_ is 0 only while the geometry is unknown, and first_frame is already true then"
   },
   {
     "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",

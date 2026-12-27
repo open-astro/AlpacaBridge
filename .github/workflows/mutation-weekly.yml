@@ -110,8 +110,9 @@ jobs:
             packages: ""
             mutant_timeout_ms: 190000
             minutes: 330
-          # Celestron (#3672) uses 22 rows of 16 workers and seven of 8 workers, each worker with a 768 MiB limit.
+          # Celestron (#3672) uses 24 rows of 16 workers and eight of 8 workers, each worker with a 768 MiB limit.
           # Run 51933180844: part-3, part-5a, part-6, part-8, part-11 and part-16 passed the 360-minute limit with 2 to 7 mutants left; two shards each.
+          # Run 52025148641: part-18 passed the limit with 2 of 376 mutants left; part-19b and part-20 took 317 and 336 minutes; two shards each.
           # The ranges account for measured arm64 run times and a timeout starting last.
           - vendor: celestron
             shard: part-1
@@ -366,10 +367,20 @@ jobs:
             mutant_timeout_ms: 1800000
             minutes: 360
           - vendor: celestron
-            shard: part-18
+            shard: part-18a
             option: CELESTRON
             packages: ""
-            ranges: "celestron_focuser_driver.cpp:341-999999 celestron_protocol_wrapper.cpp:1-871"
+            ranges: "celestron_focuser_driver.cpp:341-999999"
+            workers: 16
+            memory_max: 768M
+            libstdcxx_assertions: true
+            mutant_timeout_ms: 1800000
+            minutes: 360
+          - vendor: celestron
+            shard: part-18b
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_protocol_wrapper.cpp:1-871"
             workers: 16
             memory_max: 768M
             libstdcxx_assertions: true
@@ -390,17 +401,37 @@ jobs:
             shard: part-19b
             option: CELESTRON
             packages: ""
-            ranges: "celestron_protocol_wrapper.cpp:1197-999999 celestron_dew_heater_switch_driver.cpp:1-277"
+            ranges: "celestron_protocol_wrapper.cpp:1197-999999"
             workers: 8
             memory_max: 768M
             libstdcxx_assertions: true
             mutant_timeout_ms: 1800000
             minutes: 360
           - vendor: celestron
-            shard: part-20
+            shard: part-19c
             option: CELESTRON
             packages: ""
-            ranges: "celestron_dew_heater_switch_driver.cpp:278-999999"
+            ranges: "celestron_dew_heater_switch_driver.cpp:1-277"
+            workers: 8
+            memory_max: 768M
+            libstdcxx_assertions: true
+            mutant_timeout_ms: 1800000
+            minutes: 360
+          - vendor: celestron
+            shard: part-20a
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_dew_heater_switch_driver.cpp:278-770"
+            workers: 16
+            memory_max: 768M
+            libstdcxx_assertions: true
+            mutant_timeout_ms: 1800000
+            minutes: 360
+          - vendor: celestron
+            shard: part-20b
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_dew_heater_switch_driver.cpp:771-999999"
             workers: 16
             memory_max: 768M
             libstdcxx_assertions: true

@@ -4392,6 +4392,27 @@ TEST_CASE("GPhoto camera fake - a subframe set before the geometry is known surv
     driver->set_connected(false);
 }
 
+TEST_CASE("GPhoto camera fake - NumY left unset covers the rest of the sensor from StartY",
+          "[gphoto][camera][unit][fakesdk][issue3911]") {
+    reset_gphoto_sensor_cache();
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_camera());
+    FakeRawDecoder decoder;  // an 8x6 frame
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder);
+    fake.throw_from.insert("capture_and_download");  // the priming capture fails: the geometry stays unknown
+    driver->set_connected(true);
+    fake.throw_from.clear();
+
+    driver->set_start_y(2);
+    driver->start_exposure(0.01, true);
+    wait_for_exposure_to_finish(*driver);
+    REQUIRE(driver->get_image_ready());
+    CHECK(driver->get_num_x() == 8);
+    CHECK(driver->get_num_y() == 4);
+    CHECK(driver->get_image_array().height == 4);
+    driver->set_connected(false);
+}
+
 TEST_CASE("GPhoto camera fake - a reconnect forgets the last frame's sensor temperature",
           "[gphoto][camera][unit][fakesdk]") {
     reset_gphoto_sensor_cache();

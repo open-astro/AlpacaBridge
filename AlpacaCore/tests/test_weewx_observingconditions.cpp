@@ -1855,6 +1855,11 @@ TEST_CASE("WeeWX current parsing - each known unit label converts to the ASCOM u
         REQUIRE(v.has_value());
         CHECK(std::abs((*v).*(row.member) - row.expected) < 1e-5);
     }
+    // The label counts wherever it stands in the sensor's object.
+    const auto late = alpacacore::vendor::weewx::parse_weewx_current(
+        feed_of(R"("wind_speed":{"value":100.0,"note":")" + std::string(60, 'x') + R"(","units":"km/h"})"));
+    REQUIRE(late.has_value());
+    CHECK(std::abs(late->wind_speed_ms - 27.7777778) < 1e-5);
 }
 
 // #3916: a value whose unit is missing or unknown is never served as a number: its getter raises DriverException with
@@ -1890,6 +1895,8 @@ TEST_CASE("WeeWX ObservingConditions Driver - an unknown unit raises for that se
     CHECK(wind_error("{\"value\":9.0,\"units\":\"\xFF\x01 0123456789abcdefgh\"}") ==
           "WeeWX wind_speed has a unit this driver does not know: ?"
           "?0123456789abcd");
+    CHECK(wind_error(R"({"value":9.0,"units":"a~b"})") ==
+          "WeeWX wind_speed has a unit this driver does not know: a~b");  // the last printable character
 
     wind = R"({"value":9.0,"units":"m/s"})";
     driver->refresh();
